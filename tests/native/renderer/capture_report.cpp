@@ -89,6 +89,58 @@ TEST(RendererCaptureReport, CachedProductsKeepTheirProducerWithoutConsumingInput
     EXPECT_EQ(radiance.at("selected"), true);
 }
 
+TEST(RendererCaptureReport, ContributionsAreIndependentOfEstimatorNames) {
+    using namespace tajs;
+    using namespace renderer;
+    capture::CaptureReport  report{.width = 16, .height = 16};
+    auto&                   frames = report.scenes.emplace_back().captures;
+    FrameAvailability const ready{.ray_scene = RaySceneStatus::Populated, .has_instances = true};
+    FrameOptions            frame;
+    frame.specular_indirect = scene::SpecularIndirect::Off;
+    frame.environment_lighting = false;
+    frame.direct_diffuse = false;
+    frames.emplace_back().plan = make_frame_plan(frame, ready);
+
+    frame.path_transport = true;
+    frame.surface_emission = false;
+    frame.direct_specular = false;
+    frame.diffuse_indirect = scene::DiffuseIndirect::Off;
+    frame.visible_background = false;
+    frame.transmission = false;
+    frame.participating_media = false;
+    frame.technique = Technique::Off;
+    frames.emplace_back().plan = make_frame_plan(frame, ready);
+    frame.output = Output::PathReference;
+    frames.emplace_back().plan = make_frame_plan(frame, ready);
+
+    std::ostringstream stream;
+    capture::write_capture_report(stream, report);
+    auto const  data = document_json::Json::parse(stream.str());
+    auto const& captures = data.at("scenes").at(0).at("captures");
+    auto const& composable = captures.at(0);
+    EXPECT_EQ(composable.at("providers").at("reflections").at("effective"), "specular_indirect_off");
+    EXPECT_EQ(composable.at("specular_indirect").at("effective"), "off");
+    auto const& channels = composable.at("contributions").at("effective");
+    EXPECT_EQ(channels.at("environment_lighting"), false);
+    EXPECT_EQ(channels.at("visible_background"), true);
+    EXPECT_EQ(channels.at("direct_diffuse"), false);
+    EXPECT_EQ(channels.at("direct_specular"), true);
+    EXPECT_EQ(channels.at("indirect_specular"), false);
+    auto const& interactive = captures.at(1).at("contributions");
+    auto const& reference = captures.at(2).at("contributions");
+    for (auto key : {"surface_emission", "direct_diffuse", "direct_specular", "indirect_diffuse", "indirect_specular",
+                     "environment_lighting", "visible_background", "transmission", "participating_media", "shadows"}) {
+        SCOPED_TRACE(key);
+        EXPECT_EQ(interactive.at("requested").at(key), false);
+        EXPECT_EQ(interactive.at("effective").at(key), false);
+        EXPECT_EQ(reference.at("requested").at(key), false);
+        EXPECT_EQ(reference.at("effective").at(key), true);
+    }
+    EXPECT_TRUE(captures.at(2).at("specular_indirect").at("effective").is_null());
+    auto const reasons = captures.at(2).at("fallback_reasons").get<std::vector<std::string>>();
+    EXPECT_EQ(std::ranges::count(reasons, "reference_contributions"), 1);
+}
+
 TEST(RendererCaptureReport, ShadowReceiverUsesZeroBasedPixelsAndEvaluatedLightSlots) {
     auto const origin = parse_capture(receiver_arguments(L"0,0,0"));
     ASSERT_TRUE(origin.shadow_receiver);
@@ -294,6 +346,10 @@ TEST(RendererCaptureReportGpu, FallbackAndSerializedReport) {
     EXPECT_EQ(captured.at("specular_indirect").at("requested"), "environment");
     EXPECT_EQ(captured.at("specular_indirect").at("effective"), "environment");
     EXPECT_EQ(captured.at("providers").at("reflections").at("effective"), "environment_specular");
+    auto const& channels = captured.at("contributions");
+    EXPECT_EQ(channels.at("requested").at("shadows"), true);
+    EXPECT_EQ(channels.at("effective").at("shadows"), true);
+    EXPECT_EQ(channels.at("effective").at("indirect_specular"), true);
     EXPECT_FALSE(captured.at("stages").at("reflections").at("executed").get<bool>());
     auto const& products = captured.at("products");
     EXPECT_FALSE(products.contains("reflections"));

@@ -155,3 +155,16 @@ public float world_ray_bias(float3 position)
 
 public Texture2D<float4> pass_input : register(t0);
 public SamplerState point_clamp : register(s0);
+
+// Match FrameOptions::contribution_mask and the execution flags packed by Renderer.
+public bool direct_diffuse_enabled() { return (composable_controls & (1u << 8u)) == 0u; }
+public bool direct_specular_enabled() { return (composable_controls & (1u << 9u)) == 0u; }
+public bool surface_emission_enabled() { return (composable_controls & (1u << 10u)) == 0u; }
+public bool specular_indirect_enabled() { return (composable_controls & (1u << 11u)) == 0u; }
+public bool environment_lighting_enabled() { return (composable_controls & (1u << 12u)) == 0u; }
+public bool visible_background_enabled() { return (composable_controls & (1u << 13u)) == 0u; }
+public bool transmission_enabled() { return (composable_controls & (1u << 14u)) == 0u; }
+public bool participating_media_enabled() { return (composable_controls & (1u << 15u)) == 0u; }
+public bool analytic_lighting_enabled() { return (composable_controls & (1u << 16u)) == 0u; }
+public bool screen_diffuse_source_enabled() { return (composable_controls & (1u << 17u)) != 0u; }
+public bool separate_reflection_source() { return (composable_controls & (1u << 18u)) != 0u; }

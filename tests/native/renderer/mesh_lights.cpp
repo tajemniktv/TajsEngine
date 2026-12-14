@@ -56,7 +56,18 @@ TEST(RendererMeshLights, SharedMediumSamplesKeepSeparateBoundaryTransforms) {
     };
     std::array sections{boundary(1, 2.F), boundary(2, 2.F), boundary(3, 3.F)};
     test::set_translation(sections[1], {0, 0, 4});
-    auto const words = renderer::build_path_data(sections, {});
+    EXPECT_TRUE(renderer::build_path_data(sections, {}, {}).empty());
+    std::array<renderer::MeshLight, 1> const emitter{};
+    auto const                               only_lights = renderer::build_path_data(sections, emitter, {});
+    ASSERT_EQ(only_lights.size(), 4U);
+    EXPECT_EQ(only_lights.front()[0], 1U);
+    auto const grids = renderer::build_path_data(sections, {}, {.grids = true});
+    ASSERT_EQ(grids.size(), 1U + 3U + 3U * 4U + 2U);
+    EXPECT_EQ(grids[1][2], 0U);
+    auto const spectra = renderer::build_path_data(sections, {}, {.spectra = true});
+    ASSERT_EQ(spectra.size(), 1U + 3U + 2U * assets::pbrt_spectrum::wavelength_count);
+    EXPECT_EQ(spectra[1][0], 0U);
+    auto const words = renderer::build_path_data(sections, {}, {.grids = true, .spectra = true});
     // Header, three field pointers, three placements and two distinct sample sets.
     ASSERT_EQ(words.size(), 1U + 3U + 3U * 4U + 2U * (1U + assets::pbrt_spectrum::wavelength_count));
     auto const first = words[1][0], second = words[2][0], third = words[3][0];
@@ -187,6 +198,36 @@ TEST(RendererMeshLightsGpu, DiffuseSquareAndBlocker) {
     EXPECT_NEAR(control.mean, expected, 0.10 * expected);
     EXPECT_NEAR(mixed.mean, expected, 0.012 * expected);
     EXPECT_LT(mixed.variance, control.variance * 0.1);
+    // Hide camera-visible emission and analytic lighting. The lamp must
+    // still illuminate the receiver through both proposals, with the same
+    // MIS weights as the complete reference.
+    frame.output = renderer::Output::Lighting;
+    frame.path_transport = frame.software_primary = true;
+    frame.direct_diffuse = frame.direct_specular = frame.transmission = frame.surface_emission = false;
+    EXPECT_NEAR(estimate().mean, mixed.mean, 1.e-6);
+    frame.mesh_light_sampling = false;
+    EXPECT_NEAR(estimate().mean, control.mean, 1.e-6);
+    frame.mesh_light_sampling = true;
+    frame.diffuse_indirect = scene::DiffuseIndirect::Off;
+    EXPECT_EQ(estimate().mean, 0.0);
+
+    // Keep the full mixture PDF while splitting its energy. Sampling the
+    // same directions with different receiver masks must partition the sum.
+    world.sections.front().material.specular_factor = 1;
+    test::publish(viewer, world, true);
+    auto const glossy = estimate();
+    frame.specular_indirect = scene::SpecularIndirect::Off;
+    frame.diffuse_indirect = scene::DiffuseIndirect::Environment;
+    auto const diffuse = estimate();
+    frame.specular_indirect = scene::SpecularIndirect::Environment;
+    auto const combined = estimate();
+    EXPECT_GT(glossy.mean, .001);
+    EXPECT_GT(diffuse.mean, .1);
+    EXPECT_NEAR(combined.mean, diffuse.mean + glossy.mean, 1.e-5);
+
+    frame.output = renderer::Output::PathReference;
+    frame.path_transport = frame.software_primary = false;
+    world.sections.front() = receiver;
     world.sections[1].material.emission_strength = 2;
     test::publish(viewer, world, true);
     EXPECT_NEAR(estimate().mean, mixed.mean * 2, 1e-5);

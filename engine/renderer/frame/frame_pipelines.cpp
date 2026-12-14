@@ -653,17 +653,31 @@ FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path
     auto const lighting_set = [&](Description lighting, LightingSet& set, char const* extended, bool raster,
                                   LightingSet* diagnostics = nullptr, char const* normal = nullptr) {
         for (unsigned outputs = 0; outputs < set.size(); ++outputs) {
+            if (!valid_receiver_outputs(outputs)) {
+                continue;
+            }
+            auto const            responses = outputs & (diffuse_output | specular_output);
             std::filesystem::path file = extended;
             if (outputs) {
-                if (outputs == diffuse_output || outputs == specular_output) {
-                    file.replace_filename(file.stem().wstring() + (outputs == diffuse_output ? L"-diffuse.dxil" : L"-specular.dxil"));
+                if (responses == diffuse_output || responses == specular_output) {
+                    file.replace_filename(file.stem().wstring() + (responses == diffuse_output ? L"-diffuse.dxil" : L"-specular.dxil"));
                 }
                 lighting.pixel = material_shader(file);
             }
             lighting.NumRenderTargets = lighting_target_count(outputs);
-            lighting.RTVFormats[1] = (outputs & diffuse_output) ? lighting_format : outputs ? scene_color_format : DXGI_FORMAT_UNKNOWN;
-            lighting.RTVFormats[2] = (outputs & diffuse_output) ? scene_color_format : DXGI_FORMAT_UNKNOWN;
-            lighting.RTVFormats[3] = outputs == (diffuse_output | specular_output) ? scene_color_format : DXGI_FORMAT_UNKNOWN;
+            for (unsigned slot = 1; slot < 5; ++slot) {
+                lighting.RTVFormats[slot] = DXGI_FORMAT_UNKNOWN;
+            }
+            if (outputs & diffuse_output) {
+                lighting.RTVFormats[1] = lighting_format;
+                lighting.RTVFormats[2] = scene_color_format;
+            }
+            if (outputs & specular_output) {
+                lighting.RTVFormats[specular_slot(outputs)] = scene_color_format;
+            }
+            if (outputs & reflection_source_output) {
+                lighting.RTVFormats[specular_slot(outputs) + 1U] = lighting_format;
+            }
             if (raster) {
                 create_geometry(lighting, set[outputs], "Create raster lighting pipelines");
             } else {
@@ -964,14 +978,15 @@ PipelinePreparation FramePipelines::prepare(FramePlan const& plan, NonTriangleTo
         add(receiver_lights_pipeline_);
     }
     if (plan.pass(Stage::Lighting).required) {
-        if (frame.output != Output::ProbeDiffuse) {
+        if (plan.pass(Stage::Sky).required) {
             add(sky_pipeline_);
         }
-        // Either attachment allocation may be denied at recording time.
-        // Prepare just the subsets reachable from the requested pair.
+        // Admission can independently drop diffuse or specular. A distinct
+        // source and its specular response are admitted together.
         auto const outputs = frame_layout::receiver_outputs(frame);
         for (unsigned mask = 0; mask <= outputs; ++mask) {
-            if (mask & ~outputs) {
+            if ((mask & ~outputs) || !valid_receiver_outputs(mask) ||
+                ((outputs & reflection_source_output) && (mask & specular_output) && !(mask & reflection_source_output))) {
                 continue;
             }
             if (frame.software_primary) {

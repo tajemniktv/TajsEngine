@@ -131,14 +131,19 @@ void path_lobe_probabilities(PbrSurface material, PathBoundary boundary, float3 
 // scattering lobes and leave the discrete equal-IOR event to continuation.
 public float3 path_evaluate_direct(PbrSurface material, PathBoundary boundary,
         float3 geometric_normal,
-        float3 view, float3 outgoing)
+        float3 view, float3 outgoing, SurfaceLobes enabled)
 {
     if (material.hair)
     {
-        return pbr_fiber_response(material, view, outgoing);
+        return enabled.specular ? pbr_fiber_response(material, view, outgoing) : float3(0.0);
     }
-    const PbrLobes lobes = pbr_evaluate_lobes(material, geometric_normal, view, outgoing);
     const float gl = dot(geometric_normal, outgoing);
+    if (gl < 0.0 ? !enabled.transmission : !(enabled.diffuse || enabled.specular))
+    {
+        return 0.0;
+    }
+    const PbrLobes lobes = pbr_evaluate_lobes(material, geometric_normal, view, outgoing,
+            gl < 0.0 ? enabled.transmission : enabled.diffuse, enabled.specular);
     const float nl = dot(material.normal, outgoing);
     const bool same_side = gl * nl > 0.0;
     float3 value = lobes.layers;
@@ -147,7 +152,7 @@ public float3 path_evaluate_direct(PbrSurface material, PathBoundary boundary,
         value += lobes.diffuse + lobes.metallic_reflection +
         lobes.dielectric_reflection * path_remaining_dielectric(material, boundary);
     }
-    if (boundary.fraction > 0.0 && same_side)
+    if (boundary.fraction > 0.0 && same_side && (gl < 0.0 ? enabled.transmission : enabled.specular))
     {
         const PathInterfaceEvaluation optical = path_evaluate_interface(boundary.interface_data,
                 material, view, outgoing);
@@ -157,6 +162,13 @@ public float3 path_evaluate_direct(PbrSurface material, PathBoundary boundary,
                 material, view, outgoing);
     }
     return value;
+}
+
+public float3 path_evaluate_direct(PbrSurface material, PathBoundary boundary, float3 geometric_normal,
+        float3 view, float3 outgoing)
+{
+    const SurfaceLobes all_lobes = {true, true, true};
+    return path_evaluate_direct(material, boundary, geometric_normal, view, outgoing, all_lobes);
 }
 
 // Sum the same reflection proposals for both sides of the MIS estimator.
@@ -191,7 +203,8 @@ public float path_reflection_pdf(PbrSurface material, PathBoundary boundary, flo
 public bool path_scatter_surface(PbrSurface material, PathBoundary boundary,
         float3 geometric_normal,
         float3 view, float choice, float2 xi, float interface_event,
-        out float3 direction, out float3 weight, out bool refracts, out float reflection_pdf)
+        out float3 direction, out float3 weight, out bool refracts, out float reflection_pdf,
+        SurfaceLobes enabled)
 {
     reflection_pdf = 0.0;
     direction = 0.0;
@@ -199,6 +212,8 @@ public bool path_scatter_surface(PbrSurface material, PathBoundary boundary,
     refracts = false;
     if (material.hair)
     {
+        if (!enabled.specular)
+            return false;
         const FiberContext fiber = pbr_fiber_context(material, view);
         const float3 local = fiber_sample(fiber, choice, xi);
         const FiberEvaluation evaluation = fiber_evaluate(fiber, local);
@@ -289,6 +304,13 @@ public bool path_scatter_surface(PbrSurface material, PathBoundary boundary,
     {
         return false;
     }
+    // Keep the full proposal mixture, including its density in mesh MIS.
+    // Mask evaluated energy, not the sampled lobe. A diffuse proposal can
+    // also return glossy energy and vice versa. A delta has one outcome.
+    if (back ? !enabled.transmission : !(enabled.specular || (enabled.diffuse && !optical_delta)))
+    {
+        return false;
+    }
     if (optical_delta)
     {
         const float3 fresnel = path_boundary_fresnel(boundary.interface_data, material, saturate(dot(material.normal, view)));
@@ -307,7 +329,8 @@ public bool path_scatter_surface(PbrSurface material, PathBoundary boundary,
         return all(isfinite(weight));
     }
 
-    const PbrLobes lobes = pbr_evaluate_lobes(material, geometric_normal, view, direction);
+    const PbrLobes lobes = pbr_evaluate_lobes(material, geometric_normal, view, direction,
+            back ? enabled.transmission : enabled.diffuse, enabled.specular);
     PathInterfaceEvaluation optical =
     {};
     if (boundary.fraction > 0.0 &&(nl > 0.0 || refracts))
@@ -330,9 +353,12 @@ public bool path_scatter_surface(PbrSurface material, PathBoundary boundary,
     {
         density = reflection_density(material, view, direction, probabilities, optical.density);
         reflection_pdf = density;
-        contribution =
-        lobes.layers + optical.scattering *(boundary.fraction * pbr_substrate_transmittance(
-                        material, view, direction));
+        // The interface PDF still participates in reflection_density when
+        // its energy is disabled. Other proposals can generate this direction.
+        contribution = lobes.layers;
+        if (enabled.specular)
+            contribution += optical.scattering * (boundary.fraction * pbr_substrate_transmittance(
+                    material, view, direction));
         if (!boundary.optical_only && nl > 0.0)
         {
             contribution += lobes.diffuse + lobes.metallic_reflection +
@@ -352,6 +378,7 @@ public bool path_scatter_surface(PbrSurface material, PathBoundary boundary, flo
         out float3 direction, out float3 weight, out bool refracts)
 {
     float pdf;
+    const SurfaceLobes all_lobes = {true, true, true};
     return path_scatter_surface(material, boundary, geometric_normal, view, choice, xi, interface_event,
-            direction, weight, refracts, pdf);
+            direction, weight, refracts, pdf, all_lobes);
 }

@@ -484,6 +484,9 @@ TEST(RendererScreenDiffuseGpu, CurrentFrameBounce) {
         EXPECT_EQ(red[1] + red[2], 0.);
         auto const repeated = receiver_energy(viewer, world, frame);
         EXPECT_EQ(repeated, red);
+        frame.surface_emission = false;
+        EXPECT_EQ(receiver_energy(viewer, world, frame), red);
+        frame.surface_emission = true;
         world.sections.back().material.emission = {0, 0, 3};
         static_cast<void>(test::publish(viewer, world, frame.software_primary));
         auto const blue = receiver_energy(viewer, world, frame);

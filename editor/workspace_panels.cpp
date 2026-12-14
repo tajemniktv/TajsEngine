@@ -2416,11 +2416,18 @@ void Workspace::State::build_project_settings(Item& dialog, float w, float h, Do
             }
             auto const id = "project.render." + std::string(setting.key);
             auto const reason = scene::render_setting_inactive_reason(settings.values, setting.key);
-            if (!reason.empty() && reason != previous_reason) {
-                auto const hint = L"Inactive · " + wide(reason);
+            // The same selectors retain their composable method when switching transport.
+            // Path lighting takes only the enabled state from these controls.
+            bool const path_switch =
+                reason.empty() && settings.values.lighting_transport == scene::LightingTransport::Path &&
+                (setting.key == "shadow_method" || setting.key == "diffuse_indirect" || setting.key == "specular_indirect");
+            if (path_switch || (!reason.empty() && reason != previous_reason)) {
+                auto const hint =
+                    path_switch ? L"Path lighting traces this contribution unless set to Off." : L"Inactive · " + wide(reason);
                 auto const hint_width = std::max(1.F, bounds.width - 16.F);
                 auto const hint_height = std::ceil(ui::measure_text(hint, hint_width, editor_theme.control_font_size).height) + 6.F;
-                label(list, id + ".inactive", {12.F, y, hint_width, hint_height}, hint, muted, false, ui::TextOverflow::Wrap);
+                label(list, id + (path_switch ? ".transport" : ".inactive"), {12.F, y, hint_width, hint_height}, hint, muted, false,
+                      ui::TextOverflow::Wrap);
                 y += hint_height;
             }
             previous_reason = reason;
@@ -2499,7 +2506,7 @@ void Workspace::State::build_project_settings(Item& dialog, float w, float h, Do
             for (auto const reason : preview.fallback_reasons()) {
                 using enum renderer::FrameFallback;
                 if (!quality_preview && reason != ProgressiveUpscaling && reason != IneligibleOcclusion && reason != PathOwnsLighting &&
-                    reason != MeshLightBounceLimit) {
+                    reason != MeshLightBounceLimit && reason != MeshLightNoReceiver) {
                     continue;
                 }
                 if (!reasons.empty()) {

@@ -64,7 +64,8 @@ public bool load_primary(int2 pixel, out PrimarySurface output)
     const float3 tangent = pbr_tangent_from_angle(normal.xyz, coat_frame.w);
     output.material.pbr = evaluate_layers(source.layers, base, normal.w, metallic, shading, coat, coordinates,
             row, float4(tangent, 1.0), true);
-    output.uncoated_emission = material_base_emission(source.emission_cutoff.rgb, source.emissive_sided.x, coordinates);
+    output.uncoated_emission = lighting_needs_emission() ?
+            material_base_emission(source.emission_cutoff.rgb, source.emissive_sided.x, coordinates) : float3(0.0);
     output.material.emission = pbr_emission(output.material.pbr, output.uncoated_emission, view);
     output.material.ao = material_occlusion(source.material_factors.w, source.textures.w, coordinates);
     return true;

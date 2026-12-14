@@ -1,4 +1,5 @@
 import frame.frame_data;
+import emitters.environment;
 import frame.raster_surface;
 import frame.atmosphere_view;
 import frame.surface_lighting;
@@ -41,6 +42,26 @@ float2 refracted_pixel(Surface input, PbrSurface material, float3 view, float io
             float2(0.5, -0.5) / surface_controls.xy;
 }
 
+// Opaque surfaces supply the already attenuated screen image. A miss is a
+// transmission query, independently of whether camera misses show the sky.
+float3 refraction_tap(float2 pixel, float2 size)
+{
+    pixel = clamp(pixel, 0.5, size - 0.5);
+    // Plain backgrounds already store this value when both roles are visible.
+    // Procedural camera-only discs and stars never enter a lighting sample.
+    if ((!visible_background_enabled() || !environment_lighting_enabled() || sky_night_controls.z != 0.0) &&
+            opaque_depth.Load(int3(int2(pixel), 0)) >= 1.0)
+    {
+        if (!environment_lighting_enabled())
+            return 0.0;
+        pixel = floor(pixel) + 0.5;
+        const float3 origin = camera_clip_distances.z != 0.0 ? view_world_position(pixel, 0.0) : camera_position.xyz;
+        const float3 direction = normalize(view_world_position(pixel, 0.5) - origin);
+        return view_atmosphere(environment_radiance(direction), origin, direction, -1.0);
+    }
+    return opaque_radiance.SampleLevel(point_clamp, pixel / size, 0).rgb;
+}
+
 float3 refraction_source(float2 pixel, float2 original_pixel, float receiver_depth, float blur)
 {
     uint width, height;
@@ -51,15 +72,15 @@ float3 refraction_source(float2 pixel, float2 original_pixel, float receiver_dep
     {
         pixel = original_pixel;
     }
-    float3 color = opaque_radiance.SampleLevel(point_clamp, pixel / size, 0).rgb;
+    float3 color = refraction_tap(pixel, size);
     if (blur > 0.5)
     {
         const float2 offset = float2(blur, 0.0);
         color = (2.0 * color +
-                opaque_radiance.SampleLevel(point_clamp, clamp(pixel + offset.xy, 0.5, size - 0.5) / size, 0).rgb +
-                opaque_radiance.SampleLevel(point_clamp, clamp(pixel - offset.xy, 0.5, size - 0.5) / size, 0).rgb +
-                opaque_radiance.SampleLevel(point_clamp, clamp(pixel + offset.yx, 0.5, size - 0.5) / size, 0).rgb +
-                opaque_radiance.SampleLevel(point_clamp, clamp(pixel - offset.yx, 0.5, size - 0.5) / size, 0).rgb) / 6.0;
+                refraction_tap(pixel + offset.xy, size) +
+                refraction_tap(pixel - offset.xy, size) +
+                refraction_tap(pixel + offset.yx, size) +
+                refraction_tap(pixel - offset.yx, size)) / 6.0;
     }
     return color;
 }
@@ -120,13 +141,14 @@ ViewLayerTargets ShadeViewLayer(RasterSurface raster, bool front_face : SV_IsFro
 {
     const Surface input = raster.surface;
     const float opacity = require_view_layer_coverage(input, front_face);
-    const EvaluatedMaterial material = evaluate_material(input, front_face);
+    const EvaluatedMaterial material = evaluate_material(input, front_face, surface_emission_enabled());
     const float3 normal = material_geometric_normal(input, front_face);
-    const float visibility = directional_surface_visibility(input.world, normal, trace_shadows, filter_shadows, filter_scale,
-            material_vertex_normal(input, front_face));
+    const float visibility = analytic_lighting_enabled() && !material.pbr.unlit ?
+            directional_surface_visibility(input.world, normal, trace_shadows, filter_shadows, filter_scale,
+                    material_vertex_normal(input, front_face)) : 1.0;
     float3 radiance = shade_surface(input, material, normal, visibility, 1.0,
             trace_shadows, filter_shadows, local_shadow_maps, 0u, true).lighting.rgb;
-    if (material.pbr.unlit || pbr_specular_transmission(material.pbr) == 0.0)
+    if (!transmission_enabled() || material.pbr.unlit || pbr_specular_transmission(material.pbr) == 0.0)
     {
         radiance = apply_surface_atmosphere(radiance, input.position.xy, input.world);
     }

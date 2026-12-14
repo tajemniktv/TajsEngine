@@ -53,6 +53,7 @@ constexpr std::array products{
     FrameProductInfo{Product::PreviousDepthPyramid, "previous_depth_pyramid"},
     FrameProductInfo{Product::PredictedDepth, "predicted_depth"},
     FrameProductInfo{Product::PresentationLayers, "presentation_layers", "frame_generation"},
+    FrameProductInfo{Product::ReflectionSource, "reflection_source"},
 };
 static_assert([] {
     for (unsigned index = 0; index < products.size(); ++index)
@@ -107,7 +108,9 @@ bool uses_lighting(FrameOptions const& options) {
            (options.output == Output::Reflections && options.specular_indirect != scene::SpecularIndirect::RayTraced);
 }
 
-bool uses_visibility(FrameOptions const& options) { return uses_lighting(options) || options.output == Output::Visibility; }
+bool uses_visibility(FrameOptions const& options) {
+    return (uses_lighting(options) && options.allows_analytic_lighting()) || options.output == Output::Visibility;
+}
 
 bool uses_occlusion(FrameOptions const& options) {
     return options.output == Output::Occlusion || (uses_lighting(options) && options.ambient_occlusion);
@@ -207,7 +210,7 @@ void choose_providers(FramePlan& plan, FrameNeeds const& needs, FrameAvailabilit
     }
     using enum scene::SpecularIndirect;
     auto& specular = plan.effective.specular_indirect;
-    specular = Environment;
+    specular = requested.specular_indirect == Off ? Off : Environment;
     bool const final_lighting = needs.lighting && requested.output == Output::Lighting;
     if (needs.reflections) {
         // A raw hits view is a tracer request, even with environment-only Final.
@@ -228,7 +231,7 @@ void choose_providers(FramePlan& plan, FrameNeeds const& needs, FrameAvailabilit
             specular = ScreenSpace;
         }
     } else if (final_lighting && !requested.diffuse_view()) {
-        plan.reflections = unchanged(Provider::EnvironmentSpecular);
+        plan.reflections = unchanged(specular == Off ? Provider::SpecularIndirectOff : Provider::EnvironmentSpecular);
     }
     plan.composite_reflections = final_lighting && plan.effective.has_reflections();
     // Screen diffuse is applied after tracing. Specular views consume the
@@ -261,8 +264,8 @@ void choose_providers(FramePlan& plan, FrameNeeds const& needs, FrameAvailabilit
     plan.uses_probes = plan.diffuse.effective == Provider::DiffuseProbes || plan.diffuse.effective == Provider::CoordinatedDiffuse;
     // Only the untested environment lobe can consume a second visibility estimate.
     // Resolve the diffuse provider first, including its fallback from probes.
-    plan.effective.ambient_occlusion =
-        needs.lighting && !omit_gather && requested.ambient_occlusion && plan.diffuse.effective == Provider::EnvironmentDiffuse;
+    plan.effective.ambient_occlusion = needs.lighting && !omit_gather && requested.environment_lighting && requested.ambient_occlusion &&
+                                       plan.diffuse.effective == Provider::EnvironmentDiffuse;
     if (needs.occlusion) {
         auto const estimator = requested.ray_ambient_occlusion ? Provider::RayTracedOcclusion : Provider::ScreenSpaceOcclusion;
         if (requested.output != Output::Occlusion && !plan.effective.ambient_occlusion) {
@@ -431,9 +434,9 @@ void schedule_lighting(FramePlan& plan, FrameAvailability const& availability, P
     auto inputs = geometry | Product::CameraDepth;
     if (plan.executes(Stage::Visibility))
         inputs = inputs | Product::Visibility;
-    if (plan.requested.light_trial == AnalyticLightTrial::ReceiverClusters && plan.effective.visibility_buffer &&
-        availability.receiver_lists_supported && !availability.has_nontriangles && !availability.has_view_layers &&
-        plan.requested.output == Output::Lighting) {
+    if (plan.analytic_lighting_enabled() && plan.requested.light_trial == AnalyticLightTrial::ReceiverClusters &&
+        plan.effective.visibility_buffer && availability.receiver_lists_supported && !availability.has_nontriangles &&
+        !availability.has_view_layers && plan.requested.output == Output::Lighting) {
         plan.effective.light_trial = AnalyticLightTrial::ReceiverClusters;
         schedule(plan, Stage::ReceiverLights, Product::CameraDepth | Product::GeometricNormals | Product::RasterScene,
                  Product::ReceiverLights);
@@ -452,9 +455,13 @@ void schedule_lighting(FramePlan& plan, FrameAvailability const& availability, P
         inputs = inputs | Product::RayScene;
     }
     auto const diffuse = plan.effective.uses_screen_diffuse() || plan.effective.diffuse_view();
-    schedule(plan, Stage::Sky, Product::RasterScene, Product::Sky);
-    schedule(plan, Stage::Lighting, inputs | Product::Sky,
-             Product::Lighting | (diffuse ? Product::ScreenDiffuseInputs : Product::None) |
+    if (plan.effective.visible_background) {
+        schedule(plan, Stage::Sky, Product::RasterScene, Product::Sky);
+        inputs = inputs | Product::Sky;
+    }
+    schedule(plan, Stage::Lighting, inputs,
+             (plan.effective.separate_reflection_source() ? Product::ReflectionSource : Product::None) | Product::Lighting |
+                 (diffuse ? Product::ScreenDiffuseInputs : Product::None) |
                  (captures_probe_diffuse(plan.effective) ? Product::ProbeDiffuse : Product::None) |
                  (plan.effective.needs_specular_response() ? Product::SpecularResponse : Product::None));
 }
@@ -519,7 +526,14 @@ FrameOptions frame_options(scene::RenderSettings const& settings) {
             .indirect_work = settings.indirect_work,
             .shadow_update_budget = settings.shadow_update_budget,
             .directional_shadow_pages = settings.directional_shadow_pages,
-            .indirect_ray_budget = settings.indirect_ray_budget};
+            .indirect_ray_budget = settings.indirect_ray_budget,
+            .surface_emission = settings.surface_emission,
+            .direct_diffuse = settings.direct_diffuse,
+            .direct_specular = settings.direct_specular,
+            .environment_lighting = settings.environment_lighting,
+            .visible_background = settings.visible_background,
+            .transmission = settings.transmission,
+            .participating_media = settings.participating_media};
 }
 
 FrameFallback reconstruction_constraint(FrameOptions const& requested, bool perspective) {
@@ -535,15 +549,17 @@ FrameFallback reconstruction_constraint(FrameOptions const& requested, bool pers
 bool frame_needs_ray_scene(FrameOptions requested) {
     if (requested.output == Output::Lighting) {
         return requested.path_transport || requested.software_primary ||
-               scene::lighting_uses_rays(requested.technique, requested.diffuse_indirect,
+               scene::lighting_uses_rays(requested.allows_analytic_lighting() ? requested.technique : Technique::Off,
+                                         requested.diffuse_indirect,
                                          requested.diffuse_view() ? scene::SpecularIndirect::Environment : requested.specular_indirect,
-                                         requested.ambient_occlusion && requested.ray_ambient_occlusion,
+                                         requested.environment_lighting && requested.ambient_occlusion && requested.ray_ambient_occlusion,
                                          requested.indirect_work == scene::RenderQuality::Custom ? requested.indirect_ray_budget : 0U);
     }
     return frame_uses_path_transport(requested) || (requested.software_primary && requested.output != Output::ShadowMap) ||
            uses_probes(requested) || (uses_visibility(requested) && traces_shadows(requested.technique)) ||
            (uses_occlusion(requested) && requested.ray_ambient_occlusion &&
-            (requested.output == Output::Occlusion || requested.diffuse_indirect != scene::DiffuseIndirect::Off)) ||
+            (requested.output == Output::Occlusion ||
+             (requested.environment_lighting && requested.diffuse_indirect != scene::DiffuseIndirect::Off))) ||
            (uses_reflections(requested) && scene::traces_specular(requested.specular_indirect));
 }
 
@@ -601,7 +617,8 @@ FrameOptions resolve_work_limits(FrameOptions requested) {
     return requested;
 }
 
-FramePlan make_frame_plan(FrameOptions requested, FrameAvailability const& availability) {
+FramePlan make_frame_plan(FrameOptions requested, FrameAvailability const& published) {
+    auto      availability = published;
     FramePlan plan{};
     plan.availability = availability;
     plan.requested = requested;
@@ -609,6 +626,16 @@ FramePlan make_frame_plan(FrameOptions requested, FrameAvailability const& avail
     if (requested.output == Output::PathReference) {
         // A view-local reference selection preserves authored settings while using
         // independent camera rays and unfiltered accumulated radiance.
+        requested.technique = Technique::Hard;
+        requested.specular_indirect = scene::SpecularIndirect::Environment;
+        requested.diffuse_indirect = scene::DiffuseIndirect::Environment;
+        requested.surface_emission = true;
+        requested.direct_diffuse = true;
+        requested.direct_specular = true;
+        requested.environment_lighting = true;
+        requested.visible_background = true;
+        requested.transmission = true;
+        requested.participating_media = true;
         requested.software_primary = true;
         requested.visibility_buffer = false;
         requested.path_transport = true;
@@ -617,6 +644,9 @@ FramePlan make_frame_plan(FrameOptions requested, FrameAvailability const& avail
         requested.fsr_quality = 0U;
         requested.frame_generation = false;
     }
+    if (requested.output == Output::Emission || requested.output == Output::Reflections)
+        requested.surface_emission = true;
+    availability.has_medium_interfaces &= requested.participating_media;
     plan.effective = requested;
     plan.effective.material_mip_upload_kib = availability.interactive_materials ? mip_upload_budget(requested) : 0U;
     plan.path_transport = frame_uses_path_transport(requested);
@@ -627,8 +657,7 @@ FramePlan make_frame_plan(FrameOptions requested, FrameAvailability const& avail
                                               ? std::clamp(target, 0.1F, 50.F)
                                               : 0.F;
     plan.effective.terrain_cell_proxies = requested.terrain_cell_proxies && !plan.path_transport;
-    plan.effective.mesh_light_sampling = plan.path_transport && requested.mesh_light_sampling && requested.reference_bounces >= 2U;
-    plan.effective.spectral_absorption = plan.path_transport && requested.spectral_absorption;
+    plan.effective.spectral_absorption = plan.path_transport && requested.participating_media && requested.spectral_absorption;
     plan.effective.direct_light_sampling = plan.path_transport ? requested.direct_light_sampling : scene::DirectLightSampling::Exhaustive;
     if (plan.path_transport) {
         using Limits = scene::RenderSettings;
@@ -645,6 +674,15 @@ FramePlan make_frame_plan(FrameOptions requested, FrameAvailability const& avail
     }
     plan.complex_path_transport = plan.path_transport && (availability.has_medium_interfaces || availability.has_complex_path_transport);
     plan.thin_path_transport = plan.path_transport && !plan.complex_path_transport && availability.has_thin_path_transport;
+    // Mesh proposals need a reflected continuation. A transmission or volume
+    // event can reach another eligible receiver only with a third path vertex.
+    bool const primary_reflection =
+        requested.diffuse_indirect != scene::DiffuseIndirect::Off || requested.specular_indirect != scene::SpecularIndirect::Off;
+    bool const later_receiver =
+        plan.effective.reference_bounces >= 3U && ((requested.transmission && (plan.complex_path_transport || plan.thin_path_transport)) ||
+                                                   (requested.participating_media && plan.complex_path_transport));
+    plan.effective.mesh_light_sampling = plan.path_transport && requested.mesh_light_sampling && plan.effective.reference_bounces >= 2U &&
+                                         (primary_reflection || later_receiver);
     plan.effective.light_trial = AnalyticLightTrial::None;
     plan.effective.secondary = {};
     bool const all_hits = plan.path_transport && requested.output == Output::Lighting && !plan.complex_path_transport &&
@@ -663,26 +701,34 @@ FramePlan make_frame_plan(FrameOptions requested, FrameAvailability const& avail
     plan.raster_path_primary =
         plan.path_transport && !availability.has_medium_interfaces &&
         (availability.has_nontriangles || (requested.output != Output::PathReference && !requested.software_primary));
-    plan.effective.reproject_light_proposals = requested.reproject_light_proposals && plan.raster_path_primary &&
-                                               requested.output == Output::Lighting && !plan.complex_path_transport &&
-                                               !plan.thin_path_transport && !availability.has_nontriangles &&
-                                               plan.effective.direct_light_sampling == scene::DirectLightSampling::ReservoirReuse;
+    plan.effective.reproject_light_proposals =
+        requested.reproject_light_proposals && plan.raster_path_primary && plan.analytic_lighting_enabled() &&
+        requested.output == Output::Lighting && !plan.complex_path_transport && !plan.thin_path_transport &&
+        !availability.has_nontriangles && plan.effective.direct_light_sampling == scene::DirectLightSampling::ReservoirReuse;
     plan.published = Product::RasterScene;
     bool const ray_ready = availability.ray_scene != RaySceneStatus::Unavailable;
     if (ray_ready) {
         plan.published = plan.published | Product::RayScene;
     }
 
-    auto const       output = requested.output;
+    auto const output = requested.output;
+    bool const direct = plan.analytic_lighting_enabled();
+    if (!plan.path_transport && uses_lighting(requested) && !direct)
+        plan.effective.technique = Technique::Off;
     FrameNeeds const needs{
         .lighting = !plan.path_transport && uses_lighting(requested),
-        .visibility = !plan.path_transport && uses_visibility(requested),
+        .visibility = !plan.path_transport && uses_visibility(requested) && (direct || output == Output::Visibility),
         // Preserve the request for diagnostics even when path transport owns visibility.
         .occlusion = uses_occlusion(requested),
         .reflections = uses_reflections(requested),
         .probes = uses_probes(requested),
     };
     choose_providers(plan, needs, availability, ray_ready);
+    if (plan.path_transport) {
+        // Paths own continuation sampling. Only lobe eligibility crosses this boundary.
+        plan.effective.diffuse_indirect =
+            requested.diffuse_indirect == scene::DiffuseIndirect::Off ? scene::DiffuseIndirect::Off : scene::DiffuseIndirect::Environment;
+    }
     bool const reflection_rays = scene::traces_specular(plan.effective.specular_indirect);
     if (!plan.uses_probes && !reflection_rays) {
         plan.effective.indirect_ray_budget = 0;
@@ -737,7 +783,7 @@ FramePlan make_frame_plan(FrameOptions requested, FrameAvailability const& avail
         bool const specular = requested.specular_view();
         bool const supported =
             plan.available() && needs.lighting && output == Output::Lighting &&
-            (specular ? availability.specular_response_supported
+            (specular ? availability.specular_response_supported && plan.effective.specular_indirect != scene::SpecularIndirect::Off
                       : availability.screen_diffuse_supported && plan.effective.diffuse_indirect != scene::DiffuseIndirect::Off);
         plan.effective.eye_adaptation = false;
         plan.composite_radiance = supported;
@@ -833,7 +879,7 @@ FramePlan make_frame_plan(FrameOptions requested, FrameAvailability const& avail
     if (needs.reflections && plan.effective.has_reflections()) {
         auto inputs = Product::CameraDepth | Product::SurfaceNormals | Product::GeometricNormals;
         if (plan.effective.specular_indirect != scene::SpecularIndirect::RayTraced) {
-            inputs = inputs | Product::Lighting;
+            inputs = inputs | (plan.effective.separate_reflection_source() ? Product::ReflectionSource : Product::Lighting);
         }
         if (scene::traces_specular(plan.effective.specular_indirect)) {
             inputs = inputs | Product::RayScene;
@@ -914,9 +960,16 @@ FramePlan make_frame_plan(FrameOptions requested, FrameAvailability const& avail
     }
     if (availability.procedural_sky) {
         using enum Stage;
+        auto const& frame = plan.effective;
+        bool const  illumination = frame.environment_lighting && (frame.diffuse_indirect != scene::DiffuseIndirect::Off ||
+                                                                  frame.specular_indirect != scene::SpecularIndirect::Off ||
+                                                                  frame.transmission || frame.participating_media);
         for (auto consumer : {Probes, Sky, Lighting, Reflections, Reference, Composition, ViewLayers}) {
-            auto& input_pass = pass(plan, consumer);
-            if (!input_pass.required)
+            auto&      input_pass = pass(plan, consumer);
+            bool const background = (consumer == Sky || consumer == Reference) && plan.effective.visible_background;
+            if (!input_pass.required || (!background && !illumination) ||
+                (consumer == Composition && !frame.needs_specular_response() && !frame.uses_screen_diffuse() && !frame.diffuse_view()) ||
+                (consumer == Reflections && !scene::traces_specular(frame.specular_indirect)))
                 continue;
             input_pass.reads = input_pass.reads | Product::SkyRadiance;
             schedule(plan, Stage::Atmosphere, Product::RasterScene, Product::SkyRadiance);
@@ -1002,7 +1055,8 @@ bool same_temporal_lighting_inputs(FrameOptions const& left, FrameOptions const&
     // Exposure remains a display input. Reflections are composed before temporal reconstruction.
     bool const filtered =
         left.technique == Technique::Filtered || left.technique == Technique::ContactHardening || left.technique == Technique::Hybrid;
-    return left.technique == right.technique && left.directional_shadow_pages == right.directional_shadow_pages &&
+    return left.contribution_mask() == right.contribution_mask() && left.technique == right.technique &&
+           left.directional_shadow_pages == right.directional_shadow_pages &&
            (!filtered || left.shadow_filter_scale == right.shadow_filter_scale) &&
            (left.technique != Technique::Hybrid || left.hybrid_shadow_distance_m == right.hybrid_shadow_distance_m) &&
            left.software_primary == right.software_primary && left.visibility_buffer == right.visibility_buffer &&
@@ -1064,6 +1118,8 @@ std::wstring_view provider_label(FrameProvider const provider) {
             return L"Software ray-traced reflections";
         case Provider::RasterMaterial:
             return L"Raster material";
+        case Provider::SpecularIndirectOff:
+            return L"Specular indirect off";
         case Provider::EnvironmentSpecular:
             return L"Environment specular";
         case Provider::EnvironmentDiffuse:
@@ -1103,13 +1159,15 @@ std::vector<FrameFallback> FramePlan::fallback_reasons() const {
     if (requested.software_primary && requested.visibility_buffer && requested.output != Output::PathReference)
         add(ConflictingPrimary);
     if (path_transport) {
+        if (requested.output == Output::PathReference && requested.contribution_mask() != 0U)
+            add(ReferenceContributions);
         if (requested.ambient_occlusion || requested.has_reflections() ||
             requested.diffuse_indirect != scene::DiffuseIndirect::Environment || requested.technique != Technique::Hard)
             add(PathOwnsLighting);
         if (requested.reference_denoise && !effective.reference_denoise)
             add(ReferenceDenoiseBypassed);
         if (requested.mesh_light_sampling && !effective.mesh_light_sampling)
-            add(MeshLightBounceLimit);
+            add(effective.reference_bounces < 2U ? MeshLightBounceLimit : MeshLightNoReceiver);
     }
     // A coordinated request can lose both providers. The per-provider
     // fallback carries the probe reason in that case.
@@ -1175,10 +1233,14 @@ std::wstring_view fallback_label(FrameFallback const fallback_reason) {
             return L"Specular response is unavailable, retaining the environment";
         case FrameFallback::ConflictingPrimary:
             return L"Only one primary visibility method is supported. Software rays take priority.";
+        case FrameFallback::ReferenceContributions:
+            return L"Path Reference enables all transport contributions.";
         case FrameFallback::PathOwnsLighting:
             return L"Path transport replaces composable shadow, AO and indirect lighting methods.";
         case FrameFallback::ReferenceDenoiseBypassed:
             return L"Path Reference displays unfiltered radiance.";
+        case FrameFallback::MeshLightNoReceiver:
+            return L"No enabled path can sample emissive geometry at this bounce limit.";
         case FrameFallback::MeshLightBounceLimit:
             return L"Mesh light sampling needs at least two bounces.";
         case FrameFallback::RasterCullingRequired:

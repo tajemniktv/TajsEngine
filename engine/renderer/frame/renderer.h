@@ -166,7 +166,7 @@ private:
                       std::span<OverlayTriangle const> overlay, bool allow_sky_reuse);
     void draw_sky(ID3D12GraphicsCommandList& list, DirectX::XMMATRIX const& centered_inverse_projection) const;
     void draw_reflections(ID3D12GraphicsCommandList& list, DirectX::XMMATRIX const& view_projection, FrameProvider provider,
-                          bool instrument, bool preserve, bool secondary) const;
+                          bool instrument, bool preserve, bool secondary, bool separate_source) const;
     void draw_material_preview(ID3D12GraphicsCommandList& list, FrameOptions const& options) const;
     void compose_radiance(ID3D12GraphicsCommandList& list, FramePlan const& plan) const;
     void draw_view_layers(ID3D12GraphicsCommandList& list, FrameOptions const& options, DirectX::XMMATRIX const& camera_view) const;

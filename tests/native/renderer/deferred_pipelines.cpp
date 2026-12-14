@@ -42,7 +42,7 @@ TEST(RendererDeferredPipelinesGpu, SwitchCancelAndRetry) {
     auto             world = test::world();
     world.sections.push_back(test::section(1));
     auto const camera = world.camera;
-    static_cast<void>(original->set_world(world, false));
+    static_cast<void>(test::publish(*original, world, false));
 
     std::promise<void> release;
     // Keep pipeline work queued through the Pending assertions. On failure,
@@ -55,7 +55,7 @@ TEST(RendererDeferredPipelinesGpu, SwitchCancelAndRetry) {
     original.reset();
 
     renderer::Renderer replacement(device, directory.path(), resources);
-    static_cast<void>(replacement.set_world(world, false));
+    static_cast<void>(test::publish(replacement, world, false));
     replacement.resize(64, 48);
     EXPECT_EQ(replacement.poll_pipelines(camera, lighting).state, PipelineState::Pending);
     release.set_value();

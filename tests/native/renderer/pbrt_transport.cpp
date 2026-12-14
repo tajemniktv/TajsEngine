@@ -262,6 +262,54 @@ void fiber_lighting(renderer::Renderer& viewer) {
     expect(sampled, expected, .02, "Fiber continuation in a white environment must match its directional albedo");
 }
 
+void first_receiver(renderer::Renderer& viewer) {
+    auto world = base_world();
+    world.environment.strength = 0;
+    world.lights.front().properties.intensity = 1;
+    assets::SurfaceMaterial patch;
+    patch.base_color = {.5F, .25F, .125F};
+    patch.emission = {.125F, .25F, .5F};
+    world.sections = {slab_face(1, 0, false, patch)};
+    static_cast<void>(test::publish(viewer, world, true));
+
+    renderer::FrameOptions frame;
+    frame.path_transport = true;
+    frame.reference_bounces = 1;
+    frame.reference_samples = 1;
+    auto const sample = [&] {
+        viewer.draw(world.camera, frame);
+        auto const& plan = viewer.frame_plan();
+        require(plan.path_transport && plan.executes(renderer::Stage::Reference),
+                "Changing the first receiver response must restart a saturated path history.");
+        return mean(viewer.capture_linear(frame.output));
+    };
+    for (bool software : {true, false}) {
+        frame.software_primary = software;
+        auto const full = sample();
+        require(viewer.frame_plan().raster_path_primary == !software, "Both path primary estimators must be exercised.");
+        frame.direct_specular = false;
+        frame.surface_emission = false;
+        auto const diffuse = sample();
+        frame.direct_diffuse = false;
+        frame.direct_specular = true;
+        auto const glossy = sample();
+        frame.direct_specular = false;
+        frame.surface_emission = true;
+        auto const emitted = sample();
+        expect(emitted, {.125, .25, .5}, .00001, "Emission is independent of analytic lobes");
+        for (unsigned c = 0; c < 3; ++c) {
+            require(diffuse[c] > 0 && glossy[c] > 0, "Both direct lobes must contribute.");
+            EXPECT_NEAR(full[c], diffuse[c] + glossy[c] + emitted[c], .00001);
+        }
+        frame.surface_emission = false;
+        expect(sample(), {}, .000001, "All first-hit sources disabled");
+        frame.output = renderer::Output::PathReference;
+        expect(sample(), full, .0001, "Reference transport must ignore the interactive contribution mask");
+        frame.output = renderer::Output::Lighting;
+        frame.direct_diffuse = frame.direct_specular = frame.surface_emission = true;
+    }
+}
+
 void boundaries(renderer::Renderer& viewer) {
     auto world = base_world();
     world.environment.encoded = white_environment();
@@ -294,6 +342,21 @@ void boundaries(renderer::Renderer& viewer) {
         wanted[c] = 10 / pi * std::exp(-4 * std::array{.2, .4, .7}[c]);
     expect(reference(viewer, world), wanted, .0001,
            "Surface next-event shadows must traverse null boundaries and apply both camera and light Beer paths");
+    renderer::FrameOptions frame;
+    frame.path_transport = frame.software_primary = true;
+    frame.reference_samples = frame.reference_bounces = 1;
+    frame.transmission = false;
+    frame.technique = renderer::Technique::Off;
+    viewer.draw(world.camera, frame);
+    expect(mean(viewer.capture_linear()), wanted, .0001, "Disabling transmission and shadows must preserve both Beer segments");
+    frame.participating_media = false;
+    viewer.draw(world.camera, frame);
+    expect(mean(viewer.capture_linear()), {10 / pi, 10 / pi, 10 / pi}, .0001,
+           "Vacuum must ignore null boundaries on the camera and direct connection");
+    frame.output = renderer::Output::PathReference;
+    viewer.draw(world.camera, frame);
+    expect(mean(viewer.capture_linear(frame.output)), wanted, .0001, "Reference must restore the two absorbing segments");
+
     // Visibility clipping removes surfaces, not the underlying medium field.
     world = base_world();
     world.camera.projection_kind = scene::CameraProjection::Perspective;
@@ -536,6 +599,7 @@ TEST(RendererPbrtTransportGpu, Contracts) {
     interface_math(device, tajs::test::shader_assets());
     renderer::Renderer viewer(device, tajs::test::shader_assets());
     viewer.resize(extent, extent);
+    first_receiver(viewer);
     fiber_lighting(viewer);
     boundaries(viewer);
     scattering(viewer);

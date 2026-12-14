@@ -83,6 +83,7 @@ void verify_modes(renderer::Renderer& renderer) {
     frame.output = renderer::Output::Lighting;
     frame.software_primary = false;
     frame.path_transport = true;
+    frame.surface_emission = false; // Unlit base color remains visible for either first-hit provider.
     frame.reference_bounces = 1;
     frame.reference_samples = 2;
     renderer.draw(world.camera, frame);
@@ -250,6 +251,20 @@ void verify_interactions(renderer::Renderer& viewer) {
     sheet.material.attenuation_color = {0, .5F, 1};
     check(renderer::Output::Lighting, {0, .25F * inv_pi, inv_pi});
 
+    // Transmitted direct light has a separate owner even with both reflected
+    // lobes disabled. Its material absorption survives turning off media.
+    static_cast<void>(test::publish(viewer, world, true));
+    renderer::FrameOptions controls;
+    controls.technique = renderer::Technique::Off;
+    controls.direct_diffuse = controls.direct_specular = controls.participating_media = false;
+    controls.diffuse_indirect = scene::DiffuseIndirect::Off;
+    controls.specular_indirect = scene::SpecularIndirect::Off;
+    viewer.draw(world.camera, controls);
+    EXPECT_NEAR(viewer.capture_linear().pixels[center * 4U + 2U], inv_pi, .0005F);
+    controls.transmission = false;
+    viewer.draw(world.camera, controls);
+    EXPECT_EQ(viewer.capture_linear().pixels[center * 4U + 2U], 0.F);
+
     // Supplied tangent points along Y, while the UV derivative points along X.
     // One missing vertex must not discard the entire interpolated tangent.
     mesh = std::make_shared<assets::MeshAsset>(*mesh);
@@ -261,6 +276,58 @@ void verify_interactions(renderer::Renderer& viewer) {
     normal->encoded = platform::encode_pfm({.width = 1U, .height = 1U, .pixels = {.8F, .5F, .9F, 1.F}});
     sheet.material.normal_texture.image = normal;
     check(renderer::Output::Normals, {0, .6F, -.8F});
+
+    sheet.material.normal_texture = {};
+    sheet.material.diffuse_transmission = 0;
+    sheet.material.thickness_m = 0;
+    sheet.material.specular_factor = 1;
+    sheet.material.emission = {.25F, .125F, .0625F};
+    world.environment.strength = 1;
+    light.properties.direction = {0, 0, -1};
+    static_cast<void>(test::publish(viewer, world, true));
+    for (auto primary : {FrameProvider::CameraSurfaces, FrameProvider::VisibilityBufferSurfaces, FrameProvider::SoftwarePrimary}) {
+        SCOPED_TRACE(static_cast<int>(primary));
+        auto frame = controls;
+        frame.ambient_occlusion = false;
+        frame.visibility_buffer = primary == FrameProvider::VisibilityBufferSurfaces;
+        frame.software_primary = primary == FrameProvider::SoftwarePrimary;
+        auto sample = [&] {
+            viewer.draw(world.camera, frame);
+            auto const image = viewer.capture_linear();
+            EXPECT_EQ(viewer.frame_plan().primary.effective, primary);
+            return std::array{image.pixels[center * 4U], image.pixels[0]};
+        };
+        auto const emission = sample();
+        EXPECT_NEAR(emission[0], .25F, .0001F);
+        EXPECT_GT(emission[1], 0.F);
+        frame.surface_emission = false;
+        frame.direct_diffuse = true;
+        auto const diffuse = sample()[0];
+        frame.direct_diffuse = false;
+        frame.direct_specular = true;
+        auto const specular = sample()[0];
+        frame.direct_specular = false;
+        frame.diffuse_indirect = scene::DiffuseIndirect::Environment;
+        auto const indirect_diffuse = sample()[0];
+        frame.diffuse_indirect = scene::DiffuseIndirect::Off;
+        frame.specular_indirect = scene::SpecularIndirect::Environment;
+        auto const indirect_specular = sample()[0];
+        for (auto energy : {diffuse, specular, indirect_diffuse, indirect_specular})
+            EXPECT_GT(energy, 0.F);
+        frame.surface_emission = frame.direct_diffuse = frame.direct_specular = true;
+        frame.diffuse_indirect = scene::DiffuseIndirect::Environment;
+        auto const total = emission[0] + diffuse + specular + indirect_diffuse + indirect_specular;
+        EXPECT_NEAR(sample()[0], total, .0005F);
+        frame.environment_lighting = false;
+        auto const background = sample();
+        EXPECT_EQ(background[1], emission[1]);
+        EXPECT_NEAR(background[0], emission[0] + diffuse + specular, .0005F);
+        frame.visible_background = false;
+        frame.environment_lighting = true;
+        auto const illumination = sample();
+        EXPECT_EQ(illumination[1], 0.F);
+        EXPECT_NEAR(illumination[0], total, .0005F);
+    }
 }
 } // namespace
 

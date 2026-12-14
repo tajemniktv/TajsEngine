@@ -125,6 +125,20 @@ void verify_screen_transmission(renderer::Renderer& renderer) {
     require_color(renderer, {0.2F, 0.6F, 0.9F},
                   "A matched-index lossless slab must transmit opaque scene radiance without double-counting the environment.");
     require(renderer.capture_surface_ids().pixels[center] == 2, "A refractive surface remains selectable independently of its background.");
+
+    world.sections = {glass};
+    world.environment.strength = 1;
+    world.lights.front().properties.intensity = 0;
+    frame.diffuse_indirect = scene::DiffuseIndirect::Off;
+    frame.specular_indirect = scene::SpecularIndirect::Off;
+    frame.visible_background = false;
+    static_cast<void>(test::publish(renderer, world, false));
+    renderer.draw(world.camera, frame);
+    require_color(renderer, {.185F, .205F, .24F}, "A hidden sky can still illuminate a transmitted direction.");
+    frame.visible_background = true;
+    frame.environment_lighting = false;
+    renderer.draw(world.camera, frame);
+    require_color(renderer, {0, 0, 0}, "Visible sky cannot supply disabled environment illumination through glass.");
 }
 
 void verify_closed_transmission(renderer::Renderer& renderer) {
@@ -316,6 +330,22 @@ void verify_fogged_transmission(renderer::Renderer& renderer) {
         expected[channel] = std::exp(-density * 5) * emission[channel] + 0.96F * std::exp(-density * 6) * background[channel];
     }
     require_color(renderer, expected, "Fog must attenuate refractive surface emission and the sampled backdrop exactly once each.");
+
+    renderer::FrameOptions frame;
+    frame.participating_media = false;
+    frame.diffuse_indirect = scene::DiffuseIndirect::Off;
+    frame.specular_indirect = scene::SpecularIndirect::Off;
+    renderer.draw(world.camera, frame);
+    for (unsigned channel = 0; channel < expected.size(); ++channel)
+        expected[channel] = emission[channel] + 0.96F * background[channel];
+    require_color(renderer, expected, "Transmission keeps its Fresnel weight with fog and indirect reflection disabled.");
+    frame.transmission = false;
+    renderer.draw(world.camera, frame);
+    require_color(renderer, emission, "Closing the transmission channel must leave only surface emission.");
+    require(renderer.capture_surface_ids().pixels[center] == 2, "Transmission cannot change surface ownership.");
+    frame.surface_emission = false;
+    renderer.draw(world.camera, frame);
+    require_color(renderer, {0, 0, 0}, "A covered layer cannot leak the opaque scene when transmission and emission are disabled.");
 }
 } // namespace
 

@@ -130,7 +130,8 @@ public float3 ray_base_emission(RayHit hit)
     return material_base_emission(source.emission_cutoff.rgb, source.emissive_sided.x, hit_coordinates(hit));
 }
 
-public RaySurfaceMaterial ray_surface_material(RayHit hit, float3 view, bool omit_detail_normal = false)
+public RaySurfaceMaterial ray_surface_material(RayHit hit, float3 view, bool omit_detail_normal = false,
+        bool include_emission = true)
 {
     const RayGpuMaterial source = ray_materials[hit.instance];
     RaySurfaceMaterial material;
@@ -165,7 +166,7 @@ public RaySurfaceMaterial ray_surface_material(RayHit hit, float3 view, bool omi
     material.pbr = evaluate_layers(source.layers, color, factors.x, factors.y, normal, coat_normal,
             coordinates, hit.instance, ray_surface_frame(hit, normal, tangent_binding, true));
     material.ao = material_occlusion(source.material_factors.w, source.textures.w, coordinates);
-    material.emission = pbr_emission(material.pbr, ray_base_emission(hit), view);
+    material.emission = pbr_emission(material.pbr, include_emission ? ray_base_emission(hit) : float3(0.0), view);
     return material;
 }
 
@@ -173,10 +174,11 @@ public float3 ray_surface_direct(RayHit hit, RaySurfaceMaterial material, float3
         uint coverage_seed = 0u, bool shadows = true)
 {
     float3 result = 0.0;
-    if (material.pbr.unlit)
+    if (material.pbr.unlit || !analytic_lighting_enabled())
     {
         return result;
     }
+    const SurfaceLobes enabled = {direct_diffuse_enabled(), direct_specular_enabled(), transmission_enabled()};
     LightIterator iterator = light_iterator(hit.position);
     uint index;
     [loop] while (next_light(iterator, index))
@@ -189,7 +191,7 @@ public float3 ray_surface_direct(RayHit hit, RaySurfaceMaterial material, float3
             continue;
         }
         float3 diffuse;
-        const float3 response = pbr_composable_direct(material.pbr, material.geometric_normal, view, direction, diffuse);
+        const float3 response = pbr_composable_direct(material.pbr, material.geometric_normal, view, direction, enabled, diffuse);
         if (!any(response > 0.0))
         {
             continue;

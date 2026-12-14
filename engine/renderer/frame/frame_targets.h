@@ -33,7 +33,7 @@ struct FrameTargets {
         blended_refraction_depth_;
 
     Microsoft::WRL::ComPtr<ID3D12Resource> visibility_buffer_;
-    Microsoft::WRL::ComPtr<ID3D12Resource> screen_diffuse_response_, specular_response_;
+    Microsoft::WRL::ComPtr<ID3D12Resource> screen_diffuse_response_, specular_response_, reflection_source_;
     Microsoft::WRL::ComPtr<ID3D12Resource> hudless_preview_, overlay_preview_;
 
     bool resize(unsigned width, unsigned height, unsigned display_width = 0, unsigned display_height = 0);
@@ -43,13 +43,14 @@ struct FrameTargets {
     Microsoft::WRL::ComPtr<ID3D12Resource> receiver_lights_;
     [[nodiscard]] bool prepare_receiver_lights();
     [[nodiscard]] bool prepare_screen_diffuse();
-    [[nodiscard]] bool prepare_specular_response();
+    [[nodiscard]] bool prepare_specular_response(bool separate_source);
     void prepare_composition(bool view_layers, bool refractive_layers, bool blended_refraction);
 
 private:
     bool pass_views_ready_ = false;
     void prepare_presentation();
     void retire(Microsoft::WRL::ComPtr<ID3D12Resource>& target);
-    bool prepare_response(Microsoft::WRL::ComPtr<ID3D12Resource>& response, unsigned rtv, unsigned srv, wchar_t const* name);
+    bool prepare_attachment(Microsoft::WRL::ComPtr<ID3D12Resource>& target, unsigned rtv, unsigned srv, DXGI_FORMAT format,
+                            wchar_t const* name);
 };
 } // namespace tajs::renderer

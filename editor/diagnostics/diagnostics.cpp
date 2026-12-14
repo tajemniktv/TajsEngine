@@ -98,6 +98,13 @@ std::string frame_settings(renderer::FrameOptions const& frame) {
     using document_json::Json;
     Json settings{{"technique", static_cast<unsigned>(frame.technique)},
                   {"output", static_cast<unsigned>(frame.output)},
+                  {"surface_emission", frame.surface_emission},
+                  {"direct_diffuse", frame.direct_diffuse},
+                  {"direct_specular", frame.direct_specular},
+                  {"environment_lighting", frame.environment_lighting},
+                  {"visible_background", frame.visible_background},
+                  {"transmission", frame.transmission},
+                  {"participating_media", frame.participating_media},
                   {"ambient_occlusion", frame.ambient_occlusion},
                   {"ray_ambient_occlusion", frame.ray_ambient_occlusion},
                   {"specular_indirect", scene::specular_indirect_names.at(static_cast<unsigned>(frame.specular_indirect))},

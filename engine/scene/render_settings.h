@@ -23,10 +23,13 @@ inline constexpr std::array<std::string_view, 4> direct_light_sampling_names{"ex
                                                                              "spatial_reservoir"};
 enum class ShadowMethod { Hard, Filtered, ContactHardening, RayTraced, Off, Hybrid };
 enum class AmbientOcclusionMethod { ScreenSpace, RayTraced };
-enum class SpecularIndirect { Environment, ScreenSpace, Hybrid, RayTraced };
-inline constexpr std::array<std::string_view, 4> specular_indirect_names{"environment", "screen_space", "hybrid", "ray_traced"};
+enum class SpecularIndirect { Environment, ScreenSpace, Hybrid, RayTraced, Off };
+inline constexpr std::array<std::string_view, 5> specular_indirect_names{"environment", "screen_space", "hybrid", "ray_traced", "off"};
 [[nodiscard]] constexpr bool traces_specular(SpecularIndirect method) {
     return method == SpecularIndirect::Hybrid || method == SpecularIndirect::RayTraced;
+}
+[[nodiscard]] constexpr bool uses_scene_reflections(SpecularIndirect method) {
+    return method == SpecularIndirect::ScreenSpace || traces_specular(method);
 }
 enum class DiffuseIndirect { Environment, Probes, Off, ScreenSpace, Coordinated };
 inline constexpr std::array<std::string_view, 5> diffuse_indirect_names{"environment", "probes", "off", "screen_space", "coordinated"};
@@ -40,6 +43,9 @@ inline constexpr std::array<std::string_view, 5> diffuse_indirect_names{"environ
 // A nonzero budget smaller than a whole probe cannot admit any probe queries.
 inline constexpr unsigned rays_per_probe_update = 6U * 8U;
 [[nodiscard]] constexpr bool admits_probe_update(unsigned ray_budget) { return !ray_budget || ray_budget >= rays_per_probe_update; }
+[[nodiscard]] constexpr bool has_analytic_receiver(bool diffuse, bool specular, bool transmission, bool back_transmission) {
+    return diffuse || specular || (transmission && back_transmission);
+}
 [[nodiscard]] constexpr bool lighting_uses_rays(ShadowMethod shadows, DiffuseIndirect diffuse, SpecularIndirect specular,
                                                 bool ray_occlusion, unsigned ray_budget) {
     bool const admitted = uses_diffuse_probes(diffuse) && admits_probe_update(ray_budget);
@@ -115,6 +121,13 @@ struct RenderSettings {
     unsigned               material_mip_upload_kib = 0;
     bool                   gpu_particle_instances = false;
     LightingTransport      lighting_transport = LightingTransport::Composable;
+    bool                   surface_emission = true;
+    bool                   direct_diffuse = true;
+    bool                   direct_specular = true;
+    bool                   environment_lighting = true;
+    bool                   visible_background = true;
+    bool                   transmission = true;
+    bool                   participating_media = true;
     ShadowMethod           shadow_method = ShadowMethod::Hard;
     float                  shadow_filter_scale = 1;
     float                  hybrid_shadow_distance_m = default_hybrid_shadow_distance_m;
@@ -155,10 +168,11 @@ struct RenderSettings {
     float                  camera_far_m = Camera::far_clip;
 
     [[nodiscard]] CameraClipping camera_clipping() const { return {camera_near_m, camera_far_m}; }
+    [[nodiscard]] bool has_direct_receiver() const { return has_analytic_receiver(direct_diffuse, direct_specular, transmission, true); }
     [[nodiscard]] bool final_uses_rays() const {
         return lighting_transport == LightingTransport::Path || primary_visibility == PrimaryVisibility::SoftwareRay ||
-               lighting_uses_rays(shadow_method, diffuse_indirect, specular_indirect,
-                                  ao_enabled && ao_method == AmbientOcclusionMethod::RayTraced,
+               lighting_uses_rays(has_direct_receiver() ? shadow_method : ShadowMethod::Off, diffuse_indirect, specular_indirect,
+                                  environment_lighting && ao_enabled && ao_method == AmbientOcclusionMethod::RayTraced,
                                   indirect_work == RenderQuality::Custom ? indirect_ray_budget : 0U);
     }
     [[nodiscard]] RayBuildSettings ray_build() const {

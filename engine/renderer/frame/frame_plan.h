@@ -45,6 +45,7 @@ struct FrameAvailability {
     bool                    secondary_supported = true;
     bool                    procedural_sky = false;
     bool                    atmosphere_cached = false;
+    bool                    has_back_transmission = false;
 };
 
 #if __has_cpp_attribute(clang::flag_enum)
@@ -95,6 +96,7 @@ enum class FrameProduct : std::uint64_t {
     PreviousDepthPyramid = 1ULL << 38,
     PredictedDepth = 1ULL << 39,
     PresentationLayers = 1ULL << 40,
+    ReflectionSource = 1ULL << 41,
 };
 
 constexpr FrameProduct operator|(FrameProduct left, FrameProduct right) {
@@ -131,6 +133,7 @@ enum class FrameProvider {
     HybridReflections,
     RasterMaterial,
     EnvironmentSpecular,
+    SpecularIndirectOff,
     EnvironmentDiffuse,
     ScreenSpaceDiffuse,
     DiffuseProbes,
@@ -172,8 +175,10 @@ enum class FrameFallback {
     SpatialLightsUnsupported,
     ConflictingPrimary,
     PathOwnsLighting,
+    ReferenceContributions,
     ReferenceDenoiseBypassed,
     MeshLightBounceLimit,
+    MeshLightNoReceiver,
     RasterCullingRequired,
     DepthPyramidUnavailable,
     ShadowCullingUnavailable,
@@ -244,6 +249,11 @@ struct FramePlan {
 
     [[nodiscard]] FramePass const& pass(Stage stage) const { return passes[static_cast<unsigned>(stage)]; }
     [[nodiscard]] bool executes(Stage const stage) const { return pass(stage).execute; }
+    [[nodiscard]] bool analytic_lighting_enabled() const {
+        // Paths can evaluate dielectric transmission on an analytic connection.
+        // Composable lighting supports only the diffuse back-side approximation.
+        return effective.allows_analytic_lighting(availability.has_back_transmission || complex_path_transport || thin_path_transport);
+    }
     [[nodiscard]] bool available() const { return output_producer.effective != FrameProvider::Unavailable; }
     [[nodiscard]] char const* path_integrator() const {
         return complex_path_transport ? "optical_media" : thin_path_transport ? "thin_surface" : "opaque_vacuum";

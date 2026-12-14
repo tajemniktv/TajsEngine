@@ -52,6 +52,7 @@ bool FrameTargets::resize(unsigned width, unsigned height, unsigned display_widt
                                      visibility_buffer_.Get(),
                                      screen_diffuse_response_.Get(),
                                      specular_response_.Get(),
+                                     reflection_source_.Get(),
                                      receiver_lights_.Get(),
                                      hudless_preview_.Get(),
                                      overlay_preview_.Get()};
@@ -73,6 +74,7 @@ bool FrameTargets::resize(unsigned width, unsigned height, unsigned display_widt
     visibility_buffer_.Reset();
     screen_diffuse_response_.Reset();
     specular_response_.Reset();
+    reflection_source_.Reset();
     receiver_lights_.Reset();
     hudless_preview_.Reset();
     overlay_preview_.Reset();
@@ -99,6 +101,7 @@ bool FrameTargets::resize(unsigned width, unsigned height, unsigned display_widt
     null_primary.Format = receiver_list_format;
     device.CreateShaderResourceView(nullptr, &null_primary, srvs_.cpu(receiver_lights_srv));
     null_primary.Format = lighting_format;
+    device.CreateShaderResourceView(nullptr, &null_primary, srvs_.cpu(reflection_source_srv));
     device.CreateShaderResourceView(nullptr, &null_primary, srvs_.cpu(opaque_radiance_srv));
     device.CreateShaderResourceView(nullptr, &null_primary, srvs_.cpu(composited_radiance_srv));
     D3D12_DEPTH_STENCIL_VIEW_DESC depth_view{
@@ -166,7 +169,7 @@ void FrameTargets::prepare_passes(FramePlan const& plan) {
     constexpr auto radiance_clear = color_clear(lighting_format, empty_background);
     constexpr auto surface_clear = color_clear(scene_color_format, empty_background);
     color(produces(Product::Visibility), visibility_, 0U, {slot(Output::Visibility)}, occlusion_clear, L"Light visibility");
-    color(produces(Product::Lighting), lighting_, 1U, {slot(Output::Lighting), reflection_source_srv},
+    color(produces(Product::Lighting), lighting_, 1U, {slot(Output::Lighting), base_lighting_srv},
           color_clear(lighting_format, light_background), L"Scene-linear lighting");
     color(produces(Product::Occlusion), occlusion_, 3U, {slot(Output::Occlusion)}, occlusion_clear, L"Ambient occlusion");
     color(produces(Product::SurfaceNormals), normals_, 4U, {slot(Output::Normals), primary_normal_srv}, surface_clear,
@@ -192,6 +195,7 @@ void FrameTargets::prepare_passes(FramePlan const& plan) {
     };
     release_unused(produces(Product::ReceiverLights), receiver_lights_, receiver_lights_srv);
     release_unused(produces(Product::SpecularResponse), specular_response_, specular_response_srv);
+    release_unused(produces(Product::ReflectionSource), reflection_source_, reflection_source_srv);
     release_unused(produces(Product::ScreenDiffuseInputs) || captures_probe_diffuse(plan.effective), screen_diffuse_response_,
                    screen_diffuse_response_srv);
     release_unused(produces(Product::PrimitiveVisibility), visibility_buffer_, visibility_buffer_srv);
@@ -264,30 +268,34 @@ bool FrameTargets::prepare_receiver_lights() {
 }
 
 bool FrameTargets::prepare_screen_diffuse() {
-    return prepare_response(screen_diffuse_response_, screen_diffuse_response_rtv, screen_diffuse_response_srv,
-                            L"Screen-space diffuse receiver response");
+    return prepare_attachment(screen_diffuse_response_, screen_diffuse_response_rtv, screen_diffuse_response_srv, scene_color_format,
+                              L"Screen-space diffuse receiver response");
 }
 
-bool FrameTargets::prepare_specular_response() {
-    return prepare_response(specular_response_, specular_response_rtv, specular_response_srv, L"Specular receiver response");
+bool FrameTargets::prepare_specular_response(bool separate_source) {
+    return prepare_attachment(specular_response_, specular_response_rtv, specular_response_srv, scene_color_format,
+                              L"Specular receiver response") &&
+           (!separate_source || prepare_attachment(reflection_source_, reflection_source_rtv, reflection_source_srv, lighting_format,
+                                                   L"Screen reflection radiance including emission"));
 }
 
-bool FrameTargets::prepare_response(Microsoft::WRL::ComPtr<ID3D12Resource>& response, unsigned rtv, unsigned srv, wchar_t const* name) {
-    if (response) {
+bool FrameTargets::prepare_attachment(Microsoft::WRL::ComPtr<ID3D12Resource>& target, unsigned rtv, unsigned srv, DXGI_FORMAT format,
+                                      wchar_t const* name) {
+    if (target) {
         return true;
     }
-    constexpr auto clear = color_clear(scene_color_format, empty_background);
-    auto&          device = graphics_.native();
-    auto           description = view_depth_->GetDesc();
-    description.Format = scene_color_format;
+    auto const clear = color_clear(format, empty_background);
+    auto&      device = graphics_.native();
+    auto       description = view_depth_->GetDesc();
+    description.Format = format;
     description.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
-    response = graphics::create_optional_resource(graphics_, description, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, name,
-                                                  graphics::MemorySubsystem::FrameTargets, nullptr, &clear);
-    if (!response) {
+    target = graphics::create_optional_resource(graphics_, description, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, name,
+                                                graphics::MemorySubsystem::FrameTargets, nullptr, &clear);
+    if (!target) {
         return false;
     }
-    device.CreateRenderTargetView(response.Get(), nullptr, rtvs_.cpu(rtv));
-    shader_view(device, *response.Get(), scene_color_format, srvs_.cpu(srv));
+    device.CreateRenderTargetView(target.Get(), nullptr, rtvs_.cpu(rtv));
+    shader_view(device, *target.Get(), format, srvs_.cpu(srv));
     return true;
 }
 

@@ -171,7 +171,7 @@ private:
         std::array<Pipeline, 2> optical, opaque, thin, light_trial;
     };
     PathKernels generic_paths_, compressed_paths_;
-    using LightingSet = std::array<Pipeline, 4>;
+    using LightingSet = std::array<Pipeline, 8>;
     LightingSet                                 raster_lighting_, primary_lighting_, visibility_lighting_;
     Pipeline                                    screen_diffuse_composition_pipeline_;
     Microsoft::WRL::ComPtr<ID3D12PipelineState> shadow_pipeline_, local_shadow_pipeline_, preview_pipeline_, outline_pipeline_,

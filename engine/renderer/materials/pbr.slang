@@ -545,7 +545,8 @@ public struct PbrLobes
 
 // Each lobe owns its cosine factor. The coat can reflect light that the
 // substrate normal does not see. Transport adds the refractive interface BSDF.
-public PbrLobes pbr_evaluate_lobes(PbrSurface surface, float3 geometric, float3 view, float3 outgoing)
+public PbrLobes pbr_evaluate_lobes(PbrSurface surface, float3 geometric, float3 view, float3 outgoing,
+        bool diffuse = true, bool specular = true)
 {
     PbrLobes lobes =
     {};
@@ -561,22 +562,25 @@ public PbrLobes pbr_evaluate_lobes(PbrSurface surface, float3 geometric, float3 
     const float substrate_diffuse =(1.0 - surface.metallic) *(1.0 - surface.transmission);
     if (nv > 0.0 && nl != 0.0)
     {
-        const float3 diffuse_albedo =
-        nl > 0.0 ? surface.base_color *(1.0 - surface.diffuse_transmission) :
-        surface.diffuse_transmission_color * surface.diffuse_transmission;
-        const float interface_weight = pbr_diffuse_transmittance(surface, nv) *
-                (surface.specular_glossiness ? 1.0 : pbr_surface_transmittance(surface, abs(nl)));
-        lobes.diffuse =
-        diffuse_albedo *(substrate_diffuse * substrate_weight * interface_weight * abs(
-                        nl) / pbr_pi);
-        if (pbr_thin_scatter(surface) > 0.0)
+        if (diffuse)
         {
-            lobes.diffuse += pbr_scatter_albedo(surface, nl < 0.0) *
-                    (substrate_weight * interface_weight * abs(nl) / pbr_pi);
+            const float3 diffuse_albedo =
+            nl > 0.0 ? surface.base_color *(1.0 - surface.diffuse_transmission) :
+            surface.diffuse_transmission_color * surface.diffuse_transmission;
+            const float interface_weight = pbr_diffuse_transmittance(surface, nv) *
+                    (surface.specular_glossiness ? 1.0 : pbr_surface_transmittance(surface, abs(nl)));
+            lobes.diffuse =
+            diffuse_albedo *(substrate_diffuse * substrate_weight * interface_weight * abs(
+                            nl) / pbr_pi);
+            if (pbr_thin_scatter(surface) > 0.0)
+            {
+                lobes.diffuse += pbr_scatter_albedo(surface, nl < 0.0) *
+                        (substrate_weight * interface_weight * abs(nl) / pbr_pi);
+            }
         }
         const float3 half_sum = view + outgoing;
         const float half_squared = dot(half_sum, half_sum);
-        if (nl > 0.0 && half_squared > 1.0e-20)
+        if (specular && nl > 0.0 && half_squared > 1.0e-20)
         {
             const float3 h = half_sum * rsqrt(half_squared);
             const float nh = saturate(dot(surface.normal, h));
@@ -617,7 +621,7 @@ public PbrLobes pbr_evaluate_lobes(PbrSurface surface, float3 geometric, float3 
             }
         }
     }
-    if (surface.coat > 0.0)
+    if (specular && surface.coat > 0.0)
     {
         lobes.layers += surface.coat * ggx_reflection(float4(float3(pbr_dielectric_f0), 1.0),
                 pbr_roughness_alpha(surface.coat_roughness),
@@ -662,24 +666,37 @@ public float3 pbr_fiber_response(PbrSurface surface, float3 view, float3 outgoin
     return fiber_evaluate(pbr_fiber_context(surface, view), pbr_surface_local(surface, outgoing)).response;
 }
 
-public bool pbr_can_transmit_direct(PbrSurface surface)
+// Only the lit lobes are selected. Layer attenuation and the authored
+// energy split still apply when an individual contribution is hidden.
+public struct SurfaceLobes
 {
+    public bool diffuse;
+    public bool specular;
+    public bool transmission;
+};
+
+public bool pbr_can_transmit_direct(PbrSurface surface, SurfaceLobes enabled)
+{
+    if (surface.hair)
+        return enabled.specular;
     surface.scatter_volume = false;
-    return surface.hair || surface.diffuse_transmission > 0.0 || any(pbr_scatter_albedo(surface, true) > 0.0);
+    return enabled.transmission && (surface.diffuse_transmission > 0.0 || any(pbr_scatter_albedo(surface, true) > 0.0));
 }
 
 // Interactive hits approximate volumetric transmission by a slab. Paths
 // instead evaluate the boundary and integrate the traversed medium segment.
-public float3 pbr_composable_direct(PbrSurface surface, float3 geometric, float3 view, float3 outgoing, out float3 diffuse)
+public float3 pbr_composable_direct(PbrSurface surface, float3 geometric, float3 view, float3 outgoing,
+        SurfaceLobes enabled, out float3 diffuse)
 {
     diffuse = 0.0;
     if (surface.hair)
-        return pbr_fiber_response(surface, view, outgoing);
+        return enabled.specular ? pbr_fiber_response(surface, view, outgoing) : float3(0.0);
     const bool back = dot(geometric, outgoing) <= 0.0;
-    if (back && !pbr_can_transmit_direct(surface))
+    if (back ? !pbr_can_transmit_direct(surface, enabled) : !enabled.diffuse && !enabled.specular)
         return 0.0;
     surface.scatter_volume = false;
-    const PbrLobes lobes = pbr_evaluate_lobes(surface, geometric, view, outgoing);
+    const PbrLobes lobes = pbr_evaluate_lobes(surface, geometric, view, outgoing,
+            back ? enabled.transmission : enabled.diffuse, !back && enabled.specular);
     diffuse = lobes.diffuse;
     if (back)
         diffuse *= material_slab_attenuation(surface, outgoing);

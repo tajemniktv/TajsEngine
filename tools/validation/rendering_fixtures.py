@@ -18,6 +18,10 @@ FIXTURE_DIR = Path(__file__).resolve().parents[2] / "tests" / "fixtures" / "rend
 SOURCES = FIXTURE_DIR / "reference"
 SAMPLES = 256
 BOUNCES = 8
+CONTRIBUTION_SWITCHES = (
+    "surface_emission", "direct_diffuse", "direct_specular", "environment_lighting",
+    "visible_background", "transmission", "participating_media",
+)
 BLACK = (0, 0, 0)
 WHITE = (0.72, 0.72, 0.72)
 # Normal-incidence reflectance for the material fixture's eta=0.25 and k=3.
@@ -227,8 +231,10 @@ def run_fixture(name, args):
                 # Exercise project decoding and isolation on the same imported Scene.
                 # Interactive providers must never affect independent path samples.
                 if attempt == "replay":
-                    run("interactive_settings", "--project", project, "--set-render-setting", "diffuse_indirect",
-                        "coordinated", "--set-render-setting", "specular_indirect", "hybrid")
+                    settings = {key: "false" for key in CONTRIBUTION_SWITCHES}
+                    settings.update(shadow_method="off", diffuse_indirect="coordinated", specular_indirect="hybrid")
+                    edits = [arg for key, value in settings.items() for arg in ("--set-render-setting", key, value)]
+                    run("interactive_settings", "--project", project, *edits)
                 capture_dir = folder / attempt
                 report_path = capture_dir / "capture.json"
                 run(attempt, "--open", scene_path, "--capture-camera", camera_id, "--capture-dir", capture_dir,
@@ -242,6 +248,11 @@ def run_fixture(name, args):
                     expected = method if attempt == "replay" else "environment"
                     if frame[key] != {"requested": expected, "effective": None}:
                         raise ValueError(f"Incorrect reference provider for {key}: {frame[key]}")
+                contributions = frame["contributions"]
+                for key in (*CONTRIBUTION_SWITCHES, "shadows", "indirect_diffuse", "indirect_specular"):
+                    requested = attempt == "capture" or key in ("indirect_diffuse", "indirect_specular")
+                    if contributions["requested"][key] is not requested or contributions["effective"][key] is not True:
+                        raise ValueError(f"Incorrect reference contribution for {key}: {contributions}")
                 for stage in ("probes", "reflections", "composition", "ao", "shadow", "local_shadows"):
                     if frame["stages"][stage]["required"] or frame["stages"][stage]["executed"]:
                         raise ValueError(f"Path Reference scheduled {stage}")

@@ -162,9 +162,15 @@ float select_direct_light(float3 position, float3 normal, uint count, uint seed,
 float3 path_direct_lighting<let medium_transport : bool>(RayHit hit, RaySurfaceMaterial material, PathBoundary boundary,
         PathMedium incident_medium, PathMedium opposite_medium, PathMedium media[path_medium_capacity],
         uint medium_count, PathMedium background, float3 view, float bias, uint coverage_seed,
-        bool initial_segment, inout uint winner)
+        bool initial_segment, bool primary_leg, inout uint winner)
 {
     float3 result = 0.0;
+    // Only the camera receiver is decomposed. Light transported through
+    // a selected lobe retains the complete response of all later surfaces.
+    if (primary_leg && !analytic_lighting_enabled())
+        return 0.0;
+    const SurfaceLobes enabled = {!primary_leg || direct_diffuse_enabled(),
+            !primary_leg || direct_specular_enabled(), !primary_leg || transmission_enabled()};
     LightIterator iterator = light_iterator(hit.position);
 #if TAJS_LIGHT_TRIAL
     const uint mode = 1u;
@@ -202,7 +208,7 @@ float3 path_direct_lighting<let medium_transport : bool>(RayHit hit, RaySurfaceM
             continue;
         }
         const float3 response = path_evaluate_direct(material.pbr, boundary,
-                material.geometric_normal, view, outgoing);
+                material.geometric_normal, view, outgoing, enabled);
         if (!any(response > 0.0))
         {
             continue;
@@ -210,15 +216,16 @@ float3 path_direct_lighting<let medium_transport : bool>(RayHit hit, RaySurfaceM
         const float side = dot(material.geometric_normal, outgoing) >= 0.0 ? 1.0 : -1.0;
         const float3 origin = shadow_ray_origin(hit.position, material.geometric_normal, outgoing, bias);
         const float maximum = shadow_ray_maximum(distance, bias);
+        const bool shadows = composable_shadows_enabled() && light.shadows != 0u;
         if (!medium_transport || !path_complex_transport())
         {
             // Ordinary opaque scenes need only material-aware binary visibility,
             // not nearest-hit material evaluation and copied medium stacks.
-            if (light.shadows != 0u)
+            if (shadows)
             {
                 ray_counter_add(17u);
             }
-            if (light.shadows == 0u || !ray_shadowed(origin, outgoing, 0.0, maximum, coverage_seed ^ coverage_hash(index)))
+            if (!shadows || !ray_shadowed(origin, outgoing, 0.0, maximum, coverage_seed ^ coverage_hash(index)))
             {
                 result += response * incident;
             }
@@ -256,7 +263,7 @@ float3 path_direct_lighting<let medium_transport : bool>(RayHit hit, RaySurfaceM
         ray_counter_add(17u);
         result += response * incident * medium_light_connection(origin, outgoing, maximum,
                 connection_media, connection_count, connection_background,
-                light.shadows != 0u, coverage_seed ^ coverage_hash(index));
+                shadows, coverage_seed ^ coverage_hash(index));
     }
     return result * scale;
 }
@@ -270,7 +277,8 @@ float3 path_sample<let optical_surface : bool, let medium_transport : bool>(floa
     PathMedium media[path_medium_capacity] = {};
     uint medium_count = 0u;
     PathMedium background = path_air();
-    if (medium_transport)
+    const bool volumes = medium_transport && participating_media_enabled();
+    if (volumes)
     {
         background = path_homogeneous_medium(camera_medium_absorption.rgb,
                 camera_medium_scattering.rgb, camera_medium_absorption.w);
@@ -310,11 +318,11 @@ float3 path_sample<let optical_surface : bool, let medium_transport : bool>(floa
             const float2 query_range = primary_leg && (!medium_transport || !path_complex_transport()) ?
                     visible_range : float2(0.0, unbounded_light_distance);
             found = path_options.z != 0u && ray_nearest(origin, direction, query_range.x, query_range.y,
-                    hit, true, random_state, false, false, false,
+                    hit, true, random_state, false, !volumes, false,
                     primary_leg ? visible_range : float2(0.0, unbounded_light_distance));
             if (found)
             {
-                material = ray_surface_material(hit, -direction);
+                material = ray_surface_material(hit, -direction, false, !primary_leg || surface_emission_enabled());
             }
         }
         first_segment = false;
@@ -354,12 +362,14 @@ float3 path_sample<let optical_surface : bool, let medium_transport : bool>(floa
             inside = true;
         }
         PathMedium incident_medium = path_air();
-        if (medium_transport)
+        // The optical stack still carries IOR and material Beer attenuation
+        // in vacuum. Named media and free flight are independently optional.
+        if (volumes || (medium_transport && medium_count > 0u))
         {
             incident_medium = path_current_medium(media, medium_count, background);
             const float distance = found ? hit.distance : unbounded_light_distance;
-            const float3 extinction = path_medium_extinction(incident_medium);
-            if (any(incident_medium.scattering_albedo * extinction > 0.0))
+            const float3 extinction = volumes ? path_medium_extinction(incident_medium) : float3(0.0);
+            if (volumes && any(incident_medium.scattering_albedo * extinction > 0.0))
             {
                 const float channel_choice = color_channel < 0 ? path_random(random_state) : 0.0;
                 const float distance_choice = path_random(random_state);
@@ -416,7 +426,8 @@ float3 path_sample<let optical_surface : bool, let medium_transport : bool>(floa
         }
         if (!found)
         {
-            if (!medium_transport || medium_count == 0u || incident_medium.explicit_extinction)
+            const bool show_environment = primary_leg ? visible_background_enabled() : environment_lighting_enabled();
+            if (show_environment && (!medium_transport || medium_count == 0u || incident_medium.explicit_extinction))
             {
                 radiance += throughput * (primary_leg ? visible_environment_radiance(direction) : environment_radiance(direction));
             }
@@ -482,15 +493,20 @@ float3 path_sample<let optical_surface : bool, let medium_transport : bool>(floa
             material.pbr.transmission = 0.0;
         }
         radiance += throughput * path_direct_lighting<medium_transport>(hit, material, boundary, incident_medium, opposite_medium,
-                media, medium_count, background, view, bias, random_state, initial_segment, winner);
+                media, medium_count, background, view, bias, random_state, initial_segment, primary_leg, winner);
         if (bounce + 1u == bounce_limit)
         {
             break;
         }
+        const SurfaceLobes enabled = {!primary_leg || composable_diffuse_indirect_enabled(),
+                !primary_leg || specular_indirect_enabled(), !primary_leg || transmission_enabled()};
+        const bool reflection = enabled.diffuse || enabled.specular;
+        if (!reflection && !(enabled.transmission && optical_surface))
+            break;
         // Preserve the existing finite path integral: a sampled emitter
         // replaces a possible next surface hit, never an extra final bounce.
         // Transmission, fibers, and scattering media retain continuation.
-        const bool sample_mesh = mesh_light_count != 0u && !material.pbr.hair && !boundary.optical_only &&
+        const bool sample_mesh = reflection && mesh_light_count != 0u && !material.pbr.hair && !boundary.optical_only &&
                 boundary.fraction == 0.0 && (!medium_transport || !any(path_medium_extinction(incident_medium) > 0.0));
         if (sample_mesh)
         {
@@ -500,7 +516,7 @@ float3 path_sample<let optical_surface : bool, let medium_transport : bool>(floa
             xi.y = path_random(light_seed);
             xi.z = path_random(light_seed);
             radiance += throughput * mesh_direct_lighting(mesh_light_count, hit.position + bias * material.geometric_normal,
-                    material, boundary, view, xi, light_seed);
+                    material, boundary, view, xi, light_seed, enabled, !volumes);
         }
         float3 continuation, weight;
         bool refracts;
@@ -509,7 +525,7 @@ float3 path_sample<let optical_surface : bool, let medium_transport : bool>(floa
         const float sample_y = path_random(random_state);
         const float interface_event = boundary.fraction > 0.0 ? path_random(random_state) : 0.0;
         if (!path_scatter_surface(material.pbr, boundary, material.geometric_normal, view, choice,
-                float2(sample_x, sample_y), interface_event, continuation, weight, refracts, previous_reflection_pdf))
+                float2(sample_x, sample_y), interface_event, continuation, weight, refracts, previous_reflection_pdf, enabled))
         {
             break;
         }
@@ -563,7 +579,9 @@ float3 path_sample<let optical_surface : bool, let medium_transport : bool>(floa
         origin = hit.position + material.geometric_normal * (changes_side ? -bias : bias);
         direction = continuation;
     }
-    radiance = view_atmosphere(radiance, primary_origin, primary_direction, atmosphere_distance);
+    // A hidden camera miss has no sky pass, including its finite fog column.
+    if (atmosphere_distance >= 0.0 || visible_background_enabled())
+        radiance = view_atmosphere(radiance, primary_origin, primary_direction, atmosphere_distance);
     return all(isfinite(radiance)) ? max(radiance, 0.0) : float3(0.0);
 }
 
@@ -611,8 +629,8 @@ float4 trace_reference<let optical_surface : bool, let medium_transport : bool>(
     const float2 pixel_uv = (float2(pixel) + 0.5) / float2(width, height);
     const uint bounce_limit = clamp(path_options.y, 1u, path_max_bounces);
     const bool raster_primary = temporal_controls.y != 0.0 &&
-            (uint(camera_medium_scattering.w) & path_scene_medium_interfaces) == 0u &&
-            !any(camera_medium_absorption.rgb > 0.0) && !any(camera_medium_scattering.rgb > 0.0);
+            (!participating_media_enabled() || ((uint(camera_medium_scattering.w) & path_scene_medium_interfaces) == 0u &&
+             !any(camera_medium_absorption.rgb > 0.0) && !any(camera_medium_scattering.rgb > 0.0)));
     // History is RGBA32F. Integer row + 2 is exact for every eligible table.
     // Only the proposal ID can cross frames, and only while history is valid.
     const bool reuse = ((path_options.z >> 26u) & 3u) == 2u;

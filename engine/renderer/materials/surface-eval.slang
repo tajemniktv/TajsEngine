@@ -7,6 +7,13 @@ import materials.material_layers;
 import materials.bump_map;
 import materials.pbr;
 
+// Camera emission and light arriving at another receiver have independent
+// owners. Preserve the source when screen tracing needs a hidden emitter.
+public bool lighting_needs_emission()
+{
+    return surface_emission_enabled() || screen_diffuse_source_enabled() || separate_reflection_source();
+}
+
 public void require_coverage(Surface input, bool front_face)
 {
     if (material_is_null_interface(surface_layers(input)))
@@ -220,7 +227,8 @@ public float2 roughness_metallic(Surface input)
     return roughness_metallic(input, raster_derivatives(input));
 }
 
-public EvaluatedMaterial evaluate_material(Surface input, bool front_face, SurfaceDerivatives derivatives)
+public EvaluatedMaterial evaluate_material(Surface input, bool front_face, SurfaceDerivatives derivatives,
+        bool include_emission = true)
 {
     EvaluatedMaterial material;
     const GpuAdvancedMaterial advanced = advanced_materials[input.source_row];
@@ -231,7 +239,8 @@ public EvaluatedMaterial evaluate_material(Surface input, bool front_face, Surfa
     material.roughness = parameters.x;
     material.metallic = parameters.y;
     material.ao = material_occlusion(input.material_factors.w, input.textures.w, coordinates);
-    material.emission = material_base_emission(input.emission_cutoff.xyz, input.emissive_sided.x, coordinates);
+    material.emission = include_emission ?
+            material_base_emission(input.emission_cutoff.xyz, input.emissive_sided.x, coordinates) : float3(0.0);
     const float3 vertex_normal = material_bumped_normal(input, front_face, derivatives);
     material.normal = visible_material_normal(input, front_face, derivatives,
             layered_normal(input, vertex_normal, advanced, paint, derivatives));
@@ -250,7 +259,7 @@ public EvaluatedMaterial evaluate_material(Surface input, bool front_face, Surfa
     return material;
 }
 
-public EvaluatedMaterial evaluate_material(Surface input, bool front_face)
+public EvaluatedMaterial evaluate_material(Surface input, bool front_face, bool include_emission = true)
 {
-    return evaluate_material(input, front_face, raster_derivatives(input));
+    return evaluate_material(input, front_face, raster_derivatives(input), include_emission);
 }

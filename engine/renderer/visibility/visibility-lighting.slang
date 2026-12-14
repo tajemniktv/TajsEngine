@@ -27,7 +27,7 @@ LightingTargets ShadeVisibilityScreenDiffuse(float4 pixel : SV_Position)
     }
     // Coverage already selected this triangle. Evaluate its material directly
     // from the native vertex stream, retaining same-triangle quad gradients.
-    const EvaluatedMaterial material = evaluate_material(input.surface, front_face, derivatives);
+    const EvaluatedMaterial material = evaluate_material(input.surface, front_face, derivatives, lighting_needs_emission());
     const float3 geometric_normal = material_geometric_normal(input.surface, front_face, derivatives);
     const int3 texel = int3(int2(pixel.xy), 0);
     const float visibility = primary_visibility(texel, show_probe_diffuse);

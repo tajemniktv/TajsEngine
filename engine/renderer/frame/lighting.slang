@@ -26,7 +26,7 @@ LightingTargets ShadeScreenDiffuse(Surface input, bool front_face : SV_IsFrontFa
 {
     require_coverage(input, front_face);
     const int3 pixel = int3(int2(input.position.xy), 0);
-    const EvaluatedMaterial material = evaluate_material(input, front_face);
+    const EvaluatedMaterial material = evaluate_material(input, front_face, lighting_needs_emission());
     const float3 geometric_normal = material_geometric_normal(input, front_face);
     const float visibility = primary_visibility(pixel, show_probe_diffuse);
     const float openness = use_ambient_occlusion != 0u ? ambient_occlusion.Load(pixel).r : 1.0;

@@ -1,5 +1,6 @@
 module mesh_lights;
 
+import materials.pbr;
 import transport.path_data;
 import transport.ray_query;
 import transport.ray_surface;
@@ -77,7 +78,7 @@ public float continuation_emission_weight(uint count, RayHit hit, float3 directi
 }
 
 public float3 mesh_direct_lighting(uint count, float3 origin, RaySurfaceMaterial receiver, PathBoundary boundary,
-        float3 view, float3 sample_value, uint coverage_seed)
+        float3 view, float3 sample_value, uint coverage_seed, SurfaceLobes enabled, bool skip_null)
 {
     uint first = 0;
     uint end = count;
@@ -111,12 +112,15 @@ public float3 mesh_direct_lighting(uint count, float3 origin, RaySurfaceMaterial
     // coverage and null interfaces. A reversed shadow query would change the
     // integral for one-sided emitters and non-shadow-casting geometry.
     RayHit hit;
-    if (!ray_nearest(origin, direction, 0.0, distance * 1.001, hit, true, coverage_seed) ||
+    if (!ray_nearest(origin, direction, 0.0, distance * 1.001, hit, true, coverage_seed, false, skip_null) ||
             hit.instance != light.instance || hit.source_triangle != light.source_triangle)
     {
         return 0.0;
     }
-    const float3 response = path_evaluate_direct(receiver.pbr, boundary, receiver.geometric_normal, view, direction);
+    // This estimates the same first reflection as a BSDF ray reaching
+    // emission. Both estimators use the same masked numerator and full PDF.
+    const float3 response = path_evaluate_direct(receiver.pbr, boundary, receiver.geometric_normal,
+            view, direction, enabled);
     const float bsdf_pdf = path_reflection_pdf(receiver.pbr, boundary, view, direction);
     return response * ray_base_emission(hit) * (power_weight(light_pdf, bsdf_pdf) / light_pdf);
 }

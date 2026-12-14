@@ -101,6 +101,13 @@ void check_fog_background(renderer::Renderer& view, bool path) {
         EXPECT_NEAR(image.pixels[pixel + channel], std::lerp(zenith[channel], horizon, transmission), 0.001)
             << "Built-in background with fog, channel " << channel << ", path " << path;
     }
+    frame.output = renderer::Output::Lighting;
+    frame.path_transport = path;
+    frame.visible_background = false;
+    view.draw(world.camera, frame);
+    auto const hidden = view.capture_linear();
+    for (unsigned channel = 0; channel < 3; ++channel)
+        EXPECT_EQ(hidden.pixels[pixel + channel], 0.F) << "Hidden camera miss with height fog, path " << path;
 }
 
 void check_primary_provider_parity(renderer::Renderer& view, bool has_silhouette, bool authored_sky) {

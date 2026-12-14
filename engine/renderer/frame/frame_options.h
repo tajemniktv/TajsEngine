@@ -191,7 +191,30 @@ struct FrameOptions {
     // Host capability, independent of the authored frame generation request.
     bool presentation_supported = true;
 
-    [[nodiscard]] constexpr bool has_reflections() const { return specular_indirect != scene::SpecularIndirect::Environment; }
+    bool surface_emission = true;
+    bool direct_diffuse = true;
+    bool direct_specular = true;
+    bool environment_lighting = true;
+    bool visible_background = true;
+    bool transmission = true;
+    bool participating_media = true;
+
+    // Disabled terms are bits in frame_data.composable_controls. Bits 2..7
+    // are reserved for per-pass controls and do not belong in history keys.
+    [[nodiscard]] constexpr unsigned contribution_mask() const {
+        return (technique == Technique::Off ? 1U : 0U) | (diffuse_indirect == scene::DiffuseIndirect::Off ? 2U : 0U) |
+               (!direct_diffuse ? 1U << 8U : 0U) | (!direct_specular ? 1U << 9U : 0U) | (!surface_emission ? 1U << 10U : 0U) |
+               (specular_indirect == scene::SpecularIndirect::Off ? 1U << 11U : 0U) | (!environment_lighting ? 1U << 12U : 0U) |
+               (!visible_background ? 1U << 13U : 0U) | (!transmission ? 1U << 14U : 0U) | (!participating_media ? 1U << 15U : 0U);
+    }
+    [[nodiscard]] constexpr bool allows_analytic_lighting(bool back_transmission = true) const {
+        return scene::has_analytic_receiver(direct_diffuse, direct_specular, transmission, back_transmission);
+    }
+    [[nodiscard]] constexpr bool has_reflections() const { return scene::uses_scene_reflections(specular_indirect); }
+    [[nodiscard]] constexpr bool separate_reflection_source() const {
+        return !surface_emission && needs_specular_response() &&
+               (specular_indirect == scene::SpecularIndirect::ScreenSpace || specular_indirect == scene::SpecularIndirect::Hybrid);
+    }
     [[nodiscard]] constexpr bool uses_probes() const { return scene::uses_diffuse_probes(diffuse_indirect); }
     [[nodiscard]] constexpr bool uses_screen_diffuse() const { return scene::uses_screen_diffuse(diffuse_indirect); }
     [[nodiscard]] constexpr bool diffuse_view() const {

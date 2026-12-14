@@ -508,9 +508,11 @@ void verify_clear_slope(renderer::Renderer& viewer) {
         FrameOptions frame{.ambient_occlusion = false, .reference_samples = 1U, .reference_bounces = 1U};
         frame.visibility_buffer = provider == 1;
         frame.software_primary = provider == 2;
-        for (auto technique : {Technique::Hard, Technique::Filtered, Technique::ContactHardening, Technique::RayTraced, Technique::Off}) {
+        for (auto const& [technique, path] :
+             {std::pair{Technique::Hard, false}, std::pair{Technique::Filtered, false}, std::pair{Technique::ContactHardening, false},
+              std::pair{Technique::RayTraced, false}, std::pair{Technique::RayTraced, true}}) {
             frame.technique = technique;
-            frame.path_transport = technique == Technique::Off;
+            frame.path_transport = path;
             world.lights.front().properties.shadows = false;
             auto const lit = lighting_image(viewer, world, frame);
             world.lights.front().properties.shadows = true;
@@ -564,11 +566,14 @@ void verify_terrain_shadows_and_global_controls(renderer::Renderer& renderer) {
     frame.path_transport = true;
     for (bool const software : {false, true}) {
         frame.software_primary = software;
+        frame.technique = Technique::RayTraced;
         auto const shaded = lighting_image(renderer, world, frame);
         world.sections.back().casts_shadows = false;
         auto const lit = lighting_image(renderer, world, frame);
         world.sections.back().casts_shadows = true;
         require_receiver_shadow(lit, shaded, ids, "Path direct shadow on authored heightfield");
+        frame.technique = Technique::Off;
+        require_same_radiance(lighting_image(renderer, world, frame), lit, "Path shadows Off versus caster excluded");
     }
 
     frame.path_transport = false;

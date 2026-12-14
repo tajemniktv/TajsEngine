@@ -2,6 +2,7 @@ module screen_reflection_trace;
 
 import frame.frame_data;
 
+public Texture2D<float> reflection_depth : register(t142);
 public Texture2D<float4> reflection_normal_roughness : register(t143);
 Texture2D<float4> reflection_geometric_normal : register(t123);
 
@@ -34,7 +35,7 @@ public bool reflection_surface(int2 pixel, int2 dimensions, out float3 point,
     {
         return false;
     }
-    const float depth = pass_input.Load(int3(pixel, 0)).r;
+    const float depth = reflection_depth.Load(int3(pixel, 0));
     if (!(depth >= 0.0 && depth < 1.0))
     {
         return false;
@@ -88,7 +89,7 @@ public bool reflection_ray(float4 position, int2 dimensions, out float3 receiver
         return false;
     }
     geometric = normalize(geometry.xyz);
-    receiver = surface_position(position.xy, pass_input.Load(int3(pixel, 0)).r, geometry);
+    receiver = surface_position(position.xy, reflection_depth.Load(int3(pixel, 0)), geometry);
     const float3 view = surface_view_direction(receiver);
     direction = reflect(-view, surface.xyz);
     return dot(surface.xyz, view) > 0.0 && dot(direction, geometric) > 0.0;
@@ -124,13 +125,13 @@ float limit_reflection_segment(float4 start, float4 end)
     return limit;
 }
 
-public float4 trace_screen_reflections(float4 position, Texture2D<float4> reflection_source)
+public float4 trace_screen_reflections(float4 position)
 {
     const float reflection_range = reflection_distance;
     const float origin_offset = min(0.025, 0.5 * camera_clip_distances.x);
     uint width;
     uint height;
-    pass_input.GetDimensions(width, height);
+    reflection_depth.GetDimensions(width, height);
     const int2 dimensions = int2(width, height);
     const int2 pixel = int2(position.xy);
 
@@ -232,7 +233,7 @@ public float4 trace_screen_reflections(float4 position, Texture2D<float4> reflec
         const float confidence = smoothness * edge_weight * range_weight * surface_weight;
         if (confidence > 0.0)
         {
-            return float4(reflection_source.Load(int3(hit_pixel, 0)).rgb, confidence);
+            return float4(pass_input.Load(int3(hit_pixel, 0)).rgb, confidence);
         }
     }
     return float4(0.0);

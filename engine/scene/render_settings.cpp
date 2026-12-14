@@ -60,7 +60,8 @@ template <class T> Choices choices() {
         static constexpr std::array labels{"Screen space"sv, "Software rays"sv};
         return {names, labels};
     } else if constexpr (std::is_same_v<T, SpecularIndirect>) {
-        static constexpr std::array labels{"Environment"sv, "Screen space"sv, "Screen space with ray fallback"sv, "Software rays"sv};
+        static constexpr std::array labels{"Environment"sv, "Screen space"sv, "Screen space with ray fallback"sv, "Software rays"sv,
+                                           "Off"sv};
         return {specular_indirect_names, labels};
     } else if constexpr (std::is_same_v<T, DiffuseIndirect>) {
         static constexpr std::array labels{"Environment"sv, "Diffuse probes"sv, "Off"sv, "Screen space"sv, "Screen and probes"sv};
@@ -160,7 +161,8 @@ std::array const schema{
         "Generate opaque instances for one isolated emitter. Mixed scenes, exact queries and unsupported materials use CPU placement.",
         Group::Implementation),
     field<&Settings::shadow_method>("shadow_method", "Shadow method",
-                                    "Controls shadows for composable lighting. Off leaves all lights unoccluded.", Group::Shadows),
+                                    "Off leaves direct lights unoccluded. Path lighting traces visibility for any other method.",
+                                    Group::Shadows),
     field<&Settings::directional_shadow_pages>(
         "directional_shadow_pages", "Directional detail pages",
         "Refine visible sun shadow receivers with a small page cache. Cascades supply missing or invalid coverage.", Group::Shadows),
@@ -182,7 +184,7 @@ std::array const schema{
                                           "Redraws changed regions of local shadow maps when casters move.", Group::Shadows),
     field<&Settings::diffuse_indirect>(
         "diffuse_indirect", "Diffuse indirect method",
-        "Screen samples replace covered probe directions. Uncovered directions use probes or environment light.",
+        "Screen samples replace covered probe directions. Path lighting traces diffuse bounces unless set to Off.",
         Group::GlobalIllumination),
     field<&Settings::ssil_radius>("ssil_radius_m", "Screen-space radius", "Maximum distance between a receiver and a visible source.",
                                   Group::GlobalIllumination, "m", core::SettingRange{Settings::min_ssil_radius, Settings::max_ssil_radius}),
@@ -207,7 +209,7 @@ std::array const schema{
                                               core::SettingRange{1, Settings::max_probe_updates_per_frame}),
     field<&Settings::specular_indirect>(
         "specular_indirect", "Specular indirect method",
-        "Replace the covered environment response with scene hits. Unresolved directions retain environment lighting.", Group::Reflections),
+        "Scene hits replace covered environment reflections. Path lighting traces specular bounces unless set to Off.", Group::Reflections),
     field<&Settings::reflection_range>("reflection_range_m", "Trace distance", "Maximum distance for scene reflections.",
                                        Group::Reflections, "m",
                                        core::SettingRange{Settings::min_reflection_range, Settings::max_reflection_range}),
@@ -221,6 +223,21 @@ std::array const schema{
     field<&Settings::lighting_transport>("lighting_transport", "Lighting transport",
                                          "Selects composable effects or physical path lighting with the chosen primary visibility.",
                                          Group::Lighting),
+    field<&Settings::surface_emission>("surface_emission", "Surface emission",
+                                       "Show emission on visible surfaces. Mesh light sampling is controlled separately.", Group::Lighting),
+    field<&Settings::direct_diffuse>("direct_diffuse", "Direct diffuse", "Include diffuse reflection of direct light.", Group::Lighting),
+    field<&Settings::direct_specular>("direct_specular", "Direct specular", "Include direct highlights from reflective material layers.",
+                                      Group::Lighting),
+    field<&Settings::environment_lighting>("environment_lighting", "Environment lighting",
+                                           "Use sky and environment radiance to light the scene and fill uncovered indirect directions.",
+                                           Group::Lighting),
+    field<&Settings::visible_background>("visible_background", "Visible background",
+                                         "Show the sky or environment on camera misses. Lighting is controlled separately.",
+                                         Group::Lighting),
+    field<&Settings::transmission>("transmission", "Transmission", "Include light transmitted through surfaces.", Group::Lighting),
+    field<&Settings::participating_media>(
+        "participating_media", "Participating media",
+        "Include atmospheric haze in composable lighting and scattering and absorption by media in path lighting.", Group::Lighting),
     field<&Settings::path_sample_limit>("path_sample_limit", "Target samples per pixel",
                                         "Finite accumulation target. Continuous views ignore this target. Captures always use it.",
                                         Group::PathTransport, "SPP", core::SettingRange{1, Settings::max_path_samples}),
@@ -239,13 +256,13 @@ std::array const schema{
                                    "Filters the displayed path image while preserving raw accumulated radiance.", Group::PathTransport),
     field<&Settings::mesh_light_sampling>(
         "mesh_light_sampling", "Sample emissive meshes",
-        "Mix direct samples of emitting triangles with reflected paths in vacuum. Uses the same bounce limit.", Group::Lighting),
+        "Mix direct samples of emitting triangles with reflected paths in vacuum. Uses the same bounce limit.", Group::PathTransport),
     field<&Settings::direct_light_sampling>(
         "direct_light_sampling", "Direct light sampling",
         "Reservoir samples eight analytic lights at the first hit. Reuse includes the previous sample's light. "
         "In Final path lighting, Spatial reservoir draws eight candidates from lights in range at each primary and secondary opaque hit "
         "and checks visibility anew. It uses all lights in Path Reference and unsupported optical or volume scenes.",
-        Group::Lighting),
+        Group::PathTransport),
     field<&Settings::spectral_absorption>(
         "spectral_absorption", "Spectral absorption",
         "Integrates 471 wavelengths for measured, non-scattering PBRT absorption. Other segments use RGB.", Group::Implementation),
@@ -338,7 +355,7 @@ std::string_view render_setting_inactive_reason(RenderSettings const& s, std::st
     bool const path = s.lighting_transport == LightingTransport::Path;
     bool const software = s.primary_visibility == PrimaryVisibility::SoftwareRay;
     bool const camera_culling = !software && (s.gpu_frustum_culling || s.gpu_occlusion_culling);
-    bool const shadow_maps = s.shadow_method != ShadowMethod::Off && s.shadow_method != ShadowMethod::RayTraced;
+    bool const shadow_maps = s.has_direct_receiver() && s.shadow_method != ShadowMethod::Off && s.shadow_method != ShadowMethod::RayTraced;
     bool const shadow_culling = !path && shadow_maps && s.gpu_shadow_culling;
     bool const probes = uses_diffuse_probes(s.diffuse_indirect);
     bool const probe_denied = probes && s.indirect_work == RenderQuality::Custom && !admits_probe_update(s.indirect_ray_budget);
@@ -389,6 +406,13 @@ std::string_view render_setting_inactive_reason(RenderSettings const& s, std::st
                 return "Enable camera frustum or occlusion culling.";
             break;
         case Group::Shadows:
+            // Indirect path vertices and volume events can still see analytic lights.
+            if (path && key == "shadow_method")
+                return "";
+            if (!s.has_direct_receiver())
+                return "Enable direct diffuse, direct specular or transmission.";
+            if (key == "shadow_method")
+                return "";
             if (path)
                 return composable;
             if (key == "shadow_update_budget" && s.shadow_updates != RenderQuality::Custom) {
@@ -407,28 +431,30 @@ std::string_view render_setting_inactive_reason(RenderSettings const& s, std::st
                 !shadow_maps)
                 return "Requires shadow maps.";
             break;
-        case Group::GlobalIllumination:
-            if (path)
-                return composable;
-            break;
         case Group::Reflections:
+            if (key == "specular_indirect")
+                return "";
             if (path)
                 return composable;
-            if (key == "reflection_range_m" && s.specular_indirect == SpecularIndirect::Environment)
+            if (key == "reflection_range_m" && !uses_scene_reflections(s.specular_indirect))
                 return "Select a scene reflection method.";
             break;
         case Group::AmbientOcclusion:
             if (path)
                 return composable;
+            if (!s.environment_lighting)
+                return "Enable environment lighting.";
             if (s.diffuse_indirect != DiffuseIndirect::Environment && !(probe_denied && s.diffuse_indirect == DiffuseIndirect::Probes)) {
                 return "Applies to environment diffuse, including probe fallback.";
             }
             if (key != "ao_enabled" && !s.ao_enabled)
                 return "Enable ambient occlusion.";
             break;
+        case Group::GlobalIllumination:
         case Group::Lighting:
+            break;
         case Group::PathTransport:
-            if (key != "lighting_transport" && !path)
+            if (!path)
                 return "Requires path lighting.";
             if (key == "mesh_light_sampling" && s.path_max_bounces < 2)
                 return "Requires at least two bounces.";
@@ -454,7 +480,9 @@ std::string_view render_setting_inactive_reason(RenderSettings const& s, std::st
                 return camera_culling || shadow_culling ? "" : "Enable GPU camera or shadow culling.";
             }
             if (key == "spectral_absorption") {
-                return path ? "" : "Requires path lighting.";
+                if (!path)
+                    return "Requires path lighting.";
+                return s.participating_media ? "" : "Enable participating media.";
             }
             if (key != "descriptor_binding" && !rays)
                 return "Select a software ray effect or path lighting.";

@@ -102,6 +102,40 @@ void verify_specular_ownership(renderer::Renderer& viewer, scene::RenderWorldSna
     EXPECT_NEAR(missing[2], 1.F, .00001F);
 }
 
+void verify_hidden_emitter(renderer::Renderer& viewer, scene::RenderWorldSnapshot const& world) {
+    using namespace renderer;
+    // The tilted mirror and the emitter face it reflects are both visible.
+    // Test both MRT layouts and compare every linear pixel to its visible control.
+    for (auto method : {scene::SpecularIndirect::ScreenSpace, scene::SpecularIndirect::Hybrid, scene::SpecularIndirect::RayTraced}) {
+        SCOPED_TRACE(static_cast<int>(method));
+        for (auto diffuse : {scene::DiffuseIndirect::Off, scene::DiffuseIndirect::ScreenSpace}) {
+            FrameOptions frame{
+                .technique = Technique::Off, .ambient_occlusion = false, .specular_indirect = method, .diffuse_indirect = diffuse};
+            viewer.draw(world.camera, frame);
+            auto const visible = viewer.capture_linear();
+            auto const ids = viewer.capture_surface_ids().pixels;
+            frame.surface_emission = false;
+            viewer.draw(world.camera, frame);
+            auto const hidden = viewer.capture_linear();
+            float      reflected = 0.F;
+            unsigned   emitters = 0;
+            ASSERT_EQ(ids.size() * 4U, hidden.pixels.size());
+            for (std::size_t i = 0; i < ids.size(); ++i) {
+                auto const red = 4U * i;
+                if (ids[i] == world.sections.front().id) {
+                    reflected = std::max(reflected, visible.pixels[red]);
+                    ASSERT_EQ(hidden.pixels[red], visible.pixels[red]);
+                } else if (ids[i] == world.sections.back().id) {
+                    ++emitters;
+                    ASSERT_NEAR(visible.pixels[red] - hidden.pixels[red], 4.F, .001F);
+                }
+            }
+            EXPECT_GT(reflected, .05F);
+            EXPECT_GT(emitters, 0U);
+        }
+    }
+}
+
 void verify_visible_specular(renderer::Renderer& viewer, scene::RenderWorldSnapshot world) {
     using namespace renderer;
     // Keep a measurable diffuse term on the tilted receiver. The source remains
@@ -276,6 +310,7 @@ void verify_reflections(renderer::Renderer& renderer) {
     check_atmosphere(false);
 
     auto const original = reflection_signal(false, 0.0F);
+    verify_hidden_emitter(renderer, document);
     verify_visible_specular(renderer, document);
     auto tilted_normals = std::make_shared<assets::MeshAsset>(*document.sections[1].mesh);
     for (auto& vertex : tilted_normals->vertices) {

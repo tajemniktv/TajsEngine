@@ -56,7 +56,7 @@ public float3 hemisphere_radiance(float3 direction, float blur)
     return lerp(float3(0.14, 0.13, 0.12), float3(0.23, 0.28, 0.36), fraction) * environment_controls.z;
 }
 
-public float3 environment_radiance(float3 direction)
+float3 source_radiance(float3 direction)
 {
     if (environment_controls.w == 3.0)
         return sky_sample(environment_direction(direction)).rgb * environment_controls.z;
@@ -117,9 +117,18 @@ float3 visible_moon(float3 direction, out float coverage)
 
 // Camera-only sky details are excluded from diffuse lighting, reflection
 // filtering, probe rays and secondary path misses.
+public float3 environment_radiance(float3 direction)
+{
+    if (!environment_lighting_enabled())
+        return 0.0;
+    return source_radiance(direction);
+}
+
 public float3 visible_environment_radiance(float3 direction)
 {
-    const float3 lighting = environment_radiance(direction);
+    if (!visible_background_enabled())
+        return 0.0;
+    const float3 lighting = source_radiance(direction);
     if (sky_night_controls.z == 0.0 || environment_controls.z == 0.0)
     {
         return lighting;
@@ -146,6 +155,8 @@ public float3 visible_environment_radiance(float3 direction)
 
 public float3 filtered_environment(float3 direction, float roughness)
 {
+    if (!environment_lighting_enabled())
+        return 0.0;
     if (environment_controls.w == 3.0)
     {
         float3 local = environment_direction(direction);
@@ -163,6 +174,8 @@ public float3 filtered_environment(float3 direction, float roughness)
 
 public float3 environment_diffuse(float3 direction)
 {
+    if (!environment_lighting_enabled())
+        return 0.0;
     if (environment_controls.w == 3.0)
         return sky_lobe(environment_direction(direction), 3.0) * environment_controls.z;
     if (environment_controls.w < 1.5)

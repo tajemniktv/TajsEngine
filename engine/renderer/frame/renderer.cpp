@@ -101,6 +101,7 @@ std::uint64_t settings_identity(FramePlan const& plan, bool instrumented) {
         mix(o.ambient_occlusion);
         mix(o.ray_ambient_occlusion);
         mix(o.specular_indirect);
+        mix(o.contribution_mask());
         mix(o.adaptive_reflections);
         if (instrumented)
             mix(o.reflection_allocation_mask);
@@ -777,7 +778,8 @@ FrameAvailability Renderer::availability(Camera const& camera) const {
             .receiver_lists_supported = material_capacity_ > MaterialTextures::tier1_capacity,
             .ray_counters = graphics::graphics_diagnostics_options().ray_counters,
             .procedural_sky = scene_.environment().sky.has_value(),
-            .atmosphere_cached = atmosphere_.current(scene_.environment())};
+            .atmosphere_cached = atmosphere_.current(scene_.environment()),
+            .has_back_transmission = scene_.has_back_transmission()};
 }
 
 std::optional<ShadowReceiverResult> Renderer::shadow_receiver(ShadowReceiverRequest request) const {
@@ -932,7 +934,8 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
         frame_availability.screen_diffuse_supported = false;
         plan = make_frame_plan(requested, frame_availability);
     }
-    if (includes(plan.pass(Stage::Lighting).writes, FrameProduct::SpecularResponse) && !targets_.prepare_specular_response()) {
+    if (includes(plan.pass(Stage::Lighting).writes, FrameProduct::SpecularResponse) &&
+        !targets_.prepare_specular_response(plan.effective.separate_reflection_source())) {
         frame_availability.specular_response_supported = false;
         plan = make_frame_plan(requested, frame_availability);
     }
@@ -943,7 +946,13 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
     if (!plan.effective.secondary.active()) {
         secondary_.reset();
     }
-    if (plan.effective.secondary.reduce_normals != last_plan_.effective.secondary.reduce_normals) {
+    // Probe and ray hits see emitter radiance even when camera emission is hidden.
+    auto const& previous = last_plan_.effective;
+    bool const  secondary_changed =
+        previous.direct_diffuse != plan.effective.direct_diffuse || previous.direct_specular != plan.effective.direct_specular ||
+        previous.transmission != plan.effective.transmission || previous.environment_lighting != plan.effective.environment_lighting ||
+        (previous.specular_indirect == scene::SpecularIndirect::Off) != (plan.effective.specular_indirect == scene::SpecularIndirect::Off);
+    if (secondary_changed || plan.effective.secondary.reduce_normals != previous.secondary.reduce_normals) {
         probes_.invalidate();
         frame_availability.probes_cached = false;
         plan = make_frame_plan(requested, frame_availability);
@@ -1038,6 +1047,10 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
     frame.camera_medium_scattering = {
         camera.medium_scattering.x, camera.medium_scattering.y, camera.medium_scattering.z,
         static_cast<float>((scene_.has_medium_interfaces() ? 1U : 0U) | (scene_.has_complex_path_transport() ? 2U : 0U))};
+    if (!options.participating_media) {
+        frame.camera_medium_absorption = {};
+        frame.camera_medium_scattering = {0, 0, 0, scene_.has_complex_path_transport() ? 2.F : 0.F};
+    }
     frame.reflection_distance = options.reflection_range;
     frame.material_descriptor_base = material_texture_srv;
     frame.local_shadow_coverage = shadows_.local_coverage();
@@ -1075,7 +1088,8 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
         frame.indirect_work = {work.reflection_slots, work.reflection_first, work.reflection_pixels, flags};
     }
     frame.composable_controls =
-        (options.technique == Technique::Off ? 1U : 0U) | (options.diffuse_indirect == scene::DiffuseIndirect::Off ? 2U : 0U) |
+        options.contribution_mask() | (plan.analytic_lighting_enabled() ? 0U : 1U << 16U) |
+        (options.uses_screen_diffuse() ? 1U << 17U : 0U) | (options.separate_reflection_source() ? 1U << 18U : 0U) |
         (plan.shadow_work.deferred_views != 0U ? 4U : 0U) | (plan.directional_pages.ready ? 8U : 0U) |
         (options.indirect_debug == IndirectDebug::SpecularWeights ? 16U : 0U) | (plan.executes(Stage::ReceiverLights) ? 32U : 0U) |
         (options.light_trial == AnalyticLightTrial::WorldAllHits ? 64U : 0U) | (captures_probe_diffuse(options) ? 128U : 0U);
@@ -1085,6 +1099,10 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
     frame.previous_surface_view_projection = previous_surface_view_;
     frame.surface_controls = {1.0F / width, 1.0F / height, previous_surface_valid_ ? 1.0F : 0.0F, plan.path_transport ? 1.0F : 0.0F};
     set_environment_constants(frame, scene_.environment(), scene_.has_environment());
+    if (!options.participating_media) {
+        frame.aerial_controls = {};
+        frame.height_fog_controls = {};
+    }
     // Bit zero marks a populated ray scene. Bits 1-25 carry the emitter count
     // Bits 26-27 select direct lighting. Bits 28/29 write/read tagged
     // proposals. Bits 30-31 mark spectra and grids.
@@ -1097,10 +1115,10 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
     auto const read_proposal =
         write_proposal && previous_surface_valid_ && proposal_scene_revision_ != 0 && proposal_scene_revision_ == scene_revision_;
     recorded->light_proposal_source_frame = read_proposal ? last_recorded_frame_id_ : 0;
-    bool const     grids = plan.path_transport && scene_.has_ray_geometry() && scene_.has_density_fields();
+    bool const     grids = plan.path_transport && options.participating_media && scene_.has_ray_geometry() && scene_.has_density_fields();
     bool const     spectra = options.spectral_absorption && scene_.has_ray_geometry() && scene_.has_absorption_spectra();
     unsigned const mesh_lights = grids || spectra || (options.mesh_light_sampling && scene_.has_ray_geometry())
-                                     ? scene_.prepare_path_data(list, options.mesh_light_sampling)
+                                     ? scene_.prepare_path_data(list, options.mesh_light_sampling, {.grids = grids, .spectra = spectra})
                                      : 0U;
     frame.path_options = {history_.path_samples(), options.reference_bounces,
                           (scene_.has_ray_geometry() ? 1U : 0U) | (mesh_lights << 1U) | (grids ? 0x80000000U : 0U) |
@@ -1131,7 +1149,8 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
         frame.probe_dimensions = {dimensions[0U], dimensions[1U], dimensions[2U], 1U};
         frame.probe_controls = {probes_.radius(), options.probe_strength, 0.0F, 0.0F};
     }
-    auto const secondary_controls = secondary_.controls(options.secondary, scene_revision_, last_recorded_frame_id_);
+    auto const secondary_controls =
+        secondary_.controls(options.secondary, scene_revision_, secondary_changed ? 0 : last_recorded_frame_id_);
     if (options.secondary.active()) {
         frame.probe_controls.z = static_cast<float>(options.secondary.entries);
         frame.probe_controls.w = static_cast<float>(secondary_controls);
@@ -1345,7 +1364,7 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
             secondary_.bind(list, plan.executes(Stage::Probes));
         }
         draw_reflections(list, view_projection, plan.reflections.effective, instrument_rays, plan.indirect.reflection_retained != 0U,
-                         use_table);
+                         use_table, options.separate_reflection_source());
         if (use_table) {
             bind_view(list, slot.constants->GetGPUVirtualAddress());
         }
@@ -1791,15 +1810,16 @@ void Renderer::draw_lighting(ID3D12GraphicsCommandList& list, FrameOptions const
     auto&          color = show_probes ? *targets_.material_preview_.Get() : *targets_.lighting_.Get();
     auto const     target = rtvs_.cpu(show_probes ? 6U : 1U);
     auto const     depth = dsvs_.cpu(2U);
-    // Scene lighting continues in the HDR target left writable by the sky.
-    if (show_probes) {
+    // A visible sky leaves the camera target writable. Otherwise the lighting
+    // pass owns initialization, including every uncovered background pixel.
+    if (show_probes || !frame.visible_background) {
         Device::transition(list, color, sampled, writable);
-        list.ClearRenderTargetView(target, empty_background.data(), 0U, nullptr);
+        list.ClearRenderTargetView(target, show_probes ? empty_background.data() : light_background.data(), 0U, nullptr);
     }
     // Material diagnostics and SSIL are mutually exclusive. Reuse that HDR
     // allocation for the current frame's direct diffuse and emitted radiance.
     auto const                                 count = lighting_target_count(outputs);
-    std::array<D3D12_CPU_DESCRIPTOR_HANDLE, 4> colors{target};
+    std::array<D3D12_CPU_DESCRIPTOR_HANDLE, 5> colors{target};
     if (diffuse) {
         Device::transition(list, *targets_.material_preview_.Get(), sampled, writable);
         Device::transition(list, *targets_.screen_diffuse_response_.Get(), sampled, writable);
@@ -1810,8 +1830,14 @@ void Renderer::draw_lighting(ID3D12GraphicsCommandList& list, FrameOptions const
     }
     if (frame.needs_specular_response()) {
         Device::transition(list, *targets_.specular_response_.Get(), sampled, writable);
-        colors[count - 1U] = rtvs_.cpu(specular_response_rtv);
-        list.ClearRenderTargetView(colors[count - 1U], empty_background.data(), 0U, nullptr);
+        auto const slot = specular_slot(outputs);
+        colors[slot] = rtvs_.cpu(specular_response_rtv);
+        list.ClearRenderTargetView(colors[slot], empty_background.data(), 0U, nullptr);
+        if (frame.separate_reflection_source()) {
+            Device::transition(list, *targets_.reflection_source_.Get(), sampled, writable);
+            colors[slot + 1U] = rtvs_.cpu(reflection_source_rtv);
+            list.ClearRenderTargetView(colors[slot + 1U], empty_background.data(), 0U, nullptr);
+        }
     }
     if (receiver) {
         // Sky uses the regular root. Switch only for the selected lighting pass.
@@ -1855,6 +1881,9 @@ void Renderer::draw_lighting(ID3D12GraphicsCommandList& list, FrameOptions const
     }
     if (frame.needs_specular_response()) {
         Device::transition(list, *targets_.specular_response_.Get(), writable, sampled);
+        if (frame.separate_reflection_source()) {
+            Device::transition(list, *targets_.reflection_source_.Get(), writable, sampled);
+        }
     }
 }
 
@@ -1867,20 +1896,18 @@ void Renderer::draw_sky(ID3D12GraphicsCommandList& list, XMMATRIX const& centere
 }
 
 void Renderer::draw_reflections(ID3D12GraphicsCommandList& list, XMMATRIX const& view_projection, FrameProvider const provider,
-                                bool instrument, bool preserve, bool secondary) const {
+                                bool instrument, bool preserve, bool secondary, bool separate_source) const {
     Device::transition(list, *targets_.reflections_.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
     auto const target = rtvs_.cpu(5U);
     list.OMSetRenderTargets(1U, &target, FALSE, nullptr);
     if (!preserve) {
         list.ClearRenderTargetView(target, empty_background.data(), 0U, nullptr);
     }
-    list.SetGraphicsRootDescriptorTable(1U, srvs_.gpu(static_cast<unsigned>(Output::Depth)));
+    list.SetGraphicsRootDescriptorTable(1U, srvs_.gpu(separate_source ? reflection_source_srv : static_cast<unsigned>(Output::Lighting)));
     list.SetGraphicsRootDescriptorTable(3U, srvs_.gpu(history_.previous_temporal_surface_srv()));
     if (provider != FrameProvider::ScreenSpaceReflections) {
         list.SetGraphicsRootDescriptorTable(4U, srvs_.gpu(ray_nodes_srv));
         list.SetGraphicsRootDescriptorTable(5U, srvs_.gpu(ray_triangles_srv));
-    } else {
-        list.SetGraphicsRootDescriptorTable(4U, srvs_.gpu(static_cast<unsigned>(Output::Lighting)));
     }
     XMFLOAT4X4 inverse_view_projection{};
     XMStoreFloat4x4(&inverse_view_projection, XMMatrixInverse(nullptr, view_projection));

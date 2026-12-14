@@ -335,19 +335,19 @@ RenderScene::RenderScene(RenderResources& resources, std::filesystem::path const
     core::log_format(core::LogLevel::Info, "renderer", "Render scene ready with {} material texture slots", material_capacity);
 }
 
-unsigned RenderScene::prepare_path_data(ID3D12GraphicsCommandList& list, bool sample_emitters) {
+unsigned RenderScene::prepare_path_data(ID3D12GraphicsCommandList& list, bool sample_emitters, PathMediaTables media) {
     // A media-only upload leaves the emitter count unknown until first use.
     // A complete table can serve both modes by hiding the emitter count.
-    if (mesh_light_count_ || (!sample_emitters && path_data_)) {
+    if (path_media_.covers(media) && (!sample_emitters || mesh_light_count_)) {
         return sample_emitters ? *mesh_light_count_ : 0U;
     }
     auto const lights = sample_emitters ? build_mesh_lights(instances_) : std::vector<MeshLight>{};
     auto const count = static_cast<unsigned>(lights.size());
-    if (lights.empty() && path_data_) {
+    if (sample_emitters && lights.empty() && path_media_.covers(media)) {
         mesh_light_count_ = 0U;
         return 0U;
     }
-    auto const words = build_path_data(instances_, lights);
+    auto const words = build_path_data(instances_, lights, media);
     if (!words.empty()) {
         auto const bytes = std::as_bytes(std::span(words));
         auto       buffer = graphics::create_buffer(graphics_.native(), bytes.size(), D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON,
@@ -365,9 +365,8 @@ unsigned RenderScene::prepare_path_data(ID3D12GraphicsCommandList& list, bool sa
                         srvs_.cpu(path_data_srv));
         path_data_ = std::move(buffer);
     }
-    if (sample_emitters) {
-        mesh_light_count_ = count;
-    }
+    path_media_ = media;
+    mesh_light_count_ = sample_emitters ? std::optional{count} : std::nullopt;
     return count;
 }
 
@@ -1039,6 +1038,7 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     graphics_.defer_release(retiring);
     if (invalidate_path_data) {
         mesh_light_count_.reset();
+        path_media_ = {};
         static_cast<void>(path_data_.Reset());
         structured_view(graphics_.native(), nullptr, 1U, graphics::d3d_uint<sizeof(PathWord)>(), srvs_.cpu(path_data_srv));
     }
@@ -1158,6 +1158,11 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     if (still_present) {
         previous_surfaces_.swap(*still_present);
     }
+    back_transmission_ = std::ranges::any_of(sections, [](SceneInstance const& instance) {
+        auto const& material = instance.material;
+        return !instance.fiber_surface() &&
+               (material.diffuse_transmission > 0.F || (material.transmission > 0.F && material.scatter > 0.F));
+    });
     medium_interfaces_ = std::ranges::any_of(sections, [](SceneInstance const& instance) {
         return !instance.fiber_surface() && (instance.material.null_interface || instance.material.medium_interface);
     });

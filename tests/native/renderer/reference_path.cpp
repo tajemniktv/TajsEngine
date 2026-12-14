@@ -221,6 +221,20 @@ void verify_volume_attenuation(renderer::Renderer& viewer) {
     // the box, so Beer attenuation equals the authored color at that distance.
     check_center({1, 1, 1});
 
+    // No scattering medium, indirect reflection or camera emission is
+    // needed for a delta transmission through an absorbing solid.
+    auto interactive = frame;
+    interactive.output = renderer::Output::Lighting;
+    interactive.software_primary = interactive.path_transport = true;
+    interactive.participating_media = interactive.surface_emission = false;
+    interactive.diffuse_indirect = scene::DiffuseIndirect::Off;
+    interactive.specular_indirect = scene::SpecularIndirect::Off;
+    viewer.draw(document.camera, interactive);
+    check_pixel(viewer.capture_linear(), width / 2, height / 2, {1, 1, 1}, .003F);
+    interactive.transmission = false;
+    viewer.draw(document.camera, interactive);
+    check_pixel(viewer.capture_linear(), width / 2, height / 2, {0, 0, 0});
+
     document.sections[1].transform._33 = 4;
     check_center({0.25f, 0.5f, 1});
 

@@ -280,6 +280,7 @@ TEST(EditorInputDesktop, RenderSettingsRetainInactiveChoicesAcrossFiltersAndResi
     auto state = std::make_shared<editor::ProjectSettingsViewState>();
     auto settings = std::make_shared<scene::ProjectRenderSettings>();
     settings->values.specular_indirect = scene::SpecularIndirect::Hybrid;
+    settings->values.reflection_range = 42.F;
     settings->values.lighting_transport = scene::LightingTransport::Path;
     state->project_selected = true;
     workspace.set_document_tabs({{.view = 1,
@@ -294,7 +295,12 @@ TEST(EditorInputDesktop, RenderSettingsRetainInactiveChoicesAcrossFiltersAndResi
     ASSERT_TRUE(workspace.semantic_tree().perform("project.settings.category.3", ui::Action::Activate));
     ASSERT_TRUE(workspace.semantic_tree().perform("project.settings.modified", ui::Action::Toggle));
     EXPECT_EQ(find("project.render.reflections_enabled.value"), nullptr);
-    auto const* reason = find("project.render.specular_indirect.inactive");
+    EXPECT_EQ(find("project.render.specular_indirect.inactive"), nullptr);
+    auto const* note = find("project.render.specular_indirect.transport");
+    auto const* reason = find("project.render.reflection_range_m.inactive");
+    auto const* distance = find("project.render.reflection_range_m.value");
+    ASSERT_NE(note, nullptr);
+    ASSERT_NE(distance, nullptr);
     auto const* method = find("project.render.specular_indirect.value");
     auto const* title = find("project.render.specular_indirect.label");
     ASSERT_NE(reason, nullptr);
@@ -302,18 +308,27 @@ TEST(EditorInputDesktop, RenderSettingsRetainInactiveChoicesAcrossFiltersAndResi
     ASSERT_NE(title, nullptr);
     EXPECT_TRUE(method->enabled);
     EXPECT_EQ(method->label, L"Screen space with ray fallback");
-    EXPECT_NE(method->semantics.help.find(reason->label), std::wstring::npos);
-    EXPECT_GT(reason->visible_bounds.height, 0.F);
-    EXPECT_LE(reason->bounds.bottom(), title->bounds.y);
+    EXPECT_NE(note->label.find(L"Off"), std::wstring::npos);
+    EXPECT_NE(distance->semantics.help.find(reason->label), std::wstring::npos);
+    EXPECT_GT(note->visible_bounds.height, 0.F);
+    EXPECT_LE(note->bounds.bottom(), title->bounds.y);
+    EXPECT_LE(reason->bounds.bottom(), distance->bounds.y);
     EXPECT_LE(title->bounds.bottom(), method->bounds.y);
     EXPECT_EQ(method->visible_bounds.width, method->bounds.width);
     EXPECT_NE(find("project.render.specular_indirect.reset"), nullptr);
 
     settings->values.lighting_transport = scene::LightingTransport::Composable;
     workspace.refresh_settings();
+    EXPECT_EQ(find("project.render.specular_indirect.transport"), nullptr);
+    EXPECT_EQ(find("project.render.reflection_range_m.inactive"), nullptr);
     EXPECT_EQ(find("project.render.specular_indirect.inactive"), nullptr);
     ASSERT_NE(find("project.render.specular_indirect.value"), nullptr);
     EXPECT_EQ(find("project.render.specular_indirect.value")->label, L"Screen space with ray fallback");
+    settings->values.specular_indirect = scene::SpecularIndirect::Off;
+    workspace.refresh_settings();
+    ASSERT_NE(find("project.render.specular_indirect.value"), nullptr);
+    EXPECT_EQ(find("project.render.specular_indirect.value")->label, L"Off");
+    EXPECT_NE(find("project.render.reflection_range_m.inactive"), nullptr);
     workspace.resize(900.F, 330.F);
     EXPECT_EQ(find("project.settings.category"), nullptr);
     ASSERT_TRUE(workspace.semantic_tree().perform("project.settings.group.10", ui::Action::ScrollIntoView));
@@ -324,6 +339,18 @@ TEST(EditorInputDesktop, RenderSettingsRetainInactiveChoicesAcrossFiltersAndResi
     ASSERT_TRUE(workspace.semantic_tree().perform("project.settings.modified", ui::Action::Toggle));
     EXPECT_NE(find("project.render.camera_near_m.value"), nullptr);
     EXPECT_EQ(find("project.render.specular_indirect.value"), nullptr);
+
+    auto const lighting = std::format("project.settings.group.{}", static_cast<unsigned>(scene::RenderSettingGroup::Lighting));
+    ASSERT_TRUE(workspace.semantic_tree().perform(lighting, ui::Action::ScrollIntoView));
+    ASSERT_TRUE(workspace.semantic_tree().perform(lighting, ui::Action::Activate));
+    for (auto key : {"surface_emission", "direct_diffuse", "direct_specular", "environment_lighting", "visible_background", "transmission",
+                     "participating_media"}) {
+        SCOPED_TRACE(key);
+        auto const id = std::format("project.render.{}", key);
+        ASSERT_NE(find(id + ".value"), nullptr);
+        EXPECT_TRUE(find(id + ".value")->enabled);
+        EXPECT_EQ(find(id + ".inactive"), nullptr);
+    }
 }
 
 TEST(EditorInputDesktop, QualityPreviewUsesThePublishedLayoutAndExplainsFallbacks) {

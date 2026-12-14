@@ -245,6 +245,18 @@ void check_render_pipeline_settings(std::filesystem::path const& root) {
     expect(scene::edit_render_setting(settings.values, "direct_light_sampling", "spatial_reservoir") &&
                settings.values.direct_light_sampling == scene::DirectLightSampling::SpatialReservoir,
            "Selecting Spatial reservoir must retain the choice even while path lighting is inactive.");
+    // Sparse descriptors acquire the shipped contribution defaults. Saving
+    // writes the entire concrete mask, including retained inactive values.
+    constexpr std::array switches{"surface_emission",   "direct_diffuse", "direct_specular",    "environment_lighting",
+                                  "visible_background", "transmission",   "participating_media"};
+    for (auto key : switches) {
+        SCOPED_TRACE(key);
+        EXPECT_TRUE(scene::edit_render_setting(settings.values, key, "false"));
+        auto reset = settings.values;
+        EXPECT_TRUE(scene::edit_render_setting(reset, key, std::nullopt));
+        EXPECT_TRUE(nlohmann::json::parse(scene::encode_render_settings(reset)).at(key).get<bool>());
+    }
+    EXPECT_TRUE(scene::edit_render_setting(settings.values, "specular_indirect", "off"));
     auto const path = root / "pipeline" / assets::asset_id_string(assets::new_asset_id()) / "Pipeline.tproject";
     scene::create_native_project(path, "Pipeline settings");
     scene::NativeProject project(path);
@@ -261,6 +273,9 @@ void check_render_pipeline_settings(std::filesystem::path const& root) {
                json.at("render_settings").at("shadow_method") == "hard" && json.at("render_settings").at("ao_enabled") == true,
            "Saving concrete values includes values equal to shipped defaults, preventing default changes from changing saved projects.");
 
+    for (auto key : switches)
+        EXPECT_EQ(json.at("render_settings").at(key), false);
+    EXPECT_EQ(json.at("render_settings").at("specular_indirect"), "off");
     expect(json.at("render_settings").at("direct_light_sampling") == "spatial_reservoir",
            "Spatial reservoir must use its stable project name.");
     auto restored = reopened.descriptor().render_settings.values;
@@ -301,10 +316,10 @@ void check_render_pipeline_settings(std::filesystem::path const& root) {
                        "Unsupported methods and invalid numeric values must fail before a concrete settings edit.");
         expect(settings == before, "Rejected settings edits must be atomic.");
     }
-    for (auto const invalid :
-         {R"({"fsr_quality":3})", R"({"ao_enabled":1})", R"({"primary_visibility":"mesh_shader"})", R"({"path_max_bounces":1.5})",
-          R"({"fsr_sharpness":1.01})", R"({"future_unknown":false})", R"({"path_sample_limit":4294967296})",
-          R"({"path_samples_per_frame":1e100})", R"({"path_samples_per_frame":"0.25"})", R"({"path_samples_per_frame":0})"}) {
+    for (auto const invalid : {R"({"surface_emission":1})", R"({"transmission":"false"})", R"({"fsr_quality":3})", R"({"ao_enabled":1})",
+                               R"({"primary_visibility":"mesh_shader"})", R"({"path_max_bounces":1.5})", R"({"fsr_sharpness":1.01})",
+                               R"({"future_unknown":false})", R"({"path_sample_limit":4294967296})", R"({"path_samples_per_frame":1e100})",
+                               R"({"path_samples_per_frame":"0.25"})", R"({"path_samples_per_frame":0})"}) {
         expect_invalid([&] { static_cast<void>(scene::decode_render_settings(invalid)); },
                        "Native settings must reject incompatible types, unknown keys and unsupported methods.");
     }
@@ -392,6 +407,35 @@ TEST(SettingsTypedScopes, Contracts) {
     check_render_pipeline_settings(root);
     check_project_schema(root);
     check_diagnostics(root);
+}
+
+TEST(SettingsTypedScopes, LightingContributionEligibility) {
+    auto settings = scene::decode_render_settings(R"({"specular_indirect":"off","shadow_method":"ray_traced","ao_method":"ray_traced"})");
+    auto const active = [&](std::string_view key) { return scene::render_setting_inactive_reason(settings, key).empty(); };
+    EXPECT_FALSE(active("reflection_range_m"));
+    EXPECT_TRUE(settings.final_uses_rays());
+    settings.environment_lighting = false;
+    EXPECT_TRUE(settings.visible_background);
+    EXPECT_FALSE(active("ao_enabled"));
+    settings.direct_diffuse = false;
+    settings.direct_specular = false;
+    EXPECT_TRUE(active("shadow_method"));
+    EXPECT_TRUE(settings.final_uses_rays());
+    settings.transmission = false;
+    EXPECT_FALSE(active("shadow_method"));
+    EXPECT_FALSE(settings.final_uses_rays());
+    settings.direct_specular = true;
+    EXPECT_TRUE(active("shadow_method"));
+    settings.lighting_transport = scene::LightingTransport::Path;
+    for (auto key : {"shadow_method", "specular_indirect", "diffuse_indirect", "visible_background", "environment_lighting",
+                     "surface_emission", "direct_diffuse", "direct_specular", "transmission", "participating_media"}) {
+        SCOPED_TRACE(key);
+        EXPECT_TRUE(active(key));
+    }
+    EXPECT_FALSE(active("shadow_filter_scale"));
+    EXPECT_FALSE(active("reflection_range_m"));
+    settings.participating_media = false;
+    EXPECT_FALSE(active("spectral_absorption"));
 }
 
 TEST(SettingsTypedScopes, EditorDistanceRoundTrip) {

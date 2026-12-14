@@ -13,7 +13,6 @@ import transport.ray_surface;
 Texture2D<uint4> reflection_history_surface : register(t1);
 Texture2D<uint2> reflection_entity : register(t124);
 Texture2D<float4> reflection_motion : register(t127);
-Texture2D<float4> reflection_source : register(t125);
 
 // Estimate recent confidence from the fraction of the previous bilinear
 // footprint still on this surface. Projection validity alone misses occlusion.
@@ -106,7 +105,7 @@ float4 trace_ray_reflection(float4 position, float4 screen)
         return screen;
     }
     uint width, height;
-    pass_input.GetDimensions(width, height);
+    reflection_depth.GetDimensions(width, height);
     const int2 pixel = int2(position.xy);
     float3 receiver, geometric, direction;
     float smoothness;
@@ -159,7 +158,7 @@ float4 trace_ray_reflection(float4 position, float4 screen)
 
     // The screen sample already contains camera haze. Apply receiver-to-camera
     // extinction only to the independently shaded world contribution.
-    const float3 transmission = surface_atmosphere_transmittance(position.xy, pass_input.Load(int3(pixel, 0)).r);
+    const float3 transmission = surface_atmosphere_transmittance(position.xy, reflection_depth.Load(int3(pixel, 0)));
     // Return a weighted straight color. Composition multiplies it by confidence.
     const float confidence = screen.a + world_weight;
     const float3 radiance =(screen.rgb * screen.a + transmission * max(world, 0.0) * world_weight) / confidence;
@@ -168,7 +167,7 @@ float4 trace_ray_reflection(float4 position, float4 screen)
 
 float4 HybridReflections(float4 position : SV_Position) : SV_Target0
 {
-    const float4 sample = trace_screen_reflections(position, reflection_source);
+    const float4 sample = trace_screen_reflections(position);
     const float4 screen = all(isfinite(sample)) ? sample : float4(0.0);
     const float4 result = trace_ray_reflection(position, screen);
     // Keep source attribution through the merge only for the weights view.

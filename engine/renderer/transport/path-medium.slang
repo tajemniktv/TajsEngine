@@ -18,7 +18,8 @@ public static const uint path_scene_complex_transport = 2u;
 public bool path_complex_transport()
 {
     return (uint(camera_medium_scattering.w) & path_scene_complex_transport) != 0u ||
-            any(camera_medium_absorption.rgb > 0.0) || any(camera_medium_scattering.rgb > 0.0);
+            (participating_media_enabled() &&
+             (any(camera_medium_absorption.rgb > 0.0) || any(camera_medium_scattering.rgb > 0.0)));
 }
 
 public struct PathMedium
@@ -52,7 +53,7 @@ public PathMedium path_material_medium(PbrSurface material, uint instance, float
     result.ior = ior;
     result.instance = instance;
     result.phase_g = material.scatter_anisotropy;
-    if (material.scatter > 0.0 && material.scatter_volume)
+    if (participating_media_enabled() && material.scatter > 0.0 && material.scatter_volume)
     {
         result.scattering_albedo = path_scattering_albedo(material.multiscatter_color, material.scatter, result.phase_g);
     }
@@ -116,7 +117,7 @@ public void path_set_current_medium(inout PathMedium media[path_medium_capacity]
 // surrounding glTF optical stack identity while replacing the density field.
 public PathMedium path_boundary_medium(PbrSurface material, uint instance, bool inside, PathMedium current)
 {
-    if (!material.medium_interface)
+    if (!participating_media_enabled() || !material.medium_interface)
     {
         return current;
     }
@@ -151,7 +152,7 @@ public float3 medium_light_connection(float3 origin, float3 direction, float max
     {
         RayHit hit = {};
         const bool found = path_options.z != 0u && ray_nearest(origin, direction, 0.0, remaining,
-                hit, true, coverage_seed, false, false, true, float2(0.0, unbounded_light_distance), !shadows);
+                hit, true, coverage_seed, false, !participating_media_enabled(), true, float2(0.0, unbounded_light_distance), !shadows);
         // Traversal discards these non-boundaries if they do not cast shadows.
         // A covered opaque caster makes the connection zero even in a medium.
         if (found && !ray_material_has_connection_boundary(ray_materials[hit.instance].layers))
@@ -160,7 +161,8 @@ public float3 medium_light_connection(float3 origin, float3 direction, float max
         }
         const PathMedium current = path_current_medium(stack, count, background);
         const float distance = found ? hit.distance : remaining;
-        weight *= path_medium_transmittance(current, origin, direction, distance);
+        if (participating_media_enabled() || count > 0u)
+            weight *= path_medium_transmittance(current, origin, direction, distance);
         if (!any(weight > 0.0))
         {
             return 0.0;
@@ -261,7 +263,8 @@ public float3 path_volume_direct(float3 position, float3 incident_direction,
                 connection_media[i] = media[i];
             }
             radiance += incident * phase * medium_light_connection(position, outgoing, distance,
-                    connection_media, medium_count, background, light.shadows != 0u, coverage_seed ^ coverage_hash(index));
+                    connection_media, medium_count, background, composable_shadows_enabled() && light.shadows != 0u,
+                    coverage_seed ^ coverage_hash(index));
         }
     }
     return radiance;

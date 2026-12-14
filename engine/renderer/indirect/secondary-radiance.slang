@@ -36,15 +36,19 @@ public float3 secondary_hit_radiance(RayHit hit, float3 view, float bias, uint p
     // Cached probes always test light visibility so their contents survive
     // changes to the view's shadow method. Live reflections follow that method.
     const bool shadows = !glossy || composable_shadows_enabled();
+    float3 direct = 0.0;
+    if (analytic_lighting_enabled())
+    {
 #ifdef TAJS_SECONDARY_TRIAL
-    const float3 direct = secondary_direct(hit, material, view, bias, shadows, glossy);
+        direct = secondary_direct(hit, material, view, bias, shadows, glossy);
 #else
-    const float3 direct = ray_surface_direct(hit, material, view, bias, 0u, shadows);
+        direct = ray_surface_direct(hit, material, view, bias, 0u, shadows);
 #endif
+    }
     // A probe approximates the next bounce with diffuse lighting. Fibers
     // have no diffuse substrate, so keep their directional environment.
     float3 front_diffuse = 0.0;
-    if (!glossy || composable_diffuse_indirect_enabled())
+    if (environment_lighting_enabled() && composable_diffuse_indirect_enabled())
     {
         front_diffuse = material_diffuse_tint(material.pbr, view) *
                 diffuse_baseline(material.pbr.normal, float3(0.0), 0.0, environment_diffuse_weight(material.pbr));

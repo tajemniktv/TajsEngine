@@ -81,6 +81,8 @@ std::string_view provider_id(FrameProvider provider) {
             return "environment_specular";
         case FrameProvider::EnvironmentDiffuse:
             return "environment_diffuse";
+        case FrameProvider::SpecularIndirectOff:
+            return "specular_indirect_off";
         case FrameProvider::DiffuseIndirectOff:
             return "diffuse_indirect_off";
         case FrameProvider::ScreenSpaceDiffuse:
@@ -143,8 +145,12 @@ std::string_view fallback_id(FrameFallback fallback) {
             return "conflicting_primary";
         case FrameFallback::PathOwnsLighting:
             return "path_owns_lighting";
+        case FrameFallback::ReferenceContributions:
+            return "reference_contributions";
         case FrameFallback::ReferenceDenoiseBypassed:
             return "reference_denoise_bypassed";
+        case FrameFallback::MeshLightNoReceiver:
+            return "mesh_light_no_receiver";
         case FrameFallback::MeshLightBounceLimit:
             return "mesh_light_bounce_limit";
         case FrameFallback::RasterCullingRequired:
@@ -449,6 +455,18 @@ void write_products(std::ostream& out, FramePlan const& plan) {
     out << "\n         },\n";
 }
 
+// Report the contribution switches separately from provider names. Paths own
+// their estimators even when no composable method is active.
+std::string json_contributions(FrameOptions const& options) {
+    return std::format("{{\"surface_emission\": {}, \"direct_diffuse\": {}, \"direct_specular\": {}, "
+                       "\"indirect_diffuse\": {}, \"indirect_specular\": {}, \"environment_lighting\": {}, "
+                       "\"visible_background\": {}, \"transmission\": {}, \"participating_media\": {}, \"shadows\": {}}}",
+                       options.surface_emission, options.direct_diffuse, options.direct_specular,
+                       options.diffuse_indirect != scene::DiffuseIndirect::Off, options.specular_indirect != scene::SpecularIndirect::Off,
+                       options.environment_lighting, options.visible_background, options.transmission, options.participating_media,
+                       options.technique != Technique::Off);
+}
+
 void write_frame(std::ostream& out, const FrameReport& report) {
     const auto& plan = report.plan;
     const auto  output = plan.requested.output;
@@ -457,6 +475,8 @@ void write_frame(std::ostream& out, const FrameReport& report) {
     auto const& camera = report.camera;
     out << "        {";
     write_work_limits(out, report);
+    out << std::format("\"contributions\": {{\"requested\": {},\n                           \"effective\": {}}},\n         ",
+                       json_contributions(plan.requested), json_contributions(plan.effective));
     if (auto const& sample = report.route_sample) {
         out << std::format("\"route_sample\": {{\"frame_id\": {}, \"submission_id\": {}, \"settings_identity\": \"{}\", "
                            "\"adapter_luid\": [{}, {}], \"draw_wait_ms\": {}, \"cpu_record_ms\": {}, \"gpu_ms\": {}, "

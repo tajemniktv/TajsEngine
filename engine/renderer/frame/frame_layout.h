@@ -30,7 +30,8 @@ constexpr unsigned    overlay_preview_rtv = hudless_preview_rtv + 1;
 constexpr unsigned    screen_diffuse_response_rtv = overlay_preview_rtv + 1;
 constexpr unsigned    path_phase_rtv = screen_diffuse_response_rtv + 1;
 constexpr unsigned    specular_response_rtv = path_phase_rtv + 1;
-constexpr unsigned    receiver_lights_rtv = specular_response_rtv + 1;
+constexpr unsigned    reflection_source_rtv = specular_response_rtv + 1;
+constexpr unsigned    receiver_lights_rtv = reflection_source_rtv + 1;
 constexpr unsigned    atmosphere_rtv = receiver_lights_rtv + 1;
 constexpr unsigned    frame_rtv_count = atmosphere_rtv + 4;
 constexpr unsigned    receiver_tile_size = 8U;
@@ -53,10 +54,10 @@ constexpr unsigned    environment_srv = lights_srv + 4;
 constexpr unsigned    local_depth_srv = lights_srv + 5;
 constexpr unsigned    local_matrices_srv = lights_srv + 6;
 constexpr unsigned    geometric_normal_srv = lights_srv + 7;
-constexpr unsigned    surface_id_srv = lights_srv + 8;             // t124
-constexpr unsigned    reflection_source_srv = lights_srv + 9;      // t125 in the material and scene descriptor table
-constexpr unsigned    probe_atlas_srv = reflection_source_srv + 1; // t126
-constexpr unsigned    motion_srv = probe_atlas_srv + 1;            // t127
+constexpr unsigned    surface_id_srv = lights_srv + 8;         // t124
+constexpr unsigned    base_lighting_srv = lights_srv + 9;      // t125 in the material and scene descriptor table
+constexpr unsigned    probe_atlas_srv = base_lighting_srv + 1; // t126
+constexpr unsigned    motion_srv = probe_atlas_srv + 1;        // t127
 // Fixed scene register t116 begins at lights_srv. t128..135 belong to lighting/GI;
 // t136..143 belong to primary surfaces, ordered view layers and reconstruction.
 constexpr unsigned lighting_extension_srv = lights_srv + (128U - 116U);
@@ -99,27 +100,31 @@ constexpr unsigned eye_adaptation_srv = fsr_output_srv + 1;
 constexpr unsigned path_data_srv = eye_adaptation_srv + 1;
 constexpr unsigned path_phase_srv = path_data_srv + 1;
 constexpr unsigned specular_response_srv = path_phase_srv + 1;
-constexpr unsigned atmosphere_srv = specular_response_srv + 1;
+constexpr unsigned reflection_source_srv = specular_response_srv + 1;
+constexpr unsigned atmosphere_srv = reflection_source_srv + 1;
 constexpr unsigned material_texture_srv = atmosphere_srv + 3;
 constexpr unsigned pass_constant_count = 16;
 
 constexpr bool diffuse_inputs(FrameOptions const& frame) { return frame.uses_screen_diffuse() || frame.diffuse_view(); }
 
-// The two receiver products can be admitted independently. These bits
-// select both the actual render target slots and their pipeline formats.
+// Only screen reflections that need hidden emitters require a distinct
+// radiance source. It follows the specular response in the MRT layout.
 constexpr unsigned diffuse_output = 1U;
 constexpr unsigned specular_output = 2U;
+constexpr unsigned reflection_source_output = 4U;
+constexpr bool valid_receiver_outputs(unsigned outputs) { return !(outputs & reflection_source_output) || (outputs & specular_output); }
 constexpr unsigned receiver_outputs(FrameOptions const& frame) {
     return (diffuse_inputs(frame) || captures_probe_diffuse(frame) ? diffuse_output : 0U) |
-           (frame.needs_specular_response() ? specular_output : 0U);
+           (frame.needs_specular_response() ? specular_output : 0U) | (frame.separate_reflection_source() ? reflection_source_output : 0U);
 }
+constexpr unsigned specular_slot(unsigned outputs) { return (outputs & diffuse_output) ? 3U : 1U; }
 constexpr unsigned lighting_target_count(unsigned outputs) {
-    return 1U + ((outputs & diffuse_output) ? 2U : 0U) + ((outputs & specular_output) ? 1U : 0U);
+    return specular_slot(outputs) + ((outputs & specular_output) ? 1U : 0U) + ((outputs & reflection_source_output) ? 1U : 0U);
 }
 
 constexpr auto sampled_depth = D3D12_RESOURCE_STATE_DEPTH_READ | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
 
-constexpr std::array light_background{0.13F, 0.26F, 0.47F, 1.0F};
+constexpr std::array light_background{0.0F, 0.0F, 0.0F, 1.0F};
 constexpr std::array occlusion_background{1.0F, 0.0F, 0.0F, 1.0F};
 constexpr std::array preview_background{0.06F, 0.07F, 0.08F, 1.0F};
 constexpr std::array empty_background{0.0F, 0.0F, 0.0F, 0.0F};

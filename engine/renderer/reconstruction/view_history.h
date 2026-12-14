@@ -79,6 +79,7 @@ private:
     bool                       path_reprojection_ = false;
     unsigned                   path_previous_samples_ = 0;
     unsigned                   path_bounces_ = 0;
+    unsigned                   path_contributions_ = 0;
     bool                       path_raster_primary_ = false;
     bool                       path_mesh_light_sampling_ = false;
     bool                       path_spectral_absorption_ = false;

@@ -9,6 +9,7 @@
 #include "engine/renderer/geometry/particle_instances.h"
 #include "engine/renderer/materials/material_textures.h"
 #include "engine/renderer/transport/ray_scene.h"
+#include "engine/renderer/transport/path_data.h"
 #include "engine/renderer/shadows/shadow_receiver.h"
 #include "engine/renderer/visibility/frustum_culling.h"
 
@@ -68,7 +69,7 @@ public:
     void prepare_visibility(ID3D12GraphicsCommandList& list);
     [[nodiscard]] bool has_density_fields() const { return has_density_fields_; }
     [[nodiscard]] bool has_absorption_spectra() const { return has_absorption_spectra_; }
-    [[nodiscard]] unsigned prepare_path_data(ID3D12GraphicsCommandList& list, bool sample_emitters);
+    [[nodiscard]] unsigned prepare_path_data(ID3D12GraphicsCommandList& list, bool sample_emitters, PathMediaTables media);
     PipelinePreparation poll_culling_pipeline(FramePlan const& plan, bool wait) { return culling_.poll_pipeline(resources_, plan, wait); }
     void retry_culling_pipeline() { culling_.retry_pipeline(); }
     void cull(ID3D12GraphicsCommandList& list, DirectX::XMFLOAT4X4 const& view_projection, FrameOptions const& options,
@@ -107,6 +108,7 @@ public:
     [[nodiscard]] bool has_nontriangles() const { return nontriangles_.any(); }
     [[nodiscard]] NonTriangleTopologies nontriangle_topologies() const { return nontriangles_; }
     [[nodiscard]] bool has_ray_geometry() const { return rays_.has_geometry(); }
+    [[nodiscard]] bool has_back_transmission() const { return back_transmission_; }
     [[nodiscard]] bool has_medium_interfaces() const { return medium_interfaces_; }
     [[nodiscard]] bool has_complex_path_transport() const { return complex_path_transport_; }
     [[nodiscard]] bool has_thin_path_transport() const { return thin_path_transport_; }
@@ -157,6 +159,7 @@ private:
     std::shared_ptr<RenderVisibilityGeometry const> visibility_geometry_;
     Microsoft::WRL::ComPtr<ID3D12Resource>          path_data_;
     std::optional<unsigned>                         mesh_light_count_;
+    PathMediaTables                                 path_media_{};
     bool                                            has_density_fields_ = false;
     bool                                            has_absorption_spectra_ = false;
     using MeshMap = std::unordered_map<assets::MeshAsset const*, std::shared_ptr<RenderMesh>>;
@@ -180,6 +183,7 @@ private:
     bool                                                                                   refractive_layers_ = false;
     bool                                                                                   blended_refractive_layers_ = false;
     bool                                                                                   medium_interfaces_ = false;
+    bool                                                                                   back_transmission_ = false;
     bool                                                                                   complex_path_transport_ = false;
     bool                                                                                   thin_path_transport_ = false;
 

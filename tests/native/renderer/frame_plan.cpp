@@ -893,6 +893,7 @@ TEST(RendererFramePlan, SpecularSettingsResolveOneProviderAndOneReceiverResponse
         bool             needs_rays;
     };
     constexpr std::array methods{
+        Method{"off", SpecularIndirect::Off, Provider::SpecularIndirectOff, false},
         Method{"environment", SpecularIndirect::Environment, Provider::EnvironmentSpecular, false},
         Method{"screen_space", SpecularIndirect::ScreenSpace, Provider::ScreenSpaceReflections, false},
         Method{"hybrid", SpecularIndirect::Hybrid, Provider::HybridReflections, true},
@@ -917,7 +918,7 @@ TEST(RendererFramePlan, SpecularSettingsResolveOneProviderAndOneReceiverResponse
         EXPECT_EQ(plan.requested.specular_indirect, mode.method);
         EXPECT_EQ(plan.effective.specular_indirect, mode.method);
         EXPECT_EQ(plan.reflections, (ProviderChoice{mode.provider, mode.provider}));
-        bool const trace = mode.method != SpecularIndirect::Environment;
+        bool const trace = mode.method != SpecularIndirect::Environment && mode.method != SpecularIndirect::Off;
         EXPECT_EQ(plan.executes(Stage::Reflections), trace);
         EXPECT_EQ(plan.composite_reflections, trace);
         EXPECT_EQ(includes(plan.pass(Stage::Lighting).writes, Product::SpecularResponse), trace);
@@ -933,6 +934,11 @@ TEST(RendererFramePlan, SpecularSettingsResolveOneProviderAndOneReceiverResponse
         frame.indirect_debug = IndirectDebug::SpecularWeights;
         plan = make_frame_plan(frame, ready);
         verify_dependencies(plan);
+        if (mode.method == SpecularIndirect::Off) {
+            EXPECT_FALSE(plan.available());
+            EXPECT_EQ(plan.output_producer.fallback, FrameFallback::IndirectViewUnavailable);
+            continue;
+        }
         EXPECT_TRUE(plan.available());
         EXPECT_EQ(plan.executes(Stage::Reflections), trace);
         EXPECT_TRUE(includes(plan.pass(Stage::Composition).reads, Product::SpecularResponse));
@@ -949,6 +955,103 @@ TEST(RendererFramePlan, SpecularSettingsResolveOneProviderAndOneReceiverResponse
             EXPECT_FALSE(plan.pass(Stage::Composition).required);
         }
     }
+}
+
+TEST(RendererFramePlan, ContributionsOwnOnlyTheirDependencies) {
+    FrameAvailability world{.ray_scene = RaySceneStatus::Populated, .has_instances = true};
+    world.receiver_lists_supported = world.procedural_sky = world.has_local_shadow_views = true;
+    FrameOptions frame;
+    frame.visibility_buffer = true;
+    frame.light_trial = AnalyticLightTrial::ReceiverClusters;
+    frame.technique = Technique::Hybrid;
+    frame.ray_ambient_occlusion = true;
+    frame.environment_lighting = frame.visible_background = false;
+    frame.direct_diffuse = frame.direct_specular = false;
+    frame.transmission = false;
+    EXPECT_FALSE(frame_needs_ray_scene(frame));
+    auto plan = make_frame_plan(frame, world);
+    verify_dependencies(plan);
+    EXPECT_TRUE(plan.executes(Stage::Lighting));
+    for (Stage stage : {Stage::Shadow, Stage::LocalShadows, Stage::Visibility, Stage::ReceiverLights, Stage::Occlusion, Stage::Atmosphere,
+                        Stage::Sky, Stage::Reflections, Stage::Composition}) {
+        EXPECT_FALSE(plan.pass(stage).required) << static_cast<int>(stage);
+    }
+    frame.transmission = true;
+    EXPECT_FALSE(make_frame_plan(frame, world).pass(Stage::Visibility).required);
+    world.has_back_transmission = true;
+    plan = make_frame_plan(frame, world);
+    verify_dependencies(plan);
+    EXPECT_TRUE(plan.executes(Stage::Visibility));
+    EXPECT_TRUE(plan.executes(Stage::ReceiverLights));
+    frame.technique = Technique::Off;
+    frame.visible_background = true;
+    plan = make_frame_plan(frame, world);
+    verify_dependencies(plan);
+    EXPECT_TRUE(plan.executes(Stage::Sky));
+    EXPECT_TRUE(plan.executes(Stage::Atmosphere));
+    EXPECT_FALSE(includes(plan.pass(Stage::Lighting).reads, Product::SkyRadiance));
+    EXPECT_FALSE(plan.executes(Stage::Visibility));
+    frame.environment_lighting = true;
+    frame.visible_background = false;
+    plan = make_frame_plan(frame, world);
+    verify_dependencies(plan);
+    EXPECT_FALSE(plan.executes(Stage::Sky));
+    EXPECT_TRUE(plan.executes(Stage::Occlusion));
+    EXPECT_TRUE(includes(plan.pass(Stage::Lighting).reads, Product::SkyRadiance));
+    frame.specular_indirect = SpecularIndirect::Off;
+    frame.diffuse_indirect = DiffuseIndirect::Off;
+    frame.transmission = frame.participating_media = false;
+    frame.direct_specular = true;
+    plan = make_frame_plan(frame, world);
+    verify_dependencies(plan);
+    EXPECT_FALSE(plan.pass(Stage::Atmosphere).required);
+    EXPECT_TRUE(plan.executes(Stage::Lighting));
+}
+
+TEST(RendererFramePlan, PathReceiversRequireAnEnabledTransportEvent) {
+    FrameAvailability world{.ray_scene = RaySceneStatus::Populated, .has_instances = true};
+    FrameOptions      frame;
+    frame.path_transport = frame.mesh_light_sampling = true;
+    frame.reference_bounces = 2;
+    frame.direct_diffuse = frame.direct_specular = false;
+    frame.diffuse_indirect = DiffuseIndirect::Off;
+    frame.specular_indirect = SpecularIndirect::Off;
+    auto plan = make_frame_plan(frame, world);
+    EXPECT_FALSE(plan.analytic_lighting_enabled());
+    EXPECT_FALSE(plan.effective.mesh_light_sampling);
+    EXPECT_TRUE(std::ranges::contains(plan.fallback_reasons(), FrameFallback::MeshLightNoReceiver));
+    world.has_thin_path_transport = true;
+    plan = make_frame_plan(frame, world);
+    EXPECT_TRUE(plan.analytic_lighting_enabled());
+    EXPECT_FALSE(plan.effective.mesh_light_sampling);
+    frame.reference_bounces = 3;
+    EXPECT_TRUE(make_frame_plan(frame, world).effective.mesh_light_sampling);
+    frame.transmission = false;
+    EXPECT_FALSE(make_frame_plan(frame, world).effective.mesh_light_sampling);
+    frame.output = Output::PathReference;
+    EXPECT_TRUE(make_frame_plan(frame, world).effective.mesh_light_sampling);
+}
+
+TEST(RendererFramePlan, HiddenEmitterSourceFollowsTheEffectiveTracer) {
+    FrameAvailability world{.ray_scene = RaySceneStatus::Populated, .has_instances = true};
+    FrameOptions      frame;
+    frame.surface_emission = false;
+    for (auto specular : {SpecularIndirect::Off, SpecularIndirect::Environment, SpecularIndirect::ScreenSpace, SpecularIndirect::Hybrid,
+                          SpecularIndirect::RayTraced}) {
+        frame.specular_indirect = specular;
+        auto const plan = make_frame_plan(frame, world);
+        verify_dependencies(plan);
+        bool const screen = specular == SpecularIndirect::ScreenSpace || specular == SpecularIndirect::Hybrid;
+        EXPECT_EQ(includes(plan.pass(Stage::Lighting).writes, Product::ReflectionSource), screen);
+        EXPECT_EQ(includes(plan.pass(Stage::Reflections).reads, Product::ReflectionSource), screen);
+        EXPECT_FALSE(includes(plan.pass(Stage::Reflections).reads, Product::Lighting));
+    }
+    frame.specular_indirect = SpecularIndirect::Hybrid;
+    world.specular_response_supported = false;
+    auto const denied = make_frame_plan(frame, world);
+    verify_dependencies(denied);
+    EXPECT_FALSE(includes(denied.pass(Stage::Lighting).writes, Product::ReflectionSource));
+    EXPECT_EQ(denied.reflections.fallback, FrameFallback::SpecularResponseUnavailable);
 }
 
 TEST(RendererFramePlan, ScreenSpaceDiffuse) {
@@ -1051,7 +1154,7 @@ TEST(RendererFramePlan, RaySettingsAndFallbacksStayConsistentAcrossLightingChoic
                     EXPECT_EQ(frame.ray_build, original);
                     EXPECT_EQ(frame_needs_ray_scene(frame), !inactive("ray_build_method"));
                     EXPECT_EQ(frame_allows_background_rays(frame), !inactive("async_software_blas"));
-                    EXPECT_EQ(inactive("shadow_method"), frame.path_transport);
+                    EXPECT_FALSE(inactive("shadow_method"));
                     EXPECT_EQ(inactive("path_max_bounces"), !frame.path_transport);
                     for (auto status : {RaySceneStatus::Unavailable, RaySceneStatus::Populated}) {
                         auto const pending = frame_allows_background_rays(frame) && status == RaySceneStatus::Unavailable;

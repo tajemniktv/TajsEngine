@@ -40,12 +40,10 @@ struct SampleOffsets {
 };
 } // namespace
 
-std::vector<PathWord> build_path_data(std::span<scene::EvaluatedStaticMeshSection const> sections, std::span<MeshLight const> lights) {
+std::vector<PathWord> build_path_data(std::span<scene::EvaluatedStaticMeshSection const> sections, std::span<MeshLight const> lights,
+                                      PathMediaTables media) {
     using namespace DirectX;
-    bool const fields = std::ranges::any_of(sections, [](auto const& section) {
-        return section.material.medium_inside_density || section.material.medium_outside_density ||
-               section.material.medium_inside_spectrum || section.material.medium_outside_spectrum;
-    });
+    bool const fields = media.grids || media.spectra;
     if (!fields && lights.empty()) {
         return {};
     }
@@ -102,20 +100,20 @@ std::vector<PathWord> build_path_data(std::span<scene::EvaluatedStaticMeshSectio
         for (std::size_t i = 0; i < sections.size(); ++i) {
             auto const& section = sections[i];
             auto const& material = section.material;
-            if (material.medium_inside_density) {
+            if (media.grids && material.medium_inside_density) {
                 auto const offset = append(*material.medium_inside_density, section.transform);
                 data[1 + i][0] = offset;
             }
-            if (material.medium_outside_density) {
+            if (media.grids && material.medium_outside_density) {
                 auto const offset = append(*material.medium_outside_density, section.transform);
                 data[1 + i][1] = offset;
             }
-            if (material.medium_inside_spectrum) {
+            if (media.spectra && material.medium_inside_spectrum) {
                 auto const offset =
                     append_spectrum(*material.medium_inside_spectrum, material.medium_inside_absorption, material.medium_inside_scattering);
                 data[1 + i][2] = offset;
             }
-            if (material.medium_outside_spectrum) {
+            if (media.spectra && material.medium_outside_spectrum) {
                 auto const offset = append_spectrum(*material.medium_outside_spectrum, material.medium_outside_absorption,
                                                     material.medium_outside_scattering);
                 data[1 + i][3] = offset;
