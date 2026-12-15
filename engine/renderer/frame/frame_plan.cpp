@@ -209,7 +209,11 @@ void choose_providers(FramePlan& plan, FrameNeeds const& needs, FrameAvailabilit
             unchanged(plan.effective.visibility_buffer() ? Provider::VisibilityBufferSurfaces : Provider::ForwardSurfaces);
     }
     if (needs.visibility) {
-        if (traces_shadows(requested.technique) && !ray_ready) {
+        if (requested.output == Output::Visibility && !availability.has_shadow_casting_sun) {
+            // The directional diagnostic still exports a unit visibility image.
+            plan.effective.technique = Technique::Off;
+            plan.visibility = {shadow_provider(requested.technique), Provider::UnoccludedLights};
+        } else if (traces_shadows(requested.technique) && !ray_ready) {
             plan.effective.technique = requested.technique == Technique::NearRaysFarMaps ? Technique::Filtered : Technique::Hard;
             plan.visibility = fallback(shadow_provider(requested.technique), shadow_provider(plan.effective.technique));
         } else {
@@ -719,13 +723,16 @@ FramePlan plan_passes(FrameOptions requested, FrameAvailability const& published
     bool const       lighting = surface || screen_source;
     FrameNeeds const needs{
         .lighting = lighting,
-        .visibility = output == Output::Visibility || (lighting && plan.analytic_lighting_enabled()),
+        .visibility = output == Output::Visibility || (lighting && plan.analytic_lighting_enabled() &&
+                                                       (availability.has_shadow_casting_sun || availability.has_local_shadow_lights)),
         // Preserve the request for diagnostics even when path transport owns visibility.
         .occlusion = output == Output::Occlusion || ((output == Output::Lighting || screen_source) && requested.ambient_occlusion),
         .reflections = raw_hits || (surface && requested.has_reflections() && !requested.diffuse_view()),
         .probes = output == Output::ProbeDiffuse || (lighting && requested.uses_probes()),
     };
     if (lighting && !needs.visibility) {
+        if (plan.analytic_lighting_enabled())
+            plan.visibility = {shadow_provider(requested.technique), Provider::UnoccludedLights};
         plan.effective.technique = Technique::Off;
     }
     choose_providers(plan, needs, availability, ray_ready);
@@ -832,7 +839,7 @@ FramePlan plan_passes(FrameOptions requested, FrameAvailability const& published
     }
     bool const raster_visibility = needs.visibility && maps_shadows(plan.effective.technique);
     bool const ray_visibility = needs.visibility && traces_shadows(plan.effective.technique);
-    bool const directional_map = output == Output::ShadowMap || raster_visibility;
+    bool const directional_map = output == Output::ShadowMap || (raster_visibility && availability.has_shadow_casting_sun);
     bool const local_maps = needs.lighting && raster_visibility && availability.has_local_shadow_views;
     schedule_shadows(plan, availability, directional_map, local_maps);
     plan.effective.wave_culling = requested.wave_culling && availability.wave_operations &&
@@ -850,9 +857,10 @@ FramePlan plan_passes(FrameOptions requested, FrameAvailability const& published
                  (depth_prepass ? Product::None : Product::CameraDepth) | Product::SurfaceNormals | Product::GeometricNormals |
                      Product::MotionVectors | primary_ids | (plan.shared_surfaces ? Product::SurfaceMaterial : Product::None));
     }
-    if (needs.visibility && (plan.effective.technique != Technique::Off || output == Output::Visibility)) {
-        auto source = ray_visibility ? Product::RayScene | Product::GeometricNormals : Product::None;
-        if (raster_visibility) {
+    if (output == Output::Visibility ||
+        (needs.visibility && availability.has_shadow_casting_sun && plan.effective.technique != Technique::Off)) {
+        auto source = ray_visibility && availability.has_shadow_casting_sun ? Product::RayScene | Product::GeometricNormals : Product::None;
+        if (directional_map) {
             auto const receivers =
                 uses_primary_visibility_pass(plan.effective) ? Product::GeometricNormals | Product::SurfaceNormals : geometry;
             source = source | Product::DirectionalShadow | receivers;
@@ -923,7 +931,7 @@ FramePlan plan_passes(FrameOptions requested, FrameAvailability const& published
         schedule(plan, Stage::Composition, inputs, layers ? Product::OpaqueRadiance : Product::CompositedRadiance);
         if (layers) {
             auto layer_inputs = Product::OpaqueRadiance | Product::OpaqueSurfaceId | Product::CameraDepth | Product::RasterScene;
-            if (raster_visibility) {
+            if (directional_map) {
                 layer_inputs = layer_inputs | Product::DirectionalShadow;
             }
             if (ray_visibility) {
@@ -1015,8 +1023,10 @@ FramePublication publication_for(FramePlan const& plan) {
 }
 } // namespace
 
-FramePublication frame_publication(FrameOptions const& request, bool has_back_transmission) {
-    return publication_for(plan_passes(request, publication_inputs(request, has_back_transmission)));
+FramePublication frame_publication(FrameOptions const& request, bool has_back_transmission, bool has_shadow_lights) {
+    auto inputs = publication_inputs(request, has_back_transmission);
+    inputs.has_shadow_casting_sun = inputs.has_local_shadow_lights = has_shadow_lights;
+    return publication_for(plan_passes(request, inputs));
 }
 
 ProjectRenderPlan::ProjectRenderPlan(scene::RenderSettings const& settings) {
@@ -1040,7 +1050,9 @@ FramePlan make_frame_plan(FrameOptions request, FrameAvailability const& availab
     if (!needs_publication) {
         return plan;
     }
-    auto const publication = complete ? publication_for(plan) : frame_publication(request, availability.has_back_transmission);
+    auto const publication = complete ? publication_for(plan)
+                                      : frame_publication(request, availability.has_back_transmission,
+                                                          availability.has_shadow_casting_sun || availability.has_local_shadow_lights);
     plan.effective.ray_build.asynchronous &= publication.defer_rays;
     if (availability.interactive_materials) {
         plan.effective.material_mip_upload_kib = publication.mip_upload_kib;

@@ -23,9 +23,10 @@ public uint4 receiver_tile(float2 pixel)
 
 // The dedicated directional row never occupies a bit. Use the scene row,
 // independent of spatial iteration order or receiver list overflow.
-public uint local_shadow_bit(uint row)
+public uint2 local_shadow_bit(uint row)
 {
-    return 1u << (row - 1u);
+    const uint bit = 1u << ((row - 1u) & 31u);
+    return row <= 32u ? uint2(bit, 0u) : uint2(0u, bit);
 }
 
 public bool trace_local_blocker(float3 world, float3 geometric_normal, AnalyticLightSample candidate,

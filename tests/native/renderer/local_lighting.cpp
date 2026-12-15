@@ -365,12 +365,12 @@ TEST(RendererLocalLightingGpu, MaskMatchesInlineAcrossLightRows) {
     distant.properties.range = 1.F;
     distant.properties.intensity = 1.F;
     distant.properties.shadows = false;
-    for (unsigned i = 0; i < 30; ++i) {
+    for (unsigned i = 0; i < 62; ++i) {
         distant.entity = 100U + i;
         full.lights.insert(full.lights.begin(), distant);
     }
     auto overflow = full;
-    distant.entity = 130U;
+    distant.entity = 162U;
     overflow.lights.push_back(distant);
     auto unshadowed = full;
     for (auto& light : unshadowed.lights)
@@ -388,7 +388,12 @@ TEST(RendererLocalLightingGpu, MaskMatchesInlineAcrossLightRows) {
         EXPECT_TRUE(plan.available());
         EXPECT_EQ(plan.effective.primary_visibility, frame.primary_visibility);
         EXPECT_EQ(plan.effective.opaque_shading, frame.opaque_shading);
-        EXPECT_EQ(plan.effective.technique, frame.technique);
+        EXPECT_EQ(plan.effective.technique, mask || inline_rays ? frame.technique : Technique::Off);
+        if (!mask && !inline_rays) {
+            EXPECT_FALSE(plan.pass(Stage::Shadow).required);
+            EXPECT_FALSE(plan.pass(Stage::LocalShadows).required);
+            EXPECT_FALSE(plan.pass(Stage::Visibility).required);
+        }
         EXPECT_EQ(plan.executes(Stage::LocalShadowMask), mask);
         EXPECT_EQ(plan.inline_local_shadows(), inline_rays);
         return viewer.capture_linear();

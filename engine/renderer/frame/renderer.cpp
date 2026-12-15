@@ -635,7 +635,7 @@ FramePublication world_requirements(scene::RenderWorldSnapshot const& world, Fra
     // Only transmission-only receivers require inspecting the evaluated materials.
     bool const back =
         frame.transmission && !frame.direct_diffuse && !frame.direct_specular && RenderScene::has_back_receiver(world.sections);
-    return frame_publication(frame, back);
+    return frame_publication(frame, back, std::ranges::any_of(world.lights, [](auto const& light) { return light.properties.shadows; }));
 }
 
 SceneUploadStats Renderer::set_capture_world(scene::RenderWorldSnapshot world, std::span<FrameOptions const> frames, bool allow_rays) {
@@ -726,7 +726,8 @@ void Renderer::prepare(Camera const& camera, FrameOptions const& requested) {
     if (targets_.display_width_ == 0U || targets_.display_height_ == 0U)
         return;
     auto const detail = resolve_work_limits(requested);
-    auto const publication = frame_publication(requested, scene_.has_back_transmission());
+    auto const publication =
+        frame_publication(requested, scene_.has_back_transmission(), shadows_.has_shadow_casting_sun() || scene_.has_local_shadow_lights());
     if (scene_.has_gpu_particles() && publication.ray_scene) {
         static_cast<void>(stage_world(scene_.snapshot_for_lods(camera), requested, {.ray_scene = true}, false));
     }
@@ -803,6 +804,7 @@ FrameAvailability Renderer::availability(Camera const& camera) const {
             .has_instances = scene_.has_instances(),
             .has_local_shadow_views = shadows_.has_local_views(),
             .has_local_shadow_lights = scene_.has_local_shadow_lights(),
+            .has_shadow_casting_sun = shadows_.has_shadow_casting_sun(),
             // Camera-dependent cascades qualify only after prepare_view.
             // Preflight must include the culling variant a camera move can require.
             .directional_shadow_cached = false,
@@ -826,7 +828,7 @@ FrameAvailability Renderer::availability(Camera const& camera) const {
             .directional_pages_supported = shadows_.has_shadow_casting_sun(),
             .interactive_materials = interactive_world_ && !lod_ray_queries_,
             .receiver_lists_supported = material_capacity_ > MaterialTextures::tier1_capacity,
-            .local_shadow_mask_supported = material_capacity_ > MaterialTextures::tier1_capacity && scene_.light_count() <= 33U,
+            .local_shadow_mask_supported = material_capacity_ > MaterialTextures::tier1_capacity && scene_.light_count() <= 65U,
             .ray_counters = graphics::graphics_diagnostics_options().ray_counters,
             .procedural_sky = scene_.environment().sky.has_value(),
             .atmosphere_cached = atmosphere_.current(scene_.environment()),

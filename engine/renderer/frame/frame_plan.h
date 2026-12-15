@@ -20,6 +20,7 @@ struct FrameAvailability {
     bool           has_local_shadow_views = false;
     // Publication preflight conservatively allows lights before scene evaluation.
     bool has_local_shadow_lights = true;
+    bool has_shadow_casting_sun = true;
     bool directional_shadow_cached = false;
     bool local_shadows_cached = false;
     bool probes_cached = false;
@@ -327,7 +328,8 @@ struct FramePublication {
     bool     terrain_cell_proxies = false;
     unsigned mip_upload_kib = 0;
 };
-[[nodiscard]] FramePublication frame_publication(FrameOptions const& request, bool has_back_transmission = true);
+[[nodiscard]] FramePublication frame_publication(FrameOptions const& request, bool has_back_transmission = true,
+                                                 bool has_shadow_lights = true);
 [[nodiscard]] inline bool frame_needs_ray_scene(FrameOptions const& request) { return frame_publication(request).ray_scene; }
 
 // Project dependency hints use a fully capable Final view, independent of

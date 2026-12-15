@@ -407,6 +407,26 @@ full-scene comparison includes material evaluation and frame costs.
 
 ### Lighting frame comparisons
 
+Run the incremental cost sweep with
+`& $exe --test '--gtest_filter=RendererBenchmarkHardware.LightScaling'`.
+Each `LIGHT` line carries a JSON record for one 1280×720 visibility-buffer
+case. It includes a linear RGBA fingerprint, GPU times in milliseconds
+(upper median and nearest-rank p95 over 36 frames after 12 warmup frames),
+stage execution counts and the initial map cost before warmup. A zero
+execution count distinguishes cached or absent passes from measured work.
+Repeat in fresh processes to assess variability.
+
+Compare dense against one-hit to isolate irrelevant local lights, and
+spread against spread-lists to include the cost of constructing receiver
+lists. The camera pair changes perspective coverage with fixed emitters.
+The range pair changes light-to-surface distance at fixed framing and
+fixed 8 m influence radius. Directional lights have no finite distance.
+Compare hard against filtered for map sampling cost. Only the first
+directional row has a separate visibility pass. Additional map lookups and
+any inline ray fallback are included in lighting. The blocker mask has
+its own timestamp when admitted.
+
+
 The [lighting route](../tests/native/renderer/lighting_frame.cpp) pairs an
 interior with an exterior that streams mesh detail. Each uses 12 fixed
 poses at 1280×720 output. The first lap collects image differences and

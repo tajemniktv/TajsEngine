@@ -1428,18 +1428,25 @@ The receiving surface owns the ray origin and normal. For finite emitters
 the shadow segment ends before the emitter. Lighting owns the BSDF, map
 filtering and near-ray to far-map blend.
 
+When the evaluated scene has no shadow-casting light, composable lighting
+uses unit visibility. It requires no shadow maps or shadow rays. Other
+ray consumers can still require the scene. The directional visibility
+pass belongs only to the first directional light. Local shadows do not
+depend on its depth or visibility products.
+
 For eligible triangle views, a separate local shadow pass records one opaque
 receiver blocker bit per scene light row after the first. The same row number
 survives light-tree iteration and receiver-list overflow. Raster coverage and
 visibility-buffer interpolation follow the lighting pass exactly. The mask
 stores only occlusion, so tracing a conservative candidate cannot enable a
-lighting lobe. The view owns a single R32_UINT target at internal resolution.
+lighting lobe. The view owns a single R32G32_UINT target at internal resolution. Rows 1–32 use the
+first word and 33–64 the second.
 It is regenerated for each consuming frame, released through fence retirement
 when inactive or resized, and has no history. Only covered pixels are consumed.
 
 The frame planner selects inline queries for software primary visibility,
 nontriangle scenes, instrumented shadow receivers, tier-one bindings, more
-than 32 additional rows or denied mask storage. Admission retries on later
+than 64 additional rows or denied mask storage. Admission retries on later
 frames. Ordered view layers query their own receivers. When no local shadow
 ray can be requested, neither the mask pass nor inline traversal is needed.
 Other passes may still require ray data.

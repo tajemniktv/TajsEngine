@@ -17,7 +17,7 @@ import indirect.probe_grid;
 
 #if defined(TAJS_EXTENDED_MATERIAL_BINDINGS) || defined(TAJS_DIRECT_MATERIAL_BINDINGS)
 #ifdef TAJS_NO_LOCAL_SHADOW_RAYS
-Texture2D<uint> local_shadow_mask : register(t153);
+Texture2D<uint2> local_shadow_mask : register(t153);
 #endif
 #endif
 
@@ -25,7 +25,7 @@ Texture2D<uint> local_shadow_mask : register(t153);
 // direct light entirely. Neither needs a visibility attachment.
 public float primary_visibility(int3 pixel, uint show_probe_diffuse)
 {
-    return analytic_lighting_enabled() && composable_shadows_enabled() && show_probe_diffuse == 0u ?
+    return analytic_lighting_enabled() && composable_shadows_enabled() && directional_shadows_enabled() && show_probe_diffuse == 0u ?
             pass_input.Load(pixel).r : 1.0;
 }
 
@@ -62,10 +62,15 @@ float3 shade_analytic(Surface input, EvaluatedMaterial material, float3 geometri
     const bool primary_visible = can_transmit || dot(geometric_normal, direction_to_light.xyz) > 0.0;
     const float directional_visibility = primary_visible ? (primary_shadows ? visibility : 1.0) : 0.0;
     record_receiver_visibility(selected, 0u, !primary_visible ? 3u : primary_shadows ? 1u : 5u, directional_visibility);
-    float3 primary_diffuse;
-    float3 direct = pbr_composable_direct(material.pbr, geometric_normal, view, direction_to_light.xyz,
-            enabled, primary_diffuse) * primary_radiance * directional_visibility;
-    direct_diffuse = primary_diffuse * primary_radiance * directional_visibility;
+    // Local-only scenes carry an inert directional row to preserve scene IDs.
+    float3 direct = 0.0;
+    [branch] if (any(primary_radiance != 0.0) && directional_visibility > 0.0)
+    {
+        float3 primary_diffuse;
+        direct = pbr_composable_direct(material.pbr, geometric_normal, view, direction_to_light.xyz,
+                enabled, primary_diffuse) * primary_radiance * directional_visibility;
+        direct_diffuse = primary_diffuse * primary_radiance * directional_visibility;
+    }
     const uint4 tile = receiver_tile(input.position.xy);
     // Row zero already consumed the primary visibility product.
     AnalyticLightSample candidate;
@@ -114,7 +119,7 @@ float3 shade_analytic(Surface input, EvaluatedMaterial material, float3 geometri
             {
                 evidence.ray_weight = covered ? ray_weight : 1.0;
 #ifdef TAJS_NO_LOCAL_SHADOW_RAYS
-                const bool occluded = (local_shadow_mask.Load(int3(int2(input.position.xy), 0)) & local_shadow_bit(index)) != 0u;
+                const bool occluded = any((local_shadow_mask.Load(int3(int2(input.position.xy), 0)) & local_shadow_bit(index)) != 0u);
 #else
                 const bool occluded = trace_local_blocker(input.world, geometric_normal, candidate, bias, evidence);
 #endif

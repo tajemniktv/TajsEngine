@@ -19,7 +19,7 @@ cbuffer LocalShadowOptions : register(b1)
 // Retain the exact receiver interpolation, geometric normal and coverage of
 // the lighting draw. A depth reconstruction changes bias on grazing surfaces.
 // This pass only estimates blockage. The BSDF and ray/map blend stay in lighting.
-uint local_blockers(Surface input, float3 normal)
+uint2 local_blockers(Surface input, float3 normal)
 {
     const GpuMaterialLayers layers = surface_layers(input);
     if (material_is_unlit(layers))
@@ -30,7 +30,7 @@ uint local_blockers(Surface input, float3 normal)
     const uint4 tile = receiver_tile(input.position.xy);
     DirectLightSampler samples = direct_light_sampler(input.world);
     AnalyticLightSample candidate;
-    uint blockers = 0u;
+    uint2 blockers = 0u;
     [loop] while (next_direct_light(samples, candidate, false, false, tile))
     {
         if (candidate.light.shadows == 0u)
@@ -57,13 +57,13 @@ uint local_blockers(Surface input, float3 normal)
 }
 
 [earlydepthstencil]
-uint RasterLocalShadowMask(Surface input, bool front_face : SV_IsFrontFace) : SV_Target
+uint2 RasterLocalShadowMask(Surface input, bool front_face : SV_IsFrontFace) : SV_Target
 {
     require_coverage(input, front_face);
     return local_blockers(input, material_geometric_normal(input, front_face));
 }
 
-uint VisibilityLocalShadowMask(float4 pixel : SV_Position) : SV_Target
+uint2 VisibilityLocalShadowMask(float4 pixel : SV_Position) : SV_Target
 {
     RasterSurface input;
     SurfaceDerivatives derivatives;

@@ -97,9 +97,10 @@ public float4 pbr_reflectance(PbrSurface surface)
 public float3 pbr_surface_fresnel(PbrSurface surface, float4 reflectance, float cosine)
 {
     const float3 base = pbr_fresnel(reflectance, cosine);
-    return surface.iridescence > 0.0 && surface.iridescence_thickness_nm > 0.0 ?
-            lerp(base, thin_film_fresnel(reflectance.rgb, surface.iridescence_ior,
-                    surface.iridescence_thickness_nm, cosine), surface.iridescence) : base;
+    [branch] if (surface.iridescence > 0.0 && surface.iridescence_thickness_nm > 0.0)
+        return lerp(base, thin_film_fresnel(reflectance.rgb, surface.iridescence_ior,
+                surface.iridescence_thickness_nm, cosine), surface.iridescence);
+    return base;
 }
 
 public float3 pbr_surface_fresnel(PbrSurface surface, float cosine)

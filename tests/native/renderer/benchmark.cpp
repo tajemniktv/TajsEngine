@@ -1,6 +1,9 @@
 #include "tests/support/benchmark_metrics.h"
 #include "tests/support/benchmark_scenes.h"
 #include "tests/support/graphics.h"
+#include "tests/support/frame_measurement.h"
+#include <iostream>
+#include <bit>
 
 #include "engine/graphics/diagnostics/options.h"
 #include "engine/graphics/presentation/swap_chain.h"
@@ -299,6 +302,163 @@ void run(bool present) {
     file.exceptions(std::ios::failbit | std::ios::badbit);
     file << report.dump() << '\n';
     file.close();
+}
+// Keep the full count ladder on one fixed receiver. The other rows change
+// one workload axis at a time, with readback outside the timestamp window.
+TEST(RendererBenchmarkHardware, LightScaling) {
+    using namespace renderer;
+    graphics::Device device(validation());
+    if (!device.timestamp_frequency())
+        GTEST_SKIP() << "Direct queue timestamps unavailable.";
+    Renderer view(device, shader_assets());
+    view.resize(1280, 720);
+    using enum scene::LightKind;
+    auto run = [&](scene::LightKind kind, unsigned count, std::string_view variant, Technique technique = Technique::Off,
+                   bool shadows = false) {
+        bool const moving = variant == "moving";
+        bool const caster = moving || variant == "static" || variant == "shadowless" || variant.starts_with("camera-");
+        auto  fixture = make_fixture(caster ? "shadow-moving" : variant == "layered" ? "layered" : variant == "small" ? "coverage" : "pbr");
+        auto& world = fixture.world;
+        auto& frame = fixture.frame;
+        world.lights.clear();
+        if (variant.starts_with("camera-")) {
+            world.camera.position.z = variant == "camera-near" ? -1.6F : -8.F;
+            world.camera.projection_kind = scene::CameraProjection::Perspective;
+        }
+        frame.technique = technique;
+        frame.opaque_shading = scene::OpaqueShading::VisibilityBuffer;
+        bool const lists = variant.ends_with("-lists");
+        if (lists)
+            frame.light_trial = AnalyticLightTrial::ReceiverClusters;
+        for (unsigned i = 0; i < count; ++i) {
+            auto& light = world.lights.emplace_back();
+            light.entity = 10 + i;
+            light.kind = kind;
+            light.properties.direction = kind == Spot ? DirectX::XMFLOAT3{0, 0, 1} : DirectX::XMFLOAT3{0, 0, -1};
+            light.properties.shadows = shadows;
+            light.properties.intensity = 1;
+            light.properties.range = variant == "broad" || variant.starts_with("range-") ? 8.F : 1.55F;
+            float spacing = variant.starts_with("spread") ? .9F : .035F;
+            light.position = {variant == "miss" || (variant == "one-hit" && i) ? 8.F : spacing * (float(i % 8) - 3.5F),
+                              spacing * (float(i / 8) - 1.5F),
+                              variant == "range-near"  ? -.35F
+                              : variant == "range-far" ? -3.F
+                                                       : -1.25F};
+        }
+        constexpr unsigned   warmup = 12, measured = 36;
+        constexpr std::array stages_to_time{Stage::Lighting,     Stage::ReceiverLights, Stage::Shadow,
+                                            Stage::LocalShadows, Stage::Visibility,     Stage::LocalShadowMask};
+        std::array<std::array<double, measured>, stages_to_time.size() + 1> times{};
+        std::array<unsigned, stages_to_time.size()>                         executions{};
+        double                                                              first_maps = 0;
+        for (unsigned n = 0; n < warmup + measured; ++n) {
+            if (moving)
+                pose(fixture, n);
+            if (!n || moving)
+                view.set_interactive_world(world, frame);
+            view.draw(world.camera, frame);
+            auto const completed = view.latest_completed_frame();
+            require(completed && completed->frame_id == view.last_recorded_frame_id(), "Missing light timing");
+            auto const& plan = completed->plan;
+            require(plan.available() && plan.effective.visibility_buffer() && plan.executes(Stage::ReceiverLights) == lists,
+                    "Light benchmark provider fallback");
+            require(plan.effective.technique == (shadows ? technique : Technique::Off), "Unexpected shadow method for light sweep");
+            if (!shadows || technique == Technique::Off) {
+                require(!plan.trace_local_shadows && !plan.pass(Stage::Shadow).required && !plan.pass(Stage::LocalShadows).required &&
+                            !plan.pass(Stage::Visibility).required,
+                        "Unshadowed lighting scheduled visibility work");
+            }
+            if (kind != Directional)
+                require(!plan.pass(Stage::Shadow).required && !plan.pass(Stage::Visibility).required,
+                        "Local lights scheduled directional shadows");
+            auto const cost = frame_cost(*completed);
+            for (unsigned j = 0; j < stages_to_time.size(); ++j) {
+                auto stage = stages_to_time[j];
+                if (!plan.executes(stage))
+                    continue;
+                double ms = cost.pass_ms[static_cast<unsigned>(stage)];
+                if (!n && (stage == Stage::Shadow || stage == Stage::LocalShadows))
+                    first_maps += ms;
+                if (n >= warmup) {
+                    ++executions[j];
+                    times[j][n - warmup] = ms;
+                }
+            }
+            if (n >= warmup)
+                times.back()[n - warmup] = cost.total_ms;
+        }
+        auto const    image = view.capture_linear();
+        std::uint64_t hash = 14695981039346656037ULL;
+        for (float channel : image.pixels)
+            hash = (hash ^ std::bit_cast<std::uint32_t>(channel)) * 1099511628211ULL;
+        double sum = 0, squared = 0;
+        for (std::size_t i = 0; i < image.pixels.size(); i += 4) {
+            double value = image.pixels[i];
+            sum += value;
+            squared += value * value;
+        }
+        require(std::isfinite(squared), "Invalid lighting output");
+        for (auto& series : times)
+            std::ranges::sort(series);
+        json row = {{"kind", kind == Point  ? "point"
+                             : kind == Spot ? "spot"
+                                            : "directional"},
+                    {"count", count},
+                    {"variant", variant},
+                    {"technique", technique == Technique::Off        ? "off"
+                                  : technique == Technique::Hard     ? "hard"
+                                  : technique == Technique::Filtered ? "filtered"
+                                                                     : "ray"},
+                    {"first_maps", first_maps},
+                    {"inline_rays", view.frame_plan().inline_local_shadows()},
+                    {"executed_mask", view.frame_plan().executes(Stage::LocalShadowMask)},
+                    {"rgba_hash", hash},
+                    {"red", sum},
+                    {"red_squared", squared},
+                    {"gpu", times.back()[18]},
+                    {"p95", times.back()[34]}};
+        for (unsigned j = 0; j < stages_to_time.size(); ++j) {
+            auto key = std::string(stages[static_cast<unsigned>(stages_to_time[j])].key);
+            row[key] = times[j][18];
+            row[key + "_frames"] = executions[j];
+        }
+        std::cout << "LIGHT " << row.dump() << std::endl;
+        return sum;
+    };
+    for (auto kind : {Directional, Point, Spot}) {
+        double single = 0;
+        for (auto count : {0U, 1U, 2U, 4U, 8U, 16U, 32U, 64U}) {
+            double energy = run(kind, count, "dense");
+            if (count)
+                EXPECT_GT(energy, 0);
+            if (kind != Directional) {
+                if (count <= 1)
+                    single = energy;
+                EXPECT_NEAR(run(kind, count, "one-hit"), single, .001);
+            }
+        }
+        if (kind != Directional) {
+            for (auto layout : {"dense", "spread"}) {
+                auto energy = run(kind, 32, layout);
+                EXPECT_NEAR(run(kind, 32, std::string(layout) + "-lists"), energy, .00001 * energy);
+            }
+            for (auto variant : {"small", "broad", "layered", "miss", "range-near", "range-far"})
+                run(kind, 32, variant);
+        }
+        for (auto camera : {"camera-near", "camera-far"})
+            for (auto mode : {Technique::Off, Technique::Filtered, Technique::RayTraced})
+                run(kind, 8, camera, mode, true);
+        for (auto count : {1U, 2U, 4U, 8U, 16U, 32U, 64U}) {
+            auto const off = run(kind, count, "static", Technique::Off, true);
+            for (auto technique : {Technique::Hard, Technique::Filtered, Technique::RayTraced}) {
+                run(kind, count, "static", technique, true);
+                if (count == 1) {
+                    run(kind, count, "moving", technique, true);
+                    EXPECT_NEAR(run(kind, count, "shadowless", technique), off, .00001 * off);
+                }
+            }
+        }
+    }
 }
 TEST(RendererBenchmarkHardware, Offscreen) { run(false); }
 TEST(RendererBenchmarkDesktop, Presentation) { run(true); }

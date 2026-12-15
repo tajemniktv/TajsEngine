@@ -75,6 +75,41 @@ TEST(RendererFramePlan, RasterGuideDemandAndResolveOwnership) {
     EXPECT_EQ(plan.primary.effective, Provider::SoftwarePrimary);
 }
 
+TEST(RendererFramePlan, ShadowlessReceiversKeepDirectLightingWithoutVisibilityWork) {
+    FrameOptions frame;
+    frame.ambient_occlusion = false;
+    frame.specular_indirect = SpecularIndirect::Off;
+    frame.diffuse_indirect = DiffuseIndirect::Off;
+    FrameAvailability scene{
+        .ray_scene = RaySceneStatus::Populated, .has_instances = true, .has_local_shadow_lights = false, .has_shadow_casting_sun = false};
+    for (auto method : {Technique::RayTraced, Technique::Hard, Technique::Filtered, Technique::NearRaysFarMaps}) {
+        frame.technique = method;
+        auto plan = make_frame_plan(frame, scene);
+        verify_dependencies(plan);
+        EXPECT_TRUE(plan.executes(Stage::Lighting));
+        EXPECT_TRUE(plan.analytic_lighting_enabled());
+        EXPECT_EQ(plan.requested.technique, method);
+        EXPECT_EQ(plan.effective.technique, Technique::Off);
+        EXPECT_FALSE(frame_publication(frame, false, false).ray_scene);
+        for (auto stage : {Stage::Shadow, Stage::LocalShadows, Stage::Visibility, Stage::LocalShadowMask, Stage::ShadowCulling})
+            EXPECT_FALSE(plan.pass(stage).required);
+        auto local = scene;
+        local.has_local_shadow_lights = true;
+        local.has_local_shadow_views = true;
+        auto active = make_frame_plan(frame, local);
+        verify_dependencies(active);
+        EXPECT_FALSE(active.pass(Stage::Shadow).required);
+        EXPECT_FALSE(active.pass(Stage::Visibility).required);
+        EXPECT_EQ(active.pass(Stage::LocalShadows).required, maps_shadows(method));
+        EXPECT_EQ(active.trace_local_shadows, traces_shadows(method));
+    }
+    frame.output = Output::Visibility;
+    auto clear = make_frame_plan(frame, scene);
+    verify_dependencies(clear);
+    EXPECT_EQ(clear.effective.technique, Technique::Off);
+    EXPECT_EQ(clear.pass(Stage::Visibility).reads, Product::None);
+}
+
 TEST(RendererFramePlan, LocalShadowTraversalIsIndependentOfPrimaryAndDirectionalQueries) {
     FrameOptions frame;
     frame.technique = Technique::RayTraced;
