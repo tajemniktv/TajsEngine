@@ -3,6 +3,7 @@
 #include "engine/graphics/descriptors/descriptor_heap.h"
 #include "engine/renderer/frame/frame_pipelines.h"
 #include "engine/renderer/visibility/indirect_draws.h"
+#include "engine/renderer/diagnostics/submissions.h"
 
 #include <d3d12.h>
 #include <DirectXMath.h>
@@ -20,6 +21,13 @@ class Device;
 
 namespace tajs::renderer {
 class DepthPyramid;
+struct SubmissionReadback {
+    Microsoft::WRL::ComPtr<ID3D12Resource> buffer;
+    unsigned                               blocks = 0;
+    unsigned                               views = 0;
+    void collect(GeometrySubmissions& result) const;
+};
+
 struct DepthPredictionCounts {
     std::size_t candidates = 0, predicted = 0, recovered = 0, repeated = 0, final_visible = 0;
 };
@@ -54,6 +62,7 @@ public:
     void record_shadows(ID3D12GraphicsCommandList& list, std::span<CullingVolume const> views, FrameOptions const& options);
     [[nodiscard]] unsigned shadow_capacity() const { return layout_.shadow_capacity(); }
     [[nodiscard]] unsigned shadow_count() const { return shadow_count_; }
+    SubmissionReadback copy_counts(ID3D12GraphicsCommandList& list, bool shadows) const;
     void draw(ID3D12GraphicsCommandList& list, CullingBatch const& batch, bool shadow = false, unsigned view = 0) const;
     // Explicit diagnostics only. Never read back indirect arguments in a normal frame.
     [[nodiscard]] std::vector<unsigned> capture_counts();

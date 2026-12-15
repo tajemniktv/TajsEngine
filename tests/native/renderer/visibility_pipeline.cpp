@@ -232,6 +232,7 @@ void verify_modes(graphics::Device& device, std::filesystem::path const& assets)
             options.opaque_shading = visbuffer ? tajs::scene::OpaqueShading::VisibilityBuffer : tajs::scene::OpaqueShading::ForwardControl;
             options.gpu_frustum_culling = frustum;
             options.gpu_occlusion_culling = true;
+            options.capture_occlusion_counts = true;
             options.wave_culling = false;
             direct.draw(world.camera, reference);
             tested.draw(world.camera, options);
@@ -323,7 +324,8 @@ void verify_modes(graphics::Device& device, std::filesystem::path const& assets)
     static_cast<void>(test::publish(direct, world, true));
     static_cast<void>(test::publish(tested, world, true));
     bool lighting_matches = true;
-    for (auto technique : {renderer::Technique::Filtered, renderer::Technique::RayTraced, renderer::Technique::Hard}) {
+    for (auto technique : {renderer::Technique::Filtered, renderer::Technique::RayTraced, renderer::Technique::Hard,
+                           renderer::Technique::ContactHardening}) {
         reference.technique = options.technique = technique;
         reference.ambient_occlusion = options.ambient_occlusion = technique != renderer::Technique::Hard;
         reference.ray_ambient_occlusion = options.ray_ambient_occlusion = technique == renderer::Technique::RayTraced;
@@ -692,7 +694,10 @@ TEST(RendererVisibilityPipelineGpu, PreviousDepthCompleteFrameCost) {
         test::set_translation(world.sections.front(), {covered ? 0.F : 30.F, 0, 0});
         for (auto* view : {&control, &candidate}) {
             test::publish(*view, world, false);
-            view->draw(world.camera, base);
+            // The baseline no longer builds an unused pyramid. Seed the
+            // prediction candidate from its own cold, fully recovered frame.
+            view->draw(world.camera, view == &candidate ? experiment : base);
+            ASSERT_EQ(view->frame_plan().executes(Stage::DepthPyramid), view == &candidate);
             ASSERT_GT(view->mesh_lods().cluster_instances, 0U);
         }
         // Track the current camera's own rejections separately. The wall in

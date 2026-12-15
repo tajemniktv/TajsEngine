@@ -10,8 +10,9 @@ std::atomic<std::uint32_t> flags{1U | 2U | 4U};
 }
 void configure_graphics_diagnostics(GraphicsDiagnosticsOptions const options) noexcept {
     flags.store((options.gpu_timestamps ? 1U : 0U) | (options.gpu_markers ? 2U : 0U) | (options.resource_events ? 4U : 0U) |
-                    (options.ray_counters ? 8U : 0U) | (options.api_validation ? 16U : 0U) | (options.gpu_validation ? 32U : 0U) |
-                    (options.dred_breadcrumbs ? 64U : 0U) | (options.dred_page_faults ? 128U : 0U) | (options.dred_contexts ? 256U : 0U),
+                    (options.submission_counters ? 512U : 0U) | (options.ray_counters ? 8U : 0U) | (options.api_validation ? 16U : 0U) |
+                    (options.gpu_validation ? 32U : 0U) | (options.dred_breadcrumbs ? 64U : 0U) | (options.dred_page_faults ? 128U : 0U) |
+                    (options.dred_contexts ? 256U : 0U),
                 std::memory_order_relaxed);
 }
 GraphicsDiagnosticsOptions graphics_diagnostics_options() noexcept {
@@ -20,6 +21,7 @@ GraphicsDiagnosticsOptions graphics_diagnostics_options() noexcept {
             .gpu_markers = (value & 2U) != 0,
             .resource_events = (value & 4U) != 0,
             .ray_counters = (value & 8U) != 0,
+            .submission_counters = (value & 512U) != 0,
             .api_validation = (value & 16U) != 0,
             .gpu_validation = (value & 32U) != 0,
             .dred_breadcrumbs = (value & 64U) != 0,

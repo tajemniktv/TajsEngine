@@ -4,6 +4,7 @@
 #include "engine/graphics/diagnostics/gpu_timestamps.h"
 #include "engine/renderer/frame/frame_plan.h"
 #include "engine/renderer/diagnostics/ray_counters.h"
+#include "engine/renderer/diagnostics/submissions.h"
 #include "engine/renderer/geometry/mesh_pages.h"
 #include "engine/renderer/geometry/particle_stats.h"
 #include "engine/renderer/materials/material_mip_stats.h"
@@ -35,12 +36,14 @@ struct RenderWorkload {
     MaterialMipStats       material_mips{};
     ParticleInstanceStatus particles{};
     // Recorded commands include indirect draws that may produce zero instances.
-    std::uint64_t lighting_triangle_draws = 0;
-    std::uint64_t lighting_line_draws = 0;
-    std::uint64_t lighting_point_draws = 0;
-    std::uint64_t lighting_indirect_draws = 0;
-    std::uint64_t lighting_fullscreen_draws = 0;
-    std::uint64_t pixel_samples = 0;
+    std::uint64_t                                                        lighting_triangle_draws = 0;
+    std::uint64_t                                                        lighting_line_draws = 0;
+    std::uint64_t                                                        lighting_point_draws = 0;
+    std::uint64_t                                                        lighting_indirect_draws = 0;
+    std::uint64_t                                                        lighting_fullscreen_draws = 0;
+    std::uint64_t                                                        pixel_samples = 0;
+    bool                                                                 submission_counters = false;
+    std::array<GeometrySubmissions, static_cast<unsigned>(Stage::Count)> submissions{};
 };
 
 // Published only after its owning queue reaches a terminal state. Consumers own

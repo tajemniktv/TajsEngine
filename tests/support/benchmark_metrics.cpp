@@ -107,6 +107,7 @@ Json hardware(graphics::Device& device) {
             {"api_validation", device.diagnostics_status().api_validation},
             {"gpu_markers", options.gpu_markers},
             {"resource_events", options.resource_events},
+            {"submission_counters", options.submission_counters},
             {"ray_counters", options.ray_counters}};
 }
 
@@ -187,7 +188,25 @@ Json metrics(renderer::Renderer& view, bool diagnostic) {
                        {"probe_retained_cells", light.retained_cells},
                        {"reflection_retained_pixels", light.reflection_retained},
                        {"temporal_history_used", static_cast<unsigned>(plan.temporal_history_used)}};
-    auto        cached = Json::array();
+    for (unsigned i = 0; i < work.submissions.size(); ++i) {
+        auto const& draws = work.submissions[i];
+        if (!draws.batches && !draws.gpu_counts_valid)
+            continue;
+        auto const prefix = std::format("geometry.{}.", renderer::stages[i].key);
+        if (draws.batches) {
+            counts[prefix + "batches"] = draws.batches;
+            counts[prefix + "bindings"] = draws.bindings;
+            counts[prefix + "direct"] = draws.direct;
+            counts[prefix + "indirect"] = draws.indirect;
+            counts[prefix + "candidates"] = draws.candidates;
+            counts[prefix + "direct_fallbacks"] = draws.direct_fallbacks;
+        }
+        if (draws.gpu_counts_valid) {
+            counts[prefix + "gpu_commands"] = draws.gpu_commands;
+            counts[prefix + "rejected"] = draws.rejected;
+        }
+    }
+    auto cached = Json::array();
     for (unsigned i = 0; i < plan.passes.size(); ++i) {
         if (plan.passes[i].required && !plan.passes[i].execute) {
             cached.push_back(renderer::stages[i].key);

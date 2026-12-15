@@ -38,6 +38,11 @@ struct RenderMesh {
     D3D12_VERTEX_BUFFER_VIEW               vertex_view;
     D3D12_VERTEX_BUFFER_VIEW               previous_vertex_view;
     D3D12_INDEX_BUFFER_VIEW                index_view;
+    // Mesh-local indices are unchanged. Static meshes in an immutable
+    // shared allocation bind the entire pool and offset the indexed draw.
+    unsigned first_index = 0;
+    int      base_vertex = 0;
+    bool     pooled = false;
 };
 
 struct RenderTextureKey {

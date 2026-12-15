@@ -16,6 +16,8 @@ struct Command
     uint index_count;
     uint source_first;
     uint first_index;
+    uint index_base;
+    int vertex_base;
 };
 
 struct Block
@@ -191,15 +193,15 @@ uint run_length(uint2 bits, uint lane)
     return 64u - lane;
 }
 
-void emit_draw(uint base, uint offset, uint indices, uint instances, uint first_index, uint source)
+void emit_draw(uint base, uint offset, uint indices, uint instances, Command first, uint source)
 {
-    uint address = base + block_count * 4u + offset * (20u + 4u * identity_draws);
+    uint address = base + block_count * 8u + offset * (20u + 4u * identity_draws);
     if (identity_draws != 0u)
     {
-        draw_arguments.Store(address, first_index / 3u);
+        draw_arguments.Store(address, first.first_index / 3u);
         address += 4u;
     }
-    draw_arguments.Store4(address, uint4(indices, instances, first_index, 0u));
+    draw_arguments.Store4(address, uint4(indices, instances, first.index_base + first.first_index, asuint(first.vertex_base)));
     draw_arguments.Store(address + 16u, source);
 }
 
@@ -224,15 +226,38 @@ void CullInstances(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
             const bool pass = visible(bounds[command.first], group.y);
             if (pass)
             {
-                emit_draw(base, block.first_argument, command.index_count, 1u, command.first_index, command.source_first);
+                emit_draw(base, block.first_argument, command.index_count, 1u, command, command.source_first);
             }
             draw_arguments.Store(base + index * 4u, pass ? 1u : 0u);
+            draw_arguments.Store(base + (block_count + index) * 4u, pass ? 0u : 1u);
         }
         return;
     }
 
     const Block block = blocks[work];
     uint draws = 0u;
+    uint accepted = 0u;
+    if (block.command_count == 0u)
+    {
+        // Independent, already ordered meshes in one geometry binding.
+        // Compact visible rows without merging neighboring primitive domains.
+        for (uint chunk = 0u; chunk < block.row_count; chunk += 64u)
+        {
+            const uint row = chunk + lane;
+            const Command cmd = commands[block.first_command + min(row, block.row_count - 1u)];
+            const bool pass = row < block.row_count && visible(bounds[cmd.first], group.y);
+            const uint2 bits = group_mask(pass, lane);
+            if (pass)
+                emit_draw(base, block.first_argument + draws + prefix(bits, lane), cmd.index_count, 1u, cmd, cmd.source_first);
+            draws += countbits(bits.x) + countbits(bits.y);
+        }
+        if (lane == 0u)
+        {
+            draw_arguments.Store(base + work * 4u, draws);
+            draw_arguments.Store(base + (block_count + work) * 4u, block.row_count - draws);
+        }
+        return;
+    }
     uint dense_instances = 0u;
     for (uint chunk = 0u; chunk < block.row_count; chunk += 64u)
     {
@@ -246,6 +271,7 @@ void CullInstances(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
             pass = visible(bounds[first.first + instance], group.y);
         }
         const uint2 bits = group_mask(pass, lane);
+        accepted += countbits(bits.x) + countbits(bits.y);
         const uint active = min(block.row_count - chunk, 64u);
         if (block.command_count == 1u && countbits(bits.x) + countbits(bits.y) == active)
         {
@@ -255,7 +281,7 @@ void CullInstances(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
             {
                 if (lane == 0u)
                 {
-                    emit_draw(base, block.first_argument + draws, first.index_count, dense_instances, first.first_index,
+                    emit_draw(base, block.first_argument + draws, first.index_count, dense_instances, first,
                             first.source_first + block.first_row + chunk + active - dense_instances);
                 }
                 ++draws;
@@ -266,7 +292,7 @@ void CullInstances(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
         {
             if (lane == 0u)
             {
-                emit_draw(base, block.first_argument + draws, first.index_count, dense_instances, first.first_index,
+                emit_draw(base, block.first_argument + draws, first.index_count, dense_instances, first,
                         first.source_first + block.first_row + chunk - dense_instances);
             }
             ++draws;
@@ -291,7 +317,7 @@ void CullInstances(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
                 const Command last = commands[block.first_command + last_cluster];
                 indices = last.first_index + last.index_count - first.first_index;
             }
-            emit_draw(base, draw, indices, block.command_count == 1u ? run : 1u, first.first_index,
+            emit_draw(base, draw, indices, block.command_count == 1u ? run : 1u, first,
                     first.source_first + instance);
         }
         draws += countbits(starts.x) + countbits(starts.y);
@@ -299,5 +325,6 @@ void CullInstances(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
     if (lane == 0u)
     {
         draw_arguments.Store(base + work * 4u, draws);
+        draw_arguments.Store(base + (block_count + work) * 4u, block.row_count - accepted);
     }
 }

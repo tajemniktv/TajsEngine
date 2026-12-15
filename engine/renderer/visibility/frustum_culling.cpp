@@ -303,6 +303,42 @@ void FrustumCulling::dispatch(ID3D12GraphicsCommandList& list, XMFLOAT4X4 const&
     recorded = true;
 }
 
+SubmissionReadback FrustumCulling::copy_counts(ID3D12GraphicsCommandList& list, bool shadows) const {
+    unsigned const views = shadows ? shadow_count_ : 1U;
+    if (!views || layout_.blocks.empty())
+        return {};
+    auto const blocks = static_cast<unsigned>(layout_.blocks.size());
+    auto const bytes = 2U * sizeof(unsigned) * blocks;
+    auto       buffer = graphics::create_buffer(device_.native(), bytes * views, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST,
+                                                L"Culling counters", graphics::MemorySubsystem::Diagnostics);
+    auto&      source = *(shadows ? shadow_arguments_ : draw_arguments_).Get();
+    Device::transition(list, source, indirect_state, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    for (unsigned view = 0; view < views; ++view)
+        list.CopyBufferRegion(buffer.Get(), view * bytes, &source, view * layout_.view_bytes, bytes);
+    Device::transition(list, source, D3D12_RESOURCE_STATE_COPY_SOURCE, indirect_state);
+    return {std::move(buffer), blocks, views};
+}
+
+void SubmissionReadback::collect(GeometrySubmissions& result) const {
+    if (!buffer)
+        return;
+    void*             data = nullptr;
+    D3D12_RANGE const range{0, 2U * sizeof(unsigned) * blocks * views};
+    if (FAILED(buffer->Map(0, &range, &data)))
+        return;
+    auto const* counts = static_cast<unsigned const*>(data);
+    for (unsigned view = 0; view < views; ++view) {
+        for (unsigned i = 0; i < blocks; ++i) {
+            result.gpu_commands += counts[i];
+            result.rejected += counts[blocks + i];
+        }
+        counts += 2U * blocks;
+    }
+    D3D12_RANGE const no_writes{};
+    buffer->Unmap(0, &no_writes);
+    result.gpu_counts_valid = true;
+}
+
 void FrustumCulling::draw(ID3D12GraphicsCommandList& list, CullingBatch const& batch, bool shadow, unsigned view) const {
     if ((shadow ? view >= shadow_count_ : !recorded_ || view != 0U) || !batch.block_count || batch.first_block >= layout_.blocks.size() ||
         batch.block_count > layout_.blocks.size() - batch.first_block)

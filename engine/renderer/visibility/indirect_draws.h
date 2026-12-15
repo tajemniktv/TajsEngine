@@ -19,13 +19,18 @@ struct CullingBounds {
 // A batch keeps mesh / pipeline bindings fixed. Both camera and shadow
 // commands address the original vertex and instance buffers directly.
 struct CullingBatch {
-    unsigned first;
-    unsigned count;
-    unsigned index_count;
-    unsigned first_command = 0;
-    unsigned command_count = 1;
-    unsigned first_block = 0;
-    unsigned block_count = 0;
+    unsigned      first;
+    unsigned      count;
+    unsigned      index_count;
+    unsigned      first_command = 0;
+    unsigned      command_count = 1;
+    unsigned      first_block = 0;
+    unsigned      block_count = 0;
+    unsigned      first_index = 0;
+    int           base_vertex = 0;
+    std::uint64_t pool = 0;
+    // Number of adjacent singleton meshes submitted by the leader.
+    unsigned submission_span = 1;
 };
 
 struct CullingCommand {
@@ -34,9 +39,12 @@ struct CullingCommand {
     unsigned index_count;
     unsigned source_first;
     unsigned first_index;
+    unsigned index_base = 0;
+    int      vertex_base = 0;
 };
 
 // One group owns a bounded range of instance-major (instance, cluster) pairs.
+// A zero command_count denotes independent packed singleton meshes, one per row.
 // The table of bounds is cluster-major so all instances share index ranges.
 struct CullingBlock {
     unsigned first_command;
@@ -58,7 +66,7 @@ struct CullingVolume {
 
 CullingVolume culling_volume(DirectX::XMFLOAT4X4 const& matrix, float left = -1.F, float right = 1.F, float bottom = -1.F, float top = 1.F);
 
-// Each view has one compacted command count per block, followed by space
+// Each view has command and rejection counts per block, followed by space
 // for the worst case of one indirect draw per candidate. No CPU readback
 // or append counter reset is needed to submit the next view.
 struct IndirectDrawLayout {

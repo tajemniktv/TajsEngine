@@ -308,8 +308,8 @@ void check(CompletedRenderFrame const& frame, FrameOptions const& options, Mode 
     require(plan.primary.effective == Provider::HardwareRaster &&
                 plan.opaque_shading.effective ==
                     (options.visibility_buffer() ? Provider::VisibilityBufferSurfaces : Provider::ForwardSurfaces) &&
-                actual.gpu_occlusion_culling == options.gpu_occlusion_culling && actual.mesh_cluster_culling &&
-                actual.mesh_page_budget_kib == options.mesh_page_budget_kib &&
+                actual.gpu_occlusion_culling == (options.gpu_occlusion_culling && plan.consumes_occlusion_results()) &&
+                actual.mesh_cluster_culling && actual.mesh_page_budget_kib == options.mesh_page_budget_kib &&
                 actual.shadow_update_budget == options.shadow_update_budget && actual.light_trial == options.light_trial &&
                 plan.executes(Stage::ReceiverLights) == (mode == Mode::Lists) &&
                 plan.executes(Stage::Reflections) == options.has_reflections() &&

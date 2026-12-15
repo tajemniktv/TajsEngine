@@ -8,6 +8,7 @@
 #include <cmath>
 #include <array>
 #include <format>
+#include <initializer_list>
 #include <map>
 #include <set>
 
@@ -21,6 +22,8 @@ struct Readout {
     bool         warning = false;
     double       bar_begin = 0;
     double       bar_size = 0;
+    std::string  group{};
+    unsigned     indent = 0;
 };
 using Readouts = std::vector<Readout>;
 
@@ -194,10 +197,13 @@ std::wstring_view stage_label(renderer::CompletedRenderFrame const& frame, std::
     auto const stage = static_cast<renderer::Stage>(index);
     if (stage == renderer::Stage::Visibility && frame.plan.passes[index].required) {
         auto const technique = frame.plan.effective.technique;
-        return technique == renderer::Technique::Off               ? L"Visibility clear"
-               : technique == renderer::Technique::NearRaysFarMaps ? L"Sun shadows (rays and maps)"
-               : renderer::traces_shadows(technique)               ? L"Sun shadow rays"
-                                                                   : L"Sun shadow lookup";
+        if (renderer::resolves_map_visibility(frame.plan.effective))
+            return frame.plan.availability.has_nontriangles ? L"Sun shadow resolve + native tail" : L"Sun shadow resolve (triangle IDs)";
+        return technique == renderer::Technique::Off                          ? L"Visibility clear"
+               : technique == renderer::Technique::NearRaysFarMaps            ? L"Sun shadows (rays and maps)"
+               : renderer::traces_shadows(technique)                          ? L"Sun shadow rays"
+               : renderer::uses_primary_visibility_pass(frame.plan.effective) ? L"Sun shadow lookup"
+                                                                              : L"Sun shadows (geometry replay)";
     }
     if (stage == renderer::Stage::DepthPrepass && frame.plan.passes[index].required && frame.plan.effective.visibility_buffer())
         return L"Raster depth and triangle IDs";
@@ -209,11 +215,61 @@ std::wstring_view stage_label(renderer::CompletedRenderFrame const& frame, std::
     return renderer::stages[index].label;
 }
 
+using renderer::Stage;
+struct StageGroup {
+    char const*                  key;
+    wchar_t const*               label;
+    std::initializer_list<Stage> stages;
+};
+// Scene timestamps partition one direct list. A group can be discontinuous,
+// so sum the measured children rather than taking the span of the endpoints.
+constexpr StageGroup groups[]{
+    {"primary", L"Camera visibility", {Stage::Culling, Stage::DepthPrepass, Stage::DepthPyramid, Stage::OcclusionCulling, Stage::Surface}},
+    {"shadows", L"Shadow work", {Stage::ShadowCulling, Stage::Shadow, Stage::LocalShadows, Stage::Visibility, Stage::LocalShadowMask}},
+    {"environment", L"Environment", {Stage::Atmosphere, Stage::Sky}},
+    {"shading", L"Material and lighting", {Stage::ReceiverLights, Stage::MaterialResolve, Stage::Lighting, Stage::Materials}},
+    {"indirect", L"Ambient and indirect", {Stage::Occlusion, Stage::Probes, Stage::Reflections}},
+    {"path", L"Path integration", {Stage::Reference, Stage::PathResolve, Stage::Denoise}},
+    {"composition", L"Composition and layers", {Stage::Composition, Stage::ViewLayers}},
+    {"display",
+     L"Reconstruction and display",
+     {Stage::Reconstruction, Stage::Upscaling, Stage::PresentationInputs, Stage::EyeAdaptation, Stage::Preview}},
+};
+static_assert([] {
+    std::array<unsigned, renderer::stages.size()> owners{};
+    for (auto const& group : groups)
+        for (auto stage : group.stages)
+            ++owners[static_cast<unsigned>(stage)];
+    return std::ranges::all_of(owners, [](auto count) { return count == 1; });
+}());
+
+struct GroupTime {
+    double ms = 0;
+    bool   required = false, executed = false, missing = false;
+};
+GroupTime group_time(renderer::CompletedRenderFrame const& frame, StageGroup const& group) {
+    GroupTime total;
+    for (auto stage : group.stages) {
+        auto const  index = static_cast<unsigned>(stage);
+        auto const& pass = frame.plan.passes[index];
+        total.required |= pass.required;
+        if (!pass.execute)
+            continue;
+        total.executed = true;
+        if (!frame.timings.available[index])
+            total.missing = true;
+        else
+            total.ms += frame.timings.milliseconds[index];
+    }
+    return total;
+}
+
 void gpu_history(Readouts& rows, DiagnosticsView const& state, renderer::CompletedRenderFrame const& selected) {
     // Stay on the selected renderer and view. Camera motion and scene edits
     // are part of the workload. Stop at a change in resolution or settings.
     std::vector<double>                                      scenes;
     std::array<std::vector<double>, renderer::stages.size()> stages;
+    std::array<std::vector<double>, std::size(groups)>       totals;
     for (auto i = state.history().rbegin(); i != state.history().rend() && scenes.size() < 120U; ++i) {
         auto const& frame = **i;
         if (frame.renderer_id != selected.renderer_id || frame.context.host_id != selected.context.host_id ||
@@ -223,12 +279,20 @@ void gpu_history(Readouts& rows, DiagnosticsView const& state, renderer::Complet
             frame.render_settings_identity != selected.render_settings_identity || frame.render_width != selected.render_width ||
             frame.render_height != selected.render_height || frame.display_width != selected.display_width ||
             frame.display_height != selected.display_height || frame.shader_variant != selected.shader_variant ||
-            frame.ray_counters.instrumented != selected.ray_counters.instrumented)
+            frame.ray_counters.instrumented != selected.ray_counters.instrumented ||
+            frame.workload.submission_counters != selected.workload.submission_counters)
             break;
         auto const time = frame.scene_gpu_ms();
         if (!time)
             continue;
         scenes.push_back(*time);
+        // Aggregate before computing percentiles. Cached frames contribute
+        // zero to a required group, while per-stage samples count executions.
+        for (std::size_t g = 0; g < std::size(groups); ++g) {
+            auto const total = group_time(frame, groups[g]);
+            if (total.required && !total.missing)
+                totals[g].push_back(total.ms);
+        }
         for (std::size_t index = 0; index < stages.size(); ++index) {
             if (frame.plan.passes[index].execute && frame.timings.available[index])
                 stages[index].push_back(frame.timings.milliseconds[index]);
@@ -244,9 +308,29 @@ void gpu_history(Readouts& rows, DiagnosticsView const& state, renderer::Complet
                                : std::format(L"p50 {:.3f} · max {:.3f} ms · n={}", d.median, d.maximum, d.count));
     };
     append(L"Scene elapsed", std::move(scenes));
-    for (std::size_t index = 0; index < stages.size(); ++index) {
-        if (!stages[index].empty())
+    for (std::size_t g = 0; g < std::size(groups); ++g) {
+        auto const& group = groups[g];
+        bool const  has_children =
+            std::ranges::any_of(group.stages, [&](auto stage) { return !stages[static_cast<unsigned>(stage)].empty(); });
+        if (totals[g].empty()) {
+            if (!has_children)
+                continue;
+            row(rows, group.label, L"No complete group samples");
+        } else
+            append(group.label, std::move(totals[g]));
+        if (!has_children)
+            continue;
+        auto const id = std::string("history.") + group.key;
+        rows.back().group = id;
+        if (state.collapsed_groups.contains(id))
+            continue;
+        for (auto stage : group.stages) {
+            auto const index = static_cast<unsigned>(stage);
+            if (stages[index].empty())
+                continue;
             append(std::wstring(stage_label(selected, index)), std::move(stages[index]));
+            rows.back().indent = 1;
+        }
     }
 }
 
@@ -267,34 +351,99 @@ void gpu_intervals(Readouts& rows, DiagnosticsView const& state, renderer::Compl
             }
         }
     }
-    if (frame.ray_counters.instrumented || frame.plan.effective.shadow_receiver || frame.plan.effective.secondary.measure ||
+    bool const counted = std::ranges::any_of(frame.workload.submissions, [](auto const& stage) { return stage.gpu_counts_valid; });
+    if (counted || frame.ray_counters.instrumented || frame.plan.effective.shadow_receiver || frame.plan.effective.secondary.measure ||
         frame.plan.effective.depth_prediction == renderer::DepthPrediction::Measure) {
         row(rows, L"Instrumented frame", L"Includes diagnostic work", true);
     }
-    auto const& work = frame.workload;
+    auto const&   work = frame.workload;
+    std::uint64_t batches = 0, bindings = 0, direct = 0, indirect = 0;
+    for (auto const& stage : work.submissions) {
+        batches += stage.batches;
+        bindings += stage.bindings;
+        direct += stage.direct;
+        indirect += stage.indirect;
+    }
+    if (batches || direct || indirect || counted) {
+        row(rows, L"Geometry across passes",
+            std::format(L"{} batches · {} bindings · {} direct · {} indirect", batches, bindings, direct, indirect));
+        if (indirect || work.submission_counters)
+            row(rows, L"GPU submission counters",
+                counted                    ? L"Recorded under culling stages"
+                : work.submission_counters ? L"Requested · no GPU counts recorded"
+                                           : L"Off · enable GPU draw counts to inspect rejection");
+    }
     if (frame.plan.executes(renderer::Stage::Lighting)) {
         auto const geometry = work.lighting_triangle_draws + work.lighting_line_draws + work.lighting_point_draws;
         row(rows, L"Lighting draw commands",
             std::format(L"{} geometry ({} indirect) · {} fullscreen", geometry, work.lighting_indirect_draws,
                         work.lighting_fullscreen_draws));
     }
-    heading(rows, L"Scene stage intervals", L"Selected frame · bars show position in scene");
-    for (std::size_t index = 0; index < frame.plan.passes.size(); ++index) {
-        auto const& pass = frame.plan.passes[index];
-        if (!pass.required)
+    if (total) {
+        // Every stage boundary is stamped, including skipped passes. Keep
+        // their intervals separate from missing timestamps on executed work.
+        std::uint64_t gap_ticks = 0;
+        for (std::size_t i = 0; i < frame.plan.passes.size(); ++i)
+            if (!frame.plan.passes[i].execute)
+                gap_ticks += frame.gpu.ticks[i + 1] - frame.gpu.ticks[i];
+        row(rows, L"Inactive stage intervals", elapsed(1000. * static_cast<double>(gap_ticks) / static_cast<double>(frame.gpu.frequency)));
+    }
+    heading(rows, L"Scene stage intervals", L"Group totals exclude gaps · bars show position in scene");
+    for (auto const& group : groups) {
+        auto const timing = group_time(frame, group);
+        if (!timing.required)
             continue;
-        auto const name = std::wstring(stage_label(frame, index));
-        if (!pass.execute || !frame.timings.available[index] || !total) {
-            row(rows, name, !pass.execute ? L"Cached / reused" : L"Not recorded");
+        auto const   id = std::string("intervals.") + group.key;
+        auto const   complete = total && !timing.missing;
+        std::wstring summary = !timing.executed ? L"Cached / reused"
+                               : !complete ? L"Incomplete timing"
+                                           : std::format(L"{:.3f} ms · {:.1f}%", timing.ms, *total > 0 ? 100 * timing.ms / *total : 0.);
+        rows.push_back({.name = group.label,
+                        .value = std::move(summary),
+                        .warning = complete && timing.ms > state.settings.gpu_budget_ms,
+                        .group = id});
+        if (state.collapsed_groups.contains(id))
             continue;
+        for (auto stage : group.stages) {
+            auto const  index = static_cast<unsigned>(stage);
+            auto const& pass = frame.plan.passes[index];
+            if (!pass.required)
+                continue;
+            auto const name = std::wstring(stage_label(frame, index));
+            if (!pass.execute || !frame.timings.available[index] || !total) {
+                row(rows, name, !pass.execute ? L"Cached / reused" : L"Not recorded");
+            } else {
+                auto const&  ticks = frame.gpu.ticks;
+                auto const   span = static_cast<double>(ticks.back() - ticks.front());
+                double const begin = span > 0 ? static_cast<double>(ticks[index] - ticks.front()) / span : 0;
+                double const fraction = span > 0 ? static_cast<double>(ticks[index + 1] - ticks[index]) / span : 0;
+                auto const   ms = frame.timings.milliseconds[index];
+                rows.push_back({name, std::format(L"{:.3f} ms · {:.1f}%", ms, 100.0 * fraction), false, ms > state.settings.gpu_budget_ms,
+                                begin, fraction});
+            }
+            rows.back().indent = 1;
+            auto const& draws = work.submissions[index];
+            if (draws.batches || draws.direct || draws.indirect) {
+                row(rows, L"Geometry submission",
+                    std::format(L"{} batches · {} bindings · {} direct · {} indirect", draws.batches, draws.bindings, draws.direct,
+                                draws.indirect));
+                rows.back().indent = 2;
+                if (draws.indirect) {
+                    row(rows, L"Indirect capacity",
+                        std::format(L"{} candidates · {:.1f} per call", draws.candidates,
+                                    static_cast<double>(draws.candidates) / static_cast<double>(draws.indirect)));
+                    rows.back().indent = 2;
+                }
+                if (draws.direct_fallbacks) {
+                    row(rows, L"Direct fallbacks", std::to_wstring(draws.direct_fallbacks));
+                    rows.back().indent = 2;
+                }
+            }
+            if (draws.gpu_counts_valid) {
+                row(rows, L"GPU compaction", std::format(L"{} commands · {} rejected", draws.gpu_commands, draws.rejected));
+                rows.back().indent = 2;
+            }
         }
-        auto const&  ticks = frame.gpu.ticks;
-        auto const   span = static_cast<double>(ticks.back() - ticks.front());
-        double const begin = span > 0 ? static_cast<double>(ticks[index] - ticks.front()) / span : 0;
-        double const fraction = span > 0 ? static_cast<double>(ticks[index + 1] - ticks[index]) / span : 0;
-        auto const   ms = frame.timings.milliseconds[index];
-        rows.push_back(
-            {name, std::format(L"{:.3f} ms · {:.1f}%", ms, 100.0 * fraction), false, ms > state.settings.gpu_budget_ms, begin, fraction});
     }
     gpu_history(rows, state, frame);
 }
@@ -338,29 +487,51 @@ void cpu_rows(Readouts& rows, DiagnosticsView const& state) {
         double   total = 0;
         double   maximum = 0;
     };
-    std::map<std::string, Aggregate> groups;
-    auto const*                      snapshot = state.snapshot();
-    if (snapshot) {
+    std::map<std::uint64_t, std::vector<diagnostics::Event const*>> threads;
+    if (auto const* snapshot = state.snapshot()) {
         for (auto const& event : snapshot->events) {
-            if ((event.kind != EventKind::CpuSpan && event.kind != EventKind::CpuWait) || event.status != Status::Valid) {
-                continue;
+            if ((event.kind == EventKind::CpuSpan || event.kind == EventKind::CpuWait) && event.status == Status::Valid &&
+                event.end >= event.begin)
+                threads[event.thread].push_back(&event);
+        }
+    }
+    heading(rows, L"Native CPU phases", L"Per-thread elapsed coverage includes waits. Nested scopes overlap.");
+    for (auto& [thread, events] : threads) {
+        // Recorder order is completion order. Count overlapping and nested
+        // spans only once per thread. Concurrent threads have no shared sum.
+        std::ranges::sort(events, {}, &diagnostics::Event::begin);
+        std::map<std::string, Aggregate> scopes;
+        Tick                             end = 0, wait_end = 0;
+        double                           covered = 0, waited = 0;
+        for (auto const* event : events) {
+            covered += milliseconds(std::max(end, event->begin), event->end);
+            end = std::max(end, event->end);
+            if (event->kind == EventKind::CpuWait) {
+                waited += milliseconds(std::max(wait_end, event->begin), event->end);
+                wait_end = std::max(wait_end, event->end);
             }
-            auto&      value = groups[event.label.data()];
-            auto const duration = milliseconds(event.begin, event.end);
+            auto&      value = scopes[event->label.data()];
+            auto const duration = milliseconds(event->begin, event->end);
             ++value.count;
             value.total += duration;
             value.maximum = std::max(value.maximum, duration);
         }
+        auto const id = std::format("thread.{}", thread);
+        rows.push_back({.name = std::format(L"Thread {}", thread),
+                        .value = std::format(L"{:.3f} ms covered · {:.3f} ms waiting · {} calls", covered, waited, events.size()),
+                        .group = id});
+        if (state.collapsed_groups.contains(id))
+            continue;
+        std::vector<std::pair<std::string, Aggregate>> ordered(scopes.begin(), scopes.end());
+        std::ranges::sort(ordered, [](auto const& a, auto const& b) { return a.second.total > b.second.total; });
+        for (auto const& [name, value] : ordered) {
+            row(rows, wide(name),
+                std::format(L"{} calls · mean {:.3f} ms · max {:.3f} ms · total {:.3f} ms", value.count, value.total / value.count,
+                            value.maximum, value.total));
+            rows.back().indent = 1;
+        }
     }
-    heading(rows, L"Native CPU phases", L"Elapsed spans include waits and descheduling; nested totals overlap");
-    std::vector<std::pair<std::string, Aggregate>> ordered(groups.begin(), groups.end());
-    std::ranges::sort(ordered, [](auto const& a, auto const& b) { return a.second.total > b.second.total; });
-    for (auto const& [name, value] : ordered) {
-        row(rows, wide(name),
-            std::format(L"{} calls · mean {:.3f} ms · max {:.3f} ms · total {:.3f} ms", value.count, value.total / value.count,
-                        value.maximum, value.total));
-    }
-    if (ordered.empty()) {
+    if (threads.empty()) {
         row(rows, L"CPU scopes", L"No completed scopes in the retained selection");
     }
     row(rows, L"Active / ready / blocked CPU", L"Requires OS scheduler evidence; not inferred from elapsed scopes");
@@ -952,8 +1123,19 @@ void Workspace::State::build_diagnostics_workspace(Item& root, Box b) {
     for (std::size_t i = 0; i < rows.size(); ++i) {
         auto const& entry = rows[i];
         auto const  name_width = std::min(280.F, bounds.width * (compact ? .47F : .32F));
-        label(list, key("diagnostics.row.name", i), {.x = 4.F, .y = y, .width = name_width - 10.F, .height = 27.F}, entry.name,
-              entry.heading ? accent : text, entry.heading);
+        auto const  inset = entry.indent > 0 ? 26.F + 14.F * static_cast<float>(entry.indent) : entry.group.empty() ? 4.F : 28.F;
+        if (!entry.group.empty()) {
+            bool const collapsed = state->collapsed_groups.contains(entry.group);
+            auto&      disclosure = button(list, "diagnostics.toggle." + entry.group, {.x = 2.F, .y = y, .width = 24.F, .height = 26.F},
+                                           (collapsed ? L"Expand " : L"Collapse ") + entry.name, [this, state, id = entry.group] {
+                                          if (!state->collapsed_groups.erase(id))
+                                              state->collapsed_groups.insert(id);
+                                          request();
+                                           });
+            style_button(disclosure, collapsed ? Icon::ChevronRight : Icon::ChevronDown, false, true, true);
+        }
+        label(list, key("diagnostics.row.name", i), {.x = inset, .y = y, .width = std::max(0.F, name_width - inset - 6.F), .height = 27.F},
+              entry.name, entry.heading ? accent : text, entry.heading || !entry.group.empty());
         label(list, key("diagnostics.row.value", i), {.x = name_width, .y = y, .width = bounds.width - name_width - 4.F, .height = 27.F},
               entry.value, entry.warning ? warning : muted);
         tooltips[key("diagnostics.row.name", i)] = entry.name;

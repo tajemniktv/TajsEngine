@@ -825,8 +825,8 @@ FramePlan plan_passes(FrameOptions requested, FrameAvailability const& published
     bool const integrating = plan.integrates_paths();
     bool const surfaces = (!integrating || plan.path_uses_surface() || requested.reference_denoise) && output != Output::ShadowMap;
     plan.shared_surfaces = surfaces && (plan.effective.software_primary() || plan.path_uses_surface());
-    plan.effective.gpu_occlusion_culling =
-        surfaces && !plan.effective.software_primary() && availability.has_instances && requested.gpu_occlusion_culling;
+    plan.effective.gpu_occlusion_culling = surfaces && !plan.effective.software_primary() && availability.has_instances &&
+                                           requested.gpu_occlusion_culling && plan.consumes_occlusion_results();
     bool const depth_prepass = surfaces && (plan.effective.visibility_buffer() || plan.effective.gpu_occlusion_culling);
     // Retain the prepared depth-only PSO on admission failure. The camera
     // can still shade all surviving frustum draws against that prepass.
@@ -864,8 +864,11 @@ FramePlan plan_passes(FrameOptions requested, FrameAvailability const& published
         (needs.visibility && availability.has_shadow_casting_sun && plan.effective.technique != Technique::Off)) {
         auto source = ray_visibility && availability.has_shadow_casting_sun ? Product::RayScene | Product::GeometricNormals : Product::None;
         if (directional_map) {
-            auto const receivers =
-                uses_primary_visibility_pass(plan.effective) ? Product::GeometricNormals | Product::SurfaceNormals : geometry;
+            auto receivers = geometry;
+            if (uses_primary_visibility_pass(plan.effective))
+                receivers = Product::GeometricNormals | Product::SurfaceNormals;
+            else if (resolves_map_visibility(plan.effective))
+                receivers = Product::PrimitiveVisibility | (availability.has_nontriangles ? geometry : Product::RasterScene);
             source = source | Product::DirectionalShadow | receivers;
         }
         schedule(plan, Stage::Visibility, source == Product::None ? source : source | Product::CameraDepth, Product::Visibility);
@@ -1335,7 +1338,7 @@ std::vector<FrameFallback> FramePlan::fallback_reasons() const {
     }
     if (availability.has_instances) {
         if (requested.output != Output::ShadowMap && requested.output != Output::PathReference) {
-            if (requested.gpu_occlusion_culling && !effective.gpu_occlusion_culling)
+            if (requested.gpu_occlusion_culling && !effective.gpu_occlusion_culling && consumes_occlusion_results())
                 add(effective.software_primary() ? RasterCullingRequired : DepthPyramidUnavailable);
             if (requested.mesh_cluster_culling && !effective.mesh_cluster_culling)
                 add(MeshClustersUnavailable);

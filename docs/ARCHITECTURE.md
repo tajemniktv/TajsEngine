@@ -1069,7 +1069,19 @@ Extra bounds, commands and camera draw records have a 16 MiB budget. A mesh that
 budget falls back to whole-instance culling.
 
 Camera and light views share [indexed draw ranges](../engine/renderer/visibility/indirect_draws.cpp).
-The GPU merges consecutive survivors in source order. Each draw references
+New immutable triangle meshes share bounded vertex and index buffers.
+Mesh-local indices, primitive IDs and asset ownership survive packing.
+Deformation streams and separately admitted geometry pages keep independent
+allocations. A pool stays alive until its final user releases it and queued
+draws retire. Replacing a binding rebuilds the command layout.
+
+Compatible adjacent single-mesh draws compact into a shared indirect
+range. The GPU preserves source order, including ties at equal depth.
+Each mesh keeps its own base vertex and first index. Cluster primitive
+bases exclude the pool offset. For isolated small triangle draws a direct
+camera submission can replace a single indirect call when only conservative
+frustum rejection is at stake. Shadow filtering, prediction, clusters and
+occlusion-dependent draws retain their selected command path. Each draw references
 the original instance buffer, preserving material, entity and motion data.
 Only camera draws consume camera depth. **Wave operations for culling**
 selects wave reductions for both kinds of view. Disabling it or using a
@@ -1322,7 +1334,18 @@ raster choice and uses it if resolution falls back to hardware.
 
 For raster triangles the visibility buffer records the winning source row,
 primitive and orientation. The material preview and lighting resolve that
-winner using the same interpolation and gradients. Lighting evaluates the
+winner using the same interpolation and gradients. Hard, filtered and
+contact-hardening directional shadow maps use that same receiver in a
+screen-space resolve. The receiver position and normal come from the same
+homogeneous interpolation and explicit triangle derivatives as lighting.
+Native raster interpolation can round those values differently. A small
+change in projected position or bias can cross a shadow texel or depth
+threshold and flip a hard-shadow sample. Check scene-linear differences
+alongside exact coverage, triangle IDs and an unshadowed control when
+comparing with forward rasterization. Points and lines use a native
+depth-tested draw.
+Post-depth occlusion requires a consuming geometry pass, depth prediction
+or explicit measurement. Lighting evaluates the
 material once outside the light loop. A full-precision split trial can
 store the evaluated BSDF, position, geometric normal, source row and
 coverage in per-pixel planes. Lighting consumes that record without

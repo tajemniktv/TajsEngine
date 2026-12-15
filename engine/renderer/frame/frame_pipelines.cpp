@@ -637,6 +637,14 @@ FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path
     desc.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
     desc.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_EQUAL;
     desc.RTVFormats[0] = visibility_format;
+    auto map_resolve = desc;
+    map_resolve.vertex = preview_vs;
+    map_resolve.InputLayout = {};
+    map_resolve.DepthStencilState.DepthEnable = FALSE;
+    map_resolve.DSVFormat = DXGI_FORMAT_UNKNOWN;
+    map_resolve.pixel = material_shader("ResolveMapVisibility.dxil");
+    create_pipeline(map_resolve, resolved_map_visibility_, "Create directional visibility resolve");
+    create_receiver(map_resolve, receiver_resolved_map_visibility_, "ResolveMapVisibility.dxil", false);
     for (unsigned index = 0U; index < techniques.size(); ++index) {
         if (!techniques[index].shader_file) {
             continue;
@@ -1027,8 +1035,11 @@ PipelinePreparation FramePipelines::prepare(FramePlan const& plan, NonTriangleTo
         if (nontriangles.any() && (frame.visibility_buffer() || frame.software_primary()))
             add(raster_surface);
     }
-    if (plan.pass(Stage::Visibility).required && frame.technique != Technique::Off)
+    if (plan.pass(Stage::Visibility).required && frame.technique != Technique::Off) {
         add(visibility_pipeline(frame));
+        if (nontriangles.any() && resolves_map_visibility(frame))
+            add(visibility_pipeline(frame, true));
+    }
     if (plan.pass(Stage::Occlusion).required) {
         add(occlusion_pipeline(frame));
     } else if ((plan.uses_probes || frame.uses_screen_diffuse()) && plan.requested.ambient_occlusion &&

@@ -44,7 +44,8 @@ def snapshot(source, root):
 
 
 def configure(exe, project, settings):
-    command = [exe, "--project", project, "--set-diagnostics-setting", "ray_counters", "false"]
+    command = [exe, "--project", project, "--set-diagnostics-setting", "ray_counters", "false",
+               "--set-diagnostics-setting", "submission_counters", "false"]
     for key, value in settings.items():
         command.extend(["--set-render-setting", key, str(value).lower()])
     subprocess.run(command, check=True)
@@ -60,7 +61,8 @@ def measure(report, args, settings):
         sizes = frame["upscaling"]
         if sizes["render_size"] != SIZE or sizes["display_size"] != SIZE or sizes["provider"]:
             issues.add("non-native resolution")
-        if frame["capabilities"]["ray_counters"]:
+        if frame["capabilities"]["ray_counters"] or any(
+                stage["gpu_commands"] is not None for stage in frame["route_sample"]["geometry_submissions"].values()):
             issues.add("instrumented")
         for key, expected in settings.items():
             value = frame["effective_settings"].get(key)

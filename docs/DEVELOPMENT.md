@@ -304,6 +304,23 @@ Pass `--scale-scene` for the optional culling comparison. Use
 For performance comparisons use the same Release binary configuration, adapter,
 inputs and warmups, with graphics validation disabled.
 
+### Reading submission costs
+
+Expand a GPU timing group in Diagnostics to see its stage intervals and
+geometry submissions. The parent covers disjoint intervals within the
+selected frame. History aggregates those intervals per frame before
+computing percentiles. Scene time includes gaps between measured stages.
+Do not add the command-list envelope or scene total to the stage times.
+
+Bindings count geometry buffer sets. Indirect calls can emit zero or more
+draws. Candidate capacity is an upper bound. Enable **GPU draw counts**
+in diagnostics settings for asynchronous counts of compacted commands
+and rejected bounds by culling dispatch. These counts describe the
+producer, including ranges skipped by a consumer or drawn directly.
+Compare ordinary timings with this option disabled. The native benchmark
+uses a separate instrumented replay. Camera route reports include
+`geometry_submissions` for each sample.
+
 ### RDNA1 direct-lighting qualification
 
 Run these commands separately with the GPU otherwise idle. Use a fresh

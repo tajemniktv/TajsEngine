@@ -19,6 +19,7 @@
 #include <cmath>
 #include <limits>
 #include <stdexcept>
+#include <unordered_map>
 #include <utility>
 
 namespace tajs::renderer {
@@ -126,7 +127,12 @@ std::vector<CullingBatch> caster_batches(std::span<CullingBatch const> const bat
                 ++cursor;
             }
             if (cursor != first) {
-                result.push_back({.first = first, .count = cursor - first, .index_count = batch.index_count});
+                result.push_back({.first = first,
+                                  .count = cursor - first,
+                                  .index_count = batch.index_count,
+                                  .first_index = batch.first_index,
+                                  .base_vertex = batch.base_vertex,
+                                  .pool = batch.pool});
             }
         }
     }
@@ -411,6 +417,7 @@ void RenderScene::prepare_visibility(ID3D12GraphicsCommandList& list) {
 void RenderScene::cull(ID3D12GraphicsCommandList& list, XMFLOAT4X4 const& view_projection, FrameOptions const& options,
                        DepthPyramid const* depth, ID3D12CommandSignature* identity, XMFLOAT4X4 const* depth_projection) {
     if (instance_buffer_) {
+        direct_singletons_ = !depth && options.depth_prediction == DepthPrediction::Off && !particles_;
         culling_.record(list, view_projection, options, depth, identity, depth_projection);
     }
 }
@@ -581,6 +588,85 @@ scene::RenderWorldSnapshot RenderScene::snapshot_for_lods(scene::Camera const& c
             .cell_source = cell_source_,
             .excluded_cells = excluded_cells_,
             .particle_batch = particles_ ? particles_->source : nullptr};
+}
+
+void RenderScene::upload_meshes(std::span<std::shared_ptr<assets::MeshAsset const> const> sources, MeshMap& meshes) {
+    if (sources.empty()) {
+        return;
+    }
+    // Only pack new immutable triangle meshes. Reusing an existing mesh never
+    // moves it, and retaining a single member pins at most one 8 MiB pool.
+    // Page-managed assets already have their own admitted allocation.
+    constexpr std::size_t pool_limit = 8U * 1024U * 1024U;
+    auto const            eligible = [](assets::MeshAsset const& mesh) {
+        return !mesh.deformation_active && mesh.topology == assets::MeshTopology::Triangles;
+    };
+    struct Group {
+        std::size_t first, end, upload;
+    };
+    std::vector<Group>                        groups;
+    std::vector<graphics::StaticBufferUpload> requests;
+    std::vector<std::span<std::byte const>>   vertices, indices;
+    // Keep borrowed span addresses stable until the synchronous staging copy.
+    vertices.reserve(sources.size());
+    indices.reserve(sources.size());
+    for (std::size_t first = 0; first < sources.size();) {
+        auto const& source = *sources[first];
+        auto        buffers = mesh_uploads(source.vertices, source.indices);
+        auto        bytes = buffers[0].bytes.size() + buffers[1].bytes.size();
+        auto const  begin = vertices.size();
+        auto        end = first + 1U;
+        if (eligible(source)) {
+            while (end < sources.size() && bytes < pool_limit && eligible(*sources[end])) {
+                auto const& next = *sources[end];
+                auto const  v = std::as_bytes(std::span(next.vertices));
+                auto const  i = std::as_bytes(std::span(next.indices));
+                if (v.size() + i.size() > pool_limit - bytes) {
+                    break;
+                }
+                vertices.push_back(v);
+                indices.push_back(i);
+                bytes += v.size() + i.size();
+                ++end;
+            }
+            buffers[0].additional = std::span(vertices).subspan(begin);
+            buffers[1].additional = std::span(indices).subspan(begin);
+        }
+        groups.push_back({first, end, requests.size()});
+        requests.insert(requests.end(), buffers.begin(), buffers.end());
+        if (source.deformation_active && source.previous_pose_valid) {
+            if (source.previous_positions.size() != source.vertices.size() ||
+                !std::ranges::all_of(source.previous_positions, [](auto const& position) {
+                    return std::isfinite(position.x) && std::isfinite(position.y) && std::isfinite(position.z);
+                })) {
+                throw std::invalid_argument("An evaluated previous pose must contain one finite position per mesh vertex.");
+            }
+            requests.push_back({.bytes = std::as_bytes(std::span(source.previous_positions)),
+                                .final_state = D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER,
+                                .name = L"Previous mesh positions"});
+        }
+        first = end;
+    }
+    auto const buffers = graphics::upload_static_buffers(graphics_, requests);
+    for (auto const& group : groups) {
+        unsigned first_index = 0;
+        int      base_vertex = 0;
+        for (auto row = group.first; row < group.end; ++row) {
+            auto const& source = sources[row];
+            auto const  offset = group.upload;
+            auto const  previous =
+                source->deformation_active && source->previous_pose_valid ? buffers[offset + 2U] : ComPtr<ID3D12Resource>{};
+            auto mesh = resources_.remember_mesh(source, buffers[offset], buffers[offset + 1U], previous);
+            if (group.end - group.first > 1U) {
+                mesh->pooled = true;
+                mesh->first_index = first_index;
+                mesh->base_vertex = base_vertex;
+                first_index += static_cast<unsigned>(source->indices.size());
+                base_vertex += static_cast<int>(source->vertices.size());
+            }
+            meshes.at(source.get()) = std::move(mesh);
+        }
+    }
 }
 
 bool RenderScene::prepare_ray_meshes(MeshMap const& meshes, bool defer_rays, SceneUploadStats& stats) {
@@ -765,8 +851,6 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     SceneUploadStats  stats;
     decltype(meshes_) new_meshes;
     std::vector<std::shared_ptr<assets::MeshAsset const>> new_mesh_sources;
-    std::vector<std::size_t>                              mesh_buffer_offsets;
-    std::vector<graphics::StaticBufferUpload>             mesh_requests;
     for (auto const& instance : sections) {
         auto const* source = instance.mesh.get();
         if (source == nullptr || source->vertices.empty() || source->indices.empty()) {
@@ -786,33 +870,15 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
         }
         static_cast<void>(new_meshes.try_emplace(source));
         new_mesh_sources.push_back(instance.mesh);
-        mesh_buffer_offsets.push_back(mesh_requests.size());
-        auto const requests = mesh_uploads(source->vertices, source->indices);
-        static_cast<void>(mesh_requests.insert(mesh_requests.end(), requests.begin(), requests.end()));
-        if (source->deformation_active && source->previous_pose_valid) {
-            if (source->previous_positions.size() != source->vertices.size() ||
-                !std::ranges::all_of(source->previous_positions, [](auto const& position) {
-                    return std::isfinite(position.x) && std::isfinite(position.y) && std::isfinite(position.z);
-                })) {
-                throw std::invalid_argument("An evaluated previous pose must contain one finite position per mesh vertex.");
-            }
-            mesh_requests.push_back({.bytes = std::as_bytes(std::span(source->previous_positions)),
-                                     .final_state = D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER,
-                                     .name = L"Previous mesh positions"});
-        }
     }
-    auto mesh_buffers = graphics::upload_static_buffers(graphics_, mesh_requests);
-    for (std::size_t index = 0U; index < new_mesh_sources.size(); ++index) {
-        auto const& source = new_mesh_sources[index];
-        auto const  offset = mesh_buffer_offsets[index];
-        auto        previous =
-            source->deformation_active && source->previous_pose_valid ? std::move(mesh_buffers[offset + 2U]) : ComPtr<ID3D12Resource>{};
-        new_meshes.at(source.get()) =
-            resources_.remember_mesh(source, std::move(mesh_buffers[offset]), std::move(mesh_buffers[offset + 1U]), std::move(previous));
-    }
-    bool const visibility_sources_changed =
-        visibility_geometry_ && (new_meshes.size() != meshes_.size() ||
-                                 std::ranges::any_of(meshes_, [&](auto const& item) { return !new_meshes.contains(item.first); }));
+    upload_meshes(new_mesh_sources, new_meshes);
+    // Replacing a resource for the same source can change its suballocation
+    // without changing the authored geometry or invalidating temporal data.
+    bool const bindings_changed = new_meshes != meshes_;
+    bool const visibility_sources_changed = visibility_geometry_ && bindings_changed &&
+                                            (new_meshes.size() != meshes_.size() || std::ranges::any_of(meshes_, [&](auto const& item) {
+                                                 return !new_meshes.contains(item.first);
+                                             }));
     stats.mesh_uploads = static_cast<unsigned>(new_mesh_sources.size());
     stats.meshes_in_use = static_cast<unsigned>(new_meshes.size());
     auto changes = scene::compare_world_sections(instances_, sections);
@@ -825,7 +891,7 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     bool const layer_flags_changed = !std::ranges::equal(instances_, sections, {}, view_layer, view_layer);
     bool const caster_flags_changed =
         !std::ranges::equal(instances_, sections, {}, &SceneInstance::casts_shadows, &SceneInstance::casts_shadows);
-    bool const                  batches_changed = geometry_changed || layer_flags_changed || caster_flags_changed;
+    bool const                  batches_changed = geometry_changed || layer_flags_changed || caster_flags_changed || bindings_changed;
     std::vector<CullingBounds>  culling_bounds;
     std::vector<CullingCommand> commands;
     std::vector<CullingBatch>   batches;
@@ -838,9 +904,12 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
                 ++end;
             }
             auto const& mesh = new_meshes.at(instance.mesh.get());
-            auto const  index_count = static_cast<UINT>(mesh->index_view.SizeInBytes / sizeof(std::uint32_t));
-            batches.push_back(
-                {.first = static_cast<unsigned>(first), .count = static_cast<unsigned>(end - first), .index_count = index_count});
+            batches.push_back({.first = static_cast<unsigned>(first),
+                               .count = static_cast<unsigned>(end - first),
+                               .index_count = static_cast<unsigned>(instance.mesh->indices.size()),
+                               .first_index = mesh->first_index,
+                               .base_vertex = mesh->base_vertex,
+                               .pool = mesh->pooled && !view_layer(instance) ? mesh->vertex_view.BufferLocation : 0U});
             first = end;
         }
         visibility_commands(sections, batches, culling_bounds, commands);
@@ -1030,14 +1099,33 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     if (environment_source_changed && environment_texture_ != nullptr) {
         retiring.push_back(environment_texture_->texture.resource.Get());
     }
-    for (auto const& [source, mesh] : meshes_) {
-        if (!new_meshes.contains(source)) {
+    if (bindings_changed) {
+        std::unordered_map<ID3D12Resource*, ID3D12Resource*> retired_pools;
+        for (auto const& [source, mesh] : meshes_) {
+            auto const replacement = new_meshes.find(source);
+            if (replacement != new_meshes.end() && replacement->second == mesh) {
+                continue;
+            }
+            if (mesh->pooled) {
+                retired_pools.emplace(mesh->vertices.Get(), mesh->indices.Get());
+                continue;
+            }
             retiring.push_back(mesh->vertices.Get());
             if (mesh->indices.Get() != mesh->vertices.Get()) {
                 retiring.push_back(mesh->indices.Get());
             }
             if (mesh->previous_vertices) {
                 retiring.push_back(mesh->previous_vertices.Get());
+            }
+        }
+        // Defer a shared pair once, when this scene drops its last member.
+        if (!retired_pools.empty()) {
+            for (auto const& entry : new_meshes) {
+                retired_pools.erase(entry.second->vertices.Get());
+            }
+            for (auto const& [vertices, indices] : retired_pools) {
+                retiring.push_back(vertices);
+                retiring.push_back(indices);
             }
         }
     }
@@ -1367,7 +1455,10 @@ void RenderScene::draw_view_layer(ID3D12GraphicsCommandList& list, unsigned cons
     list.IASetIndexBuffer(&mesh->index_view);
     list.SetPipelineState(pipelines[static_cast<unsigned>(instance.mesh->topology)]);
     list.IASetPrimitiveTopology(primitive_topology(instance.mesh->topology));
-    list.DrawIndexedInstanced(static_cast<UINT>(mesh->index_view.SizeInBytes / sizeof(std::uint32_t)), 1U, 0U, 0, row);
+    ++submissions_.batches;
+    ++submissions_.bindings;
+    ++submissions_.direct;
+    list.DrawIndexedInstanced(static_cast<UINT>(instance.mesh->indices.size()), 1U, mesh->first_index, mesh->base_vertex, row);
     list.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 }
 
@@ -1388,6 +1479,7 @@ void RenderScene::draw_batches(ID3D12GraphicsCommandList& list, std::span<Cullin
                                                  .SizeInBytes = static_cast<UINT>(instances_.size() * sizeof(InstanceData)),
                                                  .StrideInBytes = graphics::d3d_uint<sizeof(InstanceData)>()};
     list.IASetVertexBuffers(1U, 1U, &instance_view);
+    std::uint64_t bound_pool = 0;
     for (unsigned index = 0U; index < batches.size(); ++index) {
         auto const& batch = batches[index];
         auto const& instance = instances_[batch.first];
@@ -1397,20 +1489,40 @@ void RenderScene::draw_batches(ID3D12GraphicsCommandList& list, std::span<Cullin
         if (opaque_only && view_layer(instance)) {
             continue;
         }
-        auto const& mesh = meshes_.at(instance.mesh.get());
-        list.IASetVertexBuffers(0U, 1U, &mesh->vertex_view);
-        list.IASetVertexBuffers(2U, 1U, &mesh->previous_vertex_view);
-        list.IASetIndexBuffer(&mesh->index_view);
-        if (pipelines)
-            list.SetPipelineState((*pipelines)[static_cast<unsigned>(instance.mesh->topology)]);
-        list.IASetPrimitiveTopology(primitive_topology(instance.mesh->topology));
-        if (visibility.indirect) {
+        // A per-mesh counter fetch and ExecuteIndirect cost more than a
+        // small direct draw on RDNA1. Only bypass conservative frustum
+        // rejection for isolated tiny meshes, never a shared command stream,
+        // prediction, cluster, occlusion or shadow-caster filtering.
+        bool const fallback = visibility.indirect && !visibility.shadow && direct_singletons_ && triangles && batch.submission_span == 1 &&
+                              batch.command_count == 1 && batch.count == 1 && batch.index_count <= 96;
+        bool const indirect = visibility.indirect && !fallback;
+        if (indirect && batch.submission_span == 0)
+            continue;
+        if (!batch.pool || batch.pool != bound_pool) {
+            auto const& mesh = meshes_.at(instance.mesh.get());
+            list.IASetVertexBuffers(0U, 1U, &mesh->vertex_view);
+            list.IASetVertexBuffers(2U, 1U, &mesh->previous_vertex_view);
+            list.IASetIndexBuffer(&mesh->index_view);
+            if (pipelines)
+                list.SetPipelineState((*pipelines)[static_cast<unsigned>(instance.mesh->topology)]);
+            list.IASetPrimitiveTopology(primitive_topology(instance.mesh->topology));
+            ++submissions_.bindings;
+            bound_pool = batch.pool;
+        }
+        if (indirect) {
             culling_.draw(list, batch, visibility.shadow, visibility.view);
+            submissions_.indirect += batch.block_count;
+            submissions_.candidates += batch.submission_span * batch.count * batch.command_count;
+            submissions_.batches += batch.submission_span;
+            index += batch.submission_span - 1;
         } else {
-            list.DrawIndexedInstanced(batch.index_count, batch.count, 0U, 0, batch.first);
+            list.DrawIndexedInstanced(batch.index_count, batch.count, batch.first_index, batch.base_vertex, batch.first);
+            ++submissions_.batches;
+            ++submissions_.direct;
+            submissions_.direct_fallbacks += fallback;
         }
         if (recorded_draws != nullptr) {
-            auto const calls = visibility.indirect ? batch.block_count : 1U;
+            auto const calls = indirect ? batch.block_count : 1U;
             switch (instance.mesh->topology) {
                 case assets::MeshTopology::Triangles:
                     recorded_draws->triangles += calls;
@@ -1422,7 +1534,7 @@ void RenderScene::draw_batches(ID3D12GraphicsCommandList& list, std::span<Cullin
                     recorded_draws->points += calls;
                     break;
             }
-            recorded_draws->indirect += visibility.indirect ? calls : 0U;
+            recorded_draws->indirect += indirect ? calls : 0U;
         }
     }
     list.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);

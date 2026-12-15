@@ -110,6 +110,7 @@ void apply_graphics_policy(scene::DiagnosticsSettings const& settings) {
                                               .gpu_markers = settings.enabled && settings.gpu_markers,
                                               .resource_events = settings.enabled && settings.resource_events,
                                               .ray_counters = settings.enabled && settings.ray_counters,
+                                              .submission_counters = settings.enabled && settings.submission_counters,
                                               .api_validation = settings.api_validation,
                                               .gpu_validation = settings.gpu_validation,
                                               .dred_breadcrumbs = settings.dred_breadcrumbs,

@@ -1296,16 +1296,29 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
         recorded->shader_variant = pipelines_.path_shader(plan, instrument_rays);
     else if (plan.executes(Stage::Lighting))
         recorded->shader_variant = pipelines_.lighting_shader(plan);
-    graphics_.observe_recording([recorded, timestamps = slot.timestamps, counters, receiver, destination = diagnostic_state_,
+    // Keep diagnostic copies with their owning submission. No CPU wait and
+    // no references to a subsequently republished scene or reused slot.
+    using Copies = std::array<std::pair<Stage, SubmissionReadback>, 3>;
+    auto copies = graphics::graphics_diagnostics_options().submission_counters ? std::make_shared<Copies>() : nullptr;
+    graphics_.observe_recording([recorded, timestamps = slot.timestamps, counters, receiver, copies, destination = diagnostic_state_,
                                  interrupted = interrupted_](auto const& submission) {
         if (!submission.complete() || submission.error != graphics::SubmissionError::None)
             interrupted->store(true);
+        if (copies && submission.complete() && submission.error == graphics::SubmissionError::None)
+            for (auto const& [stage, copy] : *copies)
+                copy.collect(recorded->workload.submissions[static_cast<unsigned>(stage)]);
         complete_render_frame(recorded, timestamps, counters, receiver, destination, submission);
     });
     record_publication_pending(*recorded);
-    graphics::GpuStageEvents stage_events(list);
-    FramePassCursor          passes(plan);
-    auto                     begin_stage = [&](Stage stage) {
+    graphics::GpuStageEvents                 stage_events(list);
+    FramePassCursor                          passes(plan);
+    decltype(recorded->workload.submissions) submissions{};
+    Stage                                    previous_stage = Stage::Count;
+    auto                                     begin_stage = [&](Stage stage) {
+        auto const draws = scene_.take_submissions();
+        if (previous_stage != Stage::Count)
+            submissions[static_cast<unsigned>(previous_stage)] = draws;
+        previous_stage = stage;
         bool const execute = passes.next(stage);
         auto const index = static_cast<unsigned>(stage);
         slot.timestamps->stamp(list, index);
@@ -1336,11 +1349,15 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
         // bounds through the matrix that produced the previous depth.
         scene_.cull(list, frame.view_projection, options, predict ? &depth_pyramid_ : nullptr, identity,
                     predict ? &previous_surface_view_ : nullptr);
+        if (copies)
+            (*copies)[0] = {Stage::Culling, scene_.copy_submission_counts(list, false)};
     }
 
     // An empty range clears the previous draw count without dispatching.
     bool const cull_shadows = begin_stage(Stage::ShadowCulling);
     scene_.cull_shadows(list, shadow_views.first(cull_shadows ? indirect : 0U), options);
+    if (copies && cull_shadows)
+        (*copies)[1] = {Stage::ShadowCulling, scene_.copy_submission_counts(list, true)};
     bind_view(list, slot.constants->GetGPUVirtualAddress());
     if (begin_stage(Stage::Shadow)) {
         shadows_.record_directional(list, scene_, *pipelines_.shadow_pipeline_.Get(), *pipelines_.local_shadow_pipeline_.Get());
@@ -1361,6 +1378,8 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
         // current depth. Rebuild the winners in original order so equal
         // depths, alpha holes and primitive identity match unculled draws.
         scene_.cull(list, frame.view_projection, options, &depth_pyramid_, predict ? identity : nullptr);
+        if (copies)
+            (*copies)[2] = {Stage::OcclusionCulling, scene_.copy_submission_counts(list, false)};
         camera_culling_ = true;
         bind_view(list, slot.constants->GetGPUVirtualAddress());
         if (predict) {
@@ -1590,7 +1609,9 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
                           .lighting_point_draws = lighting_draws_.geometry.points,
                           .lighting_indirect_draws = lighting_draws_.geometry.indirect,
                           .lighting_fullscreen_draws = lighting_draws_.fullscreen_resolves,
-                          .pixel_samples = phase.pixel_samples()};
+                          .pixel_samples = phase.pixel_samples(),
+                          .submission_counters = bool(copies),
+                          .submissions = submissions};
     recorded->record_end_ticks = diagnostics::now();
     recorded->record_end_ns = graphics::diagnostics_nanoseconds();
     mesh_transfers_pending_ = false;
@@ -1847,10 +1868,24 @@ void Renderer::draw_visibility(ID3D12GraphicsCommandList& list, FrameOptions con
     }
     bool const ray_traced = traces_shadows(technique);
     bool const primary = uses_primary_visibility_pass(options);
-    list.OMSetRenderTargets(1U, &target, FALSE, ray_traced || primary ? nullptr : &depth);
+    bool const resolve = resolves_map_visibility(options);
+    list.OMSetRenderTargets(1U, &target, FALSE, ray_traced || primary || resolve ? nullptr : &depth);
     auto* const pipeline = pipelines_.visibility_pipeline(options).Get();
     list.SetPipelineState(pipeline);
-    if (primary) {
+    if (resolve) {
+        list.SetGraphicsRootDescriptorTable(1U, srvs_.gpu(static_cast<unsigned>(Output::ShadowMap)));
+        list.SetGraphicsRootShaderResourceView(surface_instances_root, surface_instances_address_);
+        std::array<std::uint32_t, pass_constant_count> const parameters{shadow_filter_mode(technique),
+                                                                        std::bit_cast<std::uint32_t>(options.shadow_filter_scale)};
+        list.SetGraphicsRoot32BitConstants(2U, pass_constant_count, parameters.data(), 0U);
+        list.DrawInstanced(3U, 1U, 0U, 0U);
+        if (scene_.has_nontriangles()) {
+            list.OMSetRenderTargets(1U, &target, FALSE, &depth);
+            list.SetGraphicsRoot32BitConstant(2U, std::bit_cast<std::uint32_t>(options.shadow_filter_scale), 0U);
+            auto* const tail = pipelines_.visibility_pipeline(options, true).Get();
+            scene_.draw(list, camera_culling_, pipelines_.geometry(tail), false, true);
+        }
+    } else if (primary) {
         std::array<std::uint32_t, pass_constant_count> const parameters{ray_traced ? 1U : 0U, shadow_filter_mode(technique),
                                                                         std::bit_cast<std::uint32_t>(options.shadow_filter_scale)};
         list.SetGraphicsRoot32BitConstants(2U, pass_constant_count, parameters.data(), 0U);

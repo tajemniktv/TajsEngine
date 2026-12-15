@@ -487,6 +487,8 @@ FrameSettingsReport settings_report(FramePlan const& plan) {
             if (!reason.empty())
                 inactive[definition.key] = reason;
         }
+        if (plan.consumes_occlusion_results() && plan.effective.visibility_buffer())
+            inactive.erase("gpu_occlusion_culling");
         report.inactive = inactive.dump();
     }
     report.requested = requested.dump();

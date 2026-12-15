@@ -772,6 +772,7 @@ TEST(RendererLightVisibilityHardware, ScratchAdmissionPreservesLighting) {
     world.lights.push_back(light);
     FrameOptions frame{.technique = Technique::Filtered, .ambient_occlusion = false};
     frame.gpu_occlusion_culling = true;
+    frame.capture_occlusion_counts = true;
     frame.gpu_frustum_culling = false;
     device.set_optional_resources_enabled(false);
     auto const before = device.gpu_memory_snapshot().admission.denials;

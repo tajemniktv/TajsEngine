@@ -14,23 +14,33 @@ std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>> upload_static_buffers(Device
         return {};
     }
 
-    std::size_t bytes = 0U;
+    std::size_t              bytes = 0U;
+    std::vector<std::size_t> lengths;
+    lengths.reserve(requests.size());
     for (auto const& request : requests) {
         if (request.bytes.empty()) {
             throw std::invalid_argument("A static buffer upload requires nonempty data.");
         }
+        auto const start = bytes;
+        auto       append = [&](std::size_t count) {
+            if (count > std::numeric_limits<std::size_t>::max() - bytes) {
+                throw std::length_error("The static upload batch is too large.");
+            }
+            bytes += count;
+        };
+        append(request.bytes.size());
+        for (auto const range : request.additional) {
+            append(range.size());
+        }
+        lengths.push_back(bytes - start);
         if (request.predecessor) {
             auto const desc = request.predecessor->GetDesc();
             if (desc.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER || request.offset > desc.Width ||
-                request.bytes.size() > desc.Width - request.offset)
+                lengths.back() > desc.Width - request.offset)
                 throw std::invalid_argument("Static buffer edit exceeds its immutable predecessor.");
         } else if (request.offset) {
             throw std::invalid_argument("A static buffer offset requires a predecessor.");
         }
-        if (request.bytes.size() > std::numeric_limits<std::size_t>::max() - bytes) {
-            throw std::length_error("The static upload batch is too large.");
-        }
-        bytes += request.bytes.size();
     }
 
     std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>> buffers;
@@ -38,7 +48,7 @@ std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>> upload_static_buffers(Device
     std::vector<ID3D12Resource*> keep_alive;
     keep_alive.reserve(requests.size() * 2U + 1U);
     for (auto const& request : requests) {
-        auto const capacity = request.predecessor ? request.predecessor->GetDesc().Width : request.bytes.size();
+        auto const capacity = request.predecessor ? request.predecessor->GetDesc().Width : lengths[buffers.size()];
         if (request.predecessor) {
             keep_alive.push_back(request.predecessor);
         }
@@ -62,6 +72,9 @@ std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>> upload_static_buffers(Device
     auto* output = static_cast<std::byte*>(mapped);
     for (auto const& request : requests) {
         output = std::ranges::copy(request.bytes, output).out;
+        for (auto const range : request.additional) {
+            output = std::ranges::copy(range, output).out;
+        }
     }
     D3D12_RANGE const written{.Begin = 0U, .End = bytes};
     staging->Unmap(0U, &written);
@@ -75,10 +88,10 @@ std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>> upload_static_buffers(Device
         auto const& request = requests[index];
         auto*       destination = buffers[index].Get();
         // The copy promotes this DEFAULT buffer from COMMON to COPY_DEST.
-        list.CopyBufferRegion(destination, request.offset, staging.Get(), offset, request.bytes.size());
+        list.CopyBufferRegion(destination, request.offset, staging.Get(), offset, lengths[index]);
         if (auto* source = request.predecessor) {
             constexpr auto read = D3D12_RESOURCE_STATE_COPY_SOURCE;
-            auto const     end = request.offset + request.bytes.size();
+            auto const     end = request.offset + lengths[index];
             auto const     size = source->GetDesc().Width;
             Device::transition(list, *source, request.final_state, read);
             if (request.offset)
@@ -87,7 +100,7 @@ std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>> upload_static_buffers(Device
                 list.CopyBufferRegion(destination, end, source, end, size - end);
             Device::transition(list, *source, read, request.final_state);
         }
-        offset += request.bytes.size();
+        offset += lengths[index];
         if (request.final_state != D3D12_RESOURCE_STATE_COPY_DEST) {
             Device::transition(list, *destination, D3D12_RESOURCE_STATE_COPY_DEST, request.final_state);
         }

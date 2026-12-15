@@ -89,6 +89,7 @@ struct Collection {
         auto options = previous;
         options.gpu_timestamps = true;
         options.ray_counters = diagnostic;
+        options.submission_counters = diagnostic;
         graphics::configure_graphics_diagnostics(options);
     }
     ~Collection() { graphics::configure_graphics_diagnostics(previous); }

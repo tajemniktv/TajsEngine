@@ -274,6 +274,11 @@ struct FramePlan {
     [[nodiscard]] FramePass const& pass(Stage stage) const { return passes[static_cast<unsigned>(stage)]; }
     [[nodiscard]] bool executes(Stage const stage) const { return pass(stage).execute; }
     [[nodiscard]] bool has_camera_depth() const { return executes(Stage::DepthPrepass) || executes(Stage::Surface); }
+    [[nodiscard]] bool consumes_occlusion_results() const {
+        return !effective.visibility_buffer() || availability.has_nontriangles || requested.capture_occlusion_counts ||
+               (requested.depth_prediction != DepthPrediction::Off && requested.gpu_frustum_culling && !integrates_paths() &&
+                !availability.has_view_layers);
+    }
     [[nodiscard]] unsigned guide_mask() const;
     [[nodiscard]] bool inline_local_shadows() const { return trace_local_shadows && !executes(Stage::LocalShadowMask); }
     [[nodiscard]] bool needs_diffuse_response() const {

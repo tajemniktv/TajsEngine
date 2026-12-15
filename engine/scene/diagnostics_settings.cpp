@@ -43,6 +43,10 @@ std::array const schema{
     field<&Settings::resource_events>("resource_events", "GPU resource events",
                                       "Tracks engine-visible resource lifetimes and logical sizes, not physical residency.",
                                       Group::Collection),
+    field<&Settings::submission_counters>(
+        "submission_counters", "GPU draw counts",
+        "Reads compacted command and rejected bound counts after GPU completion. Adds diagnostic copies to culling passes.",
+        Group::Collection),
     field<&Settings::ray_counters>("ray_counters", "Instrumented rays",
                                    "Requests an instrumented shader variant. Its results are not an ordinary performance baseline.",
                                    Group::Collection),

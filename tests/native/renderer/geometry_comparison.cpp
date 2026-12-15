@@ -180,6 +180,7 @@ TEST(RendererGeometryComparisonGpu, ClusteredVisibilityResolvesOriginalTriangles
     control.technique = renderer::Technique::Off;
     auto options = control;
     options.gpu_frustum_culling = options.mesh_cluster_culling = true;
+    options.capture_occlusion_counts = true;
     std::vector<unsigned> reference;
     for (unsigned frame = 0; frame < 4; ++frame) {
         SCOPED_TRACE(frame);

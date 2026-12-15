@@ -23,6 +23,9 @@ struct StaticBufferUpload {
     // same-size buffer and copy the prefix and suffix around this edit.
     ID3D12Resource* predecessor = nullptr;
     std::size_t     offset = 0;
+    // Append borrowed spans after bytes in the same staging range. All
+    // source ranges are consumed synchronously before command submission.
+    std::span<std::span<std::byte const> const> additional{};
 };
 
 // Enqueues one ordered copy batch on the direct queue and returns destinations in request order.

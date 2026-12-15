@@ -70,7 +70,8 @@ def validate(data, config, diagnostic):
         if data[field] != config[field]:
             raise ValueError(f"{name}: native {field} differs from request")
     hw = data["hardware"]
-    if hw["api_validation"] or hw["gpu_validation"] or hw["ray_counters"] != diagnostic or data["diagnostic"] != diagnostic:
+    if (hw["api_validation"] or hw["gpu_validation"] or hw["ray_counters"] != diagnostic
+            or hw["submission_counters"] != diagnostic or data["diagnostic"] != diagnostic):
         raise ValueError(f"{name}: unexpected measurement instrumentation")
     rows = data["frames"]
     moving = name in CHANGING

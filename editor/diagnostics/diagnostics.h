@@ -17,6 +17,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -33,6 +34,7 @@ struct DiagnosticsCapture {
 };
 
 struct DiagnosticsView {
+    std::set<std::string>                        collapsed_groups;
     DiagnosticsPage                              page = DiagnosticsPage::Overview;
     float                                        scroll_y = 0;
     bool                                         frozen = false;

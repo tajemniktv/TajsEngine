@@ -172,8 +172,10 @@ private:
         return traces_shadows(frame.technique) ? self.layers_[walk_index(frame)] : self.raster_layers_;
     }
     [[nodiscard]] Pipeline& primary_lighting_pipeline(FramePlan const& plan, unsigned mask);
-    [[nodiscard]] auto& visibility_pipeline(this auto& self, FrameOptions const& frame) {
+    [[nodiscard]] auto& visibility_pipeline(this auto& self, FrameOptions const& frame, bool nontriangle_tail = false) {
         bool const receiver = frame.shadow_receiver.has_value();
+        if (!nontriangle_tail && resolves_map_visibility(frame))
+            return receiver ? self.receiver_resolved_map_visibility_ : self.resolved_map_visibility_;
         if (!receiver && frame.technique == Technique::RayTraced) {
             return uses_primary_visibility_pass(frame) ? self.primary_visibility_[walk_index(frame)]
                                                        : self.ray_visibility_[walk_index(frame)];
@@ -229,7 +231,7 @@ private:
     Pipeline                                material_resolve_, resolved_lighting_, visibility_material_;
     std::array<Pipeline, 16>                visibility_guides_;
     std::array<Pipeline, techniques.size()> visibility_pipelines_, receiver_visibility_pipelines_;
-    Pipeline                                receiver_primary_visibility_pipeline_;
-    LightingSet                             receiver_raster_lighting_, receiver_visibility_lighting_;
+    Pipeline    receiver_primary_visibility_pipeline_, resolved_map_visibility_, receiver_resolved_map_visibility_;
+    LightingSet receiver_raster_lighting_, receiver_visibility_lighting_;
 };
 } // namespace tajs::renderer

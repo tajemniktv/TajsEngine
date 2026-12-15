@@ -318,6 +318,21 @@ void write_frame(std::ostream& out, const FrameReport& report) {
                            sample->frame_id, sample->submission_id, sample->settings_identity, sample->adapter_luid_low,
                            sample->adapter_luid_high, sample->draw_wait_ms, sample->cpu_record_ms,
                            sample->gpu_ms ? std::format("{}", *sample->gpu_ms) : "null", sample->terrain_chunks, sample->terrain_triangles);
+        out << "\"geometry_submissions\": {";
+        bool comma = false;
+        for (unsigned i = 0; i < sample->submissions.size(); ++i) {
+            auto const& draws = sample->submissions[i];
+            if (!draws.batches && !draws.gpu_counts_valid)
+                continue;
+            out << std::format("{}\"{}\": {{\"batches\": {}, \"bindings\": {}, \"direct\": {}, \"indirect\": {}, "
+                               "\"candidates\": {}, \"direct_fallbacks\": {}, \"gpu_commands\": {}, \"rejected\": {}}}",
+                               comma ? ", " : "", renderer::stages[i].key, draws.batches, draws.bindings, draws.direct, draws.indirect,
+                               draws.candidates, draws.direct_fallbacks,
+                               draws.gpu_counts_valid ? std::to_string(draws.gpu_commands) : "null",
+                               draws.gpu_counts_valid ? std::to_string(draws.rejected) : "null");
+            comma = true;
+        }
+        out << "}, ";
         auto const& lod = sample->mesh_lod;
         auto const& pages = lod.paging;
         auto const& displacement = sample->displacement;

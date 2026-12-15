@@ -91,6 +91,14 @@ public:
     void cull_shadows(ID3D12GraphicsCommandList& list, std::span<CullingVolume const> views, FrameOptions const& options) {
         culling_.record_shadows(list, views, options);
     }
+    GeometrySubmissions take_submissions() {
+        auto result = submissions_;
+        submissions_ = {};
+        return result;
+    }
+    SubmissionReadback copy_submission_counts(ID3D12GraphicsCommandList& list, bool shadows) const {
+        return culling_.copy_counts(list, shadows);
+    }
     [[nodiscard]] unsigned shadow_culling_capacity() const { return culling_.shadow_capacity(); }
     [[nodiscard]] std::vector<std::vector<unsigned>> capture_shadow_counts() { return culling_.capture_shadow_counts(); }
     [[nodiscard]] std::vector<unsigned> capture_culling_counts() { return culling_.capture_counts(); }
@@ -153,6 +161,8 @@ private:
     std::vector<scene::EntityId>                   excluded_cells_;
     Microsoft::WRL::ComPtr<ID3D12Resource>         light_buffer_, light_tree_buffer_, local_shadow_matrices_;
 
+    mutable GeometrySubmissions submissions_;
+    bool                        direct_singletons_ = false;
     struct DrawVisibility {
         bool     indirect = false;
         bool     shadow = false;
@@ -169,6 +179,7 @@ private:
     bool                                            has_absorption_spectra_ = false;
     using MeshMap = std::unordered_map<assets::MeshAsset const*, std::shared_ptr<RenderMesh>>;
     MeshMap meshes_;
+    void upload_meshes(std::span<std::shared_ptr<assets::MeshAsset const> const> sources, MeshMap& meshes);
     bool prepare_ray_meshes(MeshMap const& meshes, bool defer_rays, SceneUploadStats& stats);
     std::vector<RayInstanceInput> ray_placements(std::span<SceneInstance const> sections, MeshMap const& meshes, SceneUploadStats& stats);
     Microsoft::WRL::ComPtr<ID3D12Resource>                                                 instance_buffer_;

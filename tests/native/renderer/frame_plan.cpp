@@ -743,6 +743,7 @@ void verify_visibility_modes() {
                 !frame_needs_ray_scene(options),
             "Visibility decoding must have an explicit coverage producer and must not require ray acceleration geometry.");
     options.gpu_occlusion_culling = true;
+    options.capture_occlusion_counts = true;
     options.gpu_frustum_culling = false;
     plan = make_frame_plan(options, present);
     verify_dependencies(plan);
@@ -751,6 +752,7 @@ void verify_visibility_modes() {
                 !includes(plan.pass(Stage::Surface).reads, Product::OcclusionVisibleInstances),
             "Current-depth occlusion must remain independently selectable from the preserved frustum control.");
     options.output = Output::Lighting;
+    options.capture_occlusion_counts = false;
     plan = make_frame_plan(options, present);
     verify_dependencies(plan);
     require(plan.output_producer.effective == Provider::SurfaceLighting && plan.primary.effective == Provider::HardwareRaster &&
@@ -1015,6 +1017,63 @@ TEST(RendererFramePlan, ShadowCullingFollowsDirtyMaps) {
     EXPECT_FALSE(plan.pass(Stage::ShadowCulling).required);
 }
 
+TEST(RendererFramePlan, PackedCommandsKeepSourceOrderAndPrimitiveDomains) {
+    std::array batches{CullingBatch{0, 1, 6, 0}, CullingBatch{1, 1, 3, 1}, CullingBatch{2, 1, 9, 2}, CullingBatch{3, 1, 3, 3}};
+    for (unsigned i = 0; i < batches.size(); ++i) {
+        batches[i].pool = i == 3 ? 9 : 8;
+        batches[i].first_index = 30 - i * 9;
+        batches[i].base_vertex = static_cast<int>(i) * 12;
+    }
+    auto const layout = IndirectDrawLayout::prepare(batches, {{0, 1, 6, 0, 0}, {1, 1, 3, 1, 0}, {2, 1, 9, 2, 0}, {3, 1, 3, 3, 0}}, 4, 4);
+    ASSERT_EQ(layout.blocks.size(), 2U);
+    EXPECT_EQ(batches[0].submission_span, 3U);
+    EXPECT_EQ(batches[3].submission_span, 1U);
+    std::vector<std::byte> data(layout.view_bytes);
+    unsigned               count = 2;
+    std::memcpy(data.data() + layout.count_offset(0), &count, sizeof(count));
+    std::array<D3D12_DRAW_INDEXED_ARGUMENTS, 2> draws{{{6, 1, 30, 0, 0}, {9, 1, 12, 24, 2}}};
+    auto const                                  offset = layout.argument_offset(0, false);
+    std::memcpy(data.data() + offset, draws.data(), sizeof(draws));
+    EXPECT_EQ(layout.counts(data, false), (std::vector<unsigned>{1, 0, 1, 0}));
+    std::swap(draws[0], draws[1]);
+    std::memcpy(data.data() + offset, draws.data(), sizeof(draws));
+    EXPECT_THROW(static_cast<void>(layout.counts(data, false)), std::runtime_error);
+}
+
+TEST(RendererFramePlan, PackedCommandsSplitAtCapacityAndPreserveLocalClusterBases) {
+    constexpr unsigned          size = IndirectDrawLayout::block_rows + 2U;
+    std::vector<CullingBatch>   batches;
+    std::vector<CullingCommand> commands;
+    for (unsigned i = 0; i < size; ++i) {
+        batches.push_back({.first = i, .count = 1, .index_count = 3, .first_command = i, .first_index = 3 * i, .pool = 1});
+        commands.push_back({i, 1, 3, i, 0});
+    }
+    batches.push_back({.first = size,
+                       .count = 1,
+                       .index_count = 12,
+                       .first_command = size,
+                       .command_count = 2,
+                       .first_index = 3 * size,
+                       .base_vertex = 230,
+                       .pool = 1});
+    commands.push_back({size, 1, 6, size, 0});
+    commands.push_back({size + 1, 1, 6, size, 6});
+    auto const layout = IndirectDrawLayout::prepare(batches, std::move(commands), size + 2U, size + 1U);
+    ASSERT_EQ(layout.blocks.size(), 3U);
+    EXPECT_EQ(batches.front().submission_span, IndirectDrawLayout::block_rows);
+    EXPECT_EQ(batches[IndirectDrawLayout::block_rows].submission_span, 2U);
+    std::vector<std::byte> data(layout.camera_bytes);
+    auto const             block = batches.back().first_block;
+    unsigned               count = 1;
+    IdentityDraw           draw{2, {6, 1, 3 * size + 6, 230, size}};
+    std::memcpy(data.data() + layout.count_offset(block), &count, sizeof(count));
+    std::memcpy(data.data() + layout.argument_offset(block, true), &draw, sizeof(draw));
+    EXPECT_EQ(layout.counts(data, true).back(), 1U);
+    draw.first_primitive += size;
+    std::memcpy(data.data() + layout.argument_offset(block, true), &draw, sizeof(draw));
+    EXPECT_THROW(static_cast<void>(layout.counts(data, true)), std::runtime_error);
+}
+
 TEST(RendererFramePlan, MergedIndirectDrawsReportVisibleBounds) {
     std::array batches{CullingBatch{0, 4, 3}, CullingBatch{4, 2, 12, 1, 3}};
     auto const layout = IndirectDrawLayout::prepare(batches, {{0, 4, 3, 0, 0}, {4, 2, 3, 4, 0}, {6, 2, 6, 4, 3}, {8, 2, 3, 4, 9}}, 10, 6);
@@ -1059,6 +1118,7 @@ TEST(RendererFramePlan, WaveCulling) {
     options.wave_culling = true;
     options.gpu_frustum_culling = false;
     EXPECT_FALSE(make_frame_plan(options, world).effective.wave_culling);
+    options.capture_occlusion_counts = true;
     options.gpu_occlusion_culling = true;
     plan = make_frame_plan(options, world);
     EXPECT_FALSE(plan.executes(Stage::Culling));
@@ -2355,4 +2415,30 @@ TEST(RendererFramePlan, PublicationFollowsTheRequestedProducersBeforeAdmission) 
     EXPECT_EQ(project.publication.mip_upload_kib, settings.material_mip_upload_kib);
     EXPECT_EQ(project.final.effective.material_mip_upload_kib, settings.material_mip_upload_kib);
     EXPECT_FALSE(project.inactive_reason("ray_build_method").empty());
+}
+
+TEST(RendererFramePlan, ShadowMapsConsumeWinningTriangle) {
+    FrameOptions frame;
+    tajs::test::visibility_buffer.apply(frame);
+    frame.gpu_occlusion_culling = true;
+    frame.ambient_occlusion = false;
+    FrameAvailability world{.has_instances = true};
+    for (auto method : {Technique::Hard, Technique::Filtered, Technique::ContactHardening}) {
+        frame.technique = method;
+        auto const plan = make_frame_plan(frame, world);
+        verify_dependencies(plan);
+        EXPECT_TRUE(plan.executes(Stage::Visibility));
+        EXPECT_TRUE(includes(plan.pass(Stage::Visibility).reads, Product::PrimitiveVisibility | Product::DirectionalShadow));
+        EXPECT_FALSE(includes(plan.pass(Stage::Visibility).reads, Product::VisibleInstances));
+        EXPECT_FALSE(plan.executes(Stage::DepthPyramid));
+        EXPECT_FALSE(plan.executes(Stage::OcclusionCulling));
+        EXPECT_TRUE(plan.requested.gpu_occlusion_culling);
+        EXPECT_FALSE(plan.effective.gpu_occlusion_culling);
+        EXPECT_FALSE(std::ranges::contains(plan.fallback_reasons(), FrameFallback::DepthPyramidUnavailable));
+    }
+    world.has_nontriangles = true;
+    auto const mixed = make_frame_plan(frame, world);
+    verify_dependencies(mixed);
+    EXPECT_TRUE(mixed.executes(Stage::OcclusionCulling));
+    EXPECT_TRUE(includes(mixed.pass(Stage::Visibility).reads, Product::PrimitiveVisibility | Product::OcclusionVisibleInstances));
 }

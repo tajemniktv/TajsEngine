@@ -11,6 +11,7 @@
 #include "tests/support/render_fixture.h"
 #include "tools/capture/source_model.h"
 #include "engine/renderer/materials/material_textures.h"
+#include "engine/graphics/diagnostics/options.h"
 
 #include <algorithm>
 #include <array>
@@ -417,6 +418,94 @@ void run(const std::filesystem::path& assets, graphics::ValidationMode validate)
     check_block_compression(device, viewer);
 }
 } // namespace
+
+TEST(RendererTexturedSceneGpu, PackedStaticGeometry) {
+    using namespace tajs;
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    auto             resources = std::make_shared<RenderResources>(device);
+    struct RestoreOptions {
+        graphics::GraphicsDiagnosticsOptions saved = graphics::graphics_diagnostics_options();
+        ~RestoreOptions() { graphics::configure_graphics_diagnostics(saved); }
+    } restore;
+    auto collection = restore.saved;
+    collection.submission_counters = true;
+    graphics::configure_graphics_diagnostics(collection);
+    Renderer packed(device, test::shader_assets(), resources);
+    Renderer control(device, test::shader_assets());
+    packed.resize(width, height);
+    control.resize(width, height);
+    auto world = test::world();
+    world.camera.position = {0, 0, -6};
+    // Publishing one new mesh at a time gives the control independent buffers.
+    // The clipped middle row tests compaction across unequal primitive counts.
+    for (auto kind :
+         {assets::PrimitiveKind::Box, assets::PrimitiveKind::Cone, assets::PrimitiveKind::Sphere, assets::PrimitiveKind::Cylinder}) {
+        auto&       row = world.sections.emplace_back(test::section(world.sections.size() + 1U, kind));
+        float const positions[] = {-1.25F, 80.F, 0.F, 1.25F};
+        test::set_translation(row, {positions[world.sections.size() - 1U], 0, 0});
+        ASSERT_EQ(test::publish(control, world, false).mesh_uploads, 1U);
+    }
+    ASSERT_EQ(test::publish(packed, world, false).mesh_uploads, 4U);
+    auto const                first = world.sections.front().mesh;
+    auto const                last = world.sections.back().mesh;
+    D3D12_GPU_VIRTUAL_ADDRESS pool = 0;
+    {
+        auto const a = resources->find_mesh(*first);
+        auto const b = resources->find_mesh(*last);
+        ASSERT_TRUE(a && b && a->pooled && b->pooled);
+        EXPECT_EQ(a->vertices.Get(), b->vertices.Get());
+        EXPECT_EQ(a->indices.Get(), b->indices.Get());
+        EXPECT_GT(b->first_index, 0U);
+        EXPECT_GT(b->base_vertex, 0);
+        pool = a->vertex_view.BufferLocation;
+        EXPECT_EQ(b->previous_vertex_view.BufferLocation, pool);
+    }
+    auto compare = [&](bool indirect) {
+        FrameOptions frame{.technique = Technique::Hard, .ambient_occlusion = false};
+        frame.gpu_frustum_culling = frame.gpu_shadow_culling = false;
+        control.draw(world.camera, frame);
+        frame.gpu_frustum_culling = frame.gpu_shadow_culling = frame.gpu_occlusion_culling = indirect;
+        packed.draw(world.camera, frame);
+        auto const finished = packed.latest_completed_frame();
+        ASSERT_TRUE(finished);
+        if (world.sections.size() == 4) {
+            auto const& stats = finished->workload.submissions;
+            auto const& depth = stats[static_cast<unsigned>(Stage::DepthPrepass)];
+            EXPECT_EQ(depth.batches, 4U);
+            EXPECT_EQ(depth.bindings, 1U);
+            EXPECT_EQ(depth.indirect, indirect ? 1U : 0U);
+            EXPECT_EQ(depth.direct, indirect ? 0U : 4U);
+            auto const& cull = stats[static_cast<unsigned>(Stage::Culling)];
+            ASSERT_EQ(cull.gpu_counts_valid, indirect);
+            if (indirect) {
+                EXPECT_EQ(cull.gpu_commands, 3U);
+                EXPECT_EQ(cull.rejected, 1U);
+            }
+        }
+        auto const truth = control.capture_visibility();
+        auto const actual = packed.capture_visibility();
+        EXPECT_EQ(actual.depth, truth.depth);
+        EXPECT_EQ(actual.identities, truth.identities);
+        test::require_close_images(
+            packed.capture_linear(), control.capture_linear(), 3, [](float, float) { return .00001F; },
+            "Packed mesh draw and shadow offsets");
+    };
+    compare(false);
+    compare(true);
+    // The last mesh retains its original suballocation when the first is
+    // removed and its own material moves to the independent layer draw.
+    world.sections.erase(world.sections.begin());
+    world.sections.back().material.alpha_blend = true;
+    world.sections.back().material.opacity = .5F;
+    test::publish(control, world, false);
+    EXPECT_EQ(test::publish(packed, world, false).mesh_uploads, 0U);
+    EXPECT_FALSE(resources->find_mesh(*first));
+    auto const retained = resources->find_mesh(*last);
+    ASSERT_TRUE(retained);
+    EXPECT_EQ(retained->vertex_view.BufferLocation, pool);
+    compare(true);
+}
 
 TEST(RendererTexturedSceneGpu, SharedMaterialMipRanges) {
     using namespace tajs;

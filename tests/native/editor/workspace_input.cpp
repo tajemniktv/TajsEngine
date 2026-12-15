@@ -176,6 +176,99 @@ TEST(EditorInputDesktop, GpuDiagnosticsSeparateTimedStagesFromShaderWork) {
     EXPECT_TRUE(value(L"Inline local shadow rays").empty());
 }
 
+TEST(EditorInputDesktop, GpuDiagnosticsGroupDisjointIntervalsAndPreserveSelection) {
+    using namespace tajs;
+    platform::Window  window(nullptr);
+    editor::Workspace workspace(window);
+    workspace.resize(1280.F, 900.F);
+    auto const view = std::make_shared<editor::DiagnosticsView>();
+    view->page = editor::DiagnosticsPage::Gpu;
+    auto frame = std::make_shared<renderer::CompletedRenderFrame>();
+    frame->status = frame->gpu.status = diagnostics::Status::Valid;
+    frame->gpu.frequency = 1000;
+    frame->gpu.ticks.resize(renderer::stages.size() + 1U);
+    auto const add = [&](renderer::Stage stage, unsigned ticks) {
+        auto const index = static_cast<unsigned>(stage);
+        frame->plan.passes[index].required = frame->plan.passes[index].execute = true;
+        frame->timings.available[index] = true;
+        frame->timings.milliseconds[index] = static_cast<float>(ticks);
+        for (auto i = index + 1U; i < frame->gpu.ticks.size(); ++i)
+            frame->gpu.ticks[i] += ticks;
+    };
+    add(renderer::Stage::Culling, 1);
+    add(renderer::Stage::Shadow, 6);
+    add(renderer::Stage::DepthPrepass, 3);
+    auto const depth = static_cast<unsigned>(renderer::Stage::DepthPrepass);
+    auto&      draws = frame->workload.submissions[depth];
+    draws.batches = 100;
+    draws.indirect = 2;
+    draws.candidates = 100;
+    auto& compact = frame->workload.submissions[static_cast<unsigned>(renderer::Stage::Culling)];
+    frame->workload.submission_counters = true;
+    compact.gpu_counts_valid = true;
+    compact.gpu_commands = 78;
+    compact.rejected = 22;
+    auto earlier = std::make_shared<renderer::CompletedRenderFrame>(*frame);
+    earlier->plan.passes[depth].execute = false;
+    earlier->timings.available[depth] = false;
+    frame->completion_sequence = 1;
+    view->render_frames = {earlier, frame};
+    view->selected_render = frame;
+    workspace.bind_diagnostics(view);
+    if (!workspace.diagnostics_visible())
+        workspace.toggle_diagnostics();
+    auto const has = [&](std::wstring_view text) {
+        auto const& tree = workspace.semantic_tree();
+        for (unsigned i = 0; auto const* cell = tree.find(std::format("diagnostics.row.value.{}", i)); ++i)
+            if (cell->label == text)
+                return true;
+        return false;
+    };
+    EXPECT_TRUE(has(L"4.000 ms · 40.0%"));
+    EXPECT_TRUE(has(L"p50 1.000 · max 4.000 ms · n=2"));
+    EXPECT_TRUE(has(L"78 commands · 22 rejected"));
+    EXPECT_TRUE(has(L"Includes diagnostic work"));
+    EXPECT_TRUE(has(L"100 candidates · 50.0 per call"));
+    ASSERT_TRUE(workspace.semantic_tree().perform("diagnostics.toggle.intervals.primary", ui::Action::Activate));
+    EXPECT_FALSE(has(L"100 candidates · 50.0 per call"));
+    EXPECT_TRUE(has(L"4.000 ms · 40.0%"));
+    EXPECT_EQ(view->selected_render, frame);
+    ASSERT_TRUE(workspace.semantic_tree().perform("diagnostics.toggle.intervals.primary", ui::Action::Activate));
+    EXPECT_TRUE(has(L"100 candidates · 50.0 per call"));
+    earlier->workload.submission_counters = false;
+    frame->timings.available[depth] = false;
+    workspace.bind_diagnostics(view);
+    EXPECT_TRUE(has(L"Incomplete timing"));
+    EXPECT_FALSE(has(L"p50 1.000 · max 4.000 ms · n=2"));
+    EXPECT_FALSE(has(L"4.000 ms · 40.0%"));
+}
+
+TEST(EditorInputDesktop, CpuDiagnosticsCountNestedWaitOnlyOncePerThread) {
+    using namespace tajs;
+    platform::Window  window(nullptr);
+    editor::Workspace workspace(window);
+    workspace.resize(1280.F, 720.F);
+    auto view = std::make_shared<editor::DiagnosticsView>();
+    view->page = editor::DiagnosticsPage::Cpu;
+    auto       snapshot = std::make_shared<diagnostics::Snapshot>();
+    auto const frequency = diagnostics::clock_provider().frequency;
+    for (auto kind : {diagnostics::EventKind::CpuWait, diagnostics::EventKind::CpuSpan}) {
+        auto& event = snapshot->events.emplace_back(diagnostics::make_event(kind, diagnostics::Category::Render, "Work"));
+        event.thread = 42;
+        event.begin = kind == diagnostics::EventKind::CpuWait ? frequency : 0;
+        event.end = 2 * frequency;
+    }
+    view->live = snapshot;
+    workspace.bind_diagnostics(view);
+    if (!workspace.diagnostics_visible())
+        workspace.toggle_diagnostics();
+    auto const* summary = workspace.semantic_tree().find("diagnostics.row.value.1");
+    ASSERT_NE(summary, nullptr);
+    EXPECT_EQ(summary->label, L"2000.000 ms covered · 1000.000 ms waiting · 2 calls");
+    ASSERT_TRUE(workspace.semantic_tree().perform("diagnostics.toggle.thread.42", ui::Action::Activate));
+    EXPECT_TRUE(view->collapsed_groups.contains("thread.42"));
+}
+
 TEST(EditorInputDesktop, TimingHudUsesVisibleRowsEvenWithoutNewFrames) {
     using namespace tajs;
     platform::Window  window(nullptr);

@@ -298,6 +298,7 @@ TEST(AssetsPublicationGpu, TwoViewsRecoverAcrossCellUnloadAndReimport) {
     scene::Camera const    near_view{.position = {seam - .25F, 1, -2}}, far_view{.position = {seam, 1, -4}};
     renderer::FrameOptions frame{.technique = renderer::Technique::Filtered, .ambient_occlusion = false};
     frame.gpu_occlusion_culling = true;
+    frame.capture_occlusion_counts = true;
     frame.gpu_frustum_culling = false;
     device.set_optional_resources_enabled(false);
     auto const before = device.gpu_memory_snapshot();

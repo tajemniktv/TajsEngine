@@ -161,7 +161,10 @@ struct FrameOptions {
     scene::PrimaryVisibility primary_visibility = scene::PrimaryVisibility::Raster;
     scene::OpaqueShading     opaque_shading = scene::OpaqueShading::VisibilityBuffer;
     // Explicit readback of auxiliary guides after drawing another output.
-    bool                                 capture_guides = false;
+    bool capture_guides = false;
+    // A native readback can consume the compacted list even when the
+    // renderer needs only the camera depth and winning triangle IDs.
+    bool                                 capture_occlusion_counts = false;
     unsigned                             reference_samples = scene::RenderSettings::default_path_samples;
     bool                                 continuous_reference = false;
     unsigned                             reference_bounces = scene::RenderSettings::default_path_bounces;
@@ -261,6 +264,10 @@ struct FrameOptions {
 // The ray-to-map blend resolves both providers at the same reconstructed primary surface.
 [[nodiscard]] constexpr bool uses_primary_visibility_pass(FrameOptions const& options) {
     return options.software_primary() || options.technique == Technique::NearRaysFarMaps;
+}
+
+[[nodiscard]] constexpr bool resolves_map_visibility(FrameOptions const& options) {
+    return options.visibility_buffer() && maps_shadows(options.technique) && !traces_shadows(options.technique);
 }
 
 inline constexpr std::array fsr_quality_labels{L"Off", L"Native AA", L"Quality", L"Balanced", L"Performance", L"Ultra performance"};

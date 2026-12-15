@@ -17,7 +17,7 @@ static_assert(sizeof(IdentityDraw) == 24U && offsetof(IdentityDraw, arguments) =
 constexpr unsigned draw_stride(bool identity) { return identity ? sizeof(IdentityDraw) : sizeof(Argument); }
 static_assert(sizeof(CullingBounds) == 28U && offsetof(CullingBounds, casts_shadows) == 24U);
 static_assert(sizeof(CullingBlock) == 20U && offsetof(CullingBlock, first_argument) == 16U);
-static_assert(sizeof(CullingCommand) == 20U && offsetof(CullingCommand, first_index) == 16U);
+static_assert(sizeof(CullingCommand) == 28U && offsetof(CullingCommand, first_index) == 16U);
 static_assert(sizeof(CullingVolume) == 96U);
 
 template <typename T> T read(std::span<std::byte const> data, std::size_t offset) {
@@ -52,12 +52,15 @@ IndirectDrawLayout IndirectDrawLayout::prepare(std::span<CullingBatch> batches, 
             !batch.command_count || batch.command_count > result.commands.size() - command) {
             throw std::invalid_argument("Visibility batches must cover contiguous nonempty source and command ranges.");
         }
+        batch.submission_span = 1;
         unsigned first_index = 0;
-        for (auto const& range : std::span(result.commands).subspan(command, batch.command_count)) {
+        for (auto& range : std::span(result.commands).subspan(command, batch.command_count)) {
             if (range.first != row || range.source_first != source || range.count != batch.count || range.count > bounds_count - row ||
                 !range.index_count || range.first_index != first_index || range.index_count > batch.index_count - first_index) {
                 throw std::invalid_argument("Invalid mesh range in a visibility batch.");
             }
+            range.index_base = batch.first_index;
+            range.vertex_base = batch.base_vertex;
             first_index += range.index_count;
             row += range.count;
         }
@@ -82,15 +85,37 @@ IndirectDrawLayout IndirectDrawLayout::prepare(std::span<CullingBatch> batches, 
     if (row != bounds_count || source != source_count || command != result.commands.size()) {
         throw std::invalid_argument("Visibility publication has unused bounds, commands or instances.");
     }
+    // Stable runs only. Never reorder meshes around another binding or a
+    // different coverage policy. Clusters and instances keep their own merge rules.
+    for (std::size_t first = 0; first < batches.size();) {
+        auto&      leader = batches[first];
+        auto const compatible = [&](CullingBatch const& batch) {
+            return leader.pool && batch.pool == leader.pool && batch.count == 1 && batch.command_count == 1;
+        };
+        std::size_t end = first;
+        while (end < batches.size() && end - first < block_rows && compatible(batches[end]))
+            ++end;
+        if (end - first < 2) {
+            ++first;
+            continue;
+        }
+        leader.submission_span = static_cast<unsigned>(end - first);
+        leader.first_block = static_cast<unsigned>(result.blocks.size());
+        leader.block_count = 1;
+        result.blocks.push_back({leader.first_command, 0, 0, leader.submission_span, result.commands[leader.first_command].first});
+        for (auto& tail : batches.subspan(first + 1, end - first - 1))
+            tail.submission_span = 0;
+        first = end;
+    }
     result.regular_blocks = static_cast<unsigned>(result.blocks.size());
     for (auto& batch : batches) {
-        if (batch.count == 1 && batch.command_count == 1) {
+        if (batch.submission_span == 1 && batch.count == 1 && batch.command_count == 1) {
             batch.first_block = static_cast<unsigned>(result.blocks.size());
             batch.block_count = 1;
             result.blocks.push_back({batch.first_command, 1, 0, 1, result.commands[batch.first_command].first});
         }
     }
-    auto const header = result.blocks.size() * sizeof(unsigned);
+    auto const header = result.blocks.size() * 2U * sizeof(unsigned);
     bool const clustered = result.commands.size() > batches.size();
     auto const camera_bytes = header + row * draw_stride(clustered);
     if (camera_bytes > std::numeric_limits<unsigned>::max()) {
@@ -102,7 +127,7 @@ IndirectDrawLayout IndirectDrawLayout::prepare(std::span<CullingBatch> batches, 
 }
 
 unsigned IndirectDrawLayout::argument_offset(unsigned block, bool identity) const {
-    return static_cast<unsigned>(blocks.size() * sizeof(unsigned) + blocks[block].first_argument * draw_stride(identity));
+    return static_cast<unsigned>(blocks.size() * 2U * sizeof(unsigned) + blocks[block].first_argument * draw_stride(identity));
 }
 
 std::vector<unsigned> IndirectDrawLayout::counts(std::span<std::byte const> data, bool identity,
@@ -119,16 +144,29 @@ std::vector<unsigned> IndirectDrawLayout::counts(std::span<std::byte const> data
         auto const  draws = read<unsigned>(data, count_offset(index));
         if (draws > block.row_count)
             throw std::runtime_error("Indirect command count exceeds its reserved block.");
-        auto const ranges = std::span(commands).subspan(block.first_command, block.command_count);
+        bool const packed = !block.command_count;
+        auto const ranges = std::span(commands).subspan(block.first_command, packed ? block.row_count : block.command_count);
         auto       next = block.first_row;
         for (unsigned i = 0; i < draws; ++i) {
             auto const address = argument_offset(index, identity) + i * draw_stride(identity);
             auto const draw = read<Argument>(data, address + (identity ? offsetof(IdentityDraw, arguments) : 0U));
-            if (identity && read<unsigned>(data, address) != draw.StartIndexLocation / 3U) {
-                throw std::runtime_error("Indirect visibility draw lost its first primitive.");
+            if (packed) {
+                unsigned const offset = draw.StartInstanceLocation - ranges.front().source_first;
+                if (offset >= ranges.size() || offset < next || draw.InstanceCount != 1 ||
+                    draw.StartIndexLocation != ranges[offset].index_base || draw.BaseVertexLocation != ranges[offset].vertex_base ||
+                    draw.IndexCountPerInstance != ranges[offset].index_count || (identity && read<unsigned>(data, address) != 0))
+                    throw std::runtime_error("Invalid compacted mesh draw.");
+                result[block.first_command + offset] = 1;
+                if (!visible_rows.empty())
+                    visible_rows[ranges[offset].first] = 1;
+                next = offset + 1;
+                continue;
             }
-            auto const start = std::ranges::lower_bound(ranges, draw.StartIndexLocation, {}, &CullingCommand::first_index);
-            if (start == ranges.end() || draw.StartIndexLocation != start->first_index || draw.BaseVertexLocation ||
+            auto const local = draw.StartIndexLocation - ranges.front().index_base;
+            if (identity && read<unsigned>(data, address) != local / 3U)
+                throw std::runtime_error("Indirect visibility draw lost its first primitive.");
+            auto const start = std::ranges::lower_bound(ranges, local, {}, &CullingCommand::first_index);
+            if (start == ranges.end() || local != start->first_index || draw.BaseVertexLocation != start->vertex_base ||
                 draw.StartInstanceLocation < start->source_first || !draw.InstanceCount || !draw.IndexCountPerInstance ||
                 (block.command_count != 1 && draw.InstanceCount != 1)) {
                 throw std::runtime_error("Indirect draw does not match a source range.");
