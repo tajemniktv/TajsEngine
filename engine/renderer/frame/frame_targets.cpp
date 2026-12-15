@@ -279,7 +279,8 @@ bool FrameTargets::prepare_evaluated_material() {
     if (evaluated_material_)
         return true;
     auto const bytes = static_cast<std::uint64_t>(width_) * height_ * evaluated_material_stride;
-    if (bytes > D3D12_REQ_RESOURCE_SIZE_IN_MEGABYTES_EXPRESSION_C_TERM * 1024ULL * 1024ULL)
+    // The planar material buffer uses 32-bit byte addresses.
+    if (bytes > UINT32_MAX || bytes > D3D12_REQ_RESOURCE_SIZE_IN_MEGABYTES_EXPRESSION_C_TERM * 1024ULL * 1024ULL)
         return false;
     auto const description = graphics::buffer_description(bytes, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
     evaluated_material_ = graphics::create_optional_resource(graphics_, description, D3D12_RESOURCE_STATE_COMMON,

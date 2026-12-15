@@ -23,16 +23,9 @@
 #include <utility>
 
 namespace tajs::capture {
-scene::OpenedScene open_source_model(std::filesystem::path const& source) {
+static scene::Camera frame_bounds(scene::RenderWorldSnapshot const& world) {
     using namespace scene;
     using namespace DirectX;
-    OpenedScene opened{.document = create_default_scene(), .assets = {}};
-    auto const  composition_asset = assets::import_model_scene(opened.assets, source, assets::load_model_source(source));
-    static_cast<void>(place_scene_instance(opened.document, opened.assets, composition_asset));
-    auto const world = extract_render_world(opened.document, opened.assets);
-    if (world.sections.empty()) {
-        throw std::runtime_error("The selected model has no mesh placements.");
-    }
     auto const minimum = XMLoadFloat3(&world.bounds.min);
     auto const maximum = XMLoadFloat3(&world.bounds.max);
     auto const center = minimum * 0.5F + maximum * 0.5F;
@@ -46,20 +39,40 @@ scene::OpenedScene open_source_model(std::filesystem::path const& source) {
         throw std::runtime_error("The model is too large to frame.");
     }
     auto const camera_offset = XMVector3Normalize(XMVectorSet(-0.28F, 0.18F, -1.0F, 0.0F));
-    auto       camera = *authored_camera(opened.document);
+    Camera     camera{};
     XMFLOAT3   position{};
     XMStoreFloat3(&position, center + camera_offset * static_cast<float>(distance));
     if (distance < 0.25 || far_distance > Camera::far_clip) {
         camera.near_distance_m = static_cast<float>(std::max(static_cast<double>(std::numeric_limits<float>::min()), distance * 0.001));
         camera.far_distance_m = static_cast<float>(far_distance);
+    }
+    XMFLOAT3 direction{};
+    XMStoreFloat3(&direction, -camera_offset);
+    camera.position = position;
+    camera.yaw = std::atan2(direction.x, direction.z);
+    camera.pitch = std::asin(std::clamp(direction.y, -1.0F, 1.0F));
+    return camera;
+}
+
+scene::OpenedScene open_source_model(std::filesystem::path const& source) {
+    using namespace scene;
+    using namespace DirectX;
+    OpenedScene opened{.document = create_default_scene(), .assets = {}};
+    auto const  composition_asset = assets::import_model_scene(opened.assets, source, assets::load_model_source(source));
+    static_cast<void>(place_scene_instance(opened.document, opened.assets, composition_asset));
+    auto const world = extract_render_world(opened.document, opened.assets);
+    if (world.sections.empty()) {
+        throw std::runtime_error("The selected model has no mesh placements.");
+    }
+    auto const view = frame_bounds(world);
+    if (view.near_distance_m != Camera::near_clip || view.far_distance_m != Camera::far_clip) {
+        auto camera = *authored_camera(opened.document);
+        camera.near_distance_m = view.near_distance_m;
+        camera.far_distance_m = view.far_distance_m;
         camera.inherit_clipping = false;
         validate_camera_clip(camera);
         opened.document.set<CameraComponent>(opened.document.active_camera, camera);
     }
-    XMFLOAT3 direction{};
-    XMStoreFloat3(&direction, -camera_offset);
-    Camera const view{
-        .position = position, .yaw = std::atan2(direction.x, direction.z), .pitch = std::asin(std::clamp(direction.y, -1.0F, 1.0F))};
     set_world_view(opened.document, opened.document.active_camera, view);
     return opened;
 }
@@ -208,13 +221,12 @@ void print_frame_report(std::wostream& out, const FrameReport& frame, bool timin
 
 using CameraPose = std::array<float, 5>;
 
-std::vector<CameraPose> read_route(CaptureOptions const& options) {
+std::vector<std::optional<CameraPose>> read_route(CaptureOptions const& options) {
     if (options.camera_route.empty()) {
         return {};
     }
-    if (options.report_path.empty() || options.all_scenes || !options.technique || options.output != Output::Lighting ||
-        options.path_samples != 0) {
-        throw std::invalid_argument("Camera routes require one Scene, --capture-report, --technique and --output lighting.");
+    if (options.report_path.empty() || !options.technique || options.output != Output::Lighting || options.path_samples != 0) {
+        throw std::invalid_argument("Camera routes require --capture-report, --technique and --output lighting.");
     }
     try {
         std::ifstream input(options.camera_route, std::ios::binary);
@@ -225,9 +237,20 @@ std::vector<CameraPose> read_route(CaptureOptions const& options) {
         if (!poses.is_array() || poses.empty() || poses.size() > 4096) {
             throw std::invalid_argument("Expected an array of 1 to 4096 camera poses.");
         }
-        std::vector<CameraPose> route;
+        std::vector<std::optional<CameraPose>> route;
         route.reserve(poses.size());
+        // Null poses retain each scene's own camera. Explicit coordinates
+        // only have meaning in a single scene's world space.
+        bool const stationary = poses.front().is_null();
+        if (options.all_scenes && !stationary)
+            throw std::invalid_argument("Multi-scene camera routes require null poses.");
         for (auto const& pose : poses) {
+            if (pose.is_null() != stationary)
+                throw std::invalid_argument("Cannot mix null and explicit camera poses.");
+            if (stationary) {
+                route.emplace_back();
+                continue;
+            }
             if (!pose.is_array() || pose.size() != 5 ||
                 !std::ranges::all_of(pose, [](nlohmann::json const& v) { return v.is_number() && std::isfinite(v.get<float>()); })) {
                 throw std::invalid_argument(std::format("Expected [x_m,y_m,z_m,yaw_rad,pitch_rad] at pose {}.", route.size()));
@@ -365,12 +388,15 @@ CaptureReport capture_batch(const CaptureOptions& options, const std::filesystem
     if (levels.empty())
         throw std::invalid_argument("The project has no levels to capture.");
     auto const route = read_route(options);
+    if (options.benchmark_sun && (route.empty() || route.front()))
+        throw std::invalid_argument("Benchmark sun requires a stationary camera route.");
     check_capture_paths(options, destination, levels);
 
     std::optional<graphics::Device> graphics;
     std::optional<Renderer>         renderer;
     std::filesystem::create_directories(destination);
-    CaptureReport batch{.width = options.width, .height = options.height, .camera_route = !route.empty()};
+    CaptureReport batch{
+        .width = options.width, .height = options.height, .camera_route = !route.empty(), .benchmark_sun = options.benchmark_sun};
     batch.scenes.reserve(levels.size());
     for (const auto& level : levels) {
         const auto opened = assets::is_model_source(level.path) ? open_source_model(level.path) : scene::open_scene(level.path);
@@ -389,7 +415,19 @@ CaptureReport capture_batch(const CaptureOptions& options, const std::filesystem
         }
         auto world = scene::extract_render_world(opened.document, opened.assets, nullptr, nullptr,
                                                  {.entity = options.camera_entity, .clipping = opened.render_settings.camera_clipping()});
-        auto camera = world.camera;
+        auto camera =
+            !route.empty() && !route.front() && !world.camera_entity && !world.sections.empty() ? frame_bounds(world) : world.camera;
+        if (options.benchmark_sun) {
+            // A controlled lighting fixture for assets without an authored rig.
+            // Replace the extracted light list without editing the Scene.
+            world.lights.clear();
+            auto& sun = world.lights.emplace_back();
+            sun.entity = 1;
+            sun.kind = scene::LightKind::Directional;
+            sun.properties.direction = {-.36F, .48F, -.8F};
+            sun.properties.intensity = 5.F;
+            sun.properties.shadows = true;
+        }
         const auto camera_entity = world.camera_entity;
         const auto frames = capture_frames(options, opened.render_settings);
         if (!route.empty() && (frames.size() != 1 || frame_uses_path_transport(frames.front()))) {
@@ -413,11 +451,11 @@ CaptureReport capture_batch(const CaptureOptions& options, const std::filesystem
             auto const count = route.empty() ? 1U : route.size();
             report.captures.reserve(count);
             for (std::size_t i = 0; i < count; ++i) {
-                if (!route.empty()) {
+                if (!route.empty() && route[i]) {
                     if (i != 0 && route[i] != route[i - 1]) {
                         renderer->camera_moved();
                     }
-                    auto const [x, y, z, yaw, pitch] = route[i];
+                    auto const [x, y, z, yaw, pitch] = *route[i];
                     camera.position = {x, y, z};
                     camera.yaw = yaw;
                     camera.pitch = pitch;

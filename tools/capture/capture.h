@@ -30,6 +30,7 @@ struct CaptureOptions {
     renderer::IndirectDebug                        indirect_debug = renderer::IndirectDebug::None;
     std::optional<renderer::ShadowReceiverRequest> shadow_receiver{};
     bool                                           all_scenes = false;
+    bool                                           benchmark_sun = false;
     // Hosts can withhold the ray scene to exercise actual renderer fallbacks.
     bool                               publish_ray_scene = true;
     unsigned                           path_samples = 0;
@@ -92,6 +93,7 @@ struct CaptureReport {
     unsigned                 height;
     std::vector<SceneReport> scenes{};
     bool                     camera_route = false;
+    bool                     benchmark_sun = false;
 };
 
 CaptureReport capture_batch(const CaptureOptions& options, const std::filesystem::path& assets, std::wostream* progress = nullptr);

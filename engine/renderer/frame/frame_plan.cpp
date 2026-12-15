@@ -476,14 +476,15 @@ void schedule_lighting(FramePlan& plan, FrameAvailability const& availability, P
         schedule(plan, Stage::Sky, Product::RasterScene, Product::Sky);
         inputs = inputs | Product::Sky;
     }
-    // Both resolves use the same winning triangle. The split trial stores
-    // only material properties; lighting reconstructs the receiver geometry.
+    // Resolve the winning triangle once. Split lighting reads the evaluated
+    // BSDF and receiver geometry instead of decoding the primitive again.
     if (plan.requested.split_material_trial && availability.split_material_supported && plan.effective.visibility_buffer() &&
         !availability.has_nontriangles && plan.requested.output == Output::Lighting && !plan.requested.shadow_receiver &&
         !plan.inline_local_shadows() && frame_layout::receiver_outputs(plan.effective) == 0U && !plan.requested.secondary.active()) {
         plan.effective.split_material_trial = true;
         schedule(plan, Stage::MaterialResolve, Product::RasterScene | Product::PrimitiveVisibility | Product::CameraDepth,
                  Product::EvaluatedMaterial);
+        inputs = static_cast<Product>(static_cast<std::uint64_t>(inputs) & ~static_cast<std::uint64_t>(Product::PrimitiveVisibility));
         inputs = inputs | Product::EvaluatedMaterial;
     }
     schedule(plan, Stage::Lighting, inputs,

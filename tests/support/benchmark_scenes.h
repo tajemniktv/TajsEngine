@@ -15,7 +15,9 @@
 #include <vector>
 
 namespace tajs::test::benchmark {
-inline constexpr std::array<std::string_view, 37> names{"empty",
+inline constexpr std::array<std::string_view, 39> names{"empty",
+                                                        "direct-1080",
+                                                        "direct-split",
                                                         "unlit",
                                                         "pbr",
                                                         "geometry",
@@ -309,12 +311,19 @@ inline Fixture make_fixture(std::string_view name) {
         require(world.sections.size() >= 10 && !world.lights.empty(), "Missing authored geometry or illumination.");
         return fixture;
     }
-    if (name == "indoor" || name == "outdoor" || name == "dynamic" || name == "streaming") {
+    if (name == "direct-1080" || name == "direct-split" || name == "indoor" || name == "outdoor" || name == "dynamic" ||
+        name == "streaming") {
         bool const outside = name == "outdoor" || name == "streaming";
         world = route::make_world(outside);
         route::pose(world, outside, 0);
         auto& sun = world.lights.front().properties.direction;
         DirectX::XMStoreFloat3(&sun, DirectX::XMVector3Normalize(DirectX::XMLoadFloat3(&sun)));
+        if (name == "direct-1080" || name == "direct-split") {
+            frame.opaque_shading = scene::OpaqueShading::VisibilityBuffer;
+            frame.technique = renderer::Technique::Hard;
+            frame.split_material_trial = name == "direct-split";
+            world.sections.front().material.base_color_texture.image = detail::checker(16);
+        }
         if (name == "streaming") {
             frame.mesh_cluster_culling = true;
             frame.mesh_page_budget_kib = 16U;

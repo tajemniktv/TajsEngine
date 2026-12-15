@@ -49,6 +49,12 @@ def workflow(editor, fixture, root):
     assert owner("Physics step") == simulation
     for label in ("Renderer.Record", "GPU.Device.Submit"):
         assert any(row["thread"] == render for row in rows(label)), label
+    # Reusing a busy command slot may block. Retiring the frame we just
+    # submitted must leave its fence in flight instead of draining the queue.
+    retirements = {row["id"] for row in rows("GPU.Queue.Retire") if row["thread"] == render}
+    assert retirements, "Play render submission retirement missing"
+    waits = [row for row in rows("GPU.Fence.CpuWait") if row["parent_id"] in retirements]
+    assert not waits, waits[:3]
     ticks = rows("Play.Simulation")
     assert int(ticks[-1]["payload2"]) > 0
     assert all(a["payload2"] == b["payload1"] for a, b in zip(ticks, ticks[1:]))

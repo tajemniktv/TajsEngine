@@ -82,7 +82,7 @@ POINT raw_mouse_position(RAWMOUSE const& mouse) {
 }
 }
 
-Window::Window(HMENU menu, HWND const owner, std::optional<SIZE> initial_client_pixels) : tool_window_(owner != nullptr) {
+Window::Window(HMENU menu, HWND const owner, std::optional<SIZE> initial_client_pixels, Style frame) : tool_window_(owner != nullptr) {
     auto const      instance = GetModuleHandleW(nullptr);
     WNDCLASSW const window_class{.style = static_cast<UINT>(CS_DBLCLKS),
                                  .lpfnWndProc = procedure,
@@ -101,15 +101,16 @@ Window::Window(HMENU menu, HWND const owner, std::optional<SIZE> initial_client_
             throw std::system_error(static_cast<int>(error), std::system_category(), "Could not register the viewer window");
         }
     }
-    constexpr DWORD style = WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN;
-    auto const      client = initial_client_pixels.value_or(tool_window_ ? SIZE{970, 700} : SIZE{1440, 840});
-    RECT            desired{.left = 0, .top = 0, .right = client.cx, .bottom = client.cy};
+    DWORD const style = (frame == Style::Borderless ? WS_POPUP : WS_OVERLAPPEDWINDOW) | WS_CLIPCHILDREN;
+    auto const  client = initial_client_pixels.value_or(tool_window_ ? SIZE{970, 700} : SIZE{1440, 840});
+    RECT        desired{.left = 0, .top = 0, .right = client.cx, .bottom = client.cy};
     if (AdjustWindowRect(&desired, style, menu != nullptr ? TRUE : FALSE) == FALSE) {
         auto const error = GetLastError();
         destroy_menu(menu);
         throw std::system_error(static_cast<int>(error), std::system_category(), "Could not size the viewer window");
     }
-    window_ = CreateWindowExW(tool_window_ ? WS_EX_TOOLWINDOW : 0U, class_name, L"TajsEngine", style, CW_USEDEFAULT, CW_USEDEFAULT,
+    window_ = CreateWindowExW(tool_window_ ? WS_EX_TOOLWINDOW : 0U, class_name, L"TajsEngine", style,
+                              frame == Style::Borderless ? 0 : CW_USEDEFAULT, frame == Style::Borderless ? 0 : CW_USEDEFAULT,
                               desired.right - desired.left, desired.bottom - desired.top, owner, menu, instance, this);
     if (window_ == nullptr) {
         auto const error = GetLastError();

@@ -245,7 +245,7 @@ function(tajs_shader source entry stage)
         string(PREPEND variant "-no-local-rays")
         list(APPEND shader_defines "-DTAJS_NO_LOCAL_SHADOW_RAYS=1")
     elseif(NOT "COMPACT8" IN_LIST ARGN AND NOT "COMPRESSED8" IN_LIST ARGN AND NOT "RECEIVER" IN_LIST ARGN AND NOT "DIFFUSE_ONLY" IN_LIST ARGN AND NOT "SPECULAR_ONLY" IN_LIST ARGN AND
-           entry MATCHES "^Shade(Primary|Visibility)?(ScreenDiffuse)?$")
+           entry MATCHES "^(ShadeViewLayer|Shade(Primary|Visibility)?(ScreenDiffuse)?)$")
         tajs_shader("${source}" "${entry}" "${stage}" ${ARGN} NO_LOCAL_RAYS)
     endif()
     if("RECEIVER" IN_LIST ARGN)
@@ -282,8 +282,13 @@ function(tajs_shader source entry stage)
         list(APPEND shader_defines "-DTAJS_SPLIT_MATERIAL=1" "-DTAJS_NO_LOCAL_SHADOW_RAYS=1")
         set(stride_dependencies "${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckMaterialStride.cmake"
             "${shader_frame_dir}/frame_layout.h" "${TAJS_DXC_LIBRARY_DIR}/dxc.exe")
-        set(stride_check COMMAND "${CMAKE_COMMAND}" "-DDXC=${TAJS_DXC_LIBRARY_DIR}/dxc.exe"
-            "-DSHADER=${CMAKE_CURRENT_BINARY_DIR}/shaders/${entry}${variant}.dxil"
+        set(layout_probe "${CMAKE_CURRENT_BINARY_DIR}/shaders/${entry}${variant}.layout")
+        set(stride_check COMMAND "${TAJS_SLANG_COMPILER}" "${source}" -I "${shader_renderer_dir}"
+            -dxc-path "${TAJS_DXC_LIBRARY_DIR}" -entry CheckMaterialLayout -stage fragment -target dxil
+            -profile "${TAJS_SHADER_PROFILE}" ${shader_defines} -DTAJS_CHECK_MATERIAL_STRIDE=1
+            -matrix-layout-row-major "-O${tajs_slang_optimization}" -o "${layout_probe}"
+            COMMAND "${CMAKE_COMMAND}" "-DDXC=${TAJS_DXC_LIBRARY_DIR}/dxc.exe"
+            "-DSHADER=${layout_probe}"
             -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckMaterialStride.cmake")
     endif()
     set(output "${CMAKE_CURRENT_BINARY_DIR}/shaders/${entry}${variant}.dxil")

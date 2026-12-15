@@ -517,8 +517,8 @@ void write_scene(std::ostream& out, const SceneReport& report) {
 
 void write_capture_report(std::ostream& out, const CaptureReport& report) {
     out << std::format("{{\n  \"schema_version\": 1,\n  \"status\": \"success\",\n  \"resolution\": [{}, {}],\n"
-                       "  \"timing_scope\": \"{}\",\n  \"scenes\": [\n",
-                       report.width, report.height, report.camera_route ? "camera_route" : "final_frame");
+                       "  \"timing_scope\": \"{}\",\n  \"benchmark_sun\": {},\n  \"scenes\": [\n",
+                       report.width, report.height, report.camera_route ? "camera_route" : "final_frame", report.benchmark_sun);
     for (std::size_t index = 0; index < report.scenes.size(); ++index) {
         write_scene(out, report.scenes[index]);
         out << (index + 1 == report.scenes.size() ? "\n" : ",\n");

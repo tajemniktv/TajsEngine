@@ -62,20 +62,31 @@ float3 shade_analytic(Surface input, EvaluatedMaterial material, float3 geometri
     const bool primary_visible = can_transmit || dot(geometric_normal, direction_to_light.xyz) > 0.0;
     const float directional_visibility = primary_visible ? (primary_shadows ? visibility : 1.0) : 0.0;
     record_receiver_visibility(selected, 0u, !primary_visible ? 3u : primary_shadows ? 1u : 5u, directional_visibility);
-    // Local-only scenes carry an inert directional row to preserve scene IDs.
+    // Keep a single inlined BSDF for directional and local samples. Row zero
+    // uses its own visibility product and is inert in local-only scenes.
+    bool primary = any(primary_radiance != 0.0) && directional_visibility > 0.0;
+    const bool additional = samples.rows.light_count > 1u;
+    const uint4 tile = additional ? receiver_tile(input.position.xy) : uint4(0u);
+    // Only the full linear list uses the scene row as its cursor.
+    if (samples.rows.linear && (tile.x & 255u) > 15u)
+        samples.rows.cursor = 1u;
     float3 direct = 0.0;
-    [branch] if (any(primary_radiance != 0.0) && directional_visibility > 0.0)
+    [loop] while (true)
     {
-        float3 primary_diffuse;
-        direct = pbr_composable_direct(material.pbr, geometric_normal, view, direction_to_light.xyz,
-                enabled, primary_diffuse) * primary_radiance * directional_visibility;
-        direct_diffuse = primary_diffuse * primary_radiance * directional_visibility;
-    }
-    const uint4 tile = receiver_tile(input.position.xy);
-    // Row zero already consumed the primary visibility product.
-    AnalyticLightSample candidate;
-    [loop] while (next_direct_light(samples, candidate, false, false, tile))
-    {
+        AnalyticLightSample candidate = {};
+        if (primary)
+        {
+            primary = false;
+            candidate.direction = direction_to_light.xyz;
+            candidate.incident = primary_radiance;
+        }
+        else
+        {
+            if (!additional)
+                break;
+            if (!next_direct_light(samples, candidate, false, false, tile))
+                break;
+        }
         const uint index = candidate.row;
         const AnalyticLight light = candidate.light;
         const float3 direction = candidate.direction;
@@ -87,6 +98,12 @@ float3 shade_analytic(Surface input, EvaluatedMaterial material, float3 geometri
         }
         float3 diffuse;
         const float3 response = pbr_composable_direct(material.pbr, geometric_normal, view, direction, enabled, diffuse);
+        if (index == 0u)
+        {
+            direct = response * candidate.incident * directional_visibility;
+            direct_diffuse = diffuse * candidate.incident * directional_visibility;
+            continue;
+        }
         if (!any(response > 0.0))
         {
             continue;

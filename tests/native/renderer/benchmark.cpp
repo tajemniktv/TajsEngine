@@ -130,7 +130,8 @@ void run(bool present) {
     std::optional<platform::Window>      window;
     std::unique_ptr<graphics::SwapChain> surface;
     if (present) {
-        window.emplace(nullptr, nullptr, SIZE{static_cast<LONG>(request.width), static_cast<LONG>(request.height)});
+        window.emplace(nullptr, nullptr, SIZE{static_cast<LONG>(request.width), static_cast<LONG>(request.height)},
+                       platform::Window::Style::Borderless);
         window->set_quit_on_destroy(false);
         window->title(L"TajsRenderer benchmark");
         window->show(false);
@@ -305,13 +306,13 @@ void run(bool present) {
 }
 // Keep the full count ladder on one fixed receiver. The other rows change
 // one workload axis at a time, with readback outside the timestamp window.
-TEST(RendererBenchmarkHardware, LightScaling) {
+void light_scaling(bool direct_only) {
     using namespace renderer;
     graphics::Device device(validation());
     if (!device.timestamp_frequency())
         GTEST_SKIP() << "Direct queue timestamps unavailable.";
     Renderer view(device, shader_assets());
-    view.resize(1280, 720);
+    view.resize(direct_only ? 1920U : 1280U, direct_only ? 1080U : 720U);
     using enum scene::LightKind;
     auto run = [&](scene::LightKind kind, unsigned count, std::string_view variant, Technique technique = Technique::Off,
                    bool shadows = false) {
@@ -400,7 +401,8 @@ TEST(RendererBenchmarkHardware, LightScaling) {
         require(std::isfinite(squared), "Invalid lighting output");
         for (auto& series : times)
             std::ranges::sort(series);
-        json row = {{"kind", kind == Point  ? "point"
+        json row = {{"size", direct_only ? "1920x1080" : "1280x720"},
+                    {"kind", kind == Point  ? "point"
                              : kind == Spot ? "spot"
                                             : "directional"},
                     {"count", count},
@@ -438,6 +440,8 @@ TEST(RendererBenchmarkHardware, LightScaling) {
                 EXPECT_NEAR(run(kind, count, "one-hit"), single, .001);
             }
         }
+        if (direct_only)
+            continue;
         if (kind != Directional) {
             for (auto layout : {"dense", "spread"}) {
                 auto energy = run(kind, 32, layout);
@@ -461,6 +465,8 @@ TEST(RendererBenchmarkHardware, LightScaling) {
         }
     }
 }
+TEST(RendererBenchmarkHardware, LightScaling) { light_scaling(false); }
+TEST(RendererBenchmarkHardware, DirectScaling1080) { light_scaling(true); }
 TEST(RendererBenchmarkHardware, Offscreen) { run(false); }
 TEST(RendererBenchmarkDesktop, Presentation) { run(true); }
 } // namespace

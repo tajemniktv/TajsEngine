@@ -554,6 +554,33 @@ TEST(RendererCaptureReportGpu, FallbackAndSerializedReport) {
     EXPECT_TRUE(captured.at("stages").at("culling").at("milliseconds").is_null());
 }
 
+TEST(RendererCaptureReportGpu, StationaryRoutePreservesSceneCamera) {
+    using namespace tajs;
+    test::TestDirectory temp;
+    auto const          route = temp.path() / "route.json";
+    std::ofstream(route) << "[null,null]";
+    capture::CaptureOptions options{.input = test::lab_level("Cornell.tscene"),
+                                    .capture_directory = temp.path(),
+                                    .report_path = temp.path() / "report.json",
+                                    .benchmark_sun = true,
+                                    .width = 64,
+                                    .height = 36,
+                                    .output = renderer::Output::Lighting,
+                                    .technique = renderer::Technique::Hard,
+                                    .camera_entity = {},
+                                    .camera_route = route};
+    auto const              report = capture::capture_batch(options, test::shader_assets());
+    std::ostringstream      stream;
+    capture::write_capture_report(stream, report);
+    auto const  data = document_json::Json::parse(stream.str());
+    auto const& frames = data.at("scenes").at(0).at("captures");
+    EXPECT_TRUE(data.at("benchmark_sun").get<bool>());
+    ASSERT_EQ(frames.size(), 2U);
+    EXPECT_EQ(frames.at(0).at("camera"), frames.at(1).at("camera"));
+    std::ofstream(route) << "[null,[0,0,0,0,0]]";
+    EXPECT_THROW(static_cast<void>(capture::capture_batch(options, test::shader_assets())), std::invalid_argument);
+}
+
 TEST(RendererCaptureReportGpu, CameraRouteDrawsOncePerPoseAndReadsBackOnlyTheEndpoint) {
     using namespace tajs;
     test::TestDirectory temp;

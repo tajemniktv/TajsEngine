@@ -752,16 +752,18 @@ FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path
     // Full-coverage refraction represents the nearest boundary of a section. A
     // separate depth copy prevents an arbitrary later back face replacing it.
     // Fractional-alpha shading retains the depth-write-off pipelines above.
-    for (unsigned i = 0; i < layers_.size(); ++i) {
-        auto* set = &layers_[i];
-        layer_desc.pixel = layout_shader("ShadeViewLayer", i);
+    auto const layer_set = [&](LayerKernels& set, auto shader) {
+        layer_desc.pixel = shader;
         blended_refraction_desc.pixel = layer_desc.pixel;
-        create_geometry(layer_desc, set->ordered, "Create ordered view-layer pipelines");
-        create_geometry(blended_refraction_desc, set->blended, "Create nearest blended refraction pipelines");
+        create_geometry(layer_desc, set.ordered, "Create ordered view-layer pipelines");
+        create_geometry(blended_refraction_desc, set.blended, "Create nearest blended refraction pipelines");
         auto refractive = layer_desc;
         refractive.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;
-        create_geometry(refractive, set->refractive, "Create nearest refractive view-layer pipelines");
-    }
+        create_geometry(refractive, set.refractive, "Create nearest refractive view-layer pipelines");
+    };
+    layer_set(raster_layers_, material_shader("ShadeViewLayer-no-local-rays.dxil"));
+    for (unsigned i = 0; i < layers_.size(); ++i)
+        layer_set(layers_[i], layout_shader("ShadeViewLayer", i));
 
     auto primary = desc;
     primary.vertex = preview_vs;

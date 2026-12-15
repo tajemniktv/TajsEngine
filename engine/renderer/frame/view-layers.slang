@@ -143,11 +143,18 @@ ViewLayerTargets ShadeViewLayer(RasterSurface raster, bool front_face : SV_IsFro
     const float opacity = require_view_layer_coverage(input, front_face);
     const EvaluatedMaterial material = evaluate_material(input, front_face, surface_emission_enabled());
     const float3 normal = material_geometric_normal(input, front_face);
+    // A view layer has its own receiver. The opaque shadow mask cannot
+    // answer its queries. Map-only and unshadowed variants need no ray stack.
+#ifdef TAJS_NO_LOCAL_SHADOW_RAYS
+    const uint trace = 0u;
+#else
+    const uint trace = trace_shadows;
+#endif
     const float visibility = analytic_lighting_enabled() && !material.pbr.unlit ?
-            directional_surface_visibility(input.world, normal, trace_shadows, filter_shadows, filter_scale,
+            directional_surface_visibility(input.world, normal, trace, filter_shadows, filter_scale,
                     material_vertex_normal(input, front_face)) : 1.0;
     float3 radiance = shade_surface(input, material, normal, visibility, 1.0,
-            trace_shadows, filter_shadows, local_shadow_maps, 0u, true).lighting.rgb;
+            trace, filter_shadows, local_shadow_maps, 0u, true).lighting.rgb;
     if (!transmission_enabled() || material.pbr.unlit || pbr_specular_transmission(material.pbr) == 0.0)
     {
         radiance = apply_surface_atmosphere(radiance, input.position.xy, input.world);

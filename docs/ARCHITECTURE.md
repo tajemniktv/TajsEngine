@@ -1324,7 +1324,9 @@ For raster triangles the visibility buffer records the winning source row,
 primitive and orientation. The material preview and lighting resolve that
 winner using the same interpolation and gradients. Lighting evaluates the
 material once outside the light loop. A full-precision split trial can
-materialize that same value for a later lighting draw. Its frame-local UAV
+store the evaluated BSDF, position, geometric normal, source row and
+coverage in per-pixel planes. Lighting consumes that record without
+reconstructing the winning triangle a second time. Its frame-local UAV
 belongs to the view, is ordered across reads and writes, and retires on
 resize or when inactive. Unsupported layouts and allocation denial retain
 the fused resolve with a reported reason. No project profile selects pass

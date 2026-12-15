@@ -60,6 +60,8 @@ TEST(RendererFramePlan, RasterGuideDemandAndResolveOwnership) {
     verify_dependencies(plan);
     ASSERT_TRUE(plan.executes(Stage::MaterialResolve));
     EXPECT_TRUE(includes(plan.pass(Stage::Lighting).reads, Product::EvaluatedMaterial));
+    EXPECT_TRUE(includes(plan.pass(Stage::MaterialResolve).reads, Product::PrimitiveVisibility));
+    EXPECT_FALSE(includes(plan.pass(Stage::Lighting).reads, Product::PrimitiveVisibility));
     frame.capture_guides = true;
     plan = make_frame_plan(frame, scene);
     EXPECT_EQ(plan.pass(Stage::Surface).writes, Product::SurfaceNormals | Product::MotionVectors);

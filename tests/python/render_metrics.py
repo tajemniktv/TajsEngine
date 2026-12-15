@@ -1,6 +1,8 @@
 """Verify benchmark frame selection and linear image comparison on the CPU."""
 
 import math
+import json
+from unittest.mock import patch
 from pathlib import Path
 import struct
 import sys
@@ -9,6 +11,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools" / "benchmarks"))
 from render_metrics import compare_linear, summarize
+from render import qualify_direct
 
 
 def frame(index, elapsed, phase="steady"):
@@ -105,6 +108,51 @@ class LinearMetricsTests(unittest.TestCase):
                 compare_linear(self.reference, self.candidate, (1, 1))
         with self.assertRaises(RuntimeError):
             compare_linear(self.reference, self.reference, (2, 1))
+
+
+class DirectQualificationTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.cases = {}
+        for name in ("direct-1080", "direct-split"):
+            split = name == "direct-split"
+            settings = dict(primary_visibility="raster", opaque_shading="visibility_buffer",
+                            material_resolve="split_trial" if split else "fused",
+                            lighting_transport="composable", direct_diffuse=True, direct_specular=True,
+                            surface_emission=True, shadows_enabled=True, shadow_method="hard",
+                            frame_generation=False, reconstruction_enabled=False, ao_enabled=False,
+                            transmission=False, participating_media=False, visible_background=False,
+                            environment_lighting=False, diffuse_indirect_enabled=False, specular_indirect_enabled=False)
+            frame = dict(phase="steady", gpu_ms=dict(frame=7, shadow=.5, local_shadows=.5, visibility=.2,
+                                                    depth_prepass=1, lighting=2, material_resolve=2 if split else 0),
+                         cpu_ms=dict(frame=8), memory_bytes=dict(dxgi_local_budget=10, dxgi_local_peak_sampled=7, peak_allocated=8))
+            sample = dict(settings=[dict(effective_settings=settings, denied_resources=[], fallback_reasons=[])], frames=[frame])
+            self.cases[name] = dict(raw=[name], images=dict(final=dict(file="endpoint.pfm")))
+            (self.root / name).write_text(json.dumps(sample))
+
+    def change(self, update):
+        path = self.root / "direct-split"
+        sample = json.loads(path.read_text())
+        update(sample)
+        path.write_text(json.dumps(sample))
+
+    @patch("render.compare_linear", return_value={"linear_rgb_relative_rmse": 0.})
+    def test_budget_and_peak_transient_failure(self, compare):
+        result = qualify_direct(self.root, self.cases)
+        self.assertTrue(result["passed"])
+        self.assertEqual(result["budgets"]["direct-split"]["minimum_headroom_bytes"], 2)
+        self.change(lambda d: d["frames"][0]["memory_bytes"].update(peak_allocated=11))
+        self.change(lambda d: d["frames"][0]["gpu_ms"].update(material_resolve=4))
+        result = qualify_direct(self.root, self.cases)
+        self.assertFalse(result["passed"])
+        self.assertCountEqual(result["failures"], ["direct-split memory budget", "direct-split material"])
+
+    def test_quality_fallback_cannot_qualify(self):
+        self.change(lambda d: d["settings"][0]["effective_settings"].update(shadows_enabled=False))
+        with self.assertRaisesRegex(ValueError, "shadows_enabled"):
+            qualify_direct(self.root, self.cases)
 
 
 if __name__ == "__main__":

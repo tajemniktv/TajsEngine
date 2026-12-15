@@ -26,7 +26,9 @@ struct PointerEvent {
 
 class Window {
 public:
-    explicit Window(HMENU menu, HWND owner = nullptr, std::optional<SIZE> initial_client_pixels = std::nullopt);
+    enum class Style { Decorated, Borderless };
+    explicit Window(HMENU menu, HWND owner = nullptr, std::optional<SIZE> initial_client_pixels = std::nullopt,
+                    Style style = Style::Decorated);
     ~Window();
     Window(Window const&) = delete;
     Window& operator=(Window const&) = delete;

@@ -128,6 +128,7 @@ Json memory(graphics::Device& device) {
         bytes[std::format("peak_allocated.{}", name)] = allocation.peak_allocated_bytes;
     }
     if (snapshot.local) {
+        bytes["dxgi_local_budget"] = snapshot.local->current.budget_bytes;
         bytes["dxgi_local"] = snapshot.local->current.usage_bytes;
         bytes["dxgi_local_peak_sampled"] = snapshot.local->peak_usage_bytes;
     }

@@ -20,7 +20,7 @@ from render_metrics import compare_linear, summarize
 VERSION = 1
 # Each control isolates a cost. Larger scenes are independent integration workloads.
 CONTROLS = {
-    "clear": None, "empty": None, "unlit": "empty", "pbr": "unlit",
+    "clear": None, "empty": None, "direct-1080": None, "direct-split": "direct-1080", "unlit": "empty", "pbr": "unlit",
     "directional": "pbr", "geometry": "directional", "coverage": "directional",
     "directional-depth": "directional", "geometry-depth": "geometry", "directional-cpu": "directional",
     "geometry-split-depth": "geometry-depth", "geometry-degenerate-depth": "geometry-depth",
@@ -279,6 +279,67 @@ def check_equivalence(output, cases):
             raise ValueError(f"{name}: control radiance changed: {error}")
 
 
+def qualify_direct(root, cases):
+    """Gate the ordinary fused path. The matched split pass isolates material cost."""
+    checks = {}
+    issues = []
+    for name in ("direct-1080", "direct-split"):
+        case = cases[name]
+        split = name == "direct-split"
+        expected = dict(primary_visibility="raster", opaque_shading="visibility_buffer",
+                        material_resolve="split_trial" if split else "fused",
+                        lighting_transport="composable", direct_diffuse=True, direct_specular=True,
+                        surface_emission=True, shadows_enabled=True, shadow_method="hard",
+                        frame_generation=False, reconstruction_enabled=False, ao_enabled=False,
+                        transmission=False, participating_media=False, visible_background=False,
+                        environment_lighting=False, diffuse_indirect_enabled=False, specular_indirect_enabled=False)
+        # Disjoint timestamps on the direct list. Filter sampling belongs to
+        # the lighting shader. Measure the complete queue interval separately.
+        groups = {"primary": (4, ("culling", "depth_prepass", "depth_pyramid", "occlusion_culling", "surfaces")),
+                  "shadow_maps": (4, ("shadow_culling", "shadow", "local_shadows", "visibility", "local_shadow_mask")),
+                  "frame": (16.67, ("frame",))}
+        if split:
+            groups["material"] = (3, ("material_resolve",))
+        groups["direct" if split else "material_and_direct"] = (3 if split else 6, ("receiver_lights", "lighting"))
+        samples = []
+        headroom = []
+        for raw in case["raw"]:
+            data = json.loads((root / raw).read_text(encoding="utf-8"))
+            for decision in data["settings"]:
+                effective = decision["effective_settings"]
+                changed = {k: effective.get(k) for k, v in expected.items() if effective.get(k) != v}
+                if changed or decision["fallback_reasons"] or decision["denied_resources"]:
+                    raise ValueError(f"{name}: incompatible quality {changed}, {decision['fallback_reasons']}, "
+                                     f"{decision['denied_resources']}")
+            if not all(any(stage in f["gpu_ms"] for f in data["frames"]) for stage in ("shadow", "local_shadows")):
+                raise ValueError(f"{name}: missing directional or local map generation")
+            for frame in data["frames"]:
+                mem = frame["memory_bytes"]
+                budget = mem["dxgi_local_budget"]
+                headroom.append(budget - max(mem["peak_allocated"], mem["dxgi_local_peak_sampled"]))
+                if frame["phase"] == "steady":
+                    if not {"depth_prepass", "lighting", "visibility"} <= frame["gpu_ms"].keys() or (
+                            split and "material_resolve" not in frame["gpu_ms"]):
+                        raise ValueError(f"{name}: incomplete direct stages")
+                    samples.append(frame)
+        table = checks[name] = {"minimum_headroom_bytes": min(headroom)}
+        if min(headroom) < 0:
+            issues.append(f"{name} memory budget")
+        for group, (limit, keys) in groups.items():
+            stats = distribution([sum(row["gpu_ms"].get(k, 0) for k in keys) for row in samples])
+            table[group] = dict(limit_ms=limit, stages=keys, **stats)
+            if stats["p95"] > limit:
+                issues.append(f"{name} {group}")
+        table["serialized_cpu_frame"] = distribution([row["cpu_ms"]["frame"] for row in samples])
+        if table["serialized_cpu_frame"]["p95"] > 16.67:
+            issues.append(f"{name} serialized CPU frame")
+    images = [root / cases[n]["images"]["final"]["file"] for n in checks]
+    comparison = compare_linear(*images, (1920, 1080))
+    if comparison["linear_rgb_relative_rmse"] is None or comparison["linear_rgb_relative_rmse"] > .002:
+        issues.append("split linear error")
+    return dict(passed=not issues, failures=issues, budgets=checks, split_comparison=comparison)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--exe", type=Path, required=True, help=argparse.SUPPRESS)
@@ -287,13 +348,19 @@ def main():
     parser.add_argument("--list", action="store_true", help="List fixture IDs, dimensions and controls.")
     parser.add_argument("--out", type=Path, default=ROOT / ".codex/temp/benchmarks")
     parser.add_argument("--compare", type=Path, help="Compare against a compatible render.json and its PFMs.")
-    parser.add_argument("--size", type=image_size, default="640x360", help="16:9 raster and presentation dimensions.")
+    parser.add_argument("--size", type=image_size, default=None, help="16:9 raster and presentation dimensions.")
     parser.add_argument("--present", action="store_true", help="Present scene frames alongside the clear baseline.")
     parser.add_argument("--warmup", type=int, default=36, help="Discarded frames following cold and warm samples.")
     parser.add_argument("--frames", type=int, default=120, help="Measured frames per repeat, in multiples of 12.")
     parser.add_argument("--runs", type=int, default=3, help="Fresh process repeats, minimum two.")
+    parser.add_argument("--qualify-direct", action="store_true", help="Gate native 1080p presented direct lighting at p95.")
     args = parser.parse_args()
-    args.size = tuple(map(int, args.size.split("x")))
+    if args.qualify_direct:
+        if args.fixture or args.size not in (None, "1920x1080") or args.frames < 120 or args.warmup < 36 or args.runs < 3:
+            parser.error("Direct qualification fixes fixtures and 1080p and requires at least 3 runs, 36 warmup and 120 frames.")
+        args.size, args.present = "1920x1080", True
+        args.fixture = ["clear", "empty", "unlit", "pbr", "directional-visibility", "direct-1080", "direct-split"]
+    args.size = tuple(map(int, (args.size or "640x360").split("x")))
     width, height = args.size
     if width * 9 != height * 16 or not 256 <= width <= 8192:
         parser.error("Use a 16:9 raster resolution with a width of 256 through 8192.")
@@ -346,6 +413,10 @@ def main():
         write_summary(output, report["cases"])
         if build != build_fingerprint(args.exe, args.exe.parent / "assets") or sources(args.exe) != report["source"]:
             raise ValueError("Source, executable or shaders changed during the benchmark")
+        if args.qualify_direct:
+            report["qualification"] = qualify_direct(output, report["cases"])
+            if not report["qualification"]["passed"]:
+                raise ValueError(f"Missed budgets: {report['qualification']['failures']}")
         report["status"] = "passed"
     except (OSError, ValueError, TypeError, KeyError, RuntimeError, subprocess.SubprocessError) as error:
         report.update(status="failed", error=str(error))

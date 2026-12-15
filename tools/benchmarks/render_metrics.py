@@ -79,6 +79,13 @@ def compare_linear(reference: Path, candidate: Path, size: tuple[int, int]) -> d
     """Compare RGB radiance, including signed drift of the image-wide mean."""
     resolution = f"{size[0]}x{size[1]}"
     expected = read_pfm(reference, resolution)
+    # Native-resolution deterministic replays are usually byte identical.
+    # Validate the reference as usual and skip a second decode and RGB loop.
+    if reference.read_bytes() == candidate.read_bytes():
+        baseline = statistics.fmean(expected)
+        return dict(linear_rgb_mae=0., linear_rgb_rmse=0., linear_rgb_max_abs_error=0.,
+                    linear_rgb_relative_rmse=0. if baseline else None, reference_rgb_mean=baseline,
+                    candidate_rgb_mean=baseline, relative_energy_change=0. if baseline else None, exact=True)
     observed = read_pfm(candidate, resolution)
     errors = rgb_error(expected, observed)
     baseline = statistics.fmean(expected)

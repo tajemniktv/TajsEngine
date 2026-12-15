@@ -252,7 +252,7 @@ def main() -> int:
     coverage.add_argument("--keep-raw-profiles", action="store_true")
     add_clean_options(commands.add_parser("clean", help="Preview or remove generated build and coverage artifacts."))
     bench = commands.add_parser("benchmark", help="Run ECS, Lab, motion or renderer benchmarks.", add_help=False)
-    bench.add_argument("suite", choices=("ecs", "lab", "motion", "render"))
+    bench.add_argument("suite", choices=("ecs", "lab", "lab_direct", "motion", "render"))
     add_build_options(bench)
 
     args, remainder = parser.parse_known_args()
@@ -276,7 +276,7 @@ def main() -> int:
                 if args.jobs < 1:
                     parser.error("--jobs must be positive")
                 return run_managed(ROOT, args.preset, lambda: build(args) or subprocess.call(command, cwd=ROOT))
-            if args.suite == "motion":
+            if args.suite in ("motion", "lab_direct"):
                 command.extend(["--exe", str(build_directory(args.preset) / "TajsEngine.exe")])
             command.extend(remainder)
             return subprocess.call(command, cwd=ROOT)

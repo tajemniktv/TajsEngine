@@ -151,6 +151,7 @@ private:
         }
     }
     LayoutSet<LayerKernels> layers_;
+    LayerKernels            raster_layers_;
     LayoutSet<Pipeline>     primary_lighting_inline_, primary_visibility_, ray_visibility_, ray_ao_, ray_reflections_;
     [[nodiscard]] auto& occlusion_pipeline(this auto& self, FrameOptions const& frame) {
         if (!frame.ray_ambient_occlusion)
@@ -168,7 +169,7 @@ private:
         return self.reflections_pipeline_;
     }
     [[nodiscard]] auto& layer_kernels(this auto& self, FrameOptions const& frame) {
-        return self.layers_[traces_shadows(frame.technique) ? walk_index(frame) : 0U];
+        return traces_shadows(frame.technique) ? self.layers_[walk_index(frame)] : self.raster_layers_;
     }
     [[nodiscard]] Pipeline& primary_lighting_pipeline(FramePlan const& plan, unsigned mask);
     [[nodiscard]] auto& visibility_pipeline(this auto& self, FrameOptions const& frame) {

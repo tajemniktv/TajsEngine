@@ -304,6 +304,51 @@ Pass `--scale-scene` for the optional culling comparison. Use
 For performance comparisons use the same Release binary configuration, adapter,
 inputs and warmups, with graphics validation disabled.
 
+### RDNA1 direct-lighting qualification
+
+Run these commands separately with the GPU otherwise idle. Use a fresh
+output directory for Lab. Its snapshot, HDR images and raw captures need
+several GB of free space.
+
+```powershell
+python tools/tajs.py benchmark render --qualify-direct
+python tools/tajs.py benchmark lab_direct --out .codex/temp/lab-direct
+python tools/tajs.py benchmark lab_direct --benchmark-sun --out .codex/temp/lab-sun
+```
+
+The presented workload uses a native 1920×1080 visibility buffer, textured
+indoor panel, emissive geometry, directional light and three spotlights with
+hard shadow maps. Indirect lighting, sky, AO, transmission, media, reconstruction
+and generated frames are disabled. The gate checks effective settings and
+map generation, then measures steady frames with normal shadow cache reuse.
+It runs three fresh processes with 36 discarded warmup frames and 120 timed
+frames each. Read `qualification` in `render.json`.
+
+| Steady p95 | Budget |
+| --- | ---: |
+| Camera culling and primary visibility | 4 ms |
+| Shadow culling, maps and separate visibility passes | 4 ms |
+| Material evaluation and direct shading together | 6 ms |
+| Remaining allowance including preview and copy | 2.67 ms |
+| Complete GPU interval and serialized CPU frame, each | 16.67 ms |
+
+The split control allocates 3 ms each to material evaluation and direct
+lighting. Inline shadow sampling is charged to lighting. The split and
+fused endpoints must agree within 0.2% scene-linear RGB relative RMSE.
+The remaining allowance is enforced through the complete frame limit.
+No percentile is derived by adding other percentiles. The memory check
+compares both peak tracked allocations and sampled DXGI local usage with
+the device budget. They overlap and must never be added together.
+
+Lab runs a separate offscreen survey of every Scene, retaining the project
+and its assets in an isolated snapshot. Inspect `lab.json` for repeat
+differences, black images, fallback decisions, memory and timing outliers.
+Unlit or empty views provide no evidence for illuminated receiver performance.
+The optional `--benchmark-sun` comparison replaces the extracted analytic
+lights with one shadow-casting directional light (5 lux, direction
+−0.36, 0.48, −0.8). Keep this control separate from authored illumination.
+The survey does not impose a universal scene time limit.
+
 ### Renderer benchmark suite
 
 Run from the repository root on a quiet machine. The CLI builds the selected
@@ -511,3 +556,6 @@ Check provider fallbacks, render size and memory alongside timings. Each
 `capture.json` retains every pose and sample, including the discarded warmups.
 Replay a `route.json` with `--camera-route` on a lighting capture with an explicit
 technique and report. Each row is `[x_m, y_m, z_m, yaw_rad, pitch_rad]`.
+For a stationary sequence use only null entries, for example `[null, null]`.
+This form also accepts `--all-scenes`. Each Scene retains its selected
+camera or uses mesh bounds for framing when no camera exists.

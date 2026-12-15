@@ -276,7 +276,9 @@ std::uint64_t run_play_window(runtime::PlayPreview& play, std::filesystem::path 
             } else {
                 device.copy_to_back_buffer(*surface, *preview.resource);
             }
-            device.submit(*surface, true, true);
+            // Present with VSync. Queue slots fence reuse of frame and HUD
+            // resources, and try_resize_surface checks this surface's fence.
+            device.submit(*surface, true, false);
         } catch (...) {
             if (device.is_recording()) {
                 device.cancel_recording();
@@ -348,6 +350,8 @@ std::uint64_t run_play_window(runtime::PlayPreview& play, std::filesystem::path 
             std::rethrow_exception(input_error);
         recording.drain();
         recording.poll();
+        // Report deferred validation errors before the Play surface is torn down.
+        device.wait_idle();
         if (presented)
             ++frames;
         simulation.drain();
