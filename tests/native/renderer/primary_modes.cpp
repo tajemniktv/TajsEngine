@@ -345,6 +345,81 @@ TEST(RendererPrimaryModesGpu, Contracts) {
     device.wait_idle();
 }
 
+TEST(RendererPrimaryModesGpu, TexturedConductorAndOccludedLambertian) {
+    graphics::Device   device(test::validation());
+    renderer::Renderer viewer(device, test::shader_assets());
+    viewer.resize(width, height);
+    auto world = test::world();
+    world.camera.position = {0, 0, -6};
+    world.camera.far_distance_m = 15;
+    world.environment.strength = 0;
+    auto& light = world.lights.front().properties;
+    light.direction = {0, 0, -1};
+    light.color = {1, 1, 1};
+    light.intensity = 1;
+    light.shadows = true;
+    auto& receiver = world.sections.emplace_back(test::section(durable_id));
+    receiver.casts_shadows = false;
+    test::set_scale(receiver, {3, 3, 1});
+    test::set_translation(receiver, {.2F, 0, 0});
+    auto texture = std::make_shared<assets::ImageAsset>();
+    texture->encoded = platform::encode_pfm({.width = 1U, .height = 1U, .pixels = {1.F, .5F, .25F, 1.F}});
+    receiver.material.base_color_texture.image = texture;
+    receiver.material.base_color_texture.color_space = assets::TextureColorSpace::Linear;
+    receiver.material.base_color = {.5F, .5F, .5F};
+    constexpr std::array albedo{.5F, .25F, .125F};
+
+    auto check = [&](renderer::Technique technique, float response) {
+        SCOPED_TRACE(static_cast<int>(technique));
+        static_cast<void>(test::publish(viewer, world, true));
+        for (auto const& provider : test::primary_cases) {
+            SCOPED_TRACE(provider.label);
+            renderer::FrameOptions frame;
+            provider.apply(frame);
+            frame.ambient_occlusion = frame.environment_lighting = false;
+            frame.diffuse_indirect = scene::DiffuseIndirect::Off;
+            frame.specular_indirect = scene::SpecularIndirect::Off;
+            frame.technique = technique;
+            viewer.draw(world.camera, frame);
+            auto const& plan = viewer.frame_plan();
+            EXPECT_TRUE(provider.matches(plan));
+            if (technique == renderer::Technique::Hard)
+                EXPECT_EQ(plan.visibility.effective, renderer::FrameProvider::HardShadows);
+            if (technique == renderer::Technique::RayTraced)
+                EXPECT_EQ(plan.visibility.effective, renderer::FrameProvider::RayTracedShadows);
+            EXPECT_EQ(viewer.capture_surface_ids().pixels[center], durable_id);
+            auto const image = viewer.capture_linear();
+            for (unsigned c = 0; c < albedo.size(); ++c)
+                EXPECT_NEAR(image.pixels[center * 4U + c], response * albedo[c], .0005F) << "channel " << c;
+        }
+    };
+
+    // At normal incidence a pure GGX conductor has G = 1, F = albedo
+    // and D = 1 / (pi * roughness^4). Halving roughness multiplies
+    // peak radiance by 16. There is no diffuse pedestal.
+    constexpr float inv_pi = std::numbers::inv_pi_v<float>;
+    receiver.material.metallic = 1;
+    receiver.material.roughness = 1;
+    check(renderer::Technique::Off, .25F * inv_pi);
+    receiver.material.roughness = .5F;
+    check(renderer::Technique::Off, 4.F * inv_pi);
+
+    // The center ray hits (0, 0, -.5). A blocker two metres toward the
+    // light leaves the camera ray clear. Unshadowed irradiance is .8 lux.
+    receiver.material.metallic = receiver.material.specular_factor = 0;
+    light.direction = {.6F, 0, -.8F};
+    auto& blocker = world.sections.emplace_back(test::section(durable_id + 1));
+    blocker.casts_shadows = true;
+    test::set_translation(blocker, {1.2F, 0, -2.1F});
+    check(renderer::Technique::Off, .8F * inv_pi);
+    check(renderer::Technique::Hard, 0);
+    check(renderer::Technique::RayTraced, 0);
+    blocker.casts_shadows = false;
+    check(renderer::Technique::Hard, .8F * inv_pi);
+    check(renderer::Technique::RayTraced, .8F * inv_pi);
+    device.wait_idle();
+}
+
 TEST(RendererPrimaryModesGpu, PublicationUsesEvaluatedReceiversAndCaptureUnion) {
     graphics::Device   device(test::validation());
     renderer::Renderer viewer(device, test::shader_assets());

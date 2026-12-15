@@ -233,7 +233,8 @@ def run_fixture(name, args):
                 if attempt == "replay":
                     settings = {key: "false" for key in CONTRIBUTION_SWITCHES}
                     settings.update(shadows_enabled="false", diffuse_indirect="screen_then_probes", specular_indirect="screen_then_rays",
-                                    direct_light_sampling="reservoir_reuse")
+                                    direct_light_sampling="reservoir_reuse", path_denoise="true", path_adaptive_budget="true",
+                                    reconstruction_enabled="true", reconstruction_method="fsr", eye_adaptation="true")
                     edits = [arg for key, value in settings.items() for arg in ("--set-render-setting", key, value)]
                     run("interactive_settings", "--project", project, *edits)
                 capture_dir = folder / attempt
@@ -253,14 +254,22 @@ def run_fixture(name, args):
                 sampler = "reservoir_reuse" if attempt == "replay" else "exhaustive"
                 if (frame["requested_direct_light_sampling"] != sampler or frame["direct_light_sampling"] != "exhaustive"
                         or not transport["reference_override"] or transport["effective"] != "path"
-                        or set(transport["owners"].values()) != {"path"}):
+                        or transport["owners"] != dict.fromkeys(("unlit", "surface_emission", "direct_diffuse",
+                                                                 "direct_specular", "indirect_diffuse", "indirect_specular",
+                                                                 "transmission", "participating_media", "visible_background"), "path")):
                     raise ValueError(f"Incorrect reference transport or sampling in {attempt}")
                 contributions = frame["contributions"]
                 for key in (*CONTRIBUTION_SWITCHES, "shadows", "indirect_diffuse", "indirect_specular"):
                     requested = attempt == "capture" or key in ("indirect_diffuse", "indirect_specular")
                     if contributions["requested"][key] is not requested or contributions["effective"][key] is not True:
                         raise ValueError(f"Incorrect reference contribution for {key}: {contributions}")
-                for stage in ("probes", "reflections", "composition", "ao", "shadow", "local_shadows"):
+                scale = frame["upscaling"]
+                if (frame["providers"]["primary"]["effective"] != "software_primary"
+                        or scale["render_size"] != list(fixture["size"]) or scale["display_size"] != scale["render_size"]
+                        or scale["frames"] or frame["path_denoising"] or not frame["stages"]["reference"]["executed"]):
+                    raise ValueError(f"Expected a native, unfiltered reference integration in {attempt}")
+                for stage in ("probes", "reflections", "composition", "ao", "shadow", "local_shadows", "lighting",
+                              "denoise", "temporal", "upscaling", "eye_adaptation", "presentation_inputs"):
                     if frame["stages"][stage]["required"] or frame["stages"][stage]["executed"]:
                         raise ValueError(f"Path Reference scheduled {stage}")
                 for subsystem in ("Shadows", "Indirect lighting"):

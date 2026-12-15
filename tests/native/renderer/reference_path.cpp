@@ -109,6 +109,31 @@ void verify_direct(renderer::Renderer& viewer) {
     const auto perpendicular = static_cast<float>(10 / (4 * pi));
     check_center(perpendicular, 0.001f);
 
+    // Check both reuse and a fresh integration. Identical pixels from a
+    // cached mean alone would not demonstrate isolation in the integrator.
+    auto const baseline = viewer.capture_linear(frame.output);
+    frame.direct_diffuse = frame.direct_specular = frame.surface_emission = false;
+    frame.transmission = frame.participating_media = frame.visible_background = frame.environment_lighting = false;
+    frame.diffuse_indirect = scene::DiffuseIndirect::Off;
+    frame.specular_indirect = scene::SpecularIndirect::Off;
+    frame.technique = renderer::Technique::Off;
+    frame.reference_denoise = frame.temporal_antialiasing = frame.eye_adaptation = frame.frame_generation = true;
+    frame.path_phase_target_ms = 1;
+    frame.secondary.entries = 4096;
+    frame.exposure_ev = -3;
+    EXPECT_TRUE(capture().pixels == baseline.pixels);
+    EXPECT_FALSE(viewer.frame_plan().executes(renderer::Stage::Reference));
+    viewer.reset_surface_history();
+    auto const isolated = capture();
+    EXPECT_EQ(viewer.path_samples(), 1U);
+    ASSERT_TRUE(viewer.frame_plan().executes(renderer::Stage::Reference));
+    EXPECT_TRUE(isolated.pixels == baseline.pixels);
+    check_pixel(isolated, width / 2, height / 2, {perpendicular, perpendicular, perpendicular}, .001F);
+    for (auto stage : {renderer::Stage::Denoise, renderer::Stage::Upscaling, renderer::Stage::Reconstruction,
+                       renderer::Stage::EyeAdaptation, renderer::Stage::Lighting, renderer::Stage::Probes})
+        EXPECT_FALSE(viewer.frame_plan().executes(stage));
+
+    // Keep the hostile mask for the point-light and blocker checks below.
     document.lights.front().properties.intensity = 0;
     auto& point = document.lights.emplace_back();
     point.entity = 2;

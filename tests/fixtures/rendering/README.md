@@ -21,6 +21,43 @@ twice to return to the editor. Select **Winter wind** in the Outliner and
 clear **Active** in Details to remove snow and both banners. The courtyard
 and uplights should remain. Undo to bring the weather back.
 
+## Contribution and visibility checks
+
+Run the Development regression tests from the repository root. The settings
+and planning cases run without a GPU. Check the hardware results for skips.
+
+```powershell
+python tools/tajs.py test --preset development --filter 'RendererFramePlan|SettingsTypedScopes|RendererCaptureReport'
+python tools/tajs.py test --preset development --filter 'RendererPrimaryModesGpu|RendererReferencePathGpu|RendererReconstructionGpu|DirectWorkAndDisplayIsolation|RendererViewLayersGpu|RendererScreenDiffuseGpu|EditorViewportGpu|editor.play_session'
+```
+
+The planner enumerates contribution masks for both estimators and the reference
+override. These are ownership checks. The GPU tests use selected fixtures with
+known radiance, material identity and query counts. A zero RGB value alone
+cannot identify a missed ray. Check the receiver weights and issued queries.
+An unlit black hit owns coverage even though it skips direct evaluation.
+
+For visual review use [native captures](../../../docs/DEVELOPMENT.md#capture-and-compare)
+on a disposable copy of the generated project. Open
+`Content/Levels/MaterialStudio.tscene` at 640×360 with
+`--output lighting --technique hard --linear`. Keep the camera and settings
+fixed except for the indicated change. Save each run in a separate directory.
+
+| Comparison | What to inspect |
+| --- | --- |
+| Raster visibility buffer, raster forward control, software primary | Confirm effective providers, then inspect silhouettes, material transitions and hard-shadow boundaries. Coverage rules can move individual boundary samples. Compare scene-linear RGB and inspect peak differences as well as mean error. |
+| Direct diffuse and specular off | Check that emitters and environment shading survive. |
+| Display exposure increased by two stops | The displayed PNG should change and the linear PFM should remain identical. |
+| Path Reference with interactive contributions enabled and disabled | Use equal samples, bounces and resolution. Compare raw PFM bytes across fresh processes. |
+
+Ray queries omit lines and points. Scene reflections cover opaque isotropic
+substrates. Other lobes and view layers retain environment estimates. Composable
+lighting approximates optical boundaries as slabs and cannot integrate authored
+volume media. Full path integration replaces overlapping estimators. Splitting
+terms between paths and composable lighting is unsupported. This suite does
+not qualify every asset, driver, hardware backend, generated frame or combination
+of reconstruction, streaming pressure and moving geometry.
+
 ## Rendering reference fixtures
 
 These three standalone PBRT-v4 documents define the source geometry, camera,
@@ -46,7 +83,10 @@ python tools/validation/rendering_fixtures.py --exe $exe --output .codex/temp/re
 The runner creates isolated native projects, imports managed PBRT sources,
 reopens the imported `.tscene` files, and checks their camera, material and mesh
 records. It captures each Scene twice in separate processes, using its imported
-camera, 256 samples per pixel and an eight-bounce cap. The report retains the
+camera, 256 samples per pixel and an eight-bounce cap. Replay changes the
+interactive lighting, reconstruction, adaptation and sampling settings. Both
+runs must integrate at native resolution without interactive passes or
+allocations for shadows and indirect caches. The report retains the
 source and executable hashes, capture camera, providers, and PNG and raw
 scene-linear RGB PFM paths and hashes. Use `--import-only` to run the CPU checks
 or `--scene Material` to select one fixture.

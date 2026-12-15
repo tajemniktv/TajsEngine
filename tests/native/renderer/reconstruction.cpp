@@ -82,23 +82,37 @@ void verify_specular_ownership(renderer::Renderer& viewer, scene::RenderWorldSna
     world.sections.back().material.emission = {};
     world.sections.back().material.unlit = true;
     test::publish(viewer, world, true);
+    frame.secondary.measure = true;
     auto const black = capture(frame, IndirectDebug::SpecularWeights);
+    auto const hits = viewer.capture_secondary().glossy;
+    // The unlit hit owns the reflection without evaluating direct lighting.
+    EXPECT_EQ(hits.acquired, 0U);
+    EXPECT_GT(hits.queries, hits.misses);
     EXPECT_NEAR(black[1], 1.F, .00001F);
     EXPECT_NEAR(capture(frame, IndirectDebug::SpecularRadiance)[0], 0.F, .0001F);
     auto sparse = frame;
     sparse.indirect_ray_budget = 1U;
     viewer.reset_surface_history();
     EXPECT_NEAR(capture(sparse, IndirectDebug::SpecularWeights)[2], 1.F, .00001F);
+    auto const skipped = viewer.capture_secondary().glossy;
+    EXPECT_LE(skipped.queries, 1U);
+    EXPECT_LT(skipped.queries, hits.queries);
     EXPECT_GT(capture(sparse, IndirectDebug::SpecularRadiance)[0], 0.F);
     world.sections.pop_back();
     test::publish(viewer, world, true);
     auto const miss = capture(frame, IndirectDebug::SpecularWeights);
+    auto const misses = viewer.capture_secondary().glossy;
+    EXPECT_GT(misses.queries, 0U);
+    EXPECT_EQ(misses.queries, misses.misses);
+    EXPECT_EQ(misses.acquired, 0U);
     EXPECT_NEAR(miss[2], 1.F, .00001F);
     EXPECT_GT(capture(frame, IndirectDebug::SpecularRadiance)[0], 0.F);
     test::set_translation(world.sections.front(), {0, 0, 1});
     test::publish(viewer, world, false);
     auto const missing = capture(frame, IndirectDebug::SpecularWeights);
     EXPECT_EQ(viewer.frame_plan().reflections.fallback, FrameFallback::RaySceneUnavailable);
+    EXPECT_FALSE(viewer.frame_plan().effective.secondary.active());
+    EXPECT_EQ(viewer.frame_plan().indirect.reflection_slots, 0U);
     EXPECT_NEAR(missing[2], 1.F, .00001F);
 }
 

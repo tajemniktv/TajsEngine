@@ -466,6 +466,31 @@ TEST(SettingsTypedScopes, RendererSwitchesOwnEnablement) {
     EXPECT_THROW(scene::decode_render_settings(R"({"hybrid_shadow_distance_m":12})"), std::invalid_argument);
 }
 
+TEST(SettingsTypedScopes, DisabledMethodsSurviveReloadAndIndependentReactivation) {
+    scene::RenderSettings settings;
+    for (auto [key, value] : {std::pair{"specular_indirect", "screen_then_rays"},
+                              {"diffuse_indirect", "screen_then_probes"},
+                              {"specular_indirect_enabled", "false"},
+                              {"diffuse_indirect_enabled", "false"},
+                              {"shadows_enabled", "false"}})
+        ASSERT_TRUE(scene::edit_render_setting(settings, key, value)) << key;
+    auto restored = scene::decode_render_settings(scene::encode_render_settings(settings));
+    ASSERT_EQ(restored, settings);
+    for (auto key : {"specular_indirect_enabled", "diffuse_indirect_enabled", "shadows_enabled"}) {
+        SCOPED_TRACE(key);
+        auto active = restored;
+        ASSERT_TRUE(scene::edit_render_setting(active, key, "true"));
+        auto const request = renderer::frame_options(active);
+        EXPECT_EQ(request.specular_indirect,
+                  active.specular_indirect_enabled ? scene::SpecularIndirect::ScreenThenRays : scene::SpecularIndirect::Off);
+        EXPECT_EQ(request.diffuse_indirect,
+                  active.diffuse_indirect_enabled ? scene::DiffuseIndirect::ScreenThenProbes : scene::DiffuseIndirect::Off);
+        EXPECT_EQ(request.technique != renderer::Technique::Off, active.shadows_enabled);
+        EXPECT_TRUE(request.direct_diffuse && request.direct_specular);
+        EXPECT_EQ(scene::decode_render_settings(scene::encode_render_settings(active)), active);
+    }
+}
+
 TEST(SettingsTypedScopes, LightingContributionEligibility) {
     auto settings =
         scene::decode_render_settings(R"({"specular_indirect_enabled":false,"shadow_method":"ray_traced","ao_method":"ray_traced"})");

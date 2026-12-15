@@ -1381,6 +1381,49 @@ TEST(RendererFramePlan, SpecularSettingsResolveOneProviderAndOneReceiverResponse
     }
 }
 
+TEST(RendererFramePlan, EveryContributionSubsetHasExactlyOneOwner) {
+    using namespace tajs;
+    FrameAvailability world{.ray_scene = RaySceneStatus::Populated, .has_instances = true};
+    // Each bit independently enables one optional radiance term. Include both
+    // values of the environment input, which must never add another lobe.
+    for (unsigned bits = 0; bits < 2048; ++bits) {
+        SCOPED_TRACE(bits);
+        FrameOptions frame;
+        frame.surface_emission = bits & 1;
+        frame.direct_diffuse = bits & 2;
+        frame.direct_specular = bits & 4;
+        frame.diffuse_indirect = (bits & 8) ? DiffuseIndirect::Environment : DiffuseIndirect::Off;
+        frame.specular_indirect = (bits & 16) ? SpecularIndirect::Environment : SpecularIndirect::Off;
+        frame.transmission = bits & 32;
+        frame.participating_media = bits & 64;
+        frame.visible_background = bits & 128;
+        frame.environment_lighting = bits & 256;
+        frame.ambient_occlusion = bits & 512;
+        frame.technique = (bits & 1024) ? Technique::Hard : Technique::Off;
+        auto const expected = 1U | ((bits & 255U) << 1U);
+        for (bool path : {false, true}) {
+            frame.path_transport = path;
+            auto const plan = make_frame_plan(frame, world);
+            ASSERT_TRUE(plan.available());
+            verify_dependencies(plan);
+            EXPECT_EQ(plan.transport.surface, path ? 0U : expected);
+            EXPECT_EQ(plan.transport.paths, path ? expected : 0U);
+            EXPECT_EQ(plan.executes(Stage::Reference), path);
+            if (path || frame.technique == Technique::Off || (!frame.direct_diffuse && !frame.direct_specular))
+                EXPECT_FALSE(plan.executes(Stage::Shadow));
+            if (path || !frame.ambient_occlusion || !frame.environment_lighting || frame.diffuse_indirect == DiffuseIndirect::Off)
+                EXPECT_FALSE(plan.executes(Stage::Occlusion));
+            EXPECT_FALSE(plan.executes(Stage::Reflections));
+            EXPECT_FALSE(plan.executes(Stage::Probes));
+        }
+        frame.output = Output::PathReference;
+        auto const raw = make_frame_plan(frame, world);
+        verify_dependencies(raw);
+        EXPECT_EQ(raw.transport.surface, 0U);
+        EXPECT_EQ(raw.transport.paths, 511U);
+    }
+}
+
 TEST(RendererFramePlan, ContributionsOwnOnlyTheirDependencies) {
     FrameAvailability world{.ray_scene = RaySceneStatus::Populated, .has_instances = true};
     world.receiver_lists_supported = world.procedural_sky = world.has_local_shadow_views = true;

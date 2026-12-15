@@ -121,6 +121,96 @@ void sky(scene::RenderWorldSnapshot& world, float coverage) {
     world.environment.strength = .15F;
 }
 
+TEST(RendererSecondaryLightingHardware, DirectWorkAndDisplayIsolation) {
+    Diagnostics settings;
+    auto        options = graphics::graphics_diagnostics_options();
+    options.ray_counters = true;
+    graphics::configure_graphics_diagnostics(options);
+    graphics::Device device(test::validation());
+    Renderer         view(device, test::shader_assets());
+    view.resize(width, height);
+    auto world = test::direct_light::two_banks();
+    world.sections.front().material.emission = {.125F, .25F, .5F};
+    test::publish(view, world, true);
+
+    FrameOptions frame;
+    frame.path_transport = true;
+    frame.primary_visibility = scene::PrimaryVisibility::SoftwareRay;
+    frame.reference_bounces = frame.reference_samples = 1;
+    frame.technique = Technique::RayTraced;
+    frame.ambient_occlusion = frame.transmission = frame.participating_media = false;
+    frame.specular_indirect = scene::SpecularIndirect::Off;
+    frame.diffuse_indirect = scene::DiffuseIndirect::Off;
+    frame.direct_specular = false;
+    auto draw = [&](unsigned candidates, unsigned visibility) {
+        view.draw(world.camera, frame);
+        auto const result = view.latest_completed_frame();
+        require(result && result->frame_id == view.last_recorded_frame_id() && result->plan.executes(Stage::Reference) &&
+                    result->path_samples_generated == 1,
+                "Expected a new first-hit path sample");
+        auto const& rays = result->ray_counters;
+        require(rays.instrumented && rays.status == diagnostics::Status::Valid && !rays.overflow, "Incomplete ray counters");
+        EXPECT_EQ(rays.values[15], candidates * width * height); // Path.DirectCandidates
+        EXPECT_EQ(rays.values[17], visibility * width * height); // Path.DirectVisibilityQueries
+        EXPECT_EQ(rays.values[1], visibility * width * height);  // Ray.AnyHitQueries
+        return view.capture_linear();
+    };
+    // Exhaustive iteration visits the inert directional slot before the
+    // 32 point lights. Only real light samples can issue visibility rays.
+    constexpr unsigned candidates = 1U + 32U;
+    auto const         combined = draw(candidates, 32);
+    frame.surface_emission = false;
+    auto const shadowed = draw(candidates, 32);
+    frame.technique = Technique::Off;
+    auto const open = draw(candidates, 0);
+    frame.direct_diffuse = false;
+    frame.surface_emission = true;
+    auto const emitted = draw(0, 0);
+    frame.surface_emission = false;
+    auto const black = draw(0, 0);
+
+    // Both banks subtend the same angles at the center. The blocker hides
+    // the bank with twice the intensity. Bound the small off-axis variation
+    // across the 2 cm orthographic footprint independently of the BSDF.
+    constexpr std::array emission{.125F, .25F, .5F};
+    for (unsigned i = 0; i < width * height; ++i) {
+        for (unsigned c = 0; c < 3; ++c) {
+            unsigned const j = 4 * i + c;
+            ASSERT_EQ(black.pixels[j], 0.F);
+            ASSERT_EQ(emitted.pixels[j], emission[c]);
+            ASSERT_GT(shadowed.pixels[j], 0.F);
+            ASSERT_NEAR(open.pixels[j] / shadowed.pixels[j], 3.F, .08F);
+            ASSERT_NEAR(combined.pixels[j], shadowed.pixels[j] + emission[c], .0001F);
+        }
+    }
+
+    // A pure conductor admits direct specular alone. Switching on the
+    // diffuse evaluator must neither double the light loop nor add energy.
+    world.sections.front().material.metallic = 1;
+    world.sections.front().material.roughness = 1;
+    world.sections.front().material.specular_factor = 1;
+    test::publish(view, world, true);
+    frame.direct_specular = true;
+    auto const specular = draw(candidates, 0);
+    EXPECT_GT(specular.pixels[0], 0.F);
+    frame.direct_diffuse = true;
+    EXPECT_EQ(mae(draw(candidates, 0), specular), 0.);
+    frame.direct_specular = false;
+    EXPECT_EQ(mae(draw(candidates, 0), black), 0.);
+
+    frame.path_transport = false;
+    frame.primary_visibility = scene::PrimaryVisibility::Raster;
+    frame.direct_diffuse = frame.surface_emission = true;
+    frame.exposure_ev = -4;
+    view.draw(world.camera, frame);
+    auto const linear = view.capture_linear();
+    auto const dim = view.capture();
+    frame.exposure_ev = 1;
+    view.draw(world.camera, frame);
+    EXPECT_TRUE(view.capture() != dim);
+    EXPECT_EQ(mae(view.capture_linear(), linear), 0.);
+}
+
 TEST(RendererSecondaryLightingHardware, ExactHitsExpireAcrossChangesAndPressure) {
     Diagnostics      settings;
     graphics::Device device(test::validation());

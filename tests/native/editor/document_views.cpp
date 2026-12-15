@@ -1,5 +1,8 @@
 #include "tests/support/environment.h"
 #include "tests/support/graphics.h"
+#include "engine/assets/engine_content.h"
+#include "engine/runtime/play_preview.h"
+#include "engine/scene/authoring.h"
 #include "engine/renderer/geometry/render_resources.h"
 #include "editor/document_views.h"
 #include "editor/level_viewport.h"
@@ -66,6 +69,65 @@ void retained_history_coverage() {
                 pending.manifest.metadata.at("pending_frame_reservations") == "2",
             "Unpublished reservations must preserve explicit incomplete coverage through retained-history export.");
 }
+}
+
+TEST(EditorViewportGpu, PlayPreviewSharesGeometryButOwnsItsAccumulation) {
+    using namespace tajs;
+    graphics::Device device(test::validation(graphics::ValidationMode::Api));
+    auto             resources = std::make_shared<renderer::RenderResources>(device);
+    auto const       shaders = test::shader_assets();
+    auto             draft = std::make_shared<scene::SceneDocument>(scene::create_default_scene());
+    auto             catalog = std::make_shared<assets::AssetDatabase>();
+    scene::place_mesh(*draft, assets::engine_primitive_id(assets::PrimitiveKind::Box), "Box", {0, 0, 3});
+    scene::RenderSettings settings;
+    settings.lighting_transport = scene::LightingTransport::Path;
+    settings.path_adaptive_budget = false;
+    settings.path_samples_per_frame = 1;
+    editor::LevelViewport          viewport;
+    editor::SceneDocumentViewState view;
+    view.reference_override = true;
+    viewport.refresh(*draft, *catalog, view, renderer::frame_options(settings), shaders, resources);
+    SIZE const extent{64, 48};
+    auto       work = viewport.plan(device, extent, false);
+    ASSERT_TRUE(work.render);
+    auto request = viewport.request(extent, work, viewport.display_camera(view), {}, {});
+    request.prepare(extent, work, {});
+    auto& edit = *request.target->renderer;
+    ASSERT_EQ(request.frame.output, renderer::Output::PathReference);
+    edit.draw(request.camera, request.frame);
+    edit.draw(request.camera, request.frame);
+    ASSERT_EQ(edit.path_samples(), 2U);
+    auto const before = edit.capture_linear(request.frame.output);
+    {
+        // Use the same draft, PlayPreview and device resource pool as the Play window.
+        runtime::PlayPreview preview(assets::new_asset_id(), draft, catalog, renderer::render_extraction(settings));
+        auto                 options = renderer::frame_options(preview.session().settings());
+        options.presentation_supported = false;
+        renderer::Renderer play(device, shaders, resources, options.descriptor_binding, renderer::RendererLifetime::WaitForIdle,
+                                options.ray_geometry_mode, options.ray_build);
+        play.resize(80, 48);
+        auto const& world = preview.session().world();
+        auto const  publication = play.set_interactive_world(world, options);
+        EXPECT_EQ(publication.meshes_in_use, 1U);
+        EXPECT_EQ(publication.mesh_uploads, 0U);
+        EXPECT_NE(play.diagnostics_id(), edit.diagnostics_id());
+        EXPECT_EQ(play.path_samples(), 0U);
+        play.draw(world.camera, options);
+        ASSERT_EQ(play.path_samples(), 1U);
+        EXPECT_NE(play.preview_texture().resource, edit.preview_texture().resource);
+        play.draw(world.camera, options);
+        ASSERT_EQ(play.path_samples(), 2U);
+        auto moved = world.camera;
+        moved.position.x += .25F;
+        play.camera_moved();
+        play.draw(moved, options);
+        EXPECT_EQ(play.path_samples(), 1U);
+        EXPECT_EQ(edit.path_samples(), 2U);
+        EXPECT_EQ(edit.capture_linear(request.frame.output).pixels, before.pixels);
+    }
+    // Closing PIE must leave the author's accumulation and resource bindings live.
+    edit.draw(request.camera, request.frame);
+    EXPECT_EQ(edit.path_samples(), 3U);
 }
 
 TEST(EditorViewportGpu, SteadyFramesOverlapButResizeAndPublicationWait) {
