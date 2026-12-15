@@ -251,9 +251,9 @@ def main() -> int:
     coverage.add_argument("--keep-build", action="store_true")
     coverage.add_argument("--keep-raw-profiles", action="store_true")
     add_clean_options(commands.add_parser("clean", help="Preview or remove generated build and coverage artifacts."))
-    bench = commands.add_parser("benchmark", help="Run ECS, Lab accuracy or moving-camera benchmarks.", add_help=False)
-    bench.add_argument("suite", choices=("ecs", "lab", "motion"))
-    bench.add_argument("--preset", choices=PRESETS, default="development")
+    bench = commands.add_parser("benchmark", help="Run ECS, Lab, motion or renderer benchmarks.", add_help=False)
+    bench.add_argument("suite", choices=("ecs", "lab", "motion", "render"))
+    add_build_options(bench)
 
     args, remainder = parser.parse_known_args()
     if args.command in ("format", "check-format", "analyze"):
@@ -265,6 +265,17 @@ def main() -> int:
                 command = [str(build_directory(args.preset) / "TajsEngine.exe"), "--benchmark-ecs", *remainder]
                 return run_managed(ROOT, args.preset, lambda: subprocess.call(command, cwd=ROOT))
             command = [sys.executable, str(ROOT / "tools" / "benchmarks" / f"{args.suite}.py")]
+            if args.suite == "render":
+                if args.preset in ("release", "msvc-release", "asan", "coverage"):
+                    parser.error("The render suite uses native tests. Choose a test-enabled preset such as development.")
+                command.extend(["--preset", args.preset])
+                command.extend(remainder)
+                command.extend(["--exe", str(build_directory(args.preset) / "TajsEngine.exe")])
+                if any(option in remainder for option in ("--list", "--help", "-h")):
+                    return subprocess.call(command, cwd=ROOT)
+                if args.jobs < 1:
+                    parser.error("--jobs must be positive")
+                return run_managed(ROOT, args.preset, lambda: build(args) or subprocess.call(command, cwd=ROOT))
             if args.suite == "motion":
                 command.extend(["--exe", str(build_directory(args.preset) / "TajsEngine.exe")])
             command.extend(remainder)

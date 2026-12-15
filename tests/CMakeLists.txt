@@ -76,6 +76,8 @@ add_library(tajs_native_tests OBJECT
     native/renderer/direct_light_comparison.cpp
     native/renderer/adaptive_reflections.cpp
     native/renderer/lighting_frame.cpp
+    native/renderer/benchmark.cpp
+    support/benchmark_metrics.cpp
     native/renderer/receiver_lights.cpp
     native/renderer/secondary_lighting.cpp
     native/renderer/material_coverage.cpp
@@ -162,6 +164,8 @@ if(TAJS_INTERACTIVE_EDITOR_TESTS)
         native/ui/windows_automation.cpp
     )
 endif()
+set_source_files_properties(native/renderer/benchmark.cpp PROPERTIES COMPILE_DEFINITIONS
+    "TAJS_BENCH_CONFIG=\"$<CONFIG>\";TAJS_BENCH_COMPILER=\"${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION}\"")
 target_link_libraries(tajs_native_tests PRIVATE Tajs::Capture GTest::gtest tajs_exr_decoder)
 target_include_directories(tajs_native_tests SYSTEM PRIVATE "${PROJECT_SOURCE_DIR}/thirdparty")
 target_compile_definitions(tajs_native_tests PRIVATE TAJS_LAB_DIR="${TAJS_RENDER_TEST_PROJECT}"
@@ -189,7 +193,7 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME assets.storage_recovery COMMAND Python3::Interpreter
         "${CMAKE_CURRENT_SOURCE_DIR}/workflows/storage_recovery.py" "$<TARGET_FILE:TajsEngine>" "${CMAKE_CURRENT_BINARY_DIR}/recovery")
     set_tests_properties(assets.storage_recovery PROPERTIES LABELS "workflow;assets;cpu;small" TIMEOUT 120)
-    foreach(tool IN ITEMS diagnostics_tools diagnostics_capture_analysis diagnostics_overhead_study motion_benchmark)
+    foreach(tool IN ITEMS diagnostics_tools diagnostics_capture_analysis diagnostics_overhead_study motion_benchmark render_metrics render_benchmark)
         add_test(NAME python.${tool} COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/python/${tool}.py")
         set_tests_properties(python.${tool} PROPERTIES LABELS "python;diagnostics;cpu;small" TIMEOUT 120)
     endforeach()

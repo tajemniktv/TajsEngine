@@ -1,0 +1,111 @@
+"""Verify benchmark frame selection and linear image comparison on the CPU."""
+
+import math
+from pathlib import Path
+import struct
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools" / "benchmarks"))
+from render_metrics import compare_linear, summarize
+
+
+def frame(index, elapsed, phase="steady"):
+    return {
+        "phase": phase, "submission_id": index, "generated": False,
+        "cpu_ms": {"record": 1, "sync": elapsed + 1},
+        "gpu_ms": {"frame": elapsed, "lighting": elapsed * .8},
+        "memory_bytes": {"allocated": 100, "peak_allocated": 150},
+        "counters": {"draws": 2},
+    }
+
+
+class BenchmarkMetricsTests(unittest.TestCase):
+    def test_isolate_phases_and_preserve_overlap_and_cache_hits(self):
+        runs = []
+        for offset in (0, 4):
+            run = [frame(1, 200, "cold"), frame(2, 20, "warm"), frame(3, 10, "warmup"),
+                   frame(4, 2 + offset), frame(5, 4 + offset)]
+            runs.append(run)
+        runs[0][3]["gpu_ms"]["shadow"] = 1.5
+        runs[1][4]["memory_bytes"]["peak_allocated"] = 400
+        result = summarize(runs)
+        self.assertEqual(result["cold"]["gpu_ms"]["frame"]["p50"], 200)
+        self.assertEqual(result["warm"]["gpu_ms"]["frame"]["p50"], 20)
+        self.assertEqual(result["warmup"]["gpu_ms"]["frame"]["p50"], 10)
+        measured = result["steady"]
+        self.assertEqual(measured["frames"], 4)
+        self.assertEqual(measured["cpu_ms"]["sync"]["p50"], 6)
+        self.assertEqual(measured["memory_bytes"]["allocated"]["p50"], 100)
+        self.assertEqual(measured["memory_bytes"]["peak_allocated"]["max"], 400)
+        self.assertEqual(measured["counters"]["draws"]["p99"], 2)
+        gpu = measured["gpu_ms"]
+        # First frame lasts 2 ms even though overlapping stages add up to 3.1 ms.
+        self.assertEqual(gpu["frame"]["min"], 2)
+        self.assertEqual(gpu["frame"]["p50"], 5)
+        self.assertAlmostEqual(gpu["frame"]["stddev"], math.sqrt(20 / 3))
+        self.assertEqual(gpu["frame"]["run_medians"], [3, 7])
+        self.assertAlmostEqual(gpu["frame"]["run_median_stddev"], math.sqrt(8))
+        self.assertEqual(gpu["shadow"]["count"], 1)
+        self.assertEqual(gpu["shadow"]["run_medians"], [1.5, None])
+        self.assertIsNone(gpu["shadow"]["run_median_stddev"])
+
+    def test_nearest_rank_tails(self):
+        run = [frame(i, 101 - i, "changing") for i in range(1, 101)]
+        elapsed = summarize([run])["changing"]["gpu_ms"]["frame"]
+        self.assertEqual((elapsed["p50"], elapsed["p95"], elapsed["p99"]), (50.5, 95, 99))
+
+    def test_rejects_unmatched_generated_or_invalid_frames(self):
+        first = frame(1, 2)
+        for second in (frame(1, 3), frame(2, 3) | {"generated": True}, frame(2, 3, "unknown"),
+                       frame(2, 3) | {"gpu_ms": {"lighting": 2}}, frame(2, 0), frame(2, float("nan")),
+                       frame(2, 3) | {"cpu_ms": {"sync": -1}}, frame(2, 3) | {"memory_bytes": {"allocated": None}}):
+            with self.subTest(second=second), self.assertRaises(ValueError):
+                summarize([[first, second]])
+        for runs in ([], [[]], [[first], [first, frame(2, 2)]], [[first], [frame(1, 2, "changing")]]):
+            with self.subTest(runs=runs), self.assertRaises(ValueError):
+                summarize(runs)
+
+
+class LinearMetricsTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.reference = Path(directory.name) / "reference.pfm"
+        self.candidate = Path(directory.name) / "candidate.pfm"
+
+    @staticmethod
+    def write(path, *pixels):
+        path.write_bytes(b"PF\n1 1\n-1.0\n" + struct.pack(f"<{len(pixels)}f", *pixels))
+
+    def test_hdr_radiance_and_signed_energy_drift(self):
+        self.write(self.reference, 0, 2, 4)
+        self.write(self.candidate, 1, 2, 0)
+        metrics = compare_linear(self.reference, self.candidate, (1, 1))
+        self.assertFalse(metrics["exact"])
+        self.assertEqual(metrics["linear_rgb_max_abs_error"], 4)
+        self.assertAlmostEqual(metrics["linear_rgb_mae"], 5 / 3)
+        self.assertAlmostEqual(metrics["linear_rgb_rmse"], math.sqrt(17 / 3))
+        self.assertAlmostEqual(metrics["linear_rgb_relative_rmse"], math.sqrt(17 / 20))
+        self.assertEqual(metrics["relative_energy_change"], -.5)
+
+    def test_black_replay_has_no_relative_scale(self):
+        self.write(self.reference, 0, 0, 0)
+        metrics = compare_linear(self.reference, self.reference, (1, 1))
+        self.assertTrue(metrics["exact"])
+        self.assertIsNone(metrics["linear_rgb_relative_rmse"])
+        self.assertIsNone(metrics["relative_energy_change"])
+
+    def test_reject_corrupt_or_mismatched_images(self):
+        self.write(self.reference, 0, 1, 2)
+        for bad in ((0, 1), (0, 1, 2, 3), (0, -1, 2), (0, 1, float("inf")), (float("nan"), 1, 2)):
+            self.write(self.candidate, *bad)
+            with self.subTest(pixels=bad), self.assertRaises(RuntimeError):
+                compare_linear(self.reference, self.candidate, (1, 1))
+        with self.assertRaises(RuntimeError):
+            compare_linear(self.reference, self.reference, (2, 1))
+
+
+if __name__ == "__main__":
+    unittest.main()

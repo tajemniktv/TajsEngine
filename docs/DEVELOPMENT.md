@@ -278,6 +278,79 @@ Pass `--scale-scene` for the optional culling comparison. Use
 For performance comparisons use the same Release binary configuration, adapter,
 inputs and warmups, with graphics validation disabled.
 
+### Renderer benchmark suite
+
+Run from the repository root on a quiet machine. The CLI builds the selected
+test-enabled preset once and launches the embedded native tests. Development
+uses RelWithDebInfo. Release remains test-free.
+
+```powershell
+python tools/tajs.py benchmark render --list
+python tools/tajs.py benchmark render --fixture directional --fixture geometry --fixture coverage
+python tools/tajs.py benchmark render --out .codex/temp/baseline
+python tools/tajs.py benchmark render --fixture streaming --compare $previousRenderJson
+```
+
+With no selection the suite runs every [fixture](../tests/support/benchmark_scenes.h).
+The clear case opens a window and presents a cleared back buffer. Scene cases
+run offscreen by default. Add `--present` to copy the renderer preview to the
+swap chain and call Present without VSync. Use `--size 1920x1080` for larger
+16:9 raster workloads. Internal and output dimensions must match. Reference
+cases retain their own film proportions and fit a complete eight-bounce,
+one-sample update in each submission.
+
+| Comparison | Controlled change |
+| --- | --- |
+| Empty, unlit, PBR | No geometry, one unlit triangle, one standard triangle with no incident light |
+| Directional, geometry, coverage | 1 or 4,096 triangles at half coverage, then one at one-eighth coverage |
+| Directional, textured, layered | Add a checker, then a second masked material |
+| Point, spot, point-visibility, point-cluster | Cone restriction, primary visibility and receiver list construction |
+| Many-spread, many-overlap | Same 32 lights, ranges and powers. Vary lateral spacing to exercise tile overflow |
+| Shadow-off, shadow-static, shadow-moving | Same caster with visibility off, reusable maps, then moving geometry |
+| Cornell, material, penumbra, energy | PBRT rooms and swatches, area-light shadow and diffuse white furnace |
+| Studio and courtyard | Authored interior and exterior from the generated rendering project |
+| Indoor, outdoor, dynamic, streaming | Stationary controls, moving geometry and lights, then camera-driven mesh paging |
+
+Each repeat uses a fresh process. Setup covers device, surface, fixture and
+renderer initialization. Cold means first publication and draw with fresh
+engine caches. Warm repeats that pose immediately. OS and driver caches stay
+intact. The default then discards 36 warmup submissions and measures 120
+stationary or changing frames, repeated three times. Routes loop every 12
+poses with no wall-clock animation. Short runs are flagged in the report.
+Start with `summary.csv` for one row per fixture and phase. Keep the output
+directory including the native samples and scene-linear PFMs.
+
+- `render.json` reports median, nearest-rank p95 and p99, sample standard
+  deviation, per-run medians and their spread. Check counts for sparse stages.
+  CPU frame time covers preparation, command acquisition, recording, submission,
+  optional Present and the final wait. Preparation includes any blocking uploads.
+  Present measures the API call. Display latency and asynchronous throughput
+  require separate studies.
+- GPU `frame` measures elapsed time from the first upload or render list to
+  the end of the last direct list, including any gaps. `covered` is the union
+  of those list intervals. Both use the queue's existing timestamps and
+  require full fence coverage. `direct_list` covers the final list with any
+  preview copy. `scene` covers only renderer stages. These nested intervals
+  exclude scanout and must never be added. Generated output is disabled and
+  rejected.
+- Memory uses the engine's live allocation ledger and lifetime high-water marks,
+  including short-lived allocations. DXGI process usage is sampled separately.
+  The ledger excludes swap-chain buffers, descriptor heaps and driver allocations.
+- A separate instrumented replay collects input-assembly primitives across
+  passes, surface entity IDs and coverage, explicit light candidates per
+  8×8 tile, overflow tiles and supported ray queries. Overflow invokes the full
+  light tree. Missing counters have no measurement. The replay contributes no
+  timing samples to the ordinary run.
+- Each scene validates native image invariants and requires exact scene-linear
+  endpoint replay. Selecting matching geometry and point-light controls also
+  checks radiance across subdivisions, primary visibility and receiver lists.
+  `--compare` checks matching inputs, hardware, driver, build
+  configuration, route, providers and resolutions. It reports timing deltas
+  and linear error, including all 12 poses on changing routes. Review the
+  differences against run variability and the intended change. Keep executable
+  and shader hashes with the report. Bump the suite schema when changing sample
+  semantics or the comparison contract.
+
 ### Compare compressed layouts
 
 The optional Godot Ball control needs a local TajsGodot source tree with the

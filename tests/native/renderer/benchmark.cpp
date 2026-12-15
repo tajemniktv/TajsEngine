@@ -1,0 +1,306 @@
+#include "tests/support/benchmark_metrics.h"
+#include "tests/support/benchmark_scenes.h"
+#include "tests/support/graphics.h"
+
+#include "engine/graphics/diagnostics/options.h"
+#include "engine/graphics/presentation/swap_chain.h"
+#include "engine/platform/hdr_image.h"
+#include "engine/platform/window.h"
+#include "engine/renderer/frame/renderer.h"
+
+#include <algorithm>
+#include <array>
+#include <span>
+#include <fstream>
+#include <memory>
+#include <optional>
+#include <numeric>
+
+namespace tajs::test::benchmark {
+namespace {
+using nlohmann::json;
+using diagnostics::milliseconds;
+using diagnostics::now;
+
+// Uploads and scene recording share the direct queue. Account for all
+// submitted lists using the existing fence-qualified envelope timestamps.
+// Elapsed includes gaps. Covered is the union, even if intervals overlap.
+void add_queue_metrics(json& row, std::span<diagnostics::Event const> events, std::uint64_t previous_fence,
+                       graphics::SubmissionSnapshot const& last) {
+    auto const hz = last.calibration.gpu_frequency;
+    require(hz && last.fence_value > previous_fence, "Missing queue timestamp frequency or submission fence.");
+    std::uint64_t first = 0, previous_begin = 0, latest = 0, covered = 0, lists = 0, id = 0;
+    for (auto const& event : events) {
+        if (event.kind != diagnostics::EventKind::GpuPass || event.payload[3] != last.queue_id ||
+            std::string_view(event.label.data()) != "GPU.Submission.Envelope")
+            continue;
+        auto const [begin, end, frequency, queue] = event.payload;
+        require(event.status == diagnostics::Status::Valid && frequency == hz && begin >= previous_begin && end >= begin &&
+                    event.related_id > id,
+                "Invalid, duplicate or out-of-order GPU submission.");
+        if (!lists++)
+            first = begin;
+        previous_begin = begin;
+        id = event.related_id;
+        if (end > latest)
+            covered += end - std::max(latest, begin);
+        latest = std::max(latest, end);
+        if (id == last.submission_id)
+            row["gpu_ms"]["direct_list"] = double(end - begin) * 1000.0 / double(hz);
+    }
+    require(id == last.submission_id && lists == last.fence_value - previous_fence,
+            "Incomplete queue timing. Every submitted list must have exactly one interval.");
+    row["gpu_ms"]["frame"] = double(latest - first) * 1000.0 / double(hz);
+    row["gpu_ms"]["covered"] = double(covered) * 1000.0 / double(hz);
+    row["counters"]["direct_submissions"] = lists;
+}
+
+TEST(RendererBenchmark, QueueIntervalsCountOverlapOnceAndRejectGapsInEvidence) {
+    std::array<diagnostics::Event, 3> events{};
+    for (unsigned i = 0; i < events.size(); ++i) {
+        auto& event = events[i];
+        event = diagnostics::make_event(diagnostics::EventKind::GpuPass, diagnostics::Category::Render, "GPU.Submission.Envelope");
+        event.related_id = 51 + i;
+        event.payload = {10, 20, 1000, 7};
+    }
+    events[1].payload = {15, 24, 1000, 7};
+    events[2].payload = {30, 39, 1000, 7};
+    graphics::SubmissionSnapshot last;
+    last.queue_id = 7;
+    last.submission_id = 53;
+    last.fence_value = 11;
+    last.calibration.gpu_frequency = 1000;
+    json row;
+    add_queue_metrics(row, events, 8, last);
+    EXPECT_EQ(row["gpu_ms"]["frame"], 29);
+    EXPECT_EQ(row["gpu_ms"]["covered"], 23);
+    EXPECT_EQ(row["gpu_ms"]["direct_list"], 9);
+    EXPECT_THROW(add_queue_metrics(row, std::span(events).subspan(1), 8, last), std::runtime_error);
+    events[1].status = diagnostics::Status::Error;
+    EXPECT_THROW(add_queue_metrics(row, events, 8, last), std::runtime_error);
+}
+
+struct Collection {
+    graphics::GraphicsDiagnosticsOptions previous = graphics::graphics_diagnostics_options();
+    explicit Collection(bool diagnostic) {
+        auto options = previous;
+        options.gpu_timestamps = true;
+        options.ray_counters = diagnostic;
+        graphics::configure_graphics_diagnostics(options);
+    }
+    ~Collection() { graphics::configure_graphics_diagnostics(previous); }
+};
+
+struct Request {
+    std::string name;
+    unsigned    width, height, warmup, frames;
+    bool        diagnostic;
+};
+
+Request load(bool present) {
+    auto const& root = runtime_options().artifacts;
+    auto const  path = root / "benchmark-input.json";
+    if (root.empty() || !std::filesystem::exists(path))
+        return {present ? "clear" : "directional", 320, 180, 2, 3, false};
+    auto const data = json::parse(std::ifstream(path));
+    Request    request{data.at("fixture").get<std::string>(), data.at("width").get<unsigned>(),  data.at("height").get<unsigned>(),
+                       data.at("warmup").get<unsigned>(),     data.at("frames").get<unsigned>(), data.at("diagnostic").get<bool>()};
+    require(data.at("schema") == 1 && data.at("present") == present, "Benchmark request version or presentation mode mismatch.");
+    require(request.width && request.height && request.width <= 8192 && request.height <= 8192 && request.warmup <= 10000 &&
+                request.frames && request.frames <= 10000,
+            "Invalid benchmark dimensions or frame counts.");
+    require((request.name == "clear" && present) || std::ranges::find(names, request.name) != names.end(), "Unknown renderer benchmark.");
+    return request;
+}
+
+// A fresh test process owns one device, one view and one repeat. Drain the queue
+// before inspecting the matching completion. No PFM or query readback is timed.
+void run(bool present) {
+    auto const       request = load(present);
+    TestDirectory    output;
+    Collection       collection(request.diagnostic);
+    auto const       start = now();
+    graphics::Device device(validation());
+    if (!device.timestamp_frequency())
+        GTEST_SKIP() << "Direct queue timestamps unavailable.";
+    auto const                           device_ready = now();
+    std::optional<platform::Window>      window;
+    std::unique_ptr<graphics::SwapChain> surface;
+    if (present) {
+        window.emplace(nullptr, nullptr, SIZE{static_cast<LONG>(request.width), static_cast<LONG>(request.height)});
+        window->set_quit_on_destroy(false);
+        window->title(L"TajsRenderer benchmark");
+        window->show(false);
+        surface = device.create_presentation_surface(window->handle());
+        require(!surface->needs_resize(request.width, request.height), "Unexpected benchmark surface dimensions.");
+    }
+    auto const                          surface_ready = now();
+    std::optional<Fixture>              fixture;
+    std::optional<renderer::Renderer>   viewer;
+    std::optional<DiagnosticPrimitives> statistics;
+    if (request.name != "clear") {
+        fixture.emplace(make_fixture(request.name));
+        viewer.emplace(device, shader_assets());
+        viewer->resize(request.width, request.height);
+        if (request.diagnostic)
+            statistics.emplace(device);
+    }
+    device.wait_idle();
+    auto const     ready = now();
+    json           report{{"schema", 1},
+                          {"fixture", request.name},
+                          {"diagnostic", request.diagnostic},
+                          {"present", present},
+                          {"configuration", TAJS_BENCH_CONFIG},
+                          {"compiler", TAJS_BENCH_COMPILER},
+                          {"setup_ms",
+                           {{"device", milliseconds(start, device_ready)},
+                            {"surface", milliseconds(device_ready, surface_ready)},
+                            {"fixture_and_renderer", milliseconds(surface_ready, ready)},
+                            {"total", milliseconds(start, ready)}}},
+                          {"hardware", hardware(device)},
+                          {"frames", json::array()},
+                          {"settings", json::array()}};
+    bool const     changing = fixture && fixture->changing;
+    bool           streamed = false;
+    bool           caster_redrawn = false;
+    unsigned const first = 2U + request.warmup;
+    unsigned const count = first + request.frames;
+    for (unsigned i = 0; i < count; ++i) {
+        SCOPED_TRACE(i);
+        if (window)
+            require(window->poll(), "The benchmark window closed.");
+        bool const measured = i >= first;
+        auto const index = changing && i >= 2 ? (measured ? i - first : i - 2U) % period : 0U;
+        auto const prior = device.last_submission();
+        auto const cut = diagnostics::recorder().publication_cut();
+        auto const begin = now();
+        if (fixture) {
+            if (changing && i >= 2) {
+                pose(*fixture, index);
+                if (request.name != "shadow-moving")
+                    viewer->camera_moved();
+            }
+            if (!i || (changing && i >= 2 && request.name != "streaming"))
+                viewer->set_interactive_world(fixture->world, fixture->frame);
+            viewer->prepare(fixture->world.camera, fixture->frame);
+        }
+        auto const prepared = now();
+        auto&      list = device.begin();
+        auto const acquired = now();
+        try {
+            if (viewer) {
+                if (statistics)
+                    statistics->begin(list);
+                viewer->record(fixture->world.camera, fixture->frame);
+                if (statistics)
+                    statistics->end(list);
+                if (surface) {
+                    auto const preview = viewer->preview_texture();
+                    require(preview.resource && preview.width == request.width && preview.height == request.height,
+                            "Missing presentation source.");
+                    device.copy_to_back_buffer(*surface, *preview.resource);
+                }
+            } else {
+                constexpr float clear[]{0.F, 0.F, 0.F, 1.F};
+                auto const      target = device.begin_back_buffer(*surface);
+                list.ClearRenderTargetView(target, clear, 0, nullptr);
+                device.end_back_buffer();
+            }
+        } catch (...) {
+            device.cancel_recording();
+            throw;
+        }
+        auto const recorded = now();
+        if (surface)
+            device.submit(*surface, false, false);
+        else
+            device.submit(false);
+        auto const submitted = now();
+        auto const submission = device.last_submission_snapshot();
+        device.wait_idle();
+        auto const finished = now();
+        device.collect_diagnostics();
+        double present_ms = 0;
+        if (surface) {
+            auto const& call = surface->last_present_record();
+            auto const  generation = surface->frame_generation_status();
+            require(!generation.active && generation.generated_frames == 0, "Generated frames cannot enter the benchmark.");
+            report["present_proxy"] = call.proxy;
+            require(call.result == S_OK && call.submission_id == submission.submission_id,
+                    std::format("Unexpected Present result {} or submission {} (expected {}).", call.result, call.submission_id,
+                                submission.submission_id));
+            present_ms = milliseconds(call.begin, call.end);
+        }
+        auto const snapshot = diagnostics::recorder().snapshot(cut.event_sequence, cut.frame_sequence);
+        json       row;
+        if (viewer) {
+            viewer->collect_diagnostics();
+            auto const frame = viewer->latest_completed_frame();
+            require(frame && frame->frame_id == viewer->last_recorded_frame_id() && frame->submission_id == submission.submission_id &&
+                        frame->plan.available() && !frame->plan.effective.frame_generation,
+                    "Missing or unrelated source frame.");
+            if (fixture->frame.light_trial == renderer::AnalyticLightTrial::ReceiverClusters)
+                require(frame->plan.executes(renderer::Stage::ReceiverLights), "Receiver lists unavailable.");
+            auto const& pages = frame->workload.detail_pages;
+            streamed |= measured && pages.loads && pages.staging_bytes;
+            caster_redrawn |= measured && frame->plan.executes(renderer::Stage::Shadow);
+            row = metrics(*viewer, request.diagnostic);
+            if (statistics)
+                row["counters"].update(statistics->read());
+            auto& decisions = report["settings"];
+            if (i == 0 || report["frames"].back().at("settings_id") != frame->render_settings_identity) {
+                decisions.push_back(settings(*frame));
+            }
+            row["counters"]["authored_lights"] = fixture->world.lights.size();
+            row["counters"]["authored_triangles"] =
+                std::accumulate(fixture->world.sections.begin(), fixture->world.sections.end(), std::size_t{},
+                                [](std::size_t count, auto const& section) { return count + section.mesh->indices.size() / 3; });
+            if (request.diagnostic && frame->plan.executes(renderer::Stage::Surface))
+                require(row["counters"].at("ia_primitives").get<std::uint64_t>() > 0, "Missing diagnostic pipeline statistics.");
+            if (frame->plan.integrates_paths()) {
+                require(frame->path_phase_count == 1U && frame->path_samples_generated == 1U,
+                        "Use a reference resolution that completes one full path sample per submission.");
+                row["path_samples"] = frame->path_samples_total;
+            }
+            row["settings_index"] = decisions.size() - 1;
+            auto const& camera = frame->camera;
+            row["camera"] = {camera.position.x, camera.position.y, camera.position.z, camera.yaw, camera.pitch};
+        } else {
+            row = {{"render_size", {request.width, request.height}},
+                   {"output_size", {request.width, request.height}},
+                   {"counters", {{"draws", 0}}},
+                   {"gpu_ms", json::object()}};
+        }
+        row["phase"] = i == 0 ? "cold" : i == 1 ? "warm" : !measured ? "warmup" : changing ? "changing" : "steady";
+        row["pose"] = index;
+        row["generated"] = false;
+        row["submission_id"] = submission.submission_id;
+        add_queue_metrics(row, snapshot.events, prior, submission);
+        row["memory_bytes"] = memory(device);
+        row["cpu_ms"] = {{"frame", milliseconds(begin, finished)},
+                         {"prepare", milliseconds(begin, prepared)},
+                         {"acquire", milliseconds(prepared, acquired)},
+                         {"record", milliseconds(acquired, recorded)},
+                         {"submit", milliseconds(recorded, submitted) - present_ms},
+                         {"synchronize", milliseconds(submitted, finished)}};
+        if (surface)
+            row["cpu_ms"]["present"] = present_ms;
+        report["frames"].push_back(std::move(row));
+        if (viewer && (i + 1 == count || (request.diagnostic && changing && measured && count - i <= period))) {
+            auto const image = viewer->capture_linear(fixture->frame.output);
+            verify(*fixture, image);
+            platform::write_pfm(output.path() / (i + 1 == count ? "final.pfm" : std::format("pose-{}.pfm", index)), image);
+        }
+    }
+    require(request.name != "streaming" || streamed, "The measured route never streamed mesh pages.");
+    require(request.name != "shadow-moving" || caster_redrawn, "Moving caster failed to invalidate shadows.");
+    std::ofstream file(output.path() / "samples.json");
+    file.exceptions(std::ios::failbit | std::ios::badbit);
+    file << report.dump() << '\n';
+    file.close();
+}
+TEST(RendererBenchmarkHardware, Offscreen) { run(false); }
+TEST(RendererBenchmarkDesktop, Presentation) { run(true); }
+} // namespace
+} // namespace tajs::test::benchmark
