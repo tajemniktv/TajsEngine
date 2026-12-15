@@ -17,29 +17,45 @@ cbuffer VisibilityLightingOptions : register(b1)
     uint show_probe_diffuse;
 };
 
-#ifdef TAJS_SPLIT_MATERIAL
-// Native qualification only. Preserve the evaluated BSDF at shader precision,
-// including texture gradients evaluated on the original visibility quad.
-// SoA in 16-byte planes keeps adjacent pixels together in both passes.
-// The final three words complete the 348-byte shader ABI without padding.
-RWByteAddressBuffer resolved_materials : register(u0, space3);
+#if defined(TAJS_SPLIT_MATERIAL) || defined(TAJS_COMPACT_MATERIAL)
+// The planner admits only the common opaque lobes. Keep shader precision
+// and evaluate textures with the original visibility quad derivatives.
 struct ResolvedSurface
 {
     float3 world;
-    uint valid;
+    uint flags;
     float3 geometric_normal;
-    uint source_row;
+    float metallic;
     float3 emission;
     float ao;
-    PbrSurface pbr;
+    float3 normal;
+    float roughness;
+    float3 base_color;
+    float ior;
+    float3 specular_color;
+    float specular_factor;
 };
+ResolvedSurface evaluate_compact(RasterSurface input, bool front_face, SurfaceDerivatives derivatives)
+{
+    const EvaluatedMaterial m = evaluate_material(input.surface, front_face, derivatives, lighting_needs_emission());
+    const uint flags = 1u | (m.pbr.unlit ? 2u : 0u) | (m.pbr.unlit_add_emission ? 4u : 0u) |
+                       (m.pbr.specular_glossiness ? 8u : 0u);
+    const ResolvedSurface surface = {input.surface.world, flags,
+        material_geometric_normal(input.surface, front_face, derivatives), m.pbr.metallic,
+        m.emission, m.ao, m.normal, m.pbr.roughness, m.pbr.base_color, m.pbr.ior,
+        m.pbr.specular_color, m.pbr.specular_factor};
+    return surface;
+}
+#endif
+
+#ifdef TAJS_SPLIT_MATERIAL
+RWByteAddressBuffer resolved_materials : register(u0, space3);
 struct MaterialPlanes
 {
-    uint4 blocks[21];
-    uint3 tail;
+    uint4 blocks[6];
 };
 #ifdef TAJS_CHECK_MATERIAL_STRIDE
-// Build-only probe. Native bool layout must be checked after DXIL lowering.
+// Build-only probe. Plane layout must be checked after DXIL lowering.
 StructuredBuffer<ResolvedSurface> source_layout : register(t0, space4);
 RWStructuredBuffer<MaterialPlanes> plane_layout : register(u0, space4);
 void CheckMaterialLayout(float4 pixel : SV_Position)
@@ -66,17 +82,15 @@ void store_material(float4 pixel, ResolvedSurface material)
 {
     const uint2 p = material_address(pixel);
     const MaterialPlanes planes = reinterpret<MaterialPlanes>(material);
-    [unroll] for (uint i = 0; i < 21; ++i)
+    [unroll] for (uint i = 0; i < 6; ++i)
         resolved_materials.Store4((p.x + i * p.y) * 16, planes.blocks[i]);
-    resolved_materials.Store3(p.y * 336 + p.x * 12, planes.tail);
 }
 ResolvedSurface load_material(float4 pixel)
 {
     const uint2 p = material_address(pixel);
     MaterialPlanes planes;
-    [unroll] for (uint i = 0; i < 21; ++i)
+    [unroll] for (uint i = 0; i < 6; ++i)
         planes.blocks[i] = resolved_materials.Load4((p.x + i * p.y) * 16);
-    planes.tail = resolved_materials.Load3(p.y * 336 + p.x * 12);
     return reinterpret<ResolvedSurface>(planes);
 }
 
@@ -90,10 +104,7 @@ void ResolveOpaqueMaterial(float4 pixel : SV_Position)
         resolved_materials.Store(material_address(pixel).x * 16 + 12, 0);
         return;
     }
-    const EvaluatedMaterial m = evaluate_material(input.surface, front_face, derivatives, lighting_needs_emission());
-    const ResolvedSurface surface = {input.surface.world, 1u,
-        material_geometric_normal(input.surface, front_face, derivatives), input.surface.source_row, m.emission, m.ao, m.pbr};
-    store_material(pixel, surface);
+    store_material(pixel, evaluate_compact(input, front_face, derivatives));
 }
 #endif
 
@@ -106,20 +117,36 @@ LightingTargets ShadeVisibilityScreenDiffuse(float4 pixel : SV_Position)
     const ResolvedSurface resolved = load_material(pixel);
     input.surface.position = pixel;
     input.surface.world = resolved.world;
-    input.surface.source_row = resolved.source_row;
-    const float3 geometric_normal = resolved.geometric_normal;
-    EvaluatedMaterial material = {};
-    material.pbr = resolved.pbr;
-    material.normal = resolved.pbr.normal;
-    material.ao = resolved.ao;
-    material.emission = resolved.emission;
+    // Shadow receiver diagnostics require the source row and always run fused.
 #else
     SurfaceDerivatives derivatives;
     bool front_face;
     if (!reconstruct_visibility(pixel, input, derivatives, front_face))
         discard;
+#ifdef TAJS_COMPACT_MATERIAL
+    const ResolvedSurface resolved = evaluate_compact(input, front_face, derivatives);
+#else
     const EvaluatedMaterial material = evaluate_material(input.surface, front_face, derivatives, lighting_needs_emission());
     const float3 geometric_normal = material_geometric_normal(input.surface, front_face, derivatives);
+#endif
+#endif
+#if defined(TAJS_SPLIT_MATERIAL) || defined(TAJS_COMPACT_MATERIAL)
+    const float3 geometric_normal = resolved.geometric_normal;
+    EvaluatedMaterial material = {};
+    material.normal = resolved.normal;
+    material.pbr.normal = resolved.normal;
+    material.pbr.coat_normal = resolved.normal;
+    material.pbr.base_color = resolved.base_color;
+    material.pbr.roughness = resolved.roughness;
+    material.pbr.metallic = resolved.metallic;
+    material.pbr.ior = resolved.ior;
+    material.pbr.specular_factor = resolved.specular_factor;
+    material.pbr.specular_color = resolved.specular_color;
+    material.pbr.unlit = (resolved.flags & 2u) != 0u;
+    material.pbr.unlit_add_emission = (resolved.flags & 4u) != 0u;
+    material.pbr.specular_glossiness = (resolved.flags & 8u) != 0u;
+    material.ao = resolved.ao;
+    material.emission = resolved.emission;
 #endif
     const int3 texel = int3(int2(pixel.xy), 0);
     const float visibility = primary_visibility(texel, show_probe_diffuse);
@@ -137,5 +164,12 @@ float4 ShadeVisibility(float4 pixel : SV_Position) : SV_Target
 float4 ShadeResolvedMaterial(float4 pixel : SV_Position) : SV_Target
 {
     return ShadeVisibilityScreenDiffuse(pixel).lighting;
+}
+#endif
+
+#ifdef TAJS_COMPACT_MATERIAL
+float4 ShadeVisibilityCompact(float4 pixel : SV_Position) : SV_Target
+{
+    return ShadeVisibility(pixel);
 }
 #endif

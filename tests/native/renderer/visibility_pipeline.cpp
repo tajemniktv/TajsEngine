@@ -10,6 +10,7 @@
 #include "engine/assets/procedural_sky.h"
 #include "engine/platform/png.h"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstring>
@@ -904,5 +905,56 @@ TEST(RendererVisibilityPipelineGpu, MaterialResolveComparison) {
                   << " relative_rgb_rmse=" << std::sqrt(error / energy)
                   << " material_ms=" << (trial == 2 ? test::percentile(material, .5) : 0.)
                   << " lighting_ms=" << test::percentile(lighting, .5) << '\n';
+    }
+}
+
+TEST(RendererVisibilityPipelineGpu, CompactMaterialAdmission) {
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    Renderer         view(device, test::shader_assets());
+    view.resize(width, height);
+    auto world = test::world();
+    world.camera.position = {0, 0, -6};
+    world.sections = {test::section(foreground_id)};
+    test::set_scale(world.sections.front(), {4, 4, .25F});
+    world.sections.reserve(2);
+    auto&        material = world.sections.front().material;
+    FrameOptions frame;
+    frame.technique = Technique::Off;
+    frame.ambient_occlusion = false;
+    frame.diffuse_indirect = scene::DiffuseIndirect::Off;
+    frame.specular_indirect = scene::SpecularIndirect::Off;
+    for (unsigned variant = 0; variant < 4; ++variant) {
+        SCOPED_TRACE(variant);
+        material.specular_glossiness = variant == 1;
+        material.coat = variant == 2 ? .5F : 0.F;
+        material.unlit = variant == 3;
+        // An off-camera coated row forces the complete BSDF without changing visible pixels.
+        auto other = test::section(hidden_id);
+        other.material.coat = 1.F;
+        test::set_translation(other, {100, 0, 0});
+        world.sections.push_back(other);
+        test::publish(view, world, false);
+        frame.split_material_trial = false;
+        view.draw(world.camera, frame);
+        ASSERT_FALSE(view.frame_plan().compact_material);
+        auto const control = view.capture_linear();
+        world.sections.pop_back();
+        test::publish(view, world, false);
+        view.draw(world.camera, frame);
+        ASSERT_EQ(view.frame_plan().compact_material, variant != 2);
+        test::require_close_images(
+            view.capture_linear(), control, 3, [](float, float expected) { return 2.e-6F * std::max(1.F, std::abs(expected)); },
+            "General and compact fused lighting");
+        frame.split_material_trial = true;
+        view.draw(world.camera, frame);
+        auto const& plan = view.frame_plan();
+        ASSERT_TRUE(plan.requested.split_material_trial);
+        ASSERT_EQ(plan.executes(Stage::MaterialResolve), variant != 2);
+        auto const reasons = plan.fallback_reasons();
+        EXPECT_EQ(std::ranges::find(reasons, FrameFallback::SplitMaterialLayoutUnavailable) != reasons.end(), variant == 2);
+        test::require_close_images(
+            view.capture_linear(), control, 3, [](float, float expected) { return 2.e-6F * std::max(1.F, std::abs(expected)); },
+            "Odd-sized split and fused lighting");
     }
 }

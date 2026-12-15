@@ -922,6 +922,7 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     bool                  refractive_layers = false;
     bool                  blended_refractive_layers = false;
     bool                  explicit_optical_interfaces = false;
+    bool                  extended_material = false;
     bool                  unsupported_reflection_lobes = false;
     NonTriangleTopologies nontriangles;
     view_layers.reserve(sections.size());
@@ -939,6 +940,15 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
             blended_refractive_layers |= material.alpha_blend && refracts;
             explicit_optical_interfaces |= refracts && material.interface_ior > 0.F && !material.null_interface;
         }
+        // The compact resolve carries the evaluated isotropic substrate only. Reject
+        // specialization before allocation if any row can require another
+        // lobe. Masked paint, normal maps and specular-glossiness are resolved
+        // by the common evaluator and need no extra fields.
+        auto const sheen = material.sheen_color;
+        extended_material |= instance.fiber_surface() || material.coat != 0.F || sheen.x != 0.F || sheen.y != 0.F || sheen.z != 0.F ||
+                             material.transmission != 0.F || material.diffuse_transmission != 0.F || material.scatter != 0.F ||
+                             material.iridescence != 0.F || material.anisotropy != 0.F || material.retroreflection != 0.F ||
+                             material.medium_interface || material.null_interface || material.interface_ior != 0.F;
         // Scene reflection traces replace only opaque isotropic substrate lighting.
         // Textures can reduce the directional terms on a per-pixel basis.
         if (instance.fiber_surface()) {
@@ -1237,6 +1247,7 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     refractive_layers_ = refractive_layers;
     blended_refractive_layers_ = blended_refractive_layers;
     explicit_optical_interfaces_ = explicit_optical_interfaces;
+    extended_material_ = extended_material;
     unsupported_reflection_lobes_ = unsupported_reflection_lobes;
     material_textures_.publish(std::move(textures));
     meshes_ = std::move(new_meshes);

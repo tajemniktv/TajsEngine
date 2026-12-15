@@ -56,6 +56,7 @@ struct FrameAvailability {
     bool                    has_back_transmission = false;
     bool                    has_explicit_optical_interfaces = false;
     bool                    has_unsupported_reflection_lobes = false;
+    bool                    needs_extended_material = false;
 };
 
 #if __has_cpp_attribute(clang::flag_enum)
@@ -207,6 +208,7 @@ enum class FrameFallback {
     LightTrialUnavailable,
     SplitMaterialTrialUnavailable,
     SplitMaterialStorageUnavailable,
+    SplitMaterialLayoutUnavailable,
     SecondaryTrialUnavailable,
     ProposalReuseUnavailable,
     ReflectionAllocationUnavailable
@@ -261,6 +263,7 @@ struct FramePlan {
     bool          temporal_history_used = false;
     bool          lighting_history_invalidated = false;
     bool          trace_local_shadows = false;
+    bool          compact_material = false;
     bool          composite_reflections = false;
     bool          composite_radiance = false;
     TransportPlan transport;

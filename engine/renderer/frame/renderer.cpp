@@ -851,7 +851,8 @@ FrameAvailability Renderer::availability(Camera const& camera) const {
             .atmosphere_cached = atmosphere_.current(scene_.environment()),
             .has_back_transmission = scene_.has_back_transmission(),
             .has_explicit_optical_interfaces = scene_.has_explicit_optical_interfaces(),
-            .has_unsupported_reflection_lobes = scene_.has_unsupported_reflection_lobes()};
+            .has_unsupported_reflection_lobes = scene_.has_unsupported_reflection_lobes(),
+            .needs_extended_material = scene_.needs_extended_material()};
 }
 
 std::optional<ShadowReceiverResult> Renderer::shadow_receiver(ShadowReceiverRequest request) const {

@@ -478,9 +478,10 @@ void schedule_lighting(FramePlan& plan, FrameAvailability const& availability, P
     }
     // Resolve the winning triangle once. Split lighting reads the evaluated
     // BSDF and receiver geometry instead of decoding the primitive again.
-    if (plan.requested.split_material_trial && availability.split_material_supported && plan.effective.visibility_buffer() &&
-        !availability.has_nontriangles && plan.requested.output == Output::Lighting && !plan.requested.shadow_receiver &&
-        !plan.inline_local_shadows() && frame_layout::receiver_outputs(plan.effective) == 0U && !plan.requested.secondary.active()) {
+    plan.compact_material = !availability.needs_extended_material && plan.effective.visibility_buffer() && !availability.has_nontriangles &&
+                            plan.requested.output == Output::Lighting && !plan.requested.shadow_receiver && !plan.inline_local_shadows() &&
+                            frame_layout::receiver_outputs(plan.effective) == 0U && !plan.requested.secondary.active();
+    if (plan.compact_material && plan.requested.split_material_trial && availability.split_material_supported) {
         plan.effective.split_material_trial = true;
         schedule(plan, Stage::MaterialResolve, Product::RasterScene | Product::PrimitiveVisibility | Product::CameraDepth,
                  Product::EvaluatedMaterial);
@@ -1095,7 +1096,8 @@ FrameProduct FramePlan::checked_writes() const {
         if (transport.support(transport_terms(effective)) != TransportSupport::Supported || integrates_paths() != integration.required ||
             integrates_paths() != effective.path_transport || (transport.surface && !pass(Stage::Lighting).required))
             throw std::logic_error("Transport requires one supported owner per enabled contribution.");
-        if (effective.split_material_trial != pass(Stage::MaterialResolve).required ||
+        if ((compact_material && availability.needs_extended_material) || (effective.split_material_trial && !compact_material) ||
+            effective.split_material_trial != pass(Stage::MaterialResolve).required ||
             effective.split_material_trial != includes(pass(Stage::Lighting).reads, Product::EvaluatedMaterial))
             throw std::logic_error("A split material resolve requires a matching lighting consumer.");
         if (integrates_paths()) {
@@ -1352,7 +1354,9 @@ std::vector<FrameFallback> FramePlan::fallback_reasons() const {
     if (requested.light_trial != AnalyticLightTrial::None && requested.light_trial != effective.light_trial)
         add(LightTrialUnavailable);
     if (requested.split_material_trial && !effective.split_material_trial)
-        add(availability.split_material_supported ? SplitMaterialTrialUnavailable : SplitMaterialStorageUnavailable);
+        add(availability.needs_extended_material    ? SplitMaterialLayoutUnavailable
+            : availability.split_material_supported ? SplitMaterialTrialUnavailable
+                                                    : SplitMaterialStorageUnavailable);
     if ((requested.secondary.entries && !effective.secondary.entries) || (requested.secondary.measure && !effective.secondary.measure) ||
         (requested.secondary.reduce_normals && !effective.secondary.reduce_normals))
         add(SecondaryTrialUnavailable);
@@ -1438,6 +1442,8 @@ std::wstring_view fallback_label(FrameFallback const fallback_reason) {
             return L"The direct-light comparison is incompatible with this view or scene.";
         case FrameFallback::SplitMaterialTrialUnavailable:
             return L"Split material resolve requires triangle visibility-buffer lighting without extra receiver outputs, inline local shadows or diagnostic trials.";
+        case FrameFallback::SplitMaterialLayoutUnavailable:
+            return L"Material properties exceed the split layout. Lighting uses the full fused evaluator.";
         case FrameFallback::SplitMaterialStorageUnavailable:
             return L"Split material storage is unavailable. Lighting evaluates the material directly.";
         case FrameFallback::SecondaryTrialUnavailable:

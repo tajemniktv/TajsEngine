@@ -1349,9 +1349,15 @@ comparing with forward rasterization. Points and lines use a native
 depth-tested draw.
 Post-depth occlusion requires a consuming geometry pass, depth prediction
 or explicit measurement. Lighting evaluates the
-material once outside the light loop. A full-precision split trial can
-store the evaluated BSDF, position, geometric normal, source row and
-coverage in per-pixel planes. Lighting consumes that record without
+material once outside the light loop. The planner specializes single-target
+opaque visibility lighting when every material uses the isotropic substrate.
+Scene publication flags additional lobes and optical interfaces. Those
+scenes, receiver diagnostics and inline shadow rays keep the general shader.
+Both compact variants use the common evaluator and BSDF. Masked paint is
+already evaluated. The fused variant keeps the result in shader locals.
+Only the split trial stores the substrate, emission, ambient visibility,
+world position, normals and flags in six 16-byte planes per pixel at full
+precision. Lighting consumes that record without
 reconstructing the winning triangle a second time. Its frame-local UAV
 belongs to the view, is ordered across reads and writes, and retires on
 resize or when inactive. Unsupported layouts and allocation denial retain

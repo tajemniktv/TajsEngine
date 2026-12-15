@@ -1,3 +1,4 @@
+#include "tests/support/benchmark_scenes.h"
 #include "tests/support/frame_measurement.h"
 #include "tests/support/graphics.h"
 #include "tests/support/lighting_route.h"
@@ -767,4 +768,111 @@ TEST(RendererLightingFrameHardware, ReferenceLighting) {
 
 TEST(RendererLightingFrameHardware, Interior) { run(false); }
 TEST(RendererLightingFrameHardware, Exterior) { run(true); }
+
+// Keep the expensive route matrix outside the ordinary lighting smoke tests.
+TEST(RendererLightingFrameHardware, FusionComparison) {
+    if (environment("TAJS_FUSION_EVIDENCE") != "1")
+        GTEST_SKIP() << "Set TAJS_FUSION_EVIDENCE=1 to collect the native 1080p resolve comparison.";
+    graphics::Device device(test::validation());
+    auto const       settings = graphics::graphics_diagnostics_options();
+    if (!device.timestamp_frequency() || !settings.gpu_timestamps || settings.ray_counters || device.diagnostics_status().api_validation)
+        GTEST_SKIP() << "Needs direct queue timestamps without validation or ray instrumentation.";
+    constexpr unsigned   w = 1920, h = 1080;
+    constexpr std::array methods{"fused", "split", "forward"};
+    for (std::string_view name :
+         {"directional", "layered", "many-overlap-raster", "interior", "exterior", "interior-motion", "exterior-motion"}) {
+        SCOPED_TRACE(name);
+        bool const outside = name.starts_with("exterior");
+        bool const room = outside || name.starts_with("interior");
+        bool const moving = name.ends_with("-motion");
+        auto       source = room ? test::benchmark::Fixture{.world = fixture(outside), .frame = options(Mode::Cheap), .name = name}
+                                 : test::benchmark::make_fixture(name);
+        source.frame.temporal_antialiasing = moving;
+        if (room)
+            pose(source.world, outside, 0);
+        std::vector<platform::LinearImage> reference;
+        for (unsigned repeat = 0; repeat < 3; ++repeat) {
+            // Rotate the method order so every variant runs first once.
+            for (unsigned slot = 0; slot < methods.size(); ++slot) {
+                unsigned const mode = (slot + repeat) % 3U;
+                SCOPED_TRACE(methods[mode]);
+                auto world = source.world;
+                auto frame = source.frame;
+                frame.opaque_shading = mode == 2 ? scene::OpaqueShading::ForwardControl : scene::OpaqueShading::VisibilityBuffer;
+                frame.split_material_trial = mode == 1;
+                Renderer view(device, test::shader_assets());
+                view.resize(w, h);
+                std::vector<double>                            total;
+                std::array<std::vector<double>, stages.size()> passes;
+                std::uint64_t                                  triangles = 0, fullscreen = 0;
+                double                                         error = 0, energy = 0, peak = 0;
+                for (unsigned i = 0; i < 4 * poses; ++i) {
+                    unsigned const index = i % poses;
+                    if (moving)
+                        pose(world, outside, index);
+                    if (i == 0 || (moving && index % 2 == 0))
+                        static_cast<void>(test::publish(view, world, frame_needs_ray_scene(frame)));
+                    if (moving)
+                        view.camera_moved();
+                    view.draw(world.camera, frame);
+                    auto const result = view.latest_completed_frame();
+                    ASSERT_TRUE(result && result->frame_id == view.last_recorded_frame_id());
+                    auto const& plan = result->plan;
+                    ASSERT_TRUE(plan.available() && plan.primary.effective == Provider::HardwareRaster);
+                    ASSERT_EQ(plan.effective.opaque_shading, frame.opaque_shading);
+                    ASSERT_EQ(plan.compact_material, mode != 2);
+                    ASSERT_EQ(plan.executes(Stage::MaterialResolve), frame.split_material_trial);
+                    ASSERT_EQ(plan.effective.temporal_antialiasing, moving);
+                    ASSERT_EQ(result->render_width, w);
+                    ASSERT_EQ(result->render_height, h);
+                    if (i < poses) {
+                        // Compare every moving pose once outside the timed interval.
+                        if (repeat || (!moving && i))
+                            continue;
+                        auto image = view.capture_linear();
+                        ASSERT_EQ(image.pixels.size(), w * h * 4U);
+                        if (!mode)
+                            reference.push_back(std::move(image));
+                        auto const& target = reference.at(index).pixels;
+                        for (std::size_t p = 0; p < target.size(); ++p) {
+                            if (p % 4U == 3U)
+                                continue;
+                            double const delta = mode ? double(image.pixels[p]) - target[p] : 0.;
+                            error += delta * delta;
+                            energy += double(target[p]) * target[p];
+                            peak = std::max(peak, std::abs(delta));
+                        }
+                        continue;
+                    }
+                    auto const cost = test::frame_cost(*result);
+                    total.push_back(cost.total_ms);
+                    for (unsigned j = 0; j < stages.size(); ++j)
+                        if (plan.executes(static_cast<Stage>(j)))
+                            passes[j].push_back(cost.pass_ms[j]);
+                    triangles += result->workload.lighting_triangle_draws;
+                    fullscreen += result->workload.lighting_fullscreen_draws;
+                }
+                std::cout << std::format("fusion {} {} repeat={} 1920x1080 taa={} lights={} triangle_draws={} fullscreen_draws={}", name,
+                                         methods[mode], repeat, moving, world.lights.size(), triangles, fullscreen);
+                if (!repeat) {
+                    ASSERT_TRUE(std::isfinite(error) && std::isfinite(energy) && energy > 0);
+                    auto const relative = std::sqrt(error / energy);
+                    std::cout << std::format(" linear_rmse_relative={} peak={}", relative, peak);
+                    // Forward rasterization can choose another shadow texel at boundaries.
+                    if (mode == 1)
+                        EXPECT_LE(relative, 2.e-6);
+                }
+                auto report = [](std::string_view label, std::vector<double> const& times) {
+                    if (!times.empty())
+                        std::cout << std::format(" {}={:.5f}/{:.5f}/{}", label, test::percentile(times, .5), test::percentile(times, .95),
+                                                 times.size());
+                };
+                report("frame", total);
+                for (unsigned j = 0; j < stages.size(); ++j)
+                    report(stages[j].key, passes[j]);
+                std::cout << '\n';
+            }
+        }
+    }
+}
 } // namespace

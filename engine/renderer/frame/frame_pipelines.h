@@ -228,7 +228,7 @@ private:
         composition_pipeline_, path_denoise_pipeline_, path_phase_pipeline_, shared_surface_pipeline_, software_primary_pipeline_,
         primary_material_pipeline_, blended_refraction_depth_pipeline_, visibility_identity_pipeline_, visibility_depth_pipeline_,
         visibility_resolve_shared_pipeline_, surface_prepassed_pipeline_, shared_surface_prepassed_pipeline_;
-    Pipeline                                material_resolve_, resolved_lighting_, visibility_material_;
+    Pipeline                                material_resolve_, resolved_lighting_, compact_lighting_, visibility_material_;
     std::array<Pipeline, 16>                visibility_guides_;
     std::array<Pipeline, techniques.size()> visibility_pipelines_, receiver_visibility_pipelines_;
     Pipeline    receiver_primary_visibility_pipeline_, resolved_map_visibility_, receiver_resolved_map_visibility_;

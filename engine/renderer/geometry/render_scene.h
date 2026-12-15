@@ -121,6 +121,7 @@ public:
     [[nodiscard]] bool has_back_transmission() const { return back_transmission_; }
     [[nodiscard]] bool has_medium_interfaces() const { return medium_interfaces_; }
     [[nodiscard]] bool has_explicit_optical_interfaces() const { return explicit_optical_interfaces_; }
+    [[nodiscard]] bool needs_extended_material() const { return extended_material_; }
     [[nodiscard]] bool has_unsupported_reflection_lobes() const { return unsupported_reflection_lobes_; }
     [[nodiscard]] bool has_complex_path_transport() const { return complex_path_transport_; }
     [[nodiscard]] bool has_thin_path_transport() const { return thin_path_transport_; }
@@ -200,6 +201,7 @@ private:
     bool                                                                                   blended_refractive_layers_ = false;
     bool                                                                                   medium_interfaces_ = false;
     bool                                                                                   explicit_optical_interfaces_ = false;
+    bool                                                                                   extended_material_ = false;
     bool                                                                                   unsupported_reflection_lobes_ = false;
     bool                                                                                   back_transmission_ = false;
     bool                                                                                   complex_path_transport_ = false;

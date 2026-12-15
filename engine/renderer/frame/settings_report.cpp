@@ -154,6 +154,8 @@ std::string_view fallback_id(FrameFallback fallback) {
             return "light_trial_unavailable";
         case FrameFallback::SplitMaterialTrialUnavailable:
             return "split_material_trial_unavailable";
+        case FrameFallback::SplitMaterialLayoutUnavailable:
+            return "split_material_layout_unavailable";
         case FrameFallback::SplitMaterialStorageUnavailable:
             return "split_material_storage_unavailable";
         case FrameFallback::SecondaryTrialUnavailable:
@@ -300,6 +302,8 @@ void report_capabilities(FrameSettingsReport& report, FramePlan const& plan) {
              {"has_back_transmission", inputs.has_back_transmission},
              {"has_explicit_optical_interfaces", inputs.has_explicit_optical_interfaces},
              {"has_unsupported_reflection_lobes", inputs.has_unsupported_reflection_lobes},
+             {"needs_extended_material", inputs.needs_extended_material},
+             {"compact_material_selected", plan.compact_material},
              {"procedural_sky", inputs.procedural_sky}}
             .dump();
 }

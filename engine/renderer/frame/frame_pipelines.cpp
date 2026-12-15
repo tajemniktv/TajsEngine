@@ -783,6 +783,8 @@ FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path
     lighting_set(primary, visibility_lighting_, "ShadeVisibilityScreenDiffuse.dxil", false, &receiver_visibility_lighting_,
                  "ShadeVisibility.dxil");
     auto trial = primary;
+    trial.pixel = material_shader("ShadeVisibilityCompact.dxil");
+    create_pipeline(trial, compact_lighting_, "Create compact visibility lighting");
     trial.pixel = material_shader("ShadeResolvedMaterial.dxil");
     create_pipeline(trial, resolved_lighting_, "Create split visibility lighting");
     entries_.at(&resolved_lighting_).recipe.instrumented = true;
@@ -923,6 +925,8 @@ FramePipelines::Pipeline& FramePipelines::local_mask_pipeline(FramePlan const& p
 FramePipelines::Pipeline& FramePipelines::lighting_pipeline(FramePlan const& plan, bool visibility, unsigned mask) {
     if (visibility && plan.effective.split_material_trial)
         return resolved_lighting_;
+    if (visibility && plan.compact_material)
+        return compact_lighting_;
     if (plan.effective.shadow_receiver) {
         return (visibility ? receiver_visibility_lighting_ : receiver_raster_lighting_)[mask];
     }

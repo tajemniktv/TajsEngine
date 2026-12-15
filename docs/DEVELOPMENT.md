@@ -205,9 +205,22 @@ With `$exe` set to the Development executable above, isolate the failing layer.
   `& $exe --test '--gtest_filter=RendererVisibilityPipelineGpu.MaterialResolveComparison'`.
   It times the forward control, fused resolve and split trial with the
   same 720p Cornell fixture. Include both material and lighting draws in
-  the split cost. A full material per pixel is deliberately expensive.
-  The trial accepts triangle visibility with one lighting target and no
-  inline local rays, receiver diagnostics or secondary experiment.
+  the split cost. The trial accepts common opaque triangle materials with
+  one lighting target and no inline local rays, receiver diagnostics or
+  secondary experiment. Check the effective plan for fallback.
+
+  For rotating 1080p comparisons set `$env:TAJS_FUSION_EVIDENCE='1'` and run
+  `& $exe --test '--gtest_filter=RendererLightingFrameHardware.FusionComparison'`,
+  then `Remove-Item Env:TAJS_FUSION_EVIDENCE`. Each timing is median/p95
+  milliseconds and sample count. Compare complete frames and inspect the
+  scene-linear errors separately. For offline Navi 10 shader statistics use
+  `python tools/profiling/lighting_isa.py --out .codex/temp/lighting-isa`
+  with a fresh output directory, RGA and DXC on PATH and Python msgpack
+  installed. The register ceiling is an upper bound. Capture counters
+  separately from ordinary timings. For a presented RGP Cache trace,
+  `python tools/profiling/rgp_cache.py profile.rgp --frame 32` summarizes
+  device samples during the longest submission on that frame. See the
+  script for capture options and supported trace format.
   For post-draw normals and motion readback on other outputs, set
   `FrameOptions::capture_guides` before drawing.
 
