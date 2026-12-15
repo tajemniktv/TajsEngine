@@ -146,6 +146,7 @@ uint children(RaySegment ray, uint base, bool tiny, float maximum, bool octant_o
 void near_walk(RaySegment ray, bool tiny, inout Hit hit)
 {
     uint2 stack[16];
+    stack[0] = 0u;
     uint count = 0u;
     uint base = tiny ? 0u : 32u;
     [loop] for (;;)
@@ -155,9 +156,9 @@ void near_walk(RaySegment ray, bool tiny, inout Hit hit)
         uint mask = children(ray, base, tiny, hit.distance, false, 0u, slot, links, inner);
         [loop] for (;;)
         {
-            if (!mask)
+            if (mask == 0u)
             {
-                if (!count) return;
+                if (count == 0u) return;
                 const uint2 old = stack[--count];
                 base = old.x;
                 mask = old.y;
@@ -169,7 +170,7 @@ void near_walk(RaySegment ray, bool tiny, inout Hit hit)
                 }
             }
             mask &= ~(1u << slot);
-            if (mask)
+            if (mask != 0u)
             {
                 if (count == 16u) { hit.id = overflow; return; }
                 stack[count++] = uint2(base, mask);
@@ -189,7 +190,7 @@ void near_walk(RaySegment ray, bool tiny, inout Hit hit)
             else
             {
                 const uint child_link = groups.Load(base + 64u + slot * 4u);
-                if (!(child_link & leaf)) { base = child_link * 32u; break; }
+                if ((child_link & leaf) == 0u) { base = child_link * 32u; break; }
                 first = child_link & 0x1fffffffu;
                 length = 1u + ((child_link >> 29u) & 3u);
             }
@@ -207,6 +208,7 @@ void octant_walk(RaySegment ray, inout Hit hit)
 {
     const uint order = 7u ^ ((ray.direction.x < 0 ? 4u : 0u) | (ray.direction.y < 0 ? 2u : 0u) | uint(ray.direction.z < 0));
     uint2 stack[32];
+    stack[0] = 0u;
     uint count = 0u;
     uint2 work = uint2(0, 0x80000000u);
     [loop] for (;;)
@@ -225,7 +227,7 @@ void octant_walk(RaySegment ray, inout Hit hit)
         uint mask = children(ray, node * 80u, true, hit.distance, true, order, selected, links, inner);
         work = uint2(links.x, (mask & 0xff000000u) | inner);
         uint leaves = mask & 0x00ffffffu;
-        [loop] while (leaves)
+        [loop] while (leaves != 0u)
         {
             const uint index = uint(firstbithigh(leaves));
             leaves &= ~(1u << index);
@@ -233,8 +235,87 @@ void octant_walk(RaySegment ray, inout Hit hit)
         }
         if (work.y < 0x01000000u)
         {
-            if (!count) return;
+            if (count == 0u) return;
             work = stack[--count];
+        }
+    }
+}
+
+// The same eight child bounds, triangle predicate and overflow policy.
+// An octant XOR reverses each signed axis of the spatially assigned slots.
+uint octant_bits(uint mask, uint order)
+{
+    if ((order & 1u) != 0u) mask = ((mask & 0x55u) << 1u) | ((mask & 0xaau) >> 1u);
+    if ((order & 2u) != 0u) mask = ((mask & 0x33u) << 2u) | ((mask & 0xccu) >> 2u);
+    if ((order & 4u) != 0u) mask = ((mask & 0x0fu) << 4u) | (mask >> 4u);
+    return mask;
+}
+
+uint link_at(uint base, uint slot, bool compact)
+{
+    if (!compact) return groups.Load(base + 64u + 4u * slot);
+    const uint4 refs = groups.Load4(base + 64u);
+    const uint code = (refs[2u + (slot >> 2u)] >> ((slot & 3u) * 8u)) & 255u;
+    return (code & 128u) != 0u ? refs.x + (code & 7u) :
+            leaf | ((code >> 5u) << 29u) | (refs.y + (code & 31u));
+}
+
+void native_walk(RaySegment ray, bool ordered, bool batch, bool compact, inout Hit hit)
+{
+    const uint order = ordered ? ((uint(ray.direction.x < 0) << 2u) |
+            (uint(ray.direction.y < 0) << 1u) | uint(ray.direction.z < 0)) : 0u;
+    uint2 stack[16];
+    stack[0] = 0u;
+    uint count = 0u;
+    uint base = compact ? 0u : 32u;
+    [loop] for (;;)
+    {
+        uint unused, inner;
+        uint4 links;
+        uint mask = octant_bits(children(ray, base, false, hit.distance, false, 0u, unused, links, inner), order);
+        if (batch)
+        {
+            uint pending = mask;
+            [loop] while (pending != 0u)
+            {
+                const uint bit = uint(firstbitlow(pending));
+                pending &= pending - 1u;
+                const uint child = link_at(base, bit ^ order, compact);
+                if ((child & leaf) != 0u)
+                {
+                    mask &= ~(1u << bit);
+                    const uint length = 1u + ((child >> 29u) & 3u);
+                    [loop] for (uint j = 0; j < length; ++j)
+                        if (visit(ray, (child & 0x1fffffffu) + j, hit)) return;
+                }
+            }
+        }
+        [loop] for (;;)
+        {
+            if (mask == 0u)
+            {
+                if (count == 0u) return;
+                const uint2 old = stack[--count];
+                base = old.x;
+                mask = old.y;
+            }
+            const uint bit = uint(firstbitlow(mask));
+            mask &= mask - 1u;
+            const uint child = link_at(base, bit ^ order, compact);
+            if (!batch && (child & leaf) != 0u)
+            {
+                const uint length = 1u + ((child >> 29u) & 3u);
+                [loop] for (uint j = 0; j < length; ++j)
+                    if (visit(ray, (child & 0x1fffffffu) + j, hit)) return;
+                continue;
+            }
+            if (mask != 0u)
+            {
+                if (count == 16u) { hit.id = overflow; return; }
+                stack[count++] = uint2(base, mask);
+            }
+            base = child * (compact ? 80u : 32u);
+            break;
         }
     }
 }
@@ -247,6 +328,7 @@ void replay(uint index, uint mode)
     Hit hit = {miss, q.maximum, float2(0)};
     if (mode == 0u) binary_walk(ray, hit);
     else if (mode == 3u) octant_walk(ray, hit);
+    else if (mode >= 4u) native_walk(ray, mode != 5u && mode != 8u, mode >= 5u && mode <= 7u, mode == 7u, hit);
     else near_walk(ray, mode == 2u, hit);
     const uint word = offset + index;
     output_hits[uint2(word % 1024u, word / 1024u)] = uint4(hit.id, asuint(hit.distance), asuint(hit.uv));
@@ -256,3 +338,30 @@ void replay(uint index, uint mode)
 [numthreads(64, 1, 1)] void ValidateLayoutNative(uint3 id : SV_DispatchThreadID) { replay(id.x, 1u); }
 [numthreads(64, 1, 1)] void ValidateLayoutTiny(uint3 id : SV_DispatchThreadID) { replay(id.x, 2u); }
 [numthreads(64, 1, 1)] void ValidateLayoutOctant(uint3 id : SV_DispatchThreadID) { replay(id.x, 3u); }
+
+[numthreads(64, 1, 1)] void ValidateLayoutFixed(uint3 id : SV_DispatchThreadID) { replay(id.x, 8u); }
+[numthreads(64, 1, 1)] void ValidateLayoutDirection(uint3 id : SV_DispatchThreadID) { replay(id.x, 4u); }
+[numthreads(64, 1, 1)] void ValidateLayoutBatch(uint3 id : SV_DispatchThreadID) { replay(id.x, 5u); }
+[numthreads(64, 1, 1)] void ValidateLayoutBoth(uint3 id : SV_DispatchThreadID) { replay(id.x, 6u); }
+[numthreads(64, 1, 1)] void ValidateLayoutCompact(uint3 id : SV_DispatchThreadID) { replay(id.x, 7u); }
+
+RWByteAddressBuffer queue_head : register(u1);
+
+// Include reset and synchronization in the timing. Waves consume adjacent queries.
+[numthreads(1, 1, 1)] void ValidateLayoutReset(uint3 id : SV_DispatchThreadID)
+{
+    queue_head.Store(0u, 0u);
+}
+
+[numthreads(64, 1, 1)] void ValidateLayoutQueue(uint3 id : SV_DispatchThreadID)
+{
+    [loop] for (;;)
+    {
+        uint first = 0u;
+        if (WaveIsFirstLane())
+            queue_head.InterlockedAdd(0u, WaveGetLaneCount(), first);
+        first = WaveReadLaneFirst(first);
+        if (first >= rays) return;
+        replay(first + WaveGetLaneIndex(), 6u);
+    }
+}

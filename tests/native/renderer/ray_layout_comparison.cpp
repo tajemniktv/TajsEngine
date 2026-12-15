@@ -30,10 +30,12 @@ using test::require;
 using Microsoft::WRL::ComPtr;
 using Clock = std::chrono::steady_clock;
 using Bytes = std::span<std::byte const>;
-using Names = std::array<char const*, 5>;
-constexpr Names    layouts{"binary", "native96", "tiny96", "tiny80", "tiny80_octant"};
-constexpr Names    kernels{"Binary", "Native", "Native", "Tiny", "Octant"};
-constexpr unsigned variants = 5, warmups = 5, repetitions = 15, side = 192;
+using Names = std::array<char const*, 12>;
+constexpr Names    layouts{"binary",         "native96",      "tiny96",        "tiny80",         "tiny80_octant", "native96_direction",
+                           "native96_batch", "native96_both", "native80_both", "native96_fixed", "native96_xor",  "native96_queue"};
+constexpr Names    kernels{"Binary", "Native", "Native",  "Tiny",  "Octant",    "Direction",
+                           "Batch",  "Both",   "Compact", "Fixed", "Direction", "Queue"};
+constexpr unsigned variants = layouts.size(), warmups = 5, repetitions = 15, side = 192;
 constexpr unsigned n = side * side, miss = 0xffffffffU;
 static_assert(n % 1024 == 0);
 
@@ -79,6 +81,90 @@ struct NativeGroup {
     std::array<unsigned, 8>                     links;
 };
 static_assert(sizeof(TinyNode) == 80 && sizeof(NativeGroup) == 96);
+
+// Permute only occupied slots. Keep the native count, planes, absolute
+// links and DFS group order. Give low slots to the negative octant.
+std::vector<RayBvhNode> directional(std::span<RayBvhNode const> nodes) {
+    std::vector<RayBvhNode> result(nodes.begin(), nodes.end());
+    require(nodes.size() % 3 == 1, "Expected a single native C8 tree");
+    for (std::size_t base = 1; base < nodes.size(); base += 3) {
+        NativeGroup src;
+        std::memcpy(&src, nodes.data() + base, sizeof(src));
+        NativeGroup dst = src;
+        unsigned    count = src.header >> 24;
+        require(count <= 8, "Invalid C8 count");
+        unsigned remaining = (1U << count) - 1;
+        for (unsigned slot = 0; slot < count; ++slot) {
+            int      best = 2000;
+            unsigned winner = 0;
+            for (unsigned j = 0; j < count; ++j) {
+                if (!(remaining & (1U << j)))
+                    continue;
+                int score = 0;
+                for (unsigned axis = 0; axis < 3; ++axis) {
+                    int center = src.planes[axis * 2][j] + src.planes[axis * 2 + 1][j];
+                    score += (slot & (4U >> axis)) ? -center : center;
+                }
+                if (score < best) {
+                    best = score;
+                    winner = j;
+                }
+            }
+            remaining &= ~(1U << winner);
+            for (unsigned k = 0; k < 6; ++k)
+                dst.planes[k][slot] = src.planes[k][winner];
+            dst.links[slot] = src.links[winner];
+        }
+        std::memcpy(result.data() + base, &dst, sizeof(dst));
+    }
+    return result;
+}
+
+// Native topology and four-triangle leaves. Sibling groups and their leaf
+// spans become contiguous, allowing two bases and eight one-byte offsets.
+struct CompactGroup {
+    XMFLOAT3                                    origin;
+    unsigned                                    header;
+    std::array<std::array<unsigned char, 8>, 6> planes;
+    unsigned                                    child, triangle;
+    std::array<unsigned char, 8>                links;
+};
+static_assert(sizeof(CompactGroup) == 80);
+struct CompactTree {
+    std::vector<CompactGroup> nodes;
+    std::vector<Triangle>     triangles;
+};
+CompactTree compact_native(std::span<RayBvhNode const> nodes, std::span<Triangle const> triangles) {
+    CompactTree           out;
+    std::vector<unsigned> pending{1};
+    out.nodes.reserve(nodes.size() / 3);
+    out.triangles.reserve(triangles.size());
+    pending.reserve(nodes.size() / 3);
+    for (unsigned i = 0; i < pending.size(); ++i) {
+        require(pending[i] + 2 < nodes.size() && pending.size() <= nodes.size() / 3, "Invalid C8 child");
+        NativeGroup src;
+        std::memcpy(&src, nodes.data() + pending[i], sizeof(src));
+        CompactGroup dst{
+            src.origin, src.header, src.planes, static_cast<unsigned>(pending.size()), static_cast<unsigned>(out.triangles.size()), {}};
+        for (unsigned j = 0; j < (src.header >> 24); ++j) {
+            auto link = src.links[j];
+            if (link & ray_bvh_leaf_flag) {
+                unsigned first = link & 0x1fffffffU;
+                unsigned length = 1 + ((link >> 29) & 3U);
+                require(first + length <= triangles.size(), "Invalid C8 span");
+                dst.links[j] = static_cast<unsigned char>(((length - 1) << 5) | (out.triangles.size() - dst.triangle));
+                auto span = triangles.subspan(first, length);
+                out.triangles.insert(out.triangles.end(), span.begin(), span.end());
+            } else {
+                dst.links[j] = static_cast<unsigned char>(128U | (pending.size() - dst.child));
+                pending.push_back(link);
+            }
+        }
+        out.nodes.push_back(dst);
+    }
+    require(out.nodes.size() * 3 + 1 == nodes.size() && out.triangles.size() == triangles.size(), "Incomplete C8 conversion");
+    return out;
+}
 
 struct Fixture {
     std::shared_ptr<assets::MeshAsset> mesh = std::make_shared<assets::MeshAsset>();
@@ -177,7 +263,7 @@ std::vector<RayBvhNode> transpose(Fixture const& f, RayBvhNode root) {
 }
 
 ComPtr<ID3D12RootSignature> make_root(graphics::Device& device) {
-    std::array<D3D12_ROOT_PARAMETER, 6> parameters{};
+    std::array<D3D12_ROOT_PARAMETER, 7> parameters{};
     constexpr std::array<unsigned, 4>   registers{4, 5, 6, 117};
     for (unsigned i = 0; i < 4; ++i) {
         parameters[i].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
@@ -191,7 +277,9 @@ ComPtr<ID3D12RootSignature> make_root(graphics::Device& device) {
     parameters[5].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
     parameters[5].DescriptorTable = {1, &range};
     D3D12_ROOT_SIGNATURE_DESC desc{};
-    desc.NumParameters = 6;
+    parameters[6].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
+    parameters[6].Descriptor.ShaderRegister = 1;
+    desc.NumParameters = 7;
     desc.pParameters = parameters.data();
     ComPtr<ID3DBlob> serialized, error;
     graphics::check(D3D12SerializeRootSignature(&desc, D3D_ROOT_SIGNATURE_VERSION_1, &serialized, &error), "Serialize replay root");
@@ -227,15 +315,20 @@ Result replay(graphics::Device& device, ID3D12RootSignature& root, std::array<Pi
     view.Format = DXGI_FORMAT_R32G32B32A32_UINT;
     view.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
     device.native().CreateUnorderedAccessView(output.Get(), nullptr, &view, heap.cpu(0));
+    auto counter = graphics::create_buffer(device.native(), 4, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON, L"Ray queue",
+                                           graphics::MemorySubsystem::General, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
     graphics::GpuTimestamps timer(device, 2U * repetitions * variants - 1U);
+    auto const              reset = test::compute_pipeline(device, root, test::shader_assets() / "ValidateLayoutReset.dxil");
     auto&                   list = device.begin();
     auto*                   raw = heap.native();
     list.SetDescriptorHeaps(1, &raw);
     list.SetComputeRootSignature(&root);
     list.SetComputeRootShaderResourceView(0, rays[0]->GetGPUVirtualAddress());
     list.SetComputeRootDescriptorTable(5, heap.gpu(0));
+    graphics::Device::transition(list, *counter.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    list.SetComputeRootUnorderedAccessView(6, counter->GetGPUVirtualAddress());
     D3D12_RESOURCE_BARRIER const barrier{
-        .Type = D3D12_RESOURCE_BARRIER_TYPE_UAV, .Flags = D3D12_RESOURCE_BARRIER_FLAG_NONE, .UAV = {.pResource = output.Get()}};
+        .Type = D3D12_RESOURCE_BARRIER_TYPE_UAV, .Flags = D3D12_RESOURCE_BARRIER_FLAG_NONE, .UAV = {.pResource = nullptr}};
     unsigned slot = 0;
     for (unsigned round = 0; round < (measure ? warmups + repetitions : 1U); ++round) {
         for (unsigned i = 0; i < variants; ++i) {
@@ -249,7 +342,14 @@ Result replay(graphics::Device& device, ID3D12RootSignature& root, std::array<Pi
             list.SetComputeRoot32BitConstants(4, 4, constants, 0);
             if (round >= warmups)
                 timer.stamp(list, slot++);
-            list.Dispatch(n / 64U, 1, 1);
+            if (std::string_view(kernels[v]) == "Queue") {
+                list.SetPipelineState(reset.Get());
+                list.Dispatch(1, 1, 1);
+                list.ResourceBarrier(1, &barrier);
+                list.SetPipelineState(p.shader.Get());
+                list.Dispatch(128, 1, 1);
+            } else
+                list.Dispatch(n / 64U, 1, 1);
             if (round >= warmups)
                 timer.stamp(list, slot++);
             list.ResourceBarrier(1, &barrier);
@@ -398,6 +498,8 @@ TEST(RendererRayLayoutHardware, GodotBallControl) {
         device.diagnostics_status().gpu_validation) {
         GTEST_SKIP() << "Layout comparison requires GPU timestamps without GPU validation instrumentation.";
     }
+    if (!device.capabilities().wave_operations)
+        GTEST_SKIP() << "Persistent wave queue requires wave intrinsics.";
     auto const luid = device.native().GetAdapterLuid();
     std::cout << std::format(
         "LUID={:08x}{:08x} API validation={} TinyBVH 1.9.2 binned portable, one normalized BLAS, double-sided vertices ABC, 48 B/triangle, alpha=(source%13!=0||u+v<0.6)\n",
@@ -447,18 +549,42 @@ TEST(RendererRayLayoutHardware, GodotBallControl) {
     for (unsigned i = 0; i < f.order.size(); ++i)
         ordered[i] = source.at(f.order[i]);
     std::cout << "CPU triangle reorder ms for both streams " << elapsed(start) << '\n';
+    start = Clock::now();
+    auto const reordered = directional(packed.nodes);
+    auto const reorder_ms = elapsed(start);
+    start = Clock::now();
+    auto const compact = compact_native(reordered, triangles);
+    auto const compact_ms = elapsed(start);
+    start = Clock::now();
+    auto const moved_order = directional(updated.nodes);
+    auto const moved_ms = elapsed(start);
+    start = Clock::now();
+    std::vector<Triangle> moved_stream;
+    moved_stream.reserve(refit->triangles().size());
+    for (auto const& t : refit->triangles())
+        moved_stream.push_back({t.a, t.source_triangle, t.b, t.normal_a, t.c, t.normal_b});
+    auto const repacked = compact_native(moved_order, moved_stream);
+    auto const compact_update_ms = elapsed(start);
+    ASSERT_EQ(compact.nodes.size(), repacked.nodes.size());
+    std::cout << std::format("Extra CPU ms order={} compact={} refit_order={} refit_stream_compact={}\n", reorder_ms, compact_ms, moved_ms,
+                             compact_update_ms);
     auto const                     root = make_root(device);
     std::array<Pipeline, variants> pipelines{};
     auto const                     as_bytes = [](auto const& data) -> Bytes { return std::as_bytes(std::span(data)); };
-    std::array<Bytes, variants>    nodes{std::as_bytes(blas->nodes()), as_bytes(packed.nodes), as_bytes(tiny96), as_bytes(f.nodes),
-                                         as_bytes(f.nodes)};
-    constexpr auto                 state = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+    std::array<Bytes, variants>    nodes{
+        std::as_bytes(blas->nodes()), as_bytes(packed.nodes), as_bytes(tiny96),    as_bytes(f.nodes),       as_bytes(f.nodes),
+        as_bytes(reordered),          as_bytes(packed.nodes), as_bytes(reordered), as_bytes(compact.nodes), as_bytes(packed.nodes),
+        as_bytes(packed.nodes),       as_bytes(reordered)};
+    constexpr auto state = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
     for (unsigned v = 0; v < variants; ++v) {
         auto const file = test::shader_assets() / std::format("ValidateLayout{}.dxil", kernels[v]);
         auto const shader = graphics::load_shader(file);
         auto&      p = pipelines[v];
         p.shader = test::compute_pipeline(device, *root.Get(), file);
-        auto const                                  data = v >= 2 ? as_bytes(ordered) : as_bytes(triangles);
+        std::string_view const                      layout = layouts[v];
+        auto const                                  data = layout == "native80_both"    ? as_bytes(compact.triangles)
+                                                           : layout.starts_with("tiny") ? as_bytes(ordered)
+                                                                                        : as_bytes(triangles);
         std::array<graphics::StaticBufferUpload, 2> uploads{
             {{nodes[v], state, L"Matched nodes"}, {data, state, L"Matched triangle stream"}}};
         device.wait_idle();

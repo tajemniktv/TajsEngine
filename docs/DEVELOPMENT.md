@@ -405,6 +405,23 @@ reported source digests and binary-oracle agreement for every ray set before
 using timings. This isolates layout and topology effects. The separate
 full-scene comparison includes material evaluation and frame costs.
 
+The native layout trials retain the original compressed tree and leaf
+membership. Fixed order drops the nearest-child search. XOR reverses
+axis bits according to ray direction. Direction also assigns child slots
+spatially at pack time. Batch visits intersected leaves before descending
+into inner nodes. Both combines direction and batching. Compare native80
+against native96 with both enabled to include compact link decoding.
+The compact arm reorders sibling groups and triangle spans and reports
+its conversion cost separately.
+
+The queue arm runs the same combined walk with 128 persistent groups.
+Waves claim adjacent ray indices with one atomic operation. Its interval
+includes queue reset and the UAV barrier. The comparison needs wave
+intrinsics. Check primary, diffuse and bounded shadow results separately.
+Any-hit checks compare occlusion. Closest-hit checks compare source
+triangle, distance and barycentrics. A faster isolated query is only a
+candidate until frame and geometry update measurements support it.
+
 ### Lighting frame comparisons
 
 Run the incremental cost sweep with
@@ -421,7 +438,9 @@ spread against spread-lists to include the cost of constructing receiver
 lists. The camera pair changes perspective coverage with fixed emitters.
 The range pair changes light-to-surface distance at fixed framing and
 fixed 8 m influence radius. Directional lights have no finite distance.
-Compare hard against filtered for map sampling cost. Only the first
+Compare hard, filtered and contact-hardening rows for map sampling cost.
+Contact hardening applies to the primary directional map. Local maps use
+the filtered sampler for both non-hard methods. Only the first
 directional row has a separate visibility pass. Additional map lookups and
 any inline ray fallback are included in lighting. The blocker mask has
 its own timestamp when admitted.

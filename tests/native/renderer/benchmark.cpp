@@ -405,10 +405,11 @@ TEST(RendererBenchmarkHardware, LightScaling) {
                                             : "directional"},
                     {"count", count},
                     {"variant", variant},
-                    {"technique", technique == Technique::Off        ? "off"
-                                  : technique == Technique::Hard     ? "hard"
-                                  : technique == Technique::Filtered ? "filtered"
-                                                                     : "ray"},
+                    {"technique", technique == Technique::Off                ? "off"
+                                  : technique == Technique::Hard             ? "hard"
+                                  : technique == Technique::Filtered         ? "filtered"
+                                  : technique == Technique::ContactHardening ? "contact"
+                                                                             : "ray"},
                     {"first_maps", first_maps},
                     {"inline_rays", view.frame_plan().inline_local_shadows()},
                     {"executed_mask", view.frame_plan().executes(Stage::LocalShadowMask)},
@@ -446,11 +447,11 @@ TEST(RendererBenchmarkHardware, LightScaling) {
                 run(kind, 32, variant);
         }
         for (auto camera : {"camera-near", "camera-far"})
-            for (auto mode : {Technique::Off, Technique::Filtered, Technique::RayTraced})
+            for (auto mode : {Technique::Off, Technique::Filtered, Technique::ContactHardening, Technique::RayTraced})
                 run(kind, 8, camera, mode, true);
         for (auto count : {1U, 2U, 4U, 8U, 16U, 32U, 64U}) {
             auto const off = run(kind, count, "static", Technique::Off, true);
-            for (auto technique : {Technique::Hard, Technique::Filtered, Technique::RayTraced}) {
+            for (auto technique : {Technique::Hard, Technique::Filtered, Technique::ContactHardening, Technique::RayTraced}) {
                 run(kind, count, "static", technique, true);
                 if (count == 1) {
                     run(kind, count, "moving", technique, true);
