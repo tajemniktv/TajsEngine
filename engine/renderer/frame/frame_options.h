@@ -18,7 +18,7 @@ enum class DepthPrediction { Off, Enabled, Measure };
 using Technique = scene::ShadowMethod;
 
 [[nodiscard]] constexpr bool traces_shadows(Technique technique) {
-    return technique == Technique::RayTraced || technique == Technique::Hybrid;
+    return technique == Technique::RayTraced || technique == Technique::NearRaysFarMaps;
 }
 
 [[nodiscard]] constexpr bool maps_shadows(Technique technique) { return technique != Technique::Off && technique != Technique::RayTraced; }
@@ -140,7 +140,7 @@ struct FrameOptions {
     float                                ao_intensity = 2.4F;
     float                                reflection_range = 28;
     float                                shadow_filter_scale = 1;
-    float                                hybrid_shadow_distance_m = scene::RenderSettings::default_hybrid_shadow_distance_m;
+    float                                shadow_ray_distance_m = scene::RenderSettings::default_shadow_ray_distance_m;
     bool                                 paged_local_shadows = false;
     bool                                 gpu_frustum_culling = true;
     bool                                 gpu_occlusion_culling = false;
@@ -199,6 +199,10 @@ struct FrameOptions {
     bool transmission = true;
     bool participating_media = true;
 
+    // Project intent is immutable diagnostic context. Only the projected
+    // request and its resolved products participate in execution and history.
+    std::optional<scene::RenderSettings> intent{};
+
     // Disabled terms are bits in frame_data.composable_controls. Bits 2..7
     // are reserved for per-pass controls and do not belong in history keys.
     [[nodiscard]] constexpr unsigned contribution_mask() const {
@@ -213,7 +217,7 @@ struct FrameOptions {
     [[nodiscard]] constexpr bool has_reflections() const { return scene::uses_scene_reflections(specular_indirect); }
     [[nodiscard]] constexpr bool separate_reflection_source() const {
         return !surface_emission && needs_specular_response() &&
-               (specular_indirect == scene::SpecularIndirect::ScreenSpace || specular_indirect == scene::SpecularIndirect::Hybrid);
+               (specular_indirect == scene::SpecularIndirect::ScreenSpace || specular_indirect == scene::SpecularIndirect::ScreenThenRays);
     }
     [[nodiscard]] constexpr bool uses_probes() const { return scene::uses_diffuse_probes(diffuse_indirect); }
     [[nodiscard]] constexpr bool uses_screen_diffuse() const { return scene::uses_screen_diffuse(diffuse_indirect); }
@@ -240,9 +244,9 @@ struct FrameOptions {
            !options.software_primary && (options.gpu_frustum_culling || options.gpu_occlusion_culling);
 }
 
-// Hybrid resolves both providers at the same reconstructed primary surface.
+// The ray-to-map blend resolves both providers at the same reconstructed primary surface.
 [[nodiscard]] constexpr bool uses_primary_visibility_pass(FrameOptions const& options) {
-    return options.software_primary || options.technique == Technique::Hybrid;
+    return options.software_primary || options.technique == Technique::NearRaysFarMaps;
 }
 
 inline constexpr std::array fsr_quality_labels{L"Off", L"Native AA", L"Quality", L"Balanced", L"Performance", L"Ultra performance"};
@@ -317,8 +321,8 @@ inline constexpr std::array techniques{
     ShadowTechnique{.label = L"Filtered shadows", .file_stem = L"filtered", .shader_file = "FilteredVisibility.dxil"},
     ShadowTechnique{.label = L"Contact-hardening shadows", .file_stem = L"soft", .shader_file = "SoftVisibility.dxil"},
     ShadowTechnique{.label = L"Software ray-traced shadows", .file_stem = L"ray", .shader_file = "RayVisibility.dxil"},
-    ShadowTechnique{.label = L"Shadows off", .file_stem = L"off", .shader_file = nullptr},
-    ShadowTechnique{.label = L"Hybrid shadows", .file_stem = L"hybrid", .shader_file = nullptr}};
+    ShadowTechnique{.label = L"Near rays → filtered maps", .file_stem = L"near_rays_far_maps", .shader_file = nullptr},
+    ShadowTechnique{.label = L"Shadows off", .file_stem = L"off", .shader_file = nullptr}};
 
 struct PassOutput {
     wchar_t const* label;

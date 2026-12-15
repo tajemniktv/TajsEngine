@@ -37,7 +37,7 @@ public cbuffer Frame : register(b0)
     public float4 sky_night_controls; // Twilight weight, star intensity, procedural sky, night exposure scale
     public float4 aerial_controls; // strength, Rayleigh density, Mie density, reference altitude in meters
     public float4 height_fog_controls; // extinction per meter, base height, scale height, distance cap
-    public float4 hybrid_shadow_controls; // world camera forward, full map depth in meters (zero outside hybrid)
+    public float4 shadow_blend_controls; // world camera forward, full map depth in meters (zero outside the depth blend)
     public uint4 local_shadow_deferred[16]; // 2048 local atlas slices, one bit each
     public uint4 local_shadow_missing[16]; // no admitted map or ray replacement
     public float4 sky_medium; // Mie g, ozone, multiple scattering, solar altitude sine
@@ -53,13 +53,13 @@ public float shadow_ray_weight(float3 world, uint trace_shadows)
     {
         return 0.0;
     }
-    const float end = hybrid_shadow_controls.w;
+    const float end = shadow_blend_controls.w;
     if (end <= 0.0)
     {
         return 1.0;
     }
     // View depth keeps the transition planar, including for orthographic cameras.
-    const float depth = dot(world - camera_position.xyz, hybrid_shadow_controls.xyz);
+    const float depth = dot(world - camera_position.xyz, shadow_blend_controls.xyz);
     return 1.0 - smoothstep(0.8 * end, end, depth);
 }
 

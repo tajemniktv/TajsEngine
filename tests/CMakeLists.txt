@@ -75,7 +75,7 @@ add_library(tajs_native_tests OBJECT
     native/renderer/deformation_motion.cpp
     native/renderer/direct_light_comparison.cpp
     native/renderer/adaptive_reflections.cpp
-    native/renderer/hybrid_frame.cpp
+    native/renderer/lighting_frame.cpp
     native/renderer/receiver_lights.cpp
     native/renderer/secondary_lighting.cpp
     native/renderer/material_coverage.cpp
@@ -86,7 +86,7 @@ add_library(tajs_native_tests OBJECT
     native/renderer/geometry_comparison.cpp
     native/renderer/particle_instances.cpp
     native/renderer/gpu_bvh.cpp
-    native/renderer/hybrid_route.cpp
+    native/renderer/indirect_route.cpp
     native/renderer/hdr_assets.cpp
     native/renderer/image_based_environment.cpp
     native/renderer/light_tree.cpp

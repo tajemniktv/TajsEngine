@@ -156,13 +156,13 @@ void check_render() {
                scene::render_setting_is_default(settings, index_of("ao_radius_m")),
            "Reset restores the shipped value and clears the reset affordance.");
 
-    scene::edit_render_setting(settings, "shadow_method", "hybrid");
+    scene::edit_render_setting(settings, "shadow_method", "near_rays_far_maps");
     scene::edit_render_setting(settings, "terrain_cell_proxies", "true");
-    scene::edit_render_setting(settings, "hybrid_shadow_distance_m", "725 cm");
+    scene::edit_render_setting(settings, "shadow_ray_distance_m", "725 cm");
     scene::edit_render_setting(settings, "paged_local_shadows", "true");
     scene::edit_render_setting(settings, "ray_geometry_mode", "split_deformations");
     expect(settings.gpu_shadow_culling && scene::render_setting_inactive_reason(settings, "gpu_shadow_culling").empty(),
-           "Map culling starts enabled with hybrid lighting.");
+           "Map culling starts enabled with depth-blended lighting.");
     scene::edit_render_setting(settings, "primary_visibility", "software_ray");
     expect(scene::render_setting_inactive_reason(settings, "wave_culling").empty(),
            "Lights can use GPU compaction independently of the camera.");
@@ -182,6 +182,7 @@ void check_render() {
     scene::edit_render_setting(settings, "path_sample_limit", "20000");
     scene::edit_render_setting(settings, "path_max_bounces", "24");
     scene::edit_render_setting(settings, "path_samples_per_frame", "0.25");
+    scene::edit_render_setting(settings, "path_adaptive_budget", "true");
     scene::edit_render_setting(settings, "path_phase_target_ms", "4.5");
     scene::edit_render_setting(settings, "path_denoise", "true");
     scene::edit_render_setting(settings, "path_continuous", "true");
@@ -196,8 +197,8 @@ void check_render() {
     expect(frame.mesh_light_sampling && frame.spectral_absorption &&
                frame.direct_light_sampling == scene::DirectLightSampling::ReservoirReuse,
            "Opt-in path estimators must survive project serialization.");
-    expect(frame.technique == renderer::Technique::Hybrid && frame.hybrid_shadow_distance_m == 7.25F && frame.paged_local_shadows,
-           "Hybrid shadows must preserve view depth in meters across a settings round trip.");
+    expect(frame.technique == renderer::Technique::NearRaysFarMaps && frame.shadow_ray_distance_m == 7.25F && frame.paged_local_shadows,
+           "Near rays → filtered maps must preserve view depth in meters across a settings round trip.");
     expect(frame.path_phase_target_ms == 4.5F, "Interactive GPU time target was lost on reopening.");
     expect(frame.path_transport && frame.software_primary && frame.reference_samples == 20000 && frame.reference_bounces == 24 &&
                frame.reference_samples_per_frame == 0.25F && frame.reference_denoise && frame.continuous_reference &&
@@ -236,7 +237,7 @@ void write_text(std::filesystem::path const& path, std::string const& text) {
 void check_render_pipeline_settings(std::filesystem::path const& root) {
     scene::ProjectRenderSettings settings{
         .values = scene::decode_render_settings(
-            R"({"primary_visibility":"visibility_buffer","gpu_occlusion_culling":true,"reconstruction_method":"fsr","fsr_quality":"balanced","fsr_fallback":"taa","fsr_sharpness":0.75,"frame_generation":true,"descriptor_binding":"bounded"})")};
+            R"({"primary_visibility":"visibility_buffer","gpu_occlusion_culling":true,"reconstruction_enabled":true,"reconstruction_method":"fsr","fsr_quality":"balanced","fsr_fallback":"taa","fsr_sharpness":0.75,"frame_generation":true,"descriptor_binding":"bounded"})")};
     auto const frame = renderer::frame_options(settings.values);
     expect(frame.visibility_buffer && frame.gpu_occlusion_culling && frame.fsr_quality == 3U && frame.fsr_sharpness == 0.75F &&
                frame.temporal_antialiasing && frame.frame_generation,
@@ -256,7 +257,8 @@ void check_render_pipeline_settings(std::filesystem::path const& root) {
         EXPECT_TRUE(scene::edit_render_setting(reset, key, std::nullopt));
         EXPECT_TRUE(nlohmann::json::parse(scene::encode_render_settings(reset)).at(key).get<bool>());
     }
-    EXPECT_TRUE(scene::edit_render_setting(settings.values, "specular_indirect", "off"));
+    EXPECT_TRUE(scene::edit_render_setting(settings.values, "specular_indirect", "screen_then_rays"));
+    EXPECT_TRUE(scene::edit_render_setting(settings.values, "specular_indirect_enabled", "false"));
     auto const path = root / "pipeline" / assets::asset_id_string(assets::new_asset_id()) / "Pipeline.tproject";
     scene::create_native_project(path, "Pipeline settings");
     scene::NativeProject project(path);
@@ -275,7 +277,8 @@ void check_render_pipeline_settings(std::filesystem::path const& root) {
 
     for (auto key : switches)
         EXPECT_EQ(json.at("render_settings").at(key), false);
-    EXPECT_EQ(json.at("render_settings").at("specular_indirect"), "off");
+    EXPECT_EQ(json.at("render_settings").at("specular_indirect_enabled"), false);
+    EXPECT_EQ(json.at("render_settings").at("specular_indirect"), "screen_then_rays");
     expect(json.at("render_settings").at("direct_light_sampling") == "spatial_reservoir",
            "Spatial reservoir must use its stable project name.");
     auto restored = reopened.descriptor().render_settings.values;
@@ -292,8 +295,8 @@ void check_render_pipeline_settings(std::filesystem::path const& root) {
         std::pair{"fsr_quality", "off"},
         std::pair{"fsr_fallback", "fsr"},
         std::pair{"descriptor_binding", "bindless"},
-        std::pair{"hybrid_shadow_distance_m", "0 m"},
-        std::pair{"hybrid_shadow_distance_m", "1001 m"},
+        std::pair{"shadow_ray_distance_m", "0 m"},
+        std::pair{"shadow_ray_distance_m", "1001 m"},
         std::pair{"fsr_sharpness", "-0.01"},
         std::pair{"fsr_sharpness", "1.01"},
         std::pair{"fsr_sharpness", "nan"},
@@ -409,8 +412,34 @@ TEST(SettingsTypedScopes, Contracts) {
     check_diagnostics(root);
 }
 
+TEST(SettingsTypedScopes, RendererSwitchesOwnEnablement) {
+    auto const schema = scene::render_setting_schema();
+    for (auto const& setting : schema) {
+        SCOPED_TRACE(setting.key);
+        if (!setting.choice_labels.empty())
+            EXPECT_EQ(setting.choice_labels.size(), std::get<core::SettingChoices>(setting.constraint).size());
+        auto parent = setting.enable_key;
+        for (size_t depth = 0; !parent.empty(); ++depth) {
+            ASSERT_LT(depth, schema.size());
+            auto const gate = std::ranges::find(schema, parent, &scene::RenderSettingDefinition::key);
+            ASSERT_NE(gate, schema.end());
+            EXPECT_TRUE(std::holds_alternative<bool>(gate->default_value));
+            parent = gate->enable_key;
+        }
+    }
+    for (auto key : {"shadow_method", "diffuse_indirect", "specular_indirect", "reconstruction_method"}) {
+        SCOPED_TRACE(key);
+        scene::RenderSettings settings;
+        for (auto value : {"off", "none", "hybrid", "coordinated"})
+            EXPECT_THROW(scene::edit_render_setting(settings, key, value), std::invalid_argument);
+        EXPECT_EQ(settings, scene::RenderSettings{});
+    }
+    EXPECT_THROW(scene::decode_render_settings(R"({"hybrid_shadow_distance_m":12})"), std::invalid_argument);
+}
+
 TEST(SettingsTypedScopes, LightingContributionEligibility) {
-    auto settings = scene::decode_render_settings(R"({"specular_indirect":"off","shadow_method":"ray_traced","ao_method":"ray_traced"})");
+    auto settings =
+        scene::decode_render_settings(R"({"specular_indirect_enabled":false,"shadow_method":"ray_traced","ao_method":"ray_traced"})");
     auto const active = [&](std::string_view key) { return scene::render_setting_inactive_reason(settings, key).empty(); };
     EXPECT_FALSE(active("reflection_range_m"));
     EXPECT_TRUE(settings.final_uses_rays());
@@ -427,8 +456,15 @@ TEST(SettingsTypedScopes, LightingContributionEligibility) {
     settings.direct_specular = true;
     EXPECT_TRUE(active("shadow_method"));
     settings.lighting_transport = scene::LightingTransport::Path;
-    for (auto key : {"shadow_method", "specular_indirect", "diffuse_indirect", "visible_background", "environment_lighting",
-                     "surface_emission", "direct_diffuse", "direct_specular", "transmission", "participating_media"}) {
+    for (auto key : {"shadow_method", "specular_indirect", "diffuse_indirect"})
+        EXPECT_FALSE(active(key));
+    EXPECT_TRUE(scene::render_setting_inactive_reason(settings, "specular_indirect").starts_with("Enable "));
+    settings.specular_indirect_enabled = true;
+    EXPECT_TRUE(scene::render_setting_inactive_reason(settings, "specular_indirect").starts_with("Path transport"));
+    settings.specular_indirect_enabled = false;
+    for (auto key :
+         {"shadows_enabled", "specular_indirect_enabled", "diffuse_indirect_enabled", "visible_background", "environment_lighting",
+          "surface_emission", "direct_diffuse", "direct_specular", "transmission", "participating_media"}) {
         SCOPED_TRACE(key);
         EXPECT_TRUE(active(key));
     }

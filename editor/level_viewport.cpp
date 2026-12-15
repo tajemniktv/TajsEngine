@@ -13,6 +13,12 @@ namespace {
 bool terrain_proxies(renderer::FrameOptions const& frame) {
     return frame.terrain_cell_proxies && !renderer::frame_uses_path_transport(frame);
 }
+
+bool same_publication_inputs(renderer::FrameOptions const& frame, renderer::FrameOptions const& previous) {
+    return terrain_proxies(frame) == terrain_proxies(previous) &&
+           renderer::frame_needs_ray_scene(frame) == renderer::frame_needs_ray_scene(previous) &&
+           (renderer::mip_upload_budget(frame) != 0U) == (renderer::mip_upload_budget(previous) != 0U);
+}
 } // namespace
 
 scene::Camera frame_level_bounds(scene::Bounds const& bounds) {
@@ -34,6 +40,35 @@ scene::Camera frame_level_bounds(scene::Bounds const& bounds) {
         XMStoreFloat3(&camera.position, center);
     }
     return camera;
+}
+
+bool LevelViewport::needs_new_view(renderer::FrameOptions const& frame) const {
+    // Ray layout is fixed at creation. Defer replacing a raster-only view
+    // until a consumer actually requests that layout, including Reference.
+    return !renderer_ || frame_.descriptor_binding != frame.descriptor_binding ||
+           (renderer::frame_needs_ray_scene(frame) &&
+            (renderer_->ray_geometry_mode != frame.ray_geometry_mode || renderer_->ray_build != frame.ray_build));
+}
+
+void LevelViewport::update_settings(scene::SceneDocument const& document, SceneDocumentViewState& view, renderer::FrameOptions frame,
+                                    scene::CameraClipping clipping) {
+    frame.output = view.render_output();
+    bool const clip_changed =
+        clipping.near_distance_m != view.camera_clipping.near_distance_m || clipping.far_distance_m != view.camera_clipping.far_distance_m;
+    view.camera_clipping = clipping;
+    if (publication_pending_)
+        return;
+    if (failed_ || needs_new_view(frame) || !same_publication_inputs(frame, frame_) ||
+        (clip_changed && view.preview_camera &&
+         (!document.has<scene::CameraComponent>(view.preview_camera) ||
+          document.get<scene::CameraComponent>(view.preview_camera).inherit_clipping))) {
+        invalidate_publication();
+        return;
+    }
+    // Keep scene identity, drag previews and camera motion intact. The renderer
+    // checks effective lighting and path inputs on the next recorded frame.
+    frame_ = frame;
+    dirty_ = true;
 }
 
 void LevelViewport::refresh(scene::SceneDocument const& document, assets::AssetDatabase const& database, SceneDocumentViewState& view,
@@ -61,12 +96,8 @@ void LevelViewport::refresh(scene::SceneDocument const& document, assets::AssetD
     }
     bool const                  camera_cut = world.camera_entity != world_.camera_entity;
     std::shared_ptr<RenderView> replacement;
-    if (!renderer_ || frame_.descriptor_binding != frame.descriptor_binding || frame_.ray_geometry_mode != frame.ray_geometry_mode ||
-        frame_.ray_build != frame.ray_build) {
-        replacement = std::make_shared<RenderView>();
-        replacement->resources = resources;
-        replacement->shaders = shaders;
-    }
+    if (needs_new_view(frame))
+        replacement = std::make_shared<RenderView>(frame, resources, shaders);
     publish(std::move(staged), std::move(world), frame, std::move(replacement));
     frame_ = frame;
     if (failed_ || camera_cut) {
@@ -101,7 +132,10 @@ void LevelViewport::stage(scene::SceneDocument const& document, assets::AssetDat
     if (!world.camera_entity) {
         world.camera = view.camera;
     }
-    publish(std::move(staged), std::move(world), frame);
+    std::shared_ptr<RenderView> replacement;
+    if (renderer_ && needs_new_view(frame))
+        replacement = std::make_shared<RenderView>(frame, renderer_->resources, renderer_->shaders);
+    publish(std::move(staged), std::move(world), frame, std::move(replacement));
 }
 
 void LevelViewport::sync_sky_clock(scene::SceneDocument const& document, assets::AssetDatabase const& database) {
@@ -277,8 +311,7 @@ void LevelViewport::set_output(scene::SceneDocument const& document, assets::Ass
     }
     auto frame = frame_;
     frame.output = selected_output;
-    if (renderer::frame_needs_ray_scene(frame) != renderer::frame_needs_ray_scene(frame_) ||
-        terrain_proxies(frame) != terrain_proxies(frame_)) {
+    if (!same_publication_inputs(frame, frame_)) {
         stage(document, database, view, frame);
     }
     frame_ = frame;
@@ -345,7 +378,7 @@ void LevelViewport::Request::prepare(SIZE size, ViewportWork& work, renderer::Re
     if (!target->renderer) {
         target->renderer =
             std::make_unique<renderer::Renderer>(target->resources->device(), target->shaders, target->resources, frame.descriptor_binding,
-                                                 renderer::RendererLifetime::SubmissionOwned, frame.ray_geometry_mode, frame.ray_build);
+                                                 renderer::RendererLifetime::SubmissionOwned, target->ray_geometry_mode, target->ray_build);
     }
     auto& gpu = *target->renderer;
     target->id = gpu.diagnostics_id();

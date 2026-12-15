@@ -330,7 +330,7 @@ Options parse_options(int argc, wchar_t** argv) {
             } else {
                 auto const technique = std::ranges::find_if(techniques, [&](auto const& item) { return value == item.file_stem; });
                 if (technique == techniques.end()) {
-                    throw std::runtime_error("Expected hard, filtered, soft, ray, off or hybrid after --technique.");
+                    throw std::runtime_error("Expected hard, filtered, soft, ray, off or near_rays_far_maps after --technique.");
                 }
                 repeated_selector = repeated_selector || capture.technique.has_value();
                 capture.technique = static_cast<Technique>(technique - techniques.begin());
@@ -350,7 +350,7 @@ Options parse_options(int argc, wchar_t** argv) {
     if (auto const& receiver = capture.shadow_receiver) {
         if (repeated_selector || capture.output != Output::Lighting || !capture.technique || capture.technique == Technique::Off ||
             capture.report_path.empty()) {
-            throw std::runtime_error("--shadow-receiver requires --output lighting, --technique hard|filtered|soft|ray|hybrid "
+            throw std::runtime_error("--shadow-receiver requires --output lighting, --technique hard|filtered|soft|ray|near_rays_far_maps "
                                      "and --capture-report FILE exactly once each.");
         }
         if (capture.path_samples || capture.indirect_debug != IndirectDebug::None || capture.all_scenes || !capture.camera_route.empty()) {
@@ -394,7 +394,7 @@ void write_usage() {
     std::cout
         << "TajsEngine [--open FILE] [--capture-dir DIRECTORY] [--capture-report FILE] [--all-scenes] [--validate] [--no-ao] [--no-gpu-culling] [--reflections] [--timings] [--linear] [--path-samples COUNT [--path-bounces COUNT]] [--size WIDTHxHEIGHT] [--technique NAME] [--output NAME]\n";
     std::cout << "Capture camera: --capture-camera ENTITY (default: Scene runtime camera, then lowest camera entity ID)\n";
-    std::cout << "Shadow diagnostics: --shadow-receiver X,Y,LIGHT --output lighting --technique hard|filtered|soft|ray|hybrid "
+    std::cout << "Shadow diagnostics: --shadow-receiver X,Y,LIGHT --output lighting --technique hard|filtered|soft|ray|near_rays_far_maps "
                  "--capture-report FILE (zero-based pixel from top left and zero-based evaluated light slot, one scene without a route)\n";
     std::cout
         << "Indirect diagnostics require --output lighting. Use --indirect-view diffuse-weights|diffuse-radiance|specular-weights|specular-radiance. Add --linear for PFM.\n";

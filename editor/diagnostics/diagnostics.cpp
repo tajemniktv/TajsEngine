@@ -1,3 +1,4 @@
+#include "engine/renderer/frame/settings_report.h"
 #include "engine/core/tasks.h"
 #include "editor/diagnostics/diagnostics.h"
 #include "editor/diagnostics/retained_history.h"
@@ -94,80 +95,6 @@ std::map<std::string, std::string, std::less<>> native_adapter_identity(LUID lui
     return result;
 }
 
-std::string frame_settings(renderer::FrameOptions const& frame) {
-    using document_json::Json;
-    Json settings{{"technique", static_cast<unsigned>(frame.technique)},
-                  {"output", static_cast<unsigned>(frame.output)},
-                  {"surface_emission", frame.surface_emission},
-                  {"direct_diffuse", frame.direct_diffuse},
-                  {"direct_specular", frame.direct_specular},
-                  {"environment_lighting", frame.environment_lighting},
-                  {"visible_background", frame.visible_background},
-                  {"transmission", frame.transmission},
-                  {"participating_media", frame.participating_media},
-                  {"ambient_occlusion", frame.ambient_occlusion},
-                  {"ray_ambient_occlusion", frame.ray_ambient_occlusion},
-                  {"specular_indirect", scene::specular_indirect_names.at(static_cast<unsigned>(frame.specular_indirect))},
-                  {"temporal_antialiasing", frame.temporal_antialiasing},
-                  {"exposure_ev", frame.exposure_ev},
-                  {"eye_adaptation", frame.eye_adaptation},
-                  {"light_half_life_s", frame.light_half_life_s},
-                  {"dark_half_life_s", frame.dark_half_life_s},
-                  {"low_light_desaturation", frame.low_light_desaturation},
-                  {"ao_radius", frame.ao_radius},
-                  {"ao_intensity", frame.ao_intensity},
-                  {"reflection_range", frame.reflection_range},
-                  {"shadow_filter_scale", frame.shadow_filter_scale},
-                  {"hybrid_shadow_distance_m", frame.hybrid_shadow_distance_m},
-                  {"paged_local_shadows", frame.paged_local_shadows},
-                  {"gpu_frustum_culling", frame.gpu_frustum_culling},
-                  {"gpu_occlusion_culling", frame.gpu_occlusion_culling},
-                  {"gpu_shadow_culling", frame.gpu_shadow_culling},
-                  {"wave_culling", frame.wave_culling},
-                  {"static_mesh_lod_error_pixels", frame.static_mesh_lod_error_pixels},
-                  {"terrain_cell_proxies", frame.terrain_cell_proxies},
-                  {"mesh_cluster_culling", frame.mesh_cluster_culling},
-                  {"mesh_page_budget_kib", frame.mesh_page_budget_kib},
-                  {"visibility_buffer", frame.visibility_buffer},
-                  {"reference_samples", frame.reference_samples},
-                  {"continuous_reference", frame.continuous_reference},
-                  {"reference_bounces", frame.reference_bounces},
-                  {"reference_samples_per_frame", frame.reference_samples_per_frame},
-                  {"reference_denoise", frame.reference_denoise},
-                  {"mesh_light_sampling", frame.mesh_light_sampling},
-                  {"spectral_absorption", frame.spectral_absorption},
-                  {"direct_light_sampling", scene::direct_light_sampling_names.at(static_cast<unsigned>(frame.direct_light_sampling))},
-                  {"diffuse_indirect", scene::diffuse_indirect_names.at(static_cast<unsigned>(frame.diffuse_indirect))},
-                  {"ssil_radius", frame.ssil_radius},
-                  {"ssil_strength", frame.ssil_strength},
-                  {"probe_spacing", frame.probe_spacing},
-                  {"probe_radius", frame.probe_radius},
-                  {"probe_strength", frame.probe_strength},
-                  {"software_primary", frame.software_primary},
-                  {"path_transport", frame.path_transport},
-                  {"probe_updates_per_frame", frame.probe_updates_per_frame},
-                  {"fsr_quality", frame.fsr_quality},
-                  {"fsr_sharpness", frame.fsr_sharpness},
-                  {"frame_generation", frame.frame_generation},
-                  {"path_phase_target_ms", frame.path_phase_target_ms},
-                  {"geometry_detail", scene::render_quality_names.at(static_cast<unsigned>(frame.geometry_detail))},
-                  {"shadow_updates", scene::render_quality_names.at(static_cast<unsigned>(frame.shadow_updates))},
-                  {"indirect_work", scene::render_quality_names.at(static_cast<unsigned>(frame.indirect_work))},
-                  {"shadow_update_budget", frame.shadow_update_budget},
-                  {"indirect_ray_budget", frame.indirect_ray_budget},
-                  {"directional_shadow_pages", frame.directional_shadow_pages},
-                  {"descriptor_binding", static_cast<unsigned>(frame.descriptor_binding)},
-                  {"ray_geometry_mode", static_cast<unsigned>(frame.ray_geometry_mode)},
-                  {"ray_build_method", scene::ray_build_names.at(static_cast<unsigned>(frame.ray_build.build))},
-                  {"ray_instance_builder", scene::ray_build_names.at(static_cast<unsigned>(frame.ray_build.instance_build))},
-                  {"ray_instance_rebuild_percent", frame.ray_build.instance_rebuild_percent},
-                  {"split_ray_triangles", frame.ray_build.split_triangles},
-                  {"gpu_binary_bvh", frame.ray_build.gpu_binary},
-                  {"ray_traversal", scene::ray_traversal_names.at(static_cast<unsigned>(frame.ray_build.traversal))},
-                  {"async_software_blas", frame.ray_build.asynchronous}};
-    return settings.dump();
-}
-
 std::string camera_text(scene::Camera const& camera) {
     return std::format(
         "position={},{},{};rotation={},{},{};fov={};clip={},{};projection={};aspect={};ortho={},{};reflection={};medium={},{},{},{},{},{},{}",
@@ -205,7 +132,8 @@ void finalize_render_manifest(diagnostics::CaptureManifest& manifest, diagnostic
         wanted.emplace(frame.renderer_id, frame.recording_id, frame.scene_image_id);
         populations.insert(frame.view_id != 0 ? std::pair(frame.host_id, frame.view_id) : std::pair(std::uint64_t{0}, frame.renderer_id));
     }
-    for (auto key : {"camera", "settings", "effective_settings", "extent", "integrator"}) {
+    for (auto key : {"camera", "settings", "effective_settings", "authored_settings", "inactive_settings", "providers", "fallback_reasons",
+                     "extent", "integrator"}) {
         manifest.workload[key] = "unknown";
     }
     manifest.workload.erase("display_extent");
@@ -218,8 +146,8 @@ void finalize_render_manifest(diagnostics::CaptureManifest& manifest, diagnostic
                                                       : "Multiple captured Scene populations; exact workload identity unavailable";
         return;
     }
-    auto const                                            frames = renderer::completed_diagnostics_history();
-    std::set<std::string>                                 cameras, settings, effective, extents, integrators;
+    auto const            frames = renderer::completed_diagnostics_history();
+    std::set<std::string> cameras, settings, effective, authored, inactive, providers, fallbacks, extents, integrators;
     std::shared_ptr<renderer::CompletedRenderFrame const> last;
     for (auto const& frame : frames) {
         if (frame->status != diagnostics::Status::Valid || frame->record_begin_ticks < window.begin ||
@@ -227,8 +155,13 @@ void finalize_render_manifest(diagnostics::CaptureManifest& manifest, diagnostic
             continue;
         }
         cameras.insert(camera_text(frame->camera));
-        settings.insert(frame_settings(frame->plan.requested));
-        effective.insert(frame_settings(frame->plan.effective));
+        auto report = renderer::settings_report(frame->plan);
+        settings.insert(std::move(report.requested));
+        effective.insert(std::move(report.effective));
+        authored.insert(std::move(report.authored));
+        inactive.insert(std::move(report.inactive));
+        providers.insert(std::move(report.providers));
+        fallbacks.insert(std::move(report.fallback_reasons));
         extents.insert(std::format("{}x{}/{}x{}", frame->render_width, frame->render_height, frame->display_width, frame->display_height));
         integrators.insert(frame->integrator);
         last = frame;
@@ -246,6 +179,10 @@ void finalize_render_manifest(diagnostics::CaptureManifest& manifest, diagnostic
     manifest.workload["camera"] = document_json::Json(cameras).dump();
     manifest.workload["settings"] = document_json::Json(settings).dump();
     manifest.workload["effective_settings"] = document_json::Json(effective).dump();
+    manifest.workload["authored_settings"] = document_json::Json(authored).dump();
+    manifest.workload["inactive_settings"] = document_json::Json(inactive).dump();
+    manifest.workload["providers"] = document_json::Json(providers).dump();
+    manifest.workload["fallback_reasons"] = document_json::Json(fallbacks).dump();
     manifest.workload["extent"] = document_json::Json(extents).dump();
     manifest.workload["integrator"] = document_json::Json(integrators).dump();
     manifest.metadata["completed_workload"] = "Exact captured Scene tuples and window; one population, all immutable packets retained";

@@ -143,7 +143,7 @@ def main():
     parser.add_argument("--size", type=image_size, default="640x360")
     parser.add_argument("--frames", type=int, default=120, help="Measured poses per route")
     parser.add_argument("--warmups", type=int, default=12, help="Discarded draws at the initial pose")
-    parser.add_argument("--technique", choices=("hard", "filtered", "soft", "ray", "hybrid", "off"), default="hard")
+    parser.add_argument("--technique", choices=("hard", "filtered", "soft", "ray", "near_rays_far_maps", "off"), default="hard")
     parser.add_argument("--setting", nargs=2, action="append", metavar=("KEY", "VALUE"),
                         help="Override a render setting in private fixture copies. Repeat as needed.")
     parser.add_argument("--compare", type=Path, help="Compare final linear images to a previous motion.json")

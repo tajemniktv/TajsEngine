@@ -193,6 +193,12 @@ private:
         IndirectDebug diagnostic;
         bool operator==(ReflectionHistoryKey const&) const = default;
     };
+    struct ProbeInputs {
+        bool direct_diffuse, direct_specular, transmission;
+        bool environment, specular, reduced_normals;
+        bool operator==(ProbeInputs const&) const = default;
+    };
+    std::optional<ProbeInputs>               probe_inputs_;
     std::shared_ptr<std::atomic_bool>        interrupted_ = std::make_shared<std::atomic_bool>(false);
     std::optional<ReflectionHistoryKey>      reflection_history_;
     unsigned                                 reflection_cursor_ = 0;

@@ -77,10 +77,9 @@ the editor camera.
 
 In **Settings → Project**, search for a setting or one of its choices. **Modified**
 shows values that differ from their defaults. If a choice is inactive, the panel
-explains what would enable it. Switching lighting methods keeps the other method's
-values. Use the reset button beside a changed setting to restore its default.
+explains what would enable it. Turning a feature off preserves its method and quality settings. Use the reset button beside a changed setting to restore its default.
 
-To try software ray tracing, select **Hybrid rays and maps** in **Shadows**, then open
+To try software ray tracing, enable **Direct shadows**, select **Near rays → filtered maps** in **Shadows**, then open
 **Rays and bindings**. Start with one change at a time. Diagnostics shows the
 active providers, geometry still building, and any meshes using a binary fallback.
 The [capture recipe](docs/DEVELOPMENT.md#capture-and-compare) renders Cornell

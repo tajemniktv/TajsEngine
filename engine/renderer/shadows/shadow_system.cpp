@@ -66,7 +66,7 @@ CullingVolume local_volume(XMFLOAT4X4 const& matrix, LocalShadowRegions const& r
 } // namespace
 
 void LocalShadowScheduler::prepare(std::span<LocalShadowOwner const> owners, std::span<std::uint64_t const> masks, unsigned directional,
-                                   unsigned budget, bool hybrid_rays, LocalShadowPageStats& stats) {
+                                   unsigned budget, bool deferred_view_rays, LocalShadowPageStats& stats) {
     if (owners.size() > LocalShadowMaps::max_layers || (!masks.empty() && masks.size() != owners.size())) {
         throw std::invalid_argument("Local shadow owners and dirty masks must match the atlas layout.");
     }
@@ -97,7 +97,7 @@ void LocalShadowScheduler::prepare(std::span<LocalShadowOwner const> owners, std
     auto const allowance = !budget ? stats.requested_views : budget > directional ? budget - directional : 1U;
     stats.selected_views = std::min(stats.requested_views, allowance);
     stats.deferred_views = stats.requested_views - stats.selected_views;
-    stats.ray_views = hybrid_rays ? std::min(max_ray_views, stats.deferred_views) : 0U;
+    stats.ray_views = deferred_view_rays ? std::min(max_ray_views, stats.deferred_views) : 0U;
     stats.missing_views = stats.deferred_views - stats.ray_views;
     auto const total = directional + stats.selected_views;
     stats.over_budget_views = budget && total > budget ? total - budget : 0U;
@@ -276,7 +276,7 @@ void ShadowSystem::prepare_view(scene::Camera const& camera, float aspect, Rende
                       detail && sun_enabled_, budget, reserved);
 }
 
-std::span<CullingVolume const> ShadowSystem::prepare_updates(bool directional, bool local, unsigned budget, bool hybrid_rays) {
+std::span<CullingVolume const> ShadowSystem::prepare_updates(bool directional, bool local, unsigned budget, bool deferred_view_rays) {
     volumes_.clear();
     local_updates_.clear();
     if (directional) {
@@ -286,7 +286,7 @@ std::span<CullingVolume const> ShadowSystem::prepare_updates(bool directional, b
     }
     auto const owners = local ? std::span<LocalShadowOwner const>(local_owners_) : std::span<LocalShadowOwner const>{};
     auto const masks = local ? std::span<std::uint64_t const>(dirty_pages_) : std::span<std::uint64_t const>{};
-    scheduler_.prepare(owners, masks, static_cast<unsigned>(volumes_.size()), budget, hybrid_rays, local_page_stats_);
+    scheduler_.prepare(owners, masks, static_cast<unsigned>(volumes_.size()), budget, deferred_view_rays, local_page_stats_);
     if (local) {
         auto const matrices = local_shadows_.matrices();
         for (auto const& request : scheduler_.requests().first(local_page_stats_.selected_views)) {

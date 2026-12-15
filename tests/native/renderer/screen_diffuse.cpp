@@ -261,8 +261,8 @@ TEST(RendererScreenDiffuseGpu, AmbientVisibilityFollowsProviderAndPreservesRawRe
         return viewer.capture_linear(Output::PathReference);
     };
     auto const raw = reference(false, false);
-    frame.diffuse_indirect = scene::DiffuseIndirect::Coordinated;
-    frame.specular_indirect = scene::SpecularIndirect::Hybrid;
+    frame.diffuse_indirect = scene::DiffuseIndirect::ScreenThenProbes;
+    frame.specular_indirect = scene::SpecularIndirect::ScreenThenRays;
     frame.indirect_ray_budget = 48;
     for (bool ray : {false, true}) {
         test::require_close_images(
@@ -306,7 +306,7 @@ TEST(RendererScreenDiffuseGpu, MovingEmitterAndOcclusion) {
         }
         EXPECT_EQ(viewer.probes_pending(), 0U);
         auto combined = probes;
-        combined.diffuse_indirect = scene::DiffuseIndirect::Coordinated;
+        combined.diffuse_indirect = scene::DiffuseIndirect::ScreenThenProbes;
         combined.ssil_radius = screen.ssil_radius;
         auto const coordinated = receiver_energy(viewer, world, combined);
         EXPECT_TRUE(viewer.frame_plan().uses_probes && viewer.frame_plan().effective.uses_screen_diffuse());
@@ -374,7 +374,8 @@ TEST(RendererScreenDiffuseGpu, CoordinatedCoverage) {
         section.material.emission = {1, 1, 1};
         section.material.specular_factor = 0;
     }
-    FrameOptions frame{.technique = Technique::Off, .ambient_occlusion = false, .diffuse_indirect = scene::DiffuseIndirect::Coordinated};
+    FrameOptions frame{
+        .technique = Technique::Off, .ambient_occlusion = false, .diffuse_indirect = scene::DiffuseIndirect::ScreenThenProbes};
     frame.probe_spacing = 1.F;
     frame.probe_radius = 30.F;
     frame.probe_updates_per_frame = 64;

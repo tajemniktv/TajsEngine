@@ -77,7 +77,7 @@ def main():
 
     cli("--init-project", "Outdoor clock")
     for key, setting in [("lighting_transport", "composable"), ("ao_enabled", "false"),
-                         ("diffuse_indirect", "environment"), ("reconstruction_method", "none")]:
+                         ("diffuse_indirect", "environment"), ("reconstruction_enabled", "false")]:
         cli("--set-render-setting", key, setting)
     save = [perform("status.save"), perform("command.101.menu")]
     lamp = next(entity["id"] for entity in load_json(level)["payload"]["graph"]["entities"]

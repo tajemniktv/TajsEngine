@@ -21,7 +21,7 @@ void verify_specular_ownership(renderer::Renderer& viewer, scene::RenderWorldSna
     constexpr auto center = ((height / 2) * width + width / 2) * 4U;
     FrameOptions   frame;
     frame.ambient_occlusion = false;
-    frame.specular_indirect = scene::SpecularIndirect::Hybrid;
+    frame.specular_indirect = scene::SpecularIndirect::ScreenThenRays;
 
     auto const capture = [&](FrameOptions request, IndirectDebug debug) {
         request.indirect_debug = debug;
@@ -49,7 +49,7 @@ void verify_specular_ownership(renderer::Renderer& viewer, scene::RenderWorldSna
         EXPECT_NEAR(weights[0], 0.F, .001F);
         EXPECT_NEAR(weights[1], roughness <= .45F ? 1.F : (roughness >= .8F ? 0.F : .5F), .002F);
         EXPECT_NEAR(weights[0] + weights[1] + weights[2], 1.F, .00001F);
-        auto const hybrid = capture(frame, IndirectDebug::None);
+        auto const screen_then_rays = capture(frame, IndirectDebug::None);
         auto const specular = capture(frame, IndirectDebug::SpecularRadiance);
         auto       control = frame;
         control.specular_indirect = scene::SpecularIndirect::RayTraced;
@@ -58,11 +58,11 @@ void verify_specular_ownership(renderer::Renderer& viewer, scene::RenderWorldSna
         auto const screen = capture(control, IndirectDebug::None);
         auto const environment = capture(control, IndirectDebug::SpecularRadiance);
         EXPECT_GT(environment[0], 0.F);
-        EXPECT_NEAR(hybrid[2] - specular[2], .35F, .001F);
-        EXPECT_GT(hybrid[1] - specular[1], 0.F);
+        EXPECT_NEAR(screen_then_rays[2] - specular[2], .35F, .001F);
+        EXPECT_GT(screen_then_rays[1] - specular[1], 0.F);
         for (auto channel : {0U, 1U, 2U}) {
-            EXPECT_NEAR(hybrid[channel], ray[channel], .001F);
-            EXPECT_NEAR(hybrid[channel] - specular[channel], screen[channel] - environment[channel], .002F)
+            EXPECT_NEAR(screen_then_rays[channel], ray[channel], .001F);
+            EXPECT_NEAR(screen_then_rays[channel] - specular[channel], screen[channel] - environment[channel], .002F)
                 << "The direct and emitted terms must stay independent of the chosen source";
         }
         control.specular_indirect = scene::SpecularIndirect::Environment;
@@ -73,7 +73,7 @@ void verify_specular_ownership(renderer::Renderer& viewer, scene::RenderWorldSna
                 << "The off-screen emitter is invisible to the screen tracer, so all environment energy must survive";
         }
         if (roughness >= .8F) {
-            EXPECT_NEAR(hybrid[0], screen[0], .001F);
+            EXPECT_NEAR(screen_then_rays[0], screen[0], .001F);
         }
     }
     // A black world hit still owns the lobe. A skipped sample has to
@@ -106,7 +106,8 @@ void verify_hidden_emitter(renderer::Renderer& viewer, scene::RenderWorldSnapsho
     using namespace renderer;
     // The tilted mirror and the emitter face it reflects are both visible.
     // Test both MRT layouts and compare every linear pixel to its visible control.
-    for (auto method : {scene::SpecularIndirect::ScreenSpace, scene::SpecularIndirect::Hybrid, scene::SpecularIndirect::RayTraced}) {
+    for (auto method :
+         {scene::SpecularIndirect::ScreenSpace, scene::SpecularIndirect::ScreenThenRays, scene::SpecularIndirect::RayTraced}) {
         SCOPED_TRACE(static_cast<int>(method));
         for (auto diffuse : {scene::DiffuseIndirect::Off, scene::DiffuseIndirect::ScreenSpace}) {
             FrameOptions frame{
@@ -142,9 +143,9 @@ void verify_visible_specular(renderer::Renderer& viewer, scene::RenderWorldSnaps
     // black metal emitting red. No direct lighting or camera fog in this fixture.
     world.sections.front().material.metallic = .5F;
     world.environment.strength = 1.F;
-    FrameOptions hybrid{.ambient_occlusion = false, .specular_indirect = scene::SpecularIndirect::Hybrid};
+    FrameOptions screen_then_rays{.ambient_occlusion = false, .specular_indirect = scene::SpecularIndirect::ScreenThenRays};
 
-    auto screen = hybrid;
+    auto screen = screen_then_rays;
     screen.specular_indirect = scene::SpecularIndirect::ScreenSpace;
     auto ray = screen;
     ray.specular_indirect = scene::SpecularIndirect::RayTraced;
@@ -167,16 +168,16 @@ void verify_visible_specular(renderer::Renderer& viewer, scene::RenderWorldSnaps
             SCOPED_TRACE(roughness);
             world.sections.front().material.roughness = roughness;
             test::publish(viewer, world, true);
-            auto const weights = capture(hybrid, IndirectDebug::SpecularWeights);
+            auto const weights = capture(screen_then_rays, IndirectDebug::SpecularWeights);
             auto const sw = capture(screen, IndirectDebug::SpecularWeights);
             auto const rw = capture(ray, IndirectDebug::SpecularWeights);
             auto const env = capture(ibl, IndirectDebug::SpecularRadiance);
             auto const ssr = capture(screen, IndirectDebug::SpecularRadiance);
             auto const rt = capture(ray, IndirectDebug::SpecularRadiance);
-            auto const mixed = capture(hybrid, IndirectDebug::SpecularRadiance);
-            auto const diffuse = capture(hybrid, IndirectDebug::DiffuseRadiance);
+            auto const mixed = capture(screen_then_rays, IndirectDebug::SpecularRadiance);
+            auto const diffuse = capture(screen_then_rays, IndirectDebug::DiffuseRadiance);
             auto const base = capture(ibl, IndirectDebug::None);
-            auto const lit = capture(hybrid, IndirectDebug::None);
+            auto const lit = capture(screen_then_rays, IndirectDebug::None);
             unsigned   reliable = 0, repaired = 0, receivers = 0;
             float      peak = 0.F, error = 0.F;
             for (std::size_t i = 0; i < weights.size(); i += 4U) {
@@ -252,13 +253,13 @@ void verify_reflections(renderer::Renderer& renderer) {
         return std::array{unsigned(pixel[0]), unsigned(pixel[1]), unsigned(pixel[2])};
     };
     const auto screen = capture();
-    frame.specular_indirect = scene::SpecularIndirect::Hybrid;
-    const auto hybrid = capture();
+    frame.specular_indirect = scene::SpecularIndirect::ScreenThenRays;
+    const auto screen_then_rays = capture();
     frame.specular_indirect = scene::SpecularIndirect::RayTraced;
     const auto rays = capture();
-    require(screen[0] < 5 && hybrid[0] > 140 && hybrid[1] < 24 && hybrid[2] < 24 && rays == hybrid &&
-                renderer.frame_plan().reflections.effective == renderer::FrameProvider::RayTracedReflections,
-            "The hybrid fallback and pure ray provider must both see the emitter behind the camera.");
+    require(screen[0] < 5 && screen_then_rays[0] > 140 && screen_then_rays[1] < 24 && screen_then_rays[2] < 24 &&
+                rays == screen_then_rays && renderer.frame_plan().reflections.effective == renderer::FrameProvider::RayTracedReflections,
+            "The screen_then_rays fallback and pure ray provider must both see the emitter behind the camera.");
     auto const raw = renderer.capture_linear(renderer::Output::Reflections);
     auto const center = ((height / 2) * width + width / 2) * 4U;
     require(raw.pixels[center] > 3.9F && raw.pixels[center + 3U] > .9F,
@@ -274,13 +275,13 @@ void verify_reflections(renderer::Renderer& renderer) {
 
     document.environment.atmosphere.fog_base_height_m = 2;
     document.environment.atmosphere.fog_range_m = 1;
-    auto const reflection_signal = [&](bool use_hybrid, float fog_density) {
+    auto const reflection_signal = [&](bool use_screen_then_rays, float fog_density) {
         document.environment.atmosphere.fog_density_per_m = fog_density;
         test::publish(renderer, document, true);
         renderer::FrameOptions lighting{.ambient_occlusion = false};
         renderer.draw(document.camera, lighting);
         auto const base = renderer.capture_linear();
-        lighting.specular_indirect = use_hybrid ? scene::SpecularIndirect::Hybrid : scene::SpecularIndirect::ScreenSpace;
+        lighting.specular_indirect = use_screen_then_rays ? scene::SpecularIndirect::ScreenThenRays : scene::SpecularIndirect::ScreenSpace;
         renderer.draw(document.camera, lighting);
         auto const composited = renderer.capture_linear();
         float      brightest = 0;
@@ -293,13 +294,13 @@ void verify_reflections(renderer::Renderer& renderer) {
         return brightest;
     };
     constexpr float density = 0.5F;
-    auto const      check_atmosphere = [&](bool use_hybrid) {
-        auto const clear = reflection_signal(use_hybrid, 0);
+    auto const      check_atmosphere = [&](bool use_screen_then_rays) {
+        auto const clear = reflection_signal(use_screen_then_rays, 0);
         require(clear > 0.05F, "The selected reflection provider must see the red emitter.");
         // The entire 1 m fog column lies below the 2 m base for all rays.
         // Zero environment strength removes airlight from the measurement.
-        EXPECT_NEAR(reflection_signal(use_hybrid, density), clear * std::exp(-density), 0.002F)
-            << (use_hybrid ? "World fallback camera extinction" : "Screen hit's existing camera extinction");
+        EXPECT_NEAR(reflection_signal(use_screen_then_rays, density), clear * std::exp(-density), 0.002F)
+            << (use_screen_then_rays ? "World fallback camera extinction" : "Screen hit's existing camera extinction");
     };
     check_atmosphere(true);
 

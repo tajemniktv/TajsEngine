@@ -267,8 +267,20 @@ TEST(EditorInputDesktop, NarrowDetachedSettingsSearchBothScopes) {
     ASSERT_TRUE(workspace.semantic_tree().perform("project.settings.search", ui::Action::SetValue, L"gpu_timestamps"));
     check("project.diagnostics.gpu_timestamps.value");
     ASSERT_TRUE(workspace.semantic_tree().perform("project.settings.search", ui::Action::SetValue, L"Contact-hardening maps"));
+    check("project.render.shadows_enabled.value");
     check("project.render.shadow_method.value");
     EXPECT_EQ(workspace.semantic_tree().find("project.render.primary_visibility.value"), nullptr);
+    ASSERT_TRUE(workspace.semantic_tree().perform("project.settings.search", ui::Action::SetValue, L"screen_then_rays"));
+    check("project.render.specular_indirect_enabled.value");
+    check("project.render.specular_indirect.value");
+    EXPECT_EQ(workspace.semantic_tree().find("project.render.shadows_enabled.value"), nullptr);
+    ASSERT_TRUE(workspace.semantic_tree().perform("project.settings.search", ui::Action::SetValue, L"reflection_range_m"));
+    check("project.render.specular_indirect_enabled.value");
+    check("project.render.reflection_range_m.value");
+    ASSERT_TRUE(workspace.semantic_tree().perform("project.settings.search", ui::Action::SetValue, L"fsr_sharpness"));
+    check("project.render.reconstruction_enabled.value");
+    check("project.render.fsr_sharpening_enabled.value");
+    check("project.render.fsr_sharpness.value");
 }
 
 TEST(EditorInputDesktop, RenderSettingsRetainInactiveChoicesAcrossFiltersAndResize) {
@@ -279,7 +291,7 @@ TEST(EditorInputDesktop, RenderSettingsRetainInactiveChoicesAcrossFiltersAndResi
     workspace.set_view(L"Scene", L"Project", false, editor::TransformTool::Select, false, false, {}, {}, true);
     auto state = std::make_shared<editor::ProjectSettingsViewState>();
     auto settings = std::make_shared<scene::ProjectRenderSettings>();
-    settings->values.specular_indirect = scene::SpecularIndirect::Hybrid;
+    settings->values.specular_indirect = scene::SpecularIndirect::ScreenThenRays;
     settings->values.reflection_range = 42.F;
     settings->values.lighting_transport = scene::LightingTransport::Path;
     state->project_selected = true;
@@ -293,42 +305,57 @@ TEST(EditorInputDesktop, RenderSettingsRetainInactiveChoicesAcrossFiltersAndResi
     auto const find = [&](auto id) { return workspace.semantic_tree().find(id); };
     ASSERT_TRUE(workspace.semantic_tree().perform("project.settings.category", ui::Action::Activate));
     ASSERT_TRUE(workspace.semantic_tree().perform("project.settings.category.3", ui::Action::Activate));
+    ASSERT_NE(find("project.render.specular_indirect_enabled.value"), nullptr);
+    EXPECT_EQ(find("project.render.specular_indirect_enabled.value")->value, L"On");
+    EXPECT_EQ(find("project.render.specular_indirect_enabled.inactive"), nullptr);
     ASSERT_TRUE(workspace.semantic_tree().perform("project.settings.modified", ui::Action::Toggle));
-    EXPECT_EQ(find("project.render.reflections_enabled.value"), nullptr);
-    EXPECT_EQ(find("project.render.specular_indirect.inactive"), nullptr);
-    auto const* note = find("project.render.specular_indirect.transport");
-    auto const* reason = find("project.render.reflection_range_m.inactive");
+    EXPECT_EQ(find("project.render.specular_indirect_enabled.value"), nullptr);
+    auto const* note = find("project.render.specular_indirect.inactive");
     auto const* distance = find("project.render.reflection_range_m.value");
     ASSERT_NE(note, nullptr);
     ASSERT_NE(distance, nullptr);
     auto const* method = find("project.render.specular_indirect.value");
     auto const* title = find("project.render.specular_indirect.label");
-    ASSERT_NE(reason, nullptr);
     ASSERT_NE(method, nullptr);
     ASSERT_NE(title, nullptr);
     EXPECT_TRUE(method->enabled);
-    EXPECT_EQ(method->label, L"Screen space with ray fallback");
-    EXPECT_NE(note->label.find(L"Off"), std::wstring::npos);
-    EXPECT_NE(distance->semantics.help.find(reason->label), std::wstring::npos);
+    EXPECT_EQ(method->label, L"Screen → software rays");
+    EXPECT_NE(method->semantics.help.find(note->label), std::wstring::npos);
+    EXPECT_NE(distance->semantics.help.find(L"Inactive"), std::wstring::npos);
     EXPECT_GT(note->visible_bounds.height, 0.F);
     EXPECT_LE(note->bounds.bottom(), title->bounds.y);
-    EXPECT_LE(reason->bounds.bottom(), distance->bounds.y);
+    EXPECT_LE(method->bounds.bottom(), distance->bounds.y);
     EXPECT_LE(title->bounds.bottom(), method->bounds.y);
     EXPECT_EQ(method->visible_bounds.width, method->bounds.width);
     EXPECT_NE(find("project.render.specular_indirect.reset"), nullptr);
 
     settings->values.lighting_transport = scene::LightingTransport::Composable;
     workspace.refresh_settings();
-    EXPECT_EQ(find("project.render.specular_indirect.transport"), nullptr);
     EXPECT_EQ(find("project.render.reflection_range_m.inactive"), nullptr);
     EXPECT_EQ(find("project.render.specular_indirect.inactive"), nullptr);
     ASSERT_NE(find("project.render.specular_indirect.value"), nullptr);
-    EXPECT_EQ(find("project.render.specular_indirect.value")->label, L"Screen space with ray fallback");
-    settings->values.specular_indirect = scene::SpecularIndirect::Off;
+    EXPECT_EQ(find("project.render.specular_indirect.value")->label, L"Screen → software rays");
+    EXPECT_EQ(find("project.render.specular_indirect.fallback"), nullptr);
+    workspace.set_quality_preview(renderer::FrameAvailability{.has_instances = true});
+    auto const* fallback = find("project.render.specular_indirect.fallback");
+    ASSERT_NE(fallback, nullptr);
+    EXPECT_NE(fallback->label.find(L"Ray scene is unavailable"), std::wstring::npos);
+    EXPECT_NE(find("project.render.specular_indirect.value")->semantics.help.find(fallback->label), std::wstring::npos);
+    EXPECT_EQ(find("project.render.specular_indirect.value")->label, L"Screen → software rays");
+    workspace.set_quality_preview(renderer::FrameAvailability{.ray_scene = renderer::RaySceneStatus::Populated, .has_instances = true});
+    EXPECT_EQ(find("project.render.specular_indirect.fallback"), nullptr);
+    settings->values.specular_indirect_enabled = false;
     workspace.refresh_settings();
+    ASSERT_NE(find("project.render.specular_indirect_enabled.value"), nullptr);
+    EXPECT_EQ(find("project.render.specular_indirect_enabled.value")->value, L"Off");
     ASSERT_NE(find("project.render.specular_indirect.value"), nullptr);
-    EXPECT_EQ(find("project.render.specular_indirect.value")->label, L"Off");
-    EXPECT_NE(find("project.render.reflection_range_m.inactive"), nullptr);
+    EXPECT_EQ(find("project.render.specular_indirect.value")->label, L"Screen → software rays");
+    EXPECT_NE(find("project.render.specular_indirect.inactive"), nullptr);
+    ASSERT_NE(find("project.render.reflection_range_m.value"), nullptr);
+    EXPECT_NE(find("project.render.reflection_range_m.value")->semantics.help.find(L"Inactive"), std::wstring::npos);
+    ASSERT_TRUE(workspace.semantic_tree().perform("project.render.specular_indirect.value", ui::Action::Activate));
+    EXPECT_EQ(find("project.render.specular_indirect.choice.off"), nullptr);
+    ASSERT_TRUE(workspace.semantic_tree().perform("project.render.specular_indirect.choice.screen_then_rays", ui::Action::Activate));
     workspace.resize(900.F, 330.F);
     EXPECT_EQ(find("project.settings.category"), nullptr);
     ASSERT_TRUE(workspace.semantic_tree().perform("project.settings.group.10", ui::Action::ScrollIntoView));
@@ -364,7 +391,8 @@ TEST(EditorInputDesktop, QualityPreviewUsesThePublishedLayoutAndExplainsFallback
     state->group = static_cast<std::size_t>(scene::RenderSettingGroup::Quality);
     auto settings = std::make_shared<scene::ProjectRenderSettings>();
     settings->values = scene::decode_render_settings(
-        R"({"geometry_detail":"low","shadow_updates":"balanced","indirect_work":"high","shadow_method":"hybrid","diffuse_indirect":"probes","ray_traversal":"compressed8"})");
+        R"({"geometry_detail":"low","static_mesh_lod_enabled":true,"mesh_paging_enabled":true,"shadow_updates":"balanced",
+            "indirect_work":"high","shadow_method":"near_rays_far_maps","diffuse_indirect":"probes","ray_traversal":"compressed8"})");
     renderer::FrameAvailability const pending{.has_instances = true};
     workspace.set_quality_preview(pending);
     auto show = [&] {
@@ -397,7 +425,7 @@ TEST(EditorInputDesktop, QualityPreviewUsesThePublishedLayoutAndExplainsFallback
                                                               .wave_operations = true});
     workspace.set_completed_frame(nullptr);
     check("limits", L"256 probes/frame");
-    check("providers", L"Hybrid shadows");
+    check("providers", L"Near rays → filtered maps");
     if (auto const* reason = workspace.semantic_tree().find("project.quality.fallback")) {
         EXPECT_EQ(reason->label.find(L"Ray scene is unavailable"), std::wstring::npos);
         EXPECT_EQ(reason->label.find(L"published ray scene"), std::wstring::npos);
@@ -410,6 +438,7 @@ TEST(EditorInputDesktop, QualityPreviewUsesThePublishedLayoutAndExplainsFallback
     check("fallback", L"Ray scene is unavailable");
     settings = std::make_shared<scene::ProjectRenderSettings>(*settings);
     settings->values.lighting_transport = scene::LightingTransport::Path;
+    settings->values.reconstruction_enabled = true;
     settings->values.reconstruction_method = scene::ReconstructionMethod::Fsr;
     settings->values.frame_generation = true;
     show();

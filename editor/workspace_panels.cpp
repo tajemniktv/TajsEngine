@@ -6,6 +6,7 @@
 #include "engine/ui/controls/collection.h"
 
 #include "engine/platform/clipboard.h"
+#include "engine/renderer/frame/settings_report.h"
 
 #include "editor/scene_tools.h"
 #include "engine/scene/authoring.h"
@@ -81,7 +82,7 @@ constexpr std::array render_categories{
     RenderCategory{RenderGroup::GlobalIllumination, L"Diffuse indirect"},
     RenderCategory{RenderGroup::Reflections, L"Specular indirect"},
     RenderCategory{RenderGroup::AmbientOcclusion, L"Ambient visibility"},
-    RenderCategory{RenderGroup::PathTransport, L"Progressive path"},
+    RenderCategory{RenderGroup::PathTransport, L"Path transport"},
     RenderCategory{RenderGroup::Reconstruction, L"Reconstruction"},
     RenderCategory{RenderGroup::Presentation, L"Presentation"},
     RenderCategory{RenderGroup::Display, L"Display"},
@@ -89,6 +90,7 @@ constexpr std::array render_categories{
     RenderCategory{RenderGroup::Camera, L"Camera"},
 };
 static_assert(render_categories.size() == static_cast<std::size_t>(RenderGroup::Quality) + 1U);
+
 constexpr float      modified_filter_width = 114.F;
 constexpr std::array field_names{L"Name",       L"X",          L"Y",       L"Z",           L"Red",         L"Green",
                                  L"Blue",       L"Intensity",  L"Range",   L"Inner angle", L"Outer angle", L"Rotation X",
@@ -2392,17 +2394,45 @@ void Workspace::State::build_project_settings(Item& dialog, float w, float h, Do
     }
 
     auto& list = dialog.add(node("project.settings.render", Role::Panel, bounds, L"Project render settings"));
-    float y = 0.F;
+    // Include the whole chain of switches (e.g. sharpness, sharpening,
+    // reconstruction). Modified still filters each value against its default.
+    auto const                    schema = scene::render_setting_schema();
+    std::vector<std::string_view> matches_search;
+    if (!form.search.empty()) {
+        for (auto const& setting : schema) {
+            if (!matches_render_setting(setting, form.search))
+                continue;
+            matches_search.push_back(setting.key);
+            auto parent = setting.enable_key;
+            while (!parent.empty() && !std::ranges::contains(matches_search, parent)) {
+                matches_search.push_back(parent);
+                auto const entry = std::ranges::find(schema, parent, &scene::RenderSettingDefinition::key);
+                parent = entry == schema.end() ? std::string_view{} : entry->enable_key;
+            }
+        }
+    }
+
+    // Preview the edited project against the last published view. Keep the
+    // picker bound to the authored choice even when the frame uses a fallback.
+    auto const request = renderer::frame_options(settings.values);
+    auto const preview = renderer::make_frame_plan(request, quality_preview.value_or(renderer::FrameAvailability{}));
+    float      y = 0.F;
+    auto const note = [&](std::string const& id, std::wstring const& message, auto color) {
+        auto const width = std::max(1.F, bounds.width - 16.F);
+        auto const height = std::ceil(ui::measure_text(message, width, editor_theme.control_font_size).height) + 7.F;
+        label(list, id, {12.F, y, width, height}, message, color, false, ui::TextOverflow::Wrap);
+        y += height;
+    };
     for (auto const& category : render_categories) {
         auto const group = static_cast<std::size_t>(category.group);
         if (form.group && *form.group != group) {
             continue;
         }
-        bool const       entire_category = matches(category.name, form.search);
-        bool             show_heading = true;
-        std::string_view previous_reason;
-        for (auto const& setting : scene::render_setting_schema()) {
-            if (setting.group != category.group || (!entire_category && !matches_render_setting(setting, form.search))) {
+        bool const  entire_category = matches(category.name, form.search);
+        bool        show_heading = true;
+        std::string previous_reason;
+        for (auto const& setting : schema) {
+            if (setting.group != category.group || (!entire_category && !std::ranges::contains(matches_search, setting.key))) {
                 continue;
             }
             auto const value = setting.get(settings.values);
@@ -2416,20 +2446,8 @@ void Workspace::State::build_project_settings(Item& dialog, float w, float h, Do
             }
             auto const id = "project.render." + std::string(setting.key);
             auto const reason = scene::render_setting_inactive_reason(settings.values, setting.key);
-            // The same selectors retain their composable method when switching transport.
-            // Path lighting takes only the enabled state from these controls.
-            bool const path_switch =
-                reason.empty() && settings.values.lighting_transport == scene::LightingTransport::Path &&
-                (setting.key == "shadow_method" || setting.key == "diffuse_indirect" || setting.key == "specular_indirect");
-            if (path_switch || (!reason.empty() && reason != previous_reason)) {
-                auto const hint =
-                    path_switch ? L"Path lighting traces this contribution unless set to Off." : L"Inactive · " + wide(reason);
-                auto const hint_width = std::max(1.F, bounds.width - 16.F);
-                auto const hint_height = std::ceil(ui::measure_text(hint, hint_width, editor_theme.control_font_size).height) + 6.F;
-                label(list, id + (path_switch ? ".transport" : ".inactive"), {12.F, y, hint_width, hint_height}, hint, muted, false,
-                      ui::TextOverflow::Wrap);
-                y += hint_height;
-            }
+            if (!reason.empty() && reason != previous_reason)
+                note(id + ".inactive", L"Inactive · " + wide(reason), muted);
             previous_reason = reason;
             // Keep the label and its control together. Only expose the help
             // column when it can show a useful line of text beside them.
@@ -2451,18 +2469,21 @@ void Workspace::State::build_project_settings(Item& dialog, float w, float h, Do
             } else {
                 y += field_height;
             }
+            if (quality_preview && reason.empty()) {
+                auto const* choice = renderer::setting_provider(preview, setting.key);
+                if (choice && choice->fallback != renderer::FrameFallback::None) {
+                    auto const message =
+                        std::format(L"Last view · {} → {} · {}", renderer::provider_label(choice->requested),
+                                    renderer::effective_method_label(preview, setting.key), renderer::fallback_label(choice->fallback));
+                    note(id + ".fallback", message, warning);
+                    tooltips[id + ".value"] += L"\n" + message;
+                }
+            }
         }
         if (category.group == RenderGroup::Quality && !show_heading) {
-            // Re-evaluate the edited project against the most recent view. A settings tab
-            // can still be active while no camera is rendering or a new scene is opening.
-            auto const request = renderer::frame_options(settings.values);
-            auto const preview = renderer::make_frame_plan(request, quality_preview.value_or(renderer::FrameAvailability{}));
             auto const limits = quality_preview ? preview.effective : renderer::resolve_work_limits(request);
             auto const detail_row = [&](std::string const& name, std::wstring const& text) {
-                auto const width = std::max(1.F, bounds.width - 16.F);
-                auto const height = std::ceil(ui::measure_text(text, width, editor_theme.control_font_size).height) + 7.F;
-                label(list, "project.quality." + name, {12.F, y, width, height}, text, muted, false, ui::TextOverflow::Wrap);
-                y += height;
+                note("project.quality." + name, text, muted);
             };
             auto const mesh =
                 limits.static_mesh_lod_error_pixels > 0 ? std::format(L"{} px LOD", limits.static_mesh_lod_error_pixels) : L"Full mesh";

@@ -2056,7 +2056,8 @@ void Workspace::set_quality_preview(std::optional<renderer::FrameAvailability> c
     auto& s = *state_;
     if (s.quality_preview != availability) {
         s.quality_preview = availability;
-        if (s.tree.find("project.quality.providers")) {
+        // Method rows also show the latest fallback, even in filtered results.
+        if (s.tree.find("project.settings.search")) {
             s.request(true);
         }
     }

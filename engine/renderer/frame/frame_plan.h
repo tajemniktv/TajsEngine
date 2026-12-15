@@ -132,7 +132,7 @@ enum class FrameProvider {
     SurfaceLighting,
     TemporalLighting,
     ScreenSpaceReflections,
-    HybridReflections,
+    ScreenThenRaysReflections,
     RasterMaterial,
     EnvironmentSpecular,
     SpecularIndirectOff,
@@ -146,8 +146,8 @@ enum class FrameProvider {
     UnoccludedLights,
     DiffuseIndirectOff,
     RayTracedReflections,
-    HybridShadows,
-    CoordinatedDiffuse,
+    NearRaysFarMapsShadows,
+    ScreenThenProbesDiffuse,
     IndirectDiagnostic
 };
 

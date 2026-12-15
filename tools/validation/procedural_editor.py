@@ -91,7 +91,7 @@ def main():
     cli("--project", project, "--init-project", "Procedural editor regression")
     # These diagnostics exercise editing rather than path accumulation or probes.
     for key, setting in [("lighting_transport", "composable"), ("ao_enabled", "false"),
-                         ("diffuse_indirect", "environment"), ("reconstruction_method", "none")]:
+                         ("diffuse_indirect", "environment"), ("reconstruction_enabled", "false")]:
         cli("--project", project, "--set-render-setting", key, setting)
     execute("create-native-assets", [
         perform("command.126"), perform("content.asset_search", "set-value", "__empty_for_create__"),

@@ -542,7 +542,7 @@ FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path
     auto const primary_visibility_ps = material_shader("PrimaryVisibility.dxil");
     auto const primary_material_ps = material_shader("PrimaryMaterial.dxil");
     auto const reflections_ps = assets / "ScreenReflections.dxil";
-    auto const hybrid_reflections_ps = material_shader("HybridReflections.dxil");
+    auto const screen_then_rays_reflections_ps = material_shader("ScreenThenRaysReflections.dxil");
     auto const ray_reflections_ps = material_shader("RayTracedReflections.dxil");
     auto const temporal_ps = assets / "TemporalResolve.dxil";
     auto const probes_ps = material_shader("UpdateDiffuseProbes.dxil");
@@ -811,15 +811,15 @@ FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path
     desc.vertex = preview_vs;
     desc.pixel = reflections_ps;
     create_pipeline(desc, reflections_pipeline_, "Create screen reflection pipeline");
-    desc.pixel = hybrid_reflections_ps;
-    create_pipeline(desc, hybrid_reflections_pipeline_, "Create hybrid reflection pipeline");
+    desc.pixel = screen_then_rays_reflections_ps;
+    create_pipeline(desc, screen_then_rays_reflections_pipeline_, "Create screen then ray reflection pipeline");
     desc.pixel = ray_reflections_ps;
     create_pipeline(desc, ray_reflections_pipeline_, "Create software ray reflection pipeline");
-    secondary(secondary_hybrid_, "HybridReflections-secondary.dxil");
+    secondary(secondary_screen_then_rays_, "ScreenThenRaysReflections-secondary.dxil");
     secondary(secondary_rays_, "RayTracedReflections-secondary.dxil");
-    desc.pixel = material_shader("HybridReflectionsCounters.dxil");
-    create_pipeline(desc, hybrid_reflection_counters_, "Create instrumented hybrid reflections");
-    entries_.at(std::addressof(hybrid_reflection_counters_)).recipe.instrumented = true;
+    desc.pixel = material_shader("ScreenThenRaysReflectionsCounters.dxil");
+    create_pipeline(desc, screen_then_rays_reflection_counters_, "Create instrumented screen then ray reflections");
+    entries_.at(std::addressof(screen_then_rays_reflection_counters_)).recipe.instrumented = true;
     desc.pixel = material_shader("RayTracedReflectionsCounters.dxil");
     create_pipeline(desc, ray_reflection_counters_, "Create instrumented ray reflections");
     entries_.at(std::addressof(ray_reflection_counters_)).recipe.instrumented = true;
@@ -1008,12 +1008,12 @@ PipelinePreparation FramePipelines::prepare(FramePlan const& plan, NonTriangleTo
         ray_counters && plan.pass(Stage::Reflections).required && scene::traces_specular(frame.specular_indirect);
     if (plan.pass(Stage::Reflections).required) {
         if (frame.secondary.active() && scene::traces_specular(frame.specular_indirect)) {
-            add(frame.specular_indirect == scene::SpecularIndirect::RayTraced ? secondary_rays_ : secondary_hybrid_);
+            add(frame.specular_indirect == scene::SpecularIndirect::RayTraced ? secondary_rays_ : secondary_screen_then_rays_);
         }
         add(frame.specular_indirect == scene::SpecularIndirect::RayTraced
                 ? (reflection_counters ? ray_reflection_counters_ : ray_reflections_pipeline_)
-            : frame.specular_indirect == scene::SpecularIndirect::Hybrid
-                ? (reflection_counters ? hybrid_reflection_counters_ : hybrid_reflections_pipeline_)
+            : frame.specular_indirect == scene::SpecularIndirect::ScreenThenRays
+                ? (reflection_counters ? screen_then_rays_reflection_counters_ : screen_then_rays_reflections_pipeline_)
                 : reflections_pipeline_);
     }
     if (plan.pass(Stage::Materials).required)

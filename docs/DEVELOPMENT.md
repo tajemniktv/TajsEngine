@@ -217,7 +217,7 @@ display exposure. Keep the report with the output so the workload can be identif
 To inspect an indirect term, add `--output lighting --linear` and
 `--indirect-view diffuse-weights`, `diffuse-radiance`, `specular-weights`
 or `specular-radiance`. Use composable lighting. Choose `specular_indirect` from
-`environment`, `screen_space`, `hybrid` or `ray_traced`. Environment alone
+`environment`, `screen_space`, `screen_then_rays` or `ray_traced`. Environment alone
 provides a control with no scene tracing. In a weight image,
 RGB identifies screen, world (probes or rays) and remaining environment.
 Check `indirect_work` in the report for the query limit, probe age, reflection
@@ -236,6 +236,29 @@ Use `--open FILE.tproject --list-render-settings` to see authored values,
 defaults, changes and project-level reasons a setting is inactive. Use
 `--list-setting-schema` for valid keys, units and choices. The capture report
 records requested and effective options for the actual view and adapter.
+`authored_settings` includes retained choices, `inactive_settings` explains
+project dependencies, and `requested_settings` includes view overrides.
+Check `effective_settings`, `providers` and `fallback_reasons` for what ran.
+An unavailable view has no effective settings.
+
+**Replaced project settings.** The current schema rejects these retired
+values so saving a disabled method no longer destroys its selection.
+
+| Retired setting or convention | Current control |
+| --- | --- |
+| `shadow_method`, `diffuse_indirect` or `specular_indirect` set to `off` | Set `shadows_enabled`, `diffuse_indirect_enabled` or `specular_indirect_enabled` to false. |
+| `reconstruction_method` set to `none` | Set `reconstruction_enabled` to false. Keep `taa` or `fsr`. |
+| `hybrid` for shadows or specular | Use `near_rays_far_maps` for shadows or `screen_then_rays` for specular. The shadow capture technique uses `near_rays_far_maps` too. |
+| `hybrid_shadow_distance_m` | `shadow_ray_distance_m` ends the depth blend into filtered shadow maps. |
+| `coordinated` for diffuse | `screen_then_probes` gives screen coverage priority over probe estimates. |
+| Zero LOD error, mesh page budget or mip upload budget | Use `static_mesh_lod_enabled`, `mesh_paging_enabled` or `mip_streaming_enabled`. |
+| Zero path phase target, FSR sharpness or instance rebuild threshold | Use `path_adaptive_budget`, `fsr_sharpening_enabled` or `ray_instance_rebuild_enabled`. |
+
+Choose positive values for retained limits and strengths. Zero shadow and
+indirect work limits still mean unlimited work. All previously supported
+estimators remain available. No additive reflection mode or strength control
+is provided.
+
 For BVH experiments check the bound atlas mesh counts, binary fallbacks and
 node bytes under `uploads`. A shared atlas can include other views' meshes.
 Offline capture waits for complete ray geometry, so it cannot measure
@@ -269,25 +292,25 @@ reported source digests and binary-oracle agreement for every ray set before
 using timings. This isolates layout and topology effects. The separate
 full-scene comparison includes material evaluation and frame costs.
 
-### Hybrid lighting
+### Lighting frame comparisons
 
-The [hybrid route](../tests/native/renderer/hybrid_frame.cpp) pairs an
+The [lighting route](../tests/native/renderer/lighting_frame.cpp) pairs an
 interior with an exterior that streams mesh detail. Each uses 12 fixed
 poses at 1920×1080 output. The first lap collects image differences and
-warms the view. Set `TAJS_HYBRID_EVIDENCE` to `1` for nine timed laps.
-To isolate one variant, set `TAJS_HYBRID_MODE` to a name from `trials`,
+warms the view. Set `TAJS_LIGHTING_FRAME_EVIDENCE` to `1` for nine timed laps.
+To isolate one variant, set `TAJS_LIGHTING_FRAME_MODE` to a name from `trials`,
 such as `combined`, `pressure` or `no-rays`. Leave it unset for all variants.
 
 ```powershell
-$env:TAJS_HYBRID_EVIDENCE = '1'
-& $exe --test '--gtest_filter=RendererHybridFrameHardware.*'
-Remove-Item Env:TAJS_HYBRID_EVIDENCE
+$env:TAJS_LIGHTING_FRAME_EVIDENCE = '1'
+& $exe --test '--gtest_filter=RendererLightingFrameHardware.*'
+Remove-Item Env:TAJS_LIGHTING_FRAME_EVIDENCE
 & $exe --test '--gtest_filter=RendererAdaptiveReflectionsGpu.*' --test-artifacts .codex/temp/reflections
 ```
 
 Whole-frame GPU timestamps exclude presentation. The separate instrumented
 replay counts reflection queries. Compare motion against the high-budget
-hybrid control. Use the independent 128×72 path captures for static radiance.
+combined lighting control. Use the independent 128×72 path captures for static radiance.
 The reflection test saves matching linear images and per-event comparisons
 at equal queries and at the last completed frame within a shared GPU budget.
 
@@ -299,7 +322,7 @@ and then 120 moving frames at 640×360 by default.
 
 ```powershell
 python tools/tajs.py benchmark motion --preset development
-python tools/tajs.py benchmark motion --preset development --technique hybrid --setting diffuse_indirect screen_space
+python tools/tajs.py benchmark motion --preset development --technique near_rays_far_maps --setting diffuse_indirect screen_space
 ```
 
 Use `--setting KEY VALUE` repeatedly to change private fixture copies.

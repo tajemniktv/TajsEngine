@@ -45,41 +45,68 @@ template <class T> Choices choices() {
         return {render_quality_names, labels};
     } else if constexpr (std::is_same_v<T, LightingTransport>) {
         static constexpr std::array names{"composable"sv, "path"sv};
-        static constexpr std::array labels{"Composable lighting"sv, "Path lighting"sv};
+        static constexpr std::array labels{"Composable lighting"sv, "Path transport"sv};
         return {names, labels};
     } else if constexpr (std::is_same_v<T, DirectLightSampling>) {
         static constexpr std::array labels{"All lights"sv, "Reservoir"sv, "Reservoir with reuse"sv, "Spatial reservoir"sv};
         return {direct_light_sampling_names, labels};
     } else if constexpr (std::is_same_v<T, ShadowMethod>) {
-        static constexpr std::array names{"hard"sv, "filtered"sv, "contact_hardening"sv, "ray_traced"sv, "off"sv, "hybrid"sv};
-        static constexpr std::array labels{"Hard maps"sv,     "Filtered maps"sv, "Contact-hardening maps"sv,
-                                           "Software rays"sv, "Off"sv,           "Hybrid rays and maps"sv};
-        return {names, labels};
+        static constexpr std::array labels{"Hard maps"sv, "Filtered maps"sv, "Contact-hardening maps"sv, "Software rays"sv,
+                                           "Near rays → filtered maps"sv};
+        return {std::span(shadow_method_names).first<static_cast<unsigned>(ShadowMethod::Off)>(), labels};
     } else if constexpr (std::is_same_v<T, AmbientOcclusionMethod>) {
         static constexpr std::array names{"screen_space"sv, "ray_traced"sv};
         static constexpr std::array labels{"Screen space"sv, "Software rays"sv};
         return {names, labels};
     } else if constexpr (std::is_same_v<T, SpecularIndirect>) {
-        static constexpr std::array labels{"Environment"sv, "Screen space"sv, "Screen space with ray fallback"sv, "Software rays"sv,
-                                           "Off"sv};
-        return {specular_indirect_names, labels};
+        static constexpr std::array labels{"Environment"sv, "Screen space"sv, "Screen → software rays"sv, "Software rays"sv};
+        return {std::span(specular_indirect_names).first<static_cast<unsigned>(SpecularIndirect::Off)>(), labels};
     } else if constexpr (std::is_same_v<T, DiffuseIndirect>) {
-        static constexpr std::array labels{"Environment"sv, "Diffuse probes"sv, "Off"sv, "Screen space"sv, "Screen and probes"sv};
-        return {diffuse_indirect_names, labels};
+        static constexpr std::array labels{"Environment"sv, "Diffuse probes"sv, "Screen space"sv, "Screen → probes"sv};
+        return {std::span(diffuse_indirect_names).first<static_cast<unsigned>(DiffuseIndirect::Off)>(), labels};
     } else if constexpr (std::is_same_v<T, ReconstructionMethod>) {
-        static constexpr std::array names{"none"sv, "taa"sv, "fsr"sv};
-        static constexpr std::array labels{"None"sv, "TAA"sv, "FSR"sv};
-        return {names, labels};
+        static constexpr std::array labels{"Temporal AA"sv, "FSR"sv};
+        return {reconstruction_method_names, labels};
     } else if constexpr (std::is_same_v<T, FsrQuality>) {
-        static constexpr std::array names{"native_aa"sv, "quality"sv, "balanced"sv, "performance"sv, "ultra_performance"sv};
         static constexpr std::array labels{"Native AA"sv, "Quality"sv, "Balanced"sv, "Performance"sv, "Ultra performance"sv};
-        return {names, labels, 1};
+        return {fsr_quality_names, labels, 1};
     } else {
         static_assert(std::is_same_v<T, FsrFallback>);
-        static constexpr std::array names{"none"sv, "taa"sv};
-        static constexpr std::array labels{"None"sv, "TAA"sv};
-        return {names, labels};
+        static constexpr std::array labels{"Native unfiltered"sv, "Temporal AA"sv};
+        return {fsr_fallback_names, labels};
     }
+}
+
+// Dependencies belong to the schema. Filtered controls and inactivity
+// reporting must identify the same switch, including cross-group settings.
+constexpr std::string_view enable_key(Group group, std::string_view key) {
+    if (key == "static_mesh_lod_error_pixels")
+        return "static_mesh_lod_enabled";
+    if (key == "mesh_page_budget_kib")
+        return "mesh_paging_enabled";
+    if (key == "material_mip_upload_kib")
+        return "mip_streaming_enabled";
+    if (key == "ray_instance_rebuild_percent")
+        return "ray_instance_rebuild_enabled";
+    if (key == "path_phase_target_ms")
+        return "path_adaptive_budget";
+    if (key == "fsr_sharpness")
+        return "fsr_sharpening_enabled";
+    if (key == "spectral_absorption")
+        return "participating_media";
+    if (key == "shadow_updates" || (group == Group::Shadows && key != "shadows_enabled"))
+        return "shadows_enabled";
+    if (group == Group::Reflections && key != "specular_indirect_enabled")
+        return "specular_indirect_enabled";
+    if ((group == Group::GlobalIllumination || key.starts_with("probe_") || key.starts_with("ssil_")) && key != "diffuse_indirect_enabled")
+        return "diffuse_indirect_enabled";
+    if (group == Group::AmbientOcclusion && key != "ao_enabled")
+        return "ao_enabled";
+    if (group == Group::Reconstruction && key != "reconstruction_enabled")
+        return "reconstruction_enabled";
+    if (group == Group::Display && key != "eye_adaptation" && key != "exposure_ev")
+        return "eye_adaptation";
+    return {};
 }
 
 template <auto Member>
@@ -116,7 +143,7 @@ RenderSettingDefinition field(std::string_view key, std::string_view label, std:
         constraint = names.names;
         labels = names.labels;
     }
-    return {{key, label, description, project_scope, get(Settings{}), unit, constraint}, group, get, set, labels};
+    return {{key, label, description, project_scope, get(Settings{}), unit, constraint}, group, get, set, labels, enable_key(group, key)};
 }
 
 std::array const schema{
@@ -140,29 +167,38 @@ std::array const schema{
     field<&Settings::wave_culling>("wave_culling", "Wave operations for culling",
                                    "Use wave operations to compact visible objects and clusters. Unsupported GPUs use scalar operations.",
                                    Group::Implementation),
+    field<&Settings::static_mesh_lod_enabled>("static_mesh_lod_enabled", "Static mesh LOD",
+                                              "Choose simplified meshes by screen error. Path Reference uses full detail.",
+                                              Group::Geometry),
     field<&Settings::static_mesh_lod_error_pixels>("static_mesh_lod_error_pixels", "Static mesh LOD error",
-                                                   "Estimated screen error for simplified static meshes. Zero disables whole-mesh LOD.",
-                                                   Group::Geometry, "px", core::SettingRange{0, 64}),
+                                                   "Estimated screen error for simplified static meshes. Lower values keep more detail.",
+                                                   Group::Geometry, "px", core::SettingRange{0.001, 64}),
     field<&Settings::terrain_cell_proxies>(
         "terrain_cell_proxies", "Distant terrain proxies",
         "Use spare cell memory to show coarse terrain beyond loaded regions. Excludes props and collision.", Group::Geometry),
     field<&Settings::mesh_cluster_culling>("mesh_cluster_culling", "Mesh cluster culling",
                                            "Cull triangle groups in static meshes with raster or visibility-buffer camera culling.",
                                            Group::Geometry),
+    field<&Settings::mesh_paging_enabled>("mesh_paging_enabled", "Mesh detail paging",
+                                          "Stream fine pages of large meshes within the selected geometry budget.", Group::Geometry),
     field<&Settings::mesh_page_budget_kib>("mesh_page_budget_kib", "Detail page budget",
-                                           "Fine geometry for large static meshes. Zero disables paging. Uses the LOD error or 1 px.",
-                                           Group::Geometry, "KiB", core::SettingRange{0, 1048576}),
+                                           "Fine geometry for large static meshes. Uses the LOD error or 1 px.", Group::Geometry, "KiB",
+                                           core::SettingRange{1, 1048576}),
+    field<&Settings::mip_streaming_enabled>("mip_streaming_enabled", "Stream texture mips",
+                                            "Upload finer base color levels progressively in raster views.", Group::Geometry),
     field<&Settings::material_mip_upload_kib>(
         "material_mip_upload_kib", "Base color mip uploads",
-        "Maximum finer mip payload per interactive view update. Zero keeps all levels resident. Ray views, captures and alpha coverage always use full textures.",
-        Group::Geometry, "KiB", core::SettingRange{0, 1048576}),
+        "Maximum finer mip payload per interactive view update. Ray views, captures and alpha coverage always use full textures.",
+        Group::Geometry, "KiB", core::SettingRange{1, 1048576}),
     field<&Settings::gpu_particle_instances>(
         "gpu_particle_instances", "GPU particles in Play",
         "Generate opaque instances for one isolated emitter. Mixed scenes, exact queries and unsupported materials use CPU placement.",
         Group::Implementation),
-    field<&Settings::shadow_method>("shadow_method", "Shadow method",
-                                    "Off leaves direct lights unoccluded. Path lighting traces visibility for any other method.",
-                                    Group::Shadows),
+    field<&Settings::shadows_enabled>("shadows_enabled", "Direct shadows",
+                                      "Test visibility to analytic lights. Turning this off keeps direct illumination.", Group::Shadows),
+    field<&Settings::shadow_method>(
+        "shadow_method", "Shadow method",
+        "Use software rays near the camera and blend into filtered maps over the last 20% of the transition depth.", Group::Shadows),
     field<&Settings::directional_shadow_pages>(
         "directional_shadow_pages", "Directional detail pages",
         "Refine visible sun shadow receivers with a small page cache. Cascades supply missing or invalid coverage.", Group::Shadows),
@@ -171,20 +207,23 @@ std::array const schema{
         "Dirty map views per frame. Zero refreshes all. Required sun coverage and one pending local view can exceed the limit.",
         Group::Shadows, "views/frame", core::SettingRange{0, Settings::max_shadow_updates_per_frame}),
     field<&Settings::shadow_filter_scale>("shadow_filter_scale", "Filter scale",
-                                          "Scales filtered, contact-hardening and hybrid directional maps.", Group::Shadows, {},
+                                          "Scales filtered, contact-hardening and depth-blended directional maps.", Group::Shadows, {},
                                           core::SettingRange{Settings::min_shadow_filter_scale, Settings::max_shadow_filter_scale}),
-    field<&Settings::hybrid_shadow_distance_m>(
-        "hybrid_shadow_distance_m", "Hybrid shadow distance",
-        "Blends near software rays into filtered maps over the last 20% of this view depth.", Group::Shadows, "m",
-        core::SettingRange{Settings::min_hybrid_shadow_distance_m, Settings::max_hybrid_shadow_distance_m}),
+    field<&Settings::shadow_ray_distance_m>("shadow_ray_distance_m", "Ray transition depth",
+                                            "Blends near software rays into filtered maps over the last 20% of this view depth.",
+                                            Group::Shadows, "m",
+                                            core::SettingRange{Settings::min_shadow_ray_distance_m, Settings::max_shadow_ray_distance_m}),
     field<&Settings::gpu_shadow_culling>("gpu_shadow_culling", "GPU shadow culling",
                                          "Cull casters in each updated light view. Views beyond the GPU buffer budget draw all casters.",
                                          Group::Shadows),
     field<&Settings::paged_local_shadows>("paged_local_shadows", "Cache local shadow pages",
                                           "Redraws changed regions of local shadow maps when casters move.", Group::Shadows),
+    field<&Settings::diffuse_indirect_enabled>("diffuse_indirect_enabled", "Indirect diffuse",
+                                               "Include reflected diffuse light from the environment or other surfaces.",
+                                               Group::GlobalIllumination),
     field<&Settings::diffuse_indirect>(
         "diffuse_indirect", "Diffuse indirect method",
-        "Screen samples replace covered probe directions. Path lighting traces diffuse bounces unless set to Off.",
+        "Screen hits replace covered probe directions. Missing probe coverage falls back to environment light when enabled.",
         Group::GlobalIllumination),
     field<&Settings::ssil_radius>("ssil_radius_m", "Screen-space radius", "Maximum distance between a receiver and a visible source.",
                                   Group::GlobalIllumination, "m", core::SettingRange{Settings::min_ssil_radius, Settings::max_ssil_radius}),
@@ -207,9 +246,13 @@ std::array const schema{
     field<&Settings::probe_updates_per_frame>("probe_updates_per_frame", "Probe updates per frame",
                                               "Maximum camera-near diffuse probes traced in one frame.", Group::GlobalIllumination, {},
                                               core::SettingRange{1, Settings::max_probe_updates_per_frame}),
+    field<&Settings::specular_indirect_enabled>("specular_indirect_enabled", "Indirect specular",
+                                                "Include reflected specular light without affecting direct highlights.",
+                                                Group::Reflections),
     field<&Settings::specular_indirect>(
         "specular_indirect", "Specular indirect method",
-        "Scene hits replace covered environment reflections. Path lighting traces specular bounces unless set to Off.", Group::Reflections),
+        "Screen confidence determines the covered share. Software rays can fill the remainder before environment fallback.",
+        Group::Reflections),
     field<&Settings::reflection_range>("reflection_range_m", "Trace distance", "Maximum distance for scene reflections.",
                                        Group::Reflections, "m",
                                        core::SettingRange{Settings::min_reflection_range, Settings::max_reflection_range}),
@@ -248,10 +291,12 @@ std::array const schema{
         "path_samples_per_frame", "Samples per pixel per frame",
         "Target rate from 0.01 to 32. Large batches refine over several frames. Raster batches share one primary hit.",
         Group::PathTransport, "SPP/frame", core::SettingRange{Settings::min_path_samples_per_frame, Settings::max_path_samples_per_frame}),
-    field<&Settings::path_phase_target_ms>(
-        "path_phase_target_ms", "Interactive phase target",
-        "Target GPU time for each interactive path phase. Zero uses fixed work. Positive values below 0.1 use 0.1 ms. Captures and Path Reference use fixed work.",
-        Group::PathTransport, "ms", core::SettingRange{0, 50}),
+    field<&Settings::path_adaptive_budget>(
+        "path_adaptive_budget", "Adaptive path budget",
+        "Adjust work per interactive phase using completed GPU timings. Reference and captures use fixed work.", Group::PathTransport),
+    field<&Settings::path_phase_target_ms>("path_phase_target_ms", "Interactive phase target",
+                                           "Target GPU time per interactive phase, clamped to at least 0.1 ms.", Group::PathTransport, "ms",
+                                           core::SettingRange{0.1, 50}),
     field<&Settings::path_denoise>("path_denoise", "Denoising",
                                    "Filters the displayed path image while preserving raw accumulated radiance.", Group::PathTransport),
     field<&Settings::mesh_light_sampling>(
@@ -269,15 +314,19 @@ std::array const schema{
     field<&Settings::path_continuous>(
         "path_continuous", "Continuous accumulation",
         "Keeps interactive path views accumulating up to 1,048,576 samples per pixel. Captures use a finite target.", Group::PathTransport),
-    field<&Settings::reconstruction_method>("reconstruction_method", "Reconstruction",
+    field<&Settings::reconstruction_enabled>("reconstruction_enabled", "Image reconstruction",
+                                             "Apply temporal anti-aliasing or upscaling to composable lighting.", Group::Reconstruction),
+    field<&Settings::reconstruction_method>("reconstruction_method", "Reconstruction method",
                                             "Temporal AA and FSR apply to composable lighting. Path transport uses its own accumulation.",
                                             Group::Reconstruction),
     field<&Settings::fsr_quality>("fsr_quality", "FSR quality", "Chooses native-resolution anti-aliasing or an upscaling ratio.",
                                   Group::Reconstruction),
-    field<&Settings::fsr_fallback>("fsr_fallback", "FSR fallback", "Selects the reconstruction used when FSR cannot run for this view.",
-                                   Group::Reconstruction),
+    field<&Settings::fsr_fallback>("fsr_fallback", "If FSR is unavailable",
+                                   "Selects the reconstruction used when FSR cannot run for this view.", Group::Reconstruction),
+    field<&Settings::fsr_sharpening_enabled>("fsr_sharpening_enabled", "FSR sharpening", "Sharpen the reconstructed image.",
+                                             Group::Reconstruction),
     field<&Settings::fsr_sharpness>("fsr_sharpness", "FSR sharpness", "Strength of the optional FSR sharpening pass.",
-                                    Group::Reconstruction, {}, core::SettingRange{0, 1}),
+                                    Group::Reconstruction, {}, core::SettingRange{0.001, 1}),
     field<&Settings::frame_generation>("frame_generation", "Frame generation",
                                        "Requires composable lighting, a perspective camera and supported presentation inputs.",
                                        Group::Presentation),
@@ -318,10 +367,14 @@ std::array const schema{
         "ray_instance_builder", "Instance BVH builder",
         "Builds the top-level tree of mesh placements independently of each mesh's internal tree. Movement refits changed branches.",
         Group::Implementation),
+    field<&Settings::ray_instance_rebuild_enabled>(
+        "ray_instance_rebuild_enabled", "Rebuild after refit",
+        "Rebuild the instance hierarchy if its traversal cost grows beyond the threshold. Otherwise keep refitting.",
+        Group::Implementation),
     field<&Settings::ray_instance_rebuild_percent>(
         "ray_instance_rebuild_percent", "Instance rebuild threshold",
-        "Rebuild after a refit raises the estimated traversal cost by this percentage over the last build. Zero keeps refitting.",
-        Group::Implementation, "%", core::SettingRange{0, 1000}),
+        "Rebuild after a refit raises the estimated traversal cost by this percentage over the last build.", Group::Implementation, "%",
+        core::SettingRange{1, 1000}),
     field<&Settings::split_ray_triangles>(
         "split_ray_triangles", "Separate ray triangle attributes",
         "Keep intersection vertices and shading attributes in separate buffers. Requires extended bindings. Animated meshes in a separate atlas already use this layout.",
@@ -347,21 +400,33 @@ bool render_setting_is_default(RenderSettings const& settings, std::size_t const
     return definition.get(settings) == definition.default_value;
 }
 
-std::string_view render_setting_inactive_reason(RenderSettings const& s, std::string_view key) {
+std::string render_setting_inactive_reason(RenderSettings const& s, std::string_view key) {
     auto const entry = std::ranges::find(schema, key, &RenderSettingDefinition::key);
     if (entry == schema.end()) {
         throw std::invalid_argument(std::format("Unknown render setting '{}'.", key));
     }
-    bool const path = s.lighting_transport == LightingTransport::Path;
-    bool const software = s.primary_visibility == PrimaryVisibility::SoftwareRay;
-    bool const camera_culling = !software && (s.gpu_frustum_culling || s.gpu_occlusion_culling);
-    bool const shadow_maps = s.has_direct_receiver() && s.shadow_method != ShadowMethod::Off && s.shadow_method != ShadowMethod::RayTraced;
-    bool const shadow_culling = !path && shadow_maps && s.gpu_shadow_culling;
-    bool const probes = uses_diffuse_probes(s.diffuse_indirect);
-    bool const probe_denied = probes && s.indirect_work == RenderQuality::Custom && !admits_probe_update(s.indirect_ray_budget);
-    bool const reflection_rays = traces_specular(s.specular_indirect);
-    bool const rays = s.final_uses_rays();
-    constexpr std::string_view composable = "Requires composable lighting.";
+    bool const            path = s.lighting_transport == LightingTransport::Path;
+    bool const            software = s.primary_visibility == PrimaryVisibility::SoftwareRay;
+    bool const            camera_culling = !software && (s.gpu_frustum_culling || s.gpu_occlusion_culling);
+    bool const            shadow_maps = s.has_direct_receiver() && s.shadows_enabled && s.shadow_method != ShadowMethod::RayTraced;
+    bool const            shadow_culling = !path && shadow_maps && s.gpu_shadow_culling;
+    bool const            probes = uses_diffuse_probes(s.requested_diffuse());
+    bool const            probe_denied = probes && s.indirect_work == RenderQuality::Custom && !admits_probe_update(s.indirect_ray_budget);
+    bool const            reflection_rays = traces_specular(s.requested_specular());
+    bool const            rays = s.final_uses_rays();
+    constexpr char const* composable = "Requires composable lighting.";
+    if (!entry->enable_key.empty()) {
+        auto const gate = std::ranges::find(schema, entry->enable_key, &RenderSettingDefinition::key);
+        if (gate == schema.end() || gate->enable_key == key)
+            throw std::logic_error("Invalid render setting dependency.");
+        if (auto const reason = render_setting_inactive_reason(s, gate->key); !reason.empty())
+            return reason;
+        if (!std::get<bool>(gate->get(s)))
+            return std::format("Enable {}.", gate->label);
+    }
+    // Path transport owns only enabled terms. A disabled term still reports its switch.
+    if (path && (key == "shadow_method" || key == "specular_indirect" || key == "diffuse_indirect"))
+        return "Path transport traces this contribution directly.";
     // Provider-specific controls share eligibility across basic and advanced groups.
     if (key.starts_with("probe_")) {
         if (path)
@@ -375,9 +440,11 @@ std::string_view render_setting_inactive_reason(RenderSettings const& s, std::st
         return "";
     }
     if (key.starts_with("ssil_"))
-        return path ? composable : uses_screen_diffuse(s.diffuse_indirect) ? "" : "Select screen-space diffuse lighting.";
+        return path ? composable : uses_screen_diffuse(s.requested_diffuse()) ? "" : "Select screen-space diffuse lighting.";
     switch (entry->group) {
         case Group::Quality:
+            if (key == "geometry_detail" && !s.static_mesh_lod_enabled && !s.mesh_paging_enabled)
+                return "Enable static mesh LOD or mesh paging.";
             if (path && key != "geometry_detail") {
                 return composable;
             }
@@ -392,7 +459,7 @@ std::string_view render_setting_inactive_reason(RenderSettings const& s, std::st
             }
             break;
         case Group::Geometry:
-            if (key == "material_mip_upload_kib" && rays) {
+            if (key == "mip_streaming_enabled" && rays) {
                 return "Final uses software rays and requires full geometry and textures.";
             }
             if ((key == "static_mesh_lod_error_pixels" || key == "mesh_page_budget_kib") && s.geometry_detail != RenderQuality::Custom) {
@@ -407,11 +474,11 @@ std::string_view render_setting_inactive_reason(RenderSettings const& s, std::st
             break;
         case Group::Shadows:
             // Indirect path vertices and volume events can still see analytic lights.
-            if (path && key == "shadow_method")
+            if (path && key == "shadows_enabled")
                 return "";
             if (!s.has_direct_receiver())
                 return "Enable direct diffuse, direct specular or transmission.";
-            if (key == "shadow_method")
+            if (key == "shadows_enabled" || key == "shadow_method")
                 return "";
             if (path)
                 return composable;
@@ -421,18 +488,18 @@ std::string_view render_setting_inactive_reason(RenderSettings const& s, std::st
             if (key == "paged_local_shadows" && shadow_maps && (s.shadow_updates != RenderQuality::Custom || s.shadow_update_budget != 0)) {
                 return "A shadow update limit requires local page caching.";
             }
-            if (key == "hybrid_shadow_distance_m" && s.shadow_method != ShadowMethod::Hybrid)
-                return "Requires hybrid shadows.";
+            if (key == "shadow_ray_distance_m" && s.shadow_method != ShadowMethod::NearRaysFarMaps)
+                return "Select near rays and far filtered maps.";
             if (key == "shadow_filter_scale" && s.shadow_method != ShadowMethod::Filtered &&
-                s.shadow_method != ShadowMethod::ContactHardening && s.shadow_method != ShadowMethod::Hybrid)
-                return "Requires filtered, soft or hybrid maps.";
+                s.shadow_method != ShadowMethod::ContactHardening && s.shadow_method != ShadowMethod::NearRaysFarMaps)
+                return "Requires filtered, soft or depth-blended maps.";
             if ((key == "paged_local_shadows" || key == "gpu_shadow_culling" || key == "directional_shadow_pages" ||
                  key == "shadow_update_budget") &&
                 !shadow_maps)
                 return "Requires shadow maps.";
             break;
         case Group::Reflections:
-            if (key == "specular_indirect")
+            if (key == "specular_indirect_enabled" || key == "specular_indirect")
                 return "";
             if (path)
                 return composable;
@@ -444,11 +511,9 @@ std::string_view render_setting_inactive_reason(RenderSettings const& s, std::st
                 return composable;
             if (!s.environment_lighting)
                 return "Enable environment lighting.";
-            if (s.diffuse_indirect != DiffuseIndirect::Environment && !(probe_denied && s.diffuse_indirect == DiffuseIndirect::Probes)) {
+            if (s.requested_diffuse() != DiffuseIndirect::Environment && !(probe_denied && s.diffuse_indirect == DiffuseIndirect::Probes)) {
                 return "Applies to environment diffuse, including probe fallback.";
             }
-            if (key != "ao_enabled" && !s.ao_enabled)
-                return "Enable ambient occlusion.";
             break;
         case Group::GlobalIllumination:
         case Group::Lighting:
@@ -469,8 +534,6 @@ std::string_view render_setting_inactive_reason(RenderSettings const& s, std::st
                 return "Select FSR reconstruction.";
             break;
         case Group::Display:
-            if (!s.eye_adaptation && key != "eye_adaptation" && key != "exposure_ev")
-                return "Enable eye adaptation.";
             break;
         case Group::Implementation:
             if (key == "gpu_particle_instances") {

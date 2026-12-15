@@ -27,6 +27,8 @@ public:
     void refresh(scene::SceneDocument const& document, assets::AssetDatabase const& database, SceneDocumentViewState& view,
                  renderer::FrameOptions frame, std::filesystem::path const& shaders,
                  std::shared_ptr<renderer::RenderResources> const& resources);
+    void update_settings(scene::SceneDocument const& document, SceneDocumentViewState& view, renderer::FrameOptions frame,
+                         scene::CameraClipping clipping);
     void stage(scene::SceneDocument const& document, assets::AssetDatabase const& database, SceneDocumentViewState const& view,
                renderer::FrameOptions const& frame);
     void set_drag_world(scene::RenderWorldSnapshot const* preview, std::uint64_t revision);
@@ -63,6 +65,11 @@ public:
     // Only the recording owner touches GPU state during a batch. The UI
     // consumes feedback between batches and can replace the handle at any time.
     struct RenderView {
+        RenderView(renderer::FrameOptions const& frame, std::shared_ptr<renderer::RenderResources> const& shared_resources,
+                   std::filesystem::path const& shader_assets)
+            : ray_geometry_mode(frame.ray_geometry_mode), ray_build(frame.ray_build), resources(shared_resources), shaders(shader_assets) {}
+        scene::RayGeometryMode const               ray_geometry_mode;
+        scene::RayBuildSettings const              ray_build;
         std::shared_ptr<renderer::RenderResources> resources;
         std::filesystem::path                      shaders;
         std::unique_ptr<renderer::Renderer>        renderer;
@@ -101,6 +108,7 @@ public:
     void camera_moved();
 
 private:
+    [[nodiscard]] bool needs_new_view(renderer::FrameOptions const& frame) const;
     void publish(ViewportScene staged, scene::RenderWorldSnapshot world, renderer::FrameOptions const& frame,
                  std::shared_ptr<RenderView> replacement = {});
     void sync_sky_clock(scene::SceneDocument const& document, assets::AssetDatabase const& database);

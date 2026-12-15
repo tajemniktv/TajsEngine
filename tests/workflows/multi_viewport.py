@@ -75,7 +75,7 @@ def workflow(args, root):
             "--set-render-setting", "lighting_transport", "path", "--set-render-setting", "path_sample_limit", samples,
             "--set-render-setting", "path_continuous", "false", "--set-render-setting", "path_max_bounces", "1",
             "--set-render-setting", "ao_enabled", "false", "--set-render-setting", "diffuse_indirect", "environment",
-            "--set-render-setting", "reconstruction_method", "none")
+            "--set-render-setting", "reconstruction_enabled", "false")
         cli("--project", project, "--set-diagnostics-setting", "enabled", "true")
         cli("--project", project, "--set-diagnostics-setting", "cpu_scopes", "false")
 

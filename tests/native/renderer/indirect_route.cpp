@@ -70,7 +70,7 @@ struct Case {
 FrameOptions options(Mode mode) {
     FrameOptions frame;
     bool const   low = mode == Mode::Low || mode == Mode::NoAo || mode == Mode::Unavailable;
-    frame.technique = Technique::Hybrid;
+    frame.technique = Technique::NearRaysFarMaps;
     frame.ambient_occlusion = mode != Mode::NoAo;
     frame.visibility_buffer = true;
     frame.gpu_occlusion_culling = true;
@@ -83,7 +83,7 @@ FrameOptions options(Mode mode) {
                              : mode == Mode::Environment ? scene::DiffuseIndirect::Environment
                              : mode == Mode::Screen      ? scene::DiffuseIndirect::ScreenSpace
                              : mode == Mode::World       ? scene::DiffuseIndirect::Probes
-                                                         : scene::DiffuseIndirect::Coordinated;
+                                                         : scene::DiffuseIndirect::ScreenThenProbes;
     frame.probe_updates_per_frame = low ? 32U : 512U;
     frame.probe_spacing = 1.5F;
     frame.probe_radius = 12.F;
@@ -91,7 +91,7 @@ FrameOptions options(Mode mode) {
     frame.specular_indirect = mode == Mode::Environment ? scene::SpecularIndirect::Environment
                               : mode == Mode::Screen    ? scene::SpecularIndirect::ScreenSpace
                               : mode == Mode::World     ? scene::SpecularIndirect::RayTraced
-                                                        : scene::SpecularIndirect::Hybrid;
+                                                        : scene::SpecularIndirect::ScreenThenRays;
     return frame;
 }
 
@@ -166,11 +166,11 @@ void replay(graphics::Device& device, scene::RenderWorldSnapshot world, bool out
             EXPECT_EQ(gi.probe_queries + gi.reflection_slots, 0U);
         }
         if (mode == Mode::High || mode == Mode::Low || mode == Mode::NoAo) {
-            EXPECT_EQ(plan.diffuse.effective, FrameProvider::CoordinatedDiffuse);
-            EXPECT_EQ(plan.reflections.effective, FrameProvider::HybridReflections);
-            EXPECT_EQ(plan.visibility.effective, FrameProvider::HybridShadows);
+            EXPECT_EQ(plan.diffuse.effective, FrameProvider::ScreenThenProbesDiffuse);
+            EXPECT_EQ(plan.reflections.effective, FrameProvider::ScreenThenRaysReflections);
+            EXPECT_EQ(plan.visibility.effective, FrameProvider::NearRaysFarMapsShadows);
             EXPECT_FALSE(plan.executes(Stage::Occlusion));
-            EXPECT_EQ(plan.effective.specular_indirect, scene::SpecularIndirect::Hybrid);
+            EXPECT_EQ(plan.effective.specular_indirect, scene::SpecularIndirect::ScreenThenRays);
         }
         auto const& gpu = completed->gpu;
         ASSERT_TRUE(gpu.status == diagnostics::Status::Valid && gpu.frequency && gpu.ticks.size() == stages.size() + 1U);
@@ -257,7 +257,7 @@ void replay(graphics::Device& device, scene::RenderWorldSnapshot world, bool out
                              changed_pages, staging, shadow, deferred, replaces, missing, probes, slots, invalid);
 }
 
-TEST(RendererHybridRouteGpu, IndirectProvidersAndCoverage) {
+TEST(RendererIndirectRouteGpu, IndirectProvidersAndCoverage) {
     graphics::Device device(test::validation());
     if (!device.timestamp_frequency() || !graphics::graphics_diagnostics_options().gpu_timestamps) {
         GTEST_SKIP() << "Direct queue GPU timestamps unavailable.";

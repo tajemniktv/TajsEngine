@@ -912,7 +912,7 @@ tracks the work needed to meet these contracts.
 | --- | --- | --- |
 | **TajsGeometry** | Select detail, maintain residency and publish geometry for camera, shadow and ray consumers. | Indexed mesh pages can change independently. Visibility and ray atlases still publish aggregate generations. |
 | **TajsShadows** | Estimate direct-light visibility and decide which maps, cached regions and ray queries to update. | The update limit covers assigned map projections. Critical sun coverage can exceed it. |
-| **TajsGI** | Coordinate indirect diffuse and specular transport across screen, world and environment estimates. | Coordinated diffuse and substrate specular share a query limit. Secondary visibility remains separate. |
+| **TajsGI** | Coordinate indirect diffuse and specular transport across screen, world and environment estimates. | Probe diffuse and substrate specular share a query limit. Secondary visibility remains separate. |
 | **TajsRT** | Build and refit spatial indices and answer intersection and visibility queries. Lighting policy belongs to the caller. | Binary and Compressed8 can build nodes on the GPU. The CPU supplies spatial partitions for Compressed8. |
 | **TajsPT** | Integrate light transport for interactive paths and independent Path Reference. | Progressive sampling and a raster first hit are available. Interactive reuse needs separate qualification. |
 | **TajsReconstruction** | Define guide conventions, history validity, denoising and presentation inputs for each view. | Path accumulation and composable temporal upscaling use different input contracts. |
@@ -1164,6 +1164,27 @@ requirements before upload. Its reconstruction constraints apply before
 backend initialization and during planning. A host without generated-frame
 presentation keeps the request visible and skips presentation products.
 
+The [render settings schema](../engine/scene/render_settings.cpp) owns
+project defaults, units, validation, method choices and dependencies. A switch
+controls membership. Its retained estimator and quality values survive save,
+reload, undo and method changes. Only the projected request uses an off state.
+Path transport consumes the contribution switches and supplies its own
+estimators. Independent geometry, shadow and indirect work limits tune their
+own consumers. A quality choice cannot enable disabled LOD or paging.
+
+Project values describe intent. A camera inherits project clipping unless it
+has explicit distances. A view owns output selection, Reference, diagnostics
+and history. The device supplies actual binding, traversal and presentation
+capabilities. Play takes a settings snapshot at launch. Editor preferences
+and diagnostic instrumentation remain separate from scene radiance.
+
+A settings edit changes the view request. Re-extract the scene only when
+publication inputs change, such as ray demand, streamed materials, terrain
+proxies or inherited camera clipping. Recreate a renderer for an immutable
+layout change when the view consumes it. Histories compare their own
+effective inputs. Exposure leaves linear lighting intact and probes retain
+their last evaluated inputs across unrelated diagnostic views.
+
 The plan records requested and effective providers and a reason for each
 substitution. Admission failures replan from the original request. The
 completed plan drives diagnostics and captures. Settings preview uses the
@@ -1308,12 +1329,12 @@ material supplies its attenuated receiver response once. Composition replaces
 the covered part of the existing environment term using tracer confidence.
 For response R, hit radiance H, matching environment E and confidence c, the
 change in scene-linear radiance is `R * c * (H - E)`. A black hit can remove
-energy. Misses and skipped samples leave the uncovered share intact. Hybrid
-rays use remaining coverage after screen hits. Direct light, emission, coat,
+energy. Misses and skipped samples leave the uncovered share intact. With screen tracing and software-ray fallback,
+rays use the remaining coverage after screen hits. Direct light, emission, coat,
 sheen and transmission retain their own contributions. Hair, anisotropy and
 retroreflection keep their environment estimates.
 
-Missing ray geometry reduces hybrid to screen space. A software-only request
+Missing ray geometry leaves only the screen trace. A software-only request
 or unavailable receiver attachment retains the environment in Final when
 the required resource is missing. Raw hit output needs a tracer and defaults
 to screen space when Final has no tracer. An unavailable raw tracer
@@ -1371,7 +1392,7 @@ temporary ray and diagnostic views, retaining pending updates. A change
 in layer count retires the old atlas. A cancelled submission invalidates
 the affected cache before reuse.
 
-Hybrid shadows use software visibility near the camera and filtered shadow
+Near rays → filtered maps use software visibility near the camera and filtered shadow
 maps at a distance. The last fifth of the configured range blends the two by
 view depth. Missing map coverage retains rays, and a view without a ray scene
 reports a filtered-map fallback.
@@ -1397,7 +1418,7 @@ any remaining slots on optional sun detail. Report any overrun. A budget enables
 and prioritizes the oldest assigned light faces with deterministic ties.
 With N stable dirty slices and k slots per frame, a face waits at most
 ceil(N/k) − 1 eligible frames. Deferred slices cannot sample stale depths.
-Hybrid can replace up to eight deferred map slices with ray queries. When
+The near-ray and far-map method can replace up to eight deferred map slices with ray queries. When
 neither source is available, suppress that direct contribution and report
 missing coverage.
 

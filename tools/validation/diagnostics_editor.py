@@ -507,7 +507,7 @@ def main():
         run("initialize", "--project", project, "--init-project", "Diagnostics validation")
         run("configure", "--project", project, "--set-render-setting", "lighting_transport", "composable",
             "--set-render-setting", "ao_enabled", "false", "--set-render-setting", "diffuse_indirect", "environment",
-            "--set-render-setting", "reconstruction_method", "none", "--set-render-setting", "path_sample_limit", "2",
+            "--set-render-setting", "reconstruction_enabled", "false", "--set-render-setting", "path_sample_limit", "2",
             "--set-render-setting", "path_max_bounces", "1", "--set-render-setting", "path_samples_per_frame", "1")
         if args.adlx:
             run("configure-adlx", "--project", project, "--set-diagnostics-setting", "adlx_telemetry", "true",

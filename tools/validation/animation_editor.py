@@ -59,7 +59,7 @@ def main():
     level = project.parent / "Content" / "Scenes" / "Animated.tscene"
     run("placement", "--project", project, "--place-asset", identities[0], "--save-scene", level)
     run("configure", "--project", project, "--set-render-setting", "lighting_transport", "composable",
-        "--set-render-setting", "diffuse_indirect", "environment", "--set-render-setting", "reconstruction_method", "none",
+        "--set-render-setting", "diffuse_indirect", "environment", "--set-render-setting", "reconstruction_enabled", "false",
         "--set-render-setting", "frame_generation", "false")
     listing = run("entities", "--open", level, "--list-entities")
     rows = list(csv.DictReader(io.StringIO(listing), delimiter="\t"))

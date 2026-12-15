@@ -148,22 +148,22 @@ FrameOptions options(Mode mode) {
     frame.mesh_cluster_culling = true;
     frame.mesh_page_budget_kib = low ? 16U : 2048U;
     frame.static_mesh_lod_error_pixels = .002F;
-    frame.technique = cheap ? Technique::Hard : mode == Mode::Maps ? Technique::Filtered : Technique::Hybrid;
+    frame.technique = cheap ? Technique::Hard : mode == Mode::Maps ? Technique::Filtered : Technique::NearRaysFarMaps;
     frame.shadow_update_budget = low ? 2U : high ? 16U : 8U;
     frame.directional_shadow_pages = true;
-    frame.hybrid_shadow_distance_m = high ? 12.F : mode == Mode::Near || sparse ? 2.F : 4.F;
+    frame.shadow_ray_distance_m = high ? 12.F : mode == Mode::Near || sparse ? 2.F : 4.F;
     frame.diffuse_indirect = mode == Mode::Specular        ? scene::DiffuseIndirect::Off
                              : cheap                       ? scene::DiffuseIndirect::Environment
                              : mode == Mode::ScreenDiffuse ? scene::DiffuseIndirect::ScreenSpace
                              : mode == Mode::Probes        ? scene::DiffuseIndirect::Probes
-                                                           : scene::DiffuseIndirect::Coordinated;
+                                                           : scene::DiffuseIndirect::ScreenThenProbes;
     frame.probe_updates_per_frame = sparse ? 4U : low ? 32U : high ? 512U : 128U;
     frame.probe_spacing = 1.5F;
     frame.indirect_ray_budget = sparse ? 512U : low ? 4096U : high ? 49152U : 16384U;
     frame.specular_indirect = cheap || mode == Mode::NoGlossy ? scene::SpecularIndirect::Environment
                               : sparse                        ? scene::SpecularIndirect::RayTraced
                               : mode == Mode::ScreenGlossy    ? scene::SpecularIndirect::ScreenSpace
-                                                              : scene::SpecularIndirect::Hybrid;
+                                                              : scene::SpecularIndirect::ScreenThenRays;
     return frame;
 }
 
@@ -201,7 +201,7 @@ void check_caster(graphics::Device& device, scene::RenderWorldSnapshot world, bo
         }
     }
     require(affected > 0, "Off-camera caster did not shadow the visible panel");
-    std::cout << std::format("hybrid {} hard_maps caster=3 receiver=1 shadowed_pixels={}\n", outside ? "exterior" : "interior", affected);
+    std::cout << std::format("lighting {} hard_maps caster=3 receiver=1 shadowed_pixels={}\n", outside ? "exterior" : "interior", affected);
 }
 
 struct Control {
@@ -452,7 +452,7 @@ bool replay(graphics::Device& device, scene::RenderWorldSnapshot world, bool out
             bool counters = false) {
     auto const mode = trial.mode;
     auto const frame = options(mode);
-    auto const tag = std::format("hybrid {} {}", outside ? "exterior" : "interior", trial.name);
+    auto const tag = std::format("lighting {} {}", outside ? "exterior" : "interior", trial.name);
     SCOPED_TRACE(tag);
     auto settings = graphics::graphics_diagnostics_options();
     settings.ray_counters = counters;
@@ -510,7 +510,7 @@ bool replay(graphics::Device& device, scene::RenderWorldSnapshot world, bool out
                     "ray_fallback={} luid={:08x}{:08x} settings={:016x}\n",
                     tag, current->render_width, current->render_height, width, height, label(plan.primary), label(plan.visibility),
                     label(plan.diffuse), label(plan.reflections), label(plan.output_producer), size.effective_quality, size.provider,
-                    e.mesh_page_budget_kib, e.shadow_update_budget, e.hybrid_shadow_distance_m, e.probe_updates_per_frame,
+                    e.mesh_page_budget_kib, e.shadow_update_budget, e.shadow_ray_distance_m, e.probe_updates_per_frame,
                     e.indirect_ray_budget, plan.visibility.fallback == FrameFallback::RaySceneUnavailable ? "scene_unavailable" : "none",
                     current->adapter_luid_high, current->adapter_luid_low, current->render_settings_identity);
             }
@@ -568,13 +568,14 @@ void run(bool outside) {
         ~Restore() { graphics::configure_graphics_diagnostics(saved); }
     } restore{saved};
 
-    auto const filter = environment("TAJS_HYBRID_MODE");
-    bool const evidence = environment("TAJS_HYBRID_EVIDENCE") == "1";
+    auto const filter = environment("TAJS_LIGHTING_FRAME_MODE");
+    bool const evidence = environment("TAJS_LIGHTING_FRAME_EVIDENCE") == "1";
     if (evidence && device.diagnostics_status().api_validation) {
         GTEST_SKIP() << "Evidence timings require API validation disabled.";
     }
-    require(filter.empty() || std::ranges::any_of(trials, [&](Trial trial) { return filter == trial.name; }), "Unknown TAJS_HYBRID_MODE");
-    std::cout << std::format("hybrid {} scope=offscreen presentation=none generation=off vFov=48 near_m=0.05 far_m=30 poses={} "
+    require(filter.empty() || std::ranges::any_of(trials, [&](Trial trial) { return filter == trial.name; }),
+            "Unknown TAJS_LIGHTING_FRAME_MODE");
+    std::cout << std::format("lighting {} scope=offscreen presentation=none generation=off vFov=48 near_m=0.05 far_m=30 poses={} "
                              "sampling={} api_validation={} execution=wait streaming=mesh_pages\n",
                              outside ? "exterior" : "interior", poses, evidence ? "evidence" : "smoke",
                              device.diagnostics_status().api_validation);
@@ -590,7 +591,7 @@ void run(bool outside) {
             if (!filter.empty()) {
                 GTEST_SKIP() << graphics::FsrApi::instance().error();
             }
-            std::cout << "hybrid fsr-quality skipped reason=" << graphics::FsrApi::instance().error() << '\n';
+            std::cout << "lighting fsr-quality skipped reason=" << graphics::FsrApi::instance().error() << '\n';
             continue;
         }
         if (!replay(device, world, outside, trial, selected ? poses * (evidence ? 9U : 1U) : 0U, control)) {
@@ -683,7 +684,7 @@ void compare_static(std::string const& tag, platform::LinearImage const& image, 
                              error / (3 * count), energy / (3 * count), target / (3 * count), energy / target);
 }
 
-TEST(RendererHybridFrameHardware, SettledCameraHistory) {
+TEST(RendererLightingFrameHardware, SettledCameraHistory) {
     graphics::Device device(test::validation());
     auto             world = fixture(false);
     pose(world, false, 0);
@@ -716,7 +717,7 @@ TEST(RendererHybridFrameHardware, SettledCameraHistory) {
     EXPECT_GT(viewer.frame_plan().indirect.probe_updates, 0U);
 }
 
-TEST(RendererHybridFrameHardware, ReferenceLighting) {
+TEST(RendererLightingFrameHardware, ReferenceLighting) {
     graphics::Device device(test::validation());
     FrameOptions     path;
     path.output = Output::PathReference;
@@ -733,7 +734,7 @@ TEST(RendererHybridFrameHardware, ReferenceLighting) {
         auto world = fixture(outside);
         for (unsigned index : {0U, 4U, 10U}) {
             pose(world, outside, index);
-            auto const tag = std::format("hybrid {} pose={} ", outside ? "exterior" : "interior", index);
+            auto const tag = std::format("lighting {} pose={} ", outside ? "exterior" : "interior", index);
             SCOPED_TRACE(tag);
             platform::LinearImage first;
             auto const            reference = capture_static(device, world, path, tag + "reference", &first);
@@ -756,6 +757,6 @@ TEST(RendererHybridFrameHardware, ReferenceLighting) {
     }
 }
 
-TEST(RendererHybridFrameHardware, Interior) { run(false); }
-TEST(RendererHybridFrameHardware, Exterior) { run(true); }
+TEST(RendererLightingFrameHardware, Interior) { run(false); }
+TEST(RendererLightingFrameHardware, Exterior) { run(true); }
 } // namespace

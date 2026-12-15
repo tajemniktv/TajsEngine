@@ -94,7 +94,7 @@ assert len(entities) >= 2, level
 
 configure(lighting_transport="path", path_sample_limit=5, path_samples_per_frame=2, path_max_bounces=1,
           path_continuous=False, path_denoise=False, ao_enabled=False,
-          diffuse_indirect="environment", reconstruction_method="none")
+          diffuse_indirect="environment", reconstruction_enabled=False)
 snapshots = execute("path-controls-and-reuse", [
     "wait-for\tviewport.samples\tlabel\t5 spp",
     "assert-state\tpath_samples\teq\t5",
@@ -135,8 +135,9 @@ snapshots = execute("path-controls-and-reuse", [
     "remember\tstopped_frames\tscene_frames",
     perform("document.tab.1"),
     "wait-state\tscene_frames\tgt\t$stopped_frames",
-    # Reclaimed inactive views restart at the finite cap; retained views keep their accumulated samples.
+    # A finite target must never inherit an oversampled continuous mean.
     "wait-state\tpath_samples\tge\t7",
+    "assert-state\tpath_samples\teq\t7",
     *popup_reuse("Stopped continuous path"),
     perform("command.608"), perform("output.12"),
     "wait-for\tviewport.samples\tlabel\t7 spp",
@@ -168,11 +169,11 @@ execute("reopen-path-settings", [
 ])
 print("PASS reopen: persisted sampling, denoising and continuous-mode settings remain editable.", flush=True)
 
-configure(lighting_transport="path", reconstruction_method="fsr", frame_generation=True,
+configure(lighting_transport="path", reconstruction_enabled=True, reconstruction_method="fsr", frame_generation=True,
           path_sample_limit=4, path_samples_per_frame=0.5, path_max_bounces=1)
 execute("path-fsr-bypass", [
     "wait-for\tviewport.samples\tlabel\t4 spp",
-    "assert\tviewport.fallback\tlabel\tPath phases lack complete per-frame radiance and reactive coverage for FSR or frame generation",
+    "assert\tviewport.fallback\tlabel\tPath phases lack complete per-frame radiance and reactive coverage for temporal reconstruction and frame generation",
     "assert-state\tframe_generation_active\teq\t0",
 ])
 configure(lighting_transport="composable", frame_generation=False, path_continuous=False, diffuse_indirect="probes", probe_updates_per_frame=64,
@@ -200,21 +201,37 @@ assert viewport_bounds(snapshots["Settled probes and TAA before popup"]) == view
 print("PASS refinement: bounded probe updates and temporal phases complete, then the viewport keeps rendering with and without a popup.", flush=True)
 
 # The editor and capture host must resolve the same project against real view capabilities.
-configure(lighting_transport="composable", reconstruction_method="none", shadow_method="hybrid",
+configure(lighting_transport="composable", reconstruction_enabled=False, shadow_method="near_rays_far_maps",
           diffuse_indirect="probes", ray_traversal="compressed8", path_sample_limit=3, path_max_bounces=2,
-          static_mesh_lod_error_pixels=0.25, mesh_page_budget_kib=128, shadow_update_budget=7,
-          probe_updates_per_frame=32, path_phase_target_ms=4)
-quality = [*menu_command(646), perform("project.settings.group.11")]
+          static_mesh_lod_enabled=True, static_mesh_lod_error_pixels=0.25, mesh_paging_enabled=True, mesh_page_budget_kib=128,
+          shadow_update_budget=7, probe_updates_per_frame=32, path_adaptive_budget=True, path_phase_target_ms=4,
+          specular_indirect_enabled=True, specular_indirect="screen_then_rays", reflection_range_m=42)
+quality = [*menu_command(646), perform("project.settings.group.12")]
 controls = ["geometry_detail", "shadow_updates", "indirect_work"]
 edits = [op for key in controls for op in (perform(f"project.render.{key}.value"),
                                            perform(f"project.render.{key}.choice.low"))]
-execute("quality-save", ["wait-state\tscene_frames\tge\t2", *quality, *edits, *menu_command(101)])
+execute("quality-save", [
+    "wait-state\tscene_frames\tge\t2", *quality, *edits, perform("project.settings.group.3"),
+    perform("project.render.specular_indirect_enabled.value"),
+    "assert\tproject.render.specular_indirect_enabled.value\tvalue\tOff",
+    "assert\tproject.render.specular_indirect.value\tlabel\tScreen → software rays",
+    *menu_command(101),
+])
 saved = json.loads(fixture_io.read(project))["render_settings"]
 assert [saved[key] for key in controls] == ["low"] * 3 and saved["ray_traversal"] == "compressed8", saved
+assert not saved["specular_indirect_enabled"] and saved["specular_indirect"] == "screen_then_rays", saved
+assert saved["reflection_range_m"] == 42 and not saved["reconstruction_enabled"] and saved["reconstruction_method"] == "taa", saved
 snapshots = execute("quality-open", [
     "wait-state\tscene_frames\tge\t2", *quality,
     "assert\tproject.render.geometry_detail.value\tlabel\tLow",
     "snapshot\tEffective quality",
+    perform("project.settings.group.3"),
+    "assert\tproject.render.specular_indirect_enabled.value\tvalue\tOff",
+    perform("project.render.specular_indirect_enabled.value"),
+    "assert\tproject.render.specular_indirect_enabled.value\tvalue\tOn",
+    "assert\tproject.render.specular_indirect.value\tlabel\tScreen → software rays",
+    "assert-missing\tproject.render.specular_indirect.inactive",
+    perform("project.render.specular_indirect_enabled.value"),
 ])
 labels = {node["id"]: node.get("label") for node in snapshots["Effective quality"]["nodes"]}
 limits = labels["project.quality.limits"]
@@ -233,17 +250,17 @@ def capture_settings(label, *options):
     return json.loads(report.read_bytes())["scenes"][0]["captures"][0]
 
 
-hybrid = capture_settings("quality-hybrid", "--output", "lighting", "--technique", "hybrid")
-effective = hybrid["work_limits"]
+depth_blend = capture_settings("quality-depth-blend", "--output", "lighting", "--technique", "near_rays_far_maps")
+effective = depth_blend["work_limits"]
 assert (effective["lod_error_px"], effective["page_kib"], effective["shadow_views_per_frame"],
         effective["probe_updates_per_frame"]) == (4, 8192, 2, 16), effective
 for role, provider, label in (("primary", "camera_surfaces", "Camera surfaces"),
-                              ("visibility", "hybrid_shadows", "Hybrid shadows"),
+                              ("visibility", "near_rays_far_maps_shadows", "Near rays → filtered maps"),
                               ("diffuse", "diffuse_probes", "Diffuse probes")):
-    assert hybrid["providers"][role]["effective"] == provider and label in labels["project.quality.providers"], (role, hybrid)
-assert hybrid["ray_traversal"]["effective"] == "compressed8", hybrid
-assert "shadow_receiver" not in hybrid, hybrid
-diagnostic = capture_settings("shadow-receiver", "--output", "lighting", "--technique", "hybrid",
+    assert depth_blend["providers"][role]["effective"] == provider and label in labels["project.quality.providers"], (role, depth_blend)
+assert depth_blend["ray_traversal"]["effective"] == "compressed8", depth_blend
+assert "shadow_receiver" not in depth_blend, depth_blend
+diagnostic = capture_settings("shadow-receiver", "--output", "lighting", "--technique", "near_rays_far_maps",
                               "--shadow-receiver", "48,32,0")
 explanation = diagnostic["shadow_receiver"]
 assert explanation["pixel"] == [48, 32] and explanation["light_slot"] == 0, explanation
@@ -256,7 +273,7 @@ except RuntimeError as error:
     assert "light slot is absent" in str(error), str(error)
 else:
     raise AssertionError("A nonexistent light produced a shadow diagnostic")
-weights = capture_settings("diffuse-weights", "--output", "lighting", "--technique", "hybrid",
+weights = capture_settings("diffuse-weights", "--output", "lighting", "--technique", "near_rays_far_maps",
                            "--indirect-view", "diffuse-weights", "--linear")
 assert weights["linear_product"] == weights["indirect_work"]["view"] == "diffuse-weights", weights
 assert weights["providers"]["output"]["effective"] == "indirect_diagnostic", weights

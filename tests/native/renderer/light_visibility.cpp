@@ -1155,8 +1155,8 @@ TEST(RendererLightVisibilityHardware, DeferredOffCameraCasterUsesRayOrReportsMis
     spot.properties.intensity = 350;
     world.lights.push_back(spot);
 
-    FrameOptions frame{.technique = Technique::Hybrid, .ambient_occlusion = false};
-    frame.hybrid_shadow_distance_m = .1F; // Everything in view normally uses maps.
+    FrameOptions frame{.technique = Technique::NearRaysFarMaps, .ambient_occlusion = false};
+    frame.shadow_ray_distance_m = .1F; // Everything in view normally uses maps.
     frame.shadow_update_budget = 1;
     frame.shadow_receiver = ShadowReceiverRequest{width / 2, height / 2, 2};
     test::publish(viewer, world, false);
@@ -1381,7 +1381,7 @@ TEST(RendererLightVisibilityHardware, ShadowReceiverExplainsActualVisibility) {
         ShadowReceiverRequest const request{width / 2, height / 2, local ? 1U : 0U};
         FrameOptions                frame{.ambient_occlusion = false};
         frame.visibility_buffer = local;
-        frame.hybrid_shadow_distance_m = 5.F;
+        frame.shadow_ray_distance_m = 5.F;
         auto const draw = [&](Technique technique) {
             frame.technique = technique;
             frame.shadow_receiver.reset();
@@ -1420,7 +1420,7 @@ TEST(RendererLightVisibilityHardware, ShadowReceiverExplainsActualVisibility) {
         EXPECT_EQ(map.ray_result, ReceiverOcclusion::Unknown);
         EXPECT_LT(map.sample.region, local ? 6U : 4U);
         EXPECT_NEAR(map.sample.visibility, 0.F, .001F);
-        auto const mixed = draw(Technique::Hybrid);
+        auto const mixed = draw(Technique::NearRaysFarMaps);
         ASSERT_EQ(mixed.source, ReceiverSource::Mixed);
         EXPECT_NEAR(mixed.sample.ray_weight, .5F, .001F);
         ASSERT_TRUE(mixed.caster);
@@ -1456,7 +1456,7 @@ TEST(RendererLightVisibilityHardware, ShadowReceiverExplainsActualVisibility) {
     }
 }
 
-TEST(RendererLightVisibilityHardware, HybridShadowTransition) {
+TEST(RendererLightVisibilityHardware, RayMapTransition) {
     using namespace renderer;
     graphics::Device device(test::validation());
     Renderer         viewer(device, test::shader_assets());
@@ -1496,16 +1496,16 @@ TEST(RendererLightVisibilityHardware, HybridShadowTransition) {
         frame.visibility_buffer = primary == scene::PrimaryVisibility::VisibilityBuffer;
         auto const capture = [&](Technique technique, float distance) {
             frame.technique = technique;
-            frame.hybrid_shadow_distance_m = distance;
+            frame.shadow_ray_distance_m = distance;
             viewer.draw(world.camera, frame);
             return viewer.capture_linear();
         };
         auto const ray = capture(Technique::RayTraced, 5.F);
         auto const map = capture(Technique::Filtered, 5.F);
-        auto const near_field = capture(Technique::Hybrid, 6.F);
-        auto const midpoint = capture(Technique::Hybrid, 5.F);
-        auto const far_field = capture(Technique::Hybrid, 4.F);
-        ASSERT_EQ(viewer.frame_plan().visibility.effective, FrameProvider::HybridShadows);
+        auto const near_field = capture(Technique::NearRaysFarMaps, 6.F);
+        auto const midpoint = capture(Technique::NearRaysFarMaps, 5.F);
+        auto const far_field = capture(Technique::NearRaysFarMaps, 4.F);
+        ASSERT_EQ(viewer.frame_plan().visibility.effective, FrameProvider::NearRaysFarMapsShadows);
         EXPECT_FALSE(viewer.frame_plan().executes(Stage::Shadow));
         EXPECT_FALSE(viewer.frame_plan().executes(Stage::LocalShadows));
         unsigned distinct = 0;

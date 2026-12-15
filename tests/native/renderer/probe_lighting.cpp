@@ -203,6 +203,24 @@ void run(std::filesystem::path const& assets, graphics::ValidationMode const val
     same_image(viewer.capture_linear(frame.output), fresh_image(device, assets, world, world.camera, frame),
                "Incremental GPU updates must converge to the same radiance as a full batch.");
 
+    auto other = frame;
+    other.output = renderer::Output::Lighting;
+    other.diffuse_indirect = scene::DiffuseIndirect::Off;
+    other.environment_lighting = false;
+    viewer.draw(world.camera, other);
+    EXPECT_FALSE(viewer.frame_plan().uses_probes);
+    viewer.draw(world.camera, frame);
+    EXPECT_EQ(viewer.frame_plan().indirect.probe_queries, 0U);
+    EXPECT_EQ(viewer.frame_plan().indirect.retained_cells, 512U);
+    // Applying that edit to the probe consumer must still discard the old atlas.
+    viewer.draw(world.camera, other);
+    frame.environment_lighting = false;
+    viewer.draw(world.camera, frame);
+    EXPECT_EQ(viewer.probes_pending(), 448U);
+    frame.environment_lighting = true;
+    viewer.draw(world.camera, frame);
+    EXPECT_EQ(viewer.probes_pending(), 448U);
+    static_cast<void>(finish(viewer, world.camera, frame));
     check_warm_edits(device, assets, viewer, world, frame);
 
     scene::Camera moved = world.camera;
@@ -282,6 +300,16 @@ TEST(RendererProbeLightingGpu, SparseReflectionsRetainOnlyUnchangedReceivers) {
     frame.reference_bounces += 1U;
     EXPECT_EQ(draw().reflection_retained, 3U * frame.indirect_ray_budget);
     same_image(viewer.capture_linear(), expected, "Display and inactive provider edits must preserve static reflection samples.");
+    frame.surface_emission = frame.visible_background = false;
+    frame.ambient_occlusion = true;
+    EXPECT_EQ(draw().reflection_retained, 3U * frame.indirect_ray_budget);
+    same_image(viewer.capture_linear(), expected, "Camera-only controls must preserve the world reflection source.");
+    frame.direct_specular = false;
+    EXPECT_EQ(draw().reflection_retained, 0U);
+    frame.direct_specular = frame.surface_emission = frame.visible_background = true;
+    frame.ambient_occlusion = false;
+    EXPECT_EQ(draw().reflection_retained, 0U);
+    EXPECT_EQ(draw().reflection_retained, frame.indirect_ray_budget);
     world.camera.position.x += .25F;
     EXPECT_EQ(draw().reflection_retained, 0U);
     EXPECT_EQ(draw().reflection_retained, frame.indirect_ray_budget);
@@ -338,7 +366,7 @@ TEST(RendererProbeLightingGpu, BoundedProbeAndReflectionUpdates) {
     };
     auto frame = options();
     frame.probe_updates_per_frame = 512;
-    frame.diffuse_indirect = scene::DiffuseIndirect::Coordinated;
+    frame.diffuse_indirect = scene::DiffuseIndirect::ScreenThenProbes;
     frame.specular_indirect = scene::SpecularIndirect::RayTraced;
     constexpr unsigned                   half = width * height;
     constexpr unsigned                   full = 2U * 512U * probe_ray_count;
@@ -364,7 +392,7 @@ TEST(RendererProbeLightingGpu, BoundedProbeAndReflectionUpdates) {
                     require(completed && completed->frame_id == viewer.last_recorded_frame_id() && completed->plan.available(),
                             "Expected the completed indirect pass for this draw");
                     auto const& plan = completed->plan;
-                    EXPECT_EQ(plan.diffuse.effective, FrameProvider::CoordinatedDiffuse);
+                    EXPECT_EQ(plan.diffuse.effective, FrameProvider::ScreenThenProbesDiffuse);
                     EXPECT_EQ(plan.effective.specular_indirect, scene::SpecularIndirect::RayTraced);
                     auto const& work = plan.indirect;
                     EXPECT_LE(work.probe_queries + work.reflection_slots, budget);

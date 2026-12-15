@@ -1,3 +1,4 @@
+#include "engine/renderer/frame/settings_report.h"
 #include "tools/capture/capture.h"
 
 #include <array>
@@ -33,182 +34,6 @@ std::string json_path(const std::filesystem::path& path) {
     }
     const auto utf8 = path.generic_u8string();
     return json_string({reinterpret_cast<const char*>(utf8.data()), utf8.size()});
-}
-
-std::string_view provider_id(FrameProvider provider) {
-    switch (provider) {
-        case FrameProvider::Unavailable:
-            return {};
-        case FrameProvider::ShadowDepth:
-            return "shadow_depth";
-        case FrameProvider::HardShadows:
-            return "hard_shadows";
-        case FrameProvider::FilteredShadows:
-            return "filtered_shadows";
-        case FrameProvider::ContactHardeningShadows:
-            return "contact_hardening_shadows";
-        case FrameProvider::RayTracedShadows:
-            return "ray_traced_shadows";
-        case FrameProvider::HybridShadows:
-            return "hybrid_shadows";
-        case FrameProvider::UnoccludedLights:
-            return "unoccluded_lights";
-        case FrameProvider::VisibilityBufferSurfaces:
-            return "visibility_buffer";
-        case FrameProvider::CameraSurfaces:
-            return "camera_surfaces";
-        case FrameProvider::ScreenSpaceOcclusion:
-            return "screen_space_occlusion";
-        case FrameProvider::RayTracedOcclusion:
-            return "ray_traced_occlusion";
-        case FrameProvider::SurfaceLighting:
-            return "surface_lighting";
-        case FrameProvider::FsrUpscaling:
-            return "fsr_upscaling";
-        case FrameProvider::TemporalLighting:
-            return "temporal_lighting";
-        case FrameProvider::ScreenSpaceReflections:
-            return "screen_space_reflections";
-        case FrameProvider::HybridReflections:
-            return "hybrid_reflections";
-        case FrameProvider::RayTracedReflections:
-            return "ray_traced_reflections";
-        case FrameProvider::RasterMaterial:
-            return "raster_material";
-        case FrameProvider::EnvironmentSpecular:
-            return "environment_specular";
-        case FrameProvider::EnvironmentDiffuse:
-            return "environment_diffuse";
-        case FrameProvider::SpecularIndirectOff:
-            return "specular_indirect_off";
-        case FrameProvider::DiffuseIndirectOff:
-            return "diffuse_indirect_off";
-        case FrameProvider::ScreenSpaceDiffuse:
-            return "screen_space_diffuse";
-        case FrameProvider::CoordinatedDiffuse:
-            return "coordinated_diffuse";
-        case FrameProvider::IndirectDiagnostic:
-            return "indirect_diagnostic";
-        case FrameProvider::DiffuseProbes:
-            return "diffuse_probes";
-        case FrameProvider::PathIntegration:
-            return "path_integration";
-        case FrameProvider::SoftwarePrimary:
-            return "software_primary";
-    }
-    return {};
-}
-
-std::string_view fallback_id(FrameFallback fallback) {
-    switch (fallback) {
-        case FrameFallback::None:
-            return {};
-        case FrameFallback::RaySceneUnavailable:
-            return "ray_scene_unavailable";
-        case FrameFallback::RayBuildPending:
-            return "ray_build_pending";
-        case FrameFallback::NonTriangleRasterPrimary:
-            return "non_triangle_raster_primary";
-        case FrameFallback::MediumInterfacePrimary:
-            return "medium_interface_primary";
-        case FrameFallback::NonTriangleMediumTransport:
-            return "non_triangle_medium_transport";
-        case FrameFallback::UpscalerUnavailable:
-            return "upscaler_unavailable";
-        case FrameFallback::OrthographicUpscaling:
-            return "orthographic_upscaling";
-        case FrameFallback::IneligibleOcclusion:
-            return "ineligible_occlusion";
-        case FrameFallback::ProgressiveUpscaling:
-            return "progressive_upscaling";
-        case FrameFallback::NativeOutput:
-            return "native_output";
-        case FrameFallback::PresentationUnavailable:
-            return "presentation_unavailable";
-        case FrameFallback::PublishedRayLayout:
-            return "published_ray_layout";
-        case FrameFallback::UnsupportedGpuLayout:
-            return "unsupported_gpu_layout";
-        case FrameFallback::CpuNodeBuild:
-            return "cpu_node_build";
-        case FrameFallback::InsufficientProbeBudget:
-            return "insufficient_probe_budget";
-        case FrameFallback::ScreenDiffuseUnavailable:
-            return "screen_diffuse_unavailable";
-        case FrameFallback::SpecularResponseUnavailable:
-            return "specular_response_unavailable";
-        case FrameFallback::ConflictingPrimary:
-            return "conflicting_primary";
-        case FrameFallback::PathOwnsLighting:
-            return "path_owns_lighting";
-        case FrameFallback::ReferenceSampling:
-            return "reference_sampling";
-        case FrameFallback::ReferenceDiagnostics:
-            return "reference_diagnostics";
-        case FrameFallback::NonTriangleRayCoverage:
-            return "non_triangle_ray_coverage";
-        case FrameFallback::UnsupportedMedia:
-            return "unsupported_media";
-        case FrameFallback::ApproximateOpticalInterfaces:
-            return "approximate_optical_interfaces";
-        case FrameFallback::UnsupportedReflectionLobes:
-            return "unsupported_reflection_lobes";
-        case FrameFallback::ReferenceContributions:
-            return "reference_contributions";
-        case FrameFallback::ReferenceDenoiseBypassed:
-            return "reference_denoise_bypassed";
-        case FrameFallback::MeshLightNoReceiver:
-            return "mesh_light_no_receiver";
-        case FrameFallback::MeshLightBounceLimit:
-            return "mesh_light_bounce_limit";
-        case FrameFallback::RasterCullingRequired:
-            return "raster_culling_required";
-        case FrameFallback::DepthPyramidUnavailable:
-            return "depth_pyramid_unavailable";
-        case FrameFallback::ShadowCullingUnavailable:
-            return "shadow_culling_unavailable";
-        case FrameFallback::WaveCullingUnavailable:
-            return "wave_culling_unavailable";
-        case FrameFallback::MeshClustersUnavailable:
-            return "mesh_clusters_unavailable";
-        case FrameFallback::DepthPredictionUnsupported:
-            return "depth_prediction_unsupported";
-        case FrameFallback::DepthHistoryUnavailable:
-            return "depth_history_unavailable";
-        case FrameFallback::LightTrialUnavailable:
-            return "light_trial_unavailable";
-        case FrameFallback::SecondaryTrialUnavailable:
-            return "secondary_trial_unavailable";
-        case FrameFallback::ProposalReuseUnavailable:
-            return "proposal_reuse_unavailable";
-        case FrameFallback::ReflectionAllocationUnavailable:
-            return "reflection_allocation_unavailable";
-        case FrameFallback::SpatialLightsUnsupported:
-            return "spatial_lights_unsupported";
-        case FrameFallback::IndirectViewUnavailable:
-            return "indirect_view_unavailable";
-        case FrameFallback::InvalidProbeGrid:
-            return "invalid_probe_grid";
-    }
-    return {};
-}
-
-std::string json_provider(const ProviderChoice& provider) {
-    const auto identifier = [](std::string_view value) { return value.empty() ? "null" : json_string(value); };
-    return std::format("{{\"requested\": {}, \"effective\": {}, \"fallback\": {}}}", identifier(provider_id(provider.requested)),
-                       identifier(provider_id(provider.effective)), identifier(fallback_id(provider.fallback)));
-}
-
-std::string_view ray_geometry_id(scene::RayGeometryMode mode) {
-    switch (mode) {
-        case scene::RayGeometryMode::Rebuild:
-            return "rebuild";
-        case scene::RayGeometryMode::Refit:
-            return "refit";
-        case scene::RayGeometryMode::SplitDeformations:
-            return "split_deformations";
-    }
-    return "unknown";
 }
 
 std::string shadow_reason(ShadowReceiverResult const& result, FramePlan const& plan) {
@@ -350,13 +175,6 @@ void write_work_limits(std::ostream& out, FrameReport const& report) {
                        name(requested.geometry_detail), name(requested.shadow_updates), name(requested.indirect_work),
                        effective.static_mesh_lod_error_pixels, effective.mesh_page_budget_kib, effective.shadow_update_budget,
                        effective.probe_updates_per_frame, reason(plan.ray_layout_fallback), reason(plan.ray_builder_fallback));
-    out << "         \"fallback_reasons\": [";
-    bool first_reason = true;
-    for (auto fallback : plan.fallback_reasons()) {
-        out << (first_reason ? "" : ", ") << json_string(fallback_id(fallback));
-        first_reason = false;
-    }
-    out << "],\n";
     write_residency(out, report);
     write_shadow_receiver(out, report);
     out << std::format("         \"history\": {{\"previous_surface_available\": {}, \"taa_history_used\": {}, "
@@ -483,6 +301,12 @@ void write_frame(std::ostream& out, const FrameReport& report) {
     auto const& camera = report.camera;
     out << "        {";
     write_work_limits(out, report);
+    auto const settings = settings_report(plan);
+    out << std::format("\"authored_settings\": {},\n         \"inactive_settings\": {},\n         "
+                       "\"requested_settings\": {},\n         \"effective_settings\": {},\n         "
+                       "\"providers\": {},\n         \"fallback_reasons\": {},\n         ",
+                       settings.authored, settings.inactive, settings.requested, settings.effective, settings.providers,
+                       settings.fallback_reasons);
     out << std::format("\"contributions\": {{\"requested\": {},\n                           \"effective\": {}}},\n         ",
                        json_contributions(plan.requested), json_contributions(plan.effective));
     if (auto const& sample = report.route_sample) {
@@ -514,7 +338,7 @@ void write_frame(std::ostream& out, const FrameReport& report) {
         "\"output\": {}, \"technique\": {},\n"
         "         \"diffuse_indirect\": {{\"requested\": \"{}\", \"effective\": {}}},\n"
         "         \"specular_indirect\": {{\"requested\": \"{}\", \"effective\": {}}},\n"
-        "         \"hybrid_shadow_distance_m\": {},\n"
+        "         \"shadow_ray_distance_m\": {},\n"
         "         \"ray_geometry_mode\": {{\"requested\": {}, \"effective\": {}}},\n"
         "         \"ray_build_method\": {{\"requested\": \"{}\", \"effective\": \"{}\"}},\n"
         "         \"ray_instance_builder\": {{\"requested\": \"{}\", \"effective\": \"{}\"}},\n"
@@ -536,9 +360,7 @@ void write_frame(std::ostream& out, const FrameReport& report) {
         "                    \"projection\": {}, \"aspect_ratio\": {}, \"orthographic_size_m\": [{}, {}], \"reflected_y\": {}}},\n"
         "         \"linear_product\": {}, \"path_sequence\": {},\n"
         "         \"artifacts\": {{\"display\": {}, \"linear\": {}}},\n"
-        "         \"frame_generation_inputs\": {{\"requested\": {}, \"effective\": {}, \"fallback\": {}}},\n"
-        "         \"providers\": {{\"output\": {}, \"visibility\": {}, \"occlusion\": {},\n"
-        "                       \"reflections\": {}, \"diffuse\": {}, \"primary\": {}, \"reconstruction\": {}}},\n",
+        "         \"frame_generation_inputs\": {{\"requested\": {}, \"effective\": {}, \"fallback\": {}}},\n",
         json_path(outputs[static_cast<unsigned>(output)].file_stem),
         output == Output::PathReference ? "null" : json_path(techniques[static_cast<unsigned>(technique)].file_stem),
         scene::diffuse_indirect_names.at(static_cast<unsigned>(plan.requested.diffuse_indirect)),
@@ -549,7 +371,8 @@ void write_frame(std::ostream& out, const FrameReport& report) {
         plan.reflections.effective == FrameProvider::Unavailable
             ? "null"
             : json_string(scene::specular_indirect_names.at(static_cast<unsigned>(plan.effective.specular_indirect))),
-        plan.visibility.effective == FrameProvider::HybridShadows ? std::format("{}", plan.effective.hybrid_shadow_distance_m) : "null",
+        plan.visibility.effective == FrameProvider::NearRaysFarMapsShadows ? std::format("{}", plan.effective.shadow_ray_distance_m)
+                                                                           : "null",
         json_string(ray_geometry_id(plan.requested.ray_geometry_mode)), json_string(ray_geometry_id(plan.effective.ray_geometry_mode)),
         scene::ray_build_names.at(static_cast<unsigned>(plan.requested.ray_build.build)),
         scene::ray_build_names.at(static_cast<unsigned>(plan.effective.ray_build.build)),
@@ -581,9 +404,7 @@ void write_frame(std::ostream& out, const FrameReport& report) {
             : json_string(samples ? "raw_path_radiance" : "composited_scene_radiance"),
         samples ? json_string("pixel_sample_hash_v1") : "null", json_path(report.display), json_path(report.linear),
         plan.requested.frame_generation, plan.effective.frame_generation,
-        plan.generation_fallback == FrameFallback::None ? "null" : json_string(fallback_id(plan.generation_fallback)),
-        json_provider(plan.output_producer), json_provider(plan.visibility), json_provider(plan.occlusion), json_provider(plan.reflections),
-        json_provider(plan.diffuse), json_provider(plan.primary), json_provider(plan.reconstruction));
+        plan.generation_fallback == FrameFallback::None ? "null" : json_string(fallback_id(plan.generation_fallback)));
     auto const& ownership = plan.transport;
     bool const  active = plan.available() && (ownership.paths || ownership.surface);
     out << std::format("         \"transport\": {{\"requested\": \"{}\", \"effective\": {}, \"reference_override\": {}, \"owners\": {{",

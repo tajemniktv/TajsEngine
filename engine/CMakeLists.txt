@@ -163,6 +163,7 @@ add_library(tajs_engine STATIC
         renderer/frame/gpu_atmosphere.cpp
         renderer/frame/renderer.cpp
         renderer/frame/frame_plan.cpp
+        renderer/frame/settings_report.cpp
         renderer/frame/frame_pipelines.cpp
         renderer/frame/frame_targets.cpp
         renderer/diagnostics/ray_counters.cpp

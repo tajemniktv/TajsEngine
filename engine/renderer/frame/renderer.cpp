@@ -78,7 +78,31 @@ std::uint64_t camera_identity(Camera const& camera) {
 }
 
 constexpr unsigned shadow_filter_mode(Technique technique) {
-    return technique == Technique::ContactHardening ? 2U : technique == Technique::Filtered || technique == Technique::Hybrid ? 1U : 0U;
+    return technique == Technique::ContactHardening                                      ? 2U
+           : technique == Technique::Filtered || technique == Technique::NearRaysFarMaps ? 1U
+                                                                                         : 0U;
+}
+
+bool same_secondary_direct(FrameOptions const& a, FrameOptions const& b) {
+    // The GPU lookup key already includes the hit, direction, bias and shadow policy.
+    return a.direct_diffuse == b.direct_diffuse && a.direct_specular == b.direct_specular && a.transmission == b.transmission;
+}
+
+bool same_reflection_inputs(FrameOptions const& current, FrameOptions const& previous, bool coverage_changed) {
+    if (current.specular_indirect != previous.specular_indirect)
+        return false;
+    if (current.specular_indirect == scene::SpecularIndirect::ScreenThenRays) {
+        return !coverage_changed && current.paged_local_shadows == previous.paged_local_shadows &&
+               current.light_trial == previous.light_trial && same_temporal_lighting_inputs(current, previous);
+    }
+    // World-only reflection hits read surface guides, secondary shading and
+    // camera extinction. AO, shadow maps and camera-visible emission are downstream.
+    return current.software_primary == previous.software_primary && current.visibility_buffer == previous.visibility_buffer &&
+           current.reflection_range == previous.reflection_range && same_secondary_direct(current, previous) &&
+           (current.technique == Technique::Off) == (previous.technique == Technique::Off) &&
+           current.participating_media == previous.participating_media && current.environment_lighting == previous.environment_lighting &&
+           (!current.environment_lighting ||
+            (current.diffuse_indirect == scene::DiffuseIndirect::Off) == (previous.diffuse_indirect == scene::DiffuseIndirect::Off));
 }
 
 std::uint64_t settings_identity(FramePlan const& plan, bool instrumented) {
@@ -115,7 +139,7 @@ std::uint64_t settings_identity(FramePlan const& plan, bool instrumented) {
         mix(o.ao_intensity);
         mix(o.reflection_range);
         mix(o.shadow_filter_scale);
-        mix(o.hybrid_shadow_distance_m);
+        mix(o.shadow_ray_distance_m);
         mix(o.paged_local_shadows);
         mix(o.geometry_detail);
         mix(o.shadow_updates);
@@ -221,7 +245,7 @@ struct FrameConstants {
     XMFLOAT4                      sky_night_controls;
     XMFLOAT4                      aerial_controls;
     XMFLOAT4                      height_fog_controls;
-    XMFLOAT4                      hybrid_shadow_controls;
+    XMFLOAT4                      shadow_blend_controls;
     LocalShadowCoverage           local_shadow_coverage;
     XMFLOAT4                      sky_medium;
     XMFLOAT4                      sky_ground;
@@ -255,7 +279,7 @@ static_assert(offsetof(FrameConstants, sky_cloud_controls) == 768U);
 static_assert(offsetof(FrameConstants, sky_night_controls) == 784U);
 static_assert(offsetof(FrameConstants, aerial_controls) == 800U);
 static_assert(offsetof(FrameConstants, height_fog_controls) == 816U);
-static_assert(offsetof(FrameConstants, hybrid_shadow_controls) == 832U);
+static_assert(offsetof(FrameConstants, shadow_blend_controls) == 832U);
 static_assert(offsetof(FrameConstants, local_shadow_coverage) == 848U);
 static_assert(offsetof(FrameConstants, indirect_work) == 1424U);
 static_assert(sizeof(FrameConstants) == 1440U);
@@ -948,16 +972,19 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
     if (!plan.effective.secondary.active()) {
         secondary_.reset();
     }
-    // Probe and ray hits see emitter radiance even when camera emission is hidden.
-    auto const& previous = last_plan_.effective;
-    bool const  secondary_changed =
-        previous.direct_diffuse != plan.effective.direct_diffuse || previous.direct_specular != plan.effective.direct_specular ||
-        previous.transmission != plan.effective.transmission || previous.environment_lighting != plan.effective.environment_lighting ||
-        (previous.specular_indirect == scene::SpecularIndirect::Off) != (plan.effective.specular_indirect == scene::SpecularIndirect::Off);
-    if (secondary_changed || plan.effective.secondary.reduce_normals != previous.secondary.reduce_normals) {
-        probes_.invalidate();
-        frame_availability.probes_cached = false;
-        plan = make_frame_plan(requested, frame_availability);
+    // Probe contents survive unrelated views. Compare with the last probe
+    // consumer, including its directional environment response on fibers.
+    if (plan.uses_probes) {
+        auto const&       inputs = plan.effective;
+        ProbeInputs const key{inputs.direct_diffuse,
+                              inputs.direct_specular,
+                              inputs.transmission,
+                              inputs.environment_lighting,
+                              inputs.environment_lighting && inputs.specular_indirect != scene::SpecularIndirect::Off,
+                              inputs.secondary.reduce_normals};
+        if (probe_inputs_ && *probe_inputs_ != key)
+            probes_.invalidate();
+        probe_inputs_ = key;
     }
     // A view can skip probe work for many publications. Only advance after
     // invalidating the cache, before prepare schedules this frame's requests.
@@ -981,7 +1008,7 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
     }
     auto const shadow_views =
         shadows_.prepare_updates(plan.update_directional_shadow, plan.update_local_shadows, plan.effective.shadow_update_budget,
-                                 plan.effective.technique == Technique::Hybrid && scene_.has_ray_geometry());
+                                 plan.effective.technique == Technique::NearRaysFarMaps && scene_.has_ray_geometry());
     auto const dirty = static_cast<unsigned>(shadow_views.size());
     auto const indirect = plan.effective.gpu_shadow_culling ? scene_.prepare_shadow_culling(dirty) : 0U;
     if (dirty && !indirect && plan.effective.gpu_shadow_culling) {
@@ -1039,9 +1066,9 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
     auto const centered_inverse_projection = XMMatrixInverse(nullptr, centered_view * projection);
     frame.light_view_projection = shadows_.light_view_projection();
     frame.direction_to_light = shadows_.direction_to_light();
-    if (plan.visibility.effective == FrameProvider::HybridShadows) {
-        frame.hybrid_shadow_controls = {XMVectorGetZ(camera_view.r[0]), XMVectorGetZ(camera_view.r[1]), XMVectorGetZ(camera_view.r[2]),
-                                        options.hybrid_shadow_distance_m};
+    if (plan.visibility.effective == FrameProvider::NearRaysFarMapsShadows) {
+        frame.shadow_blend_controls = {XMVectorGetZ(camera_view.r[0]), XMVectorGetZ(camera_view.r[1]), XMVectorGetZ(camera_view.r[2]),
+                                       options.shadow_ray_distance_m};
     }
     frame.camera_position = {camera.position.x, camera.position.y, camera.position.z, 1.0F};
     frame.camera_medium_absorption = {camera.medium_absorption.x, camera.medium_absorption.y, camera.medium_absorption.z,
@@ -1074,10 +1101,9 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
             // The diagnostic fingerprint also contains display controls and inactive
             // requests. Only effective lighting and traversal affect retained hits.
             auto const& prior = last_plan_.effective;
-            if (reflection_key == reflection_history_ && !coverage_changed && same_temporal_lighting_inputs(options, prior) &&
+            if (reflection_key == reflection_history_ && same_reflection_inputs(options, prior, coverage_changed) &&
                 options.ray_build == prior.ray_build && options.ray_geometry_mode == prior.ray_geometry_mode &&
-                options.light_trial == prior.light_trial && options.secondary == prior.secondary &&
-                options.paged_local_shadows == prior.paged_local_shadows && work.reflection_pixels == previous.reflection_pixels &&
+                options.secondary == prior.secondary && work.reflection_pixels == previous.reflection_pixels &&
                 work.reflection_slots == previous.reflection_slots) {
                 work.reflection_retained =
                     std::min(work.reflection_pixels - work.reflection_slots, previous.reflection_retained + previous.reflection_slots);
@@ -1151,8 +1177,8 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
         frame.probe_dimensions = {dimensions[0U], dimensions[1U], dimensions[2U], 1U};
         frame.probe_controls = {probes_.radius(), options.probe_strength, 0.0F, 0.0F};
     }
-    auto const secondary_controls =
-        secondary_.controls(options.secondary, scene_revision_, secondary_changed ? 0 : last_recorded_frame_id_);
+    auto const secondary_controls = secondary_.controls(options.secondary, scene_revision_,
+                                                        same_secondary_direct(last_plan_.effective, options) ? last_recorded_frame_id_ : 0);
     if (options.secondary.active()) {
         frame.probe_controls.z = static_cast<float>(options.secondary.entries);
         frame.probe_controls.w = static_cast<float>(secondary_controls);
@@ -1916,13 +1942,14 @@ void Renderer::draw_reflections(ID3D12GraphicsCommandList& list, XMMATRIX const&
     list.SetGraphicsRoot32BitConstants(2U, pass_constant_count, &inverse_view_projection, 0U);
     if (secondary) {
         list.SetPipelineState(provider == FrameProvider::RayTracedReflections ? pipelines_.secondary_rays_.Get()
-                                                                              : pipelines_.secondary_hybrid_.Get());
+                                                                              : pipelines_.secondary_screen_then_rays_.Get());
     } else {
         list.SetPipelineState(provider == FrameProvider::RayTracedReflections
                                   ? (instrument ? pipelines_.ray_reflection_counters_.Get() : pipelines_.ray_reflections_pipeline_.Get())
-                              : provider == FrameProvider::HybridReflections ? (instrument ? pipelines_.hybrid_reflection_counters_.Get()
-                                                                                           : pipelines_.hybrid_reflections_pipeline_.Get())
-                                                                             : pipelines_.reflections_pipeline_.Get());
+                              : provider == FrameProvider::ScreenThenRaysReflections
+                                  ? (instrument ? pipelines_.screen_then_rays_reflection_counters_.Get()
+                                                : pipelines_.screen_then_rays_reflections_pipeline_.Get())
+                                  : pipelines_.reflections_pipeline_.Get());
     }
     list.DrawInstanced(3U, 1U, 0U, 0U);
     Device::transition(list, *targets_.reflections_.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
@@ -1977,7 +2004,7 @@ void Renderer::compose_radiance(ID3D12GraphicsCommandList& list, FramePlan const
         static_cast<unsigned>(frame.indirect_debug),
         frame.specular_indirect == scene::SpecularIndirect::RayTraced
             ? 1U
-            : (frame.specular_indirect == scene::SpecularIndirect::Hybrid ? 2U : 0U)};
+            : (frame.specular_indirect == scene::SpecularIndirect::ScreenThenRays ? 2U : 0U)};
     list.SetGraphicsRoot32BitConstants(2U, pass_constant_count, options.data(), 0U);
     list.DrawInstanced(3U, 1U, 0U, 0U);
     if (!layers) {

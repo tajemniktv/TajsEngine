@@ -3704,6 +3704,7 @@ private:
     }
 
     void invalidate_level_views(scene::SessionChange const& edited) {
+        bool const settings_only = edited.render_inputs.size() == 1 && edited.render_inputs.front().kind == DocumentKind::ProjectSettings;
         for (auto const& view : views_.ordered()) {
             if (view.document.kind == DocumentKind::Scene) {
                 auto const* level = project_.session().find_scene(view.document.id);
@@ -3711,6 +3712,12 @@ private:
                     level_runtimes_.at(view.id).viewport.invalidate_overlay();
                 if (!edited.render_inputs.empty() && level && level->document && affects_level(edited, *level)) {
                     auto& runtime = level_runtimes_.at(view.id);
+                    if (settings_only) {
+                        auto const& settings = project_.session().settings();
+                        runtime.viewport.update_settings(*level->document, *view.level_state, effective_frame(&settings),
+                                                         settings.values.camera_clipping());
+                        continue;
+                    }
                     runtime.walking.reset();
                     runtime.viewport.invalidate_publication();
                 }
@@ -4457,7 +4464,10 @@ private:
         auto const output = static_cast<Output>(index);
         auto&      viewport = level_runtime().viewport;
         auto const previous = viewport.frame().output;
+        auto const previous_renderer = viewport.diagnostics_id();
         viewport.set_output(level_document(), *project_.session().database(), level_view(), output);
+        if (previous_renderer != viewport.diagnostics_id())
+            level_runtime().completed_frame.reset();
         sync_outline(selection_index());
         if (previous != viewport.frame().output && core::log_enabled(core::LogLevel::Debug)) {
             core::log_format(core::LogLevel::Debug, "editor", "Viewport view: {}",

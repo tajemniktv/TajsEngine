@@ -165,7 +165,7 @@ float4 trace_ray_reflection(float4 position, float4 screen)
     return float4(radiance, saturate(confidence));
 }
 
-float4 HybridReflections(float4 position : SV_Position) : SV_Target0
+float4 ScreenThenRaysReflections(float4 position : SV_Position) : SV_Target0
 {
     const float4 sample = trace_screen_reflections(position);
     const float4 screen = all(isfinite(sample)) ? sample : float4(0.0);
@@ -188,9 +188,9 @@ float4 RayTracedReflections(float4 position : SV_Position) : SV_Target0
 #define TAJS_RAY_DIAGNOSTICS 0
 #endif
 #if TAJS_RAY_DIAGNOSTICS
-float4 HybridReflectionsCounters(float4 position : SV_Position) : SV_Target0
+float4 ScreenThenRaysReflectionsCounters(float4 position : SV_Position) : SV_Target0
 {
-    return HybridReflections(position);
+    return ScreenThenRaysReflections(position);
 }
 
 float4 RayTracedReflectionsCounters(float4 position : SV_Position) : SV_Target0

@@ -44,7 +44,7 @@ class LocalShadowScheduler {
 public:
     static constexpr unsigned max_ray_views = 8;
     void prepare(std::span<LocalShadowOwner const> owners, std::span<std::uint64_t const> masks, unsigned directional, unsigned budget,
-                 bool hybrid_rays, LocalShadowPageStats& stats);
+                 bool deferred_view_rays, LocalShadowPageStats& stats);
     void finish();
     std::span<LocalShadowRequest const> requests() const { return requests_; }
     LocalShadowCoverage const& coverage() const { return coverage_; }
@@ -79,7 +79,7 @@ public:
     DirectionalPageStats const& directional_page_stats() const { return cascades_.page_stats(); }
     // A dense draw index identifies a dirty light projection, independently
     // of its atlas slice or the number of scissor rectangles it will draw.
-    std::span<CullingVolume const> prepare_updates(bool directional, bool local, unsigned budget = 0, bool hybrid_rays = false);
+    std::span<CullingVolume const> prepare_updates(bool directional, bool local, unsigned budget = 0, bool deferred_view_rays = false);
     void finish_frame(bool directional, bool local);
     void record_directional(ID3D12GraphicsCommandList& list, RenderScene const& scene, ID3D12PipelineState& pipeline,
                             ID3D12PipelineState& cascade_pipeline) const;

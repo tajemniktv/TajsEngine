@@ -1,3 +1,4 @@
+#include "engine/renderer/frame/settings_report.h"
 #include "editor/workspace_internal.h"
 
 #include "editor/scene_tools.h"
@@ -301,20 +302,32 @@ void gpu_rows(Readouts& rows, DiagnosticsView const& state) {
     }
     selected_frame_rows(rows, *frame);
     heading(rows, L"Requested and effective methods", L"Metadata belongs to this completed frame");
-    std::array const choices{std::pair{L"Output", frame->plan.output_producer},
-                             std::pair{L"Primary visibility", frame->plan.primary},
-                             std::pair{L"Shadows", frame->plan.visibility},
-                             std::pair{L"AO", frame->plan.occlusion},
-                             std::pair{L"Specular indirect", frame->plan.reflections},
-                             std::pair{L"Diffuse indirect", frame->plan.diffuse},
-                             std::pair{L"Reconstruction", frame->plan.reconstruction}};
-    for (auto const& [name, choice] : choices) {
-        if (choice.requested == renderer::FrameProvider::Unavailable) {
+    auto const& plan = frame->plan;
+    row(rows, L"Output",
+        std::format(L"{} → {}", renderer::provider_label(plan.output_producer.requested),
+                    renderer::provider_label(plan.output_producer.effective)));
+    struct Selector {
+        wchar_t const*   name;
+        std::string_view key;
+    };
+    constexpr Selector choices[]{{L"Primary visibility", "primary_visibility"},
+                                 {L"Shadows", "shadow_method"},
+                                 {L"AO", "ao_method"},
+                                 {L"Specular indirect", "specular_indirect"},
+                                 {L"Diffuse indirect", "diffuse_indirect"},
+                                 {L"Reconstruction", "reconstruction_method"}};
+    for (auto const& [name, key] : choices) {
+        auto const* choice = renderer::setting_provider(plan, key);
+        if (!choice)
+            continue;
+        auto const method = renderer::effective_method_label(plan, key);
+        if (choice->requested == renderer::FrameProvider::Unavailable) {
+            if (plan.transport.surface || plan.transport.paths)
+                row(rows, name, std::wstring(method));
             continue;
         }
-        row(rows, name, std::format(L"{} → {}", renderer::provider_label(choice.requested), renderer::provider_label(choice.effective)));
+        row(rows, name, std::format(L"{} → {}", renderer::provider_label(choice->requested), method));
     }
-    auto const& plan = frame->plan;
     if (plan.transport.surface || plan.transport.paths) {
         row(rows, L"Light transport",
             std::format(L"{} → {}{}", plan.requested.path_transport ? L"Path" : L"Composable",
@@ -391,10 +404,10 @@ void gpu_rows(Readouts& rows, DiagnosticsView const& state) {
         auto        name = renderer::stages[index].label;
         if (stage == renderer::Stage::Visibility && pass.required) {
             auto const technique = frame->plan.effective.technique;
-            name = technique == renderer::Technique::Off      ? L"Visibility clear"
-                   : technique == renderer::Technique::Hybrid ? L"Sun shadows (hybrid)"
-                   : renderer::traces_shadows(technique)      ? L"Sun shadow rays"
-                                                              : L"Sun shadow lookup";
+            name = technique == renderer::Technique::Off               ? L"Visibility clear"
+                   : technique == renderer::Technique::NearRaysFarMaps ? L"Sun shadows (rays and maps)"
+                   : renderer::traces_shadows(technique)               ? L"Sun shadow rays"
+                                                                       : L"Sun shadow lookup";
         }
         rows.push_back({std::wstring(name),
                         measured        ? elapsed(frame->timings.milliseconds[index])

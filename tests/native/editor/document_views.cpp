@@ -1,7 +1,9 @@
 #include "tests/support/environment.h"
 #include "editor/document_views.h"
+#include "editor/level_viewport.h"
 #include "editor/diagnostics/diagnostics.h"
 #include "editor/diagnostics/retained_history.h"
+#include "engine/scene/document.h"
 
 #include <iostream>
 #include <stdexcept>
@@ -62,6 +64,61 @@ void retained_history_coverage() {
                 pending.manifest.metadata.at("pending_frame_reservations") == "2",
             "Unpublished reservations must preserve explicit incomplete coverage through retained-history export.");
 }
+}
+
+TEST(EditorDocumentViews, SettingsRetainUnrelatedPublications) {
+    using namespace tajs;
+    auto const                     document = scene::create_default_scene();
+    assets::AssetDatabase const    assets;
+    editor::LevelViewport          viewport;
+    editor::SceneDocumentViewState view;
+    scene::RenderSettings          settings;
+    auto const update = [&] { viewport.update_settings(document, view, renderer::frame_options(settings), settings.camera_clipping()); };
+    auto const refresh = [&] { viewport.refresh(document, assets, view, renderer::frame_options(settings), {}, {}); };
+    auto const frame = [&] { return viewport.request({64, 64}, {.render = true, .pipelines = {}}, viewport.display_camera(view), {}, {}); };
+    refresh();
+    auto const first = frame();
+    ASSERT_TRUE(first.world);
+    settings.exposure_ev = 2;
+    settings.ray_traversal = scene::RayTraversalMethod::Wide4;
+    update();
+    EXPECT_FALSE(viewport.publication_pending());
+    auto const display = frame();
+    EXPECT_EQ(display.target, first.target);
+    EXPECT_FALSE(display.world);
+    EXPECT_FALSE(display.reset);
+    EXPECT_EQ(display.frame.exposure_ev, 2.F);
+
+    // An override can be the first consumer of an edited acceleration layout.
+    viewport.set_output(document, assets, view, renderer::Output::PathReference);
+    auto const reference = frame();
+    ASSERT_TRUE(reference.world);
+    ASSERT_NE(reference.target, first.target);
+    EXPECT_EQ(reference.target->ray_build.traversal, scene::RayTraversalMethod::Wide4);
+    settings.ao_radius = 2.F;
+    update();
+    EXPECT_FALSE(viewport.publication_pending());
+    auto const retained = frame();
+    EXPECT_EQ(retained.frame.output, renderer::Output::PathReference);
+    EXPECT_EQ(retained.target, reference.target);
+    EXPECT_FALSE(retained.world);
+
+    // Only an authored camera inheriting clipping needs the new project range.
+    settings.camera_far_m *= .5F;
+    update();
+    EXPECT_FALSE(viewport.publication_pending());
+    view.preview_camera = document.active_camera;
+    refresh();
+    ASSERT_EQ(viewport.world().camera.far_distance_m, settings.camera_far_m);
+    settings.camera_far_m *= .5F;
+    update();
+    EXPECT_TRUE(viewport.publication_pending());
+    refresh();
+    EXPECT_EQ(viewport.world().camera.far_distance_m, settings.camera_far_m);
+    viewport.set_output(document, assets, view, renderer::Output::PathReference);
+    settings.primary_visibility = scene::PrimaryVisibility::SoftwareRay;
+    update();
+    EXPECT_TRUE(viewport.publication_pending());
 }
 
 TEST(EditorDocumentViews, Contracts) {
