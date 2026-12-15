@@ -61,10 +61,8 @@ std::string_view provider_id(FrameProvider provider) {
             return "screen_space_occlusion";
         case FrameProvider::RayTracedOcclusion:
             return "ray_traced_occlusion";
-        case FrameProvider::RasterLighting:
-            return "raster_lighting";
-        case FrameProvider::VisibilityLighting:
-            return "visibility_lighting";
+        case FrameProvider::SurfaceLighting:
+            return "surface_lighting";
         case FrameProvider::FsrUpscaling:
             return "fsr_upscaling";
         case FrameProvider::TemporalLighting:
@@ -93,12 +91,10 @@ std::string_view provider_id(FrameProvider provider) {
             return "indirect_diagnostic";
         case FrameProvider::DiffuseProbes:
             return "diffuse_probes";
-        case FrameProvider::SoftwarePath:
-            return "software_path";
+        case FrameProvider::PathIntegration:
+            return "path_integration";
         case FrameProvider::SoftwarePrimary:
             return "software_primary";
-        case FrameProvider::RasterPath:
-            return "raster_path";
     }
     return {};
 }
@@ -145,6 +141,18 @@ std::string_view fallback_id(FrameFallback fallback) {
             return "conflicting_primary";
         case FrameFallback::PathOwnsLighting:
             return "path_owns_lighting";
+        case FrameFallback::ReferenceSampling:
+            return "reference_sampling";
+        case FrameFallback::ReferenceDiagnostics:
+            return "reference_diagnostics";
+        case FrameFallback::NonTriangleRayCoverage:
+            return "non_triangle_ray_coverage";
+        case FrameFallback::UnsupportedMedia:
+            return "unsupported_media";
+        case FrameFallback::ApproximateOpticalInterfaces:
+            return "approximate_optical_interfaces";
+        case FrameFallback::UnsupportedReflectionLobes:
+            return "unsupported_reflection_lobes";
         case FrameFallback::ReferenceContributions:
             return "reference_contributions";
         case FrameFallback::ReferenceDenoiseBypassed:
@@ -530,8 +538,7 @@ void write_frame(std::ostream& out, const FrameReport& report) {
         "         \"artifacts\": {{\"display\": {}, \"linear\": {}}},\n"
         "         \"frame_generation_inputs\": {{\"requested\": {}, \"effective\": {}, \"fallback\": {}}},\n"
         "         \"providers\": {{\"output\": {}, \"visibility\": {}, \"occlusion\": {},\n"
-        "                       \"reflections\": {}, \"diffuse\": {}, \"primary\": {}, \"reconstruction\": {}}},\n"
-        "         \"stages\": {{\n",
+        "                       \"reflections\": {}, \"diffuse\": {}, \"primary\": {}, \"reconstruction\": {}}},\n",
         json_path(outputs[static_cast<unsigned>(output)].file_stem),
         output == Output::PathReference ? "null" : json_path(techniques[static_cast<unsigned>(technique)].file_stem),
         scene::diffuse_indirect_names.at(static_cast<unsigned>(plan.requested.diffuse_indirect)),
@@ -564,7 +571,7 @@ void write_frame(std::ostream& out, const FrameReport& report) {
         scene::direct_light_sampling_names.at(static_cast<unsigned>(plan.effective.direct_light_sampling)),
         scene::direct_light_sampling_names.at(static_cast<unsigned>(plan.requested.direct_light_sampling)),
         plan.direct_sampling_fallback == FrameFallback::None ? "null" : json_string(fallback_id(plan.direct_sampling_fallback)),
-        plan.path_transport ? json_string(plan.path_integrator()) : "null", report.camera_entity, camera.position.x, camera.position.y,
+        plan.integrates_paths() ? json_string(plan.path_integrator()) : "null", report.camera_entity, camera.position.x, camera.position.y,
         camera.position.z, camera.yaw, camera.pitch, camera.vertical_fov_degrees, camera.near_distance_m, camera.far_distance_m,
         camera.roll, json_string(camera.projection_kind == scene::CameraProjection::Orthographic ? "orthographic" : "perspective"),
         camera.aspect_ratio, camera.orthographic_width_m, camera.orthographic_height_m, camera.reflected_y,
@@ -577,6 +584,17 @@ void write_frame(std::ostream& out, const FrameReport& report) {
         plan.generation_fallback == FrameFallback::None ? "null" : json_string(fallback_id(plan.generation_fallback)),
         json_provider(plan.output_producer), json_provider(plan.visibility), json_provider(plan.occlusion), json_provider(plan.reflections),
         json_provider(plan.diffuse), json_provider(plan.primary), json_provider(plan.reconstruction));
+    auto const& ownership = plan.transport;
+    bool const  active = plan.available() && (ownership.paths || ownership.surface);
+    out << std::format("         \"transport\": {{\"requested\": \"{}\", \"effective\": {}, \"reference_override\": {}, \"owners\": {{",
+                       plan.requested.path_transport ? "path" : "composable",
+                       active ? json_string(plan.integrates_paths() ? "path" : "composable") : "null",
+                       plan.requested.output == Output::PathReference);
+    for (unsigned index = 0; index < renderer::transport_names.size(); ++index) {
+        auto const term = static_cast<renderer::TransportTerm>(index);
+        out << std::format("{}\"{}\": \"{}\"", index ? ", " : "", renderer::transport_names[index], active ? ownership.owner(term) : "off");
+    }
+    out << "}},\n         \"stages\": {\n";
     for (unsigned index = 0; index < stages.size(); ++index) {
         const auto  stage = static_cast<Stage>(index);
         const auto& pass = plan.pass(stage);

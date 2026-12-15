@@ -88,8 +88,8 @@ void verify_modes(renderer::Renderer& renderer) {
     frame.reference_samples = 2;
     renderer.draw(world.camera, frame);
     require_color(renderer);
-    require(renderer.path_samples() == 1 && renderer.frame_plan().raster_path_primary &&
-                renderer.frame_plan().output_producer.effective == renderer::FrameProvider::RasterPath &&
+    require(renderer.path_samples() == 1 && renderer.frame_plan().path_uses_surface() &&
+                renderer.frame_plan().output_producer.effective == renderer::FrameProvider::PathIntegration &&
                 !renderer.frame_plan().executes(renderer::Stage::Lighting),
             "Raster-assisted path mode must start transport from the shared raster interaction.");
     renderer.draw(world.camera, frame);
@@ -98,7 +98,7 @@ void verify_modes(renderer::Renderer& renderer) {
 
     frame.software_primary = true;
     renderer.draw(world.camera, frame);
-    require(renderer.path_samples() == 1 && !renderer.frame_plan().raster_path_primary,
+    require(renderer.path_samples() == 1 && !renderer.frame_plan().path_uses_surface(),
             "Changing the primary path estimator must start a fresh accumulation history.");
     require_color(renderer);
     frame.reference_denoise = true;

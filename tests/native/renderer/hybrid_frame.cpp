@@ -290,7 +290,7 @@ void check(CompletedRenderFrame const& frame, FrameOptions const& options, Mode 
     auto const& plan = frame.plan;
     auto const& actual = plan.effective;
     bool const  fsr = options.fsr_quality != 0U;
-    require(frame.status == diagnostics::Status::Valid && frame.submission.complete() && plan.available() && !plan.path_transport &&
+    require(frame.status == diagnostics::Status::Valid && frame.submission.complete() && plan.available() && !plan.integrates_paths() &&
                 frame.display_width == width && frame.display_height == height && !actual.frame_generation &&
                 actual.fsr_quality == options.fsr_quality && plan.executes(Stage::Upscaling) == fsr &&
                 plan.executes(Stage::Reconstruction) == (!fsr && options.temporal_antialiasing),
@@ -639,16 +639,15 @@ platform::LinearImage capture_static(graphics::Device& device, scene::RenderWorl
             "Incomplete or resized static capture");
     auto const& plan = current->plan;
     auto const& actual = plan.effective;
-    require(plan.available() && plan.path_transport == path && !actual.temporal_antialiasing && !actual.fsr_quality &&
+    require(plan.available() && plan.integrates_paths() == path && !actual.temporal_antialiasing && !actual.fsr_quality &&
                 !actual.static_mesh_lod_error_pixels && !actual.mesh_cluster_culling && !actual.terrain_cell_proxies &&
                 current->workload.detail_pages.fallback == MeshPageFallback::None,
             "Unexpected reconstruction or geometry reduction");
     if (path) {
-        require(plan.output_producer.effective == (independent ? Provider::SoftwarePath : Provider::RasterPath) &&
-                    plan.executes(Stage::Surface) == !independent && plan.raster_path_primary == !independent &&
-                    plan.output_product == FrameProduct::ReferenceRadiance && !actual.reference_denoise &&
-                    actual.direct_light_sampling == scene::DirectLightSampling::Exhaustive && actual.mesh_light_sampling &&
-                    actual.reference_bounces == 3 && current->path_samples_total == 32,
+        require(plan.output_producer.effective == Provider::PathIntegration && plan.executes(Stage::Surface) == !independent &&
+                    plan.path_uses_surface() == !independent && plan.output_product == FrameProduct::ReferenceRadiance &&
+                    !actual.reference_denoise && actual.direct_light_sampling == scene::DirectLightSampling::Exhaustive &&
+                    actual.mesh_light_sampling && actual.reference_bounces == 3 && current->path_samples_total == 32,
                 "Expected raw exhaustive path transport with mesh lights");
     } else {
         require(plan.primary.effective == (frame.visibility_buffer ? Provider::VisibilityBufferSurfaces : Provider::CameraSurfaces) &&

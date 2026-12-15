@@ -279,14 +279,14 @@ void first_receiver(renderer::Renderer& viewer) {
     auto const sample = [&] {
         viewer.draw(world.camera, frame);
         auto const& plan = viewer.frame_plan();
-        require(plan.path_transport && plan.executes(renderer::Stage::Reference),
+        require(plan.integrates_paths() && plan.executes(renderer::Stage::Reference),
                 "Changing the first receiver response must restart a saturated path history.");
         return mean(viewer.capture_linear(frame.output));
     };
     for (bool software : {true, false}) {
         frame.software_primary = software;
         auto const full = sample();
-        require(viewer.frame_plan().raster_path_primary == !software, "Both path primary estimators must be exercised.");
+        require(viewer.frame_plan().path_uses_surface() == !software, "Both path primary estimators must be exercised.");
         frame.direct_specular = false;
         frame.surface_emission = false;
         auto const diffuse = sample();

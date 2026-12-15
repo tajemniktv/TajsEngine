@@ -442,6 +442,13 @@ void run(const std::filesystem::path& assets, graphics::ValidationMode validate)
     draw();
     require(viewer.path_samples() == 6, "Live Path Reference must keep accumulating past the capture limit.");
     frame.continuous_reference = false;
+    draw();
+    ASSERT_EQ(viewer.path_samples(), 1U);
+    EXPECT_TRUE(capture().pixels == first.pixels);
+    for (unsigned sample = 1; sample < frame.reference_samples; ++sample)
+        draw();
+    ASSERT_EQ(viewer.path_samples(), frame.reference_samples);
+    EXPECT_TRUE(capture().pixels == accumulated.pixels);
 
     auto& emission = document.sections.front().material.emission;
     emission = {0.25f, 1.25f, 3.0f};

@@ -176,11 +176,11 @@ std::uint64_t settings_identity(FramePlan const& plan, bool instrumented) {
         mix(choice->effective);
         mix(choice->fallback);
     }
-    mix(plan.path_transport);
+    mix(plan.integrates_paths());
     mix(plan.shared_surfaces);
     mix(plan.complex_path_transport);
     mix(plan.thin_path_transport);
-    mix(plan.raster_path_primary);
+    mix(plan.path_uses_surface());
     mix(instrumented);
     if (instrumented && plan.effective.shadow_receiver) {
         mix(0x53524447U);
@@ -779,7 +779,9 @@ FrameAvailability Renderer::availability(Camera const& camera) const {
             .ray_counters = graphics::graphics_diagnostics_options().ray_counters,
             .procedural_sky = scene_.environment().sky.has_value(),
             .atmosphere_cached = atmosphere_.current(scene_.environment()),
-            .has_back_transmission = scene_.has_back_transmission()};
+            .has_back_transmission = scene_.has_back_transmission(),
+            .has_explicit_optical_interfaces = scene_.has_explicit_optical_interfaces(),
+            .has_unsupported_reflection_lobes = scene_.has_unsupported_reflection_lobes()};
 }
 
 std::optional<ShadowReceiverResult> Renderer::shadow_receiver(ShadowReceiverRequest request) const {
@@ -793,14 +795,14 @@ std::optional<ShadowReceiverResult> Renderer::shadow_receiver(ShadowReceiverRequ
 }
 
 PipelinePreparation Renderer::prepare_pipelines(FramePlan const& plan, bool wait) {
-    if (auto const& query = plan.requested.shadow_receiver) {
+    if (auto const& query = plan.effective.shadow_receiver) {
         if (query->x >= targets_.width_ || query->y >= targets_.height_) {
             return {PipelinePreparation::State::Failed, "Shadow receiver lies outside the internal render grid."};
         }
         if (!scene_.source_light(query->light)) {
             return {PipelinePreparation::State::Failed, "Shadow receiver light slot is absent from the scene."};
         }
-        if (!plan.available() || plan.path_transport || plan.effective.software_primary || plan.effective.technique == Technique::Off ||
+        if (!plan.available() || plan.integrates_paths() || plan.effective.software_primary || plan.effective.technique == Technique::Off ||
             plan.effective.output != Output::Lighting || plan.effective.indirect_debug != IndirectDebug::None || scene_.has_view_layers() ||
             scene_.has_gpu_particles() || !plan.pass(Stage::Lighting).required) {
             return {PipelinePreparation::State::Failed,
@@ -1012,7 +1014,7 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
     if (plan.pass(Stage::Reference).required) {
         XMFLOAT4X4 stable_view_projection{};
         XMStoreFloat4x4(&stable_view_projection, camera_view * projection);
-        history_.begin_path(stable_view_projection, camera, options, plan.raster_path_primary);
+        history_.begin_path(stable_view_projection, camera, options, plan.path_uses_surface());
         phase = history_.schedule_path(options, diagnostic_state_->path_timing);
         plan.set_reference_cached(phase.samples == 0U, phase.count > 1U);
     }
@@ -1021,7 +1023,7 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
         projection = fsr_.begin(projection, camera, options);
     } else if (temporal) {
         projection = history_.begin_temporal(camera_view, projection, camera, options);
-    } else if (plan.raster_path_primary) {
+    } else if (plan.path_uses_surface()) {
         projection = history_.jitter_path_projection(projection, plan.executes(Stage::Reference));
     }
     if (plan.effective.frame_generation && !plan.executes(Stage::Upscaling)) {
@@ -1097,7 +1099,7 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
                                    camera.projection_kind == scene::CameraProjection::Orthographic ? 1.0F : 0.0F,
                                    camera.reflected_y ? 1.0F : 0.0F};
     frame.previous_surface_view_projection = previous_surface_view_;
-    frame.surface_controls = {1.0F / width, 1.0F / height, previous_surface_valid_ ? 1.0F : 0.0F, plan.path_transport ? 1.0F : 0.0F};
+    frame.surface_controls = {1.0F / width, 1.0F / height, previous_surface_valid_ ? 1.0F : 0.0F, plan.integrates_paths() ? 1.0F : 0.0F};
     set_environment_constants(frame, scene_.environment(), scene_.has_environment());
     if (!options.participating_media) {
         frame.aerial_controls = {};
@@ -1106,7 +1108,7 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
     // Bit zero marks a populated ray scene. Bits 1-25 carry the emitter count
     // Bits 26-27 select direct lighting. Bits 28/29 write/read tagged
     // proposals. Bits 30-31 mark spectra and grids.
-    auto const write_proposal = options.reproject_light_proposals && plan.raster_path_primary && scene_.has_ray_geometry() &&
+    auto const write_proposal = options.reproject_light_proposals && plan.path_uses_surface() && scene_.has_ray_geometry() &&
                                 !plan.complex_path_transport && !plan.thin_path_transport && !scene_.has_nontriangles() &&
                                 scene_.light_count() > 8U && scene_.light_count() <= 128U && scene_.instance_count() <= 127U &&
                                 history_.path_samples() == 0U && phase.samples == 1U && phase.count == 1U;
@@ -1115,8 +1117,8 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
     auto const read_proposal =
         write_proposal && previous_surface_valid_ && proposal_scene_revision_ != 0 && proposal_scene_revision_ == scene_revision_;
     recorded->light_proposal_source_frame = read_proposal ? last_recorded_frame_id_ : 0;
-    bool const     grids = plan.path_transport && options.participating_media && scene_.has_ray_geometry() && scene_.has_density_fields();
-    bool const     spectra = options.spectral_absorption && scene_.has_ray_geometry() && scene_.has_absorption_spectra();
+    bool const grids = plan.integrates_paths() && options.participating_media && scene_.has_ray_geometry() && scene_.has_density_fields();
+    bool const spectra = options.spectral_absorption && scene_.has_ray_geometry() && scene_.has_absorption_spectra();
     unsigned const mesh_lights = grids || spectra || (options.mesh_light_sampling && scene_.has_ray_geometry())
                                      ? scene_.prepare_path_data(list, options.mesh_light_sampling, {.grids = grids, .spectra = spectra})
                                      : 0U;
@@ -1140,7 +1142,7 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
     }
     plan.temporal_history_used = temporal && history_.temporal_valid();
     frame.temporal_controls.x = plan.temporal_history_used ? 1.0F : 0.0F;
-    frame.temporal_controls.y = plan.raster_path_primary ? 1.0F : 0.0F;
+    frame.temporal_controls.y = plan.path_uses_surface() ? 1.0F : 0.0F;
     frame.temporal_controls.z = static_cast<float>(phase.stride);
     frame.temporal_controls.w = static_cast<float>(phase.index);
     if (plan.uses_probes) {
@@ -1188,7 +1190,7 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
     recorded->path_bounce_budget = phase.bounce_budget;
     recorded->path_timing_generation = phase.timing_generation;
     recorded->path_timing_frame = phase.timing_frame;
-    recorded->integrator = plan.path_transport ? plan.path_integrator() : "none";
+    recorded->integrator = plan.integrates_paths() ? plan.path_integrator() : "none";
     bool const reflection_pass = plan.executes(Stage::Reflections) && scene::traces_specular(options.specular_indirect);
     auto const instrument_rays = graphics::graphics_diagnostics_options().ray_counters && (accumulate || reflection_pass);
     recorded->ray_counters.requested = graphics::graphics_diagnostics_options().ray_counters;
@@ -1206,7 +1208,7 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
         ShadowReceiverSample const seed{.request = *options.shadow_receiver};
         receiver = std::make_shared<DiagnosticBuffer>(graphics_, std::as_bytes(std::span(&seed, 1)));
     }
-    if (plan.path_transport)
+    if (plan.integrates_paths())
         recorded->shader_variant = pipelines_.path_shader(plan, instrument_rays);
     graphics_.observe_recording([recorded, timestamps = slot.timestamps, counters, receiver, destination = diagnostic_state_,
                                  interrupted = interrupted_](auto const& submission) {
@@ -1234,7 +1236,7 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
     stamp_stage(Stage::Atmosphere);
     if (plan.executes(Stage::Atmosphere)) {
         bind_view(list, slot.constants->GetGPUVirtualAddress());
-        atmosphere_.record(graphics_, list, rtvs_, srvs_, scene_.environment(), allow_sky_reuse && !plan.path_transport,
+        atmosphere_.record(graphics_, list, rtvs_, srvs_, scene_.environment(), allow_sky_reuse && !plan.integrates_paths(),
                            {pipelines_.transmittance_.Get(), pipelines_.multiple_scattering_.Get(), pipelines_.sky_radiance_.Get(),
                             pipelines_.sky_filter_.Get()});
         viewport(list, targets_.width_, targets_.height_);
@@ -1434,8 +1436,8 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
         if (plan.executes(Stage::Denoise)) {
             return history_.denoised_image();
         }
-        if (temporal || plan.path_transport) {
-            return history_.preview_image(plan.path_transport, accumulate);
+        if (temporal || plan.integrates_paths()) {
+            return history_.preview_image(plan.integrates_paths(), accumulate);
         }
         if (plan.executes(Stage::Composition)) {
             return {composited_radiance_srv, targets_.composited_radiance_.Get()};
@@ -1650,9 +1652,9 @@ void Renderer::draw_camera_depth(ID3D12GraphicsCommandList& list, FramePlan cons
         // camera coverage is rasterized into the resolved products afterward.
         // Direct draws and whole-mesh indirect draws start at primitive zero.
         list.SetGraphicsRoot32BitConstant(primitive_base_root, 0U, 0U);
-        scene_.draw(list, camera_culling_, plan.path_transport);
+        scene_.draw(list, camera_culling_, plan.integrates_paths());
     } else {
-        scene_.draw(list, camera_culling_, pipelines_.geometry(pipelines_.visibility_depth_pipeline_.Get()), plan.path_transport);
+        scene_.draw(list, camera_culling_, pipelines_.geometry(pipelines_.visibility_depth_pipeline_.Get()), plan.integrates_paths());
     }
     if (identity) {
         Device::transition(list, *targets_.visibility_buffer_.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET,
@@ -1711,7 +1713,7 @@ void Renderer::draw_surfaces(ID3D12GraphicsCommandList& list, FramePlan const& p
                                                      : pipelines_.surface_prepassed_pipeline_.Get())
                              : (plan.shared_surfaces ? pipelines_.shared_surface_pipeline_.Get() : pipelines_.surface_pipeline_.Get());
         list.SetPipelineState(pipeline);
-        scene_.draw(list, camera_culling_, pipelines_.geometry(pipeline), plan.path_transport);
+        scene_.draw(list, camera_culling_, pipelines_.geometry(pipeline), plan.integrates_paths());
     }
     if (scene_.has_nontriangles() && (plan.effective.visibility_buffer || plan.effective.software_primary)) {
         // Exact D3D point/line raster coverage shares depth, material IDs, motion,
@@ -1723,7 +1725,7 @@ void Renderer::draw_surfaces(ID3D12GraphicsCommandList& list, FramePlan const& p
         auto const writable_depth = dsvs_.cpu(1U);
         list.OMSetRenderTargets(product_count, targets.data(), FALSE, &writable_depth);
         auto* pipeline = plan.shared_surfaces ? pipelines_.shared_surface_pipeline_.Get() : pipelines_.surface_pipeline_.Get();
-        scene_.draw(list, camera_culling_, pipelines_.geometry(pipeline), plan.path_transport, true);
+        scene_.draw(list, camera_culling_, pipelines_.geometry(pipeline), plan.integrates_paths(), true);
         if (read_depth)
             Device::transition(list, *targets_.view_depth_.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE, sampled_depth);
     }

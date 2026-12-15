@@ -114,21 +114,15 @@ void draw_material(renderer::Renderer& viewer, scene::RenderWorldSnapshot const&
     EXPECT_EQ(plan.executes(Stage::Lighting), lighting);
     EXPECT_EQ(plan.executes(Stage::Reference), path);
     EXPECT_EQ(plan.shared_surfaces, frame.software_primary || frame.path_transport);
-    EXPECT_EQ(plan.raster_path_primary, frame.path_transport);
+    EXPECT_EQ(plan.path_uses_surface(), frame.path_transport);
 
     // Independent camera rays bypass the surface pass entirely.
     auto const primary = frame.software_primary    ? Provider::SoftwarePrimary
                          : frame.visibility_buffer ? Provider::VisibilityBufferSurfaces
                                                    : Provider::CameraSurfaces;
-    if (!independent) {
-        EXPECT_EQ(plan.primary.effective, primary);
-    }
+    EXPECT_EQ(plan.primary.effective, independent ? Provider::SoftwarePrimary : primary);
     EXPECT_EQ(plan.primary.fallback, renderer::FrameFallback::None);
-    auto const output = independent               ? Provider::SoftwarePath
-                        : frame.path_transport    ? Provider::RasterPath
-                        : !lighting               ? primary
-                        : frame.visibility_buffer ? Provider::VisibilityLighting
-                                                  : Provider::RasterLighting;
+    auto const output = path ? Provider::PathIntegration : lighting ? Provider::SurfaceLighting : primary;
     EXPECT_EQ(plan.output_producer.effective, output);
     EXPECT_EQ(plan.output_producer.fallback, renderer::FrameFallback::None);
 }
@@ -447,6 +441,46 @@ void verify_materials(renderer::Renderer& viewer) {
         expect(measured, expected, .005, "Lit path masked roughness, metallic, and normal match the flattened surface");
     }
 }
+
+void verify_transport_coverage(renderer::Renderer& viewer) {
+    auto world = test::world();
+    world.camera.position = {0, 0, -6};
+    auto&      material = world.sections.emplace_back(test::section(1)).material;
+    auto const check = [&](char const* surface, bool limited_reflection, bool explicit_interface) {
+        SCOPED_TRACE(surface);
+        static_cast<void>(test::publish(viewer, world, false));
+        viewer.draw(world.camera, {.technique = renderer::Technique::Off, .ambient_occlusion = false});
+        auto const& facts = viewer.frame_plan().availability;
+        EXPECT_EQ(facts.has_unsupported_reflection_lobes, limited_reflection);
+        EXPECT_EQ(facts.has_explicit_optical_interfaces, explicit_interface);
+    };
+    material.anisotropy = .8F;
+    check("anisotropic substrate", true, false);
+    material = {};
+    material.retroreflection = .3F;
+    check("retroreflective substrate", true, false);
+    material = {};
+    material.alpha_blend = true;
+    check("lit view layer", true, false);
+    material = {};
+    material.transmission = 1.F;
+    check("ordinary refraction", true, false);
+    material.interface_ior = .75F;
+    check("explicit optical boundary", true, true);
+    material.alpha_blend = true;
+    check("blended explicit optical boundary", true, true);
+    material.unlit = true;
+    check("unlit", false, false);
+    material.unlit = false;
+    material.alpha_blend = false;
+    material.metallic = 1.F;
+    check("constant metal suppresses transmission", false, false);
+    material.metallic = 0.F;
+    material.hair = true;
+    check("fiber overrides optical boundary", true, false);
+    material = {};
+    check("ordinary substrate after republish", false, false);
+}
 } // namespace
 
 TEST(RendererMaterialExtensionsGpu, Contracts) {
@@ -460,6 +494,7 @@ TEST(RendererMaterialExtensionsGpu, Contracts) {
     progress("material comparisons");
     verify_materials(viewer);
     verify_paint_order(viewer);
+    verify_transport_coverage(viewer);
     device.wait_idle();
     std::cout
         << "Iridescence, native specular/glossiness, anisotropic GGX, authored tangents and shared masked overlay provider parity passed.\n";

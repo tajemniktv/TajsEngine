@@ -9,6 +9,7 @@ import transport.path_data;
 import transport.ray_query;
 import transport.ray_surface;
 import emitters.lights;
+import emitters.direct_sampling;
 
 public static const uint path_medium_capacity = 4u;
 // Packed by Renderer in camera_medium_scattering.w without changing the frame ABI.
@@ -243,17 +244,11 @@ public float3 path_volume_direct(float3 position, float3 incident_direction,
 {
     float3 radiance = 0.0;
     const PathMedium current = path_current_medium(media, medium_count, background);
-    LightIterator iterator = light_iterator(position);
-    uint index;
-    [loop] while (next_light(iterator, index))
+    DirectLightSampler samples = direct_light_sampler(position);
+    AnalyticLightSample candidate;
+    [loop] while (next_direct_light(samples, candidate))
     {
-        const AnalyticLight light = scene_lights[index];
-        float3 outgoing, incident;
-        float distance;
-        if (!analytic_light_incident(light, position, outgoing, incident, distance))
-        {
-            continue;
-        }
+        const float3 outgoing = candidate.direction;
         const float phase = path_hg_phase(incident_direction, outgoing, current.phase_g);
         if (phase > 0.0)
         {
@@ -262,9 +257,9 @@ public float3 path_volume_direct(float3 position, float3 incident_direction,
             {
                 connection_media[i] = media[i];
             }
-            radiance += incident * phase * medium_light_connection(position, outgoing, distance,
-                    connection_media, medium_count, background, composable_shadows_enabled() && light.shadows != 0u,
-                    coverage_seed ^ coverage_hash(index));
+            radiance += candidate.incident * phase * medium_light_connection(position, outgoing, candidate.distance,
+                    connection_media, medium_count, background, composable_shadows_enabled() && candidate.light.shadows != 0u,
+                    coverage_seed ^ coverage_hash(candidate.row));
         }
     }
     return radiance;

@@ -145,7 +145,7 @@ TEST(EditorInputDesktop, TimingHudUsesVisibleRowsEvenWithoutNewFrames) {
     EXPECT_EQ(find("viewport.metrics"), nullptr);
 
     auto completed = std::make_shared<renderer::CompletedRenderFrame>();
-    completed->plan.output_producer.effective = renderer::FrameProvider::RasterLighting;
+    completed->plan.output_producer.effective = renderer::FrameProvider::SurfaceLighting;
     completed->timings.milliseconds.front() = 4.F;
     workspace.set_frame_interval(1.0 / 60.0);
     workspace.set_completed_frame(completed);

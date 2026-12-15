@@ -111,6 +111,8 @@ TEST(RendererCaptureReport, ContributionsAreIndependentOfEstimatorNames) {
     frame.technique = Technique::Off;
     frames.emplace_back().plan = make_frame_plan(frame, ready);
     frame.output = Output::PathReference;
+    frame.path_transport = false;
+    frame.direct_light_sampling = scene::DirectLightSampling::ReservoirReuse;
     frames.emplace_back().plan = make_frame_plan(frame, ready);
 
     std::ostringstream stream;
@@ -126,6 +128,19 @@ TEST(RendererCaptureReport, ContributionsAreIndependentOfEstimatorNames) {
     EXPECT_EQ(channels.at("direct_diffuse"), false);
     EXPECT_EQ(channels.at("direct_specular"), true);
     EXPECT_EQ(channels.at("indirect_specular"), false);
+    EXPECT_EQ(composable.at("transport").at("effective"), "composable");
+    EXPECT_EQ(composable.at("transport").at("owners").at("direct_specular"), "surface");
+    EXPECT_EQ(composable.at("transport").at("owners").at("indirect_specular"), "off");
+    EXPECT_EQ(captures.at(1).at("transport").at("effective"), "path");
+    EXPECT_EQ(captures.at(1).at("transport").at("reference_override"), false);
+    EXPECT_EQ(captures.at(1).at("transport").at("owners").at("direct_specular"), "off");
+    EXPECT_EQ(captures.at(2).at("transport").at("reference_override"), true);
+    EXPECT_EQ(captures.at(2).at("transport").at("requested"), "composable");
+    EXPECT_EQ(captures.at(2).at("transport").at("effective"), "path");
+    EXPECT_EQ(captures.at(2).at("providers").at("primary").at("effective"), "software_primary");
+    EXPECT_EQ(captures.at(2).at("providers").at("output").at("effective"), "path_integration");
+    EXPECT_EQ(captures.at(2).at("direct_sampling_fallback"), "reference_sampling");
+    EXPECT_EQ(captures.at(2).at("transport").at("owners").at("direct_specular"), "path");
     auto const& interactive = captures.at(1).at("contributions");
     auto const& reference = captures.at(2).at("contributions");
     for (auto key : {"surface_emission", "direct_diffuse", "direct_specular", "indirect_diffuse", "indirect_specular",

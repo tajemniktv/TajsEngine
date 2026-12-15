@@ -118,9 +118,13 @@ TEST(RendererDirectLightHardware, MatchedGpuBudget) {
         for (unsigned start = 0; start < reference_spp; start += max_batch) {
             draw(Exhaustive, start, max_batch);
         }
-        truth[state] = viewer.capture_linear(frame.output);
+        truth[state] = viewer.capture_linear(renderer::Output::PathReference);
     }
 
+    // Keep the independent, exhaustive truth above. Compare proposal strategies
+    // on identical interactive camera rays and raw accumulated radiance.
+    frame.output = renderer::Output::Lighting;
+    frame.path_transport = frame.software_primary = true;
     constexpr std::array                                 modes{Exhaustive, Reservoir, ReservoirReuse};
     std::array<std::array<Measurement, 2>, modes.size()> results{};
     for (unsigned m = 0; m < modes.size(); ++m) {
@@ -155,7 +159,7 @@ TEST(RendererDirectLightHardware, MatchedGpuBudget) {
                 if (measured.ms > 0) {
                     cost[state] = measured.ms / samples;
                 }
-                auto image = viewer.capture_linear(frame.output);
+                auto image = viewer.capture_linear(renderer::Output::PathReference);
                 measured.observe(image, truth[state], previous, i);
                 previous = std::move(image);
             }
@@ -301,7 +305,7 @@ TEST(RendererDirectLightHardware, MovingProposalReprojection) {
         view.collect_diagnostics();
         auto const result = view.latest_completed_frame();
         require(result && result->frame_id == view.last_recorded_frame_id() && result->status == diagnostics::Status::Valid &&
-                    result->plan.raster_path_primary && result->path_sample_begin == 0 && result->path_samples_generated == 1 &&
+                    result->plan.path_uses_surface() && result->path_sample_begin == 0 && result->path_samples_generated == 1 &&
                     result->plan.effective.reproject_light_proposals == frame.reproject_light_proposals &&
                     result->ray_counters.instrumented == options.ray_counters,
                 "Expected one complete raster-primary sample per pose.");

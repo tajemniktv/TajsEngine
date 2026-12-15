@@ -183,7 +183,7 @@ TrialRun sample_lights(Renderer& view, scene::Camera const& camera, Settings con
         view.draw(camera, frame);
         auto const completed = view.latest_completed_frame();
         require(completed && completed->frame_id == view.last_recorded_frame_id() && completed->plan.available() &&
-                    !completed->plan.raster_path_primary && completed->plan.effective.light_trial == trial &&
+                    !completed->plan.path_uses_surface() && completed->plan.effective.light_trial == trial &&
                     completed->plan.effective.direct_light_sampling == frame.direct_light_sampling &&
                     completed->plan.executes(Stage::Reference) && completed->path_phase_count == 1U &&
                     completed->path_sample_begin == i * batch && completed->path_samples_generated == batch &&
@@ -287,14 +287,14 @@ TEST(RendererDirectLightHardware, AllHitProposalsUseReceiverSpaceAndFreshVisibil
     interactive.mesh_light_sampling = true;
     view.draw(world.camera, interactive);
     auto displayed = view.latest_completed_frame();
-    ASSERT_TRUE(displayed && displayed->plan.raster_path_primary);
+    ASSERT_TRUE(displayed && displayed->plan.path_uses_surface());
     EXPECT_EQ(displayed->plan.effective.light_trial, Trial::WorldAllHits);
     EXPECT_EQ(displayed->path_sample_begin, 0U);
     interactive.output = Output::PathReference;
     view.draw(world.camera, interactive);
     displayed = view.latest_completed_frame();
-    ASSERT_TRUE(displayed && !displayed->plan.raster_path_primary);
-    EXPECT_EQ(displayed->plan.direct_sampling_fallback, FrameFallback::SpatialLightsUnsupported);
+    ASSERT_TRUE(displayed && !displayed->plan.path_uses_surface());
+    EXPECT_EQ(displayed->plan.direct_sampling_fallback, FrameFallback::ReferenceSampling);
     EXPECT_EQ(displayed->path_sample_begin, 0U);
     EXPECT_EQ(displayed->path_samples_generated, batch);
     auto const prefix = view.capture_linear(Output::PathReference);

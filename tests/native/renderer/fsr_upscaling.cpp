@@ -220,7 +220,7 @@ TEST(RendererFsrUpscalingGpu, RasterPathPresentationFallback) {
             ASSERT_EQ(first->path_samples_total, 0U);
             ASSERT_LT(first->workload.pixel_samples, width * height);
             auto const& plan = first->plan;
-            ASSERT_TRUE(plan.raster_path_primary);
+            ASSERT_TRUE(plan.path_uses_surface());
             ASSERT_FALSE(plan.executes(renderer::Stage::Upscaling));
             EXPECT_FALSE(plan.executes(renderer::Stage::Composition));
             EXPECT_FALSE(plan.executes(renderer::Stage::Reconstruction));

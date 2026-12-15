@@ -95,19 +95,20 @@ TEST(RendererDirectReservoirGpu, FreshAndReusedProposalsMatchExhaustiveVisibilit
     viewer.resize(48, 48);
     auto                   world = test::direct_light::two_banks();
     renderer::FrameOptions frame;
-    frame.output = renderer::Output::PathReference;
+    frame.path_transport = frame.software_primary = true;
     frame.reference_bounces = 1;
     frame.reference_samples = 32;
     auto const estimate = [&](scene::DirectLightSampling mode, unsigned batch) {
         frame.direct_light_sampling = mode;
         frame.reference_samples_per_frame = static_cast<float>(batch);
         viewer.draw(world.camera, frame);
+        EXPECT_EQ(viewer.frame_plan().effective.direct_light_sampling, mode);
         EXPECT_EQ(viewer.path_samples(), batch);
         for (unsigned i = batch; i < frame.reference_samples; i += batch) {
             viewer.draw(world.camera, frame);
         }
         EXPECT_EQ(viewer.path_samples(), frame.reference_samples);
-        auto const image = viewer.capture_linear(frame.output);
+        auto const image = viewer.capture_linear(renderer::Output::PathReference);
         double     mean = 0, second = 0;
         for (std::size_t i = 0; i < image.pixels.size(); i += 4) {
             double const sample = image.pixels[i];

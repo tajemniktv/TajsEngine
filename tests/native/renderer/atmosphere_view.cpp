@@ -171,7 +171,7 @@ void check_primary_provider_parity(renderer::Renderer& view, bool has_silhouette
                 }
                 auto const& plan = view.frame_plan();
                 EXPECT_EQ(plan.primary.effective, provider);
-                EXPECT_EQ(plan.raster_path_primary, path && !frame.software_primary);
+                EXPECT_EQ(plan.path_uses_surface(), path && !frame.software_primary);
                 if (path) {
                     EXPECT_EQ(view.path_samples(), frame.reference_samples);
                 }

@@ -303,7 +303,7 @@ FrameReport capture_frame(Renderer& renderer, const scene::Camera& camera, scene
     if (auto const completed = renderer.latest_completed_frame();
         completed && completed->frame_id == renderer.last_recorded_frame_id() && completed->status == diagnostics::Status::Valid) {
         report.plan.indirect = completed->plan.indirect;
-        if (completed->plan.path_transport) {
+        if (completed->plan.integrates_paths()) {
             report.path_sample_begin = completed->path_sample_begin;
         }
         report.ray_atlas_update = completed->workload.uploads.ray_atlas_update;

@@ -1,6 +1,6 @@
 #pragma once
 
-#include "engine/renderer/frame/frame_options.h"
+#include "engine/renderer/frame/transport_plan.h"
 #include "engine/renderer/indirect/indirect_work.h"
 #include "engine/renderer/shadows/shadow_stats.h"
 
@@ -46,6 +46,8 @@ struct FrameAvailability {
     bool                    procedural_sky = false;
     bool                    atmosphere_cached = false;
     bool                    has_back_transmission = false;
+    bool                    has_explicit_optical_interfaces = false;
+    bool                    has_unsupported_reflection_lobes = false;
 };
 
 #if __has_cpp_attribute(clang::flag_enum)
@@ -127,7 +129,7 @@ enum class FrameProvider {
     CameraSurfaces,
     ScreenSpaceOcclusion,
     RayTracedOcclusion,
-    RasterLighting,
+    SurfaceLighting,
     TemporalLighting,
     ScreenSpaceReflections,
     HybridReflections,
@@ -137,12 +139,10 @@ enum class FrameProvider {
     EnvironmentDiffuse,
     ScreenSpaceDiffuse,
     DiffuseProbes,
-    SoftwarePath,
+    PathIntegration,
     SoftwarePrimary,
-    RasterPath,
     VisibilityBufferSurfaces,
     FsrUpscaling,
-    VisibilityLighting,
     UnoccludedLights,
     DiffuseIndirectOff,
     RayTracedReflections,
@@ -176,6 +176,12 @@ enum class FrameFallback {
     ConflictingPrimary,
     PathOwnsLighting,
     ReferenceContributions,
+    ReferenceSampling,
+    ReferenceDiagnostics,
+    NonTriangleRayCoverage,
+    UnsupportedMedia,
+    ApproximateOpticalInterfaces,
+    UnsupportedReflectionLobes,
     ReferenceDenoiseBypassed,
     MeshLightBounceLimit,
     MeshLightNoReceiver,
@@ -236,16 +242,21 @@ struct FramePlan {
     DirectionalPageStats directional_pages;
     IndirectWork         indirect;
     // Recording fills these from the view that actually consumes the guides.
-    bool previous_surface_available = false;
-    bool temporal_history_used = false;
-    bool lighting_history_invalidated = false;
-    bool composite_reflections = false;
-    bool composite_radiance = false;
-    bool path_transport = false;
-    bool complex_path_transport = false;
-    bool thin_path_transport = false;
-    bool shared_surfaces = false;
-    bool raster_path_primary = false;
+    bool          previous_surface_available = false;
+    bool          temporal_history_used = false;
+    bool          lighting_history_invalidated = false;
+    bool          composite_reflections = false;
+    bool          composite_radiance = false;
+    TransportPlan transport;
+    bool          complex_path_transport = false;
+    bool          thin_path_transport = false;
+    bool          shared_surfaces = false;
+
+    [[nodiscard]] bool integrates_paths() const { return transport.paths != 0U; }
+    [[nodiscard]] bool path_uses_surface() const {
+        return integrates_paths() &&
+               (primary.effective == FrameProvider::CameraSurfaces || primary.effective == FrameProvider::VisibilityBufferSurfaces);
+    }
 
     [[nodiscard]] FramePass const& pass(Stage stage) const { return passes[static_cast<unsigned>(stage)]; }
     [[nodiscard]] bool executes(Stage const stage) const { return pass(stage).execute; }

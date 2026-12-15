@@ -161,7 +161,7 @@ void verify(graphics::Device& device, std::filesystem::path const& shaders) {
         path.reference_samples = 1;
         path.reference_bounces = 1;
         view.draw(world.camera, path);
-        require(view.frame_plan().raster_path_primary && view.frame_plan().shared_surfaces &&
+        require(view.frame_plan().path_uses_surface() && view.frame_plan().shared_surfaces &&
                     view.frame_plan().primary.fallback == renderer::FrameFallback::NonTriangleRasterPrimary,
                 "Reference transport must report its raster-primary point/line policy explicitly.");
         auto const path_ids = view.capture_surface_ids();

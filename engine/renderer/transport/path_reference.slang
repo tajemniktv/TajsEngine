@@ -19,6 +19,8 @@ import transport.path_medium;
 import transport.path_data;
 import emitters.environment;
 import emitters.lights;
+import emitters.direct_sampling;
+import transport.sample_sequence;
 import emitters.mesh_lights;
 import materials.pbr;
 import materials.material_sampling;
@@ -31,133 +33,6 @@ cbuffer ReferenceCamera : register(b1)
 // Match RenderSettings' implementation limits.
 static const uint path_max_bounces = 64u;
 static const uint path_max_samples_per_frame = 32u;
-uint path_hash(uint input)
-{
-    const uint state = input * 747796405u + 2891336453u;
-    const uint word =((state >>((state >> 28u) + 4u)) ^ state) * 277803737u;
-    return(word >> 22u) ^ word;
-}
-
-float path_random(inout uint state)
-{
-    state = path_hash(state);
-    return float(state >> 8u) *(1.0 / 16777216.0);
-}
-
-#if TAJS_LIGHT_TRIAL
-// Count the conservative set first. Every excluded row has exactly zero
-// incident light here. Rank samples include duplicates and preserve the
-// exact mass of the 24-bit mapping, even for non-power-of-two populations.
-void trial_light_rows(float3 position, uint count, uint seed, out uint population,
-        out uint ranks[8], out uint rows[8])
-{
-    LightIterator iterator = light_iterator(position);
-    const bool bounded = (composable_controls & 64u) != 0u && !iterator.linear;
-    population = count;
-    uint row;
-    if (bounded)
-    {
-        population = 0u;
-        LightIterator counter = iterator;
-        [loop] while (next_light(counter, row))
-        {
-            ++population;
-        }
-    }
-    uint state = path_hash(seed ^ 0xb793e1c5u);
-    [unroll] for (uint i = 0u; i < 8u; ++i)
-    {
-        state = path_hash(state);
-        ranks[i] = (state >> 8u) % max(population, 1u);
-        rows[i] = ranks[i];
-    }
-    // A second traversal resolves all eight draws. No per-hit heap, list
-    // truncation, or dependency on the first camera's screen coverage.
-    if (bounded)
-    {
-        uint rank = 0u;
-        [loop] while (next_light(iterator, row))
-        {
-            [unroll] for (uint i = 0u; i < 8u; ++i)
-            {
-                if (rank == ranks[i])
-                {
-                    rows[i] = row;
-                }
-            }
-            ++rank;
-        }
-    }
-}
-#endif
-
-// Conditional on any previous winner, propose seven fresh light rows and
-// one copy of that winner. With no history all eight proposals are fresh.
-// The balance denominator is the sum of their PMFs, including duplicate
-// rows. No previous target, visibility or radiance survives into this sample.
-float select_direct_light(float3 position, float3 normal, uint count, uint seed, bool reuse, inout uint winner)
-{
-    const uint prior = winner;
-    const bool propose = reuse && prior < count;
-    const uint independent = propose ? 7u : 8u;
-    uint state = path_hash(seed ^ 0x4ab73c5du);
-    float total = 0.0;
-    float selected = 0.0;
-    winner = invalid_light_index;
-#if TAJS_LIGHT_TRIAL
-    uint population;
-    uint ranks[8];
-    uint rows[8];
-    trial_light_rows(position, count, seed, population, ranks, rows);
-    if (population == 0u)
-    {
-        return 0.0;
-    }
-#else
-    const uint population = count;
-#endif
-    ray_counter_add(15u, 8u);
-    if (propose)
-    {
-        ray_counter_add(16u);
-    }
-    [loop] for (uint i = 0u; i < 8u; ++i)
-    {
-#if TAJS_LIGHT_TRIAL
-        const uint row = rows[i];
-        const uint rank = ranks[i];
-#else
-        state = path_hash(state);
-        const uint row = i < independent ? (state >> 8u) % count : prior;
-        const uint rank = row;
-#endif
-        // Account for the exact number of 24-bit values mapped to this row.
-        const uint mass = 16777216u / population + (rank < 16777216u % population ? 1u : 0u);
-        const float denominator = float(independent * mass) * (1.0 / 16777216.0) + (propose && row == prior ? 1.0 : 0.0);
-        const AnalyticLight light = scene_lights[row];
-        float3 outgoing, incident;
-        float distance;
-        if (!analytic_light_incident(light, position, outgoing, incident, distance))
-        {
-            continue;
-        }
-        // Keep support for non-Lambertian lobes on either side. The selected
-        // light still uses the full scatter evaluation and exact visibility.
-        const float score = max(0.05, abs(dot(normal, outgoing))) * max(incident.x, max(incident.y, incident.z));
-        if (!(score > 0.0))
-        {
-            continue;
-        }
-        const float weight = score / denominator;
-        total += weight;
-        if (path_random(state) * total < weight)
-        {
-            winner = row;
-            selected = score;
-        }
-    }
-    return selected > 0.0 ? total / selected : 0.0;
-}
 
 float3 path_direct_lighting<let medium_transport : bool>(RayHit hit, RaySurfaceMaterial material, PathBoundary boundary,
         PathMedium incident_medium, PathMedium opposite_medium, PathMedium media[path_medium_capacity],
@@ -171,42 +46,18 @@ float3 path_direct_lighting<let medium_transport : bool>(RayHit hit, RaySurfaceM
         return 0.0;
     const SurfaceLobes enabled = {!primary_leg || direct_diffuse_enabled(),
             !primary_leg || direct_specular_enabled(), !primary_leg || transmission_enabled()};
-    LightIterator iterator = light_iterator(hit.position);
+    DirectLightSampler samples = direct_light_sampler(hit.position);
 #if TAJS_LIGHT_TRIAL
-    const uint mode = 1u;
-    const bool eligible = true;
+    resample_direct_lights(samples, material.geometric_normal, coverage_seed, false, (composable_controls & 64u) != 0u, winner);
 #else
     const uint mode = (path_options.z >> 26u) & 3u;
-    const bool eligible = initial_segment && mode != 0u;
+    if (initial_segment && mode != 0u && (!medium_transport || !path_complex_transport()))
+        resample_direct_lights(samples, material.geometric_normal, coverage_seed, mode == 2u, false, winner);
 #endif
-    float scale = 1.0;
-    const bool sample = eligible && iterator.light_count > 8u && iterator.light_count <= 16777214u &&
-            (!medium_transport || !path_complex_transport());
-    if (sample)
+    AnalyticLightSample candidate;
+    [loop] while (next_direct_light(samples, candidate, true))
     {
-        scale = select_direct_light(hit.position, material.geometric_normal, iterator.light_count, coverage_seed, mode == 2u, winner);
-        if (!(scale > 0.0))
-        {
-            return 0.0;
-        }
-        iterator.linear = true;
-        iterator.cursor = winner;
-        iterator.light_count = winner + 1u;
-    }
-    uint index;
-    [loop] while (next_light(iterator, index))
-    {
-        if (!sample)
-        {
-            ray_counter_add(15u);
-        }
-        const AnalyticLight light = scene_lights[index];
-        float3 outgoing, incident;
-        float distance;
-        if (!analytic_light_incident(light, hit.position, outgoing, incident, distance))
-        {
-            continue;
-        }
+        const float3 outgoing = candidate.direction;
         const float3 response = path_evaluate_direct(material.pbr, boundary,
                 material.geometric_normal, view, outgoing, enabled);
         if (!any(response > 0.0))
@@ -215,8 +66,8 @@ float3 path_direct_lighting<let medium_transport : bool>(RayHit hit, RaySurfaceM
         }
         const float side = dot(material.geometric_normal, outgoing) >= 0.0 ? 1.0 : -1.0;
         const float3 origin = shadow_ray_origin(hit.position, material.geometric_normal, outgoing, bias);
-        const float maximum = shadow_ray_maximum(distance, bias);
-        const bool shadows = composable_shadows_enabled() && light.shadows != 0u;
+        const float maximum = shadow_ray_maximum(candidate.distance, bias);
+        const bool shadows = composable_shadows_enabled() && candidate.light.shadows != 0u;
         if (!medium_transport || !path_complex_transport())
         {
             // Ordinary opaque scenes need only material-aware binary visibility,
@@ -225,9 +76,9 @@ float3 path_direct_lighting<let medium_transport : bool>(RayHit hit, RaySurfaceM
             {
                 ray_counter_add(17u);
             }
-            if (!shadows || !ray_shadowed(origin, outgoing, 0.0, maximum, coverage_seed ^ coverage_hash(index)))
+            if (!shadows || !ray_shadowed(origin, outgoing, 0.0, maximum, coverage_seed ^ coverage_hash(candidate.row)))
             {
-                result += response * incident;
+                result += response * candidate.incident;
             }
             continue;
         }
@@ -261,11 +112,11 @@ float3 path_direct_lighting<let medium_transport : bool>(RayHit hit, RaySurfaceM
             }
         }
         ray_counter_add(17u);
-        result += response * incident * medium_light_connection(origin, outgoing, maximum,
+        result += response * candidate.incident * medium_light_connection(origin, outgoing, maximum,
                 connection_media, connection_count, connection_background,
-                shadows, coverage_seed ^ coverage_hash(index));
+                shadows, coverage_seed ^ coverage_hash(candidate.row));
     }
-    return result * scale;
+    return result * samples.scale;
 }
 
 float3 path_sample<let optical_surface : bool, let medium_transport : bool>(float3 origin, float3 direction, float primary_minimum, float primary_maximum,

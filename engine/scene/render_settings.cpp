@@ -261,7 +261,7 @@ std::array const schema{
         "direct_light_sampling", "Direct light sampling",
         "Reservoir samples eight analytic lights at the first hit. Reuse includes the previous sample's light. "
         "In Final path lighting, Spatial reservoir draws eight candidates from lights in range at each primary and secondary opaque hit "
-        "and checks visibility anew. It uses all lights in Path Reference and unsupported optical or volume scenes.",
+        "and checks visibility anew. Path Reference always evaluates every eligible analytic light.",
         Group::PathTransport),
     field<&Settings::spectral_absorption>(
         "spectral_absorption", "Spectral absorption",

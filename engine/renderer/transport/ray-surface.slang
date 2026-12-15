@@ -1,7 +1,7 @@
 module ray_surface;
 
 import frame.frame_data;
-import emitters.lights;
+import emitters.direct_sampling;
 import materials.material_sampling;
 import materials.material_layers;
 import materials.bump_map;
@@ -179,32 +179,27 @@ public float3 ray_surface_direct(RayHit hit, RaySurfaceMaterial material, float3
         return result;
     }
     const SurfaceLobes enabled = {direct_diffuse_enabled(), direct_specular_enabled(), transmission_enabled()};
-    LightIterator iterator = light_iterator(hit.position);
-    uint index;
-    [loop] while (next_light(iterator, index))
+    DirectLightSampler samples = direct_light_sampler(hit.position);
+    AnalyticLightSample candidate;
+    [loop] while (next_direct_light(samples, candidate))
     {
-        const AnalyticLight light = scene_lights[index];
-        float3 direction, incident;
-        float distance;
-        if (!analytic_light_incident(light, hit.position, direction, incident, distance))
-        {
-            continue;
-        }
+        const float3 direction = candidate.direction;
         float3 diffuse;
         const float3 response = pbr_composable_direct(material.pbr, material.geometric_normal, view, direction, enabled, diffuse);
         if (!any(response > 0.0))
         {
             continue;
         }
-        if (shadows && light.shadows != 0u)
+        if (shadows && candidate.light.shadows != 0u)
         {
             const float3 shadow_origin = shadow_ray_origin(hit.position, material.geometric_normal, direction, bias);
-            if (ray_shadowed(shadow_origin, direction, 0.0, shadow_ray_maximum(distance, bias), coverage_seed ^ coverage_hash(index)))
+            if (ray_shadowed(shadow_origin, direction, 0.0, shadow_ray_maximum(candidate.distance, bias),
+                    coverage_seed ^ coverage_hash(candidate.row)))
             {
                 continue;
             }
         }
-        result += response * incident;
+        result += response * candidate.incident;
     }
     return result;
 }

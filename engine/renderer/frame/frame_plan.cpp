@@ -134,18 +134,34 @@ struct FrameNeeds {
     bool probes;
 };
 
+ProviderChoice choose_primary(FrameOptions const& request, FrameAvailability const& scene, bool paths, bool ray_ready) {
+    auto const raster = request.visibility_buffer ? Provider::VisibilityBufferSurfaces : Provider::CameraSurfaces;
+    auto const primary = request.software_primary ? Provider::SoftwarePrimary : raster;
+    // Camera paths through media need every oriented crossing. Points and lines
+    // require the native coverage tail, which inline camera rays cannot read.
+    if (paths && scene.has_medium_interfaces && scene.has_nontriangles)
+        return {primary, Provider::Unavailable, FrameFallback::NonTriangleMediumTransport};
+    if (paths && scene.has_medium_interfaces && !request.software_primary)
+        return ray_ready ? ProviderChoice{primary, Provider::SoftwarePrimary, FrameFallback::MediumInterfacePrimary} : fallback(primary);
+    if (paths && scene.has_nontriangles && request.software_primary)
+        return {primary, raster, FrameFallback::NonTriangleRasterPrimary};
+    if (request.software_primary && !ray_ready)
+        return fallback(primary, paths ? Provider::Unavailable : Provider::CameraSurfaces);
+    return unchanged(primary);
+}
+
 void choose_providers(FramePlan& plan, FrameNeeds const& needs, FrameAvailability const& availability, bool ray_ready) {
     auto const requested = plan.effective;
     // The atlas layout is fixed before a frame is planned.
     plan.effective.ray_geometry_mode = availability.ray_geometry_mode;
     plan.effective.ray_build = availability.ray_build;
     plan.effective.ray_build.asynchronous &= frame_allows_background_rays(requested);
-    plan.effective.temporal_antialiasing = !plan.path_transport && requested.output == Output::Lighting &&
+    plan.effective.temporal_antialiasing = !plan.integrates_paths() && requested.output == Output::Lighting &&
                                            requested.indirect_debug == IndirectDebug::None && requested.temporal_antialiasing;
     plan.effective.fsr_quality = 0U;
     auto const constraint = reconstruction_constraint(plan.requested, availability.perspective_camera);
     if (plan.requested.fsr_quality) {
-        auto const native = plan.effective.temporal_antialiasing ? Provider::TemporalLighting : Provider::RasterLighting;
+        auto const native = plan.effective.temporal_antialiasing ? Provider::TemporalLighting : Provider::SurfaceLighting;
         plan.reconstruction = {Provider::FsrUpscaling, Provider::Unavailable, constraint};
         if (constraint == FrameFallback::OrthographicUpscaling) {
             plan.reconstruction.effective = native;
@@ -170,29 +186,9 @@ void choose_providers(FramePlan& plan, FrameNeeds const& needs, FrameAvailabilit
         }
     }
     plan.effective.frame_generation = requested.frame_generation && plan.generation_fallback == FrameFallback::None;
-    plan.primary = unchanged(requested.visibility_buffer ? Provider::VisibilityBufferSurfaces : Provider::CameraSurfaces);
-    if (requested.software_primary || (plan.path_transport && requested.reference_denoise && !plan.raster_path_primary)) {
-        plan.primary = ray_ready ? unchanged(Provider::SoftwarePrimary) : fallback(Provider::SoftwarePrimary, Provider::CameraSurfaces);
-    }
-    if (plan.path_transport && availability.has_medium_interfaces && requested.output != Output::PathReference &&
-        !requested.software_primary) {
-        auto const requested_primary = requested.visibility_buffer ? Provider::VisibilityBufferSurfaces : Provider::CameraSurfaces;
-        plan.primary = {.requested = requested_primary,
-                        .effective = ray_ready ? Provider::SoftwarePrimary : Provider::Unavailable,
-                        .fallback = ray_ready ? FrameFallback::MediumInterfacePrimary : FrameFallback::RaySceneUnavailable};
-    }
-    if (plan.path_transport && availability.has_nontriangles && !availability.has_medium_interfaces &&
-        (requested.output == Output::PathReference || requested.software_primary)) {
-        plan.primary = {.requested = Provider::SoftwarePrimary,
-                        .effective = requested.visibility_buffer ? Provider::VisibilityBufferSurfaces : Provider::CameraSurfaces,
-                        .fallback = FrameFallback::NonTriangleRasterPrimary};
-    }
+    plan.primary = choose_primary(requested, availability, plan.integrates_paths(), ray_ready);
     plan.effective.software_primary = plan.primary.effective == Provider::SoftwarePrimary;
     plan.effective.visibility_buffer = plan.primary.effective == Provider::VisibilityBufferSurfaces;
-    if (plan.effective.visibility_buffer && plan.reconstruction.effective == Provider::RasterLighting) {
-        plan.reconstruction.effective = Provider::VisibilityLighting;
-    }
-
     if (needs.visibility) {
         if (traces_shadows(requested.technique) && !ray_ready) {
             plan.effective.technique = requested.technique == Technique::Hybrid ? Technique::Filtered : Technique::Hard;
@@ -287,15 +283,12 @@ void choose_providers(FramePlan& plan, FrameNeeds const& needs, FrameAvailabilit
 }
 
 void describe_output(FramePlan& plan) {
-    if (plan.path_transport) {
+    if (plan.integrates_paths()) {
         plan.output_product = plan.effective.reference_denoise ? Product::DenoisedRadiance : Product::ReferenceRadiance;
-        auto const provider = plan.raster_path_primary ? Provider::RasterPath : Provider::SoftwarePath;
-        auto const requested_provider = plan.requested.output == Output::PathReference || plan.requested.software_primary
-                                            ? Provider::SoftwarePath
-                                            : Provider::RasterPath;
-        plan.output_producer = includes(plan.published, Product::RayScene)
-                                   ? ProviderChoice{requested_provider, provider, plan.primary.fallback}
-                                   : fallback(requested_provider);
+        plan.output_producer = plan.primary.effective == Provider::Unavailable
+                                   ? ProviderChoice{Provider::PathIntegration, Provider::Unavailable, plan.primary.fallback}
+                               : includes(plan.published, Product::RayScene) ? unchanged(Provider::PathIntegration)
+                                                                             : fallback(Provider::PathIntegration);
         return;
     }
     switch (plan.requested.output) {
@@ -318,9 +311,7 @@ void describe_output(FramePlan& plan) {
             plan.output_producer =
                 plan.reconstruction.requested == Provider::FsrUpscaling && plan.requested.indirect_debug == IndirectDebug::None
                     ? plan.reconstruction
-                    : unchanged(temporal                           ? Provider::TemporalLighting
-                                : plan.effective.visibility_buffer ? Provider::VisibilityLighting
-                                                                   : Provider::RasterLighting);
+                    : unchanged(temporal ? Provider::TemporalLighting : Provider::SurfaceLighting);
             break;
         }
         case Output::Occlusion:
@@ -351,10 +342,7 @@ void describe_output(FramePlan& plan) {
             plan.output_producer = plan.diffuse;
             break;
         case Output::PathReference:
-            plan.output_product = plan.effective.reference_denoise ? Product::DenoisedRadiance : Product::ReferenceRadiance;
-            plan.output_producer =
-                includes(plan.published, Product::RayScene) ? unchanged(Provider::SoftwarePath) : fallback(Provider::SoftwarePath);
-            break;
+            throw std::logic_error("Path Reference requires path integration.");
         case Output::MotionVectors:
             plan.output_product = Product::MotionVectors;
             plan.output_producer = plan.primary;
@@ -626,6 +614,15 @@ FramePlan make_frame_plan(FrameOptions requested, FrameAvailability const& publi
     if (requested.output == Output::PathReference) {
         // A view-local reference selection preserves authored settings while using
         // independent camera rays and unfiltered accumulated radiance.
+        requested.indirect_debug = IndirectDebug::None;
+        requested.shadow_receiver.reset();
+        requested.paged_local_shadows = false;
+        requested.gpu_frustum_culling = false;
+        requested.gpu_occlusion_culling = false;
+        requested.mesh_cluster_culling = false;
+        if (requested.direct_light_sampling != scene::DirectLightSampling::Exhaustive)
+            plan.direct_sampling_fallback = FrameFallback::ReferenceSampling;
+        requested.direct_light_sampling = scene::DirectLightSampling::Exhaustive;
         requested.technique = Technique::Hard;
         requested.specular_indirect = scene::SpecularIndirect::Environment;
         requested.diffuse_indirect = scene::DiffuseIndirect::Environment;
@@ -649,17 +646,20 @@ FramePlan make_frame_plan(FrameOptions requested, FrameAvailability const& publi
     availability.has_medium_interfaces &= requested.participating_media;
     plan.effective = requested;
     plan.effective.material_mip_upload_kib = availability.interactive_materials ? mip_upload_budget(requested) : 0U;
-    plan.path_transport = frame_uses_path_transport(requested);
-    plan.effective.path_transport = plan.path_transport;
-    plan.effective.reference_denoise = plan.path_transport && requested.reference_denoise;
+    auto const terms = transport_terms(requested);
+    plan.transport = frame_uses_path_transport(requested) ? TransportPlan{.paths = terms} : TransportPlan{.surface = terms};
+    plan.effective.path_transport = plan.integrates_paths();
+    plan.effective.reference_denoise = plan.integrates_paths() && requested.reference_denoise;
     auto const target = requested.path_phase_target_ms;
-    plan.effective.path_phase_target_ms = plan.path_transport && requested.output == Output::Lighting && std::isfinite(target) && target > 0
-                                              ? std::clamp(target, 0.1F, 50.F)
-                                              : 0.F;
-    plan.effective.terrain_cell_proxies = requested.terrain_cell_proxies && !plan.path_transport;
-    plan.effective.spectral_absorption = plan.path_transport && requested.participating_media && requested.spectral_absorption;
-    plan.effective.direct_light_sampling = plan.path_transport ? requested.direct_light_sampling : scene::DirectLightSampling::Exhaustive;
-    if (plan.path_transport) {
+    plan.effective.path_phase_target_ms =
+        plan.integrates_paths() && requested.output == Output::Lighting && std::isfinite(target) && target > 0
+            ? std::clamp(target, 0.1F, 50.F)
+            : 0.F;
+    plan.effective.terrain_cell_proxies = requested.terrain_cell_proxies && !plan.integrates_paths();
+    plan.effective.spectral_absorption = plan.integrates_paths() && requested.participating_media && requested.spectral_absorption;
+    plan.effective.direct_light_sampling =
+        plan.integrates_paths() ? requested.direct_light_sampling : scene::DirectLightSampling::Exhaustive;
+    if (plan.integrates_paths()) {
         using Limits = scene::RenderSettings;
         // Bound requested scattering work per pixel in a single submission. Actual
         // work still depends on scene complexity, transport and resolution.
@@ -672,8 +672,9 @@ FramePlan make_frame_plan(FrameOptions requested, FrameAvailability const& publi
         auto const rate = std::isfinite(requested.reference_samples_per_frame) ? requested.reference_samples_per_frame : 1.F;
         effective.reference_samples_per_frame = std::clamp(rate, Limits::min_path_samples_per_frame, maximum_rate);
     }
-    plan.complex_path_transport = plan.path_transport && (availability.has_medium_interfaces || availability.has_complex_path_transport);
-    plan.thin_path_transport = plan.path_transport && !plan.complex_path_transport && availability.has_thin_path_transport;
+    plan.complex_path_transport =
+        plan.integrates_paths() && (availability.has_medium_interfaces || availability.has_complex_path_transport);
+    plan.thin_path_transport = plan.integrates_paths() && !plan.complex_path_transport && availability.has_thin_path_transport;
     // Mesh proposals need a reflected continuation. A transmission or volume
     // event can reach another eligible receiver only with a third path vertex.
     bool const primary_reflection =
@@ -681,11 +682,11 @@ FramePlan make_frame_plan(FrameOptions requested, FrameAvailability const& publi
     bool const later_receiver =
         plan.effective.reference_bounces >= 3U && ((requested.transmission && (plan.complex_path_transport || plan.thin_path_transport)) ||
                                                    (requested.participating_media && plan.complex_path_transport));
-    plan.effective.mesh_light_sampling = plan.path_transport && requested.mesh_light_sampling && plan.effective.reference_bounces >= 2U &&
-                                         (primary_reflection || later_receiver);
+    plan.effective.mesh_light_sampling = plan.integrates_paths() && requested.mesh_light_sampling &&
+                                         plan.effective.reference_bounces >= 2U && (primary_reflection || later_receiver);
     plan.effective.light_trial = AnalyticLightTrial::None;
     plan.effective.secondary = {};
-    bool const all_hits = plan.path_transport && requested.output == Output::Lighting && !plan.complex_path_transport &&
+    bool const all_hits = plan.integrates_paths() && requested.output == Output::Lighting && !plan.complex_path_transport &&
                           !plan.thin_path_transport && !availability.has_nontriangles;
     if (plan.effective.direct_light_sampling == scene::DirectLightSampling::SpatialReservoir) {
         if (all_hits) {
@@ -698,13 +699,6 @@ FramePlan make_frame_plan(FrameOptions requested, FrameAvailability const& publi
                (requested.light_trial == AnalyticLightTrial::UniformAllHits || requested.light_trial == AnalyticLightTrial::WorldAllHits)) {
         plan.effective.light_trial = requested.light_trial;
     }
-    plan.raster_path_primary =
-        plan.path_transport && !availability.has_medium_interfaces &&
-        (availability.has_nontriangles || (requested.output != Output::PathReference && !requested.software_primary));
-    plan.effective.reproject_light_proposals =
-        requested.reproject_light_proposals && plan.raster_path_primary && plan.analytic_lighting_enabled() &&
-        requested.output == Output::Lighting && !plan.complex_path_transport && !plan.thin_path_transport &&
-        !availability.has_nontriangles && plan.effective.direct_light_sampling == scene::DirectLightSampling::ReservoirReuse;
     plan.published = Product::RasterScene;
     bool const ray_ready = availability.ray_scene != RaySceneStatus::Unavailable;
     if (ray_ready) {
@@ -713,18 +707,22 @@ FramePlan make_frame_plan(FrameOptions requested, FrameAvailability const& publi
 
     auto const output = requested.output;
     bool const direct = plan.analytic_lighting_enabled();
-    if (!plan.path_transport && uses_lighting(requested) && !direct)
+    if (!plan.integrates_paths() && uses_lighting(requested) && !direct)
         plan.effective.technique = Technique::Off;
     FrameNeeds const needs{
-        .lighting = !plan.path_transport && uses_lighting(requested),
-        .visibility = !plan.path_transport && uses_visibility(requested) && (direct || output == Output::Visibility),
+        .lighting = plan.transport.surface != 0U || (output == Output::Reflections && uses_lighting(requested)),
+        .visibility = !plan.integrates_paths() && uses_visibility(requested) && (direct || output == Output::Visibility),
         // Preserve the request for diagnostics even when path transport owns visibility.
         .occlusion = uses_occlusion(requested),
         .reflections = uses_reflections(requested),
         .probes = uses_probes(requested),
     };
     choose_providers(plan, needs, availability, ray_ready);
-    if (plan.path_transport) {
+    plan.effective.reproject_light_proposals =
+        requested.reproject_light_proposals && plan.path_uses_surface() && plan.analytic_lighting_enabled() &&
+        requested.output == Output::Lighting && !plan.complex_path_transport && !plan.thin_path_transport &&
+        !availability.has_nontriangles && plan.effective.direct_light_sampling == scene::DirectLightSampling::ReservoirReuse;
+    if (plan.integrates_paths()) {
         // Paths own continuation sampling. Only lobe eligibility crosses this boundary.
         plan.effective.diffuse_indirect =
             requested.diffuse_indirect == scene::DiffuseIndirect::Off ? scene::DiffuseIndirect::Off : scene::DiffuseIndirect::Environment;
@@ -753,7 +751,7 @@ FramePlan make_frame_plan(FrameOptions requested, FrameAvailability const& publi
                                                                   : FrameFallback::CpuNodeBuild;
         }
     }
-    plan.composite_radiance = !plan.path_transport && output == Output::Lighting &&
+    plan.composite_radiance = plan.transport.surface != 0U &&
                               (plan.composite_reflections || plan.effective.uses_screen_diffuse() || plan.effective.temporal_antialiasing ||
                                plan.effective.fsr_quality != 0U || plan.effective.frame_generation || availability.has_view_layers);
 
@@ -764,16 +762,6 @@ FramePlan make_frame_plan(FrameOptions requested, FrameAvailability const& publi
                 choice->fallback = FrameFallback::RayBuildPending;
             }
         }
-    }
-    if (plan.path_transport && availability.has_medium_interfaces && availability.has_nontriangles) {
-        // Camera rays must see every medium boundary, while points/lines still
-        // require native raster primary coverage. No current provider can satisfy both.
-        plan.output_producer.effective = Provider::Unavailable;
-        plan.output_producer.fallback = FrameFallback::NonTriangleMediumTransport;
-        plan.primary.effective = Provider::Unavailable;
-        plan.primary.fallback = FrameFallback::NonTriangleMediumTransport;
-        plan.effective.software_primary = false;
-        plan.effective.visibility_buffer = false;
     }
     if (needs.visibility && plan.visibility.effective == Provider::Unavailable) {
         plan.output_producer.effective = Provider::Unavailable;
@@ -819,9 +807,9 @@ FramePlan make_frame_plan(FrameOptions requested, FrameAvailability const& publi
         return plan;
     }
 
-    bool const reference = plan.path_transport;
-    bool const surfaces = (!reference || plan.raster_path_primary || requested.reference_denoise) && output != Output::ShadowMap;
-    plan.shared_surfaces = surfaces && (plan.effective.software_primary || plan.raster_path_primary);
+    bool const integrating = plan.integrates_paths();
+    bool const surfaces = (!integrating || plan.path_uses_surface() || requested.reference_denoise) && output != Output::ShadowMap;
+    plan.shared_surfaces = surfaces && (plan.effective.software_primary || plan.path_uses_surface());
     plan.effective.gpu_occlusion_culling =
         surfaces && !plan.effective.software_primary && availability.has_instances && requested.gpu_occlusion_culling;
     bool const depth_prepass = surfaces && (plan.effective.visibility_buffer || plan.effective.gpu_occlusion_culling);
@@ -831,7 +819,7 @@ FramePlan make_frame_plan(FrameOptions requested, FrameAvailability const& publi
     plan.effective.mesh_cluster_culling &= uses_mesh_clusters(plan.effective);
     bool const culling = surfaces && !plan.effective.software_primary && availability.has_instances && requested.gpu_frustum_culling;
     plan.effective.gpu_frustum_culling = culling;
-    if (culling && !reference && plan.effective.gpu_occlusion_culling && plan.effective.visibility_buffer &&
+    if (culling && !integrating && plan.effective.gpu_occlusion_culling && plan.effective.visibility_buffer &&
         !availability.has_nontriangles && !availability.has_view_layers) {
         plan.effective.depth_prediction = requested.depth_prediction;
     } else if (requested.depth_prediction != DepthPrediction::Off) {
@@ -889,7 +877,7 @@ FramePlan make_frame_plan(FrameOptions requested, FrameAvailability const& publi
         }
         schedule(plan, Stage::Reflections, inputs, Product::Reflections);
     }
-    if (!reference && availability.secondary_supported && !availability.ray_counters && !requested.shadow_receiver &&
+    if (!integrating && availability.secondary_supported && !availability.ray_counters && !requested.shadow_receiver &&
         requested.secondary.active() &&
         (plan.uses_probes || (plan.pass(Stage::Reflections).required && scene::traces_specular(plan.effective.specular_indirect)))) {
         auto& study = plan.effective.secondary;
@@ -902,10 +890,10 @@ FramePlan make_frame_plan(FrameOptions requested, FrameAvailability const& publi
         auto const source = plan.effective.software_primary ? shared_interaction | Product::RayScene : geometry;
         schedule(plan, Stage::Materials, source | Product::CameraDepth, Product::MaterialPreview);
     }
-    if (reference) {
+    if (integrating) {
         schedule(plan, Stage::Reference,
                  Product::RayScene | Product::RasterScene |
-                     (plan.raster_path_primary ? shared_interaction | Product::CameraDepth : Product::None),
+                     (plan.path_uses_surface() ? shared_interaction | Product::CameraDepth : Product::None),
                  Product::ReferenceRadiance);
         plan.set_reference_cached(availability.reference_saturated);
         if (requested.reference_denoise) {
@@ -989,6 +977,29 @@ FramePlan make_frame_plan(FrameOptions requested, FrameAvailability const& publi
 std::span<FrameProductInfo const> frame_products() { return products; }
 
 FrameProduct FramePlan::checked_writes() const {
+    if (available()) {
+        auto const& integration = pass(Stage::Reference);
+        if (transport.support(transport_terms(effective)) != TransportSupport::Supported || integrates_paths() != integration.required ||
+            integrates_paths() != effective.path_transport || (transport.surface && !pass(Stage::Lighting).required))
+            throw std::logic_error("Transport requires one supported owner per enabled contribution.");
+        if (integrates_paths()) {
+            if (path_uses_surface() != includes(integration.reads, Product::SurfaceMaterial))
+                throw std::logic_error("Path input does not match the primary visibility provider.");
+            for (auto stage : {Stage::Lighting, Stage::Visibility, Stage::Shadow, Stage::LocalShadows, Stage::Occlusion, Stage::Probes,
+                               Stage::Reflections, Stage::Composition, Stage::ViewLayers})
+                if (pass(stage).required)
+                    throw std::logic_error("Full path integration already owns this lighting work.");
+        }
+        if (requested.output == Output::PathReference &&
+            (!integrates_paths() || output_product != Product::ReferenceRadiance || effective.contribution_mask() ||
+             effective.direct_light_sampling != scene::DirectLightSampling::Exhaustive ||
+             effective.light_trial != AnalyticLightTrial::None || effective.secondary.active() || effective.reproject_light_proposals ||
+             effective.path_phase_target_ms != 0 || effective.fsr_quality || effective.frame_generation || effective.reference_denoise ||
+             effective.temporal_antialiasing || effective.eye_adaptation || effective.indirect_debug != IndirectDebug::None ||
+             effective.shadow_receiver || pass(Stage::Denoise).required || pass(Stage::Reconstruction).required ||
+             pass(Stage::Upscaling).required))
+            throw std::logic_error("Path Reference requires complete, native, unfiltered progressive radiance.");
+    }
     // The target allocator needs this union anyway. Check the final recording
     // order here, after cache hits, recovery and phase scheduling are known.
     constexpr auto known = static_cast<Product>((1ULL << products.size()) - 1ULL);
@@ -1102,10 +1113,8 @@ std::wstring_view provider_label(FrameProvider const provider) {
             return L"Screen-space AO";
         case Provider::RayTracedOcclusion:
             return L"Ray-traced AO";
-        case Provider::RasterLighting:
-            return L"Raster lighting";
-        case Provider::VisibilityLighting:
-            return L"Visibility lighting resolve";
+        case Provider::SurfaceLighting:
+            return L"Composable lighting";
         case Provider::FsrUpscaling:
             return L"FSR temporal upscaling";
         case Provider::TemporalLighting:
@@ -1130,12 +1139,10 @@ std::wstring_view provider_label(FrameProvider const provider) {
             return L"Diffuse indirect off";
         case Provider::DiffuseProbes:
             return L"Diffuse probes";
-        case Provider::SoftwarePath:
-            return L"Software path reference";
+        case Provider::PathIntegration:
+            return L"Path integration";
         case Provider::SoftwarePrimary:
             return L"Software primary visibility";
-        case Provider::RasterPath:
-            return L"Raster-assisted path transport";
     }
     return L"Unavailable";
 }
@@ -1158,7 +1165,24 @@ std::vector<FrameFallback> FramePlan::fallback_reasons() const {
 
     if (requested.software_primary && requested.visibility_buffer && requested.output != Output::PathReference)
         add(ConflictingPrimary);
-    if (path_transport) {
+    if (availability.has_nontriangles) {
+        // The guide pass includes native point and line coverage even with a
+        // software triangle primary. Secondary and visibility rays have no tail.
+        for (auto stage : {Stage::Reference, Stage::Lighting, Stage::Visibility, Stage::Probes, Stage::Reflections, Stage::Occlusion})
+            if (includes(pass(stage).reads, Product::RayScene))
+                add(NonTriangleRayCoverage);
+    }
+    if (!integrates_paths() && (pass(Stage::Lighting).required || pass(Stage::Probes).required || pass(Stage::Reflections).required)) {
+        if (availability.has_medium_interfaces && effective.participating_media)
+            add(UnsupportedMedia);
+        if (availability.has_explicit_optical_interfaces && effective.transmission)
+            add(ApproximateOpticalInterfaces);
+        if (availability.has_unsupported_reflection_lobes && pass(Stage::Reflections).required)
+            add(UnsupportedReflectionLobes);
+    }
+    if (integrates_paths()) {
+        if (requested.output == Output::PathReference && (requested.indirect_debug != IndirectDebug::None || requested.shadow_receiver))
+            add(ReferenceDiagnostics);
         if (requested.output == Output::PathReference && requested.contribution_mask() != 0U)
             add(ReferenceContributions);
         if (requested.ambient_occlusion || requested.has_reflections() ||
@@ -1233,6 +1257,18 @@ std::wstring_view fallback_label(FrameFallback const fallback_reason) {
             return L"Specular response is unavailable, retaining the environment";
         case FrameFallback::ConflictingPrimary:
             return L"Only one primary visibility method is supported. Software rays take priority.";
+        case FrameFallback::ReferenceSampling:
+            return L"Path Reference evaluates every analytic light.";
+        case FrameFallback::ReferenceDiagnostics:
+            return L"Path Reference bypasses interactive lighting diagnostics.";
+        case FrameFallback::NonTriangleRayCoverage:
+            return L"Ray queries omit points and lines. Only raster primary visibility covers them.";
+        case FrameFallback::UnsupportedMedia:
+            return L"Composable lighting does not integrate authored volume media.";
+        case FrameFallback::ApproximateOpticalInterfaces:
+            return L"Composable transmission approximates oriented optical interfaces as slabs.";
+        case FrameFallback::UnsupportedReflectionLobes:
+            return L"Scene reflections cover opaque isotropic substrates only. Directional lobes and view layers retain environment estimates.";
         case FrameFallback::ReferenceContributions:
             return L"Path Reference enables all transport contributions.";
         case FrameFallback::PathOwnsLighting:

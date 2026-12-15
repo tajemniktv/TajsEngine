@@ -38,6 +38,122 @@ void verify_dependencies(const FramePlan& plan) {
     }
 }
 
+TEST(RendererFramePlan, PrimaryVisibilityIsIndependentOfTransportOwnership) {
+    FrameAvailability const ready{.ray_scene = RaySceneStatus::Populated, .has_instances = true, .has_view_layers = true};
+    for (auto primary : {Provider::CameraSurfaces, Provider::VisibilityBufferSurfaces, Provider::SoftwarePrimary}) {
+        for (bool paths : {false, true}) {
+            FrameOptions frame;
+            frame.software_primary = primary == Provider::SoftwarePrimary;
+            frame.visibility_buffer = primary == Provider::VisibilityBufferSurfaces;
+            frame.path_transport = paths;
+            frame.diffuse_indirect = DiffuseIndirect::Coordinated;
+            frame.specular_indirect = SpecularIndirect::Hybrid;
+            frame.direct_specular = false;
+            auto const plan = make_frame_plan(frame, ready);
+            ASSERT_TRUE(plan.available());
+            verify_dependencies(plan);
+            EXPECT_EQ(plan.primary, (ProviderChoice{primary, primary, FrameFallback::None}));
+            EXPECT_EQ(plan.output_producer.effective, paths ? Provider::PathIntegration : Provider::SurfaceLighting);
+            EXPECT_EQ(plan.path_uses_surface(), paths && !frame.software_primary);
+            EXPECT_EQ(plan.transport.owner(TransportTerm::DirectSpecular), "off");
+            EXPECT_EQ(plan.transport.owner(TransportTerm::IndirectSpecular), paths ? "path" : "surface");
+            EXPECT_EQ(plan.transport.owner(TransportTerm::DirectDiffuse), paths ? "path" : "surface");
+            EXPECT_EQ(plan.transport.support(transport_terms(frame)), TransportSupport::Supported);
+            EXPECT_EQ(plan.executes(Stage::Reference), paths);
+            for (auto stage : {Stage::Lighting, Stage::Probes, Stage::Reflections, Stage::Composition, Stage::ViewLayers})
+                EXPECT_EQ(plan.pass(stage).required, !paths);
+        }
+    }
+}
+
+TEST(RendererFramePlan, RejectUnsupportedPartitionsAndOverlappingWork) {
+    FrameAvailability const ready{.ray_scene = RaySceneStatus::Populated, .reference_saturated = true};
+    FrameOptions            frame;
+    frame.path_transport = true;
+    auto plan = make_frame_plan(frame, ready);
+    verify_dependencies(plan);
+    EXPECT_FALSE(plan.executes(Stage::Reference));
+    auto const diffuse = transport_bit(TransportTerm::IndirectDiffuse);
+    auto const required = transport_terms(frame);
+    plan.transport.surface = diffuse;
+    EXPECT_EQ(plan.transport.support(required), TransportSupport::Overlap);
+    EXPECT_THROW((void)plan.checked_writes(), std::logic_error);
+    plan.transport.paths &= ~diffuse;
+    EXPECT_EQ(plan.transport.support(required), TransportSupport::SplitUnavailable);
+    EXPECT_THROW((void)plan.checked_writes(), std::logic_error);
+    plan.transport.surface = 0;
+    EXPECT_EQ(plan.transport.support(required), TransportSupport::IncorrectCoverage);
+    EXPECT_THROW((void)plan.checked_writes(), std::logic_error);
+    plan.transport.paths = required;
+    plan.passes[static_cast<unsigned>(Stage::Occlusion)] = make_frame_plan({}, ready).pass(Stage::Occlusion);
+    ASSERT_TRUE(plan.pass(Stage::Occlusion).required);
+    EXPECT_THROW((void)plan.checked_writes(), std::logic_error);
+}
+
+TEST(RendererFramePlan, ReferenceIsolatesTransportInputsAndSampling) {
+    using namespace tajs;
+    FrameOptions frame;
+    frame.output = Output::PathReference;
+    frame.visibility_buffer = true;
+    frame.indirect_debug = IndirectDebug::DiffuseWeights;
+    frame.shadow_receiver.emplace();
+    frame.path_phase_target_ms = 9;
+    frame.direct_light_sampling = scene::DirectLightSampling::ReservoirReuse;
+    frame.reproject_light_proposals = frame.reference_denoise = frame.temporal_antialiasing = true;
+    frame.adaptive_reflections = frame.frame_generation = frame.eye_adaptation = true;
+    frame.fsr_quality = 1;
+    frame.secondary.entries = 4096;
+    frame.light_trial = AnalyticLightTrial::WorldAllHits;
+    frame.surface_emission = false;
+    auto plan = make_frame_plan(frame, {.ray_scene = RaySceneStatus::Populated, .has_instances = true, .fsr_available = true});
+    ASSERT_TRUE(plan.available());
+    verify_dependencies(plan);
+    EXPECT_TRUE(plan.requested.visibility_buffer);
+    EXPECT_FALSE(plan.requested.path_transport);
+    EXPECT_EQ(plan.primary.effective, Provider::SoftwarePrimary);
+    EXPECT_EQ(plan.output_product, Product::ReferenceRadiance);
+    EXPECT_EQ(plan.transport.paths, transport_terms(FrameOptions{}));
+    EXPECT_EQ(plan.effective.direct_light_sampling, scene::DirectLightSampling::Exhaustive);
+    EXPECT_EQ(plan.effective.path_phase_target_ms, 0);
+    EXPECT_FALSE(plan.effective.adaptive_reflections);
+    EXPECT_FALSE(plan.effective.shadow_receiver);
+    EXPECT_FALSE(plan.effective.secondary.active());
+    auto const reasons = plan.fallback_reasons();
+    EXPECT_TRUE(std::ranges::contains(reasons, FrameFallback::ReferenceSampling));
+    EXPECT_TRUE(std::ranges::contains(reasons, FrameFallback::ReferenceDiagnostics));
+    plan.effective.reference_denoise = true;
+    EXPECT_THROW((void)plan.checked_writes(), std::logic_error);
+    plan.effective.reference_denoise = false;
+    plan.effective.direct_light_sampling = frame.direct_light_sampling;
+    EXPECT_THROW((void)plan.checked_writes(), std::logic_error);
+}
+
+TEST(RendererFramePlan, CoverageLimitationsFollowConsumers) {
+    using enum FrameFallback;
+    FrameAvailability facts{.ray_scene = RaySceneStatus::Populated,
+                            .has_instances = true,
+                            .has_medium_interfaces = true,
+                            .has_explicit_optical_interfaces = true,
+                            .has_unsupported_reflection_lobes = true};
+    FrameOptions      frame;
+    frame.specular_indirect = SpecularIndirect::Hybrid;
+    auto reasons = make_frame_plan(frame, facts).fallback_reasons();
+    for (auto reason : {UnsupportedMedia, ApproximateOpticalInterfaces, UnsupportedReflectionLobes})
+        EXPECT_TRUE(std::ranges::contains(reasons, reason));
+    frame.path_transport = true;
+    reasons = make_frame_plan(frame, facts).fallback_reasons();
+    for (auto reason : {UnsupportedMedia, ApproximateOpticalInterfaces, UnsupportedReflectionLobes})
+        EXPECT_FALSE(std::ranges::contains(reasons, reason));
+    facts.has_nontriangles = true;
+    EXPECT_FALSE(make_frame_plan(frame, facts).available());
+    frame.participating_media = false;
+    reasons = make_frame_plan(frame, facts).fallback_reasons();
+    EXPECT_TRUE(std::ranges::contains(reasons, NonTriangleRayCoverage));
+    frame.output = Output::Normals;
+    frame.software_primary = true;
+    EXPECT_FALSE(std::ranges::contains(make_frame_plan(frame, facts).fallback_reasons(), NonTriangleRayCoverage));
+}
+
 TEST(RendererFramePlan, ProductVersionsFollowPhysicalRecording) {
     FrameAvailability world{.ray_scene = RaySceneStatus::Populated, .has_instances = true, .has_view_layers = true};
     FrameOptions      frame;
@@ -221,7 +337,7 @@ void verify_ray_availability() {
             "The isolated probe view must report unavailable rather than presenting an approximation.");
     options.output = Output::PathReference;
     plan = make_frame_plan(options, missing);
-    require(!plan.available() && plan.output_producer.requested == Provider::SoftwarePath && !plan.executes(Stage::Reference) &&
+    require(!plan.available() && plan.output_producer.requested == Provider::PathIntegration && !plan.executes(Stage::Reference) &&
                 plan.pass(Stage::Preview).reads == Product::None,
             "The reference display cannot read stale ray scene data.");
     const FrameAvailability empty{.ray_scene = RaySceneStatus::Empty};
@@ -273,7 +389,7 @@ void verify_reference_override() {
         .ray_scene = RaySceneStatus::Populated, .has_instances = true, .fsr_available = true, .presentation_inputs = true};
     auto const reference = make_frame_plan(requested, available);
     verify_dependencies(reference);
-    require(reference.primary.effective == Provider::SoftwarePrimary && !reference.raster_path_primary &&
+    require(reference.primary.effective == Provider::SoftwarePrimary && !reference.path_uses_surface() &&
                 !reference.complex_path_transport && !reference.effective.visibility_buffer &&
                 reference.output_product == Product::ReferenceRadiance && reference.executes(Stage::Reference) &&
                 !reference.executes(Stage::Surface) && !reference.executes(Stage::Denoise) && !reference.executes(Stage::Lighting) &&
@@ -353,7 +469,7 @@ void verify_primary_modes() {
     options.software_primary = false;
     plan = make_frame_plan(options, present);
     verify_dependencies(plan);
-    require(plan.raster_path_primary && plan.shared_surfaces && plan.output_producer.effective == Provider::RasterPath &&
+    require(plan.path_uses_surface() && plan.shared_surfaces && plan.output_producer.effective == Provider::PathIntegration &&
                 includes(plan.pass(Stage::Reference).reads,
                          Product::SurfaceMaterial | Product::GeometricNormals | Product::SurfaceNormals | Product::CameraDepth) &&
                 !plan.executes(Stage::Lighting) && !plan.executes(Stage::ViewLayers),
@@ -362,7 +478,7 @@ void verify_primary_modes() {
     options.reference_denoise = true;
     plan = make_frame_plan(options, present);
     verify_dependencies(plan);
-    require(!plan.raster_path_primary && plan.primary.effective == Provider::SoftwarePrimary && plan.executes(Stage::Denoise) &&
+    require(!plan.path_uses_surface() && plan.primary.effective == Provider::SoftwarePrimary && plan.executes(Stage::Denoise) &&
                 plan.output_product == Product::DenoisedRadiance,
             "Software path lighting and its display filter require physical primary guides.");
     plan = make_frame_plan(options, {});
@@ -394,7 +510,8 @@ void verify_visibility_modes() {
     options.output = Output::Lighting;
     plan = make_frame_plan(options, present);
     verify_dependencies(plan);
-    require(plan.output_producer.effective == Provider::VisibilityLighting && !plan.shared_surfaces &&
+    require(plan.output_producer.effective == Provider::SurfaceLighting && plan.primary.effective == Provider::VisibilityBufferSurfaces &&
+                !plan.shared_surfaces &&
                 includes(plan.pass(Stage::Lighting).reads, Product::RasterScene | Product::PrimitiveVisibility | Product::Visibility) &&
                 !includes(plan.pass(Stage::Lighting).reads, Product::OcclusionVisibleInstances) &&
                 !includes(plan.pass(Stage::Lighting).reads, Product::SurfaceMaterial),
@@ -405,8 +522,7 @@ void verify_visibility_modes() {
             "Mixed visibility lighting must retain compacted native point/line draws after its fullscreen triangle resolve.");
     options.fsr_quality = 1U;
     plan = make_frame_plan(options, present);
-    require(plan.output_producer ==
-                ProviderChoice{Provider::FsrUpscaling, Provider::VisibilityLighting, FrameFallback::UpscalerUnavailable},
+    require(plan.output_producer == ProviderChoice{Provider::FsrUpscaling, Provider::SurfaceLighting, FrameFallback::UpscalerUnavailable},
             "Unavailable upscaling must report the actual visibility lighting fallback provider.");
     options.fsr_quality = 0U;
     options.output = Output::Normals;
@@ -435,7 +551,7 @@ void verify_visibility_modes() {
     options.software_primary = false;
     options.output = Output::PathReference;
     plan = make_frame_plan(options, {.ray_scene = RaySceneStatus::Populated, .has_instances = true});
-    require(!plan.executes(Stage::DepthPrepass) && !plan.executes(Stage::OcclusionCulling) && !plan.raster_path_primary,
+    require(!plan.executes(Stage::DepthPrepass) && !plan.executes(Stage::OcclusionCulling) && !plan.path_uses_surface(),
             "The independent path reference must not quietly replace its primary rays with raster visibility.");
 }
 
@@ -541,7 +657,7 @@ void verify_nontriangle_primary() {
         options.visibility_buffer = visibility;
         options.software_primary = true;
         auto const plan = make_frame_plan(options, available);
-        require(plan.raster_path_primary && plan.shared_surfaces && !plan.effective.software_primary && !plan.effective.visibility_buffer &&
+        require(plan.path_uses_surface() && plan.shared_surfaces && !plan.effective.software_primary && !plan.effective.visibility_buffer &&
                     plan.primary.fallback == FrameFallback::NonTriangleRasterPrimary,
                 "Zero-area point/line primitives need explicit raster primary coverage in a path frame.");
         verify_dependencies(plan);
@@ -562,10 +678,12 @@ void verify_medium_primary() {
         auto plan = make_frame_plan(options, available);
         verify_dependencies(plan);
         require(
-            plan.available() && !plan.raster_path_primary && plan.effective.software_primary && !plan.shared_surfaces &&
+            plan.available() && !plan.path_uses_surface() && plan.effective.software_primary && !plan.shared_surfaces &&
                 plan.executes(Stage::Reference) && !plan.executes(Stage::Surface) && !plan.executes(Stage::Culling) &&
                 !includes(plan.pass(Stage::Reference).reads, Product::SurfaceMaterial) &&
-                plan.output_producer == ProviderChoice{Provider::RasterPath, Provider::SoftwarePath, FrameFallback::MediumInterfacePrimary},
+                plan.output_producer == ProviderChoice{Provider::PathIntegration, Provider::PathIntegration, FrameFallback::None} &&
+                plan.primary == ProviderChoice{visibility ? Provider::VisibilityBufferSurfaces : Provider::CameraSurfaces,
+                                               Provider::SoftwarePrimary, FrameFallback::MediumInterfacePrimary},
             "A participating camera medium or explicit interface must trace every camera boundary instead of skipping to a raster hit.");
         options.reference_denoise = true;
         plan = make_frame_plan(options, available);
@@ -577,13 +695,14 @@ void verify_medium_primary() {
         plan = make_frame_plan(options, {.has_instances = true, .has_medium_interfaces = true});
         verify_dependencies(plan);
         require(!plan.available() && !plan.executes(Stage::Reference) &&
-                    plan.output_producer == ProviderChoice{Provider::RasterPath, Provider::Unavailable, FrameFallback::RaySceneUnavailable},
+                    plan.output_producer ==
+                        ProviderChoice{Provider::PathIntegration, Provider::Unavailable, FrameFallback::RaySceneUnavailable},
                 "Required medium-aware camera rays must not fall back to a physically incomplete raster primary when ray data is absent.");
         options.output = Output::PathReference;
         plan = make_frame_plan(options, available);
         verify_dependencies(plan);
-        require(plan.output_producer == ProviderChoice{Provider::SoftwarePath, Provider::SoftwarePath, FrameFallback::None} &&
-                    !plan.raster_path_primary,
+        require(plan.output_producer == ProviderChoice{Provider::PathIntegration, Provider::PathIntegration, FrameFallback::None} &&
+                    !plan.path_uses_surface(),
                 "An explicitly requested independent path reference already satisfies medium camera tracing without a fallback.");
         auto mixed = available;
         mixed.has_nontriangles = true;
@@ -756,7 +875,7 @@ TEST(RendererFramePlan, AmbientVisibilityFollowsEffectiveDiffuse) {
         EXPECT_EQ(verify(ready, false).diffuse.effective, Provider::DiffuseIndirectOff);
         EXPECT_FALSE(frame_needs_ray_scene(frame));
         frame.path_transport = true;
-        EXPECT_TRUE(verify(ready, false).path_transport);
+        EXPECT_TRUE(verify(ready, false).integrates_paths());
 
         frame.ambient_occlusion = false;
         frame.output = Output::Occlusion;
@@ -1658,7 +1777,7 @@ TEST(RendererFramePlan, SpatialReservoirOnlySamplesOpaqueFinalPaths) {
         EXPECT_EQ(plan.effective.direct_light_sampling, SpatialReservoir);
         EXPECT_EQ(plan.effective.light_trial, AnalyticLightTrial::WorldAllHits);
         EXPECT_EQ(plan.direct_sampling_fallback, FrameFallback::None);
-        EXPECT_EQ(plan.raster_path_primary, !software);
+        EXPECT_EQ(plan.path_uses_surface(), !software);
         EXPECT_FALSE(plan.executes(Stage::ReceiverLights));
     }
     auto const expect_fallback = [&] {
@@ -1666,7 +1785,8 @@ TEST(RendererFramePlan, SpatialReservoirOnlySamplesOpaqueFinalPaths) {
         EXPECT_EQ(plan.requested.direct_light_sampling, SpatialReservoir);
         EXPECT_EQ(plan.effective.direct_light_sampling, Exhaustive);
         EXPECT_EQ(plan.effective.light_trial, AnalyticLightTrial::None);
-        EXPECT_EQ(plan.direct_sampling_fallback, FrameFallback::SpatialLightsUnsupported);
+        EXPECT_EQ(plan.direct_sampling_fallback,
+                  frame.output == Output::PathReference ? FrameFallback::ReferenceSampling : FrameFallback::SpatialLightsUnsupported);
     };
     for (auto flag : {&FrameAvailability::has_complex_path_transport, &FrameAvailability::has_thin_path_transport,
                       &FrameAvailability::has_medium_interfaces, &FrameAvailability::has_nontriangles}) {
@@ -1801,7 +1921,8 @@ TEST(RendererFramePlan, PathConstraintsPreserveRequestedIntegrator) {
     FrameAvailability scene{.ray_scene = RaySceneStatus::Populated, .has_instances = true, .has_nontriangles = true};
     auto const        path = make_frame_plan(frame, scene);
     verify_dependencies(path);
-    EXPECT_EQ(path.output_producer, (ProviderChoice{Provider::SoftwarePath, Provider::RasterPath, NonTriangleRasterPrimary}));
+    EXPECT_EQ(path.output_producer, (ProviderChoice{Provider::PathIntegration, Provider::PathIntegration, None}));
+    EXPECT_EQ(path.primary, (ProviderChoice{Provider::SoftwarePrimary, Provider::CameraSurfaces, NonTriangleRasterPrimary}));
     auto const reasons = path.fallback_reasons();
     for (auto reason : {NonTriangleRasterPrimary, PathOwnsLighting, MeshLightBounceLimit, ReferenceDenoiseBypassed})
         EXPECT_EQ(std::ranges::count(reasons, reason), 1);

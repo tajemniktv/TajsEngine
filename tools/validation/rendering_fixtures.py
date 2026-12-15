@@ -232,7 +232,8 @@ def run_fixture(name, args):
                 # Interactive providers must never affect independent path samples.
                 if attempt == "replay":
                     settings = {key: "false" for key in CONTRIBUTION_SWITCHES}
-                    settings.update(shadow_method="off", diffuse_indirect="coordinated", specular_indirect="hybrid")
+                    settings.update(shadow_method="off", diffuse_indirect="coordinated", specular_indirect="hybrid",
+                                    direct_light_sampling="reservoir_reuse")
                     edits = [arg for key, value in settings.items() for arg in ("--set-render-setting", key, value)]
                     run("interactive_settings", "--project", project, *edits)
                 capture_dir = folder / attempt
@@ -248,6 +249,12 @@ def run_fixture(name, args):
                     expected = method if attempt == "replay" else "environment"
                     if frame[key] != {"requested": expected, "effective": None}:
                         raise ValueError(f"Incorrect reference provider for {key}: {frame[key]}")
+                transport = frame["transport"]
+                sampler = "reservoir_reuse" if attempt == "replay" else "exhaustive"
+                if (frame["requested_direct_light_sampling"] != sampler or frame["direct_light_sampling"] != "exhaustive"
+                        or not transport["reference_override"] or transport["effective"] != "path"
+                        or set(transport["owners"].values()) != {"path"}):
+                    raise ValueError(f"Incorrect reference transport or sampling in {attempt}")
                 contributions = frame["contributions"]
                 for key in (*CONTRIBUTION_SWITCHES, "shadows", "indirect_diffuse", "indirect_specular"):
                     requested = attempt == "capture" or key in ("indirect_diffuse", "indirect_specular")

@@ -642,7 +642,8 @@ void verify_multiple_directionals(renderer::FrameOptions const& frame) {
     auto const shadowed = capture(document);
     require_same_radiance(shadowed, authored, "Saved and reopened directional lighting");
     if (frame.output == renderer::Output::PathReference) {
-        require(viewer.frame_plan().output_producer.effective == renderer::FrameProvider::SoftwarePath,
+        require(viewer.frame_plan().output_producer.effective == renderer::FrameProvider::PathIntegration &&
+                    viewer.frame_plan().primary.effective == renderer::FrameProvider::SoftwarePrimary,
                 "The reference image must trace independent primary rays.");
     } else {
         auto const expected =

@@ -181,7 +181,8 @@ void compare_lighting(renderer::Renderer& direct, renderer::Renderer& tested, st
     require(control_draws.geometry.triangles > 0U && control_draws.fullscreen_resolves == 0U && resolved_draws.geometry.triangles == 0U &&
                 resolved_draws.fullscreen_resolves == 1U,
             "Visibility lighting must replace the direct control's actual triangle draw commands with one fullscreen resolve.");
-    require(tested.frame_plan().output_producer.effective == renderer::FrameProvider::VisibilityLighting &&
+    require(tested.frame_plan().output_producer.effective == renderer::FrameProvider::SurfaceLighting &&
+                tested.frame_plan().primary.effective == renderer::FrameProvider::VisibilityBufferSurfaces &&
                 !tested.frame_plan().shared_surfaces,
             "Visibility lighting must report its actual provider without allocating wide primary material guides.");
     auto const control = direct.capture_linear();

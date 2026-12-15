@@ -115,8 +115,68 @@ void verify_reconstruction(renderer::Renderer& renderer, graphics::Device& devic
     frame.reference_denoise = true;
     frame.output = renderer::Output::PathReference;
     renderer.draw(world.camera, frame);
+    EXPECT_TRUE(renderer.frame_plan().executes(renderer::Stage::Reference));
+    EXPECT_EQ(renderer.latest_completed_frame()->path_sample_begin, 0U);
+    EXPECT_TRUE(renderer.capture_linear(frame.output).pixels == raw.pixels);
     require(!renderer.frame_plan().executes(renderer::Stage::Denoise) && renderer.capture() == raw_display,
             "The temporary reference output must expose raw transport even when the project's normal path display is denoised.");
+    renderer.draw(world.camera, frame);
+    EXPECT_FALSE(renderer.frame_plan().executes(renderer::Stage::Reference));
+    frame.output = renderer::Output::Lighting;
+    renderer.draw(world.camera, frame);
+    EXPECT_TRUE(renderer.frame_plan().executes(renderer::Stage::Reference));
+    EXPECT_TRUE(renderer.frame_plan().executes(renderer::Stage::Denoise));
+    EXPECT_EQ(renderer.latest_completed_frame()->path_sample_begin, 0U);
+    frame.software_primary = false;
+    frame.reference_denoise = false;
+    for (bool visibility_buffer : {false, true, false}) {
+        frame.visibility_buffer = visibility_buffer;
+        renderer.draw(world.camera, frame);
+        EXPECT_EQ(renderer.frame_plan().effective.visibility_buffer, visibility_buffer);
+        EXPECT_TRUE(renderer.frame_plan().executes(renderer::Stage::Reference));
+        EXPECT_EQ(renderer.latest_completed_frame()->path_sample_begin, 0U);
+    }
+}
+
+void verify_proposal_isolation(renderer::Renderer& view, graphics::Device& device) {
+    using namespace renderer;
+    auto world = test::direct_light::two_banks();
+    test::publish(view, world, true);
+    FrameOptions frame;
+    frame.reference_bounces = 1;
+    frame.reference_samples = 1;
+    frame.output = Output::PathReference;
+    view.draw(world.camera, frame);
+    auto const clean = view.capture_linear(frame.output);
+
+    frame.output = Output::Lighting;
+    frame.path_transport = true;
+    frame.direct_light_sampling = scene::DirectLightSampling::ReservoirReuse;
+    frame.reproject_light_proposals = true;
+    auto const submit = [&]() {
+        view.draw(world.camera, frame, FrameExecution::Queued);
+        device.wait_idle();
+        view.collect_diagnostics();
+        return view.latest_completed_frame();
+    };
+    world.camera.position.x += .001F;
+    auto const first = submit();
+    ASSERT_TRUE(first);
+    world.camera.position.x -= .001F;
+    auto const reused = submit();
+    ASSERT_TRUE(reused);
+    ASSERT_EQ(reused->light_proposal_source_frame, first->frame_id);
+    frame.output = Output::PathReference;
+    auto const reference = submit();
+    ASSERT_TRUE(reference);
+    EXPECT_EQ(reference->light_proposal_source_frame, 0U);
+    EXPECT_FALSE(reference->plan.effective.reproject_light_proposals);
+    EXPECT_EQ(reference->plan.effective.direct_light_sampling, scene::DirectLightSampling::Exhaustive);
+    EXPECT_TRUE(view.capture_linear(frame.output).pixels == clean.pixels);
+    frame.output = Output::Lighting;
+    auto const resumed = submit();
+    ASSERT_TRUE(resumed);
+    EXPECT_EQ(resumed->light_proposal_source_frame, 0U);
 }
 } // namespace
 
@@ -210,6 +270,7 @@ TEST(RendererPathReconstructionGpu, Contracts) {
     renderer::Renderer renderer(device, tajs::test::shader_assets());
     renderer.resize(41, 31);
     verify_reconstruction(renderer, device);
+    verify_proposal_isolation(renderer, device);
     device.wait_idle();
 }
 
@@ -260,6 +321,19 @@ TEST(RendererPathReconstructionGpu, InteractivePhaseTargets) {
     EXPECT_NE(measured->path_timing_generation, cut->path_timing_generation);
     EXPECT_EQ(cut->path_timing_frame, 0U);
     EXPECT_EQ(cut->path_sample_begin, 0U);
+    frame.output = Output::PathReference;
+    auto const reference = submit(moved);
+    ASSERT_TRUE(reference);
+    EXPECT_EQ(reference->path_sample_begin, 0U);
+    EXPECT_EQ(reference->path_timing_frame, 0U);
+    EXPECT_EQ(reference->path_timing_generation, 0U);
+    EXPECT_EQ(reference->path_bounce_budget, PathSchedule::bounce_slots);
+    frame.output = Output::Lighting;
+    auto const resumed = submit(moved);
+    ASSERT_TRUE(resumed);
+    EXPECT_EQ(resumed->path_sample_begin, 0U);
+    EXPECT_NE(resumed->path_timing_generation, cut->path_timing_generation);
+    EXPECT_EQ(resumed->path_timing_frame, 0U);
 
     for (unsigned lights : {32U, 1U}) {
         if (lights == 1)
@@ -413,6 +487,21 @@ TEST(RendererPathReconstructionGpu, ProgressiveViewAndExactCapture) {
     ASSERT_EQ(view.path_phase(), 1U);
     EXPECT_EQ(view.path_samples(), 0U);
     EXPECT_THROW(static_cast<void>(view.capture_linear(frame.output)), std::invalid_argument);
+    // Cross both boundaries during matching fixed-budget software-primary
+    // batches. Neither side may continue the other's partially traced grid.
+    frame.path_transport = true;
+    frame.software_primary = true;
+    for (auto output : {renderer::Output::Lighting, renderer::Output::PathReference}) {
+        frame.output = output;
+        auto const record = submit();
+        ASSERT_TRUE(record);
+        EXPECT_EQ(record->path_phase, 0U);
+        EXPECT_EQ(record->path_phase_count, 4U);
+        EXPECT_EQ(view.path_phase(), 1U);
+        EXPECT_THROW(static_cast<void>(view.capture_linear(renderer::Output::PathReference)), std::invalid_argument);
+    }
+    frame.path_transport = false;
+    frame.software_primary = false;
     world.camera.position.x += .2F;
     renderer::CaptureRefinement refinement(frame);
     for (unsigned batch = 0; batch < 2; ++batch) {

@@ -78,9 +78,11 @@ private:
     unsigned                   path_write_slot_ = 0;
     bool                       path_reprojection_ = false;
     unsigned                   path_previous_samples_ = 0;
+    Output                     path_output_ = Output::Lighting;
     unsigned                   path_bounces_ = 0;
     unsigned                   path_contributions_ = 0;
     bool                       path_raster_primary_ = false;
+    bool                       path_visibility_buffer_ = false;
     bool                       path_mesh_light_sampling_ = false;
     bool                       path_spectral_absorption_ = false;
     scene::DirectLightSampling path_direct_light_sampling_ = scene::DirectLightSampling::Exhaustive;

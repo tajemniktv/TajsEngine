@@ -7,6 +7,7 @@ import materials.surface_eval;
 import materials.pbr;
 import materials.environment_lighting;
 import emitters.lights;
+import emitters.direct_sampling;
 import emitters.environment;
 import shadows.local_shadow_maps;
 import transport.ray_query;
@@ -23,23 +24,6 @@ public float primary_visibility(int3 pixel, uint show_probe_diffuse)
 {
     return analytic_lighting_enabled() && composable_shadows_enabled() && show_probe_diffuse == 0u ?
             pass_input.Load(pixel).r : 1.0;
-}
-
-bool next_receiver_light(inout LightIterator iterator, uint4 tile, inout uint slot, out uint row)
-{
-    const uint count = tile.x & 255u;
-    if (count > 15u)
-    {
-        return next_light(iterator, row);
-    }
-    row = 0u;
-    if (slot >= count)
-    {
-        return false;
-    }
-    ++slot;
-    row = (tile[slot >> 2u] >> ((slot & 3u) * 8u)) & 255u;
-    return true;
 }
 
 public struct LightingTargets
@@ -65,8 +49,8 @@ float3 shade_analytic(Surface input, EvaluatedMaterial material, float3 geometri
     direct_diffuse = 0.0;
     if (!analytic_lighting_enabled())
         return 0.0;
-    LightIterator iterator = light_iterator(input.world);
-    const float3 primary_radiance = iterator.light_count > 0u ? scene_lights[0].radiance : float3(0.0);
+    DirectLightSampler samples = direct_light_sampler(input.world);
+    const float3 primary_radiance = samples.rows.light_count > 0u ? scene_lights[0].radiance : float3(0.0);
     const float bias = world_ray_bias(input.world);
     const float ray_weight = shadow_ray_weight(input.world, trace_local_shadows);
     const bool primary_shadows = composable_shadows_enabled() && directional_shadows_enabled();
@@ -86,72 +70,65 @@ float3 shade_analytic(Surface input, EvaluatedMaterial material, float3 geometri
         tile = receiver_lights.Load(int3(uint2(input.position.xy) / 8u, 0));
     }
 #endif
-    uint slot = 0u;
-    uint index;
-    [loop] while (next_receiver_light(iterator, tile, slot, index))
+    // Row zero already consumed the primary visibility product.
+    AnalyticLightSample candidate;
+    [loop] while (next_direct_light(samples, candidate, false, false, tile))
     {
-        if (index == 0u)
+        const uint index = candidate.row;
+        const AnalyticLight light = candidate.light;
+        const float3 direction = candidate.direction;
+        const float side = dot(geometric_normal, direction) > 0.0 ? 1.0 : -1.0;
+        if (side < 0.0 && !can_transmit)
+        {
+            record_receiver_visibility(selected, index, 3u, 0.0);
+            continue;
+        }
+        float3 diffuse;
+        const float3 response = pbr_composable_direct(material.pbr, geometric_normal, view, direction, enabled, diffuse);
+        if (!any(response > 0.0))
         {
             continue;
         }
-        const AnalyticLight light = scene_lights[index];
-        float3 direction, incident;
-        float distance;
-        if (analytic_light_incident(light, input.world, direction, incident, distance))
+        float local_visibility = 1.0;
+        if (light.shadows != 0u)
         {
-            const float side = dot(geometric_normal, direction) > 0.0 ? 1.0 : -1.0;
-            if (side < 0.0 && !can_transmit)
+            ShadowEvidence evidence = {};
+            bool covered = false;
+            bool missing = false;
+            bool deferred = false;
+            if (raster_local_shadows != 0u && ray_weight < 1.0)
             {
-                record_receiver_visibility(selected, index, 3u, 0.0);
-                continue;
+                local_visibility = raster_local_visibility(light, input.world, side * geometric_normal, direction,
+                        filter_local_shadows, covered, missing, evidence.region, deferred);
+                evidence.flags = 1u | (covered ? 2u : 0u) | (deferred ? 16u : 0u) | (missing ? 32u : 0u);
             }
-            float3 diffuse;
-            const float3 response = pbr_composable_direct(material.pbr, geometric_normal, view, direction, enabled, diffuse);
-            if (!any(response > 0.0))
+            // A denied replacement cannot reuse stale depth or leak direct
+            // light. Existing near-field rays need no extra fallback work.
+            evidence.map_value = local_visibility;
+            if (missing && ray_weight == 0.0)
             {
-                continue;
-            }
-            float local_visibility = 1.0;
-            if (light.shadows != 0u)
-            {
-                ShadowEvidence evidence = {};
-                bool covered = false;
-                bool missing = false;
-                bool deferred = false;
-                if (raster_local_shadows != 0u && ray_weight < 1.0)
-                {
-                    local_visibility = raster_local_visibility(light, input.world, side * geometric_normal, direction,
-                            filter_local_shadows, covered, missing, evidence.region, deferred);
-                    evidence.flags = 1u | (covered ? 2u : 0u) | (deferred ? 16u : 0u) | (missing ? 32u : 0u);
-                }
-                // A denied replacement cannot reuse stale depth or leak direct
-                // light. Existing near-field rays need no extra fallback work.
-                evidence.map_value = local_visibility;
-                if (missing && ray_weight == 0.0)
-                {
-                    record_shadow_evidence(input.position.xy, index, evidence);
-                    record_receiver_visibility(selected, index, 4u, 0.0);
-                    continue;
-                }
-                // A light without atlas space still needs full visibility coverage.
-                if (trace_local_shadows != 0u && (ray_weight > 0.0 || !covered))
-                {
-                    evidence.origin = shadow_ray_origin(input.world, geometric_normal, direction, bias);
-                    evidence.direction = direction;
-                    evidence.maximum = shadow_ray_maximum(distance, bias);
-                    evidence.ray_weight = covered ? ray_weight : 1.0;
-                    const bool occluded = ray_shadow_witness(evidence.origin, direction, evidence.maximum, evidence.caster);
-                    evidence.flags |= 4u | (occluded ? 8u : 0u);
-                    local_visibility = lerp(local_visibility, occluded ? 0.0 : 1.0, evidence.ray_weight);
-                }
                 record_shadow_evidence(input.position.xy, index, evidence);
+                record_receiver_visibility(selected, index, 4u, 0.0);
+                continue;
             }
-            record_receiver_visibility(selected, index, light.shadows != 0u ? 1u : 5u, local_visibility);
-            if (local_visibility > 0.0)
+            // A light without atlas space still needs full visibility coverage.
+            if (trace_local_shadows != 0u && (ray_weight > 0.0 || !covered))
             {
-                direct += response * incident * local_visibility;
-                direct_diffuse += diffuse * incident * local_visibility;
+                evidence.origin = shadow_ray_origin(input.world, geometric_normal, direction, bias);
+                evidence.direction = direction;
+                evidence.maximum = shadow_ray_maximum(candidate.distance, bias);
+                evidence.ray_weight = covered ? ray_weight : 1.0;
+                const bool occluded = ray_shadow_witness(evidence.origin, direction, evidence.maximum, evidence.caster);
+                evidence.flags |= 4u | (occluded ? 8u : 0u);
+                local_visibility = lerp(local_visibility, occluded ? 0.0 : 1.0, evidence.ray_weight);
             }
+            record_shadow_evidence(input.position.xy, index, evidence);
+        }
+        record_receiver_visibility(selected, index, light.shadows != 0u ? 1u : 5u, local_visibility);
+        if (local_visibility > 0.0)
+        {
+            direct += response * candidate.incident * local_visibility;
+            direct_diffuse += diffuse * candidate.incident * local_visibility;
         }
     }
     return direct;

@@ -85,7 +85,7 @@ void selected_frame_rows(Readouts& rows, renderer::CompletedRenderFrame const& f
     row(rows, L"Path sample batch",
         std::format(L"Start {} · generated {} · accumulated {}", frame.path_sample_begin, frame.path_samples_generated,
                     frame.path_samples_total));
-    if (frame.plan.path_transport) {
+    if (frame.plan.integrates_paths()) {
         if (auto const target = frame.plan.effective.path_phase_target_ms; target > 0) {
             row(rows, L"Interactive work",
                 std::format(L"Target {} ms · {} bounce slots · {}", target, frame.path_bounce_budget,
@@ -313,6 +313,15 @@ void gpu_rows(Readouts& rows, DiagnosticsView const& state) {
             continue;
         }
         row(rows, name, std::format(L"{} → {}", renderer::provider_label(choice.requested), renderer::provider_label(choice.effective)));
+    }
+    auto const& plan = frame->plan;
+    if (plan.transport.surface || plan.transport.paths) {
+        row(rows, L"Light transport",
+            std::format(L"{} → {}{}", plan.requested.path_transport ? L"Path" : L"Composable",
+                        !plan.available()         ? L"Unavailable"
+                        : plan.integrates_paths() ? L"Path"
+                                                  : L"Composable",
+                        plan.requested.output == renderer::Output::PathReference ? L" (Reference override)" : L""));
     }
     for (auto reason : frame->plan.fallback_reasons()) {
         row(rows, L"Constraint", std::wstring(renderer::fallback_label(reason)));

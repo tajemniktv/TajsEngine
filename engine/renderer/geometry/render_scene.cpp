@@ -844,16 +844,30 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     std::vector<unsigned> view_layers;
     bool                  refractive_layers = false;
     bool                  blended_refractive_layers = false;
+    bool                  explicit_optical_interfaces = false;
+    bool                  unsupported_reflection_lobes = false;
     NonTriangleTopologies nontriangles;
     view_layers.reserve(sections.size());
     for (unsigned row = 0U; row < sections.size(); ++row) {
-        auto const topology = sections[row].mesh->topology;
+        auto const& instance = sections[row];
+        auto const& material = instance.material;
+        auto const  topology = instance.mesh->topology;
         if (topology != assets::MeshTopology::Triangles)
             nontriangles.set(static_cast<unsigned>(topology));
-        if (view_layer(sections[row])) {
+        bool const layer = view_layer(instance);
+        if (layer) {
             view_layers.push_back(row);
-            refractive_layers |= !sections[row].material.alpha_blend;
-            blended_refractive_layers |= sections[row].material.alpha_blend && refractive(sections[row]);
+            bool const refracts = !material.alpha_blend || refractive(instance);
+            refractive_layers |= !material.alpha_blend;
+            blended_refractive_layers |= material.alpha_blend && refracts;
+            explicit_optical_interfaces |= refracts && material.interface_ior > 0.F && !material.null_interface;
+        }
+        // Scene reflection traces replace only opaque isotropic substrate lighting.
+        // Textures can reduce the directional terms on a per-pixel basis.
+        if (instance.fiber_surface()) {
+            unsupported_reflection_lobes = true;
+        } else if (instance.mesh->shading != assets::MeshShading::Unlit && !material.unlit && !material.null_interface) {
+            unsupported_reflection_lobes |= layer || material.anisotropy > 0.F || material.retroreflection > 0.F;
         }
     }
     auto textures =
@@ -1123,6 +1137,8 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     view_layers_ = std::move(view_layers);
     refractive_layers_ = refractive_layers;
     blended_refractive_layers_ = blended_refractive_layers;
+    explicit_optical_interfaces_ = explicit_optical_interfaces;
+    unsupported_reflection_lobes_ = unsupported_reflection_lobes;
     material_textures_.publish(std::move(textures));
     meshes_ = std::move(new_meshes);
     if (lights_changed) {

@@ -1248,6 +1248,26 @@ combines the same layers for a filtered source and the analytic hemisphere.
 Their convolution estimates differ because the hemisphere has no texture
 or prefiltered mip chain. Path transport samples incident radiance directly.
 
+TajsRenderer resolves primary visibility independently of light transport.
+Camera rasterization, visibility-buffer resolve and software rays can supply
+the first hit for either method. A path kernel can evaluate that hit inline
+or read the shared surface interaction. Guides, scene publication, ray
+queries, view history and display remain renderer services. The same
+[analytic sampler](../engine/renderer/emitters/direct-sampling.slang)
+enumerates lights or selects weighted candidates for eligible receivers.
+The receiver evaluates visibility, medium attenuation and scattering.
+
+The [transport plan](../engine/renderer/frame/transport_plan.h) assigns
+enabled camera contributions to evaluators. Today composable lighting or
+full path integration owns the whole set. Environment illumination and
+visibility enter the owned terms as inputs. Neither adds a second image.
+A future partial path estimator needs disjoint ownership and a scheduled
+producer and consumer for its partial result. Overlapping estimates require
+one owner with an explicit combination rule. The frame checks coverage,
+ownership, primary input and pass compatibility even on a cache hit.
+Captures report the primary provider, requested and effective transport,
+the Reference override and each term's owner separately.
+
 Primary visibility identifies a receiver. Surface evaluation determines its
 physical weights before contribution selection. Disabling a lobe removes
 its outgoing energy without moving its share into another lobe. The
@@ -1424,10 +1444,23 @@ the path. Mesh sampling and geometric continuation retain their physical
 visibility. The path integrator owns sampling wherever a method is enabled,
 so it never schedules the corresponding composable provider or residual AO.
 
-Path Reference enables all transport contributions, preserves authored
-material and per-light properties and requests independent camera rays.
-The plan and captures retain the requested switches alongside the effective
-ones. Reference quality and sampler settings still control the comparison.
+Path Reference is a viewport or capture override. It enables every
+contribution and uses independent camera rays, exhaustive analytic lighting
+and native-resolution progressive radiance. Authored material and light
+properties, sample and bounce controls, spectral absorption and mesh-light
+MIS remain applicable. The raw mean bypasses reconstruction, exposure
+adaptation, adaptive budgets, interactive proposals and secondary caches.
+Switching roles or primary providers discards pending and completed path
+samples and timing feedback. A finite request cannot reuse a mean containing
+more samples than its target. Display mapping leaves the linear result intact.
+
+Provider constraints travel with the completed frame. Points and lines
+require raster camera coverage and are absent from ray queries. A path
+view that also needs oriented medium crossings is unavailable in that
+case. Composable lighting reports unsupported volume media and approximate
+slab transmission for authored optical interfaces. Its scene reflections
+cover opaque isotropic substrates. Directional substrates and view layers
+retain their environment response when enabled.
 
 With at least two bounces, `mesh_light_sampling` can add one emissive
 triangle sample to eligible reflection events in vacuum. A shared table

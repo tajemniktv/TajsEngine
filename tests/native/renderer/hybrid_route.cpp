@@ -110,7 +110,7 @@ Sequence reference(graphics::Device& device, scene::RenderWorldSnapshot world, b
         static_cast<void>(test::publish(viewer, world, true));
         viewer.draw(world.camera, frame);
         auto const& plan = viewer.frame_plan();
-        test::require(plan.available() && plan.path_transport && !plan.raster_path_primary &&
+        test::require(plan.available() && plan.integrates_paths() && !plan.path_uses_surface() &&
                           viewer.path_samples() == frame.reference_samples && !viewer.mesh_lods().paging.pages &&
                           !plan.effective.indirect_ray_budget && !plan.effective.shadow_update_budget,
                       "The independent route needs complete source geometry, camera rays and a fresh sample sequence");
