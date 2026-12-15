@@ -63,6 +63,80 @@ TEST(RendererFramePlan, LocalShadowTraversalIsIndependentOfPrimaryAndDirectional
     EXPECT_FALSE(make_frame_plan(frame, ready).trace_local_shadows);
 }
 
+TEST(RendererFramePlan, OpaqueLocalShadowMaskUsesOnlyReceiverInputs) {
+    FrameOptions      frame{.technique = Technique::NearRaysFarMaps};
+    FrameAvailability world{.ray_scene = RaySceneStatus::Populated,
+                            .has_instances = true,
+                            .has_local_shadow_views = true,
+                            .has_view_layers = true,
+                            .local_shadow_mask_supported = true};
+    auto              plan = make_frame_plan(frame, world);
+    verify_dependencies(plan);
+    ASSERT_TRUE(plan.executes(Stage::LocalShadowMask));
+    EXPECT_TRUE(plan.trace_local_shadows);
+    EXPECT_FALSE(plan.inline_local_shadows());
+    EXPECT_EQ(plan.pass(Stage::LocalShadowMask).writes, Product::LocalShadowMask);
+    EXPECT_EQ(plan.pass(Stage::LocalShadowMask).reads,
+              Product::RasterScene | Product::VisibleInstances | Product::CameraDepth | Product::RayScene | Product::LocalShadows);
+    EXPECT_TRUE(includes(plan.pass(Stage::Lighting).reads, Product::LocalShadowMask | Product::Visibility | Product::LocalShadows));
+    EXPECT_FALSE(includes(plan.pass(Stage::Lighting).reads, Product::RayScene));
+    EXPECT_TRUE(includes(plan.pass(Stage::ViewLayers).reads, Product::RayScene));
+    EXPECT_FALSE(includes(plan.pass(Stage::ViewLayers).reads, Product::LocalShadowMask));
+
+    frame.primary_visibility = tajs::scene::PrimaryVisibility::VisibilityBuffer;
+    frame.light_trial = AnalyticLightTrial::ReceiverClusters;
+    world.has_view_layers = false;
+    world.receiver_lists_supported = true;
+    world.local_shadows_cached = true;
+    plan = make_frame_plan(frame, world);
+    verify_dependencies(plan);
+    ASSERT_TRUE(plan.executes(Stage::ReceiverLights));
+    ASSERT_TRUE(plan.executes(Stage::LocalShadowMask));
+    EXPECT_FALSE(plan.executes(Stage::LocalShadows));
+    EXPECT_EQ(plan.pass(Stage::LocalShadowMask).reads, Product::RasterScene | Product::PrimitiveVisibility | Product::CameraDepth |
+                                                           Product::RayScene | Product::LocalShadows | Product::ReceiverLights);
+    EXPECT_TRUE(includes(plan.pass(Stage::Lighting).reads, Product::LocalShadowMask | Product::ReceiverLights));
+    EXPECT_FALSE(includes(plan.pass(Stage::Lighting).reads, Product::RayScene));
+}
+
+TEST(RendererFramePlan, LocalShadowMaskAdmissionPreservesInlineAndInactivePaths) {
+    FrameOptions      frame{.technique = Technique::RayTraced};
+    FrameAvailability world{.ray_scene = RaySceneStatus::Populated, .has_instances = true};
+    auto              check_inline = [&] {
+        auto const plan = make_frame_plan(frame, world);
+        verify_dependencies(plan);
+        EXPECT_EQ(plan.effective.technique, Technique::RayTraced);
+        EXPECT_TRUE(plan.inline_local_shadows());
+        EXPECT_FALSE(plan.pass(Stage::LocalShadowMask).required);
+        EXPECT_FALSE(includes(plan.pass(Stage::Lighting).reads, Product::LocalShadowMask));
+        EXPECT_TRUE(includes(plan.pass(Stage::Lighting).reads, Product::RayScene));
+    };
+    check_inline();
+    world.local_shadow_mask_supported = true;
+    EXPECT_TRUE(make_frame_plan(frame, world).executes(Stage::LocalShadowMask));
+    frame.shadow_receiver.emplace();
+    check_inline();
+    frame.shadow_receiver.reset();
+    world.has_nontriangles = true;
+    check_inline();
+    world.has_nontriangles = false;
+    frame.primary_visibility = tajs::scene::PrimaryVisibility::SoftwareRay;
+    check_inline();
+
+    frame.primary_visibility = tajs::scene::PrimaryVisibility::Raster;
+    world.has_local_shadow_lights = false;
+    auto const directional = make_frame_plan(frame, world);
+    verify_dependencies(directional);
+    EXPECT_FALSE(directional.pass(Stage::LocalShadowMask).required);
+    EXPECT_FALSE(directional.inline_local_shadows());
+    EXPECT_TRUE(includes(directional.pass(Stage::Visibility).reads, Product::RayScene));
+    world.has_local_shadow_lights = true;
+    frame.technique = Technique::Hard;
+    EXPECT_FALSE(make_frame_plan(frame, world).pass(Stage::LocalShadowMask).required);
+    frame.output = Output::PathReference;
+    EXPECT_FALSE(make_frame_plan(frame, world).pass(Stage::LocalShadowMask).required);
+}
+
 TEST(RendererFramePlan, DormantChoicesSurviveRoundTripWithoutRequestingWork) {
     using namespace tajs;
     auto       settings = scene::decode_render_settings(R"({

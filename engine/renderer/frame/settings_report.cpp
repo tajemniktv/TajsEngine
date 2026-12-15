@@ -258,6 +258,7 @@ void report_capabilities(FrameSettingsReport& report, FramePlan const& plan) {
     resource("screen_diffuse", &FrameAvailability::screen_diffuse_supported);
     resource("specular_response", &FrameAvailability::specular_response_supported);
     resource("receiver_lists", &FrameAvailability::receiver_lists_supported);
+    resource("local_shadow_mask", &FrameAvailability::local_shadow_mask_supported);
     resource("secondary", &FrameAvailability::secondary_supported);
     resource("probe_atlas", &FrameAvailability::probe_atlas_supported);
     report.denied_resources = denied.dump();

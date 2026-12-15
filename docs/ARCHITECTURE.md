@@ -1405,14 +1405,28 @@ specular, emission and path transport remain independent. Material AO is a
 separate authored input. The ambient visibility view can inspect either
 estimator independently of the lighting configuration.
 
-The first directional light consumes a dedicated visibility product. The
-lighting pass owns visibility for the remaining rows, including secondary
-directional lights. Its ordinary shader includes local shadow traversal only
-when an active lighting term can query a populated ray scene for a shadowed
-row. Atlas capacity cannot disprove that need. Primary surface reconstruction
-and the first light can still require ray data independently. Pipeline
-preparation and recording use the same frame decision. Receiver diagnostics
-keep their instrumented implementation.
+The first directional light consumes a dedicated visibility product.
+Additional lights, including a second directional light, use the same local
+shadow policy. Atlas capacity alone cannot establish that a ray is unnecessary.
+The receiving surface owns the ray origin and normal. For finite emitters
+the shadow segment ends before the emitter. Lighting owns the BSDF, map
+filtering and near-ray to far-map blend.
+
+For eligible triangle views, a separate local shadow pass records one opaque
+receiver blocker bit per scene light row after the first. The same row number
+survives light-tree iteration and receiver-list overflow. Raster coverage and
+visibility-buffer interpolation follow the lighting pass exactly. The mask
+stores only occlusion, so tracing a conservative candidate cannot enable a
+lighting lobe. The view owns a single R32_UINT target at internal resolution.
+It is regenerated for each consuming frame, released through fence retirement
+when inactive or resized, and has no history. Only covered pixels are consumed.
+
+The frame planner selects inline queries for software primary visibility,
+nontriangle scenes, instrumented shadow receivers, tier-one bindings, more
+than 32 additional rows or denied mask storage. Admission retries on later
+frames. Ordered view layers query their own receivers. When no local shadow
+ray can be requested, neither the mask pass nor inline traversal is needed.
+Other passes may still require ray data.
 
 The shadow system owns per-view map storage. Scene publication assigns
 local projections and tracks caster changes. Depth arrays and cascade

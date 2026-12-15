@@ -144,7 +144,9 @@ private:
     [[nodiscard]] Pipeline& lighting_pipeline(FramePlan const& plan, bool visibility, unsigned mask);
     [[nodiscard]] std::string lighting_shader(FramePlan const& plan);
     [[nodiscard]] Pipeline& path_pipeline(FramePlan const& plan, bool instrumented);
-    Pipeline receiver_lights_pipeline_;
+    Pipeline                receiver_lights_pipeline_;
+    std::array<Pipeline, 2> raster_local_masks_, visibility_local_masks_;
+    [[nodiscard]] Pipeline& local_mask_pipeline(FramePlan const& plan);
     Pipeline secondary_probes_, secondary_screen_then_rays_, secondary_rays_;
     Pipeline screen_then_rays_reflection_counters_, ray_reflection_counters_;
     [[nodiscard]] std::string path_shader(FramePlan const& plan, bool instrumented);

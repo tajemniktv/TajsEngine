@@ -54,6 +54,7 @@ constexpr std::array products{
     FrameProductInfo{Product::PredictedDepth, "predicted_depth"},
     FrameProductInfo{Product::PresentationLayers, "presentation_layers", "frame_generation"},
     FrameProductInfo{Product::ReflectionSource, "reflection_source"},
+    FrameProductInfo{Product::LocalShadowMask, "local_shadow_mask"},
 };
 static_assert([] {
     for (unsigned index = 0; index < products.size(); ++index)
@@ -428,29 +429,36 @@ void schedule_lighting(FramePlan& plan, FrameAvailability const& availability, P
         return;
     }
 
-    auto inputs = geometry | Product::CameraDepth;
-    if (plan.executes(Stage::Visibility))
-        inputs = inputs | Product::Visibility;
+    auto receivers = geometry | Product::CameraDepth;
     if (plan.analytic_lighting_enabled() && plan.requested.light_trial == AnalyticLightTrial::ReceiverClusters &&
         plan.effective.visibility_buffer() && availability.receiver_lists_supported && !availability.has_nontriangles &&
         !availability.has_view_layers && plan.requested.output == Output::Lighting) {
         plan.effective.light_trial = AnalyticLightTrial::ReceiverClusters;
         schedule(plan, Stage::ReceiverLights, Product::CameraDepth | Product::GeometricNormals | Product::RasterScene,
                  Product::ReceiverLights);
-        inputs = inputs | Product::ReceiverLights;
+        receivers = receivers | Product::ReceiverLights;
     }
+    if (local_maps) {
+        receivers = receivers | Product::LocalShadows;
+    }
+    auto inputs = receivers;
+    if (plan.executes(Stage::Visibility))
+        inputs = inputs | Product::Visibility;
     if (plan.effective.ambient_occlusion) {
         inputs = inputs | Product::Occlusion;
     }
     if (plan.uses_probes) {
         inputs = inputs | Product::ProbeAtlas;
     }
-    if (local_maps) {
-        inputs = inputs | Product::LocalShadows;
-    }
     plan.trace_local_shadows = traces_shadows(plan.effective.technique) && plan.analytic_lighting_enabled() &&
                                availability.has_local_shadow_lights && availability.ray_scene == RaySceneStatus::Populated;
-    if (plan.trace_local_shadows) {
+    // The mask belongs to the opaque receiver at camera depth. Ordered view
+    // layers still trace their own connections at their own surface positions.
+    if (plan.trace_local_shadows && availability.local_shadow_mask_supported && !plan.effective.software_primary() &&
+        !plan.effective.shadow_receiver && !availability.has_nontriangles) {
+        schedule(plan, Stage::LocalShadowMask, receivers | Product::RayScene, Product::LocalShadowMask);
+        inputs = inputs | Product::LocalShadowMask;
+    } else if (plan.trace_local_shadows) {
         inputs = inputs | Product::RayScene;
     }
     auto const diffuse = plan.effective.uses_screen_diffuse() || plan.effective.diffuse_view();
@@ -1035,8 +1043,8 @@ FrameProduct FramePlan::checked_writes() const {
         if (integrates_paths()) {
             if (path_uses_surface() != includes(integration.reads, Product::SurfaceMaterial))
                 throw std::logic_error("Path input does not match the primary visibility provider.");
-            for (auto stage : {Stage::Lighting, Stage::Visibility, Stage::Shadow, Stage::LocalShadows, Stage::Occlusion, Stage::Probes,
-                               Stage::Reflections, Stage::Composition, Stage::ViewLayers})
+            for (auto stage : {Stage::Lighting, Stage::Visibility, Stage::Shadow, Stage::LocalShadows, Stage::LocalShadowMask,
+                               Stage::Occlusion, Stage::Probes, Stage::Reflections, Stage::Composition, Stage::ViewLayers})
                 if (pass(stage).required)
                     throw std::logic_error("Full path integration already owns this lighting work.");
         }

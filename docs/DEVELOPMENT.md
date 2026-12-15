@@ -196,7 +196,10 @@ With `$exe` set to the Development executable above, isolate the failing layer.
   On the GPU page, inspect active and cached stages and the selected shader.
   Scene elapsed spans the first through last renderer timestamp inside the
   command list. Never add nested intervals. Work fused in a shader has no
-  independent timestamp. History uses compatible completed frames for the
+  independent timestamp. When **Local shadow rays** executes, include its
+  time alongside **Surface lighting** for a comparison with an inline
+  run. Keep the primary sun visibility and shadow-map generation separate.
+  History uses compatible completed frames for the
   same renderer, view, settings, shader and dimensions. Each stage includes
   only executions. Tails appear at 100 samples.
   Reproduce with the same Scene, camera, size and settings before comparing captures.

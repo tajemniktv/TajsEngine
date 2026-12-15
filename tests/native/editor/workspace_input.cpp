@@ -157,13 +157,23 @@ TEST(EditorInputDesktop, GpuDiagnosticsSeparateTimedStagesFromShaderWork) {
     EXPECT_EQ(value(L"Sun shadow rays"), L"Not recorded");
     EXPECT_EQ(value(L"Local shadow maps"), L"Not required");
     EXPECT_EQ(value(L"Within shader passes"), L"No separate GPU timestamps");
-    for (auto label : {L"Material evaluation", L"Texture sampling", L"BRDF evaluation", L"Light iteration", L"Local shadow rays"})
+    for (auto label : {L"Material evaluation", L"Texture sampling", L"BRDF evaluation", L"Light iteration", L"Inline local shadow rays"})
         EXPECT_EQ(value(label), L"Surface lighting");
     frame->plan = renderer::make_frame_plan(
         frame->plan.requested, {.ray_scene = renderer::RaySceneStatus::Populated, .has_instances = true, .has_local_shadow_lights = false});
     workspace.bind_diagnostics(diagnostics);
     EXPECT_EQ(value(L"Sun shadow rays"), L"Not recorded");
-    EXPECT_TRUE(value(L"Local shadow rays").empty());
+    EXPECT_TRUE(value(L"Inline local shadow rays").empty());
+    frame->plan = renderer::make_frame_plan(
+        frame->plan.requested,
+        {.ray_scene = renderer::RaySceneStatus::Populated, .has_instances = true, .local_shadow_mask_supported = true});
+    auto const mask = static_cast<unsigned>(renderer::Stage::LocalShadowMask);
+    frame->timings.available[mask] = true;
+    frame->timings.milliseconds[mask] = 0.125;
+    std::fill_n(frame->gpu.ticks.begin(), mask + 1U, 0);
+    workspace.bind_diagnostics(diagnostics);
+    EXPECT_EQ(value(L"Local shadow rays"), L"0.125 ms · 50.0%");
+    EXPECT_TRUE(value(L"Inline local shadow rays").empty());
 }
 
 TEST(EditorInputDesktop, TimingHudUsesVisibleRowsEvenWithoutNewFrames) {

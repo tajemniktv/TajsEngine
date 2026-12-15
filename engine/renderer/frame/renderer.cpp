@@ -823,6 +823,7 @@ FrameAvailability Renderer::availability(Camera const& camera) const {
             .directional_pages_supported = shadows_.has_shadow_casting_sun(),
             .interactive_materials = interactive_world_ && !lod_ray_queries_,
             .receiver_lists_supported = material_capacity_ > MaterialTextures::tier1_capacity,
+            .local_shadow_mask_supported = material_capacity_ > MaterialTextures::tier1_capacity && scene_.light_count() <= 33U,
             .ray_counters = graphics::graphics_diagnostics_options().ray_counters,
             .procedural_sky = scene_.environment().sky.has_value(),
             .atmosphere_cached = atmosphere_.current(scene_.environment()),
@@ -997,6 +998,10 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
     if (plan.executes(Stage::ReceiverLights) && !targets_.prepare_receiver_lights()) {
         constrain(frame_availability.receiver_lists_supported);
     }
+    bool const mask_denied = plan.executes(Stage::LocalShadowMask) && !targets_.prepare_local_shadow_mask();
+    if (mask_denied) {
+        constrain(frame_availability.local_shadow_mask_supported);
+    }
     if (plan.effective.secondary.active() && !secondary_.prepare(graphics_, plan.effective.secondary)) {
         constrain(frame_availability.secondary_supported);
     }
@@ -1057,7 +1062,8 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
     plan.dirty_shadow_views = dirty;
     plan.gpu_shadow_views = indirect;
     plan.shadow_work = shadows_.local_page_stats();
-    auto const preparation = prepare_pipelines(plan, resources_->pipeline_worker() == nullptr);
+    // Only an actual mask denial requires the heavier inline traversal PSO.
+    auto const preparation = prepare_pipelines(plan, resources_->pipeline_worker() == nullptr || mask_denied);
     if (preparation.state != PipelinePreparation::State::Ready)
         throw std::runtime_error(std::string(preparation.detail));
     if (plan.effective.directional_shadow_pages) {
@@ -1398,6 +1404,9 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
         list.DrawInstanced(3U, 1U, 0U, 0U);
         Device::transition(list, table, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
         viewport(list, targets_.width_, targets_.height_);
+    }
+    if (begin_stage(Stage::LocalShadowMask)) {
+        draw_local_shadow_mask(list, plan);
     }
     if (begin_stage(Stage::Sky)) {
         Device::transition(list, *targets_.lighting_.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
@@ -1855,6 +1864,29 @@ void Renderer::draw_occlusion(ID3D12GraphicsCommandList& list, XMMATRIX const& p
     Device::transition(list, *targets_.occlusion_.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
 }
 
+void Renderer::draw_local_shadow_mask(ID3D12GraphicsCommandList& list, FramePlan const& plan) {
+    auto const& frame = plan.effective;
+    auto&       mask = *targets_.local_shadow_mask_.Get();
+    auto const  target = rtvs_.cpu(local_shadow_mask_rtv);
+    auto const  depth = dsvs_.cpu(2U);
+    Device::transition(list, mask, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    list.OMSetRenderTargets(1U, &target, FALSE, frame.visibility_buffer() ? nullptr : &depth);
+    list.SetGraphicsRootDescriptorTable(4U, srvs_.gpu(ray_nodes_srv));
+    list.SetGraphicsRootDescriptorTable(5U, srvs_.gpu(ray_triangles_srv));
+    std::array<std::uint32_t, pass_constant_count> const options{maps_shadows(frame.technique) && shadows_.has_local_views() ? 1U : 0U,
+                                                                 frame.transmission && scene_.has_back_transmission() ? 1U : 0U};
+    list.SetGraphicsRoot32BitConstants(2U, pass_constant_count, options.data(), 0U);
+    auto* const pipeline = pipelines_.local_mask_pipeline(plan).Get();
+    list.SetPipelineState(pipeline);
+    if (frame.visibility_buffer()) {
+        list.DrawInstanced(3U, 1U, 0U, 0U);
+    } else {
+        list.SetGraphicsRootShaderResourceView(surface_instances_root, surface_instances_address_);
+        scene_.draw(list, camera_culling_, pipelines_.geometry(pipeline));
+    }
+    Device::transition(list, mask, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+}
+
 void Renderer::draw_lighting(ID3D12GraphicsCommandList& list, FramePlan const& plan, D3D12_GPU_VIRTUAL_ADDRESS constants,
                              DiagnosticBuffer const* receiver) {
     auto const&    frame = plan.effective;
@@ -1912,7 +1944,7 @@ void Renderer::draw_lighting(ID3D12GraphicsCommandList& list, FramePlan const& p
     list.SetGraphicsRoot32BitConstants(2U, pass_constant_count, options.data(), 0U);
     auto* const raster = pipelines_.lighting_pipeline(plan, false, outputs).Get();
     if (frame.software_primary()) {
-        list.SetPipelineState(pipelines_.primary_lighting_.select(plan.trace_local_shadows)[outputs].Get());
+        list.SetPipelineState(pipelines_.primary_lighting_.select(plan.inline_local_shadows())[outputs].Get());
         list.DrawInstanced(3U, 1U, 0U, 0U);
         ++lighting_draws_.fullscreen_resolves;
     } else if (frame.visibility_buffer()) {

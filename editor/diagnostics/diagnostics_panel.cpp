@@ -521,8 +521,8 @@ void gpu_rows(Readouts& rows, DiagnosticsView const& state) {
             row(rows, L"BRDF evaluation", pass);
             if (plan.analytic_lighting_enabled())
                 row(rows, L"Light iteration", pass);
-            if (plan.trace_local_shadows)
-                row(rows, L"Local shadow rays", pass);
+            if (plan.inline_local_shadows())
+                row(rows, L"Inline local shadow rays", pass);
             if (path) {
                 if (plan.analytic_lighting_enabled() && plan.effective.technique != renderer::Technique::Off)
                     row(rows, L"Shadow traversal", pass);

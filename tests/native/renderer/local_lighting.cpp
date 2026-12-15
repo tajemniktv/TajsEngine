@@ -2,6 +2,7 @@
 #include "tests/support/render_fixture.h"
 #include "engine/renderer/frame/frame_layout.h"
 #include "engine/renderer/indirect/diffuse_probes.h"
+#include "engine/renderer/materials/material_textures.h"
 #include "engine/renderer/shadows/local_shadow_maps.h"
 
 #include <algorithm>
@@ -338,4 +339,79 @@ void run(const std::filesystem::path& assets, graphics::ValidationMode validate)
 TEST(RendererLocalLightingGpu, Contracts) {
     auto const validate = tajs::test::validation();
     run(tajs::test::shader_assets(), validate);
+}
+
+TEST(RendererLocalLightingGpu, MaskMatchesInlineAcrossLightRows) {
+    using namespace tajs;
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    Renderer         viewer(device, test::shader_assets());
+    if (viewer.material_capacity() <= MaterialTextures::tier1_capacity)
+        GTEST_SKIP() << "The local shadow mask requires extended scene descriptors.";
+    viewer.resize(160, 120);
+    auto const level = scene::open_scene(test::lab_level("Cornell.tscene"));
+    auto const room = scene::extract_render_world(level.document, level.assets);
+    ASSERT_EQ(room.lights.size(), 2U);
+
+    // Keep the room and both shadow projections fixed. Move the point light
+    // to the highest mask bit by padding the light table outside the room.
+    auto full = room;
+    if (full.lights.front().kind == scene::LightKind::Point)
+        std::swap(full.lights.front(), full.lights.back());
+    ASSERT_EQ(full.lights.back().kind, scene::LightKind::Point);
+    scene::EvaluatedLight distant;
+    distant.position = {100.F, 100.F, 100.F};
+    distant.properties.range = 1.F;
+    distant.properties.intensity = 1.F;
+    distant.properties.shadows = false;
+    for (unsigned i = 0; i < 30; ++i) {
+        distant.entity = 100U + i;
+        full.lights.insert(full.lights.begin(), distant);
+    }
+    auto overflow = full;
+    distant.entity = 130U;
+    overflow.lights.push_back(distant);
+    auto unshadowed = full;
+    for (auto& light : unshadowed.lights)
+        light.properties.shadows = false;
+
+    FrameOptions frame;
+    frame.ambient_occlusion = false;
+    frame.gpu_frustum_culling = false;
+    frame.gpu_shadow_culling = false;
+    frame.shadow_ray_distance_m = 7.F; // The room straddles the ray-to-map transition.
+    auto const draw = [&](scene::RenderWorldSnapshot const& world, bool mask, bool inline_rays) {
+        test::publish(viewer, world, true);
+        viewer.draw(world.camera, frame);
+        auto const& plan = viewer.frame_plan();
+        EXPECT_TRUE(plan.available());
+        EXPECT_EQ(plan.effective.primary_visibility, frame.primary_visibility);
+        EXPECT_EQ(plan.effective.technique, frame.technique);
+        EXPECT_EQ(plan.executes(Stage::LocalShadowMask), mask);
+        EXPECT_EQ(plan.inline_local_shadows(), inline_rays);
+        return viewer.capture_linear();
+    };
+    auto const tolerance = [](float, float expected) { return 2.e-6F * std::max(1.F, std::abs(expected)); };
+    for (auto primary : {scene::PrimaryVisibility::Raster, scene::PrimaryVisibility::VisibilityBuffer}) {
+        SCOPED_TRACE(static_cast<int>(primary));
+        frame.primary_visibility = primary;
+        frame.technique = Technique::RayTraced;
+        device.set_optional_resources_enabled(false);
+        auto const denied = draw(room, false, true);
+        EXPECT_TRUE(viewer.frame_plan().capabilities.local_shadow_mask_supported);
+        EXPECT_FALSE(viewer.frame_plan().availability.local_shadow_mask_supported);
+        device.set_optional_resources_enabled(true);
+        test::require_close_images(draw(room, true, false), denied, 3, tolerance, "Retry after mask admission failure");
+
+        for (auto technique : {Technique::RayTraced, Technique::NearRaysFarMaps}) {
+            SCOPED_TRACE(static_cast<int>(technique));
+            frame.technique = technique;
+            auto const masked = draw(full, true, false);
+            auto const fallback = draw(overflow, false, true);
+            test::require_close_images(masked, fallback, 3, tolerance, "Shadow mask versus inline at the light-row limit");
+            auto const open = draw(unshadowed, false, false);
+            EXPECT_GT(linear_sum(masked), 0.);
+            EXPECT_GT(linear_sum(open), linear_sum(masked) * 1.005);
+        }
+    }
 }

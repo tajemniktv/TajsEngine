@@ -646,6 +646,20 @@ FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path
     }
 
     desc.RTVFormats[0] = lighting_format;
+    if (extended) {
+        for (unsigned i = 0; i < raster_local_masks_.size(); ++i) {
+            auto mask = desc;
+            mask.RTVFormats[0] = local_shadow_mask_format;
+            mask.pixel = material_shader(i ? "RasterLocalShadowMask-compressed8.dxil" : "RasterLocalShadowMask.dxil");
+            create_geometry(mask, raster_local_masks_[i], "Create raster local shadow mask");
+            mask.vertex = preview_vs;
+            mask.InputLayout = {};
+            mask.DepthStencilState.DepthEnable = FALSE;
+            mask.DSVFormat = DXGI_FORMAT_UNKNOWN;
+            mask.pixel = material_shader(i ? "VisibilityLocalShadowMask-compressed8.dxil" : "VisibilityLocalShadowMask.dxil");
+            create_pipeline(mask, visibility_local_masks_[i], "Create visibility buffer local shadow mask");
+        }
+    }
     auto const lighting_set = [&](Description lighting, LightingKernels& set, char const* extended, bool raster, LightingSet* diagnostics,
                                   char const* normal) {
         for (unsigned outputs = 0; outputs < set.general.size(); ++outputs) {
@@ -860,16 +874,21 @@ FramePipelines::Pipeline& FramePipelines::path_pipeline(FramePlan const& plan, b
     return variants[instrumented ? 1U : 0U];
 }
 
+FramePipelines::Pipeline& FramePipelines::local_mask_pipeline(FramePlan const& plan) {
+    auto& masks = plan.effective.visibility_buffer() ? visibility_local_masks_ : raster_local_masks_;
+    return masks[plan.effective.ray_build.traversal == scene::RayTraversalMethod::Compressed8 ? 1U : 0U];
+}
+
 FramePipelines::Pipeline& FramePipelines::lighting_pipeline(FramePlan const& plan, bool visibility, unsigned mask) {
     if (plan.effective.shadow_receiver) {
         return (visibility ? receiver_visibility_lighting_ : receiver_raster_lighting_)[mask];
     }
-    return (visibility ? visibility_lighting_ : raster_lighting_).select(plan.trace_local_shadows)[mask];
+    return (visibility ? visibility_lighting_ : raster_lighting_).select(plan.inline_local_shadows())[mask];
 }
 
 std::string FramePipelines::lighting_shader(FramePlan const& plan) {
     auto const mask = frame_layout::receiver_outputs(plan.effective);
-    auto&      pipeline = plan.effective.software_primary() ? primary_lighting_.select(plan.trace_local_shadows)[mask]
+    auto&      pipeline = plan.effective.software_primary() ? primary_lighting_.select(plan.inline_local_shadows())[mask]
                                                             : lighting_pipeline(plan, plan.effective.visibility_buffer(), mask);
     return entries_.at(std::addressof(pipeline)).recipe.pixel.filename().string();
 }
@@ -992,6 +1011,9 @@ PipelinePreparation FramePipelines::prepare(FramePlan const& plan, NonTriangleTo
     if (plan.pass(Stage::ReceiverLights).required) {
         add(receiver_lights_pipeline_);
     }
+    if (plan.executes(Stage::LocalShadowMask)) {
+        add(local_mask_pipeline(plan));
+    }
     if (plan.pass(Stage::Lighting).required) {
         if (plan.pass(Stage::Sky).required) {
             add(sky_pipeline_);
@@ -1005,7 +1027,7 @@ PipelinePreparation FramePipelines::prepare(FramePlan const& plan, NonTriangleTo
                 continue;
             }
             if (frame.software_primary()) {
-                add(primary_lighting_.select(plan.trace_local_shadows)[mask]);
+                add(primary_lighting_.select(plan.inline_local_shadows())[mask]);
             } else {
                 if (frame.visibility_buffer()) {
                     add(lighting_pipeline(plan, true, mask));

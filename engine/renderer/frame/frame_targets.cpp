@@ -54,6 +54,7 @@ bool FrameTargets::resize(unsigned width, unsigned height, unsigned display_widt
                                      specular_response_.Get(),
                                      reflection_source_.Get(),
                                      receiver_lights_.Get(),
+                                     local_shadow_mask_.Get(),
                                      hudless_preview_.Get(),
                                      overlay_preview_.Get()};
         graphics_.defer_release(retired);
@@ -76,6 +77,7 @@ bool FrameTargets::resize(unsigned width, unsigned height, unsigned display_widt
     specular_response_.Reset();
     reflection_source_.Reset();
     receiver_lights_.Reset();
+    local_shadow_mask_.Reset();
     hudless_preview_.Reset();
     overlay_preview_.Reset();
     primary_material_.Reset();
@@ -100,6 +102,8 @@ bool FrameTargets::resize(unsigned width, unsigned height, unsigned display_widt
     device.CreateShaderResourceView(nullptr, &null_primary, srvs_.cpu(specular_response_srv));
     null_primary.Format = receiver_list_format;
     device.CreateShaderResourceView(nullptr, &null_primary, srvs_.cpu(receiver_lights_srv));
+    null_primary.Format = local_shadow_mask_format;
+    device.CreateShaderResourceView(nullptr, &null_primary, srvs_.cpu(local_shadow_mask_srv));
     null_primary.Format = lighting_format;
     device.CreateShaderResourceView(nullptr, &null_primary, srvs_.cpu(reflection_source_srv));
     device.CreateShaderResourceView(nullptr, &null_primary, srvs_.cpu(opaque_radiance_srv));
@@ -194,6 +198,7 @@ void FrameTargets::prepare_passes(FramePlan const& plan) {
         }
     };
     release_unused(produces(Product::ReceiverLights), receiver_lights_, receiver_lights_srv);
+    release_unused(produces(Product::LocalShadowMask), local_shadow_mask_, local_shadow_mask_srv);
     release_unused(produces(Product::SpecularResponse), specular_response_, specular_response_srv);
     release_unused(produces(Product::ReflectionSource), reflection_source_, reflection_source_srv);
     release_unused(plan.needs_diffuse_response(), screen_diffuse_response_, screen_diffuse_response_srv);
@@ -264,6 +269,11 @@ bool FrameTargets::prepare_receiver_lights() {
     device.CreateRenderTargetView(receiver_lights_.Get(), nullptr, rtvs_.cpu(receiver_lights_rtv));
     shader_view(device, *receiver_lights_.Get(), receiver_list_format, srvs_.cpu(receiver_lights_srv));
     return true;
+}
+
+bool FrameTargets::prepare_local_shadow_mask() {
+    return prepare_attachment(local_shadow_mask_, local_shadow_mask_rtv, local_shadow_mask_srv, local_shadow_mask_format,
+                              L"Local shadow mask");
 }
 
 bool FrameTargets::prepare_screen_diffuse() {

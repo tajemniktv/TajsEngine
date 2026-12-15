@@ -46,6 +46,7 @@ struct FrameAvailability {
     bool                    specular_response_supported = true;
     bool                    interactive_materials = false;
     bool                    receiver_lists_supported = false;
+    bool                    local_shadow_mask_supported = false;
     bool                    ray_counters = false;
     bool                    secondary_supported = true;
     bool                    procedural_sky = false;
@@ -104,6 +105,7 @@ enum class FrameProduct : std::uint64_t {
     PredictedDepth = 1ULL << 39,
     PresentationLayers = 1ULL << 40,
     ReflectionSource = 1ULL << 41,
+    LocalShadowMask = 1ULL << 42,
 };
 
 constexpr FrameProduct operator|(FrameProduct left, FrameProduct right) {
@@ -267,6 +269,7 @@ struct FramePlan {
 
     [[nodiscard]] FramePass const& pass(Stage stage) const { return passes[static_cast<unsigned>(stage)]; }
     [[nodiscard]] bool executes(Stage const stage) const { return pass(stage).execute; }
+    [[nodiscard]] bool inline_local_shadows() const { return trace_local_shadows && !executes(Stage::LocalShadowMask); }
     [[nodiscard]] bool needs_diffuse_response() const {
         // A standalone probe view writes one target. The allocation diagnostic
         // borrows the diffuse pair only when writing probe and base lighting together.

@@ -10,12 +10,15 @@ import emitters.lights;
 import emitters.direct_sampling;
 import emitters.environment;
 import shadows.local_shadow_maps;
+import shadows.local_shadow_rays;
 import transport.ray_query;
 import diagnostics.shadow_receiver;
 import indirect.probe_grid;
 
 #if defined(TAJS_EXTENDED_MATERIAL_BINDINGS) || defined(TAJS_DIRECT_MATERIAL_BINDINGS)
-Texture2D<uint4> receiver_lights : register(t152);
+#ifdef TAJS_NO_LOCAL_SHADOW_RAYS
+Texture2D<uint> local_shadow_mask : register(t153);
+#endif
 #endif
 
 // Unoccluded lighting has unit visibility and probe inspection bypasses
@@ -63,13 +66,7 @@ float3 shade_analytic(Surface input, EvaluatedMaterial material, float3 geometri
     float3 direct = pbr_composable_direct(material.pbr, geometric_normal, view, direction_to_light.xyz,
             enabled, primary_diffuse) * primary_radiance * directional_visibility;
     direct_diffuse = primary_diffuse * primary_radiance * directional_visibility;
-    uint4 tile = uint4(255u, 0u, 0u, 0u);
-#if defined(TAJS_EXTENDED_MATERIAL_BINDINGS) || defined(TAJS_DIRECT_MATERIAL_BINDINGS)
-    if ((composable_controls & 32u) != 0u)
-    {
-        tile = receiver_lights.Load(int3(uint2(input.position.xy) / 8u, 0));
-    }
-#endif
+    const uint4 tile = receiver_tile(input.position.xy);
     // Row zero already consumed the primary visibility product.
     AnalyticLightSample candidate;
     [loop] while (next_direct_light(samples, candidate, false, false, tile))
@@ -111,16 +108,16 @@ float3 shade_analytic(Surface input, EvaluatedMaterial material, float3 geometri
                 record_receiver_visibility(selected, index, 4u, 0.0);
                 continue;
             }
-#ifndef TAJS_NO_LOCAL_SHADOW_RAYS
+#if !defined(TAJS_NO_LOCAL_SHADOW_RAYS) || defined(TAJS_EXTENDED_MATERIAL_BINDINGS) || defined(TAJS_DIRECT_MATERIAL_BINDINGS)
             // A light without atlas space still needs full visibility coverage.
             if (trace_local_shadows != 0u && (ray_weight > 0.0 || !covered))
             {
-                evidence.origin = shadow_ray_origin(input.world, geometric_normal, direction, bias);
-                evidence.direction = direction;
-                evidence.maximum = shadow_ray_maximum(candidate.distance, bias);
                 evidence.ray_weight = covered ? ray_weight : 1.0;
-                const bool occluded = ray_shadow_witness(evidence.origin, direction, evidence.maximum, evidence.caster);
-                evidence.flags |= 4u | (occluded ? 8u : 0u);
+#ifdef TAJS_NO_LOCAL_SHADOW_RAYS
+                const bool occluded = (local_shadow_mask.Load(int3(int2(input.position.xy), 0)) & local_shadow_bit(index)) != 0u;
+#else
+                const bool occluded = trace_local_blocker(input.world, geometric_normal, candidate, bias, evidence);
+#endif
                 local_visibility = lerp(local_visibility, occluded ? 0.0 : 1.0, evidence.ray_weight);
             }
 #endif
