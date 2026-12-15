@@ -2052,8 +2052,18 @@ void Workspace::set_frame_interval(double seconds) {
     }
 }
 
-void Workspace::set_quality_preview(std::optional<renderer::FrameAvailability> const& availability) {
+void Workspace::set_quality_preview(std::optional<renderer::FrameAvailability> const& published) {
     auto& s = *state_;
+    // A cached result belongs to a particular recorded view. Previewing a
+    // different request may reuse its capabilities, never its cache hits.
+    auto availability = published;
+    if (availability) {
+        availability->directional_shadow_cached = false;
+        availability->local_shadows_cached = false;
+        availability->probes_cached = false;
+        availability->reference_cached = false;
+        availability->atmosphere_cached = false;
+    }
     if (s.quality_preview != availability) {
         s.quality_preview = availability;
         // Method rows also show the latest fallback, even in filtered results.

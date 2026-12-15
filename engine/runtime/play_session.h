@@ -20,7 +20,7 @@ namespace tajs::runtime {
 // The starting Scene and catalog may be saved data or the editor's current drafts.
 class PlaySession {
 public:
-    PlaySession(scene::SceneDocument const& root, assets::AssetDatabase const& database, scene::RenderSettings settings = {});
+    PlaySession(scene::SceneDocument const& root, assets::AssetDatabase const& database, scene::RenderExtraction extraction = {});
 
     void advance(std::chrono::nanoseconds elapsed);
     // Both calls reuse the live session's fixed-step physics world.
@@ -32,7 +32,7 @@ public:
     [[nodiscard]] std::string save_state(assets::AssetId root_scene) const;
     [[nodiscard]] static std::unique_ptr<PlaySession> restore_state(std::string_view bytes, assets::AssetId root_scene,
                                                                     scene::SceneDocument const& root, assets::AssetDatabase const& database,
-                                                                    scene::RenderSettings settings = {});
+                                                                    scene::RenderExtraction extraction = {});
     void transition_animation(scene::EntityId player, std::uint32_t clip, float duration_seconds);
     [[nodiscard]] std::vector<scene::AnimationPlayback> animation_playback() const { return animation_.playback(); }
     void input(core::InputEvent const& event) { controls_.input(event); }
@@ -42,7 +42,8 @@ public:
     [[nodiscard]] scene::SceneDocument const& level() const { return simulation_.level(); }
     [[nodiscard]] std::uint64_t completed_fixed_ticks() const { return simulation_.completed_fixed_ticks(); }
     [[nodiscard]] scene::RenderWorldSnapshot const& world() const { return world_; }
-    [[nodiscard]] scene::RenderSettings const& settings() const { return settings_; }
+    [[nodiscard]] scene::RenderSettings const& settings() const { return extraction_.settings; }
+    [[nodiscard]] scene::RenderExtraction const& extraction() const { return extraction_; }
     // Changes when the host needs to publish the render world again. Camera-only updates use world().camera.
     [[nodiscard]] std::uint64_t scene_revision() const { return scene_revision_; }
     [[nodiscard]] std::uint64_t camera_revision() const { return camera_revision_; }
@@ -51,7 +52,8 @@ private:
     void step_camera(std::chrono::nanoseconds elapsed);
 
     assets::AssetDatabase const         database_;
-    scene::RenderSettings const         settings_;
+    scene::RenderExtraction const       extraction_;
+    scene::ParticleExtraction const     particle_extraction_;
     scene::AnimationSystem              animation_;
     PlayerControls                      controls_;
     LevelSimulation                     simulation_;

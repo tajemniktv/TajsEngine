@@ -272,10 +272,9 @@ RouteSample draw_route_frame(Renderer& renderer, scene::Camera const& camera, Fr
 
 FrameReport capture_frame(Renderer& renderer, const scene::Camera& camera, scene::EntityId camera_entity, FrameOptions frame,
                           const std::filesystem::path& stem, const CaptureOptions& options) {
-    const bool reference = frame_uses_path_transport(frame);
-    auto const requested_rate = frame.reference_samples_per_frame;
-    auto const requested_phase_target = frame.path_phase_target_ms;
-    frame.path_phase_target_ms = 0;
+    const bool                 reference = frame_uses_path_transport(frame);
+    auto const                 requested_rate = frame.reference_samples_per_frame;
+    auto const                 requested_phase_target = frame.path_phase_target_ms;
     std::optional<RouteSample> sample;
     if (!options.camera_route.empty()) {
         sample = draw_route_frame(renderer, camera, frame);
@@ -308,7 +307,7 @@ FrameReport capture_frame(Renderer& renderer, const scene::Camera& camera, scene
         }
         report.ray_atlas_update = completed->workload.uploads.ray_atlas_update;
     }
-    if (frame_needs_ray_scene(frame)) {
+    if (includes(report.plan.published, FrameProduct::RayScene) && frame_needs_ray_scene(frame)) {
         report.ray_meshes = renderer.ray_mesh_layouts();
     }
     if (frame.shadow_receiver) {
@@ -396,8 +395,7 @@ CaptureReport capture_batch(const CaptureOptions& options, const std::filesystem
         if (!route.empty() && (frames.size() != 1 || frame_uses_path_transport(frames.front()))) {
             throw std::invalid_argument("Camera routes require composable lighting.");
         }
-        const auto uploads =
-            renderer->set_world(std::move(world), options.publish_ray_scene && std::ranges::any_of(frames, frame_needs_ray_scene));
+        const auto uploads = renderer->set_capture_world(std::move(world), frames, options.publish_ray_scene);
         renderer->reset_surface_history();
         SceneReport report{
             .path = std::filesystem::absolute(level.path).lexically_normal(),

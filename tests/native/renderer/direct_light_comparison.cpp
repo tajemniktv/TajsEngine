@@ -124,7 +124,8 @@ TEST(RendererDirectLightHardware, MatchedGpuBudget) {
     // Keep the independent, exhaustive truth above. Compare proposal strategies
     // on identical interactive camera rays and raw accumulated radiance.
     frame.output = renderer::Output::Lighting;
-    frame.path_transport = frame.software_primary = true;
+    frame.path_transport = true;
+    frame.primary_visibility = tajs::scene::PrimaryVisibility::SoftwareRay;
     constexpr std::array                                 modes{Exhaustive, Reservoir, ReservoirReuse};
     std::array<std::array<Measurement, 2>, modes.size()> results{};
     for (unsigned m = 0; m < modes.size(); ++m) {

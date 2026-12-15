@@ -468,8 +468,9 @@ TEST(RendererOutdoorHardware, FoliageAndStreamedRegions) {
     static_cast<void>(test::publish(viewer, world, true));
     auto const draw = [&](unsigned provider) {
         renderer::FrameOptions frame{.output = renderer::Output::Lighting, .ambient_occlusion = false};
-        frame.visibility_buffer = provider == 1;
-        frame.software_primary = provider == 2;
+        frame.primary_visibility = provider == 2   ? tajs::scene::PrimaryVisibility::SoftwareRay
+                                   : provider == 1 ? tajs::scene::PrimaryVisibility::VisibilityBuffer
+                                                   : tajs::scene::PrimaryVisibility::Raster;
         viewer.draw(world.camera, frame);
         auto const ids = viewer.capture_surface_ids();
         auto const colors = viewer.capture_linear();

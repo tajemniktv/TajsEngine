@@ -132,8 +132,8 @@ void finalize_render_manifest(diagnostics::CaptureManifest& manifest, diagnostic
         wanted.emplace(frame.renderer_id, frame.recording_id, frame.scene_image_id);
         populations.insert(frame.view_id != 0 ? std::pair(frame.host_id, frame.view_id) : std::pair(std::uint64_t{0}, frame.renderer_id));
     }
-    for (auto key : {"camera", "settings", "effective_settings", "authored_settings", "inactive_settings", "providers", "fallback_reasons",
-                     "extent", "integrator"}) {
+    for (auto key : {"camera", "settings", "effective_settings", "authored_settings", "inactive_settings", "view_overrides", "capabilities",
+                     "denied_resources", "providers", "fallback_reasons", "extent", "integrator"}) {
         manifest.workload[key] = "unknown";
     }
     manifest.workload.erase("display_extent");
@@ -147,7 +147,8 @@ void finalize_render_manifest(diagnostics::CaptureManifest& manifest, diagnostic
         return;
     }
     auto const            frames = renderer::completed_diagnostics_history();
-    std::set<std::string> cameras, settings, effective, authored, inactive, providers, fallbacks, extents, integrators;
+    std::set<std::string> cameras, settings, effective, authored, inactive, overrides, capabilities, denied, providers, fallbacks, extents,
+        integrators;
     std::shared_ptr<renderer::CompletedRenderFrame const> last;
     for (auto const& frame : frames) {
         if (frame->status != diagnostics::Status::Valid || frame->record_begin_ticks < window.begin ||
@@ -160,6 +161,9 @@ void finalize_render_manifest(diagnostics::CaptureManifest& manifest, diagnostic
         effective.insert(std::move(report.effective));
         authored.insert(std::move(report.authored));
         inactive.insert(std::move(report.inactive));
+        overrides.insert(std::move(report.view_overrides));
+        capabilities.insert(std::move(report.capabilities));
+        denied.insert(std::move(report.denied_resources));
         providers.insert(std::move(report.providers));
         fallbacks.insert(std::move(report.fallback_reasons));
         extents.insert(std::format("{}x{}/{}x{}", frame->render_width, frame->render_height, frame->display_width, frame->display_height));
@@ -181,6 +185,9 @@ void finalize_render_manifest(diagnostics::CaptureManifest& manifest, diagnostic
     manifest.workload["effective_settings"] = document_json::Json(effective).dump();
     manifest.workload["authored_settings"] = document_json::Json(authored).dump();
     manifest.workload["inactive_settings"] = document_json::Json(inactive).dump();
+    manifest.workload["view_overrides"] = document_json::Json(overrides).dump();
+    manifest.workload["capabilities"] = document_json::Json(capabilities).dump();
+    manifest.workload["denied_resources"] = document_json::Json(denied).dump();
     manifest.workload["providers"] = document_json::Json(providers).dump();
     manifest.workload["fallback_reasons"] = document_json::Json(fallbacks).dump();
     manifest.workload["extent"] = document_json::Json(extents).dump();

@@ -1,6 +1,7 @@
 #include "engine/renderer/indirect/diffuse_probes.h"
 
 #include "engine/graphics/d3d12/device.h"
+#include "engine/graphics/memory/admission.h"
 #include "engine/graphics/resources/resource.h"
 #include "engine/renderer/frame/frame_layout.h"
 
@@ -12,7 +13,6 @@ namespace tajs::renderer {
 using namespace DirectX;
 using namespace frame_layout;
 using graphics::create_buffer;
-using graphics::create_texture_2d;
 using graphics::Device;
 
 namespace {
@@ -35,19 +35,38 @@ DiffuseProbes::DiffuseProbes(Device& graphics, graphics::DescriptorHeap const& r
     structured_view(graphics_.native(), nullptr, 1U, graphics::d3d_uint<sizeof(ProbeUpdate)>(), srvs_.cpu(probe_updates_srv));
 }
 
-bool DiffuseProbes::prepare(XMFLOAT3 const camera, float const spacing, float const radius, unsigned const budget) {
-    if (!updates_.prepare({camera.x, camera.y, camera.z}, spacing, radius, budget)) {
+bool DiffuseProbes::admit_atlas() {
+    if (probe_atlas_) {
+        return true;
+    }
+    constexpr auto                clear = color_clear(lighting_format, empty_background);
+    constexpr D3D12_RESOURCE_DESC description{.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+                                              .Alignment = 0,
+                                              .Width = probe_atlas_width,
+                                              .Height = probe_atlas_height,
+                                              .DepthOrArraySize = 1U,
+                                              .MipLevels = 1U,
+                                              .Format = lighting_format,
+                                              .SampleDesc = {.Count = 1U, .Quality = 0U},
+                                              .Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN,
+                                              .Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET};
+    probe_atlas_ =
+        graphics::create_optional_resource(graphics_, description, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+                                           L"Camera diffuse probe cache", graphics::MemorySubsystem::IndirectLighting, nullptr, &clear);
+    if (!probe_atlas_) {
         return false;
     }
     auto& device = graphics_.native();
-    if (probe_atlas_ == nullptr) {
-        constexpr auto clear = color_clear(lighting_format, empty_background);
-        probe_atlas_ = create_texture_2d(device, probe_atlas_width, probe_atlas_height, lighting_format,
-                                         D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, &clear,
-                                         L"Camera diffuse probe cache", graphics::MemorySubsystem::IndirectLighting);
-        device.CreateRenderTargetView(probe_atlas_.Get(), nullptr, rtvs_.cpu(probe_rtv));
-        shader_view(device, *probe_atlas_.Get(), lighting_format, srvs_.cpu(probe_atlas_srv));
+    device.CreateRenderTargetView(probe_atlas_.Get(), nullptr, rtvs_.cpu(probe_rtv));
+    shader_view(device, *probe_atlas_.Get(), lighting_format, srvs_.cpu(probe_atlas_srv));
+    return true;
+}
+
+bool DiffuseProbes::prepare(XMFLOAT3 const camera, float const spacing, float const radius, unsigned const budget) {
+    if (!probe_atlas_ || !updates_.prepare({camera.x, camera.y, camera.z}, spacing, radius, budget)) {
+        return false;
     }
+    auto& device = graphics_.native();
     auto& slot = uploads_.at(graphics_.command_slot());
     if (slot.metadata == nullptr) {
         slot.metadata =

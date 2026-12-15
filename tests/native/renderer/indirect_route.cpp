@@ -72,7 +72,7 @@ FrameOptions options(Mode mode) {
     bool const   low = mode == Mode::Low || mode == Mode::NoAo || mode == Mode::Unavailable;
     frame.technique = Technique::NearRaysFarMaps;
     frame.ambient_occlusion = mode != Mode::NoAo;
-    frame.visibility_buffer = true;
+    frame.primary_visibility = tajs::scene::PrimaryVisibility::VisibilityBuffer;
     frame.gpu_occlusion_culling = true;
     frame.mesh_cluster_culling = true;
     frame.mesh_page_budget_kib = low ? 24U : 2048U;

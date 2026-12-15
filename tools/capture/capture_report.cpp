@@ -303,12 +303,13 @@ void write_frame(std::ostream& out, const FrameReport& report) {
     write_work_limits(out, report);
     auto const settings = settings_report(plan);
     out << std::format("\"authored_settings\": {},\n         \"inactive_settings\": {},\n         "
-                       "\"requested_settings\": {},\n         \"effective_settings\": {},\n         "
+                       "\"view_overrides\": {},\n         \"requested_settings\": {},\n         "
+                       "\"capabilities\": {},\n         \"denied_resources\": {},\n         \"effective_settings\": {},\n         "
                        "\"providers\": {},\n         \"fallback_reasons\": {},\n         ",
-                       settings.authored, settings.inactive, settings.requested, settings.effective, settings.providers,
-                       settings.fallback_reasons);
+                       settings.authored, settings.inactive, settings.view_overrides, settings.requested, settings.capabilities,
+                       settings.denied_resources, settings.effective, settings.providers, settings.fallback_reasons);
     out << std::format("\"contributions\": {{\"requested\": {},\n                           \"effective\": {}}},\n         ",
-                       json_contributions(plan.requested), json_contributions(plan.effective));
+                       json_contributions(plan.requested), plan.available() ? json_contributions(plan.effective) : "null");
     if (auto const& sample = report.route_sample) {
         out << std::format("\"route_sample\": {{\"frame_id\": {}, \"submission_id\": {}, \"settings_identity\": \"{}\", "
                            "\"adapter_luid\": [{}, {}], \"draw_wait_ms\": {}, \"cpu_record_ms\": {}, \"gpu_ms\": {}, "

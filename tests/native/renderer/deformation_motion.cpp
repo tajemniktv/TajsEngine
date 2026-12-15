@@ -140,8 +140,8 @@ void verify_motion(graphics::Device& device, std::filesystem::path const& shader
         frame.ray_build = build;
         frame.descriptor_binding = binding;
     }
-    options[1].visibility_buffer = true;
-    options[2].software_primary = true;
+    options[1].primary_visibility = tajs::scene::PrimaryVisibility::VisibilityBuffer;
+    options[2].primary_visibility = tajs::scene::PrimaryVisibility::SoftwareRay;
     for (auto* view : views) {
         view->resize(width, height);
     }

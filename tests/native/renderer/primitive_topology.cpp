@@ -92,8 +92,8 @@ void verify(graphics::Device& device, std::filesystem::path const& shaders) {
         option.ambient_occlusion = false;
         option.gpu_frustum_culling = false;
     }
-    options[1].visibility_buffer = true;
-    options[2].software_primary = true;
+    options[1].primary_visibility = tajs::scene::PrimaryVisibility::VisibilityBuffer;
+    options[2].primary_visibility = tajs::scene::PrimaryVisibility::SoftwareRay;
     auto world = test::world();
     world.camera.position = {0, 0, -6};
     world.camera.projection_kind = scene::CameraProjection::Orthographic;

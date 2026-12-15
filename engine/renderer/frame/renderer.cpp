@@ -1,4 +1,5 @@
 #include "engine/renderer/frame/renderer.h"
+#include "engine/renderer/frame/capture_refinement.h"
 #include "engine/renderer/frame/frame_layout.h"
 #include "engine/renderer/emitters/lights.h"
 
@@ -97,9 +98,8 @@ bool same_reflection_inputs(FrameOptions const& current, FrameOptions const& pre
     }
     // World-only reflection hits read surface guides, secondary shading and
     // camera extinction. AO, shadow maps and camera-visible emission are downstream.
-    return current.software_primary == previous.software_primary && current.visibility_buffer == previous.visibility_buffer &&
-           current.reflection_range == previous.reflection_range && same_secondary_direct(current, previous) &&
-           (current.technique == Technique::Off) == (previous.technique == Technique::Off) &&
+    return current.primary_visibility == previous.primary_visibility && current.reflection_range == previous.reflection_range &&
+           same_secondary_direct(current, previous) && (current.technique == Technique::Off) == (previous.technique == Technique::Off) &&
            current.participating_media == previous.participating_media && current.environment_lighting == previous.environment_lighting &&
            (!current.environment_lighting ||
             (current.diffuse_indirect == scene::DiffuseIndirect::Off) == (previous.diffuse_indirect == scene::DiffuseIndirect::Off));
@@ -162,7 +162,7 @@ std::uint64_t settings_identity(FramePlan const& plan, bool instrumented) {
         mix(o.mesh_cluster_culling);
         mix(o.mesh_page_budget_kib);
         mix(o.material_mip_upload_kib);
-        mix(o.visibility_buffer);
+        mix(o.visibility_buffer());
         mix(o.reference_samples);
         mix(o.continuous_reference);
         mix(o.reference_bounces);
@@ -178,7 +178,7 @@ std::uint64_t settings_identity(FramePlan const& plan, bool instrumented) {
         mix(o.probe_spacing);
         mix(o.probe_radius);
         mix(o.probe_strength);
-        mix(o.software_primary);
+        mix(o.software_primary());
         mix(o.path_transport);
         mix(o.probe_updates_per_frame);
         mix(o.fsr_quality);
@@ -624,20 +624,39 @@ std::vector<std::shared_ptr<CompletedRenderFrame const>> Renderer::diagnostics_h
 }
 
 SceneUploadStats Renderer::set_world(scene::RenderWorldSnapshot world, bool const ray_queries) {
-    return stage_world(std::move(world), ray_queries, false);
+    // Low-level world updates carry no new view request. Keep the last
+    // requested LOD until prepare can select pages for the next camera.
+    return stage_world(std::move(world), last_plan_.requested, {.ray_scene = ray_queries}, false);
+}
+
+FramePublication world_requirements(scene::RenderWorldSnapshot const& world, FrameOptions const& frame) {
+    // Only transmission-only receivers require inspecting the evaluated materials.
+    bool const back =
+        frame.transmission && !frame.direct_diffuse && !frame.direct_specular && RenderScene::has_back_receiver(world.sections);
+    return frame_publication(frame, back);
+}
+
+SceneUploadStats Renderer::set_capture_world(scene::RenderWorldSnapshot world, std::span<FrameOptions const> frames, bool allow_rays) {
+    if (frames.empty()) {
+        throw std::invalid_argument("Capture publication requires at least one frame.");
+    }
+    bool const rays =
+        allow_rays && std::ranges::any_of(frames, [&](auto const& frame) { return world_requirements(world, frame).ray_scene; });
+    return stage_world(std::move(world), frames.front(), {.ray_scene = rays}, false);
 }
 
 SceneUploadStats Renderer::set_interactive_world(scene::RenderWorldSnapshot world, FrameOptions const& frame) {
-    return stage_world(std::move(world), frame_needs_ray_scene(frame), frame_allows_background_rays(frame), &frame);
+    auto const publication = world_requirements(world, frame);
+    return stage_world(std::move(world), frame, publication, true);
 }
 
-SceneUploadStats Renderer::stage_world(scene::RenderWorldSnapshot world, bool const ray_queries, bool defer_rays,
-                                       FrameOptions const* interactive) {
+SceneUploadStats Renderer::stage_world(scene::RenderWorldSnapshot world, FrameOptions const& request, FramePublication publication,
+                                       bool interactive) {
     TAJS_PROFILE_SCOPE_CATEGORY("Renderer.SetWorld", diagnostics::Category::Scene);
     auto const                                displacement = displacement_cache_.apply(world);
     std::optional<scene::RenderWorldSnapshot> source;
     TerrainLodSelection                       selection;
-    auto const                                options = resolve_work_limits(interactive ? *interactive : last_plan_.requested);
+    auto const                                options = resolve_work_limits(request);
     auto                                      meshes =
         mesh_cache_.select(world, world.camera, targets_.display_width_, targets_.display_height_, options, mesh_selection_.choices);
     if (!meshes.choices.empty() ||
@@ -648,16 +667,17 @@ SceneUploadStats Renderer::stage_world(scene::RenderWorldSnapshot world, bool co
         apply_terrain_lods(world, selection.levels);
         apply_mesh_lods(world, meshes.choices);
     }
-    auto const stats = publish_world(std::move(world), ray_queries, defer_rays, interactive && mip_upload_budget(*interactive) != 0U);
-    interactive_world_ = interactive != nullptr;
+    auto const stats =
+        publish_world(std::move(world), publication.ray_scene, publication.defer_rays, interactive && publication.mip_upload_kib != 0U);
+    interactive_world_ = interactive;
     lod_source_ = std::move(source);
     displacement_status_ = displacement;
     terrain_levels_ = std::move(selection.levels);
     terrain_lod_status_ = selection.status;
     mesh_selection_ = std::move(meshes);
     mesh_transfers_pending_ = !mesh_selection_.uploads.empty();
-    lod_ray_queries_ = ray_queries;
-    defer_rays_ = defer_rays;
+    lod_ray_queries_ = publication.ray_scene;
+    defer_rays_ = publication.defer_rays;
     return stats;
 }
 
@@ -704,10 +724,11 @@ void Renderer::prepare(Camera const& camera, FrameOptions const& requested) {
     if (targets_.display_width_ == 0U || targets_.display_height_ == 0U)
         return;
     auto const detail = resolve_work_limits(requested);
-    if (scene_.has_gpu_particles() && frame_needs_ray_scene(requested)) {
-        static_cast<void>(stage_world(scene_.snapshot_for_lods(camera), true, false));
+    auto const publication = frame_publication(requested, scene_.has_back_transmission());
+    if (scene_.has_gpu_particles() && publication.ray_scene) {
+        static_cast<void>(stage_world(scene_.snapshot_for_lods(camera), requested, {.ray_scene = true}, false));
     }
-    auto const mip_budget = interactive_world_ && !lod_ray_queries_ ? mip_upload_budget(requested) : 0U;
+    auto const mip_budget = interactive_world_ && !lod_ray_queries_ ? publication.mip_upload_kib : 0U;
     if (!lod_source_ && needs_mesh_lods(detail) && scene_.has_instances()) {
         lod_source_ = scene_.snapshot_for_lods(camera);
         terrain_levels_.resize(lod_source_->sections.size());
@@ -724,8 +745,7 @@ void Renderer::prepare(Camera const& camera, FrameOptions const& requested) {
             world.camera = camera;
             apply_terrain_lods(world, selection.levels);
             apply_mesh_lods(world, meshes.choices);
-            static_cast<void>(publish_world(std::move(world), lod_ray_queries_, defer_rays_ && frame_allows_background_rays(requested),
-                                            mip_budget != 0U));
+            static_cast<void>(publish_world(std::move(world), lod_ray_queries_, defer_rays_ && publication.defer_rays, mip_budget != 0U));
             terrain_levels_ = std::move(selection.levels);
         }
         // A Scene can publish the selected pages before draw preparation.
@@ -746,7 +766,7 @@ void Renderer::prepare(Camera const& camera, FrameOptions const& requested) {
         }
     }
     if (scene_.ray_build_pending()) {
-        bool const wait = frame_needs_ray_scene(requested) && !frame_allows_background_rays(requested);
+        bool const wait = publication.ray_scene && !publication.defer_rays;
         if (scene_.complete_ray_builds(wait, scene_upload_stats_)) {
             ++scene_revision_;
             history_.scene_changed(true);
@@ -780,7 +800,9 @@ FrameAvailability Renderer::availability(Camera const& camera) const {
     return {.ray_scene = ray_scene,
             .has_instances = scene_.has_instances(),
             .has_local_shadow_views = shadows_.has_local_views(),
-            .directional_shadow_cached = shadows_.directional_ready(),
+            // Camera-dependent cascades qualify only after prepare_view.
+            // Preflight must include the culling variant a camera move can require.
+            .directional_shadow_cached = false,
             .local_shadows_cached = shadows_.local_ready(),
             .has_view_layers = scene_.has_view_layers(),
             .fsr_available = fsr_.active(),
@@ -798,6 +820,7 @@ FrameAvailability Renderer::availability(Camera const& camera) const {
             .ray_build_pending = scene_.ray_build_pending(),
             .wave_operations = graphics_.capabilities().wave_operations,
             .shadow_culling_supported = scene_.shadow_culling_capacity() != 0,
+            .directional_pages_supported = shadows_.has_shadow_casting_sun(),
             .interactive_materials = interactive_world_ && !lod_ray_queries_,
             .receiver_lists_supported = material_capacity_ > MaterialTextures::tier1_capacity,
             .ray_counters = graphics::graphics_diagnostics_options().ray_counters,
@@ -826,9 +849,10 @@ PipelinePreparation Renderer::prepare_pipelines(FramePlan const& plan, bool wait
         if (!scene_.source_light(query->light)) {
             return {PipelinePreparation::State::Failed, "Shadow receiver light slot is absent from the scene."};
         }
-        if (!plan.available() || plan.integrates_paths() || plan.effective.software_primary || plan.effective.technique == Technique::Off ||
-            plan.effective.output != Output::Lighting || plan.effective.indirect_debug != IndirectDebug::None || scene_.has_view_layers() ||
-            scene_.has_gpu_particles() || !plan.pass(Stage::Lighting).required) {
+        if (!plan.available() || plan.integrates_paths() || plan.effective.software_primary() ||
+            plan.effective.technique == Technique::Off || plan.effective.output != Output::Lighting ||
+            plan.effective.indirect_debug != IndirectDebug::None || scene_.has_view_layers() || scene_.has_gpu_particles() ||
+            !plan.pass(Stage::Lighting).required) {
             return {PipelinePreparation::State::Failed,
                     "Shadow receiver diagnostics require raster lighting with opaque or masked triangles."};
         }
@@ -858,8 +882,7 @@ void Renderer::draw(Camera const& camera, FrameOptions requested, FrameExecution
         throw std::logic_error("Resize the renderer to a nonempty resolution before rendering.");
     }
     if (execution == FrameExecution::Wait) {
-        requested.path_phase_target_ms = 0;
-        requested.reproject_light_proposals = false;
+        apply_synchronous_overrides(requested);
     }
     prepare(camera, requested);
     if (resources_->pipeline_worker()) {
@@ -941,33 +964,41 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
     recorded->display_width = targets_.display_width_;
     recorded->display_height = targets_.display_height_;
     graphics::GpuEventScope scene_marker(list, "Renderer.Scene", recorded->frame_id);
-    auto                    frame_availability = availability(camera);
-    auto                    plan = make_frame_plan(requested, frame_availability);
-    auto const              previous_coverage = shadows_.local_coverage();
-    bool const              uses_local_maps = plan.update_local_shadows || includes(plan.published, FrameProduct::LocalShadows);
-    shadows_.begin_frame(plan.effective.paged_local_shadows, uses_local_maps);
-    if (plan.pass(Stage::Shadow).required || plan.pass(Stage::LocalShadows).required) {
-        shadows_.prepare_view(camera, static_cast<float>(targets_.width_) / static_cast<float>(targets_.height_), scene_,
-                              plan.effective.directional_shadow_pages, plan.effective.shadow_update_budget, plan.update_local_shadows);
-        frame_availability.directional_shadow_cached = shadows_.directional_ready();
-        plan = make_frame_plan(requested, frame_availability);
+    // Admission may only narrow the available providers. Always replay the
+    // original view request, retaining all prior denials for this recording.
+    auto const initial_availability = availability(camera);
+    auto       frame_availability = initial_availability;
+    auto       plan = make_frame_plan(requested, frame_availability);
+    auto const constrain = [&](bool& fact, bool value = false) {
+        if (fact != value) {
+            fact = value;
+            plan = make_frame_plan(requested, frame_availability);
+        }
+    };
+    // Resolve diagnostic attachments first. An unavailable diagnostic only
+    // presents its preview and must not allocate lights, grids or maps.
+    if (includes(plan.pass(Stage::Lighting).writes, FrameProduct::SpecularResponse) &&
+        !targets_.prepare_specular_response(includes(plan.pass(Stage::Lighting).writes, FrameProduct::ReflectionSource))) {
+        constrain(frame_availability.specular_response_supported);
+    }
+    if (plan.needs_diffuse_response() && !targets_.prepare_screen_diffuse()) {
+        constrain(frame_availability.screen_diffuse_supported);
+    }
+    if (plan.pass(Stage::Probes).required) {
+        auto const& inputs = plan.effective;
+        if (!std::isfinite(inputs.probe_strength) || inputs.probe_strength < 0.0F ||
+            !ProbeUpdates::valid_grid({camera.position.x, camera.position.y, camera.position.z}, inputs.probe_spacing,
+                                      inputs.probe_radius)) {
+            constrain(frame_availability.probe_grid_valid);
+        } else if (!probes_.admit_atlas()) {
+            constrain(frame_availability.probe_atlas_supported);
+        }
     }
     if (plan.executes(Stage::ReceiverLights) && !targets_.prepare_receiver_lights()) {
-        frame_availability.receiver_lists_supported = false;
-        plan = make_frame_plan(requested, frame_availability);
-    }
-    if ((diffuse_inputs(plan.effective) || captures_probe_diffuse(plan.effective)) && !targets_.prepare_screen_diffuse()) {
-        frame_availability.screen_diffuse_supported = false;
-        plan = make_frame_plan(requested, frame_availability);
-    }
-    if (includes(plan.pass(Stage::Lighting).writes, FrameProduct::SpecularResponse) &&
-        !targets_.prepare_specular_response(plan.effective.separate_reflection_source())) {
-        frame_availability.specular_response_supported = false;
-        plan = make_frame_plan(requested, frame_availability);
+        constrain(frame_availability.receiver_lists_supported);
     }
     if (plan.effective.secondary.active() && !secondary_.prepare(graphics_, plan.effective.secondary)) {
-        frame_availability.secondary_supported = false;
-        plan = make_frame_plan(requested, frame_availability);
+        constrain(frame_availability.secondary_supported);
     }
     if (!plan.effective.secondary.active()) {
         secondary_.reset();
@@ -996,25 +1027,33 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
             probes_.invalidate(dirty.bounds(), dirty.shadow_range);
         probe_cursor_ = dirty.through;
     }
-    if (plan.uses_probes &&
-        (!std::isfinite(requested.probe_strength) || requested.probe_strength < 0.0F ||
-         !probes_.prepare(camera.position, requested.probe_spacing, requested.probe_radius, plan.effective.probe_updates_per_frame))) {
-        frame_availability.probe_grid_valid = false;
-        plan = make_frame_plan(requested, frame_availability);
+    if (plan.uses_probes && !probes_.prepare(camera.position, plan.effective.probe_spacing, plan.effective.probe_radius,
+                                             plan.effective.probe_updates_per_frame)) {
+        throw std::logic_error("The admitted probe grid has no valid update schedule.");
     }
     if (plan.executes(Stage::DepthPyramid) && !depth_pyramid_.prepare(*targets_.view_depth_.Get(), targets_.width_, targets_.height_)) {
-        frame_availability.depth_pyramid_supported = false;
-        plan = make_frame_plan(requested, frame_availability);
+        constrain(frame_availability.depth_pyramid_supported);
+    }
+    auto const previous_coverage = shadows_.local_coverage();
+    shadows_.begin_frame(plan.effective.paged_local_shadows, plan.pass(Stage::LocalShadows).required);
+    if (plan.pass(Stage::Shadow).required || plan.pass(Stage::LocalShadows).required) {
+        shadows_.prepare_view(camera, static_cast<float>(targets_.width_) / static_cast<float>(targets_.height_), scene_,
+                              plan.effective.directional_shadow_pages, plan.effective.shadow_update_budget,
+                              plan.executes(Stage::LocalShadows));
+        if (plan.effective.directional_shadow_pages && !shadows_.directional_page_stats().admitted) {
+            constrain(frame_availability.directional_pages_supported);
+        }
+        constrain(frame_availability.directional_shadow_cached, shadows_.directional_ready());
     }
     auto const shadow_views =
-        shadows_.prepare_updates(plan.update_directional_shadow, plan.update_local_shadows, plan.effective.shadow_update_budget,
+        shadows_.prepare_updates(plan.executes(Stage::Shadow), plan.executes(Stage::LocalShadows), plan.effective.shadow_update_budget,
                                  plan.effective.technique == Technique::NearRaysFarMaps && scene_.has_ray_geometry());
     auto const dirty = static_cast<unsigned>(shadow_views.size());
-    auto const indirect = plan.effective.gpu_shadow_culling ? scene_.prepare_shadow_culling(dirty) : 0U;
-    if (dirty && !indirect && plan.effective.gpu_shadow_culling) {
-        frame_availability.shadow_culling_supported = false;
-        plan = make_frame_plan(requested, frame_availability);
+    auto const indirect = plan.executes(Stage::ShadowCulling) ? scene_.prepare_shadow_culling(dirty) : 0U;
+    if (dirty && !indirect && plan.executes(Stage::ShadowCulling)) {
+        constrain(frame_availability.shadow_culling_supported);
     }
+    plan.capabilities = initial_availability;
     plan.dirty_shadow_views = dirty;
     plan.gpu_shadow_views = indirect;
     plan.shadow_work = shadows_.local_page_stats();
@@ -1143,9 +1182,11 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
     auto const read_proposal =
         write_proposal && previous_surface_valid_ && proposal_scene_revision_ != 0 && proposal_scene_revision_ == scene_revision_;
     recorded->light_proposal_source_frame = read_proposal ? last_recorded_frame_id_ : 0;
-    bool const grids = plan.integrates_paths() && options.participating_media && scene_.has_ray_geometry() && scene_.has_density_fields();
-    bool const spectra = options.spectral_absorption && scene_.has_ray_geometry() && scene_.has_absorption_spectra();
-    unsigned const mesh_lights = grids || spectra || (options.mesh_light_sampling && scene_.has_ray_geometry())
+    bool const     accumulate = plan.executes(Stage::Reference);
+    bool const     path_geometry = accumulate && scene_.has_ray_geometry();
+    bool const     grids = path_geometry && options.participating_media && scene_.has_density_fields();
+    bool const     spectra = path_geometry && options.spectral_absorption && scene_.has_absorption_spectra();
+    unsigned const mesh_lights = grids || spectra || (options.mesh_light_sampling && path_geometry)
                                      ? scene_.prepare_path_data(list, options.mesh_light_sampling, {.grids = grids, .spectra = spectra})
                                      : 0U;
     frame.path_options = {history_.path_samples(), options.reference_bounces,
@@ -1154,7 +1195,6 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
                               (write_proposal ? 0x10000000U : 0U) | (read_proposal ? 0x20000000U : 0U) | (spectra ? 0x40000000U : 0U),
                           phase.samples};
     frame.ambient_controls = {options.ao_radius, options.ao_intensity, 0.0F, 0.0F};
-    bool const accumulate = plan.executes(Stage::Reference);
     frame.previous_view_projection = history_.previous_view();
     plan.previous_surface_available = plan.executes(Stage::Surface) && previous_surface_valid_;
     if (options.depth_prediction != DepthPrediction::Off) {
@@ -1162,7 +1202,7 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
         if (!plan.previous_surface_available || !last_plan_.executes(Stage::DepthPyramid) || !previous ||
             previous->frame_id != last_recorded_frame_id_ || previous->status != diagnostics::Status::Valid ||
             previous->render_width != targets_.width_ || previous->render_height != targets_.height_ ||
-            previous->camera.projection_kind != camera.projection_kind || !last_plan_.effective.visibility_buffer) {
+            previous->camera.projection_kind != camera.projection_kind || !last_plan_.effective.visibility_buffer()) {
             plan.disable_depth_prediction();
         }
     }
@@ -1196,7 +1236,7 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
         bool const layers = plan.executes(Stage::ViewLayers);
         targets_.prepare_composition(layers, layers && scene_.has_refractive_layers(), layers && scene_.has_blended_refractive_layers());
     }
-    if (plan.executes(Stage::DepthPrepass) && options.visibility_buffer) {
+    if (plan.executes(Stage::DepthPrepass) && options.visibility_buffer()) {
         targets_.prepare_visibility();
         scene_.prepare_visibility(list);
     }
@@ -1244,11 +1284,13 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
     });
     record_publication_pending(*recorded);
     graphics::GpuStageEvents stage_events(list);
-    auto                     stamp_stage = [&](Stage stage) {
+    FramePassCursor          passes(plan);
+    auto                     begin_stage = [&](Stage stage) {
+        bool const execute = passes.next(stage);
         auto const index = static_cast<unsigned>(stage);
         slot.timestamps->stamp(list, index);
         char const* name = nullptr;
-        if (stage != Stage::Count && plan.executes(stage)) {
+        if (execute) {
             name = stages[index].key;
             if (stage == Stage::Reference)
                 name = plan.complex_path_transport ? (instrument_rays ? "reference.optical_media.instrumented" : "reference.optical_media")
@@ -1256,20 +1298,19 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
                                                    : (instrument_rays ? "reference.opaque_vacuum.instrumented" : "reference.opaque_vacuum");
         }
         stage_events.next(name, recorded->frame_id);
+        return execute;
     };
     write_constants(*slot.constants.Get(), std::as_bytes(std::span(&frame, 1U)));
-    camera_culling_ = plan.executes(Stage::Culling);
-    stamp_stage(Stage::Atmosphere);
-    if (plan.executes(Stage::Atmosphere)) {
+    if (begin_stage(Stage::Atmosphere)) {
         bind_view(list, slot.constants->GetGPUVirtualAddress());
         atmosphere_.record(graphics_, list, rtvs_, srvs_, scene_.environment(), allow_sky_reuse && !plan.integrates_paths(),
                            {pipelines_.transmittance_.Get(), pipelines_.multiple_scattering_.Get(), pipelines_.sky_radiance_.Get(),
                             pipelines_.sky_filter_.Get()});
         viewport(list, targets_.width_, targets_.height_);
     }
-    stamp_stage(Stage::Culling);
+    camera_culling_ = begin_stage(Stage::Culling);
     bool const  predict = options.depth_prediction != DepthPrediction::Off;
-    auto* const identity = options.visibility_buffer ? pipelines_.identity_draws_.Get() : nullptr;
+    auto* const identity = options.visibility_buffer() ? pipelines_.identity_draws_.Get() : nullptr;
     if (camera_culling_) {
         // The current frustum owns eligibility. Project this publication's
         // bounds through the matrix that produced the previous depth.
@@ -1277,29 +1318,25 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
                     predict ? &previous_surface_view_ : nullptr);
     }
 
-    stamp_stage(Stage::ShadowCulling);
-    scene_.cull_shadows(list, shadow_views.first(indirect), options);
+    // An empty range clears the previous draw count without dispatching.
+    bool const cull_shadows = begin_stage(Stage::ShadowCulling);
+    scene_.cull_shadows(list, shadow_views.first(cull_shadows ? indirect : 0U), options);
     bind_view(list, slot.constants->GetGPUVirtualAddress());
-    stamp_stage(Stage::Shadow);
-    if (plan.update_directional_shadow) {
+    if (begin_stage(Stage::Shadow)) {
         shadows_.record_directional(list, scene_, *pipelines_.shadow_pipeline_.Get(), *pipelines_.local_shadow_pipeline_.Get());
     }
-    stamp_stage(Stage::LocalShadows);
-    if (plan.update_local_shadows) {
+    if (begin_stage(Stage::LocalShadows)) {
         shadows_.record_local(list, scene_, *pipelines_.local_shadow_pipeline_.Get());
         plan.shadow_work = shadows_.local_page_stats();
         recorded->plan.shadow_work = plan.shadow_work;
     }
-    stamp_stage(Stage::DepthPrepass);
-    if (plan.executes(Stage::DepthPrepass)) {
+    if (begin_stage(Stage::DepthPrepass)) {
         draw_camera_depth(list, plan);
     }
-    stamp_stage(Stage::DepthPyramid);
-    if (plan.executes(Stage::DepthPyramid)) {
+    if (begin_stage(Stage::DepthPyramid)) {
         depth_pyramid_.record(list, *targets_.view_depth_.Get());
     }
-    stamp_stage(Stage::OcclusionCulling);
-    if (plan.executes(Stage::OcclusionCulling)) {
+    if (begin_stage(Stage::OcclusionCulling)) {
         // All rows, including rejected predictions, are retested against
         // current depth. Rebuild the winners in original order so equal
         // depths, alpha holes and primitive identity match unculled draws.
@@ -1313,15 +1350,14 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
             // next prediction. Only the recovered depth reaches shading.
         }
     }
-    stamp_stage(Stage::Surface);
-    if (plan.executes(Stage::Surface)) {
+    if (begin_stage(Stage::Surface)) {
         draw_surfaces(list, plan, centered_inverse_projection);
     }
-    stamp_stage(Stage::Visibility);
+    bool const record_visibility = begin_stage(Stage::Visibility);
     if (receiver) {
         receiver->begin(list);
     }
-    if (plan.executes(Stage::Visibility)) {
+    if (record_visibility) {
         if (receiver) {
             bind_view(list, slot.constants->GetGPUVirtualAddress(), true);
             list.SetGraphicsRootUnorderedAccessView(ray_diagnostics_root, receiver->address());
@@ -1331,15 +1367,14 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
             bind_view(list, slot.constants->GetGPUVirtualAddress());
         }
     }
-    stamp_stage(Stage::Occlusion);
-    if (plan.executes(Stage::Occlusion)) {
+    if (begin_stage(Stage::Occlusion)) {
         draw_occlusion(list, projection, options);
     }
-    stamp_stage(Stage::Probes);
+    bool const record_probes = begin_stage(Stage::Probes);
     if (options.secondary.active()) {
         secondary_.begin(graphics_, list, secondary_controls);
     }
-    if (plan.executes(Stage::Probes)) {
+    if (record_probes) {
         if (options.secondary.active()) {
             bind_view(list, slot.constants->GetGPUVirtualAddress(), true);
             secondary_.bind(list);
@@ -1350,8 +1385,7 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
         }
         viewport(list, targets_.width_, targets_.height_);
     }
-    stamp_stage(Stage::ReceiverLights);
-    if (plan.executes(Stage::ReceiverLights)) {
+    if (begin_stage(Stage::ReceiverLights)) {
         auto&      table = *targets_.receiver_lights_.Get();
         auto const description = table.GetDesc();
         viewport(list, static_cast<unsigned>(description.Width), description.Height);
@@ -1363,24 +1397,21 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
         Device::transition(list, table, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
         viewport(list, targets_.width_, targets_.height_);
     }
-    stamp_stage(Stage::Sky);
-    if (plan.executes(Stage::Sky)) {
+    if (begin_stage(Stage::Sky)) {
         Device::transition(list, *targets_.lighting_.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
         auto const target = rtvs_.cpu(1U);
         list.ClearRenderTargetView(target, light_background.data(), 0U, nullptr);
         list.OMSetRenderTargets(1U, &target, FALSE, nullptr);
         draw_sky(list, centered_inverse_projection);
     }
-    stamp_stage(Stage::Lighting);
-    if (plan.executes(Stage::Lighting)) {
+    if (begin_stage(Stage::Lighting)) {
         draw_lighting(list, options, slot.constants->GetGPUVirtualAddress(), receiver.get());
     }
     if (receiver) {
         receiver->resolve(list);
         bind_view(list, slot.constants->GetGPUVirtualAddress());
     }
-    stamp_stage(Stage::Reflections);
-    if (plan.executes(Stage::Reflections)) {
+    if (begin_stage(Stage::Reflections)) {
         if (counters) {
             counters->begin(list);
             bind_view(list, slot.constants->GetGPUVirtualAddress(), true);
@@ -1404,12 +1435,10 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
     if (options.secondary.active()) {
         secondary_.finish(list, scene_revision_, recorded->frame_id);
     }
-    stamp_stage(Stage::Materials);
-    if (plan.executes(Stage::Materials)) {
+    if (begin_stage(Stage::Materials)) {
         draw_material_preview(list, options);
     }
-    stamp_stage(Stage::Reference);
-    if (accumulate) {
+    if (begin_stage(Stage::Reference)) {
         auto* pipeline = pipelines_.path_pipeline(plan, instrument_rays).Get();
         if (counters) {
             counters->begin(list);
@@ -1422,60 +1451,57 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
             bind_view(list, slot.constants->GetGPUVirtualAddress());
         }
     }
-    stamp_stage(Stage::PathResolve);
-    if (plan.executes(Stage::PathResolve)) {
+    if (begin_stage(Stage::PathResolve)) {
         history_.resolve_path_phase(list, *pipelines_.path_phase_pipeline_.Get());
     }
-    stamp_stage(Stage::Denoise);
-    if (plan.executes(Stage::Denoise)) {
+    if (begin_stage(Stage::Denoise)) {
         history_.record_denoise(list, *pipelines_.path_denoise_pipeline_.Get(), accumulate);
     }
-    stamp_stage(Stage::Composition);
-    if (plan.executes(Stage::Composition)) {
+    if (begin_stage(Stage::Composition)) {
         compose_radiance(list, plan);
     }
-    stamp_stage(Stage::ViewLayers);
-    if (plan.executes(Stage::ViewLayers)) {
+    if (begin_stage(Stage::ViewLayers)) {
         draw_view_layers(list, options, camera_view);
     }
-    stamp_stage(Stage::Reconstruction);
-    if (temporal) {
+    if (begin_stage(Stage::Reconstruction)) {
         history_.record_temporal(list, *pipelines_.temporal_pipeline_.Get());
     }
-    stamp_stage(Stage::Upscaling);
+    bool const record_upscaling = begin_stage(Stage::Upscaling);
     auto const record_fsr = [&] {
         // A single recording prepares both upscaling and generation guides.
         fsr_.record(list, slot.constants->GetGPUVirtualAddress(), *targets_.composited_radiance_.Get(), *targets_.view_depth_.Get(),
                     *targets_.motion_.Get(), camera, options, recorded->frame_id);
         bind_view(list, slot.constants->GetGPUVirtualAddress());
     };
-    if (plan.executes(Stage::Upscaling))
+    if (record_upscaling)
         record_fsr();
-    stamp_stage(Stage::PresentationInputs);
-    if (plan.executes(Stage::PresentationInputs))
+    if (begin_stage(Stage::PresentationInputs))
         record_fsr();
-    stamp_stage(Stage::EyeAdaptation);
+    bool const record_eye_adaptation = begin_stage(Stage::EyeAdaptation);
     auto const source = [&]() -> ViewHistory::Image {
-        if (plan.executes(Stage::Upscaling)) {
-            return {fsr_output_srv, fsr_.output()};
+        if (!plan.available())
+            return {};
+        switch (plan.output_product) {
+            case FrameProduct::UpscaledRadiance:
+                return {fsr_output_srv, fsr_.output()};
+            case FrameProduct::DenoisedRadiance:
+                return history_.denoised_image();
+            case FrameProduct::ReferenceRadiance:
+            case FrameProduct::ReconstructedLighting:
+                return history_.preview_image(plan.output_product == FrameProduct::ReferenceRadiance, accumulate);
+            case FrameProduct::CompositedRadiance:
+                return {composited_radiance_srv, targets_.composited_radiance_.Get()};
+            default:
+                return {static_cast<unsigned>(options.output), options.output == Output::Lighting ? targets_.lighting_.Get() : nullptr};
         }
-        if (plan.executes(Stage::Denoise)) {
-            return history_.denoised_image();
-        }
-        if (temporal || plan.integrates_paths()) {
-            return history_.preview_image(plan.integrates_paths(), accumulate);
-        }
-        if (plan.executes(Stage::Composition)) {
-            return {composited_radiance_srv, targets_.composited_radiance_.Get()};
-        }
-        return {static_cast<unsigned>(options.output), options.output == Output::Lighting ? targets_.lighting_.Get() : nullptr};
     }();
-    if (plan.executes(Stage::EyeAdaptation)) {
+    if (record_eye_adaptation) {
         eye_adaptation_.record(list, *source.resource, source.srv, options);
     } else {
         eye_adaptation_.reset();
     }
-    stamp_stage(Stage::Preview);
+    if (!begin_stage(Stage::Preview))
+        throw std::logic_error("The display pass must execute even for an unavailable output.");
     viewport(list, targets_.display_width_, targets_.display_height_);
     XMFLOAT4X4 stable_view_projection{};
     XMStoreFloat4x4(&stable_view_projection, camera_view * camera.projection(static_cast<float>(targets_.display_width_) /
@@ -1495,12 +1521,12 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
         draw_preview(list, plan, preview, nullptr, {}, PreviewLayer::Scene);
         draw_preview(list, plan, preview, selection, overlay, PreviewLayer::Overlay);
     }
-    stamp_stage(Stage::Count);
+    begin_stage(Stage::Count);
     if (plan.executes(Stage::Surface)) {
         Device::transition(list, *targets_.view_depth_.Get(), sampled_depth, D3D12_RESOURCE_STATE_DEPTH_WRITE);
     }
     slot.timestamps->resolve(list);
-    shadows_.finish_frame(plan.update_directional_shadow, plan.update_local_shadows);
+    shadows_.finish_frame(plan.executes(Stage::Shadow), plan.executes(Stage::LocalShadows));
     if (plan.executes(Stage::Surface)) {
         finish_surface_frame(frame.view_projection);
     }
@@ -1663,7 +1689,7 @@ void Renderer::draw_camera_depth(ID3D12GraphicsCommandList& list, FramePlan cons
     viewport(list, targets_.width_, targets_.height_);
     auto const depth = dsvs_.cpu(1U);
     auto const visibility = rtvs_.cpu(visibility_buffer_rtv);
-    bool const identity = plan.effective.visibility_buffer;
+    bool const identity = plan.effective.visibility_buffer();
     if (identity) {
         Device::transition(list, *targets_.visibility_buffer_.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
                            D3D12_RESOURCE_STATE_RENDER_TARGET);
@@ -1713,7 +1739,7 @@ void Renderer::draw_surfaces(ID3D12GraphicsCommandList& list, FramePlan const& p
                                  rtvs_.cpu(primary_vertex_modulation_rtv)};
     auto const       targets = std::span(all_targets).first(product_count);
     auto const       depth = dsvs_.cpu(prepassed ? 2U : 1U);
-    list.OMSetRenderTargets(product_count, targets.data(), FALSE, plan.effective.visibility_buffer ? nullptr : &depth);
+    list.OMSetRenderTargets(product_count, targets.data(), FALSE, plan.effective.visibility_buffer() ? nullptr : &depth);
     for (auto const target : targets) {
         list.ClearRenderTargetView(target, empty_background.data(), 0U, nullptr);
     }
@@ -1721,11 +1747,11 @@ void Renderer::draw_surfaces(ID3D12GraphicsCommandList& list, FramePlan const& p
         list.ClearDepthStencilView(depth, D3D12_CLEAR_FLAG_DEPTH, 1.0F, 0U, 0U, nullptr);
     }
     list.SetGraphicsRootShaderResourceView(surface_instances_root, surface_instances_address_);
-    if (plan.effective.visibility_buffer) {
+    if (plan.effective.visibility_buffer()) {
         list.SetPipelineState(plan.shared_surfaces ? pipelines_.visibility_resolve_shared_pipeline_.Get()
                                                    : pipelines_.visibility_resolve_pipeline_.Get());
         list.DrawInstanced(3U, 1U, 0U, 0U);
-    } else if (plan.effective.software_primary) {
+    } else if (plan.effective.software_primary()) {
         XMFLOAT4X4 inverse{};
         XMStoreFloat4x4(&inverse, centered_inverse_projection);
         list.SetGraphicsRoot32BitConstants(2U, pass_constant_count, &inverse, 0U);
@@ -1741,11 +1767,11 @@ void Renderer::draw_surfaces(ID3D12GraphicsCommandList& list, FramePlan const& p
         list.SetPipelineState(pipeline);
         scene_.draw(list, camera_culling_, pipelines_.geometry(pipeline), plan.integrates_paths());
     }
-    if (scene_.has_nontriangles() && (plan.effective.visibility_buffer || plan.effective.software_primary)) {
+    if (scene_.has_nontriangles() && (plan.effective.visibility_buffer() || plan.effective.software_primary())) {
         // Exact D3D point/line raster coverage shares depth, material IDs, motion,
         // selection and normals with the triangle primary provider. It never
         // interprets a point/line primitive ID as a triangle atlas offset.
-        bool const read_depth = plan.effective.visibility_buffer;
+        bool const read_depth = plan.effective.visibility_buffer();
         if (read_depth)
             Device::transition(list, *targets_.view_depth_.Get(), sampled_depth, D3D12_RESOURCE_STATE_DEPTH_WRITE);
         auto const writable_depth = dsvs_.cpu(1U);
@@ -1830,7 +1856,7 @@ void Renderer::draw_occlusion(ID3D12GraphicsCommandList& list, XMMATRIX const& p
 void Renderer::draw_lighting(ID3D12GraphicsCommandList& list, FrameOptions const& frame, D3D12_GPU_VIRTUAL_ADDRESS constants,
                              DiagnosticBuffer const* receiver) {
     bool const     show_probes = frame.output == Output::ProbeDiffuse;
-    bool const     fullscreen = frame.software_primary || frame.visibility_buffer;
+    bool const     fullscreen = frame.software_primary() || frame.visibility_buffer();
     bool const     diffuse = diffuse_inputs(frame) || captures_probe_diffuse(frame);
     auto const     outputs = receiver_outputs(frame);
     constexpr auto sampled = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
@@ -1883,11 +1909,11 @@ void Renderer::draw_lighting(ID3D12GraphicsCommandList& list, FrameOptions const
         frame.output == Output::ProbeDiffuse ? 1U : 0U};
     list.SetGraphicsRoot32BitConstants(2U, pass_constant_count, options.data(), 0U);
     auto* const raster = pipelines_.lighting_pipeline(frame, false, outputs).Get();
-    if (frame.software_primary) {
+    if (frame.software_primary()) {
         list.SetPipelineState(pipelines_.primary_lighting_[outputs].Get());
         list.DrawInstanced(3U, 1U, 0U, 0U);
         ++lighting_draws_.fullscreen_resolves;
-    } else if (frame.visibility_buffer) {
+    } else if (frame.visibility_buffer()) {
         list.SetPipelineState(pipelines_.lighting_pipeline(frame, true, outputs).Get());
         list.DrawInstanced(3U, 1U, 0U, 0U);
         ++lighting_draws_.fullscreen_resolves;
@@ -1960,12 +1986,12 @@ void Renderer::draw_material_preview(ID3D12GraphicsCommandList& list, FrameOptio
                        D3D12_RESOURCE_STATE_RENDER_TARGET);
     auto const target = rtvs_.cpu(6U);
     auto const depth = dsvs_.cpu(2U);
-    list.OMSetRenderTargets(1U, &target, FALSE, options.software_primary ? nullptr : &depth);
+    list.OMSetRenderTargets(1U, &target, FALSE, options.software_primary() ? nullptr : &depth);
     list.ClearRenderTargetView(target, empty_background.data(), 0U, nullptr);
     std::array<std::uint32_t, pass_constant_count> const parameters{static_cast<unsigned>(options.output) -
                                                                     static_cast<unsigned>(Output::BaseColor)};
     list.SetGraphicsRoot32BitConstants(2U, pass_constant_count, parameters.data(), 0U);
-    if (options.software_primary) {
+    if (options.software_primary()) {
         list.SetPipelineState(pipelines_.primary_material_pipeline_.Get());
         list.DrawInstanced(3U, 1U, 0U, 0U);
     } else {
@@ -2175,7 +2201,7 @@ DepthPredictionCounts Renderer::capture_depth_prediction() {
 
 Renderer::VisibilityReadback Renderer::capture_visibility() {
     require_frame_products();
-    if (!last_plan_.effective.visibility_buffer || !last_plan_.executes(Stage::DepthPrepass)) {
+    if (!last_plan_.effective.visibility_buffer() || !last_plan_.executes(Stage::DepthPrepass)) {
         throw std::logic_error("The current frame has no visibility buffer.");
     }
     return {graphics_.read_texture_2d(*targets_.view_depth_.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE),

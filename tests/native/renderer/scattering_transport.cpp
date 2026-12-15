@@ -75,8 +75,8 @@ std::array<renderer::FrameOptions, 4U> modes() {
         mode.reference_samples = 1U;
         mode.reference_bounces = 1U;
     }
-    modes[1U].visibility_buffer = true;
-    modes[2U].software_primary = true;
+    modes[1U].primary_visibility = tajs::scene::PrimaryVisibility::VisibilityBuffer;
+    modes[2U].primary_visibility = tajs::scene::PrimaryVisibility::SoftwareRay;
     modes[3U].output = renderer::Output::PathReference;
     return modes;
 }

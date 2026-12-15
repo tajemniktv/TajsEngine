@@ -64,19 +64,53 @@ static_assert([] {
 
 FramePass& pass(FramePlan& plan, Stage stage) { return plan.passes[static_cast<unsigned>(stage)]; }
 
-void schedule(FramePlan& plan, Stage const stage, Product const reads, Product const writes, bool const execute = true) {
-    pass(plan, stage) = {.reads = reads, .writes = writes, .required = true, .execute = execute};
+void schedule(FramePlan& plan, Stage const stage, Product const reads, Product const writes) {
+    pass(plan, stage) = {.reads = reads, .writes = writes, .required = true, .execute = true};
 }
 
-void set_cached(FramePlan& plan, Stage const stage, Product product, bool const cached) {
+// A retained version is valid only for its producer, with a current
+// certificate from that producer's owner. A publication bit alone is not proof.
+Product retained_product(Stage stage, FrameAvailability const& availability) {
+    switch (stage) {
+        case Stage::Shadow:
+            return availability.directional_shadow_cached ? Product::DirectionalShadow : Product::None;
+        case Stage::LocalShadows:
+            return availability.local_shadows_cached ? Product::LocalShadows : Product::None;
+        case Stage::Probes:
+            return availability.probes_cached && availability.probe_grid_valid && availability.probe_atlas_supported ? Product::ProbeAtlas
+                                                                                                                     : Product::None;
+        case Stage::Atmosphere:
+            return availability.atmosphere_cached && availability.procedural_sky ? Product::SkyRadiance : Product::None;
+        case Stage::Reference:
+            return availability.reference_cached ? Product::ReferenceRadiance : Product::None;
+        default:
+            return Product::None;
+    }
+}
+
+void resolve_cache(FramePlan& plan, Stage const stage) {
     auto& entry = pass(plan, stage);
     if (!entry.required) {
         return;
     }
+    bool const cached = retained_product(stage, plan.availability) == entry.writes;
     entry.execute = !cached;
     auto const published = static_cast<std::uint64_t>(plan.published);
-    auto const bit = static_cast<std::uint64_t>(product);
+    auto const bit = static_cast<std::uint64_t>(entry.writes);
     plan.published = static_cast<Product>(cached ? published | bit : published & ~bit);
+}
+
+void schedule_atmosphere(FramePlan& plan) {
+    // A settled path may be the only reader. Revisit this after the owner
+    // validates the accumulation against this frame's projection and scene.
+    if (std::ranges::any_of(plan.passes, [](FramePass const& p) { return p.execute && includes(p.reads, Product::SkyRadiance); })) {
+        schedule(plan, Stage::Atmosphere, Product::RasterScene, Product::SkyRadiance);
+        resolve_cache(plan, Stage::Atmosphere);
+    } else {
+        pass(plan, Stage::Atmosphere) = {};
+        plan.published =
+            static_cast<Product>(static_cast<std::uint64_t>(plan.published) & ~static_cast<std::uint64_t>(Product::SkyRadiance));
+    }
 }
 
 ProviderChoice unchanged(Provider const provider) { return {.requested = provider, .effective = provider}; }
@@ -103,29 +137,6 @@ Provider shadow_provider(Technique const technique) {
     return Provider::Unavailable;
 }
 
-bool uses_lighting(FrameOptions const& options) {
-    return options.output == Output::Lighting ||
-           (options.output == Output::Reflections && options.specular_indirect != scene::SpecularIndirect::RayTraced);
-}
-
-bool uses_visibility(FrameOptions const& options) {
-    return (uses_lighting(options) && options.allows_analytic_lighting()) || options.output == Output::Visibility;
-}
-
-bool uses_occlusion(FrameOptions const& options) {
-    return options.output == Output::Occlusion || (uses_lighting(options) && options.ambient_occlusion);
-}
-
-bool uses_probes(FrameOptions const& options) {
-    return options.output == Output::ProbeDiffuse ||
-           (!frame_uses_path_transport(options) && uses_lighting(options) && options.uses_probes());
-}
-
-bool uses_reflections(FrameOptions const& options) {
-    return options.output == Output::Reflections || (!frame_uses_path_transport(options) && options.output == Output::Lighting &&
-                                                     options.has_reflections() && !options.diffuse_view());
-}
-
 struct FrameNeeds {
     bool lighting;
     bool visibility;
@@ -135,17 +146,17 @@ struct FrameNeeds {
 };
 
 ProviderChoice choose_primary(FrameOptions const& request, FrameAvailability const& scene, bool paths, bool ray_ready) {
-    auto const raster = request.visibility_buffer ? Provider::VisibilityBufferSurfaces : Provider::CameraSurfaces;
-    auto const primary = request.software_primary ? Provider::SoftwarePrimary : raster;
+    auto const raster = request.visibility_buffer() ? Provider::VisibilityBufferSurfaces : Provider::CameraSurfaces;
+    auto const primary = request.software_primary() ? Provider::SoftwarePrimary : raster;
     // Camera paths through media need every oriented crossing. Points and lines
     // require the native coverage tail, which inline camera rays cannot read.
     if (paths && scene.has_medium_interfaces && scene.has_nontriangles)
         return {primary, Provider::Unavailable, FrameFallback::NonTriangleMediumTransport};
-    if (paths && scene.has_medium_interfaces && !request.software_primary)
+    if (paths && scene.has_medium_interfaces && !request.software_primary())
         return ray_ready ? ProviderChoice{primary, Provider::SoftwarePrimary, FrameFallback::MediumInterfacePrimary} : fallback(primary);
-    if (paths && scene.has_nontriangles && request.software_primary)
+    if (paths && scene.has_nontriangles && request.software_primary())
         return {primary, raster, FrameFallback::NonTriangleRasterPrimary};
-    if (request.software_primary && !ray_ready)
+    if (request.software_primary() && !ray_ready)
         return fallback(primary, paths ? Provider::Unavailable : Provider::CameraSurfaces);
     return unchanged(primary);
 }
@@ -155,11 +166,10 @@ void choose_providers(FramePlan& plan, FrameNeeds const& needs, FrameAvailabilit
     // The atlas layout is fixed before a frame is planned.
     plan.effective.ray_geometry_mode = availability.ray_geometry_mode;
     plan.effective.ray_build = availability.ray_build;
-    plan.effective.ray_build.asynchronous &= frame_allows_background_rays(requested);
-    plan.effective.temporal_antialiasing = !plan.integrates_paths() && requested.output == Output::Lighting &&
-                                           requested.indirect_debug == IndirectDebug::None && requested.temporal_antialiasing;
-    plan.effective.fsr_quality = 0U;
     auto const constraint = reconstruction_constraint(plan.requested, availability.perspective_camera);
+    plan.effective.temporal_antialiasing =
+        requested.temporal_antialiasing && (constraint == FrameFallback::None || constraint == FrameFallback::OrthographicUpscaling);
+    plan.effective.fsr_quality = 0U;
     if (plan.requested.fsr_quality) {
         auto const native = plan.effective.temporal_antialiasing ? Provider::TemporalLighting : Provider::SurfaceLighting;
         plan.reconstruction = {Provider::FsrUpscaling, Provider::Unavailable, constraint};
@@ -186,9 +196,13 @@ void choose_providers(FramePlan& plan, FrameNeeds const& needs, FrameAvailabilit
         }
     }
     plan.effective.frame_generation = requested.frame_generation && plan.generation_fallback == FrameFallback::None;
-    plan.primary = choose_primary(requested, availability, plan.integrates_paths(), ray_ready);
-    plan.effective.software_primary = plan.primary.effective == Provider::SoftwarePrimary;
-    plan.effective.visibility_buffer = plan.primary.effective == Provider::VisibilityBufferSurfaces;
+    if (requested.output != Output::ShadowMap) {
+        plan.primary = choose_primary(requested, availability, plan.integrates_paths(), ray_ready);
+    }
+    plan.effective.primary_visibility = plan.primary.effective == Provider::SoftwarePrimary ? scene::PrimaryVisibility::SoftwareRay
+                                        : plan.primary.effective == Provider::VisibilityBufferSurfaces
+                                            ? scene::PrimaryVisibility::VisibilityBuffer
+                                            : scene::PrimaryVisibility::Raster;
     if (needs.visibility) {
         if (traces_shadows(requested.technique) && !ray_ready) {
             plan.effective.technique = requested.technique == Technique::NearRaysFarMaps ? Technique::Filtered : Technique::Hard;
@@ -237,7 +251,8 @@ void choose_providers(FramePlan& plan, FrameNeeds const& needs, FrameAvailabilit
     if (needs.probes || screen) {
         bool const use_screen = screen && availability.screen_diffuse_supported;
         bool const enough_budget = scene::admits_probe_update(requested.indirect_ray_budget);
-        bool const use_probes = needs.probes && ray_ready && availability.probe_grid_valid && enough_budget;
+        bool const use_probes =
+            needs.probes && ray_ready && availability.probe_grid_valid && enough_budget && availability.probe_atlas_supported;
         auto const provider = [](bool surface, bool world) {
             if (surface && world) {
                 return Provider::ScreenThenProbesDiffuse;
@@ -247,9 +262,10 @@ void choose_providers(FramePlan& plan, FrameNeeds const& needs, FrameAvailabilit
         plan.diffuse = {provider(screen, needs.probes),
                         !use_probes && !needs.lighting ? Provider::Unavailable : provider(use_screen, use_probes)};
         if (needs.probes && !use_probes) {
-            plan.diffuse.fallback = !enough_budget ? FrameFallback::InsufficientProbeBudget
-                                    : !ray_ready   ? FrameFallback::RaySceneUnavailable
-                                                   : FrameFallback::InvalidProbeGrid;
+            plan.diffuse.fallback = !enough_budget                   ? FrameFallback::InsufficientProbeBudget
+                                    : !ray_ready                     ? FrameFallback::RaySceneUnavailable
+                                    : !availability.probe_grid_valid ? FrameFallback::InvalidProbeGrid
+                                                                     : FrameFallback::ProbeAtlasUnavailable;
         } else if (screen && !use_screen) {
             plan.diffuse.fallback = FrameFallback::ScreenDiffuseUnavailable;
         }
@@ -355,30 +371,23 @@ void describe_output(FramePlan& plan) {
 }
 
 void schedule_shadows(FramePlan& plan, FrameAvailability const& availability, bool directional_map, bool local_maps) {
-    plan.update_directional_shadow = directional_map && !availability.directional_shadow_cached;
-    plan.update_local_shadows = local_maps && !availability.local_shadows_cached;
-    if (!directional_map && !local_maps) {
-        return;
+    if (directional_map) {
+        schedule(plan, Stage::Shadow, Product::RasterScene, Product::DirectionalShadow);
+        resolve_cache(plan, Stage::Shadow);
     }
-
-    auto const writes = (plan.update_directional_shadow ? Product::DirectionalShadow : Product::None) |
-                        (plan.update_local_shadows ? Product::LocalShadows : Product::None);
-    auto       inputs = Product::RasterScene;
-    plan.effective.gpu_shadow_culling =
-        plan.requested.gpu_shadow_culling && availability.has_instances && availability.shadow_culling_supported;
-    if (plan.effective.gpu_shadow_culling && writes != Product::None) {
+    if (local_maps) {
+        schedule(plan, Stage::LocalShadows, Product::RasterScene, Product::LocalShadows);
+        resolve_cache(plan, Stage::LocalShadows);
+    }
+    plan.effective.gpu_shadow_culling = (plan.executes(Stage::Shadow) || plan.executes(Stage::LocalShadows)) &&
+                                        plan.requested.gpu_shadow_culling && availability.has_instances &&
+                                        availability.shadow_culling_supported;
+    if (plan.effective.gpu_shadow_culling) {
         schedule(plan, Stage::ShadowCulling, Product::RasterScene, Product::ShadowDraws);
-        inputs = inputs | Product::ShadowDraws;
-    }
-    if (directional_map)
-        schedule(plan, Stage::Shadow, inputs, Product::DirectionalShadow, plan.update_directional_shadow);
-    if (local_maps)
-        schedule(plan, Stage::LocalShadows, inputs, Product::LocalShadows, plan.update_local_shadows);
-    if (directional_map && availability.directional_shadow_cached) {
-        plan.published = plan.published | Product::DirectionalShadow;
-    }
-    if (local_maps && availability.local_shadows_cached) {
-        plan.published = plan.published | Product::LocalShadows;
+        for (auto stage : {Stage::Shadow, Stage::LocalShadows}) {
+            if (plan.executes(stage))
+                pass(plan, stage).reads = Product::RasterScene | Product::ShadowDraws;
+        }
     }
 }
 
@@ -388,7 +397,7 @@ Product schedule_coverage(FramePlan& plan, bool depth_prepass) {
     bool const culling = plan.effective.gpu_frustum_culling;
     auto const frustum_geometry = Product::RasterScene | (culling ? Product::VisibleInstances : Product::None);
     bool const prediction = plan.effective.depth_prediction != DepthPrediction::Off;
-    auto const coverage = Product::CameraDepth | (plan.effective.visibility_buffer ? Product::PrimitiveVisibility : Product::None);
+    auto const coverage = Product::CameraDepth | (plan.effective.visibility_buffer() ? Product::PrimitiveVisibility : Product::None);
     if (prediction)
         plan.published = plan.published | Product::PreviousDepthPyramid;
     if (culling) {
@@ -409,7 +418,7 @@ Product schedule_coverage(FramePlan& plan, bool depth_prepass) {
 void schedule_lighting(FramePlan& plan, FrameAvailability const& availability, Product geometry, bool scene_lighting, bool local_maps) {
     if (plan.uses_probes) {
         schedule(plan, Stage::Probes, Product::RasterScene | Product::RayScene, Product::ProbeAtlas);
-        plan.set_probes_cached(availability.probes_cached);
+        resolve_cache(plan, Stage::Probes);
     }
     if (plan.requested.output == Output::ProbeDiffuse) {
         schedule(plan, Stage::Lighting, geometry | Product::CameraDepth | Product::ProbeAtlas, Product::ProbeDiffuse);
@@ -423,7 +432,7 @@ void schedule_lighting(FramePlan& plan, FrameAvailability const& availability, P
     if (plan.executes(Stage::Visibility))
         inputs = inputs | Product::Visibility;
     if (plan.analytic_lighting_enabled() && plan.requested.light_trial == AnalyticLightTrial::ReceiverClusters &&
-        plan.effective.visibility_buffer && availability.receiver_lists_supported && !availability.has_nontriangles &&
+        plan.effective.visibility_buffer() && availability.receiver_lists_supported && !availability.has_nontriangles &&
         !availability.has_view_layers && plan.requested.output == Output::Lighting) {
         plan.effective.light_trial = AnalyticLightTrial::ReceiverClusters;
         schedule(plan, Stage::ReceiverLights, Product::CameraDepth | Product::GeometricNormals | Product::RasterScene,
@@ -484,7 +493,7 @@ FrameOptions frame_options(scene::RenderSettings const& settings) {
             .mesh_cluster_culling = settings.mesh_cluster_culling,
             .mesh_page_budget_kib = settings.mesh_paging_enabled ? settings.mesh_page_budget_kib : 0,
             .material_mip_upload_kib = settings.mip_streaming_enabled ? settings.material_mip_upload_kib : 0,
-            .visibility_buffer = settings.primary_visibility == scene::PrimaryVisibility::VisibilityBuffer,
+            .primary_visibility = settings.primary_visibility,
             .reference_samples = settings.path_sample_limit,
             .continuous_reference = settings.path_continuous,
             .reference_bounces = settings.path_max_bounces,
@@ -500,7 +509,6 @@ FrameOptions frame_options(scene::RenderSettings const& settings) {
             .probe_spacing = settings.probe_spacing,
             .probe_radius = settings.probe_radius,
             .probe_strength = settings.probe_strength,
-            .software_primary = settings.primary_visibility == scene::PrimaryVisibility::SoftwareRay,
             .path_transport = settings.lighting_transport == scene::LightingTransport::Path,
             .probe_updates_per_frame = settings.probe_updates_per_frame,
             .fsr_quality = fsr ? static_cast<unsigned>(settings.fsr_quality) : 0U,
@@ -535,40 +543,8 @@ FrameFallback reconstruction_constraint(FrameOptions const& requested, bool pers
     return perspective ? FrameFallback::None : FrameFallback::OrthographicUpscaling;
 }
 
-bool frame_needs_ray_scene(FrameOptions requested) {
-    if (requested.output == Output::Lighting) {
-        return requested.path_transport || requested.software_primary ||
-               scene::lighting_uses_rays(requested.allows_analytic_lighting() ? requested.technique : Technique::Off,
-                                         requested.diffuse_indirect,
-                                         requested.diffuse_view() ? scene::SpecularIndirect::Environment : requested.specular_indirect,
-                                         requested.environment_lighting && requested.ambient_occlusion && requested.ray_ambient_occlusion,
-                                         requested.indirect_work == scene::RenderQuality::Custom ? requested.indirect_ray_budget : 0U);
-    }
-    return frame_uses_path_transport(requested) || (requested.software_primary && requested.output != Output::ShadowMap) ||
-           uses_probes(requested) || (uses_visibility(requested) && traces_shadows(requested.technique)) ||
-           (uses_occlusion(requested) && requested.ray_ambient_occlusion &&
-            (requested.output == Output::Occlusion ||
-             (requested.environment_lighting && requested.diffuse_indirect != scene::DiffuseIndirect::Off))) ||
-           (uses_reflections(requested) && scene::traces_specular(requested.specular_indirect));
-}
-
 bool frame_uses_path_transport(FrameOptions const& requested) {
     return requested.output == Output::PathReference || (requested.output == Output::Lighting && requested.path_transport);
-}
-
-unsigned mip_upload_budget(FrameOptions const& frame) {
-    // Off-screen secondary hits and independent renders have no reliable
-    // camera demand. Keep their material products fully resident.
-    return frame.output == Output::Lighting && frame.indirect_debug == IndirectDebug::None && !frame_needs_ray_scene(frame)
-               ? frame.material_mip_upload_kib
-               : 0U;
-}
-
-bool frame_allows_background_rays(FrameOptions const& requested) {
-    // Interactive Final can show independent raster providers while secondary
-    // rays build. An explicit diagnostic or transport request needs exact coverage.
-    return requested.ray_build.asynchronous && requested.output == Output::Lighting && !requested.software_primary &&
-           !frame_uses_path_transport(requested) && frame_needs_ray_scene(requested);
 }
 
 FrameOptions resolve_work_limits(FrameOptions requested) {
@@ -608,9 +584,11 @@ FrameOptions resolve_work_limits(FrameOptions requested) {
     return requested;
 }
 
-FramePlan make_frame_plan(FrameOptions requested, FrameAvailability const& published) {
+namespace {
+FramePlan plan_passes(FrameOptions requested, FrameAvailability const& published) {
     auto      availability = published;
     FramePlan plan{};
+    plan.capabilities = published;
     plan.availability = availability;
     plan.requested = requested;
     requested = resolve_work_limits(requested);
@@ -636,8 +614,7 @@ FramePlan make_frame_plan(FrameOptions requested, FrameAvailability const& publi
         requested.visible_background = true;
         requested.transmission = true;
         requested.participating_media = true;
-        requested.software_primary = true;
-        requested.visibility_buffer = false;
+        requested.primary_visibility = scene::PrimaryVisibility::SoftwareRay;
         requested.path_transport = true;
         requested.reference_denoise = false;
         requested.temporal_antialiasing = false;
@@ -648,7 +625,6 @@ FramePlan make_frame_plan(FrameOptions requested, FrameAvailability const& publi
         requested.surface_emission = true;
     availability.has_medium_interfaces &= requested.participating_media;
     plan.effective = requested;
-    plan.effective.material_mip_upload_kib = availability.interactive_materials ? mip_upload_budget(requested) : 0U;
     auto const terms = transport_terms(requested);
     plan.transport = frame_uses_path_transport(requested) ? TransportPlan{.paths = terms} : TransportPlan{.surface = terms};
     plan.effective.path_transport = plan.integrates_paths();
@@ -708,18 +684,22 @@ FramePlan make_frame_plan(FrameOptions requested, FrameAvailability const& publi
         plan.published = plan.published | Product::RayScene;
     }
 
-    auto const output = requested.output;
-    bool const direct = plan.analytic_lighting_enabled();
-    if (!plan.integrates_paths() && uses_lighting(requested) && !direct)
-        plan.effective.technique = Technique::Off;
+    auto const       output = requested.output;
+    bool const       surface = plan.transport.surface != 0U;
+    bool const       raw_hits = output == Output::Reflections;
+    bool const       screen_source = raw_hits && requested.specular_indirect != scene::SpecularIndirect::RayTraced;
+    bool const       lighting = surface || screen_source;
     FrameNeeds const needs{
-        .lighting = plan.transport.surface != 0U || (output == Output::Reflections && uses_lighting(requested)),
-        .visibility = !plan.integrates_paths() && uses_visibility(requested) && (direct || output == Output::Visibility),
+        .lighting = lighting,
+        .visibility = output == Output::Visibility || (lighting && plan.analytic_lighting_enabled()),
         // Preserve the request for diagnostics even when path transport owns visibility.
-        .occlusion = uses_occlusion(requested),
-        .reflections = uses_reflections(requested),
-        .probes = uses_probes(requested),
+        .occlusion = output == Output::Occlusion || ((output == Output::Lighting || screen_source) && requested.ambient_occlusion),
+        .reflections = raw_hits || (surface && requested.has_reflections() && !requested.diffuse_view()),
+        .probes = output == Output::ProbeDiffuse || (lighting && requested.uses_probes()),
     };
+    if (lighting && !needs.visibility) {
+        plan.effective.technique = Technique::Off;
+    }
     choose_providers(plan, needs, availability, ray_ready);
     plan.effective.reproject_light_proposals =
         requested.reproject_light_proposals && plan.path_uses_surface() && plan.analytic_lighting_enabled() &&
@@ -743,21 +723,9 @@ FramePlan make_frame_plan(FrameOptions requested, FrameAvailability const& publi
     if (output != Output::ShadowMap && (!needs.visibility || !maps_shadows(plan.effective.technique))) {
         plan.effective.shadow_update_budget = 0;
     }
-    plan.effective.directional_shadow_pages =
-        requested.directional_shadow_pages && needs.visibility && maps_shadows(plan.effective.technique);
+    plan.effective.directional_shadow_pages = requested.directional_shadow_pages && needs.visibility &&
+                                              maps_shadows(plan.effective.technique) && availability.directional_pages_supported;
     plan.effective.paged_local_shadows |= plan.effective.shadow_update_budget != 0;
-    if (frame_needs_ray_scene(requested)) {
-        if (requested.ray_build.traversal != plan.effective.ray_build.traversal) {
-            plan.ray_layout_fallback = FrameFallback::PublishedRayLayout;
-        }
-        if (requested.ray_build.gpu_binary && !plan.effective.ray_build.gpu_binary) {
-            plan.ray_builder_fallback =
-                !scene::supports_gpu_build(plan.effective.ray_build.traversal) ? FrameFallback::UnsupportedGpuLayout
-                : !ray_ready ? (availability.ray_build_pending ? FrameFallback::RayBuildPending : FrameFallback::RaySceneUnavailable)
-                : availability.ray_scene == RaySceneStatus::Empty ? FrameFallback::None
-                                                                  : FrameFallback::CpuNodeBuild;
-        }
-    }
     plan.composite_radiance = plan.transport.surface != 0U &&
                               (plan.composite_reflections || plan.effective.uses_screen_diffuse() || plan.effective.temporal_antialiasing ||
                                plan.effective.fsr_quality != 0U || plan.effective.frame_generation || availability.has_view_layers);
@@ -807,6 +775,8 @@ FramePlan make_frame_plan(FrameOptions requested, FrameAvailability const& publi
     plan.effective.mesh_cluster_culling =
         plan.available() && availability.has_instances && uses_mesh_clusters(requested) && uses_mesh_clusters(plan.effective);
     if (!plan.available()) {
+        plan.uses_probes = false;
+        plan.effective.probe_updates_per_frame = 0U;
         plan.effective.gpu_frustum_culling = false;
         plan.effective.gpu_occlusion_culling = false;
         plan.effective.frame_generation = false;
@@ -816,17 +786,17 @@ FramePlan make_frame_plan(FrameOptions requested, FrameAvailability const& publi
 
     bool const integrating = plan.integrates_paths();
     bool const surfaces = (!integrating || plan.path_uses_surface() || requested.reference_denoise) && output != Output::ShadowMap;
-    plan.shared_surfaces = surfaces && (plan.effective.software_primary || plan.path_uses_surface());
+    plan.shared_surfaces = surfaces && (plan.effective.software_primary() || plan.path_uses_surface());
     plan.effective.gpu_occlusion_culling =
-        surfaces && !plan.effective.software_primary && availability.has_instances && requested.gpu_occlusion_culling;
-    bool const depth_prepass = surfaces && (plan.effective.visibility_buffer || plan.effective.gpu_occlusion_culling);
+        surfaces && !plan.effective.software_primary() && availability.has_instances && requested.gpu_occlusion_culling;
+    bool const depth_prepass = surfaces && (plan.effective.visibility_buffer() || plan.effective.gpu_occlusion_culling);
     // Retain the prepared depth-only PSO on admission failure. The camera
     // can still shade all surviving frustum draws against that prepass.
     plan.effective.gpu_occlusion_culling &= availability.depth_pyramid_supported;
     plan.effective.mesh_cluster_culling &= uses_mesh_clusters(plan.effective);
-    bool const culling = surfaces && !plan.effective.software_primary && availability.has_instances && requested.gpu_frustum_culling;
+    bool const culling = surfaces && !plan.effective.software_primary() && availability.has_instances && requested.gpu_frustum_culling;
     plan.effective.gpu_frustum_culling = culling;
-    if (culling && !integrating && plan.effective.gpu_occlusion_culling && plan.effective.visibility_buffer &&
+    if (culling && !integrating && plan.effective.gpu_occlusion_culling && plan.effective.visibility_buffer() &&
         !availability.has_nontriangles && !availability.has_view_layers) {
         plan.effective.depth_prediction = requested.depth_prediction;
     } else if (requested.depth_prediction != DepthPrediction::Off) {
@@ -845,8 +815,8 @@ FramePlan make_frame_plan(FrameOptions requested, FrameAvailability const& publi
     if (surfaces) {
         // A prepassed surface reads depth, including the native point/line tail.
         // Predicted coverage is provisional until the current-depth retest.
-        auto inputs = plan.effective.software_primary ? Product::RayScene | Product::RasterScene : geometry;
-        if (plan.effective.visibility_buffer)
+        auto inputs = plan.effective.software_primary() ? Product::RayScene | Product::RasterScene : geometry;
+        if (plan.effective.visibility_buffer())
             inputs = (availability.has_nontriangles ? geometry : Product::RasterScene) | Product::PrimitiveVisibility;
         schedule(plan, Stage::Surface, inputs | (depth_prepass ? Product::CameraDepth : Product::None),
                  (depth_prepass ? Product::None : Product::CameraDepth) | Product::SurfaceNormals | Product::GeometricNormals |
@@ -866,8 +836,8 @@ FramePlan make_frame_plan(FrameOptions requested, FrameAvailability const& publi
         schedule(plan, Stage::Occlusion, source | Product::CameraDepth, Product::Occlusion);
     }
     auto const shared_interaction = Product::SurfaceMaterial | Product::GeometricNormals | Product::SurfaceNormals;
-    auto const lighting_geometry = plan.effective.software_primary ? shared_interaction | Product::RayScene
-                                   : plan.effective.visibility_buffer
+    auto const lighting_geometry = plan.effective.software_primary() ? shared_interaction | Product::RayScene
+                                   : plan.effective.visibility_buffer()
                                        ? Product::PrimitiveVisibility | (availability.has_nontriangles ? geometry : Product::RasterScene)
                                        : geometry;
     schedule_lighting(plan, availability, lighting_geometry, needs.lighting, local_maps);
@@ -894,7 +864,7 @@ FramePlan make_frame_plan(FrameOptions requested, FrameAvailability const& publi
         study.entries = study.reduce_normals ? 0U : std::bit_floor(std::min(65536U, study.entries));
     }
     if (plan.output_product == Product::MaterialPreview) {
-        auto const source = plan.effective.software_primary ? shared_interaction | Product::RayScene : geometry;
+        auto const source = plan.effective.software_primary() ? shared_interaction | Product::RayScene : geometry;
         schedule(plan, Stage::Materials, source | Product::CameraDepth, Product::MaterialPreview);
     }
     if (integrating) {
@@ -902,7 +872,7 @@ FramePlan make_frame_plan(FrameOptions requested, FrameAvailability const& publi
                  Product::RayScene | Product::RasterScene |
                      (plan.path_uses_surface() ? shared_interaction | Product::CameraDepth : Product::None),
                  Product::ReferenceRadiance);
-        plan.set_reference_cached(availability.reference_saturated);
+        resolve_cache(plan, Stage::Reference);
         if (requested.reference_denoise) {
             schedule(plan, Stage::Denoise,
                      Product::ReferenceRadiance | Product::CameraDepth | Product::SurfaceNormals | Product::SurfaceId |
@@ -967,9 +937,8 @@ FramePlan make_frame_plan(FrameOptions requested, FrameAvailability const& publi
                 (consumer == Reflections && !scene::traces_specular(frame.specular_indirect)))
                 continue;
             input_pass.reads = input_pass.reads | Product::SkyRadiance;
-            schedule(plan, Stage::Atmosphere, Product::RasterScene, Product::SkyRadiance);
         }
-        set_cached(plan, Stage::Atmosphere, Product::SkyRadiance, availability.atmosphere_cached);
+        schedule_atmosphere(plan);
     }
     auto preview_inputs = plan.output_product;
     if (plan.effective.eye_adaptation) {
@@ -978,6 +947,78 @@ FramePlan make_frame_plan(FrameOptions requested, FrameAvailability const& publi
     }
     schedule(plan, Stage::Preview, preview_inputs,
              Product::DisplayImage | (plan.effective.frame_generation ? Product::PresentationLayers : Product::None));
+    return plan;
+}
+
+FrameAvailability publication_inputs(FrameOptions const& request, bool has_back_transmission) {
+    return {.ray_scene = RaySceneStatus::Populated,
+            .has_instances = true,
+            .has_local_shadow_views = true,
+            .fsr_available = true,
+            .presentation_inputs = true,
+            .ray_geometry_mode = request.ray_geometry_mode,
+            .ray_build = request.ray_build,
+            .wave_operations = true,
+            .interactive_materials = true,
+            .has_back_transmission = has_back_transmission};
+}
+
+FramePublication publication_for(FramePlan const& plan) {
+    auto const& request = plan.requested;
+    // Include reusable products. The next update must still have its inputs.
+    bool const rays =
+        std::ranges::any_of(plan.passes, [](FramePass const& stage) { return stage.required && includes(stage.reads, Product::RayScene); });
+    bool const interactive = request.output == Output::Lighting && request.indirect_debug == IndirectDebug::None;
+    return {.ray_scene = rays,
+            .defer_rays = rays && interactive && request.ray_build.asynchronous && !request.software_primary() && !plan.integrates_paths(),
+            .terrain_cell_proxies = plan.effective.terrain_cell_proxies,
+            .mip_upload_kib = interactive && !rays ? request.material_mip_upload_kib : 0U};
+}
+} // namespace
+
+FramePublication frame_publication(FrameOptions const& request, bool has_back_transmission) {
+    return publication_for(plan_passes(request, publication_inputs(request, has_back_transmission)));
+}
+
+ProjectRenderPlan::ProjectRenderPlan(scene::RenderSettings const& settings) {
+    auto const request = frame_options(settings);
+    final = make_frame_plan(request, publication_inputs(request, true));
+    publication = publication_for(final);
+}
+
+FramePlan make_frame_plan(FrameOptions request, FrameAvailability const& availability) {
+    auto plan = plan_passes(request, availability);
+    // Reuse the resolved graph whenever admission has not removed a possible
+    // consumer. For a degraded view, recover publication intent before fallback.
+    bool const complete = availability.ray_scene != RaySceneStatus::Unavailable && availability.probe_grid_valid &&
+                          availability.probe_atlas_supported && availability.screen_diffuse_supported &&
+                          availability.specular_response_supported;
+    bool const report_layout = request.ray_build.traversal != plan.effective.ray_build.traversal ||
+                               (request.ray_build.gpu_binary && !plan.effective.ray_build.gpu_binary);
+    bool const needs_publication =
+        report_layout || plan.effective.ray_build.asynchronous || (availability.interactive_materials && request.material_mip_upload_kib);
+    plan.effective.material_mip_upload_kib = 0;
+    if (!needs_publication) {
+        return plan;
+    }
+    auto const publication = complete ? publication_for(plan) : frame_publication(request, availability.has_back_transmission);
+    plan.effective.ray_build.asynchronous &= publication.defer_rays;
+    if (availability.interactive_materials) {
+        plan.effective.material_mip_upload_kib = publication.mip_upload_kib;
+    }
+    if (publication.ray_scene) {
+        if (request.ray_build.traversal != plan.effective.ray_build.traversal) {
+            plan.ray_layout_fallback = FrameFallback::PublishedRayLayout;
+        }
+        if (request.ray_build.gpu_binary && !plan.effective.ray_build.gpu_binary) {
+            plan.ray_builder_fallback =
+                !scene::supports_gpu_build(plan.effective.ray_build.traversal) ? FrameFallback::UnsupportedGpuLayout
+                : availability.ray_scene == RaySceneStatus::Unavailable
+                    ? (availability.ray_build_pending ? FrameFallback::RayBuildPending : FrameFallback::RaySceneUnavailable)
+                : availability.ray_scene == RaySceneStatus::Empty ? FrameFallback::None
+                                                                  : FrameFallback::CpuNodeBuild;
+        }
+    }
     return plan;
 }
 
@@ -1011,8 +1052,8 @@ FrameProduct FramePlan::checked_writes() const {
     // order here, after cache hits, recovery and phase scheduling are known.
     constexpr auto known = static_cast<Product>((1ULL << products.size()) - 1ULL);
     constexpr auto external = Product::RasterScene | Product::RayScene | Product::PreviousDepthPyramid;
-    constexpr auto cacheable =
-        Product::DirectionalShadow | Product::LocalShadows | Product::ProbeAtlas | Product::SkyRadiance | Product::ReferenceRadiance;
+    if (includes(published, Product::RayScene) && availability.ray_scene == RaySceneStatus::Unavailable)
+        throw std::logic_error("The published ray scene is unavailable.");
     auto ready = published;
     auto declared = external;
     auto writes = Product::None;
@@ -1029,8 +1070,8 @@ FrameProduct FramePlan::checked_writes() const {
             throw error("Frame products must be named and have a single producer.");
         declared = declared | entry.writes;
         if (!entry.execute) {
-            if (!includes(cacheable, entry.writes) || !includes(published, entry.writes))
-                throw error("Skipped frame producer has no retained product.");
+            if (retained_product(static_cast<Stage>(index), availability) != entry.writes || !includes(published, entry.writes))
+                throw error("Skipped frame producer has no valid retained product.");
             continue;
         }
         if (!includes(ready, entry.reads))
@@ -1040,10 +1081,17 @@ FrameProduct FramePlan::checked_writes() const {
         ready = ready | entry.writes;
         writes = writes | entry.writes;
     }
-    if (!includes(declared, published) || !includes(writes, Product::DisplayImage) ||
+    if (!includes(declared, published) || !includes(pass(Stage::Preview).writes, Product::DisplayImage) ||
         (available() && (output_product == Product::None || !includes(pass(Stage::Preview).reads, output_product))))
         throw std::logic_error("Frame publication or final display has no declared source.");
     return writes;
+}
+
+bool FramePassCursor::next(Stage stage) {
+    if (next_ != static_cast<unsigned>(stage) || next_ > stages.size())
+        throw std::logic_error("Frame recording diverged from the checked pass order.");
+    ++next_;
+    return stage != Stage::Count && plan_.executes(stage);
 }
 
 void FramePlan::disable_depth_prediction() {
@@ -1055,13 +1103,24 @@ void FramePlan::disable_depth_prediction() {
     schedule_coverage(*this, true);
 }
 
-void FramePlan::set_probes_cached(bool const cached) { set_cached(*this, Stage::Probes, Product::ProbeAtlas, cached); }
+void FramePlan::set_probes_cached(bool const cached) {
+    if (!pass(Stage::Probes).required)
+        return;
+    availability.probes_cached = cached;
+    resolve_cache(*this, Stage::Probes);
+    if (includes(pass(Stage::Probes).reads, Product::SkyRadiance))
+        schedule_atmosphere(*this);
+}
 
 void FramePlan::set_reference_cached(bool const cached, bool const phased) {
-    set_cached(*this, Stage::Reference, Product::ReferenceRadiance, cached);
     auto& reference = passes[static_cast<unsigned>(Stage::Reference)];
     if (!reference.required)
         return;
+    availability.reference_cached = cached;
+    reference.writes = Product::ReferenceRadiance;
+    resolve_cache(*this, Stage::Reference);
+    if (includes(reference.reads, Product::SkyRadiance))
+        schedule_atmosphere(*this);
     bool const resolve = phased && reference.execute;
     reference.writes = resolve ? Product::PathPhase : Product::ReferenceRadiance;
     passes[static_cast<unsigned>(Stage::PathResolve)] = {};
@@ -1077,8 +1136,8 @@ bool same_temporal_lighting_inputs(FrameOptions const& left, FrameOptions const&
            left.directional_shadow_pages == right.directional_shadow_pages &&
            (!filtered || left.shadow_filter_scale == right.shadow_filter_scale) &&
            (left.technique != Technique::NearRaysFarMaps || left.shadow_ray_distance_m == right.shadow_ray_distance_m) &&
-           left.software_primary == right.software_primary && left.visibility_buffer == right.visibility_buffer &&
-           left.secondary.reduce_normals == right.secondary.reduce_normals && left.ambient_occlusion == right.ambient_occlusion &&
+           left.primary_visibility == right.primary_visibility && left.secondary.reduce_normals == right.secondary.reduce_normals &&
+           left.ambient_occlusion == right.ambient_occlusion &&
            (!left.ambient_occlusion || (left.ray_ambient_occlusion == right.ray_ambient_occlusion && left.ao_radius == right.ao_radius &&
                                         left.ao_intensity == right.ao_intensity)) &&
            left.indirect_ray_budget == right.indirect_ray_budget && left.specular_indirect == right.specular_indirect &&
@@ -1170,8 +1229,6 @@ std::vector<FrameFallback> FramePlan::fallback_reasons() const {
     if (!available())
         return reasons;
 
-    if (requested.software_primary && requested.visibility_buffer && requested.output != Output::PathReference)
-        add(ConflictingPrimary);
     if (availability.has_nontriangles) {
         // The guide pass includes native point and line coverage even with a
         // software triangle primary. Secondary and visibility rays have no tail.
@@ -1204,14 +1261,18 @@ std::vector<FrameFallback> FramePlan::fallback_reasons() const {
     // fallback carries the probe reason in that case.
     if (diffuse.requested == Provider::ScreenThenProbesDiffuse && !effective.uses_screen_diffuse())
         add(ScreenDiffuseUnavailable);
+    if (requested.directional_shadow_pages && !availability.directional_pages_supported && pass(Stage::Visibility).required &&
+        pass(Stage::Shadow).required) {
+        add(DirectionalPagesUnavailable);
+    }
     if (availability.has_instances) {
         if (requested.output != Output::ShadowMap && requested.output != Output::PathReference) {
             if (requested.gpu_occlusion_culling && !effective.gpu_occlusion_culling)
-                add(effective.software_primary ? RasterCullingRequired : DepthPyramidUnavailable);
+                add(effective.software_primary() ? RasterCullingRequired : DepthPyramidUnavailable);
             if (requested.mesh_cluster_culling && !effective.mesh_cluster_culling)
                 add(MeshClustersUnavailable);
         }
-        if (requested.gpu_shadow_culling && !effective.gpu_shadow_culling && (update_directional_shadow || update_local_shadows))
+        if (requested.gpu_shadow_culling && !effective.gpu_shadow_culling && (executes(Stage::Shadow) || executes(Stage::LocalShadows)))
             add(ShadowCullingUnavailable);
         if (requested.wave_culling && !effective.wave_culling &&
             (executes(Stage::Culling) || executes(Stage::OcclusionCulling) || executes(Stage::ShadowCulling)))
@@ -1262,8 +1323,6 @@ std::wstring_view fallback_label(FrameFallback const fallback_reason) {
             return L"Screen diffuse inputs exceed the available memory budget";
         case FrameFallback::SpecularResponseUnavailable:
             return L"Specular response is unavailable, retaining the environment";
-        case FrameFallback::ConflictingPrimary:
-            return L"Only one primary visibility method is supported. Software rays take priority.";
         case FrameFallback::ReferenceSampling:
             return L"Path Reference evaluates every analytic light.";
         case FrameFallback::ReferenceDiagnostics:
@@ -1292,6 +1351,8 @@ std::wstring_view fallback_label(FrameFallback const fallback_reason) {
             return L"Camera occlusion culling has no depth pyramid. All surviving draws are retained.";
         case FrameFallback::ShadowCullingUnavailable:
             return L"GPU shadow culling is unavailable. Shadow maps use direct draws.";
+        case FrameFallback::DirectionalPagesUnavailable:
+            return L"Directional detail requires a shadow-casting sun and page storage. Using cascades only.";
         case FrameFallback::WaveCullingUnavailable:
             return L"Wave operations are unavailable. Culling uses the scalar path.";
         case FrameFallback::MeshClustersUnavailable:
@@ -1320,6 +1381,8 @@ std::wstring_view fallback_label(FrameFallback const fallback_reason) {
             return L"The published ray scene uses CPU-built nodes";
         case FrameFallback::InvalidProbeGrid:
             return L"Probe settings or scene bounds are invalid";
+        case FrameFallback::ProbeAtlasUnavailable:
+            return L"Probe atlas storage was not admitted";
     }
     return {};
 }

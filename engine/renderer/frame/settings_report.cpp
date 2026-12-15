@@ -108,8 +108,8 @@ std::string_view fallback_id(FrameFallback fallback) {
             return "screen_diffuse_unavailable";
         case FrameFallback::SpecularResponseUnavailable:
             return "specular_response_unavailable";
-        case FrameFallback::ConflictingPrimary:
-            return "conflicting_primary";
+        case FrameFallback::ProbeAtlasUnavailable:
+            return "probe_atlas_unavailable";
         case FrameFallback::PathOwnsLighting:
             return "path_owns_lighting";
         case FrameFallback::ReferenceSampling:
@@ -138,6 +138,8 @@ std::string_view fallback_id(FrameFallback fallback) {
             return "depth_pyramid_unavailable";
         case FrameFallback::ShadowCullingUnavailable:
             return "shadow_culling_unavailable";
+        case FrameFallback::DirectionalPagesUnavailable:
+            return "directional_pages_unavailable";
         case FrameFallback::WaveCullingUnavailable:
             return "wave_culling_unavailable";
         case FrameFallback::MeshClustersUnavailable:
@@ -226,7 +228,69 @@ Json provider_record(ProviderChoice const& provider) {
             {"fallback", id(fallback_id(provider.fallback))}};
 }
 
-std::string frame_settings(FrameOptions const& frame, FramePlan const* resolved) {
+Json ray_settings(scene::RayGeometryMode geometry, scene::RayBuildSettings const& build) {
+    return {{"ray_geometry_mode", ray_geometry_id(geometry)},
+            {"ray_build_method", scene::ray_build_names.at(static_cast<unsigned>(build.build))},
+            {"ray_instance_builder", scene::ray_build_names.at(static_cast<unsigned>(build.instance_build))},
+            {"ray_instance_rebuild_enabled", build.instance_rebuild_percent != 0},
+            {"ray_instance_rebuild_percent", build.instance_rebuild_percent},
+            {"split_ray_triangles", build.split_triangles},
+            {"gpu_binary_bvh", build.gpu_binary},
+            {"ray_traversal", scene::ray_traversal_names.at(static_cast<unsigned>(build.traversal))},
+            {"async_software_blas", build.asynchronous}};
+}
+
+void report_capabilities(FrameSettingsReport& report, FramePlan const& plan) {
+    // Keep unavailable resources distinct from a supported allocation that
+    // was denied this frame. Cache hits are recorded on individual passes.
+    auto const& inputs = plan.capabilities;
+    auto        resources = Json::object();
+    auto        denied = Json::array();
+    auto const  resource = [&](char const* name, bool FrameAvailability::* supported) {
+        resources[name] = inputs.*supported;
+        if (inputs.*supported && !(plan.availability.*supported)) {
+            denied.push_back(name);
+        }
+    };
+    resource("shadow_culling", &FrameAvailability::shadow_culling_supported);
+    resource("directional_pages", &FrameAvailability::directional_pages_supported);
+    resource("depth_pyramid", &FrameAvailability::depth_pyramid_supported);
+    resource("screen_diffuse", &FrameAvailability::screen_diffuse_supported);
+    resource("specular_response", &FrameAvailability::specular_response_supported);
+    resource("receiver_lists", &FrameAvailability::receiver_lists_supported);
+    resource("secondary", &FrameAvailability::secondary_supported);
+    resource("probe_atlas", &FrameAvailability::probe_atlas_supported);
+    report.denied_resources = denied.dump();
+    report.capabilities =
+        Json{{"resources", std::move(resources)},
+             {"wave_operations", inputs.wave_operations},
+             {"fsr_available", inputs.fsr_available},
+             {"presentation_supported", plan.requested.presentation_supported},
+             {"presentation_inputs", inputs.presentation_inputs},
+             {"interactive_materials", inputs.interactive_materials},
+             {"perspective_camera", inputs.perspective_camera},
+             {"ray_scene", inputs.ray_scene == RaySceneStatus::Unavailable ? "unavailable"
+                           : inputs.ray_scene == RaySceneStatus::Empty     ? "empty"
+                                                                           : "populated"},
+             {"ray_layout",
+              inputs.ray_scene == RaySceneStatus::Unavailable ? Json(nullptr) : ray_settings(inputs.ray_geometry_mode, inputs.ray_build)},
+             {"ray_build_pending", inputs.ray_build_pending},
+             {"ray_counters", inputs.ray_counters},
+             {"has_instances", inputs.has_instances},
+             {"has_local_shadow_views", inputs.has_local_shadow_views},
+             {"has_view_layers", inputs.has_view_layers},
+             {"has_nontriangles", inputs.has_nontriangles},
+             {"has_medium_interfaces", inputs.has_medium_interfaces},
+             {"has_complex_path_transport", inputs.has_complex_path_transport},
+             {"has_thin_path_transport", inputs.has_thin_path_transport},
+             {"has_back_transmission", inputs.has_back_transmission},
+             {"has_explicit_optical_interfaces", inputs.has_explicit_optical_interfaces},
+             {"has_unsupported_reflection_lobes", inputs.has_unsupported_reflection_lobes},
+             {"procedural_sky", inputs.procedural_sky}}
+            .dump();
+}
+
+Json frame_settings(FrameOptions const& frame, FramePlan const* resolved) {
     // Composable choices also encode lobe eligibility in path uniforms. Report
     // the integrator as the effective estimator instead of those placeholders.
     bool const              paths = resolved && resolved->integrates_paths();
@@ -238,95 +302,102 @@ std::string frame_settings(FrameOptions const& frame, FramePlan const* resolved)
     std::wstring_view const output = outputs.at(index(frame.output)).file_stem;
     // Camera clipping and particle extraction are consumed before frame
     // planning. They stay in the authored record and the evaluated camera/scene.
-    Json settings{{"output", std::string(output.begin(), output.end())},
-                  {"primary_visibility", frame.software_primary    ? "software_ray"
-                                         : frame.visibility_buffer ? "visibility_buffer"
-                                                                   : "raster"},
-                  {"lighting_transport", frame.path_transport ? "path" : "composable"},
-                  {"shadows_enabled", shadows},
-                  {"shadow_method", scene::shadow_method_names.at(index(frame.technique))},
-                  {"ao_enabled", ao},
-                  {"ao_method", ao ? frame.ray_ambient_occlusion ? "ray_traced" : "screen_space" : "off"},
-                  {"diffuse_indirect_enabled", diffuse},
-                  {"diffuse_indirect", paths && diffuse ? "path" : scene::diffuse_indirect_names.at(index(frame.diffuse_indirect))},
-                  {"specular_indirect_enabled", specular},
-                  {"specular_indirect", paths && specular ? "path" : scene::specular_indirect_names.at(index(frame.specular_indirect))},
-                  {"reconstruction_enabled", frame.fsr_quality != 0 || frame.temporal_antialiasing},
-                  {"reconstruction_method", frame.fsr_quality             ? "fsr"
-                                            : frame.temporal_antialiasing ? "taa"
-                                                                          : "off"},
-                  {"surface_emission", frame.surface_emission},
-                  {"direct_diffuse", frame.direct_diffuse},
-                  {"direct_specular", frame.direct_specular},
-                  {"environment_lighting", frame.environment_lighting},
-                  {"visible_background", frame.visible_background},
-                  {"transmission", frame.transmission},
-                  {"participating_media", frame.participating_media},
-                  {"exposure_ev", frame.exposure_ev},
-                  {"eye_adaptation", frame.eye_adaptation},
-                  {"light_half_life_s", frame.light_half_life_s},
-                  {"dark_half_life_s", frame.dark_half_life_s},
-                  {"low_light_desaturation", frame.low_light_desaturation},
-                  {"ao_radius_m", frame.ao_radius},
-                  {"ao_intensity", frame.ao_intensity},
-                  {"reflection_range_m", frame.reflection_range},
-                  {"shadow_filter_scale", frame.shadow_filter_scale},
-                  {"shadow_ray_distance_m", frame.shadow_ray_distance_m},
-                  {"paged_local_shadows", frame.paged_local_shadows},
-                  {"gpu_frustum_culling", frame.gpu_frustum_culling},
-                  {"gpu_occlusion_culling", frame.gpu_occlusion_culling},
-                  {"gpu_shadow_culling", frame.gpu_shadow_culling},
-                  {"wave_culling", frame.wave_culling},
-                  {"static_mesh_lod_enabled", frame.static_mesh_lod_error_pixels > 0},
-                  {"static_mesh_lod_error_pixels", frame.static_mesh_lod_error_pixels},
-                  {"terrain_cell_proxies", frame.terrain_cell_proxies},
-                  {"mesh_cluster_culling", frame.mesh_cluster_culling},
-                  {"mesh_paging_enabled", frame.mesh_page_budget_kib > 0},
-                  {"mesh_page_budget_kib", frame.mesh_page_budget_kib},
-                  {"mip_streaming_enabled", frame.material_mip_upload_kib > 0},
-                  {"material_mip_upload_kib", frame.material_mip_upload_kib},
-                  {"path_sample_limit", frame.reference_samples},
-                  {"path_continuous", frame.continuous_reference},
-                  {"path_max_bounces", frame.reference_bounces},
-                  {"path_samples_per_frame", frame.reference_samples_per_frame},
-                  {"path_denoise", frame.reference_denoise},
-                  {"mesh_light_sampling", frame.mesh_light_sampling},
-                  {"spectral_absorption", frame.spectral_absorption},
-                  {"direct_light_sampling", scene::direct_light_sampling_names.at(static_cast<unsigned>(frame.direct_light_sampling))},
-                  {"ssil_radius_m", frame.ssil_radius},
-                  {"ssil_strength", frame.ssil_strength},
-                  {"probe_spacing_m", frame.probe_spacing},
-                  {"probe_radius_m", frame.probe_radius},
-                  {"probe_strength", frame.probe_strength},
-                  {"probe_updates_per_frame", frame.probe_updates_per_frame},
-                  {"fsr_fallback", frame.fsr_quality && frame.temporal_antialiasing ? "taa" : "none"},
-                  {"fsr_quality", frame.fsr_quality > 0 && frame.fsr_quality <= scene::fsr_quality_names.size()
-                                      ? Json(scene::fsr_quality_names.at(frame.fsr_quality - 1))
-                                      : Json(nullptr)},
-                  {"fsr_sharpening_enabled", frame.fsr_quality && frame.fsr_sharpness > 0},
-                  {"fsr_sharpness", frame.fsr_sharpness},
-                  {"frame_generation", frame.frame_generation},
-                  {"path_adaptive_budget", frame.path_phase_target_ms > 0},
-                  {"path_phase_target_ms", frame.path_phase_target_ms},
-                  {"geometry_detail", scene::render_quality_names.at(static_cast<unsigned>(frame.geometry_detail))},
-                  {"shadow_updates", scene::render_quality_names.at(static_cast<unsigned>(frame.shadow_updates))},
-                  {"indirect_work", scene::render_quality_names.at(static_cast<unsigned>(frame.indirect_work))},
-                  {"shadow_update_budget", frame.shadow_update_budget},
-                  {"indirect_ray_budget", frame.indirect_ray_budget},
-                  {"directional_shadow_pages", frame.directional_shadow_pages},
-                  {"descriptor_binding", frame.descriptor_binding == scene::DescriptorBinding::Bounded ? "bounded" : "automatic"},
-                  {"ray_geometry_mode", ray_geometry_id(frame.ray_geometry_mode)},
-                  {"ray_build_method", scene::ray_build_names.at(static_cast<unsigned>(frame.ray_build.build))},
-                  {"ray_instance_builder", scene::ray_build_names.at(static_cast<unsigned>(frame.ray_build.instance_build))},
-                  {"ray_instance_rebuild_enabled", frame.ray_build.instance_rebuild_percent != 0},
-                  {"ray_instance_rebuild_percent", frame.ray_build.instance_rebuild_percent},
-                  {"split_ray_triangles", frame.ray_build.split_triangles},
-                  {"gpu_binary_bvh", frame.ray_build.gpu_binary},
-                  {"ray_traversal", scene::ray_traversal_names.at(static_cast<unsigned>(frame.ray_build.traversal))},
-                  {"async_software_blas", frame.ray_build.asynchronous}};
+    static constexpr std::array prediction_names{"off", "enabled", "measure"};
+    static constexpr std::array light_trials{"none", "receiver_clusters", "uniform_all_hits", "world_all_hits"};
+    Json                        settings{
+        {"output", std::string(output.begin(), output.end())},
+        {"indirect_view", indirect_view_names.at(index(frame.indirect_debug))},
+        {"shadow_receiver",
+         frame.shadow_receiver
+             ? Json{{"x", frame.shadow_receiver->x}, {"y", frame.shadow_receiver->y}, {"light", frame.shadow_receiver->light}}
+             : Json(nullptr)},
+        {"depth_prediction", prediction_names.at(index(frame.depth_prediction))},
+        {"light_trial", light_trials.at(index(frame.light_trial))},
+        {"secondary_trial",
+         {{"entries", frame.secondary.entries}, {"measure", frame.secondary.measure}, {"reduce_normals", frame.secondary.reduce_normals}}},
+        {"reproject_light_proposals", frame.reproject_light_proposals},
+        {"adaptive_reflections", frame.adaptive_reflections},
+        {"reflection_allocation_mask", frame.reflection_allocation_mask},
+        {"primary_visibility", frame.software_primary()    ? "software_ray"
+                               : frame.visibility_buffer() ? "visibility_buffer"
+                                                           : "raster"},
+        {"lighting_transport", frame.path_transport ? "path" : "composable"},
+        {"shadows_enabled", shadows},
+        {"shadow_method", scene::shadow_method_names.at(index(frame.technique))},
+        {"ao_enabled", ao},
+        {"ao_method", ao ? frame.ray_ambient_occlusion ? "ray_traced" : "screen_space" : "off"},
+        {"diffuse_indirect_enabled", diffuse},
+        {"diffuse_indirect", paths && diffuse ? "path" : scene::diffuse_indirect_names.at(index(frame.diffuse_indirect))},
+        {"specular_indirect_enabled", specular},
+        {"specular_indirect", paths && specular ? "path" : scene::specular_indirect_names.at(index(frame.specular_indirect))},
+        {"reconstruction_enabled", frame.fsr_quality != 0 || frame.temporal_antialiasing},
+        {"reconstruction_method", frame.fsr_quality             ? "fsr"
+                                  : frame.temporal_antialiasing ? "taa"
+                                                                : "off"},
+        {"surface_emission", frame.surface_emission},
+        {"direct_diffuse", frame.direct_diffuse},
+        {"direct_specular", frame.direct_specular},
+        {"environment_lighting", frame.environment_lighting},
+        {"visible_background", frame.visible_background},
+        {"transmission", frame.transmission},
+        {"participating_media", frame.participating_media},
+        {"exposure_ev", frame.exposure_ev},
+        {"eye_adaptation", frame.eye_adaptation},
+        {"light_half_life_s", frame.light_half_life_s},
+        {"dark_half_life_s", frame.dark_half_life_s},
+        {"low_light_desaturation", frame.low_light_desaturation},
+        {"ao_radius_m", frame.ao_radius},
+        {"ao_intensity", frame.ao_intensity},
+        {"reflection_range_m", frame.reflection_range},
+        {"shadow_filter_scale", frame.shadow_filter_scale},
+        {"shadow_ray_distance_m", frame.shadow_ray_distance_m},
+        {"paged_local_shadows", frame.paged_local_shadows},
+        {"gpu_frustum_culling", frame.gpu_frustum_culling},
+        {"gpu_occlusion_culling", frame.gpu_occlusion_culling},
+        {"gpu_shadow_culling", frame.gpu_shadow_culling},
+        {"wave_culling", frame.wave_culling},
+        {"static_mesh_lod_enabled", frame.static_mesh_lod_error_pixels > 0},
+        {"static_mesh_lod_error_pixels", frame.static_mesh_lod_error_pixels},
+        {"terrain_cell_proxies", frame.terrain_cell_proxies},
+        {"mesh_cluster_culling", frame.mesh_cluster_culling},
+        {"mesh_paging_enabled", frame.mesh_page_budget_kib > 0},
+        {"mesh_page_budget_kib", frame.mesh_page_budget_kib},
+        {"mip_streaming_enabled", frame.material_mip_upload_kib > 0},
+        {"material_mip_upload_kib", frame.material_mip_upload_kib},
+        {"path_sample_limit", frame.reference_samples},
+        {"path_continuous", frame.continuous_reference},
+        {"path_max_bounces", frame.reference_bounces},
+        {"path_samples_per_frame", frame.reference_samples_per_frame},
+        {"path_denoise", frame.reference_denoise},
+        {"mesh_light_sampling", frame.mesh_light_sampling},
+        {"spectral_absorption", frame.spectral_absorption},
+        {"direct_light_sampling", scene::direct_light_sampling_names.at(static_cast<unsigned>(frame.direct_light_sampling))},
+        {"ssil_radius_m", frame.ssil_radius},
+        {"ssil_strength", frame.ssil_strength},
+        {"probe_spacing_m", frame.probe_spacing},
+        {"probe_radius_m", frame.probe_radius},
+        {"probe_strength", frame.probe_strength},
+        {"probe_updates_per_frame", frame.probe_updates_per_frame},
+        {"fsr_fallback", frame.fsr_quality && frame.temporal_antialiasing ? "taa" : "none"},
+        {"fsr_quality", frame.fsr_quality > 0 && frame.fsr_quality <= scene::fsr_quality_names.size()
+                            ? Json(scene::fsr_quality_names.at(frame.fsr_quality - 1))
+                            : Json(nullptr)},
+        {"fsr_sharpening_enabled", frame.fsr_quality && frame.fsr_sharpness > 0},
+        {"fsr_sharpness", frame.fsr_sharpness},
+        {"frame_generation", frame.frame_generation},
+        {"path_adaptive_budget", frame.path_phase_target_ms > 0},
+        {"path_phase_target_ms", frame.path_phase_target_ms},
+        {"geometry_detail", scene::render_quality_names.at(static_cast<unsigned>(frame.geometry_detail))},
+        {"shadow_updates", scene::render_quality_names.at(static_cast<unsigned>(frame.shadow_updates))},
+        {"indirect_work", scene::render_quality_names.at(static_cast<unsigned>(frame.indirect_work))},
+        {"shadow_update_budget", frame.shadow_update_budget},
+        {"indirect_ray_budget", frame.indirect_ray_budget},
+        {"directional_shadow_pages", frame.directional_shadow_pages},
+        {"descriptor_binding", frame.descriptor_binding == scene::DescriptorBinding::Bounded ? "bounded" : "automatic"}};
+    settings.update(ray_settings(frame.ray_geometry_mode, frame.ray_build));
     if (resolved) {
         if (!resolved->available())
-            return "null";
+            return nullptr;
         if (!resolved->transport.surface && !paths)
             settings["lighting_transport"] = nullptr;
         if (!resolved->pass(Stage::Surface).required && !paths)
@@ -356,25 +427,38 @@ std::string frame_settings(FrameOptions const& frame, FramePlan const* resolved)
                              "direct_light_sampling"})
                 settings[key] = nullptr;
     }
-    return settings.dump();
+    return settings;
 }
 
 } // namespace
 
 FrameSettingsReport settings_report(FramePlan const& plan) {
     FrameSettingsReport report;
+    auto const          requested = frame_settings(plan.requested, nullptr);
     if (auto const& authored = plan.requested.intent) {
         report.authored = scene::encode_render_settings(*authored);
+        // Compare projected values so disabled or retained choices are never
+        // mistaken for host overrides. Admission cannot change this delta.
+        ProjectRenderPlan const project(*authored);
+        auto const              baseline = frame_settings(project.final.requested, nullptr);
+        auto                    overrides = Json::object();
+        for (auto const& [key, value] : requested.items()) {
+            if (value != baseline.at(key)) {
+                overrides[key] = value;
+            }
+        }
+        report.view_overrides = overrides.dump();
         auto inactive = Json::object();
         for (auto const& definition : scene::render_setting_schema()) {
-            auto const reason = scene::render_setting_inactive_reason(*authored, definition.key);
+            auto const reason = project.inactive_reason(definition.key);
             if (!reason.empty())
                 inactive[definition.key] = reason;
         }
         report.inactive = inactive.dump();
     }
-    report.requested = frame_settings(plan.requested, nullptr);
-    report.effective = frame_settings(plan.effective, &plan);
+    report.requested = requested.dump();
+    report_capabilities(report, plan);
+    report.effective = frame_settings(plan.effective, &plan).dump();
     report.providers = Json{{"output", provider_record(plan.output_producer)},
                             {"visibility", provider_record(plan.visibility)},
                             {"occlusion", provider_record(plan.occlusion)},

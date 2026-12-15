@@ -17,9 +17,6 @@
 
 namespace tajs::capture {
 
-inline constexpr std::array<std::string_view, 5> indirect_view_names{"none", "diffuse-weights", "diffuse-radiance", "specular-weights",
-                                                                     "specular-radiance"};
-
 struct CaptureOptions {
     std::filesystem::path                          input;
     std::filesystem::path                          capture_directory;

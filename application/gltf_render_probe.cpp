@@ -141,7 +141,7 @@ int tajs::application::run_gltf_render_probe(int argc, wchar_t** argv) {
                 phase = "upload";
                 state("sample", "upload", key);
                 auto const upload_start = Clock::now();
-                auto const uploads = viewer.set_world(std::move(world), mode == "path");
+                auto const uploads = viewer.set_capture_world(std::move(world), {&frame, 1});
                 viewer.reset_surface_history();
                 result["upload_seconds"] = seconds(upload_start);
                 phase = "draw";

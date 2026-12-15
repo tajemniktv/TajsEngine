@@ -227,7 +227,8 @@ void verify_modes(graphics::Device& device, std::filesystem::path const& assets)
     for (bool const visbuffer : {false, true}) {
         for (bool const frustum : {false, true}) {
             auto options = reference;
-            options.visibility_buffer = visbuffer;
+            options.primary_visibility =
+                visbuffer ? tajs::scene::PrimaryVisibility::VisibilityBuffer : tajs::scene::PrimaryVisibility::Raster;
             options.gpu_frustum_culling = frustum;
             options.gpu_occlusion_culling = true;
             options.wave_culling = false;
@@ -270,13 +271,13 @@ void verify_modes(graphics::Device& device, std::filesystem::path const& assets)
     world.sections = {hidden, sheet};
     publish();
     auto options = reference;
-    options.visibility_buffer = true;
+    options.primary_visibility = tajs::scene::PrimaryVisibility::VisibilityBuffer;
     options.gpu_frustum_culling = true;
     options.gpu_occlusion_culling = true;
     // Forward shading consumes the second cull's actual survivors. The
     // visibility buffer can still resolve IDs from the earlier depth pass.
     auto forward = options;
-    forward.visibility_buffer = false;
+    forward.primary_visibility = tajs::scene::PrimaryVisibility::Raster;
     direct.draw(world.camera, reference);
     tested.draw(world.camera, forward);
     compare_ids(direct, tested);
@@ -434,16 +435,16 @@ void verify_modes(graphics::Device& device, std::filesystem::path const& assets)
     options.output = renderer::Output::Lighting;
     tested.draw(world.camera, options);
     require_terrain_color();
-    options.software_primary = true;
+    options.primary_visibility = tajs::scene::PrimaryVisibility::SoftwareRay;
     tested.draw(world.camera, options);
     require_terrain_color();
-    options.software_primary = false;
+    options.primary_visibility = tajs::scene::PrimaryVisibility::Raster;
     options.path_transport = true;
     options.reference_samples = 1U;
     options.reference_bounces = 1U;
     tested.draw(world.camera, options);
     require_terrain_color();
-    options.software_primary = true;
+    options.primary_visibility = tajs::scene::PrimaryVisibility::SoftwareRay;
     tested.draw(world.camera, options);
     require_terrain_color(false);
 
@@ -478,7 +479,7 @@ void verify_modes(graphics::Device& device, std::filesystem::path const& assets)
     }
 
     options = reference;
-    options.visibility_buffer = true;
+    options.primary_visibility = tajs::scene::PrimaryVisibility::VisibilityBuffer;
     options.gpu_occlusion_culling = true;
     world.sections.clear();
     publish();
@@ -518,7 +519,7 @@ TEST(RendererVisibilityPipelineGpu, PreviousDepthRecoversNewCoverage) {
     world.lights = {point};
     world.sections = {hidden, door, caster};
     FrameOptions reference{.technique = Technique::Hard, .ambient_occlusion = false};
-    reference.visibility_buffer = true;
+    reference.primary_visibility = tajs::scene::PrimaryVisibility::VisibilityBuffer;
     reference.gpu_frustum_culling = false;
     reference.gpu_shadow_culling = false;
     auto compare = [&](bool expect_prediction) {
@@ -675,7 +676,8 @@ TEST(RendererVisibilityPipelineGpu, PreviousDepthCompleteFrameCost) {
         world.sections.push_back(panel);
     }
     FrameOptions base{.technique = Technique::Off, .ambient_occlusion = false};
-    base.visibility_buffer = base.mesh_cluster_culling = base.gpu_frustum_culling = base.gpu_occlusion_culling = true;
+    base.primary_visibility = tajs::scene::PrimaryVisibility::VisibilityBuffer;
+    base.mesh_cluster_culling = base.gpu_frustum_culling = base.gpu_occlusion_culling = true;
     auto experiment = base;
     experiment.depth_prediction = DepthPrediction::Enabled;
     struct Scene {

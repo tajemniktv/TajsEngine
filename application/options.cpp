@@ -313,7 +313,7 @@ Options parse_options(int argc, wchar_t** argv) {
                 }
                 capture.shadow_receiver = parse_shadow_receiver(value);
             } else if (flag == L"--indirect-view") {
-                auto const& names = tajs::capture::indirect_view_names;
+                auto const& names = tajs::renderer::indirect_view_names;
                 auto const  it = std::ranges::find(names, editor::utf8(value));
                 if (it == names.end() || it == names.begin() || capture.indirect_debug != IndirectDebug::None) {
                     throw std::invalid_argument(

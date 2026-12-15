@@ -41,6 +41,8 @@ void run(const std::filesystem::path& assets_dir, graphics::ValidationMode valid
 
     auto const         resources = std::make_shared<renderer::RenderResources>(device);
     renderer::Renderer viewer(device, assets_dir, resources);
+    using graphics::MemorySubsystem;
+    auto const fixed = device.gpu_memory_snapshot();
     viewer.resize(128, 96);
     renderer::FrameOptions frame;
     frame.output = renderer::Output::BaseColor;
@@ -173,10 +175,21 @@ void run(const std::filesystem::path& assets_dir, graphics::ValidationMode valid
         require(device.try_begin_frame(), "The last free slot must remain available.");
         device.submit(false);
         require(!device.try_begin_frame(), "A saturated command ring must report backpressure without waiting.");
+        auto const live = device.gpu_memory_snapshot();
         viewer.resize(80, 60);
         require(!viewer.preview_texture().resource, "Resize must invalidate the published preview view.");
-        require(device.upload_staging_stats().deferred_resources >= 13,
-                "Resize must retire the old frame products and path history after in-flight composition.");
+        // Track the actual products of this view, including both progressive
+        // history slots. Reference does not allocate unused raster attachments.
+        auto const queued = device.gpu_memory_snapshot();
+        for (auto owner : {MemorySubsystem::FrameTargets, MemorySubsystem::Reconstruction}) {
+            auto const& base = fixed.subsystem(owner);
+            auto const& active = live.subsystem(owner);
+            auto const& retiring = queued.subsystem(owner);
+            EXPECT_GT(active.allocated_bytes, base.allocated_bytes);
+            EXPECT_EQ(active.pending_retirement_bytes, 0U);
+            EXPECT_EQ(retiring.pending_retirement_bytes, active.allocated_bytes - base.allocated_bytes);
+            EXPECT_GE(retiring.live_allocations, active.live_allocations);
+        }
     });
     const auto cropped = device.read_rgba(*copied.Get(), D3D12_RESOURCE_STATE_COPY_DEST);
     const auto triangle_pixel = (4 * 48 + 4) * 4;
@@ -184,7 +197,11 @@ void run(const std::filesystem::path& assets_dir, graphics::ValidationMode valid
                 cropped[triangle_pixel + 2] == 0 && cropped[triangle_pixel + 3] == 255,
             "A composition-only list must be able to consume the previous preview across resize.");
     require(device.submission_complete(scene_submission), "Readback must observe completion of previously queued scene work.");
+    // Preparing the next submission collects resources whose fences have completed.
     viewer.draw(cornell.camera, frame);
+    auto const retired = device.gpu_memory_snapshot();
+    EXPECT_EQ(retired.subsystem(MemorySubsystem::FrameTargets).pending_retirement_bytes, 0U);
+    EXPECT_EQ(retired.subsystem(MemorySubsystem::Reconstruction).pending_retirement_bytes, 0U);
     const auto resized = viewer.preview_texture();
     require(resized.resource && resized.width == 80 && resized.height == 60 && viewer.path_samples() == 1,
             "The resized target must be independently republished with fresh accumulation.");

@@ -7,6 +7,7 @@
 #include "engine/platform/native_file_transaction.h"
 #include "engine/project/native_project.h"
 #include "engine/renderer/frame/frame_pipelines.h"
+#include "engine/renderer/frame/frame_plan.h"
 #include "engine/renderer/geometry/render_resources.h"
 #include "engine/runtime/play_preview.h"
 
@@ -91,7 +92,7 @@ int wmain(int const argc, wchar_t** argv) {
     try {
         tajs::assets::initialize_derived_data_preferences();
         auto const                 opened = tajs::scene::open_scene(options.project);
-        tajs::runtime::PlaySession session(opened.document, opened.assets, opened.render_settings);
+        tajs::runtime::PlaySession session(opened.document, opened.assets, tajs::renderer::render_extraction(opened.render_settings));
         tajs::graphics::Device     device(options.validation);
         auto const                 resources =
             std::make_shared<tajs::renderer::RenderResources>(device, std::make_shared<tajs::renderer::FramePipelineWorker>());

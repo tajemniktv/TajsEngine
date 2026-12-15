@@ -65,6 +65,7 @@ public:
     DirectX::XMFLOAT4 const& direction_to_light() const { return direction_to_light_; }
     bool directional_ready() const { return directional_ready_ && cascades_.ready() && !interrupted_->load(); }
     bool local_ready() const { return local_ready_ && !interrupted_->load(); }
+    bool has_shadow_casting_sun() const { return sun_enabled_; }
     bool has_local_views() const { return !local_shadows_.matrices().empty(); }
 
     bool tracks_local_pages() const { return !dirty_pages_.empty(); }

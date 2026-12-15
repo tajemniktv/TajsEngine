@@ -213,7 +213,7 @@ int wmain(int argc, wchar_t** argv) {
                 tajs::renderer::Renderer renderer(*device, options.assets, {}, frame.descriptor_binding,
                                                   tajs::renderer::RendererLifetime::WaitForIdle, frame.ray_geometry_mode, frame.ray_build);
                 renderer.resize(options.width, options.height);
-                auto const uploads = renderer.set_world(world, true);
+                auto const uploads = renderer.set_capture_world(world, {&frame, 1});
                 renderer.prepare(camera, frame);
                 auto& list = device->begin();
                 counters.begin_sample(list, pass);

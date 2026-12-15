@@ -261,6 +261,73 @@ void run(std::filesystem::path const& assets, graphics::ValidationMode const val
     require(viewer.probes_pending() == 0U, "An inactive provider must not keep the host's refinement loop alive.");
     std::cout << "Incremental GPU probes and warm/fresh radiance equivalence passed.\n";
 }
+TEST(RendererProbeLightingGpu, AdmissionPreservesTheRequestAndRetriesOnlyNeededProducts) {
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    Renderer         viewer(device, test::shader_assets());
+    viewer.resize(width, height);
+    auto const world = fixture();
+    static_cast<void>(test::publish(viewer, world, true));
+
+    auto baseline = options();
+    baseline.diffuse_indirect = scene::DiffuseIndirect::Environment;
+    baseline.ambient_occlusion = true;
+    viewer.draw(world.camera, baseline);
+    auto const reference = viewer.capture_linear();
+    auto const indirect_bytes = [&] {
+        return device.gpu_memory_snapshot().subsystem(graphics::MemorySubsystem::IndirectLighting).allocated_bytes;
+    };
+    auto const initial_bytes = indirect_bytes();
+    auto const initial_denials = device.gpu_memory_snapshot().admission.denials;
+    device.set_optional_resources_enabled(false);
+    auto frame = baseline;
+    frame.diffuse_indirect = scene::DiffuseIndirect::ScreenThenProbes;
+    frame.specular_indirect = scene::SpecularIndirect::ScreenThenRays;
+    frame.secondary.entries = 256U;
+    frame.indirect_debug = IndirectDebug::DiffuseWeights;
+    viewer.draw(world.camera, frame);
+    auto const& unavailable = viewer.frame_plan();
+    EXPECT_FALSE(unavailable.available());
+    EXPECT_FALSE(unavailable.uses_probes);
+    EXPECT_FALSE(unavailable.pass(Stage::Lighting).required);
+    EXPECT_EQ(viewer.probes_pending(), 0U);
+    EXPECT_EQ(indirect_bytes(), initial_bytes);
+    EXPECT_EQ(device.gpu_memory_snapshot().admission.denials, initial_denials + 1U);
+
+    frame.indirect_debug = IndirectDebug::None;
+    viewer.draw(world.camera, frame);
+    auto const& denied = viewer.frame_plan();
+    EXPECT_TRUE(denied.available());
+    EXPECT_TRUE(denied.capabilities.probe_atlas_supported);
+    EXPECT_FALSE(denied.availability.probe_atlas_supported);
+    EXPECT_FALSE(denied.availability.screen_diffuse_supported);
+    EXPECT_FALSE(denied.availability.specular_response_supported);
+    EXPECT_EQ(denied.requested.diffuse_indirect, scene::DiffuseIndirect::ScreenThenProbes);
+    EXPECT_EQ(denied.requested.specular_indirect, scene::SpecularIndirect::ScreenThenRays);
+    EXPECT_EQ(denied.diffuse.fallback, FrameFallback::ProbeAtlasUnavailable);
+    EXPECT_EQ(denied.reflections.fallback, FrameFallback::SpecularResponseUnavailable);
+    EXPECT_TRUE(denied.executes(Stage::Occlusion));
+    EXPECT_FALSE(denied.executes(Stage::Probes));
+    EXPECT_FALSE(denied.executes(Stage::Reflections));
+    EXPECT_FALSE(denied.effective.secondary.active());
+    EXPECT_EQ(indirect_bytes(), initial_bytes);
+    // Three denied attachments. Neither secondary consumer survived, so there
+    // must be no fourth allocation attempt for their shared cache.
+    EXPECT_EQ(device.gpu_memory_snapshot().admission.denials, initial_denials + 4U);
+    same_image(viewer.capture_linear(), reference, "Independent denials must match the environment and AO fallback.");
+
+    device.set_optional_resources_enabled(true);
+    viewer.draw(world.camera, frame);
+    auto const& recovered = viewer.frame_plan();
+    EXPECT_EQ(recovered.diffuse.effective, FrameProvider::ScreenThenProbesDiffuse);
+    EXPECT_EQ(recovered.reflections.effective, FrameProvider::ScreenThenRaysReflections);
+    EXPECT_TRUE(recovered.executes(Stage::Probes));
+    EXPECT_TRUE(recovered.executes(Stage::Reflections));
+    EXPECT_FALSE(recovered.executes(Stage::Occlusion));
+    EXPECT_GT(indirect_bytes(), initial_bytes);
+    EXPECT_EQ(recovered.indirect.probe_updates, frame.probe_updates_per_frame);
+}
+
 TEST(RendererProbeLightingGpu, SparseReflectionsRetainOnlyUnchangedReceivers) {
     using namespace renderer;
     graphics::Device device(test::validation());

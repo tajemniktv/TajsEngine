@@ -48,8 +48,8 @@ TEST(RendererDeferredPipelinesGpu, SwitchCancelAndRetry) {
     // Keep pipeline work queued through the Pending assertions. On failure,
     // destroying the promise wakes the worker before its owning locals unwind.
     worker->enqueue({}, [blocked = release.get_future()] { blocked.wait(); });
-    renderer::FrameOptions const material{.output = renderer::Output::BaseColor};
-    renderer::FrameOptions const lighting{};
+    renderer::FrameOptions const material{.output = renderer::Output::BaseColor, .gpu_frustum_culling = false};
+    renderer::FrameOptions const lighting{.gpu_frustum_culling = false, .gpu_shadow_culling = false};
     EXPECT_EQ(original->poll_pipelines(camera, material).state, PipelineState::Pending);
     EXPECT_EQ(original->poll_pipelines(camera, lighting).state, PipelineState::Pending);
     original.reset();
@@ -80,4 +80,20 @@ TEST(RendererDeferredPipelinesGpu, SwitchCancelAndRetry) {
     ASSERT_EQ(retried.state, PipelineState::Ready) << retried.detail;
     replacement.draw(camera, material);
     EXPECT_EQ(replacement.frame_plan().effective.output, material.output);
+
+    // The first view cached its shadows without compiling a culling pipeline.
+    // Moving the camera invalidates cascades during admission. Ready must
+    // cover the resulting shadow-only culling work before recording begins.
+    auto moved = camera;
+    moved.position.x += 30.F;
+    auto shadows = lighting;
+    shadows.gpu_shadow_culling = true;
+    replacement.prepare(moved, shadows);
+    auto const preflight = wait_for_pipeline(replacement, moved, shadows);
+    ASSERT_EQ(preflight.state, PipelineState::Ready) << preflight.detail;
+    static_cast<void>(device.begin());
+    replacement.record(moved, shadows);
+    device.submit(true);
+    EXPECT_TRUE(replacement.frame_plan().executes(renderer::Stage::Shadow));
+    EXPECT_TRUE(replacement.frame_plan().executes(renderer::Stage::ShadowCulling));
 }

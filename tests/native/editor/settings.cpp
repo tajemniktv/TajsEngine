@@ -1,11 +1,11 @@
 #include "tests/support/environment.h"
+#include "engine/renderer/frame/frame_plan.h"
 #include "editor/render_preferences.h"
 #include "editor/workspace_layout.h"
 #include "engine/assets/derived_data_preferences.h"
 #include "engine/project/native_project.h"
 #include "engine/scene/render_settings.h"
 #include "engine/scene/document.h"
-#include "engine/renderer/frame/frame_options.h"
 
 #include <nlohmann/json.hpp>
 
@@ -161,13 +161,13 @@ void check_render() {
     scene::edit_render_setting(settings, "shadow_ray_distance_m", "725 cm");
     scene::edit_render_setting(settings, "paged_local_shadows", "true");
     scene::edit_render_setting(settings, "ray_geometry_mode", "split_deformations");
-    expect(settings.gpu_shadow_culling && scene::render_setting_inactive_reason(settings, "gpu_shadow_culling").empty(),
+    expect(settings.gpu_shadow_culling && tajs::renderer::ProjectRenderPlan(settings).inactive_reason("gpu_shadow_culling").empty(),
            "Map culling starts enabled with depth-blended lighting.");
     scene::edit_render_setting(settings, "primary_visibility", "software_ray");
-    expect(scene::render_setting_inactive_reason(settings, "wave_culling").empty(),
+    expect(tajs::renderer::ProjectRenderPlan(settings).inactive_reason("wave_culling").empty(),
            "Lights can use GPU compaction independently of the camera.");
     scene::edit_render_setting(settings, "gpu_shadow_culling", "false");
-    expect(!scene::render_setting_inactive_reason(settings, "wave_culling").empty(),
+    expect(!tajs::renderer::ProjectRenderPlan(settings).inactive_reason("wave_culling").empty(),
            "A software camera and direct shadow draws have no culling waves.");
     scene::edit_render_setting(settings, "wave_culling", "false");
     scene::edit_render_setting(settings, "mesh_light_sampling", "true");
@@ -193,14 +193,15 @@ void check_render() {
     expect(frame.terrain_cell_proxies, "Distant terrain proxy settings must reach the viewport.");
     expect(frame.ray_geometry_mode == scene::RayGeometryMode::SplitDeformations, "Ray geometry mode must survive project serialization.");
     expect(!frame.wave_culling && !frame.gpu_shadow_culling, "Scalar camera culling and direct shadow draws must survive serialization.");
-    expect(!scene::render_setting_inactive_reason(settings, "gpu_shadow_culling").empty(), "Path transport does not consume shadow maps.");
+    expect(!tajs::renderer::ProjectRenderPlan(settings).inactive_reason("gpu_shadow_culling").empty(),
+           "Path transport does not consume shadow maps.");
     expect(frame.mesh_light_sampling && frame.spectral_absorption &&
                frame.direct_light_sampling == scene::DirectLightSampling::ReservoirReuse,
            "Opt-in path estimators must survive project serialization.");
     expect(frame.technique == renderer::Technique::NearRaysFarMaps && frame.shadow_ray_distance_m == 7.25F && frame.paged_local_shadows,
            "Near rays → filtered maps must preserve view depth in meters across a settings round trip.");
     expect(frame.path_phase_target_ms == 4.5F, "Interactive GPU time target was lost on reopening.");
-    expect(frame.path_transport && frame.software_primary && frame.reference_samples == 20000 && frame.reference_bounces == 24 &&
+    expect(frame.path_transport && frame.software_primary() && frame.reference_samples == 20000 && frame.reference_bounces == 24 &&
                frame.reference_samples_per_frame == 0.25F && frame.reference_denoise && frame.continuous_reference &&
                frame.probe_updates_per_frame == 17,
            "The renderer must receive the concrete path and probe controls.");
@@ -239,7 +240,7 @@ void check_render_pipeline_settings(std::filesystem::path const& root) {
         .values = scene::decode_render_settings(
             R"({"primary_visibility":"visibility_buffer","gpu_occlusion_culling":true,"reconstruction_enabled":true,"reconstruction_method":"fsr","fsr_quality":"balanced","fsr_fallback":"taa","fsr_sharpness":0.75,"frame_generation":true,"descriptor_binding":"bounded"})")};
     auto const frame = renderer::frame_options(settings.values);
-    expect(frame.visibility_buffer && frame.gpu_occlusion_culling && frame.fsr_quality == 3U && frame.fsr_sharpness == 0.75F &&
+    expect(frame.visibility_buffer() && frame.gpu_occlusion_culling && frame.fsr_quality == 3U && frame.fsr_sharpness == 0.75F &&
                frame.temporal_antialiasing && frame.frame_generation,
            "Concrete visibility and reconstruction methods must reach the renderer, including the selected FSR fallback.");
 
@@ -440,27 +441,27 @@ TEST(SettingsTypedScopes, RendererSwitchesOwnEnablement) {
 TEST(SettingsTypedScopes, LightingContributionEligibility) {
     auto settings =
         scene::decode_render_settings(R"({"specular_indirect_enabled":false,"shadow_method":"ray_traced","ao_method":"ray_traced"})");
-    auto const active = [&](std::string_view key) { return scene::render_setting_inactive_reason(settings, key).empty(); };
+    auto const active = [&](std::string_view key) { return tajs::renderer::ProjectRenderPlan(settings).inactive_reason(key).empty(); };
     EXPECT_FALSE(active("reflection_range_m"));
-    EXPECT_TRUE(settings.final_uses_rays());
+    EXPECT_TRUE(tajs::renderer::ProjectRenderPlan(settings).publication.ray_scene);
     settings.environment_lighting = false;
     EXPECT_TRUE(settings.visible_background);
     EXPECT_FALSE(active("ao_enabled"));
     settings.direct_diffuse = false;
     settings.direct_specular = false;
     EXPECT_TRUE(active("shadow_method"));
-    EXPECT_TRUE(settings.final_uses_rays());
+    EXPECT_TRUE(tajs::renderer::ProjectRenderPlan(settings).publication.ray_scene);
     settings.transmission = false;
     EXPECT_FALSE(active("shadow_method"));
-    EXPECT_FALSE(settings.final_uses_rays());
+    EXPECT_FALSE(tajs::renderer::ProjectRenderPlan(settings).publication.ray_scene);
     settings.direct_specular = true;
     EXPECT_TRUE(active("shadow_method"));
     settings.lighting_transport = scene::LightingTransport::Path;
     for (auto key : {"shadow_method", "specular_indirect", "diffuse_indirect"})
         EXPECT_FALSE(active(key));
-    EXPECT_TRUE(scene::render_setting_inactive_reason(settings, "specular_indirect").starts_with("Enable "));
+    EXPECT_TRUE(tajs::renderer::ProjectRenderPlan(settings).inactive_reason("specular_indirect").starts_with("Enable "));
     settings.specular_indirect_enabled = true;
-    EXPECT_TRUE(scene::render_setting_inactive_reason(settings, "specular_indirect").starts_with("Path transport"));
+    EXPECT_TRUE(tajs::renderer::ProjectRenderPlan(settings).inactive_reason("specular_indirect").starts_with("Path transport"));
     settings.specular_indirect_enabled = false;
     for (auto key :
          {"shadows_enabled", "specular_indirect_enabled", "diffuse_indirect_enabled", "visible_background", "environment_lighting",

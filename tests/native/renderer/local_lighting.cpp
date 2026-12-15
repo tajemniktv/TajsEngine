@@ -38,8 +38,9 @@ void check_probe_grid_validation(graphics::Device& device) {
     graphics::DescriptorHeap srvs(device.native(), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, probe_updates_srv + 1);
     renderer::DiffuseProbes  probes(device, rtvs, srvs);
     DirectX::XMFLOAT3 const  camera{};
-    require(probes.prepare(camera, 1.0F, 10.0F, 512U) && probes.dimensions() == std::array<std::uint32_t, 3>{8, 8, 8} &&
-                probes.pending_count() == 512U && probes.origin_spacing().x == -3.5F,
+    require(probes.admit_atlas() && probes.prepare(camera, 1.0F, 10.0F, 512U) &&
+                probes.dimensions() == std::array<std::uint32_t, 3>{8, 8, 8} && probes.pending_count() == 512U &&
+                probes.origin_spacing().x == -3.5F,
             "The camera neighborhood must retain the requested spacing and schedule its cells.");
     probes.finish_update();
 

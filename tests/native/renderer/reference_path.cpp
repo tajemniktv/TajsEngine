@@ -225,7 +225,8 @@ void verify_volume_attenuation(renderer::Renderer& viewer) {
     // needed for a delta transmission through an absorbing solid.
     auto interactive = frame;
     interactive.output = renderer::Output::Lighting;
-    interactive.software_primary = interactive.path_transport = true;
+    interactive.primary_visibility = tajs::scene::PrimaryVisibility::SoftwareRay;
+    interactive.path_transport = true;
     interactive.participating_media = interactive.surface_emission = false;
     interactive.diffuse_indirect = scene::DiffuseIndirect::Off;
     interactive.specular_indirect = scene::SpecularIndirect::Off;

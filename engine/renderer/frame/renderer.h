@@ -43,6 +43,8 @@ struct LightingDrawCounts {
 // Submission-owned renderers must be retained by every recording that uses them.
 enum class RendererLifetime { WaitForIdle, SubmissionOwned };
 
+[[nodiscard]] FramePublication world_requirements(scene::RenderWorldSnapshot const& world, FrameOptions const& frame);
+
 class Renderer {
 public:
     Renderer(graphics::Device& graphics, std::filesystem::path const& assets, std::shared_ptr<RenderResources> resources = {},
@@ -52,7 +54,9 @@ public:
     ~Renderer();
 
     // Independent views can reuse immutable resources published on the same device.
+    // Explicit publication is reserved for low-level fixtures and fixed previews.
     SceneUploadStats set_world(scene::RenderWorldSnapshot world, bool ray_queries);
+    SceneUploadStats set_capture_world(scene::RenderWorldSnapshot world, std::span<FrameOptions const> frames, bool allow_rays = true);
     // Only interactive final lighting may use temporary fallback providers.
     SceneUploadStats set_interactive_world(scene::RenderWorldSnapshot world, FrameOptions const& frame);
     [[nodiscard]] scene::WorldChangeHistory const& world_changes() const { return scene_.changes(); }
@@ -150,8 +154,8 @@ public:
 private:
     [[nodiscard]] FrameAvailability availability(scene::Camera const& camera) const;
     PipelinePreparation prepare_pipelines(FramePlan const& plan, bool wait);
-    SceneUploadStats stage_world(scene::RenderWorldSnapshot world, bool ray_queries, bool defer_rays,
-                                 FrameOptions const* interactive = nullptr);
+    SceneUploadStats stage_world(scene::RenderWorldSnapshot world, FrameOptions const& request, FramePublication publication,
+                                 bool interactive);
     SceneUploadStats publish_world(scene::RenderWorldSnapshot world, bool ray_queries, bool defer_rays, bool stream_materials);
     void bind_view(ID3D12GraphicsCommandList& list, D3D12_GPU_VIRTUAL_ADDRESS constants, bool ray_diagnostics = false) const;
     void draw_camera_depth(ID3D12GraphicsCommandList& list, FramePlan const& plan);

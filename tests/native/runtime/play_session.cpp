@@ -1,4 +1,5 @@
 #include "engine/runtime/play_session.h"
+#include "engine/renderer/frame/frame_plan.h"
 
 #include "engine/project/project_authoring_session.h"
 #include "engine/runtime/play_preview.h"
@@ -44,7 +45,7 @@ TEST(RuntimePlaySession, WinterCourtyardRestoresSnowAndLightsButRestartsCloth) {
     authoring.reset(std::make_unique<scene::NativeProject>(test::lab_directory / "Lab.tproject"));
     auto const  id = authoring.open_scene(test::lab_level("WinterCourtyard.tscene"));
     auto const  root = authoring.find_scene(id)->document;
-    PlayPreview preview(id, root, authoring.database(), authoring.settings().values);
+    PlayPreview preview(id, root, authoring.database(), tajs::renderer::render_extraction(authoring.settings().values));
     auto const  sections = [&]() -> auto const& { return preview.session().world().sections; };
     auto const  snow = [&] {
         std::vector<std::array<float, 3>> positions;
@@ -148,7 +149,7 @@ TEST(RuntimePlaySession, ResolvesDraftsIntoOneWorldAndDiscardsLiveChangesOnStop)
     ecs::Entity previous_live_camera;
     for (int attempt = 0; attempt < 2; ++attempt) {
         {
-            PlaySession play(*authored_root, *draft_catalog, authoring.settings().values);
+            PlaySession play(*authored_root, *draft_catalog, tajs::renderer::render_extraction(authoring.settings().values));
             auto const& live = play.level();
             auto const  live_camera = live.handle(camera);
             auto const  live_sky = live.handle(linked_sky);
@@ -177,7 +178,8 @@ TEST(RuntimePlaySession, ResolvesDraftsIntoOneWorldAndDiscardsLiveChangesOnStop)
             play.set_light_intensity(linked_lamp, 17.F);
             play.advance(0ns);
             auto const bytes = play.save_state(root_id);
-            auto       restored = PlaySession::restore_state(bytes, root_id, *authored_root, *draft_catalog, authoring.settings().values);
+            auto       restored = PlaySession::restore_state(bytes, root_id, *authored_root, *draft_catalog,
+                                                             tajs::renderer::render_extraction(authoring.settings().values));
             EXPECT_EQ(restored->save_state(root_id), bytes);
             EXPECT_FALSE(restored->level().registry().valid(live_lamp));
             EXPECT_FLOAT_EQ(restored->level().get<scene::LightComponent>(linked_lamp).properties.intensity, 17.F);
@@ -276,13 +278,13 @@ TEST(RuntimePlaySession, PublishesCompactParticlesOnlyForOptedInRasterPlay) {
         {.name = "Embers", .components = {.particle_emitter = scene::ParticleEmitterComponent{.rate = 20U, .prewarm = false}}});
     scene::RenderSettings settings;
     ASSERT_FALSE(settings.gpu_particle_instances);
-    ASSERT_FALSE(settings.final_uses_rays());
+    ASSERT_FALSE(tajs::renderer::ProjectRenderPlan(settings).publication.ray_scene);
     PlaySession control(level, database);
     settings.gpu_particle_instances = true;
-    PlaySession compact(level, database, settings);
+    PlaySession compact(level, database, tajs::renderer::render_extraction(settings));
     settings.primary_visibility = scene::PrimaryVisibility::SoftwareRay;
-    ASSERT_TRUE(settings.final_uses_rays());
-    PlaySession ray_view(level, database, settings);
+    ASSERT_TRUE(tajs::renderer::ProjectRenderPlan(settings).publication.ray_scene);
+    PlaySession ray_view(level, database, tajs::renderer::render_extraction(settings));
 
     auto const check = [&](unsigned count) {
         auto const& batch = compact.world().particle_batch;
@@ -335,7 +337,7 @@ TEST(RuntimePlaySession, CheckpointRejectsMissingLightsAndRestoresParticlePhase)
 
 TEST(RuntimePlaySession, MovesFallbackCameraOnFixedTickWithoutRepublishingScene) {
     scene::RenderSettings const settings{.camera_near_m = .25F, .camera_far_m = 120.F};
-    PlaySession                 play(scene::SceneDocument{}, assets::AssetDatabase{}, settings);
+    PlaySession                 play(scene::SceneDocument{}, assets::AssetDatabase{}, tajs::renderer::render_extraction(settings));
     auto const                  revision = play.scene_revision();
     auto const                  camera_revision = play.camera_revision();
     EXPECT_EQ(play.world().camera_entity, 0U);

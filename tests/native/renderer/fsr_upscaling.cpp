@@ -123,8 +123,9 @@ void verify(graphics::Device& device, std::filesystem::path const& shaders) {
                 view.upscaling_status().effective_quality == 0U && !view.frame_generation_inputs(),
             "Unsupported projection must report a full-resolution fallback and disable incompatible presentation inputs.");
     for (unsigned primary = 0; primary < 3; ++primary) {
-        frame.software_primary = primary == 2;
-        frame.visibility_buffer = primary == 1;
+        frame.primary_visibility = primary == 2   ? tajs::scene::PrimaryVisibility::SoftwareRay
+                                   : primary == 1 ? tajs::scene::PrimaryVisibility::VisibilityBuffer
+                                                  : tajs::scene::PrimaryVisibility::Raster;
         for (auto projection : {scene::CameraProjection::Perspective, scene::CameraProjection::Orthographic}) {
             world.camera.projection_kind = projection;
             for (auto output : {renderer::Output::Lighting, renderer::Output::Normals, renderer::Output::PathReference}) {

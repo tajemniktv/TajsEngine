@@ -106,11 +106,12 @@ std::size_t pixel_for(scene::Camera const& camera, XMFLOAT3 point) {
 renderer::FrameOptions options(unsigned provider) {
     renderer::FrameOptions frame;
     frame.ambient_occlusion = false;
-    frame.visibility_buffer = provider == 1 || provider == 4;
-    frame.software_primary = provider == 2 || provider == 5;
+    frame.primary_visibility = provider == 2 || provider == 5   ? tajs::scene::PrimaryVisibility::SoftwareRay
+                               : provider == 1 || provider == 4 ? tajs::scene::PrimaryVisibility::VisibilityBuffer
+                                                                : tajs::scene::PrimaryVisibility::Raster;
     frame.path_transport = provider >= 3 && provider <= 5;
     frame.output = provider == 6 ? renderer::Output::PathReference : renderer::Output::Lighting;
-    frame.gpu_occlusion_culling = frame.visibility_buffer;
+    frame.gpu_occlusion_culling = frame.visibility_buffer();
     frame.reference_samples = frame.reference_bounces = 1;
     frame.reference_samples_per_frame = 1.F;
     return frame;

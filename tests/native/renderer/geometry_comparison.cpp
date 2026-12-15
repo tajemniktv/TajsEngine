@@ -173,7 +173,7 @@ TEST(RendererGeometryComparisonGpu, ClusteredVisibilityResolvesOriginalTriangles
     test::publish(direct, world, false);
     test::publish(culled, world, false);
     renderer::FrameOptions control;
-    control.visibility_buffer = true;
+    control.primary_visibility = tajs::scene::PrimaryVisibility::VisibilityBuffer;
     control.gpu_frustum_culling = control.gpu_shadow_culling = control.ambient_occlusion = false;
     control.technique = renderer::Technique::Off;
     auto options = control;
@@ -187,7 +187,7 @@ TEST(RendererGeometryComparisonGpu, ClusteredVisibilityResolvesOriginalTriangles
         direct.draw(world.camera, control);
         culled.draw(world.camera, options);
         auto const& plan = culled.frame_plan();
-        ASSERT_TRUE(plan.effective.visibility_buffer && plan.effective.mesh_cluster_culling);
+        ASSERT_TRUE(plan.effective.visibility_buffer() && plan.effective.mesh_cluster_culling);
         ASSERT_TRUE(plan.executes(Stage::Culling) && plan.executes(Stage::DepthPrepass));
         ASSERT_EQ(plan.executes(Stage::OcclusionCulling), options.gpu_occlusion_culling);
         auto const ids = direct.capture_surface_ids().pixels;
@@ -278,7 +278,7 @@ TEST(RendererGeometryComparisonGpu, IndexedLodClustersAndPages) {
             ASSERT_EQ(viewer.mesh_lods().rendered_triangles, initial.rendered_triangles);
         }
         auto const& effective = viewer.frame_plan().effective;
-        ASSERT_TRUE(effective.gpu_frustum_culling && !effective.gpu_occlusion_culling && !effective.visibility_buffer);
+        ASSERT_TRUE(effective.gpu_frustum_culling && !effective.gpu_occlusion_culling && !effective.visibility_buffer());
         ASSERT_EQ(effective.mesh_cluster_culling, variant.clusters);
         ASSERT_EQ(effective.static_mesh_lod_error_pixels, variant.error_pixels);
         ASSERT_EQ(effective.mesh_page_budget_kib, variant.budget_kib);

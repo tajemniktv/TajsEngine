@@ -29,7 +29,7 @@ char const* provider(renderer::FrameOptions const& frame) {
     if (frame.path_transport) {
         return "visibility path";
     }
-    return frame.software_primary ? "software primary" : frame.visibility_buffer ? "visibility buffer" : "raster";
+    return frame.software_primary() ? "software primary" : frame.visibility_buffer() ? "visibility buffer" : "raster";
 }
 
 using tajs::test::require;
@@ -91,9 +91,9 @@ std::array<renderer::FrameOptions, 5U> modes() {
         frame.reference_bounces = 1U;
         frame.reference_samples = 1U;
     }
-    result[1U].visibility_buffer = true;
-    result[2U].software_primary = true;
-    result[3U].visibility_buffer = true;
+    result[1U].primary_visibility = tajs::scene::PrimaryVisibility::VisibilityBuffer;
+    result[2U].primary_visibility = tajs::scene::PrimaryVisibility::SoftwareRay;
+    result[3U].primary_visibility = tajs::scene::PrimaryVisibility::VisibilityBuffer;
     result[3U].path_transport = true;
     result[4U].output = renderer::Output::PathReference;
     return result;
@@ -110,16 +110,16 @@ void draw_material(renderer::Renderer& viewer, scene::RenderWorldSnapshot const&
     bool const  lighting = !path && frame.output == renderer::Output::Lighting;
     EXPECT_TRUE(plan.available());
     EXPECT_EQ(plan.executes(Stage::Surface), !independent);
-    EXPECT_EQ(plan.executes(Stage::DepthPrepass), frame.visibility_buffer);
+    EXPECT_EQ(plan.executes(Stage::DepthPrepass), frame.visibility_buffer());
     EXPECT_EQ(plan.executes(Stage::Lighting), lighting);
     EXPECT_EQ(plan.executes(Stage::Reference), path);
-    EXPECT_EQ(plan.shared_surfaces, frame.software_primary || frame.path_transport);
+    EXPECT_EQ(plan.shared_surfaces, frame.software_primary() || frame.path_transport);
     EXPECT_EQ(plan.path_uses_surface(), frame.path_transport);
 
     // Independent camera rays bypass the surface pass entirely.
-    auto const primary = frame.software_primary    ? Provider::SoftwarePrimary
-                         : frame.visibility_buffer ? Provider::VisibilityBufferSurfaces
-                                                   : Provider::CameraSurfaces;
+    auto const primary = frame.software_primary()    ? Provider::SoftwarePrimary
+                         : frame.visibility_buffer() ? Provider::VisibilityBufferSurfaces
+                                                     : Provider::CameraSurfaces;
     EXPECT_EQ(plan.primary.effective, independent ? Provider::SoftwarePrimary : primary);
     EXPECT_EQ(plan.primary.fallback, renderer::FrameFallback::None);
     auto const output = path ? Provider::PathIntegration : lighting ? Provider::SurfaceLighting : primary;
@@ -306,7 +306,7 @@ void verify_materials(renderer::Renderer& viewer) {
     for (auto const& mode : provider_modes) {
         progress("specular/glossiness");
         auto const measured = direct(viewer, world, mode);
-        if (mode.software_primary || mode.path_transport) {
+        if (mode.software_primary() || mode.path_transport) {
             expect_interval(measured, lower_roughness, upper_roughness, .002, "Measured specular RGB F0 with retained FP16 roughness");
         } else {
             expect(measured, response(roughness), .002, "Measured specular RGB F0 and linear gloss alpha");

@@ -56,7 +56,7 @@ void verify_modes(renderer::Renderer& renderer) {
     renderer.draw(world.camera, frame);
     auto const raster_material = renderer.capture();
 
-    frame.software_primary = true;
+    frame.primary_visibility = tajs::scene::PrimaryVisibility::SoftwareRay;
     renderer.draw(world.camera, frame);
     auto const software_material = renderer.capture();
     for (unsigned channel = 0; channel < 3; ++channel) {
@@ -81,7 +81,7 @@ void verify_modes(renderer::Renderer& renderer) {
             "Software primary motion must use the prior transform of the same durable surface.");
 
     frame.output = renderer::Output::Lighting;
-    frame.software_primary = false;
+    frame.primary_visibility = tajs::scene::PrimaryVisibility::Raster;
     frame.path_transport = true;
     frame.surface_emission = false; // Unlit base color remains visible for either first-hit provider.
     frame.reference_bounces = 1;
@@ -96,14 +96,14 @@ void verify_modes(renderer::Renderer& renderer) {
     require(renderer.path_samples() == 2, "Jittering raster primary visibility must not reset path accumulation.");
     require_color(renderer);
 
-    frame.software_primary = true;
+    frame.primary_visibility = tajs::scene::PrimaryVisibility::SoftwareRay;
     renderer.draw(world.camera, frame);
     require(renderer.path_samples() == 1 && !renderer.frame_plan().path_uses_surface(),
             "Changing the primary path estimator must start a fresh accumulation history.");
     require_color(renderer);
     frame.reference_denoise = true;
     renderer.draw(world.camera, frame);
-    require(renderer.frame_plan().executes(renderer::Stage::Surface) && renderer.frame_plan().effective.software_primary &&
+    require(renderer.frame_plan().executes(renderer::Stage::Surface) && renderer.frame_plan().effective.software_primary() &&
                 renderer.frame_plan().executes(renderer::Stage::Denoise),
             "Software path reconstruction must publish physical first-hit guides before filtering.");
 
@@ -114,7 +114,7 @@ void verify_modes(renderer::Renderer& renderer) {
     frame.reference_denoise = false;
     renderer.draw(world.camera, frame);
     require_color(renderer);
-    require(!renderer.frame_plan().effective.software_primary &&
+    require(!renderer.frame_plan().effective.software_primary() &&
                 renderer.frame_plan().primary.fallback == renderer::FrameFallback::RaySceneUnavailable,
             "Missing ray data must select and report the raster primary fallback.");
 
@@ -145,7 +145,7 @@ void verify_modes(renderer::Renderer& renderer) {
     require_color(renderer);
     require(renderer.capture_surface_ids().pixels[center] == durable_id,
             "Raster primary must reject a single-sided unlit back face despite stale optical settings.");
-    frame.software_primary = true;
+    frame.primary_visibility = tajs::scene::PrimaryVisibility::SoftwareRay;
     renderer.draw(world.camera, frame);
     require_color(renderer);
     require(renderer.capture_surface_ids().pixels[center] == durable_id,
@@ -182,8 +182,10 @@ void verify_interactions(renderer::Renderer& viewer) {
             renderer::FrameOptions frame;
             frame.ambient_occlusion = false;
             frame.technique = renderer::Technique::Off;
-            frame.visibility_buffer = provider == FrameProvider::VisibilityBufferSurfaces;
-            frame.software_primary = provider == FrameProvider::SoftwarePrimary;
+            frame.primary_visibility = provider == FrameProvider::SoftwarePrimary ? tajs::scene::PrimaryVisibility::SoftwareRay
+                                       : provider == FrameProvider::VisibilityBufferSurfaces
+                                           ? tajs::scene::PrimaryVisibility::VisibilityBuffer
+                                           : tajs::scene::PrimaryVisibility::Raster;
             frame.output = output;
             viewer.draw(world.camera, frame);
             EXPECT_EQ(viewer.frame_plan().primary.effective, provider);
@@ -289,8 +291,9 @@ void verify_interactions(renderer::Renderer& viewer) {
         SCOPED_TRACE(static_cast<int>(primary));
         auto frame = controls;
         frame.ambient_occlusion = false;
-        frame.visibility_buffer = primary == FrameProvider::VisibilityBufferSurfaces;
-        frame.software_primary = primary == FrameProvider::SoftwarePrimary;
+        frame.primary_visibility = primary == FrameProvider::SoftwarePrimary            ? tajs::scene::PrimaryVisibility::SoftwareRay
+                                   : primary == FrameProvider::VisibilityBufferSurfaces ? tajs::scene::PrimaryVisibility::VisibilityBuffer
+                                                                                        : tajs::scene::PrimaryVisibility::Raster;
         auto sample = [&] {
             viewer.draw(world.camera, frame);
             auto const image = viewer.capture_linear();
@@ -338,5 +341,46 @@ TEST(RendererPrimaryModesGpu, Contracts) {
     renderer.resize(width, height);
     verify_modes(renderer);
     verify_interactions(renderer);
+    device.wait_idle();
+}
+
+TEST(RendererPrimaryModesGpu, PublicationUsesEvaluatedReceiversAndCaptureUnion) {
+    graphics::Device   device(test::validation());
+    renderer::Renderer viewer(device, test::shader_assets());
+    viewer.resize(width, height);
+    auto world = test::world();
+    world.camera.position = {0, 0, -6};
+    world.lights.front().properties.direction = {0, 1, 0};
+    auto& receiver = world.sections.emplace_back(test::section(durable_id));
+    world.bounds = receiver.bounds = test::bounds(receiver);
+    renderer::FrameOptions frame;
+    frame.technique = renderer::Technique::RayTraced;
+    frame.direct_diffuse = frame.direct_specular = false;
+    frame.transmission = true;
+    auto const idle = viewer.set_interactive_world(world, frame);
+    EXPECT_FALSE(idle.ray_tlas_rebuilt);
+    EXPECT_FALSE(idle.ray_blas_uploaded);
+    viewer.draw(world.camera, frame);
+    EXPECT_EQ(viewer.frame_plan().availability.ray_scene, renderer::RaySceneStatus::Unavailable);
+    EXPECT_FALSE(viewer.frame_plan().pass(renderer::Stage::Visibility).required);
+
+    receiver.material.diffuse_transmission = .5F;
+    viewer.set_interactive_world(world, frame);
+    viewer.draw(world.camera, frame);
+    EXPECT_EQ(viewer.frame_plan().visibility.effective, renderer::FrameProvider::RayTracedShadows);
+    receiver.material.diffuse_transmission = 0;
+    auto reference = frame;
+    reference.output = renderer::Output::PathReference;
+    std::array const batch{frame, reference};
+    viewer.set_capture_world(world, batch);
+    viewer.draw(world.camera, frame);
+    EXPECT_EQ(viewer.frame_plan().availability.ray_scene, renderer::RaySceneStatus::Populated);
+    EXPECT_FALSE(viewer.frame_plan().pass(renderer::Stage::Visibility).required);
+    frame.primary_visibility = scene::PrimaryVisibility::SoftwareRay;
+    viewer.set_capture_world(world, {&frame, 1}, false);
+    viewer.draw(world.camera, frame);
+    EXPECT_EQ(viewer.frame_plan().primary.fallback, renderer::FrameFallback::RaySceneUnavailable);
+    EXPECT_EQ(viewer.frame_plan().primary.effective, renderer::FrameProvider::CameraSurfaces);
+    EXPECT_EQ(viewer.frame_plan().availability.ray_scene, renderer::RaySceneStatus::Unavailable);
     device.wait_idle();
 }

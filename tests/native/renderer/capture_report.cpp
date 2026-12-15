@@ -122,6 +122,7 @@ TEST(RendererCaptureReport, ProjectChoicesSurviveDisabledRequestsFallbacksAndRef
     auto const& captures = data.at("scenes").at(0).at("captures");
     auto const& disabled = captures.at(0);
     auto const& authored = disabled.at("authored_settings");
+    EXPECT_EQ(disabled.at("view_overrides"), document_json::Json::object());
     for (auto const& field : scene::render_setting_schema()) {
         SCOPED_TRACE(std::string(field.key));
         EXPECT_TRUE(authored.contains(field.key));
@@ -143,6 +144,10 @@ TEST(RendererCaptureReport, ProjectChoicesSurviveDisabledRequestsFallbacksAndRef
         EXPECT_EQ(disabled.at("effective_settings").at(key), "off");
     }
     auto const& fallback = captures.at(1);
+    EXPECT_TRUE(fallback.at("view_overrides").empty());
+    EXPECT_EQ(fallback.at("capabilities").at("ray_scene"), "unavailable");
+    EXPECT_FALSE(fallback.at("capabilities").at("fsr_available").get<bool>());
+    EXPECT_TRUE(fallback.at("denied_resources").empty());
     auto const& requested = fallback.at("requested_settings");
     auto const& effective = fallback.at("effective_settings");
     EXPECT_EQ(requested.at("shadow_method"), "near_rays_far_maps");
@@ -158,6 +163,10 @@ TEST(RendererCaptureReport, ProjectChoicesSurviveDisabledRequestsFallbacksAndRef
 
     auto const& reference = captures.at(2);
     EXPECT_EQ(reference.at("authored_settings"), fallback.at("authored_settings"));
+    EXPECT_EQ(reference.at("view_overrides").size(), 1U);
+    EXPECT_EQ(reference.at("view_overrides").at("output"), "path-reference");
+    EXPECT_EQ(reference.at("capabilities").at("ray_scene"), "populated");
+    EXPECT_EQ(reference.at("view_overrides"), captures.at(3).at("view_overrides"));
     auto const& paths = reference.at("effective_settings");
     EXPECT_EQ(paths.at("lighting_transport"), "path");
     EXPECT_EQ(paths.at("primary_visibility"), "software_ray");
@@ -169,7 +178,45 @@ TEST(RendererCaptureReport, ProjectChoicesSurviveDisabledRequestsFallbacksAndRef
     EXPECT_EQ(effective_method_label(frames[2].plan, "specular_indirect"), L"Path integration");
     EXPECT_EQ(effective_method_label(frames[2].plan, "shadow_method"), L"Software rays");
     EXPECT_TRUE(captures.at(3).at("effective_settings").is_null());
+    EXPECT_TRUE(captures.at(3).at("contributions").at("effective").is_null());
     EXPECT_EQ(effective_method_label(frames[3].plan, "lighting_transport"), L"Unavailable");
+}
+
+TEST(RendererCaptureReport, UnsupportedAndDeniedResourcesHaveDifferentProvenance) {
+    using namespace tajs;
+    using namespace renderer;
+    scene::RenderSettings settings;
+    settings.diffuse_indirect = scene::DiffuseIndirect::ScreenThenProbes;
+    auto request = frame_options(settings);
+    request.presentation_supported = false;
+    request.technique = Technique::Off;
+    request.indirect_debug = IndirectDebug::DiffuseWeights;
+    FrameAvailability inputs{.ray_scene = RaySceneStatus::Populated, .has_instances = true};
+    auto const        capabilities = inputs;
+    inputs.probe_atlas_supported = false;
+    auto       plan = make_frame_plan(request, inputs);
+    auto const unavailable = settings_report(plan);
+    plan.capabilities = capabilities;
+    auto const denied = settings_report(plan);
+    using document_json::Json;
+    EXPECT_FALSE(Json::parse(unavailable.capabilities).at("resources").at("probe_atlas").get<bool>());
+    EXPECT_TRUE(Json::parse(unavailable.denied_resources).empty());
+    auto const device = Json::parse(denied.capabilities);
+    EXPECT_TRUE(device.at("resources").at("probe_atlas").get<bool>());
+    EXPECT_FALSE(device.at("presentation_supported").get<bool>());
+    EXPECT_EQ(Json::parse(denied.denied_resources), Json::array({"probe_atlas"}));
+    EXPECT_EQ(denied.authored, unavailable.authored);
+    EXPECT_EQ(denied.view_overrides, unavailable.view_overrides);
+    EXPECT_EQ(denied.requested, unavailable.requested);
+    EXPECT_EQ(denied.effective, unavailable.effective);
+    auto const overrides = Json::parse(denied.view_overrides);
+    EXPECT_EQ(overrides.at("indirect_view"), "diffuse-weights");
+    EXPECT_EQ(overrides.at("shadow_method"), "off");
+    EXPECT_FALSE(overrides.contains("presentation_supported"));
+    EXPECT_FALSE(overrides.contains("diffuse_indirect"));
+    auto const providers = Json::parse(denied.providers);
+    EXPECT_EQ(providers.at("diffuse").at("fallback"), "probe_atlas_unavailable");
+    EXPECT_EQ(providers.at("diffuse").at("effective"), "screen_space_diffuse");
 }
 
 TEST(RendererCaptureReport, ContributionsAreIndependentOfEstimatorNames) {
@@ -205,6 +252,7 @@ TEST(RendererCaptureReport, ContributionsAreIndependentOfEstimatorNames) {
     auto const& composable = captures.at(0);
     EXPECT_TRUE(composable.at("authored_settings").is_null());
     EXPECT_TRUE(composable.at("inactive_settings").is_null());
+    EXPECT_TRUE(composable.at("view_overrides").is_null());
     EXPECT_EQ(composable.at("providers").at("reflections").at("effective"), "specular_indirect_off");
     EXPECT_EQ(composable.at("specular_indirect").at("effective"), "off");
     auto const& channels = composable.at("contributions").at("effective");

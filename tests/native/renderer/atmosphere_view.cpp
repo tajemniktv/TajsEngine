@@ -153,8 +153,10 @@ void check_primary_provider_parity(renderer::Renderer& view, bool has_silhouette
         frame.path_transport = path;
         for (auto const provider :
              {FrameProvider::CameraSurfaces, FrameProvider::VisibilityBufferSurfaces, FrameProvider::SoftwarePrimary}) {
-            frame.visibility_buffer = provider == FrameProvider::VisibilityBufferSurfaces;
-            frame.software_primary = provider == FrameProvider::SoftwarePrimary;
+            frame.primary_visibility = provider == FrameProvider::SoftwarePrimary ? tajs::scene::PrimaryVisibility::SoftwareRay
+                                       : provider == FrameProvider::VisibilityBufferSurfaces
+                                           ? tajs::scene::PrimaryVisibility::VisibilityBuffer
+                                           : tajs::scene::PrimaryVisibility::Raster;
             for (float const batch : {0.F, 1.F, 4.F, 8.F}) {
                 if (batch > 0.F && (!path || !authored_sky)) {
                     continue;
@@ -171,7 +173,7 @@ void check_primary_provider_parity(renderer::Renderer& view, bool has_silhouette
                 }
                 auto const& plan = view.frame_plan();
                 EXPECT_EQ(plan.primary.effective, provider);
-                EXPECT_EQ(plan.path_uses_surface(), path && !frame.software_primary);
+                EXPECT_EQ(plan.path_uses_surface(), path && !frame.software_primary());
                 if (path) {
                     EXPECT_EQ(view.path_samples(), frame.reference_samples);
                 }

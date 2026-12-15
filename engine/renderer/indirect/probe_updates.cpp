@@ -51,29 +51,36 @@ unsigned ProbeUpdates::cell_slot(ProbeCoordinate const coordinate) {
     return (z * probe_grid_side + y) * probe_grid_side + x;
 }
 
-bool ProbeUpdates::prepare(std::array<float, 3> const camera, float const spacing, float const radius, unsigned const budget) {
-    if (!std::isfinite(spacing) || spacing <= 0.0F || !std::isfinite(radius) || radius <= 0.0F || budget == 0U) {
+bool ProbeUpdates::valid_grid(std::array<float, 3> const camera, float const spacing, float const radius) {
+    if (!std::isfinite(spacing) || spacing <= 0.0F || !std::isfinite(radius) || radius <= 0.0F) {
         return false;
     }
-    std::array<double, 3>       grid_camera{};
-    std::array<std::int32_t, 3> center{};
-    double                      squared_grid_distance = 0;
-    for (unsigned axis = 0U; axis < 3U; ++axis) {
-        grid_camera[axis] = static_cast<double>(camera[axis]) / spacing;
-        squared_grid_distance += grid_camera[axis] * grid_camera[axis];
-        if (!std::isfinite(grid_camera[axis]) || std::abs(grid_camera[axis]) >= static_cast<double>(1U << 21U)) {
+    double squared_grid_distance = 0;
+    for (auto component : camera) {
+        double const position = static_cast<double>(component) / spacing;
+        squared_grid_distance += position * position;
+        if (!std::isfinite(position) || std::abs(position) >= static_cast<double>(1U << 21U)) {
             return false;
         }
-        center[axis] = static_cast<std::int32_t>(std::floor(grid_camera[axis]));
-        double const first = (static_cast<double>(center[axis]) - probe_grid_side / 2U + 0.5) * spacing;
+        double const first = (std::floor(position) - probe_grid_side / 2U + 0.5) * spacing;
         double const last = first + (probe_grid_side - 1U) * static_cast<double>(spacing);
         if (std::abs(first) > std::numeric_limits<float>::max() || std::abs(last) > std::numeric_limits<float>::max() ||
             (probe_grid_side - 1U) * static_cast<double>(spacing) > std::numeric_limits<float>::max()) {
             return false;
         }
     }
-    if (squared_grid_distance >= static_cast<double>(std::uint64_t{1} << 42U)) {
+    return squared_grid_distance < static_cast<double>(std::uint64_t{1} << 42U);
+}
+
+bool ProbeUpdates::prepare(std::array<float, 3> const camera, float const spacing, float const radius, unsigned const budget) {
+    if (!budget || !valid_grid(camera, spacing, radius)) {
         return false;
+    }
+    std::array<double, 3>       grid_camera{};
+    std::array<std::int32_t, 3> center{};
+    for (unsigned axis = 0U; axis < 3U; ++axis) {
+        grid_camera[axis] = static_cast<double>(camera[axis]) / spacing;
+        center[axis] = static_cast<std::int32_t>(std::floor(grid_camera[axis]));
     }
     constexpr auto        half_side = static_cast<std::int32_t>(probe_grid_side / 2U);
     ProbeCoordinate const desired{center[0] - half_side, center[1] - half_side, center[2] - half_side};

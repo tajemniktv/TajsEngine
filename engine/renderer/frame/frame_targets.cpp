@@ -196,8 +196,7 @@ void FrameTargets::prepare_passes(FramePlan const& plan) {
     release_unused(produces(Product::ReceiverLights), receiver_lights_, receiver_lights_srv);
     release_unused(produces(Product::SpecularResponse), specular_response_, specular_response_srv);
     release_unused(produces(Product::ReflectionSource), reflection_source_, reflection_source_srv);
-    release_unused(produces(Product::ScreenDiffuseInputs) || captures_probe_diffuse(plan.effective), screen_diffuse_response_,
-                   screen_diffuse_response_srv);
+    release_unused(plan.needs_diffuse_response(), screen_diffuse_response_, screen_diffuse_response_srv);
     release_unused(produces(Product::PrimitiveVisibility), visibility_buffer_, visibility_buffer_srv);
     release_unused(produces(Product::SurfaceMaterial), primary_material_, primary_material_srv);
     release_unused(produces(Product::SurfaceMaterial), primary_uv_, primary_uv_srv);

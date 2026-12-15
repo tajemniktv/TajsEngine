@@ -819,7 +819,7 @@ TEST(RendererGpuBvhGpu, RigidAtlasPreservesQueuedViewsAndMaterials) {
         ASSERT_EQ(full.ray_atlas_update.action, RayAtlasAction::Repack);
         EXPECT_TRUE(changed_color == capture(*control));
         options.output = Output::Normals;
-        options.software_primary = true;
+        options.primary_visibility = tajs::scene::PrimaryVisibility::SoftwareRay;
         current->draw(world.camera, options);
         control->draw(world.camera, options);
         EXPECT_TRUE(current->capture_surface_ids().pixels == control->capture_surface_ids().pixels);

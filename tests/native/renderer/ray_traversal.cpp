@@ -423,7 +423,7 @@ TEST(RendererRayTraversalGpu, BuildersAndTraversalAgreeOnPrimaryShadowsAndPath) 
                     EXPECT_EQ(update.ray_blas_builds, 0U);
                 }
                 FrameOptions frame;
-                frame.software_primary = true;
+                frame.primary_visibility = tajs::scene::PrimaryVisibility::SoftwareRay;
                 frame.ray_geometry_mode = scene::RayGeometryMode::SplitDeformations;
                 frame.ray_build = selected;
                 frame.ambient_occlusion = false;

@@ -176,8 +176,9 @@ void verify_rendering(graphics::Device& device, std::filesystem::path const& sha
             renderer::FrameOptions options;
             options.output = renderer::Output::Normals;
             options.ambient_occlusion = false;
-            options.visibility_buffer = mode == 1U;
-            options.software_primary = mode == 2U;
+            options.primary_visibility = mode == 2U   ? tajs::scene::PrimaryVisibility::SoftwareRay
+                                         : mode == 1U ? tajs::scene::PrimaryVisibility::VisibilityBuffer
+                                                      : tajs::scene::PrimaryVisibility::Raster;
             viewer.draw(world.camera, options);
             expect_normal(viewer, expected, context, mode);
         }

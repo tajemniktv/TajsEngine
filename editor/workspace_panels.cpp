@@ -2414,10 +2414,11 @@ void Workspace::State::build_project_settings(Item& dialog, float w, float h, Do
 
     // Preview the edited project against the last published view. Keep the
     // picker bound to the authored choice even when the frame uses a fallback.
-    auto const request = renderer::frame_options(settings.values);
-    auto const preview = renderer::make_frame_plan(request, quality_preview.value_or(renderer::FrameAvailability{}));
-    float      y = 0.F;
-    auto const note = [&](std::string const& id, std::wstring const& message, auto color) {
+    renderer::ProjectRenderPlan const project_plan(settings.values);
+    auto const&                       request = project_plan.final.requested;
+    auto const                        preview = quality_preview ? renderer::make_frame_plan(request, *quality_preview) : project_plan.final;
+    float                             y = 0.F;
+    auto const                        note = [&](std::string const& id, std::wstring const& message, auto color) {
         auto const width = std::max(1.F, bounds.width - 16.F);
         auto const height = std::ceil(ui::measure_text(message, width, editor_theme.control_font_size).height) + 7.F;
         label(list, id, {12.F, y, width, height}, message, color, false, ui::TextOverflow::Wrap);
@@ -2445,7 +2446,7 @@ void Workspace::State::build_project_settings(Item& dialog, float w, float h, Do
                 show_heading = false;
             }
             auto const id = "project.render." + std::string(setting.key);
-            auto const reason = scene::render_setting_inactive_reason(settings.values, setting.key);
+            auto const reason = project_plan.inactive_reason(setting.key);
             if (!reason.empty() && reason != previous_reason)
                 note(id + ".inactive", L"Inactive · " + wide(reason), muted);
             previous_reason = reason;
@@ -2481,21 +2482,17 @@ void Workspace::State::build_project_settings(Item& dialog, float w, float h, Do
             }
         }
         if (category.group == RenderGroup::Quality && !show_heading) {
-            auto const limits = quality_preview ? preview.effective : renderer::resolve_work_limits(request);
-            auto const detail_row = [&](std::string const& name, std::wstring const& text) {
+            auto const& limits = preview.effective;
+            auto const  detail_row = [&](std::string const& name, std::wstring const& text) {
                 note("project.quality." + name, text, muted);
             };
             auto const mesh =
                 limits.static_mesh_lod_error_pixels > 0 ? std::format(L"{} px LOD", limits.static_mesh_lod_error_pixels) : L"Full mesh";
             auto const pages = limits.mesh_page_budget_kib ? std::format(L"{} KiB detail", limits.mesh_page_budget_kib) : L"Paging off";
-            auto const shadows = (quality_preview ? !preview.pass(renderer::Stage::Shadow).required
-                                                  : request.path_transport || !renderer::maps_shadows(request.technique))
-                                     ? L"No map updates"
+            auto const shadows = !preview.pass(renderer::Stage::Shadow).required ? L"No map updates"
                                  : limits.shadow_update_budget ? std::format(L"{} shadow views/frame", limits.shadow_update_budget)
                                                                : L"All dirty shadow views";
-            auto const probes = (quality_preview ? preview.uses_probes : request.uses_probes() && !request.path_transport)
-                                    ? std::format(L"{} probes/frame", limits.probe_updates_per_frame)
-                                    : L"Probes off";
+            auto const probes = preview.uses_probes ? std::format(L"{} probes/frame", limits.probe_updates_per_frame) : L"Probes off";
             auto       summary = std::format(L"{} · {} · {} · {}", mesh, pages, shadows, probes);
             if (limits.indirect_ray_budget) {
                 summary += std::format(L" · {} indirect rays/frame", limits.indirect_ray_budget);
@@ -2515,7 +2512,7 @@ void Workspace::State::build_project_settings(Item& dialog, float w, float h, Do
                     }
                 }
                 detail_row("providers", line);
-                if (renderer::frame_needs_ray_scene(request)) {
+                if (project_plan.publication.ray_scene) {
                     detail_row("layout",
                                std::format(L"Mesh traversal · {}",
                                            wide(scene::ray_traversal_labels.at(static_cast<unsigned>(limits.ray_build.traversal)))));
@@ -2525,11 +2522,6 @@ void Workspace::State::build_project_settings(Item& dialog, float w, float h, Do
             }
             std::wstring reasons;
             for (auto const reason : preview.fallback_reasons()) {
-                using enum renderer::FrameFallback;
-                if (!quality_preview && reason != ProgressiveUpscaling && reason != IneligibleOcclusion && reason != PathOwnsLighting &&
-                    reason != MeshLightBounceLimit && reason != MeshLightNoReceiver) {
-                    continue;
-                }
                 if (!reasons.empty()) {
                     reasons += L" · ";
                 }

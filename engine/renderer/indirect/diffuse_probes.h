@@ -16,6 +16,9 @@ class DiffuseProbes {
 public:
     DiffuseProbes(graphics::Device& graphics, graphics::DescriptorHeap const& rtvs, graphics::DescriptorHeap const& srvs);
 
+    // One fixed atlas per view. A denial must leave CPU residency and the
+    // slot's uploads untouched. Existing neighborhoods survive idle frames.
+    [[nodiscard]] bool admit_atlas();
     // Prepare after the command slot's fence has completed and before its SRV snapshot.
     [[nodiscard]] bool prepare(DirectX::XMFLOAT3 camera, float spacing, float radius, unsigned budget = 64U);
     void record(ID3D12GraphicsCommandList& list, ID3D12PipelineState& pipeline) const;

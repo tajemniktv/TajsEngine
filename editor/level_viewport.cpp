@@ -10,14 +10,12 @@ namespace tajs::editor {
 using namespace DirectX;
 
 namespace {
-bool terrain_proxies(renderer::FrameOptions const& frame) {
-    return frame.terrain_cell_proxies && !renderer::frame_uses_path_transport(frame);
-}
-
-bool same_publication_inputs(renderer::FrameOptions const& frame, renderer::FrameOptions const& previous) {
-    return terrain_proxies(frame) == terrain_proxies(previous) &&
-           renderer::frame_needs_ray_scene(frame) == renderer::frame_needs_ray_scene(previous) &&
-           (renderer::mip_upload_budget(frame) != 0U) == (renderer::mip_upload_budget(previous) != 0U);
+bool same_publication_inputs(scene::RenderWorldSnapshot const& world, renderer::FrameOptions const& frame,
+                             renderer::FrameOptions const& previous) {
+    auto const next = renderer::world_requirements(world, frame);
+    auto const before = renderer::world_requirements(world, previous);
+    return next.terrain_cell_proxies == before.terrain_cell_proxies && next.ray_scene == before.ray_scene &&
+           (next.mip_upload_kib != 0U) == (before.mip_upload_kib != 0U);
 }
 } // namespace
 
@@ -58,7 +56,7 @@ void LevelViewport::update_settings(scene::SceneDocument const& document, SceneD
     view.camera_clipping = clipping;
     if (publication_pending_)
         return;
-    if (failed_ || needs_new_view(frame) || !same_publication_inputs(frame, frame_) ||
+    if (failed_ || needs_new_view(frame) || !same_publication_inputs(world_, frame, frame_) ||
         (clip_changed && view.preview_camera &&
          (!document.has<scene::CameraComponent>(view.preview_camera) ||
           document.get<scene::CameraComponent>(view.preview_camera).inherit_clipping))) {
@@ -109,7 +107,7 @@ void LevelViewport::refresh(scene::SceneDocument const& document, assets::AssetD
 void LevelViewport::publish(ViewportScene staged, scene::RenderWorldSnapshot world, renderer::FrameOptions const& frame,
                             std::shared_ptr<RenderView> replacement) {
     TAJS_PROFILE_SCOPE_CATEGORY("Publish render world", diagnostics::Category::Scene);
-    world.terrain_cell_proxies = terrain_proxies(frame);
+    world.terrain_cell_proxies = renderer::frame_publication(frame).terrain_cell_proxies;
     scene::stream_render_cells(world, world.camera.position);
     publication_ = std::make_shared<scene::RenderWorldSnapshot const>(world);
     if (replacement) {
@@ -201,7 +199,7 @@ void LevelViewport::set_edit_preview(scene::SceneDocument const& document, asset
     auto const  clock = edit_preview_clock(visible);
     auto        preview = scene::extract_render_world(visible, database, &animation_, clock ? &*clock : nullptr, {.entity = 0U});
     preview.camera = world_.camera;
-    preview.terrain_cell_proxies = terrain_proxies(frame_);
+    preview.terrain_cell_proxies = renderer::frame_publication(frame_).terrain_cell_proxies;
     scene::stream_render_cells(preview, preview.camera.position);
     set_drag_world(&preview, revision);
 }
@@ -311,7 +309,7 @@ void LevelViewport::set_output(scene::SceneDocument const& document, assets::Ass
     }
     auto frame = frame_;
     frame.output = selected_output;
-    if (!same_publication_inputs(frame, frame_)) {
+    if (!same_publication_inputs(world_, frame, frame_)) {
         stage(document, database, view, frame);
     }
     frame_ = frame;

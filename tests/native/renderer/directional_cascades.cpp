@@ -3,6 +3,7 @@
 #include "tests/support/render_fixture.h"
 #include "engine/renderer/shadows/directional_cascades.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <iostream>
@@ -182,6 +183,11 @@ TEST(RendererDirectionalCascadesGpu, FinePagesRecoverSubtexelOffCameraShadow) {
     device.set_optional_growth_limit(0);
     viewer.draw(world.camera, frame);
     EXPECT_FALSE(viewer.frame_plan().directional_pages.admitted);
+    EXPECT_TRUE(viewer.frame_plan().requested.directional_shadow_pages);
+    EXPECT_FALSE(viewer.frame_plan().effective.directional_shadow_pages);
+    EXPECT_TRUE(viewer.frame_plan().capabilities.directional_pages_supported);
+    EXPECT_FALSE(viewer.frame_plan().availability.directional_pages_supported);
+    EXPECT_TRUE(std::ranges::contains(viewer.frame_plan().fallback_reasons(), FrameFallback::DirectionalPagesUnavailable));
     EXPECT_EQ(viewer.frame_plan().directional_pages.pending, 0U);
     EXPECT_EQ(viewer.capture_linear().pixels, coarse.pixels);
     device.set_optional_growth_limit(growth_limit);
@@ -192,6 +198,8 @@ TEST(RendererDirectionalCascadesGpu, FinePagesRecoverSubtexelOffCameraShadow) {
         GTEST_SKIP() << "Not enough video memory to qualify the expanded directional depth array.";
     }
     ASSERT_TRUE(first.admitted);
+    EXPECT_TRUE(viewer.frame_plan().effective.directional_shadow_pages);
+    EXPECT_FALSE(std::ranges::contains(viewer.frame_plan().fallback_reasons(), FrameFallback::DirectionalPagesUnavailable));
     ASSERT_TRUE(first.complete_depth);
     ASSERT_EQ(first.requested, 4U);
     EXPECT_EQ(first.redrawn, 2U);

@@ -7,14 +7,18 @@
 #include <stdexcept>
 
 namespace tajs::renderer {
+inline void apply_synchronous_overrides(FrameOptions& frame) {
+    frame.path_phase_target_ms = 0;
+    frame.reproject_light_proposals = false;
+}
+
 // A frozen capture uses the finite budget even when the interactive view
 // accumulates continuously. A batch advances across one or more submissions.
 class CaptureRefinement {
 public:
     explicit CaptureRefinement(FrameOptions options) : options_(options), path_(frame_uses_path_transport(options)) {
         options_.continuous_reference = false;
-        options_.path_phase_target_ms = 0;
-        options_.reproject_light_proposals = false;
+        apply_synchronous_overrides(options_);
         if (path_) {
             options_.reference_samples_per_frame = std::max(1.F, options_.reference_samples_per_frame);
         }
@@ -55,8 +59,6 @@ public:
                 return false;
             }
         }
-        bool const temporal = !path_ && options_.output == Output::Lighting &&
-                              (options_.temporal_antialiasing || options_.fsr_quality != 0U) && renderer.temporal_pending();
         // A final probe refresh may still occupy this frame's reflection
         // slots. Let a frozen capture use the same allowance as a warm view.
         auto const& work = plan.indirect;
@@ -64,7 +66,7 @@ public:
         // A sparse unjittered capture must visit the entire permutation once.
         // Jittered views reconstruct over time and never retain this texture.
         bool const filling = work.accumulates_reflections && work.reflection_retained < work.reflection_pixels - work.reflection_slots;
-        if (renderer.probes_pending() == 0U && renderer.shadows_pending() == 0U && !temporal && !competing && !filling) {
+        if (renderer.probes_pending() == 0U && renderer.shadows_pending() == 0U && !renderer.temporal_pending() && !competing && !filling) {
             return true;
         }
         // A stationary view can refresh one probe and shadow slice at a time,

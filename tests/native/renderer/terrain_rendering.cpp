@@ -93,8 +93,9 @@ void run(graphics::Device& device, std::filesystem::path const& shaders) {
             static_cast<void>(test::publish(control, std::move(explicit_world), true));
             for (unsigned provider = 0U; provider < 3U; ++provider) {
                 renderer::FrameOptions frame{.output = renderer::Output::Normals, .ambient_occlusion = false, .gpu_frustum_culling = false};
-                frame.visibility_buffer = provider == 1U;
-                frame.software_primary = provider == 2U;
+                frame.primary_visibility = provider == 2U   ? tajs::scene::PrimaryVisibility::SoftwareRay
+                                           : provider == 1U ? tajs::scene::PrimaryVisibility::VisibilityBuffer
+                                                            : tajs::scene::PrimaryVisibility::Raster;
                 actual.draw(camera, frame);
                 control.draw(camera, frame);
                 require(actual.terrain_lods().rendered_triangles == expected.status.rendered_triangles &&
@@ -153,7 +154,7 @@ void run(graphics::Device& device, std::filesystem::path const& shaders) {
     renderer::FrameOptions reference{.output = renderer::Output::PathReference, .ambient_occlusion = false, .gpu_frustum_culling = false};
     reference.reference_samples = 1U;
     reference.reference_bounces = 1U;
-    reference.software_primary = true;
+    reference.primary_visibility = tajs::scene::PrimaryVisibility::SoftwareRay;
     actual.draw(world.camera, reference);
     require(actual.terrain_lods().coarsened_chunks == 0U && actual.terrain_lods().rendered_triangles == 32U * 24U * 2U &&
                 actual.path_samples() == 1U,
@@ -179,8 +180,9 @@ void run(graphics::Device& device, std::filesystem::path const& shaders) {
     static_cast<void>(test::publish(actual, std::move(cut), true));
     for (unsigned provider = 0U; provider < 3U; ++provider) {
         renderer::FrameOptions frame{.output = renderer::Output::Lighting, .ambient_occlusion = false, .gpu_frustum_culling = false};
-        frame.visibility_buffer = provider == 1U;
-        frame.software_primary = provider == 2U;
+        frame.primary_visibility = provider == 2U   ? tajs::scene::PrimaryVisibility::SoftwareRay
+                                   : provider == 1U ? tajs::scene::PrimaryVisibility::VisibilityBuffer
+                                                    : tajs::scene::PrimaryVisibility::Raster;
         actual.draw(camera, frame);
         auto const ids = actual.capture_surface_ids();
         auto const pixel = static_cast<std::size_t>(ids.height / 2U) * ids.width + ids.width / 2U;

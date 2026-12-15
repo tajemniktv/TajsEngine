@@ -48,6 +48,7 @@ struct ProbeBounds {
 // update commands have been recorded; repeated prepare calls do not fabricate progress.
 class ProbeUpdates {
 public:
+    [[nodiscard]] static bool valid_grid(std::array<float, 3> camera, float spacing, float radius);
     [[nodiscard]] bool prepare(std::array<float, 3> camera, float spacing, float radius, unsigned budget = 64U);
     void finish_update();
     void invalidate();

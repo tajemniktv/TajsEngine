@@ -11,7 +11,11 @@ namespace tajs::renderer {
 struct FrameSettingsReport {
     std::string authored = "null";
     std::string inactive = "null";
+    // Changes relative to projected project intent, before any provider constraints.
+    std::string view_overrides = "null";
     std::string requested;
+    std::string capabilities;
+    std::string denied_resources;
     std::string effective;
     std::string providers;
     std::string fallback_reasons;

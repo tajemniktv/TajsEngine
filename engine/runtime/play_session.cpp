@@ -13,8 +13,9 @@ namespace {
 constexpr float eye_height_m = physics::CharacterSettings{}.height_m * .9F;
 }
 
-PlaySession::PlaySession(scene::SceneDocument const& root, assets::AssetDatabase const& database, scene::RenderSettings settings)
-    : database_(database), settings_(settings),
+PlaySession::PlaySession(scene::SceneDocument const& root, assets::AssetDatabase const& database, scene::RenderExtraction extraction)
+    : database_(database), extraction_(extraction),
+      particle_extraction_(extraction.compact_particles ? scene::ParticleExtraction::Compact : scene::ParticleExtraction::Sections),
       simulation_(scene::instantiate_scene(root, database_), {},
                   {.fixed = {[this](scene::SceneDocument&, FixedTick const& tick) {
                        step_camera(tick.step);
@@ -36,12 +37,10 @@ PlaySession::PlaySession(scene::SceneDocument const& root, assets::AssetDatabase
                            simulation_changed_ = true;
                        }
                    }}}),
-      world_(scene::extract_render_world(level(), database_, &animation_, nullptr, {.clipping = settings_.camera_clipping()}, {}, {},
-                                         settings_.gpu_particle_instances && !settings_.final_uses_rays()
-                                             ? scene::ParticleExtraction::Compact
-                                             : scene::ParticleExtraction::Sections)),
+      world_(scene::extract_render_world(level(), database_, &animation_, nullptr, {.clipping = settings().camera_clipping()}, {}, {},
+                                         particle_extraction_)),
       published_clock_(scene::scene_environment(level()).sky_clock) {
-    if (settings_.terrain_cell_proxies && settings_.lighting_transport == scene::LightingTransport::Composable) {
+    if (extraction.terrain_cell_proxies) {
         world_.terrain_cell_proxies = true;
         scene::stream_render_cells(world_, world_.camera.position);
     }
@@ -54,8 +53,8 @@ PlaySession::PlaySession(scene::SceneDocument const& root, assets::AssetDatabase
         enable_physics();
     }
     if (!world_.camera_entity) {
-        world_.camera.near_distance_m = settings_.camera_clipping().near_distance_m;
-        world_.camera.far_distance_m = settings_.camera_clipping().far_distance_m;
+        world_.camera.near_distance_m = settings().camera_clipping().near_distance_m;
+        world_.camera.far_distance_m = settings().camera_clipping().far_distance_m;
         scene::validate_camera_clip(world_.camera);
     }
 }
@@ -127,10 +126,8 @@ void PlaySession::advance(std::chrono::nanoseconds elapsed) {
                 }
             }
         }
-        auto next = scene::extract_render_world(
-            level(), database_, &animation_, nullptr, {.clipping = settings_.camera_clipping()}, particle_time_, cloth,
-            settings_.gpu_particle_instances && !settings_.final_uses_rays() ? scene::ParticleExtraction::Compact
-                                                                             : scene::ParticleExtraction::Sections);
+        auto next = scene::extract_render_world(level(), database_, &animation_, nullptr, {.clipping = settings().camera_clipping()},
+                                                particle_time_, cloth, particle_extraction_);
         published_clock_ = clock;
         next.camera = world_.camera;
         next.terrain_cell_proxies = world_.terrain_cell_proxies;

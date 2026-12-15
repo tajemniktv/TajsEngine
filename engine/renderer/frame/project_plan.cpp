@@ -1,0 +1,179 @@
+#include "engine/renderer/frame/frame_plan.h"
+
+#include <algorithm>
+#include <format>
+#include <stdexcept>
+
+namespace tajs::renderer {
+scene::RenderExtraction render_extraction(scene::RenderSettings const& settings) {
+    auto const publication = frame_publication(frame_options(settings));
+    return {settings, settings.gpu_particle_instances && !publication.ray_scene, publication.terrain_cell_proxies};
+}
+
+std::string ProjectRenderPlan::inactive_reason(std::string_view key) const {
+    using namespace scene;
+    using Group = RenderSettingGroup;
+    auto const& s = final.requested.intent.value();
+    auto const  schema = render_setting_schema();
+    auto const  entry = std::ranges::find(schema, key, &RenderSettingDefinition::key);
+    if (entry == schema.end()) {
+        throw std::invalid_argument(std::format("Unknown render setting '{}'.", key));
+    }
+    bool const            path = final.integrates_paths();
+    bool const            software = final.effective.software_primary();
+    bool const            camera_culling = final.executes(Stage::Culling) || final.executes(Stage::OcclusionCulling);
+    bool const            shadow_maps = final.pass(Stage::Shadow).required;
+    bool const            shadow_culling = final.effective.gpu_shadow_culling;
+    bool const            probes = final.requested.uses_probes();
+    bool const            probe_denied = final.diffuse.fallback == FrameFallback::InsufficientProbeBudget;
+    bool const            reflection_rays = traces_specular(final.effective.specular_indirect);
+    bool const            rays = publication.ray_scene;
+    constexpr char const* composable = "Requires composable lighting.";
+    if (!entry->enable_key.empty()) {
+        auto const gate = std::ranges::find(schema, entry->enable_key, &RenderSettingDefinition::key);
+        if (gate == schema.end() || gate->enable_key == key)
+            throw std::logic_error("Invalid render setting dependency.");
+        if (auto const reason = inactive_reason(gate->key); !reason.empty())
+            return reason;
+        if (!std::get<bool>(gate->get(s)))
+            return std::format("Enable {}.", gate->label);
+    }
+    // Path transport owns only enabled terms. A disabled term still reports its switch.
+    if (path && (key == "shadow_method" || key == "specular_indirect" || key == "diffuse_indirect"))
+        return "Path transport traces this contribution directly.";
+    // Provider-specific controls share eligibility across basic and advanced groups.
+    if (key.starts_with("probe_")) {
+        if (path)
+            return composable;
+        if (!probes)
+            return "Select diffuse probes.";
+        if (probe_denied)
+            return "The indirect ray budget cannot cover one probe update.";
+        if (key == "probe_updates_per_frame" && s.indirect_work != RenderQuality::Custom)
+            return "Set Indirect work to Custom to use this limit.";
+        return "";
+    }
+    if (key.starts_with("ssil_"))
+        return path ? composable : uses_screen_diffuse(s.requested_diffuse()) ? "" : "Select screen-space diffuse lighting.";
+    switch (entry->group) {
+        case Group::Quality:
+            if (key == "geometry_detail" && !s.static_mesh_lod_enabled && !s.mesh_paging_enabled)
+                return "Enable static mesh LOD or mesh paging.";
+            if (path && key != "geometry_detail") {
+                return composable;
+            }
+            if (key == "shadow_updates" && !shadow_maps) {
+                return "Requires shadow maps.";
+            }
+            if (key == "indirect_ray_budget" && s.indirect_work != RenderQuality::Custom) {
+                return "Set Indirect work to Custom to use this limit.";
+            }
+            if ((key == "indirect_work" || key == "indirect_ray_budget") && !probes && !reflection_rays) {
+                return "Select probes or software reflection rays.";
+            }
+            break;
+        case Group::Geometry:
+            if (key == "mip_streaming_enabled" && rays) {
+                return "Final uses software rays and requires full geometry and textures.";
+            }
+            if ((key == "static_mesh_lod_error_pixels" || key == "mesh_page_budget_kib") && s.geometry_detail != RenderQuality::Custom) {
+                return "Set Geometry detail to Custom to use these limits.";
+            }
+            if (key == "terrain_cell_proxies" && path)
+                return composable;
+            if (software && (key == "gpu_frustum_culling" || key == "gpu_occlusion_culling" || key == "mesh_cluster_culling"))
+                return "Requires raster or visibility buffer.";
+            if (!camera_culling && key == "mesh_cluster_culling")
+                return "Enable camera frustum or occlusion culling.";
+            break;
+        case Group::Shadows:
+            // Indirect path vertices and volume events can still see analytic lights.
+            if (path && key == "shadows_enabled")
+                return "";
+            if (!final.analytic_lighting_enabled())
+                return "Enable direct diffuse, direct specular or transmission.";
+            if (key == "shadows_enabled" || key == "shadow_method")
+                return "";
+            if (path)
+                return composable;
+            if (key == "shadow_update_budget" && s.shadow_updates != RenderQuality::Custom) {
+                return "Set Shadow updates to Custom to use this limit.";
+            }
+            if (key == "paged_local_shadows" && shadow_maps && (final.effective.shadow_update_budget != 0)) {
+                return "A shadow update limit requires local page caching.";
+            }
+            if (key == "shadow_ray_distance_m" && s.shadow_method != ShadowMethod::NearRaysFarMaps)
+                return "Select near rays and far filtered maps.";
+            if (key == "shadow_filter_scale" && s.shadow_method != ShadowMethod::Filtered &&
+                s.shadow_method != ShadowMethod::ContactHardening && s.shadow_method != ShadowMethod::NearRaysFarMaps)
+                return "Requires filtered, soft or depth-blended maps.";
+            if ((key == "paged_local_shadows" || key == "gpu_shadow_culling" || key == "directional_shadow_pages" ||
+                 key == "shadow_update_budget") &&
+                !shadow_maps)
+                return "Requires shadow maps.";
+            break;
+        case Group::Reflections:
+            if (key == "specular_indirect_enabled" || key == "specular_indirect")
+                return "";
+            if (path)
+                return composable;
+            if (key == "reflection_range_m" && !uses_scene_reflections(s.specular_indirect))
+                return "Select a scene reflection method.";
+            break;
+        case Group::AmbientOcclusion:
+            if (path)
+                return composable;
+            if (!s.environment_lighting)
+                return "Enable environment lighting.";
+            if (final.diffuse.effective != FrameProvider::EnvironmentDiffuse) {
+                return "Applies to environment diffuse, including probe fallback.";
+            }
+            break;
+        case Group::GlobalIllumination:
+        case Group::Lighting:
+            break;
+        case Group::PathTransport:
+            if (!path)
+                return "Requires path lighting.";
+            if (key == "mesh_light_sampling" && final.effective.reference_bounces < 2)
+                return "Requires at least two bounces.";
+            if (key == "path_sample_limit" && s.path_continuous)
+                return "Continuous mode ignores the target in live views.";
+            break;
+        case Group::Reconstruction:
+        case Group::Presentation:
+            if (path)
+                return composable;
+            if (key.starts_with("fsr_") && s.reconstruction_method != ReconstructionMethod::Fsr)
+                return "Select FSR reconstruction.";
+            break;
+        case Group::Display:
+            break;
+        case Group::Implementation:
+            if (key == "gpu_particle_instances") {
+                return rays ? "Software rays require full particle geometry." : "";
+            }
+            if (key == "wave_culling") {
+                return camera_culling || shadow_culling ? "" : "Enable GPU camera or shadow culling.";
+            }
+            if (key == "spectral_absorption") {
+                if (!path)
+                    return "Requires path lighting.";
+                return s.participating_media ? "" : "Enable participating media.";
+            }
+            if (key != "descriptor_binding" && !rays)
+                return "Select a software ray effect or path lighting.";
+            if (key == "async_software_blas" && (path || software))
+                return "Primary and path rays need complete geometry.";
+            if (key == "gpu_binary_bvh" && !supports_gpu_build(s.ray_traversal)) {
+                return "Select Binary or Compressed 8 traversal to build nodes on the GPU.";
+            }
+            if (key == "split_ray_triangles" && s.descriptor_binding == DescriptorBinding::Bounded)
+                return "Select automatic descriptor binding.";
+            break;
+        case Group::Camera:
+            break;
+    }
+    return {};
+}
+} // namespace tajs::renderer

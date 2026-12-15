@@ -45,13 +45,13 @@ TEST(RendererDirectLightHardware, ReceiverClustersKeepAllOverlappingLights) {
     auto world = two_rooms();
     test::publish(view, world, true);
     FrameOptions frame{.technique = Technique::RayTraced, .ambient_occlusion = false};
-    frame.visibility_buffer = true;
+    frame.primary_visibility = tajs::scene::PrimaryVisibility::VisibilityBuffer;
     auto const draw = [&](Trial trial) {
         frame.light_trial = trial;
         view.draw(world.camera, frame);
         auto const completed = view.latest_completed_frame();
         require(completed && completed->frame_id == view.last_recorded_frame_id() && completed->plan.available() &&
-                    completed->plan.effective.visibility_buffer && completed->plan.effective.technique == Technique::RayTraced,
+                    completed->plan.effective.visibility_buffer() && completed->plan.effective.technique == Technique::RayTraced,
                 "Receiver comparison needs visibility shading and shadow rays");
         return completed;
     };
@@ -166,7 +166,8 @@ TrialRun sample_lights(Renderer& view, scene::Camera const& camera, Settings con
     view.reset_surface_history();
     FrameOptions frame;
     frame.output = trial == Trial::None ? Output::PathReference : Output::Lighting;
-    frame.path_transport = frame.software_primary = true;
+    frame.path_transport = true;
+    frame.primary_visibility = tajs::scene::PrimaryVisibility::SoftwareRay;
     if (trial == Trial::WorldAllHits) {
         frame.direct_light_sampling = scene::DirectLightSampling::SpatialReservoir;
     } else {

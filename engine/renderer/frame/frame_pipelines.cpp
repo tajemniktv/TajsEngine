@@ -940,16 +940,16 @@ PipelinePreparation FramePipelines::prepare(FramePlan const& plan, NonTriangleTo
     bool const depth_prepass = plan.pass(Stage::DepthPrepass).required;
     auto&      raster_surface = plan.shared_surfaces ? shared_surface_pipeline_ : surface_pipeline_;
     if (depth_prepass)
-        add(frame.visibility_buffer ? visibility_identity_pipeline_ : visibility_depth_pipeline_);
+        add(frame.visibility_buffer() ? visibility_identity_pipeline_ : visibility_depth_pipeline_);
     if (plan.pass(Stage::Surface).required) {
-        if (frame.visibility_buffer) {
+        if (frame.visibility_buffer()) {
             add(plan.shared_surfaces ? visibility_resolve_shared_pipeline_ : visibility_resolve_pipeline_);
-        } else if (frame.software_primary) {
+        } else if (frame.software_primary()) {
             add(software_primary_pipeline_);
         } else {
             add(depth_prepass ? (plan.shared_surfaces ? shared_surface_prepassed_pipeline_ : surface_prepassed_pipeline_) : raster_surface);
         }
-        if (nontriangles.any() && (frame.visibility_buffer || frame.software_primary))
+        if (nontriangles.any() && (frame.visibility_buffer() || frame.software_primary()))
             add(raster_surface);
     }
     if (plan.pass(Stage::Visibility).required && frame.technique != Technique::Off)
@@ -989,13 +989,13 @@ PipelinePreparation FramePipelines::prepare(FramePlan const& plan, NonTriangleTo
                 ((outputs & reflection_source_output) && (mask & specular_output) && !(mask & reflection_source_output))) {
                 continue;
             }
-            if (frame.software_primary) {
+            if (frame.software_primary()) {
                 add(primary_lighting_[mask]);
             } else {
-                if (frame.visibility_buffer) {
+                if (frame.visibility_buffer()) {
                     add(lighting_pipeline(frame, true, mask));
                 }
-                if (!frame.visibility_buffer || nontriangles.any()) {
+                if (!frame.visibility_buffer() || nontriangles.any()) {
                     add(lighting_pipeline(frame, false, mask));
                 }
             }
@@ -1017,7 +1017,7 @@ PipelinePreparation FramePipelines::prepare(FramePlan const& plan, NonTriangleTo
                 : reflections_pipeline_);
     }
     if (plan.pass(Stage::Materials).required)
-        add(frame.software_primary ? primary_material_pipeline_ : material_pipeline_);
+        add(frame.software_primary() ? primary_material_pipeline_ : material_pipeline_);
     bool const instrument = reflection_counters || (ray_counters && plan.pass(Stage::Reference).required);
     if (plan.pass(Stage::Reference).required) {
         add(path_phase_pipeline_);

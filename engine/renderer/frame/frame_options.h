@@ -112,6 +112,8 @@ static_assert(stages.size() == static_cast<unsigned>(Stage::Count));
 // and independent Path Reference separate from these comparisons.
 enum class AnalyticLightTrial { None, ReceiverClusters, UniformAllHits, WorldAllHits };
 enum class IndirectDebug { None, DiffuseWeights, DiffuseRadiance, SpecularWeights, SpecularRadiance };
+inline constexpr std::array<std::string_view, 5> indirect_view_names{"none", "diffuse-weights", "diffuse-radiance", "specular-weights",
+                                                                     "specular-radiance"};
 
 struct SecondaryTrial {
     unsigned entries = 0;
@@ -152,7 +154,7 @@ struct FrameOptions {
     bool                                 mesh_cluster_culling = false;
     unsigned                             mesh_page_budget_kib = 0;
     unsigned                             material_mip_upload_kib = 0;
-    bool                                 visibility_buffer = false;
+    scene::PrimaryVisibility             primary_visibility = scene::PrimaryVisibility::Raster;
     unsigned                             reference_samples = scene::RenderSettings::default_path_samples;
     bool                                 continuous_reference = false;
     unsigned                             reference_bounces = scene::RenderSettings::default_path_bounces;
@@ -168,7 +170,6 @@ struct FrameOptions {
     float                                probe_spacing = 1.25F;
     float                                probe_radius = 12.0F;
     float                                probe_strength = 1.0F;
-    bool                                 software_primary = false;
     bool                                 path_transport = false;
     unsigned                             probe_updates_per_frame = 64;
     unsigned                             fsr_quality = 0;
@@ -202,6 +203,9 @@ struct FrameOptions {
     // Project intent is immutable diagnostic context. Only the projected
     // request and its resolved products participate in execution and history.
     std::optional<scene::RenderSettings> intent{};
+
+    [[nodiscard]] constexpr bool software_primary() const { return primary_visibility == scene::PrimaryVisibility::SoftwareRay; }
+    [[nodiscard]] constexpr bool visibility_buffer() const { return primary_visibility == scene::PrimaryVisibility::VisibilityBuffer; }
 
     // Disabled terms are bits in frame_data.composable_controls. Bits 2..7
     // are reserved for per-pass controls and do not belong in history keys.
@@ -241,12 +245,12 @@ struct FrameOptions {
 
 [[nodiscard]] constexpr bool uses_mesh_clusters(FrameOptions const& options) {
     return options.mesh_cluster_culling && options.output != Output::PathReference && options.output != Output::ShadowMap &&
-           !options.software_primary && (options.gpu_frustum_culling || options.gpu_occlusion_culling);
+           !options.software_primary() && (options.gpu_frustum_culling || options.gpu_occlusion_culling);
 }
 
 // The ray-to-map blend resolves both providers at the same reconstructed primary surface.
 [[nodiscard]] constexpr bool uses_primary_visibility_pass(FrameOptions const& options) {
-    return options.software_primary || options.technique == Technique::NearRaysFarMaps;
+    return options.software_primary() || options.technique == Technique::NearRaysFarMaps;
 }
 
 inline constexpr std::array fsr_quality_labels{L"Off", L"Native AA", L"Quality", L"Balanced", L"Performance", L"Ultra performance"};

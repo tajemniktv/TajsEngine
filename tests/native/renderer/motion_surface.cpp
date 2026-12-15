@@ -323,7 +323,7 @@ TEST(RendererMotionSurfaceGpu, IsolatedViewHistories) {
             camera.position.x = .25F;
             edited.reset_surface_history();
         } else if (step == 4) {
-            frame.visibility_buffer = true;
+            frame.primary_visibility = tajs::scene::PrimaryVisibility::VisibilityBuffer;
         }
         edited.draw(camera, frame);
         auto const a = edited.capture_linear(renderer::Output::MotionVectors);
@@ -334,7 +334,7 @@ TEST(RendererMotionSurfaceGpu, IsolatedViewHistories) {
             // Visibility changes the lighting provider and restarts the
             // jitter sequence. Geometry correspondence remains valid.
             auto const sign = step == 4 ? -1.F : 1.F;
-            EXPECT_EQ(edited.frame_plan().effective.visibility_buffer, step >= 4);
+            EXPECT_EQ(edited.frame_plan().effective.visibility_buffer(), step >= 4);
             check_motion(middle, sign * .25F / smaller_width, sign / (3.F * smaller_height), front.depth);
         }
 
@@ -356,7 +356,7 @@ TEST(RendererMotionSurfaceGpu, IsolatedViewHistories) {
     auto const raw = steady.capture_linear(reference.output);
     ASSERT_GT(sample(raw, pixel(front))[0], 0.F);
     frame.path_transport = true;
-    frame.visibility_buffer = false;
+    frame.primary_visibility = tajs::scene::PrimaryVisibility::Raster;
     frame.reference_bounces = 1;
     frame.reference_samples = 1;
     frame.reference_denoise = true;

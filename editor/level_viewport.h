@@ -97,10 +97,7 @@ public:
     [[nodiscard]] auto const& render_view() const { return renderer_; }
     [[nodiscard]] unsigned path_samples() const { return renderer_ && renderer_->renderer ? renderer_->renderer->path_samples() : 0U; }
     [[nodiscard]] unsigned probes_pending() const { return renderer_ && renderer_->renderer ? renderer_->renderer->probes_pending() : 0U; }
-    [[nodiscard]] bool temporal_pending() const {
-        return renderer_ && renderer_->renderer && renderer_->renderer->frame_plan().effective.temporal_antialiasing &&
-               renderer_->renderer->temporal_pending();
-    }
+    [[nodiscard]] bool temporal_pending() const { return renderer_ && renderer_->renderer && renderer_->renderer->temporal_pending(); }
     [[nodiscard]] ViewportWork plan(graphics::Device const& device, SIZE viewport, bool moving);
     [[nodiscard]] std::uint64_t diagnostics_id() const { return renderer_ ? renderer_->id.load() : 0; }
     void invalidate_overlay() { overlay_dirty_ = true; }

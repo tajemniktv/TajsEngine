@@ -15,14 +15,16 @@ enum class RaySceneStatus { Unavailable, Empty, Populated };
 struct FrameAvailability {
     bool operator==(FrameAvailability const&) const = default;
 
-    RaySceneStatus          ray_scene = RaySceneStatus::Unavailable;
-    bool                    has_instances = false;
-    bool                    has_local_shadow_views = false;
-    bool                    directional_shadow_cached = false;
-    bool                    local_shadows_cached = false;
-    bool                    probes_cached = false;
-    bool                    reference_saturated = false;
+    RaySceneStatus ray_scene = RaySceneStatus::Unavailable;
+    bool           has_instances = false;
+    bool           has_local_shadow_views = false;
+    bool           directional_shadow_cached = false;
+    bool           local_shadows_cached = false;
+    bool           probes_cached = false;
+    // Reuse the validated accumulation on a settled frame or a fractional sampling interval.
+    bool                    reference_cached = false;
     bool                    probe_grid_valid = true;
+    bool                    probe_atlas_supported = true;
     bool                    has_view_layers = false;
     bool                    fsr_available = false;
     bool                    perspective_camera = true;
@@ -36,6 +38,7 @@ struct FrameAvailability {
     bool                    ray_build_pending = false;
     bool                    wave_operations = false;
     bool                    shadow_culling_supported = true;
+    bool                    directional_pages_supported = true;
     bool                    depth_pyramid_supported = true;
     bool                    screen_diffuse_supported = true;
     bool                    specular_response_supported = true;
@@ -155,6 +158,7 @@ enum class FrameFallback {
     None,
     RaySceneUnavailable,
     InvalidProbeGrid,
+    ProbeAtlasUnavailable,
     UpscalerUnavailable,
     OrthographicUpscaling,
     ProgressiveUpscaling,
@@ -173,7 +177,6 @@ enum class FrameFallback {
     SpecularResponseUnavailable,
     IndirectViewUnavailable,
     SpatialLightsUnsupported,
-    ConflictingPrimary,
     PathOwnsLighting,
     ReferenceContributions,
     ReferenceSampling,
@@ -188,6 +191,7 @@ enum class FrameFallback {
     RasterCullingRequired,
     DepthPyramidUnavailable,
     ShadowCullingUnavailable,
+    DirectionalPagesUnavailable,
     WaveCullingUnavailable,
     MeshClustersUnavailable,
     DepthPredictionUnsupported,
@@ -214,6 +218,8 @@ struct FramePass {
 };
 
 struct FramePlan {
+    // Device and scene facts before admission, then the constraints used by the final plan.
+    FrameAvailability                                          capabilities;
     FrameAvailability                                          availability;
     FrameOptions                                               requested;
     FrameOptions                                               effective;
@@ -234,8 +240,6 @@ struct FramePlan {
     FrameFallback        ray_layout_fallback = FrameFallback::None;
     FrameFallback        ray_builder_fallback = FrameFallback::None;
     bool                 uses_probes = false;
-    bool                 update_directional_shadow = false;
-    bool                 update_local_shadows = false;
     unsigned             dirty_shadow_views = 0;
     unsigned             gpu_shadow_views = 0;
     LocalShadowPageStats shadow_work;
@@ -260,6 +264,13 @@ struct FramePlan {
 
     [[nodiscard]] FramePass const& pass(Stage stage) const { return passes[static_cast<unsigned>(stage)]; }
     [[nodiscard]] bool executes(Stage const stage) const { return pass(stage).execute; }
+    [[nodiscard]] bool needs_diffuse_response() const {
+        // A standalone probe view writes one target. The allocation diagnostic
+        // borrows the diffuse pair only when writing probe and base lighting together.
+        auto const outputs = pass(Stage::Lighting).writes;
+        return includes(outputs, FrameProduct::ScreenDiffuseInputs) ||
+               includes(outputs, FrameProduct::Lighting | FrameProduct::ProbeDiffuse);
+    }
     [[nodiscard]] bool analytic_lighting_enabled() const {
         // Paths can evaluate dielectric transmission on an analytic connection.
         // Composable lighting supports only the diffuse back-side approximation.
@@ -279,14 +290,46 @@ struct FramePlan {
     void set_reference_cached(bool cached, bool phased = false);
 };
 
+// The recorder visits each stage boundary once, in the same order used by
+// checked_writes(). A cached or inactive stage has no commands to record.
+class FramePassCursor {
+public:
+    explicit FramePassCursor(FramePlan const& plan) : plan_(plan) {}
+    [[nodiscard]] bool next(Stage stage);
+
+private:
+    FramePlan const& plan_;
+    unsigned         next_ = 0;
+};
+
 // Geometry publication and planning need identical numeric limits before provider admission.
 [[nodiscard]] FrameOptions resolve_work_limits(FrameOptions requested);
 FramePlan make_frame_plan(FrameOptions requested, FrameAvailability const& availability);
 // Shared admission before backend preparation and after capability discovery.
 [[nodiscard]] FrameFallback reconstruction_constraint(FrameOptions const& requested, bool perspective);
-bool frame_needs_ray_scene(FrameOptions requested);
-[[nodiscard]] unsigned mip_upload_budget(FrameOptions const& frame);
-bool frame_allows_background_rays(FrameOptions const& requested);
+
+// A publication request anticipates successful admission. A missing atlas must
+// never suppress the very request needed to build it.
+struct FramePublication {
+    bool     ray_scene = false;
+    bool     defer_rays = false;
+    bool     terrain_cell_proxies = false;
+    unsigned mip_upload_kib = 0;
+};
+[[nodiscard]] FramePublication frame_publication(FrameOptions const& request, bool has_back_transmission = true);
+[[nodiscard]] inline bool frame_needs_ray_scene(FrameOptions const& request) { return frame_publication(request).ray_scene; }
+
+// Project dependency hints use a fully capable Final view, independent of
+// the last viewport, its temporary fallbacks, and saved diagnostic overrides.
+[[nodiscard]] scene::RenderExtraction render_extraction(scene::RenderSettings const& settings);
+
+struct ProjectRenderPlan {
+    explicit ProjectRenderPlan(scene::RenderSettings const& settings);
+    FramePlan        final;
+    FramePublication publication;
+    [[nodiscard]] std::string inactive_reason(std::string_view key) const;
+};
+
 bool frame_uses_path_transport(FrameOptions const& requested);
 bool same_temporal_lighting_inputs(FrameOptions const& left, FrameOptions const& right);
 std::wstring_view provider_label(FrameProvider provider);

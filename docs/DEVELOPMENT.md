@@ -238,6 +238,10 @@ defaults, changes and project-level reasons a setting is inactive. Use
 records requested and effective options for the actual view and adapter.
 `authored_settings` includes retained choices, `inactive_settings` explains
 project dependencies, and `requested_settings` includes view overrides.
+`view_overrides` lists differences from the projected project request.
+It is null when no project settings are attached. Compare `capabilities`
+with `denied_resources` to distinguish unsupported features from optional
+allocations denied during the recording.
 Check `effective_settings`, `providers` and `fallback_reasons` for what ran.
 An unavailable view has no effective settings.
 

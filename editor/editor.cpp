@@ -4229,7 +4229,7 @@ private:
             auto const& frame = job.refinement.options();
             job.renderer = std::make_shared<Renderer>(graphics_, shader_assets_, render_resources_, frame.descriptor_binding,
                                                       RendererLifetime::SubmissionOwned, frame.ray_geometry_mode, frame.ray_build);
-            job.renderer->set_world(std::move(*job.world), frame_needs_ray_scene(frame));
+            job.renderer->set_capture_world(std::move(*job.world), {&frame, 1});
             job.world.reset();
             job.renderer->resize(static_cast<unsigned>(job.extent.cx), static_cast<unsigned>(job.extent.cy));
         }
@@ -4486,7 +4486,8 @@ private:
         }
         // Start from the authored root, including unsaved edits. A view projection can
         // already contain expanded links, hidden entities or a source-edit context.
-        runtime::PlayPreview preview(root->id, root->document, authoring.database(), authoring.settings().values);
+        runtime::PlayPreview preview(root->id, root->document, authoring.database(),
+                                     tajs::renderer::render_extraction(authoring.settings().values));
         if (walking) {
             preview.session().enable_collision_walk();
         }

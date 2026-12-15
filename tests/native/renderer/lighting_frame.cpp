@@ -141,7 +141,8 @@ FrameOptions options(Mode mode) {
     frame.ambient_occlusion = false;
     frame.temporal_antialiasing = mode != Mode::NoTaa;
     frame.fsr_quality = mode == Mode::Fsr || mode == Mode::SparseFsr ? 2U : 0U;
-    frame.visibility_buffer = !cheap && mode != Mode::Raster;
+    frame.primary_visibility =
+        !cheap && mode != Mode::Raster ? tajs::scene::PrimaryVisibility::VisibilityBuffer : tajs::scene::PrimaryVisibility::Raster;
     frame.gpu_occlusion_culling = !cheap;
     frame.depth_prediction = mode == Mode::Prediction ? DepthPrediction::Enabled : DepthPrediction::Off;
     frame.light_trial = mode == Mode::Lists ? AnalyticLightTrial::ReceiverClusters : AnalyticLightTrial::None;
@@ -303,7 +304,7 @@ void check(CompletedRenderFrame const& frame, FrameOptions const& options, Mode 
     } else {
         require(frame.render_width == width && frame.render_height == height, "Non-native timing in native route");
     }
-    require(plan.primary.effective == (options.visibility_buffer ? Provider::VisibilityBufferSurfaces : Provider::CameraSurfaces) &&
+    require(plan.primary.effective == (options.visibility_buffer() ? Provider::VisibilityBufferSurfaces : Provider::CameraSurfaces) &&
                 actual.gpu_occlusion_culling == options.gpu_occlusion_culling && actual.mesh_cluster_culling &&
                 actual.mesh_page_budget_kib == options.mesh_page_budget_kib &&
                 actual.shadow_update_budget == options.shadow_update_budget && actual.light_trial == options.light_trial &&
@@ -651,7 +652,7 @@ platform::LinearImage capture_static(graphics::Device& device, scene::RenderWorl
                     actual.mesh_light_sampling && actual.reference_bounces == 3 && current->path_samples_total == 32,
                 "Expected raw exhaustive path transport with mesh lights");
     } else {
-        require(plan.primary.effective == (frame.visibility_buffer ? Provider::VisibilityBufferSurfaces : Provider::CameraSurfaces) &&
+        require(plan.primary.effective == (frame.visibility_buffer() ? Provider::VisibilityBufferSurfaces : Provider::CameraSurfaces) &&
                     actual.technique == frame.technique && actual.diffuse_indirect == frame.diffuse_indirect &&
                     actual.specular_indirect == frame.specular_indirect && plan.visibility.fallback == FrameFallback::None &&
                     plan.diffuse.fallback == FrameFallback::None && plan.reflections.fallback == FrameFallback::None,
@@ -729,7 +730,7 @@ TEST(RendererLightingFrameHardware, ReferenceLighting) {
     auto interactive = path;
     interactive.output = Output::Lighting;
     interactive.path_transport = true;
-    interactive.visibility_buffer = true;
+    interactive.primary_visibility = tajs::scene::PrimaryVisibility::VisibilityBuffer;
     for (bool outside : {false, true}) {
         auto world = fixture(outside);
         for (unsigned index : {0U, 4U, 10U}) {

@@ -634,9 +634,9 @@ TEST(RendererMeshLodGpu, PageSwapPreservesMotionMaterialAndOffscreenCoverage) {
     EXPECT_GT(direct.pixels[center], direct.pixels[center + 1]);
     frame.gpu_frustum_culling = frame.gpu_shadow_culling = true;
     frame.mesh_cluster_culling = true;
-    frame.visibility_buffer = true;
+    frame.primary_visibility = tajs::scene::PrimaryVisibility::VisibilityBuffer;
     viewer.draw(world.camera, frame);
-    ASSERT_TRUE(viewer.frame_plan().effective.visibility_buffer);
+    ASSERT_TRUE(viewer.frame_plan().effective.visibility_buffer());
     EXPECT_EQ(viewer.capture_surface_ids().pixels, ids);
     test::require_close_images(
         viewer.capture_linear(), direct, 3, [](float a, float b) { return .002F * std::max({1.F, std::abs(a), std::abs(b)}); },
@@ -721,11 +721,12 @@ TEST(RendererMeshLodGpu, SharedPageSwapKeepsEachMovingPlacement) {
     world.sections[0].transform._41 += delta;
     world.sections[1].transform._41 -= delta;
     frame.mesh_page_budget_kib = 14;
-    frame.gpu_frustum_culling = frame.visibility_buffer = true;
+    frame.gpu_frustum_culling = true;
+    frame.primary_visibility = tajs::scene::PrimaryVisibility::VisibilityBuffer;
     static_cast<void>(test::publish(viewer, world, false));
     viewer.draw(world.camera, frame);
     ASSERT_EQ(viewer.mesh_lods().paging.resident, 1U);
-    ASSERT_TRUE(viewer.frame_plan().effective.visibility_buffer);
+    ASSERT_TRUE(viewer.frame_plan().effective.visibility_buffer());
     auto const              ids = viewer.capture_surface_ids().pixels;
     auto const              motion = viewer.capture_linear(Output::MotionVectors);
     auto const              lit = viewer.capture_linear();
@@ -750,7 +751,8 @@ TEST(RendererMeshLodGpu, SharedPageSwapKeepsEachMovingPlacement) {
         unsigned const center = 4U * (64 * 256 + 64 + 128 * side);
         EXPECT_GT(lit.pixels[center + side], lit.pixels[center + 1U - side]);
     }
-    frame.gpu_frustum_culling = frame.visibility_buffer = false;
+    frame.gpu_frustum_culling = false;
+    frame.primary_visibility = tajs::scene::PrimaryVisibility::Raster;
     viewer.draw(world.camera, frame);
     EXPECT_EQ(viewer.capture_surface_ids().pixels, ids);
     test::require_close_images(
@@ -791,12 +793,12 @@ TEST(RendererMeshLodGpu, IndexedClustersPreserveIdentity) {
     EXPECT_EQ(viewer.frame_plan().effective.wave_culling, device.capabilities().wave_operations);
     EXPECT_EQ(viewer.capture_culling_counts(), counts);
     EXPECT_EQ(viewer.capture_surface_ids().pixels, baseline);
-    options.visibility_buffer = true;
+    options.primary_visibility = tajs::scene::PrimaryVisibility::VisibilityBuffer;
     viewer.draw(world.camera, options);
-    ASSERT_TRUE(viewer.frame_plan().effective.mesh_cluster_culling && viewer.frame_plan().effective.visibility_buffer);
+    ASSERT_TRUE(viewer.frame_plan().effective.mesh_cluster_culling && viewer.frame_plan().effective.visibility_buffer());
     EXPECT_EQ(viewer.capture_culling_counts(), counts);
     EXPECT_EQ(viewer.capture_surface_ids().pixels, baseline);
-    options.visibility_buffer = false;
+    options.primary_visibility = tajs::scene::PrimaryVisibility::Raster;
     options.mesh_page_budget_kib = 1;
     viewer.draw(world.camera, options);
     require(viewer.mesh_lods().paging.pages > 0 && viewer.mesh_lods().paging.resident == 0 &&

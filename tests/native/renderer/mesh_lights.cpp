@@ -95,7 +95,8 @@ TEST(RendererDirectReservoirGpu, FreshAndReusedProposalsMatchExhaustiveVisibilit
     viewer.resize(48, 48);
     auto                   world = test::direct_light::two_banks();
     renderer::FrameOptions frame;
-    frame.path_transport = frame.software_primary = true;
+    frame.path_transport = true;
+    frame.primary_visibility = tajs::scene::PrimaryVisibility::SoftwareRay;
     frame.reference_bounces = 1;
     frame.reference_samples = 32;
     auto const estimate = [&](scene::DirectLightSampling mode, unsigned batch) {
@@ -203,7 +204,8 @@ TEST(RendererMeshLightsGpu, DiffuseSquareAndBlocker) {
     // still illuminate the receiver through both proposals, with the same
     // MIS weights as the complete reference.
     frame.output = renderer::Output::Lighting;
-    frame.path_transport = frame.software_primary = true;
+    frame.path_transport = true;
+    frame.primary_visibility = tajs::scene::PrimaryVisibility::SoftwareRay;
     frame.direct_diffuse = frame.direct_specular = frame.transmission = frame.surface_emission = false;
     EXPECT_NEAR(estimate().mean, mixed.mean, 1.e-6);
     frame.mesh_light_sampling = false;
@@ -227,7 +229,8 @@ TEST(RendererMeshLightsGpu, DiffuseSquareAndBlocker) {
     EXPECT_NEAR(combined.mean, diffuse.mean + glossy.mean, 1.e-5);
 
     frame.output = renderer::Output::PathReference;
-    frame.path_transport = frame.software_primary = false;
+    frame.path_transport = false;
+    frame.primary_visibility = tajs::scene::PrimaryVisibility::Raster;
     world.sections.front() = receiver;
     world.sections[1].material.emission_strength = 2;
     test::publish(viewer, world, true);

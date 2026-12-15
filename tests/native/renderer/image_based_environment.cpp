@@ -173,8 +173,9 @@ void gpu(std::filesystem::path const& shaders, graphics::ValidationMode validati
         std::cout << "[IBL] Publishing diffuse SH fixture: " << name << std::endl;
         renderer::FrameOptions options;
         options.ambient_occlusion = false;
-        options.visibility_buffer = mode == 1;
-        options.software_primary = mode == 2;
+        options.primary_visibility = mode == 2   ? tajs::scene::PrimaryVisibility::SoftwareRay
+                                     : mode == 1 ? tajs::scene::PrimaryVisibility::VisibilityBuffer
+                                                 : tajs::scene::PrimaryVisibility::Raster;
         static_cast<void>(test::publish(viewer, world, true));
         std::cout << "[IBL] Drawing diffuse SH fixture: " << name << std::endl;
         viewer.draw(world.camera, options);

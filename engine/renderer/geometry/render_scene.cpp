@@ -313,6 +313,14 @@ bool coarse(SceneInstance const& section) {
 }
 } // namespace
 
+bool RenderScene::has_back_receiver(std::span<SceneInstance const> sections) {
+    return std::ranges::any_of(sections, [](SceneInstance const& instance) {
+        auto const& material = instance.material;
+        return !instance.fiber_surface() &&
+               (material.diffuse_transmission > 0.F || (material.transmission > 0.F && material.scatter > 0.F));
+    });
+}
+
 RenderScene::RenderScene(RenderResources& resources, std::filesystem::path const& assets, graphics::DescriptorHeap const& srvs,
                          unsigned material_capacity, scene::RayGeometryMode ray_geometry_mode, scene::RayBuildSettings ray_build)
     : resources_(resources), graphics_(resources.device()), srvs_(srvs),
@@ -1121,7 +1129,10 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     environment_ = std::move(pending_environment);
     bool const radiance_changed = geometry_changed || materials_changed || stats.instance_bytes != 0U || lights_changed ||
                                   environment_changed || caster_flags_changed;
-    if (pending || (!ray_queries && (geometry_changed || surfaces_changed || stats.instance_bytes != 0U || caster_flags_changed))) {
+    // A view that excluded rays cannot borrow a previous publication,
+    // even if its geometry is identical. Invalidation retains the backing
+    // storage and lets a later admitted publication reuse compatible data.
+    if (pending || !ray_queries) {
         rays_.invalidate();
     }
     world_bounds_ = world.bounds;
@@ -1174,11 +1185,7 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     if (still_present) {
         previous_surfaces_.swap(*still_present);
     }
-    back_transmission_ = std::ranges::any_of(sections, [](SceneInstance const& instance) {
-        auto const& material = instance.material;
-        return !instance.fiber_surface() &&
-               (material.diffuse_transmission > 0.F || (material.transmission > 0.F && material.scatter > 0.F));
-    });
+    back_transmission_ = has_back_receiver(sections);
     medium_interfaces_ = std::ranges::any_of(sections, [](SceneInstance const& instance) {
         return !instance.fiber_surface() && (instance.material.null_interface || instance.material.medium_interface);
     });

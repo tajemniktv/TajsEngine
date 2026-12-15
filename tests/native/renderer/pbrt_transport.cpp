@@ -284,7 +284,7 @@ void first_receiver(renderer::Renderer& viewer) {
         return mean(viewer.capture_linear(frame.output));
     };
     for (bool software : {true, false}) {
-        frame.software_primary = software;
+        frame.primary_visibility = software ? tajs::scene::PrimaryVisibility::SoftwareRay : tajs::scene::PrimaryVisibility::Raster;
         auto const full = sample();
         require(viewer.frame_plan().path_uses_surface() == !software, "Both path primary estimators must be exercised.");
         frame.direct_specular = false;
@@ -343,7 +343,8 @@ void boundaries(renderer::Renderer& viewer) {
     expect(reference(viewer, world), wanted, .0001,
            "Surface next-event shadows must traverse null boundaries and apply both camera and light Beer paths");
     renderer::FrameOptions frame;
-    frame.path_transport = frame.software_primary = true;
+    frame.path_transport = true;
+    frame.primary_visibility = tajs::scene::PrimaryVisibility::SoftwareRay;
     frame.reference_samples = frame.reference_bounces = 1;
     frame.transmission = false;
     frame.technique = renderer::Technique::Off;

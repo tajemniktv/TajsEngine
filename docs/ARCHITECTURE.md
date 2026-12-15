@@ -1159,14 +1159,25 @@ geometry. Workers own no GPU resources, documents or live transforms.
 Editor, Play, headless and capture hosts submit the same typed frame request.
 Hosts select an output and supply view overrides and capabilities. Project
 settings retain the user's choices. The [frame planner](../engine/renderer/frame/frame_plan.cpp)
-owns resolution. Its publication queries determine geometry, ray and texture
-requirements before upload. Its reconstruction constraints apply before
-backend initialization and during planning. A host without generated-frame
+owns resolution. Primary visibility has one value per request. Before upload,
+the planner assumes the requested resources can be admitted and inspects
+the resulting pass inputs. A required ray reader requests an atlas even
+when its last result was cached. A missing atlas cannot suppress its own
+build. Once materials are known, transmission-only lighting checks for
+a compatible receiver before requesting shadow rays. Capture batches use
+the union of their views' ray requirements. A publication that excludes rays
+withdraws the previous atlas from use even when the geometry is unchanged.
+The owner may retain the storage for a later request.
+
+Reconstruction constraints apply before backend initialization and during
+planning. A host without generated-frame
 presentation keeps the request visible and skips presentation products.
 
 The [render settings schema](../engine/scene/render_settings.cpp) owns
-project defaults, units, validation, method choices and dependencies. A switch
-controls membership. Its retained estimator and quality values survive save,
+project defaults, units, validation, method choices and enable switches.
+[Project eligibility](../engine/renderer/frame/project_plan.cpp) uses a
+fully capable Final view to explain dependencies independently of hardware.
+A switch controls membership. Its retained estimator and quality values survive save,
 reload, undo and method changes. Only the projected request uses an off state.
 Path transport consumes the contribution switches and supplies its own
 estimators. Independent geometry, shadow and indirect work limits tune their
@@ -1175,8 +1186,10 @@ own consumers. A quality choice cannot enable disabled LOD or paging.
 Project values describe intent. A camera inherits project clipping unless it
 has explicit distances. A view owns output selection, Reference, diagnostics
 and history. The device supplies actual binding, traversal and presentation
-capabilities. Play takes a settings snapshot at launch. Editor preferences
-and diagnostic instrumentation remain separate from scene radiance.
+capabilities. At launch the Play host freezes particle and terrain extraction
+choices with the settings snapshot. Simulation can restore that snapshot
+without evaluating renderer policy. Editor preferences and diagnostic
+instrumentation remain separate from scene radiance.
 
 A settings edit changes the view request. Re-extract the scene only when
 publication inputs change, such as ray demand, streamed materials, terrain
@@ -1186,9 +1199,13 @@ effective inputs. Exposure leaves linear lighting intact and probes retain
 their last evaluated inputs across unrelated diagnostic views.
 
 The plan records requested and effective providers and a reason for each
-substitution. Admission failures replan from the original request. The
-completed plan drives diagnostics and captures. Settings preview uses the
-last reported capabilities and can differ from a later frame. A pass declares
+substitution. A recording starts with scene and device capabilities.
+Each failed admission narrows the available resources for that recording.
+The planner replays the original request with all denials so far. The next
+recording can retry. No fallback writes project settings. Diagnostics and
+captures retain the authored values, view overrides, initial capabilities,
+denials and effective decisions. Settings preview can use the last published
+availability, but it discards that frame's cache hits. A pass declares
 the products it reads and writes. Each read must follow a producer or a valid
 published cache entry. A skipped pass cannot make stale data available.
 A capture's `products` object records each logical version, its producer,
@@ -1205,6 +1222,9 @@ finalizes reuse and phase decisions, then target allocation checks the
 resulting order for missing inputs, duplicate producers and invalid cache
 claims. A cache hit keeps the original producer and omits that pass's reads.
 Only compatible completed or queue-ordered products can satisfy a read.
+The recorder visits stages in the declared dependency order, executes
+the selected producers and checks that every stage was visited. Exposure
+and display read the plan's selected output product.
 
 | Boundary | Producer and handoff |
 | --- | --- |
@@ -1601,7 +1621,7 @@ Storage can outlive valid data. Scratch buffers never authorize a cache hit.
 | Surface history and depth prediction per view | Previous surface transforms or poses by stable key. Prediction requires the immediately preceding completed compatible visibility frame. | Replace poses on a surface frame. Reject changed identities and incompatible poses. Discard history on cuts or resize. Missing depth evidence disables prediction. |
 | ShadowSystem per view | Assigned projections, matching caster coverage and valid map pages | Keep maps across inactive frames. Dirty affected pages on caster or projection changes and replace resized atlases. |
 | GpuAtmosphere per view | Medium tables, directional sky and filtered lighting for the evaluated sky recipe | Retain the latest set. Rebuild changed inputs. Only continuous interactive playback may lag the filtered lighting by up to three updates. |
-| DiffuseProbes per view | World cell stamps, spacing, radius and known lighting coverage | Scroll overlapping cells in two neighborhoods. Replace the least recently used neighborhood. Invalidate influenced cells or refresh fully on unknown reach or changed shading. |
+| DiffuseProbes per view | World cell stamps, spacing, radius and known lighting coverage | Admit the atlas on first use and retain it across idle frames. Scroll overlapping cells in two neighborhoods. Replace the least recently used neighborhood. Invalidate influenced cells or refresh fully on unknown reach or changed shading. |
 | Reflection scheduling per view | Previously sampled slots in a stable unjittered view | Rotate through the retained target. Reject changed inputs, allocation, unsettled lighting or an intervening incompatible frame. |
 | SecondaryCache per view | Exact secondary direct response for matching hit, bias, enabled lobes, visibility and publication | Read only the previous bank. Never reinsert reused answers. Drop both banks on disable, layout change or history reset. |
 | ViewHistory and FSR per view | Reprojectable color and guides for the same unjittered projection, clip range and effective lighting | Keep provider storage while compatible. Reject discontinuities, provider changes, changed shadow coverage or probe updates. Ordinary camera motion uses reprojection and per-pixel rejection. |

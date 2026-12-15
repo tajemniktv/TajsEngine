@@ -105,8 +105,7 @@ platform::LinearImage capture_outdoor(renderer::Renderer& renderer, scene::Rende
                                  .gpu_frustum_culling = false,
                                  .reference_samples = 12,
                                  .reference_bounces = 3,
-                                 .reference_samples_per_frame = 12,
-                                 .software_primary = path};
+                                 .reference_samples_per_frame = 12};
     auto const             start = Clock::now();
     static_cast<void>(renderer.set_world(world, path));
     auto const publish_ms = milliseconds(start);

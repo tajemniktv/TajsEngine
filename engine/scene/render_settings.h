@@ -52,12 +52,6 @@ inline constexpr unsigned rays_per_probe_update = 6U * 8U;
 [[nodiscard]] constexpr bool has_analytic_receiver(bool diffuse, bool specular, bool transmission, bool back_transmission) {
     return diffuse || specular || (transmission && back_transmission);
 }
-[[nodiscard]] constexpr bool lighting_uses_rays(ShadowMethod shadows, DiffuseIndirect diffuse, SpecularIndirect specular,
-                                                bool ray_occlusion, unsigned ray_budget) {
-    bool const admitted = uses_diffuse_probes(diffuse) && admits_probe_update(ray_budget);
-    return shadows == ShadowMethod::RayTraced || shadows == ShadowMethod::NearRaysFarMaps || admitted || traces_specular(specular) ||
-           (ray_occlusion && diffuse != DiffuseIndirect::Off && !uses_screen_diffuse(diffuse));
-}
 enum class ReconstructionMethod { TemporalAA, Fsr };
 inline constexpr std::array<std::string_view, 2> reconstruction_method_names{"taa", "fsr"};
 inline constexpr std::array<std::string_view, 5> fsr_quality_names{"native_aa", "quality", "balanced", "performance", "ultra_performance"};
@@ -187,18 +181,10 @@ struct RenderSettings {
     float                  camera_far_m = Camera::far_clip;
 
     [[nodiscard]] CameraClipping camera_clipping() const { return {camera_near_m, camera_far_m}; }
-    [[nodiscard]] bool has_direct_receiver() const { return has_analytic_receiver(direct_diffuse, direct_specular, transmission, true); }
     [[nodiscard]] ShadowMethod requested_shadows() const { return shadows_enabled ? shadow_method : ShadowMethod::Off; }
     [[nodiscard]] DiffuseIndirect requested_diffuse() const { return diffuse_indirect_enabled ? diffuse_indirect : DiffuseIndirect::Off; }
     [[nodiscard]] SpecularIndirect requested_specular() const {
         return specular_indirect_enabled ? specular_indirect : SpecularIndirect::Off;
-    }
-    [[nodiscard]] bool final_uses_rays() const {
-        return lighting_transport == LightingTransport::Path || primary_visibility == PrimaryVisibility::SoftwareRay ||
-               lighting_uses_rays(has_direct_receiver() ? requested_shadows() : ShadowMethod::Off, requested_diffuse(),
-                                  requested_specular(),
-                                  environment_lighting && ao_enabled && ao_method == AmbientOcclusionMethod::RayTraced,
-                                  indirect_work == RenderQuality::Custom ? indirect_ray_budget : 0U);
     }
     [[nodiscard]] RayBuildSettings ray_build() const {
         return {ray_build_method,
@@ -211,6 +197,13 @@ struct RenderSettings {
     }
 
     bool operator==(RenderSettings const&) const = default;
+};
+
+// A host freezes extraction choices with its project snapshot before simulation starts.
+struct RenderExtraction {
+    RenderSettings settings;
+    bool           compact_particles = false;
+    bool           terrain_cell_proxies = false;
 };
 
 enum class RenderSettingGroup {
@@ -246,9 +239,6 @@ struct ProjectRenderSettings {
 std::span<RenderSettingDefinition const> render_setting_schema();
 core::SettingValue render_setting_value(RenderSettings const& settings, std::size_t index);
 bool render_setting_is_default(RenderSettings const& settings, std::size_t index);
-// Project-level dependencies for Final lighting. Per-view diagnostics and
-// hardware fallbacks belong to the frame plan. Inactive values stay editable.
-std::string render_setting_inactive_reason(RenderSettings const& settings, std::string_view key);
 void validate_render_settings(RenderSettings const& settings);
 void validate_project_render_settings(ProjectRenderSettings const& settings);
 

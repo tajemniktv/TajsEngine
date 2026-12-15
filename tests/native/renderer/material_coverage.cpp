@@ -80,8 +80,8 @@ scene::EntityId expected_id(unsigned x, unsigned y, unsigned footprint) {
 
 platform::LinearImage draw(renderer::Renderer& view, scene::Camera const& camera, renderer::FrameOptions const& frame, unsigned footprint) {
     view.draw(camera, frame);
-    EXPECT_EQ(view.frame_plan().effective.software_primary, frame.software_primary);
-    EXPECT_EQ(view.frame_plan().effective.visibility_buffer, frame.visibility_buffer);
+    EXPECT_EQ(view.frame_plan().effective.software_primary(), frame.software_primary());
+    EXPECT_EQ(view.frame_plan().effective.visibility_buffer(), frame.visibility_buffer());
     auto const ids = view.capture_surface_ids();
     auto       image = view.capture_linear();
     for (unsigned y = 0; y < side; ++y) {
@@ -123,23 +123,23 @@ TEST(RendererMaterialCoverageGpu, LayeredCutoutsAcrossMipPromotions) {
         raster.resize(2U * side, side);
         renderer::FrameOptions frame{.ambient_occlusion = false};
         frame.material_mip_upload_kib = 1U;
-        frame.software_primary = true;
+        frame.primary_visibility = tajs::scene::PrimaryVisibility::SoftwareRay;
         rays.set_interactive_world(world, frame);
         auto const full = draw(rays, world.camera, frame, footprint);
         EXPECT_EQ(rays.material_mips().streamed, 0U);
         EXPECT_EQ(rays.material_mips().pinned, 3U);
         EXPECT_EQ(rays.material_mips().resident_bytes, rays.material_mips().product_bytes);
 
-        frame.software_primary = false;
+        frame.primary_visibility = tajs::scene::PrimaryVisibility::Raster;
         raster.set_interactive_world(world, frame);
         for (unsigned const mip : {2U, 1U, 0U}) {
             SCOPED_TRACE(mip);
             // Hold each published state for both controls, then promote exactly one level.
             frame.material_mip_upload_kib = 1U;
-            frame.visibility_buffer = false;
+            frame.primary_visibility = tajs::scene::PrimaryVisibility::Raster;
             auto const direct = draw(raster, world.camera, frame, footprint);
             EXPECT_EQ(raster.material_mips().resident_mip, mip);
-            frame.visibility_buffer = true;
+            frame.primary_visibility = tajs::scene::PrimaryVisibility::VisibilityBuffer;
             auto const visible = draw(raster, world.camera, frame, footprint);
             auto const stats = raster.material_mips();
             EXPECT_EQ(stats.streamed, 1U);

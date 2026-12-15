@@ -51,7 +51,7 @@ TEST(RendererFramePlan, DormantChoicesSurviveRoundTripWithoutRequestingWork) {
     })");
     auto const stored = scene::encode_render_settings(settings);
     settings = scene::decode_render_settings(stored);
-    auto const inactive = [&](std::string_view key) { return scene::render_setting_inactive_reason(settings, key); };
+    auto const inactive = [&](std::string_view key) { return tajs::renderer::ProjectRenderPlan(settings).inactive_reason(key); };
     for (auto key : {"shadow_method", "shadow_ray_distance_m", "diffuse_indirect", "probe_radius_m", "specular_indirect",
                      "reflection_range_m", "reconstruction_method", "fsr_quality", "fsr_sharpness", "geometry_detail",
                      "ray_instance_rebuild_percent", "path_phase_target_ms"}) {
@@ -59,7 +59,7 @@ TEST(RendererFramePlan, DormantChoicesSurviveRoundTripWithoutRequestingWork) {
         EXPECT_FALSE(inactive(key).empty());
     }
     auto const request = frame_options(settings);
-    EXPECT_FALSE(settings.final_uses_rays());
+    EXPECT_FALSE(tajs::renderer::ProjectRenderPlan(settings).publication.ray_scene);
     EXPECT_FALSE(frame_needs_ray_scene(request));
     EXPECT_EQ(request.ray_build.instance_rebuild_percent, 0U);
     EXPECT_EQ(request.path_phase_target_ms, 0.F);
@@ -110,8 +110,9 @@ TEST(RendererFramePlan, PrimaryVisibilityIsIndependentOfTransportOwnership) {
     for (auto primary : {Provider::CameraSurfaces, Provider::VisibilityBufferSurfaces, Provider::SoftwarePrimary}) {
         for (bool paths : {false, true}) {
             FrameOptions frame;
-            frame.software_primary = primary == Provider::SoftwarePrimary;
-            frame.visibility_buffer = primary == Provider::VisibilityBufferSurfaces;
+            frame.primary_visibility = primary == Provider::SoftwarePrimary            ? tajs::scene::PrimaryVisibility::SoftwareRay
+                                       : primary == Provider::VisibilityBufferSurfaces ? tajs::scene::PrimaryVisibility::VisibilityBuffer
+                                                                                       : tajs::scene::PrimaryVisibility::Raster;
             frame.path_transport = paths;
             frame.diffuse_indirect = DiffuseIndirect::ScreenThenProbes;
             frame.specular_indirect = SpecularIndirect::ScreenThenRays;
@@ -121,7 +122,7 @@ TEST(RendererFramePlan, PrimaryVisibilityIsIndependentOfTransportOwnership) {
             verify_dependencies(plan);
             EXPECT_EQ(plan.primary, (ProviderChoice{primary, primary, FrameFallback::None}));
             EXPECT_EQ(plan.output_producer.effective, paths ? Provider::PathIntegration : Provider::SurfaceLighting);
-            EXPECT_EQ(plan.path_uses_surface(), paths && !frame.software_primary);
+            EXPECT_EQ(plan.path_uses_surface(), paths && !frame.software_primary());
             EXPECT_EQ(plan.transport.owner(TransportTerm::DirectSpecular), "off");
             EXPECT_EQ(plan.transport.owner(TransportTerm::IndirectSpecular), paths ? "path" : "surface");
             EXPECT_EQ(plan.transport.owner(TransportTerm::DirectDiffuse), paths ? "path" : "surface");
@@ -134,7 +135,7 @@ TEST(RendererFramePlan, PrimaryVisibilityIsIndependentOfTransportOwnership) {
 }
 
 TEST(RendererFramePlan, RejectUnsupportedPartitionsAndOverlappingWork) {
-    FrameAvailability const ready{.ray_scene = RaySceneStatus::Populated, .reference_saturated = true};
+    FrameAvailability const ready{.ray_scene = RaySceneStatus::Populated, .reference_cached = true};
     FrameOptions            frame;
     frame.path_transport = true;
     auto plan = make_frame_plan(frame, ready);
@@ -161,7 +162,7 @@ TEST(RendererFramePlan, ReferenceIsolatesTransportInputsAndSampling) {
     using namespace tajs;
     FrameOptions frame;
     frame.output = Output::PathReference;
-    frame.visibility_buffer = true;
+    frame.primary_visibility = tajs::scene::PrimaryVisibility::VisibilityBuffer;
     frame.indirect_debug = IndirectDebug::DiffuseWeights;
     frame.shadow_receiver.emplace();
     frame.path_phase_target_ms = 9;
@@ -175,7 +176,7 @@ TEST(RendererFramePlan, ReferenceIsolatesTransportInputsAndSampling) {
     auto plan = make_frame_plan(frame, {.ray_scene = RaySceneStatus::Populated, .has_instances = true, .fsr_available = true});
     ASSERT_TRUE(plan.available());
     verify_dependencies(plan);
-    EXPECT_TRUE(plan.requested.visibility_buffer);
+    EXPECT_TRUE(plan.requested.visibility_buffer());
     EXPECT_FALSE(plan.requested.path_transport);
     EXPECT_EQ(plan.primary.effective, Provider::SoftwarePrimary);
     EXPECT_EQ(plan.output_product, Product::ReferenceRadiance);
@@ -217,7 +218,7 @@ TEST(RendererFramePlan, CoverageLimitationsFollowConsumers) {
     reasons = make_frame_plan(frame, facts).fallback_reasons();
     EXPECT_TRUE(std::ranges::contains(reasons, NonTriangleRayCoverage));
     frame.output = Output::Normals;
-    frame.software_primary = true;
+    frame.primary_visibility = tajs::scene::PrimaryVisibility::SoftwareRay;
     EXPECT_FALSE(std::ranges::contains(make_frame_plan(frame, facts).fallback_reasons(), NonTriangleRayCoverage));
 }
 
@@ -242,7 +243,7 @@ TEST(RendererFramePlan, ProductVersionsFollowPhysicalRecording) {
     EXPECT_EQ(plan.visibility.effective, Provider::UnoccludedLights);
 
     frame.output = Output::Lighting;
-    frame.visibility_buffer = true;
+    frame.primary_visibility = tajs::scene::PrimaryVisibility::VisibilityBuffer;
     frame.gpu_occlusion_culling = true;
     frame.depth_prediction = DepthPrediction::Enabled;
     world.has_view_layers = false;
@@ -320,7 +321,7 @@ void verify_minimal_views() {
     const FrameAvailability world{.ray_scene = RaySceneStatus::Populated, .has_instances = true, .has_local_shadow_views = true};
     options.output = Output::ShadowMap;
     auto plan = make_frame_plan(options, world);
-    require(plan.executes(Stage::Shadow) && plan.update_directional_shadow && !plan.update_local_shadows,
+    require(plan.executes(Stage::Shadow) && !plan.executes(Stage::LocalShadows),
             "Shadow depth should update only the selected directional map.");
     require(!plan.executes(Stage::Surface) && !plan.executes(Stage::Culling) && !plan.executes(Stage::Visibility),
             "A shadow depth preview should not run any camera passes.");
@@ -390,7 +391,8 @@ void verify_ray_availability() {
                 plan.diffuse.effective == Provider::EnvironmentDiffuse && !plan.effective.uses_probes() && !plan.uses_probes &&
                 !plan.executes(Stage::Probes),
             "All unavailable ray consumers must use their effective fallbacks.");
-    require(plan.update_directional_shadow && plan.update_local_shadows, "The visibility fallback must produce both raster shadow inputs.");
+    require(plan.executes(Stage::Shadow) && plan.executes(Stage::LocalShadows),
+            "The visibility fallback must produce both raster shadow inputs.");
     options.output = Output::Visibility;
     const FrameAvailability populated{.ray_scene = RaySceneStatus::Populated, .has_instances = true};
     plan = make_frame_plan(options, populated);
@@ -440,7 +442,7 @@ void verify_temporal_inputs() {
 void verify_reference_override() {
     FrameOptions requested;
     requested.output = Output::PathReference;
-    requested.visibility_buffer = true;
+    requested.primary_visibility = tajs::scene::PrimaryVisibility::VisibilityBuffer;
     requested.reference_denoise = true;
     requested.temporal_antialiasing = true;
     requested.fsr_quality = 3;
@@ -457,7 +459,7 @@ void verify_reference_override() {
     auto const reference = make_frame_plan(requested, available);
     verify_dependencies(reference);
     require(reference.primary.effective == Provider::SoftwarePrimary && !reference.path_uses_surface() &&
-                !reference.complex_path_transport && !reference.effective.visibility_buffer &&
+                !reference.complex_path_transport && !reference.effective.visibility_buffer() &&
                 reference.output_product == Product::ReferenceRadiance && reference.executes(Stage::Reference) &&
                 !reference.executes(Stage::Surface) && !reference.executes(Stage::Denoise) && !reference.executes(Stage::Lighting) &&
                 !reference.executes(Stage::Occlusion) && !reference.executes(Stage::Probes) && !reference.executes(Stage::Reflections) &&
@@ -470,7 +472,7 @@ void verify_reference_override() {
     EXPECT_FALSE(reference.effective.secondary.active());
     EXPECT_EQ(reference.effective.indirect_ray_budget, 0U);
     EXPECT_FALSE(reference.pass(Stage::Composition).required);
-    require(reference.requested.reference_denoise && reference.requested.visibility_buffer && reference.requested.frame_generation &&
+    require(reference.requested.reference_denoise && reference.requested.visibility_buffer() && reference.requested.frame_generation &&
                 reference.effective.reference_samples == 47 && reference.effective.reference_bounces == 4 &&
                 reference.effective.reference_samples_per_frame == 2,
             "Reference must preserve authored choices and its explicit transport budget without silently raising work.");
@@ -502,7 +504,7 @@ void verify_reference_override() {
     requested.output = Output::Lighting;
     auto const normal = make_frame_plan(requested, available);
     verify_dependencies(normal);
-    require(normal.effective.visibility_buffer && normal.executes(Stage::Upscaling) && !normal.executes(Stage::PresentationInputs) &&
+    require(normal.effective.visibility_buffer() && normal.executes(Stage::Upscaling) && !normal.executes(Stage::PresentationInputs) &&
                 includes(normal.pass(Stage::Upscaling).writes, Product::UpscaledRadiance | Product::PresentationGuides) &&
                 normal.executes(Stage::Lighting),
             "Leaving reference must restore ordinary requested visibility, lighting, reconstruction and presentation choices.");
@@ -519,7 +521,7 @@ void verify_reference_override() {
 
 void verify_primary_modes() {
     FrameOptions options;
-    options.software_primary = true;
+    options.primary_visibility = tajs::scene::PrimaryVisibility::SoftwareRay;
     FrameAvailability const present{.ray_scene = RaySceneStatus::Populated, .has_instances = true, .has_local_shadow_views = true};
     auto                    plan = make_frame_plan(options, present);
     verify_dependencies(plan);
@@ -529,11 +531,11 @@ void verify_primary_modes() {
             "Software visibility must publish shared primary interactions for deferred lighting without raster camera culling.");
     plan = make_frame_plan(options, {.has_instances = true});
     verify_dependencies(plan);
-    require(plan.available() && !plan.effective.software_primary &&
+    require(plan.available() && !plan.effective.software_primary() &&
                 plan.primary == ProviderChoice{Provider::SoftwarePrimary, Provider::CameraSurfaces, FrameFallback::RaySceneUnavailable},
             "A missing software primary scene must explicitly fall back to available raster visibility.");
     options.path_transport = true;
-    options.software_primary = false;
+    options.primary_visibility = tajs::scene::PrimaryVisibility::Raster;
     plan = make_frame_plan(options, present);
     verify_dependencies(plan);
     require(plan.path_uses_surface() && plan.shared_surfaces && plan.output_producer.effective == Provider::PathIntegration &&
@@ -541,7 +543,7 @@ void verify_primary_modes() {
                          Product::SurfaceMaterial | Product::GeometricNormals | Product::SurfaceNormals | Product::CameraDepth) &&
                 !plan.executes(Stage::Lighting) && !plan.executes(Stage::ViewLayers),
             "Raster-assisted path lighting must consume the shared first interaction and never overlay raster lighting afterward.");
-    options.software_primary = true;
+    options.primary_visibility = tajs::scene::PrimaryVisibility::SoftwareRay;
     options.reference_denoise = true;
     plan = make_frame_plan(options, present);
     verify_dependencies(plan);
@@ -558,7 +560,7 @@ void verify_visibility_modes() {
     FrameAvailability const present{.has_instances = true};
     FrameOptions            options;
     options.output = Output::Normals;
-    options.visibility_buffer = true;
+    options.primary_visibility = tajs::scene::PrimaryVisibility::VisibilityBuffer;
     auto plan = make_frame_plan(options, present);
     verify_dependencies(plan);
     require(plan.primary.effective == Provider::VisibilityBufferSurfaces && plan.executes(Stage::DepthPrepass) &&
@@ -593,29 +595,29 @@ void verify_visibility_modes() {
             "Unavailable upscaling must report the actual visibility lighting fallback provider.");
     options.fsr_quality = 0U;
     options.output = Output::Normals;
-    options.visibility_buffer = false;
+    options.primary_visibility = tajs::scene::PrimaryVisibility::Raster;
     plan = make_frame_plan(options, present);
     verify_dependencies(plan);
     require(plan.primary.effective == Provider::CameraSurfaces && plan.executes(Stage::DepthPrepass) &&
                 !includes(plan.pass(Stage::DepthPrepass).writes, Product::PrimitiveVisibility),
             "Direct raster surfaces must be able to consume conservative depth culling without visibility-buffer decoding.");
-    options.visibility_buffer = true;
-    options.software_primary = true;
+    options.primary_visibility = tajs::scene::PrimaryVisibility::SoftwareRay;
     plan = make_frame_plan(options, {.ray_scene = RaySceneStatus::Populated, .has_instances = true});
     verify_dependencies(plan);
-    require(plan.effective.software_primary && !plan.effective.visibility_buffer && !plan.effective.gpu_occlusion_culling &&
+    require(plan.effective.software_primary() && !plan.effective.visibility_buffer() && !plan.effective.gpu_occlusion_culling &&
                 !plan.executes(Stage::DepthPrepass) && !plan.executes(Stage::DepthPyramid),
             "Software primary rays must not execute or report unrelated camera raster culling work.");
     for (auto output : viewport_outputs) {
         options.output = output;
         for (bool software : {false, true}) {
-            options.software_primary = software;
+            options.primary_visibility =
+                software ? tajs::scene::PrimaryVisibility::SoftwareRay : tajs::scene::PrimaryVisibility::VisibilityBuffer;
             for (auto ray : {RaySceneStatus::Unavailable, RaySceneStatus::Empty, RaySceneStatus::Populated}) {
                 verify_dependencies(make_frame_plan(options, {.ray_scene = ray, .has_instances = true, .has_view_layers = true}));
             }
         }
     }
-    options.software_primary = false;
+    options.primary_visibility = tajs::scene::PrimaryVisibility::Raster;
     options.output = Output::PathReference;
     plan = make_frame_plan(options, {.ray_scene = RaySceneStatus::Populated, .has_instances = true});
     require(!plan.executes(Stage::DepthPrepass) && !plan.executes(Stage::OcclusionCulling) && !plan.path_uses_surface(),
@@ -660,8 +662,10 @@ void verify_upscaling() {
             for (bool perspective : {false, true}) {
                 for (bool path : {false, true}) {
                     options.output = output;
-                    options.visibility_buffer = primary == FrameProvider::VisibilityBufferSurfaces;
-                    options.software_primary = primary == FrameProvider::SoftwarePrimary;
+                    options.primary_visibility = primary == FrameProvider::SoftwarePrimary ? tajs::scene::PrimaryVisibility::SoftwareRay
+                                                 : primary == FrameProvider::VisibilityBufferSurfaces
+                                                     ? tajs::scene::PrimaryVisibility::VisibilityBuffer
+                                                     : tajs::scene::PrimaryVisibility::Raster;
                     options.path_transport = path;
                     available.perspective_camera = perspective;
                     plan = make_frame_plan(options, available);
@@ -698,7 +702,7 @@ void verify_combinations() {
                                                   .directional_shadow_cached = option % 2 == 0,
                                                   .local_shadows_cached = option % 3 == 0,
                                                   .probes_cached = option % 5 == 0,
-                                                  .reference_saturated = option % 7 == 0,
+                                                  .reference_cached = option % 7 == 0,
                                                   .has_view_layers = option % 2 != 0};
                     const auto              plan = make_frame_plan(options, world);
                     verify_dependencies(plan);
@@ -721,16 +725,16 @@ void verify_nontriangle_primary() {
     for (bool visibility : {false, true}) {
         FrameOptions options;
         options.output = Output::PathReference;
-        options.visibility_buffer = visibility;
-        options.software_primary = true;
+        options.primary_visibility = visibility ? tajs::scene::PrimaryVisibility::VisibilityBuffer : tajs::scene::PrimaryVisibility::Raster;
         auto const plan = make_frame_plan(options, available);
-        require(plan.path_uses_surface() && plan.shared_surfaces && !plan.effective.software_primary && !plan.effective.visibility_buffer &&
-                    plan.primary.fallback == FrameFallback::NonTriangleRasterPrimary,
+        require(plan.path_uses_surface() && plan.shared_surfaces && !plan.effective.software_primary() &&
+                    !plan.effective.visibility_buffer() && plan.primary.fallback == FrameFallback::NonTriangleRasterPrimary,
                 "Zero-area point/line primitives need explicit raster primary coverage in a path frame.");
         verify_dependencies(plan);
         options.output = Output::Lighting;
+        options.primary_visibility = tajs::scene::PrimaryVisibility::SoftwareRay;
         auto const software = make_frame_plan(options, available);
-        require(software.effective.software_primary && software.shared_surfaces,
+        require(software.effective.software_primary() && software.shared_surfaces,
                 "Software camera visibility can retain its triangle provider while rasterizing point/line primary guides.");
         verify_dependencies(software);
     }
@@ -740,12 +744,12 @@ void verify_medium_primary() {
     FrameAvailability available{.ray_scene = RaySceneStatus::Populated, .has_instances = true, .has_medium_interfaces = true};
     for (bool visibility : {false, true}) {
         FrameOptions options;
-        options.visibility_buffer = visibility;
+        options.primary_visibility = visibility ? tajs::scene::PrimaryVisibility::VisibilityBuffer : tajs::scene::PrimaryVisibility::Raster;
         options.path_transport = true;
         auto plan = make_frame_plan(options, available);
         verify_dependencies(plan);
         require(
-            plan.available() && !plan.path_uses_surface() && plan.effective.software_primary && !plan.shared_surfaces &&
+            plan.available() && !plan.path_uses_surface() && plan.effective.software_primary() && !plan.shared_surfaces &&
                 plan.executes(Stage::Reference) && !plan.executes(Stage::Surface) && !plan.executes(Stage::Culling) &&
                 !includes(plan.pass(Stage::Reference).reads, Product::SurfaceMaterial) &&
                 plan.output_producer == ProviderChoice{Provider::PathIntegration, Provider::PathIntegration, FrameFallback::None} &&
@@ -786,7 +790,7 @@ void verify_medium_primary() {
         options.reference_denoise = false;
         plan = make_frame_plan(options, mixed);
         verify_dependencies(plan);
-        require(plan.available() && plan.executes(Stage::Lighting) && plan.effective.visibility_buffer == visibility &&
+        require(plan.available() && plan.executes(Stage::Lighting) && plan.effective.visibility_buffer() == visibility &&
                     plan.output_producer.fallback == FrameFallback::None,
                 "Participating-media path requirements must not disable ordinary opaque raster or visibility lighting.");
     }
@@ -814,13 +818,15 @@ TEST(RendererFramePlan, ShadowCullingFollowsDirtyMaps) {
     verify_dependencies(plan);
     EXPECT_FALSE(plan.executes(Stage::ShadowCulling));
     EXPECT_FALSE(plan.executes(Stage::Shadow));
+    EXPECT_FALSE(plan.effective.gpu_shadow_culling);
+    EXPECT_FALSE(plan.effective.wave_culling);
 
     frame.output = Output::Lighting;
     plan = make_frame_plan(frame, world);
     verify_dependencies(plan);
     EXPECT_TRUE(plan.executes(Stage::ShadowCulling));
-    EXPECT_FALSE(plan.update_directional_shadow);
-    EXPECT_TRUE(plan.update_local_shadows);
+    EXPECT_FALSE(plan.executes(Stage::Shadow));
+    EXPECT_TRUE(plan.executes(Stage::LocalShadows));
 
     world.shadow_culling_supported = false;
     plan = make_frame_plan(frame, world);
@@ -965,7 +971,7 @@ TEST(RendererFramePlan, NearRaysFarMapsShadows) {
     auto plan = make_frame_plan(frame, world);
     verify_dependencies(plan);
     EXPECT_EQ(plan.visibility.effective, Provider::NearRaysFarMapsShadows);
-    EXPECT_TRUE(plan.update_directional_shadow && plan.update_local_shadows);
+    EXPECT_TRUE(plan.executes(Stage::Shadow) && plan.executes(Stage::LocalShadows));
     EXPECT_EQ(plan.pass(Stage::Shadow).writes, Product::DirectionalShadow);
     EXPECT_EQ(plan.pass(Stage::LocalShadows).writes, Product::LocalShadows);
     EXPECT_TRUE(plan.executes(Stage::Sky));
@@ -1018,15 +1024,15 @@ TEST(RendererFramePlan, HostAndBudgetConstraintsPreserveRequests) {
     scene::RenderSettings settings;
     settings.diffuse_indirect = DiffuseIndirect::Probes;
     settings.indirect_ray_budget = probe_ray_count - 1;
-    EXPECT_TRUE(scene::render_setting_inactive_reason(settings, "ao_enabled").empty());
+    EXPECT_TRUE(tajs::renderer::ProjectRenderPlan(settings).inactive_reason("ao_enabled").empty());
     for (auto key : {"probe_strength", "probe_spacing_m", "probe_radius_m", "probe_updates_per_frame"}) {
-        EXPECT_FALSE(scene::render_setting_inactive_reason(settings, key).empty());
+        EXPECT_FALSE(tajs::renderer::ProjectRenderPlan(settings).inactive_reason(key).empty());
     }
-    EXPECT_TRUE(scene::render_setting_inactive_reason(settings, "indirect_ray_budget").empty());
+    EXPECT_TRUE(tajs::renderer::ProjectRenderPlan(settings).inactive_reason("indirect_ray_budget").empty());
     settings.frame_generation = true;
     auto frame = frame_options(settings);
     frame.presentation_supported = false;
-    EXPECT_FALSE(settings.final_uses_rays());
+    EXPECT_FALSE(tajs::renderer::ProjectRenderPlan(settings).publication.ray_scene);
     EXPECT_FALSE(frame_needs_ray_scene(frame));
     auto plan = make_frame_plan(frame, {.presentation_inputs = true});
     verify_dependencies(plan);
@@ -1048,7 +1054,7 @@ TEST(RendererFramePlan, HostAndBudgetConstraintsPreserveRequests) {
     EXPECT_EQ(plan.reconstruction.effective, Provider::TemporalLighting);
     EXPECT_TRUE(plan.executes(Stage::Reconstruction));
     settings.indirect_work = scene::RenderQuality::Low;
-    EXPECT_TRUE(settings.final_uses_rays());
+    EXPECT_TRUE(tajs::renderer::ProjectRenderPlan(settings).publication.ray_scene);
     EXPECT_TRUE(frame_needs_ray_scene(frame_options(settings)));
 }
 
@@ -1100,7 +1106,7 @@ TEST(RendererFramePlan, SpecularSettingsResolveOneProviderAndOneReceiverResponse
         ASSERT_EQ(restored.requested_specular(), mode.method);
         auto frame = frame_options(restored);
         EXPECT_EQ(frame_needs_ray_scene(frame), mode.needs_rays);
-        EXPECT_EQ(restored.final_uses_rays(), mode.needs_rays);
+        EXPECT_EQ(tajs::renderer::ProjectRenderPlan(restored).publication.ray_scene, mode.needs_rays);
         FrameAvailability ready{.ray_scene = RaySceneStatus::Populated, .has_instances = true};
         auto              plan = make_frame_plan(frame, ready);
         verify_dependencies(plan);
@@ -1150,7 +1156,7 @@ TEST(RendererFramePlan, ContributionsOwnOnlyTheirDependencies) {
     FrameAvailability world{.ray_scene = RaySceneStatus::Populated, .has_instances = true};
     world.receiver_lists_supported = world.procedural_sky = world.has_local_shadow_views = true;
     FrameOptions frame;
-    frame.visibility_buffer = true;
+    frame.primary_visibility = tajs::scene::PrimaryVisibility::VisibilityBuffer;
     frame.light_trial = AnalyticLightTrial::ReceiverClusters;
     frame.technique = Technique::NearRaysFarMaps;
     frame.ray_ambient_occlusion = true;
@@ -1324,7 +1330,7 @@ TEST(RendererFramePlan, RaySettingsAndFallbacksStayConsistentAcrossLightingChoic
     auto settings = scene::decode_render_settings(
         R"({"ray_build_method":"binned_sah","ray_traversal":"wide4","ray_geometry_mode":"split_deformations","async_software_blas":true,"ray_instance_builder":"morton","ray_instance_rebuild_enabled":true,"ray_instance_rebuild_percent":50})");
     EXPECT_EQ(scene::decode_render_settings(scene::encode_render_settings(settings)), settings);
-    auto inactive = [&](std::string_view key) { return !scene::render_setting_inactive_reason(settings, key).empty(); };
+    auto inactive = [&](std::string_view key) { return !tajs::renderer::ProjectRenderPlan(settings).inactive_reason(key).empty(); };
     EXPECT_TRUE(inactive("ray_build_method"));
     EXPECT_TRUE(inactive("ray_traversal"));
     EXPECT_TRUE(inactive("async_software_blas"));
@@ -1344,11 +1350,11 @@ TEST(RendererFramePlan, RaySettingsAndFallbacksStayConsistentAcrossLightingChoic
                     auto const frame = frame_options(settings);
                     EXPECT_EQ(frame.ray_build, original);
                     EXPECT_EQ(frame_needs_ray_scene(frame), !inactive("ray_build_method"));
-                    EXPECT_EQ(frame_allows_background_rays(frame), !inactive("async_software_blas"));
+                    EXPECT_EQ(frame_publication(frame).defer_rays, !inactive("async_software_blas"));
                     EXPECT_EQ(inactive("shadow_method"), frame.path_transport || !settings.shadows_enabled);
                     EXPECT_EQ(inactive("path_max_bounces"), !frame.path_transport);
                     for (auto status : {RaySceneStatus::Unavailable, RaySceneStatus::Populated}) {
-                        auto const pending = frame_allows_background_rays(frame) && status == RaySceneStatus::Unavailable;
+                        auto const pending = frame_publication(frame).defer_rays && status == RaySceneStatus::Unavailable;
                         auto const plan = make_frame_plan(frame, {.ray_scene = status,
                                                                   .has_instances = true,
                                                                   .ray_geometry_mode = scene::RayGeometryMode::Refit,
@@ -1357,7 +1363,7 @@ TEST(RendererFramePlan, RaySettingsAndFallbacksStayConsistentAcrossLightingChoic
                         verify_dependencies(plan);
                         EXPECT_EQ(plan.requested.ray_geometry_mode, scene::RayGeometryMode::SplitDeformations);
                         EXPECT_EQ(plan.effective.ray_geometry_mode, scene::RayGeometryMode::Refit);
-                        EXPECT_EQ(plan.effective.ray_build.asynchronous, frame_allows_background_rays(frame));
+                        EXPECT_EQ(plan.effective.ray_build.asynchronous, frame_publication(frame).defer_rays);
                         EXPECT_EQ(plan.effective.ray_build.build, scene::RayBuildMethod::BinnedSah);
                         EXPECT_EQ(plan.effective.ray_build.instance_build, scene::RayBuildMethod::Morton);
                         EXPECT_EQ(plan.effective.ray_build.instance_rebuild_ratio(), 1.5F);
@@ -1387,7 +1393,7 @@ TEST(RendererFramePlan, QualityLimitsRespectOverridesAvailabilityAndReference) {
         R"({"geometry_detail":"low","static_mesh_lod_enabled":true,"mesh_paging_enabled":true,"shadow_updates":"low","indirect_work":"low","shadow_method":"near_rays_far_maps","diffuse_indirect":"probes","ray_traversal":"compressed8","static_mesh_lod_error_pixels":0.25,"mesh_page_budget_kib":70000,"shadow_update_budget":42,"probe_updates_per_frame":96,"path_sample_limit":512,"path_max_bounces":6})");
     EXPECT_EQ(scene::decode_render_settings(scene::encode_render_settings(settings)), settings);
     for (auto key : {"static_mesh_lod_error_pixels", "mesh_page_budget_kib", "shadow_update_budget", "probe_updates_per_frame"}) {
-        EXPECT_FALSE(scene::render_setting_inactive_reason(settings, key).empty());
+        EXPECT_FALSE(tajs::renderer::ProjectRenderPlan(settings).inactive_reason(key).empty());
     }
     auto const        request = frame_options(settings);
     FrameAvailability ready{
@@ -1667,15 +1673,15 @@ TEST(RendererFramePlan, PendingReflectionsAndBindingLimitsKeepAuthoredChoices) {
     settings.split_ray_triangles = true;
     EXPECT_TRUE(settings.gpu_binary_bvh);
     EXPECT_TRUE(frame_options(settings).ray_build.gpu_binary);
-    EXPECT_TRUE(scene::render_setting_inactive_reason(settings, "gpu_binary_bvh").empty());
+    EXPECT_TRUE(tajs::renderer::ProjectRenderPlan(settings).inactive_reason("gpu_binary_bvh").empty());
     settings.ray_traversal = scene::RayTraversalMethod::Compressed8;
-    EXPECT_TRUE(scene::render_setting_inactive_reason(settings, "gpu_binary_bvh").empty());
+    EXPECT_TRUE(tajs::renderer::ProjectRenderPlan(settings).inactive_reason("gpu_binary_bvh").empty());
     settings.ray_traversal = scene::RayTraversalMethod::Wide4;
-    EXPECT_FALSE(scene::render_setting_inactive_reason(settings, "gpu_binary_bvh").empty());
+    EXPECT_FALSE(tajs::renderer::ProjectRenderPlan(settings).inactive_reason("gpu_binary_bvh").empty());
     settings.ray_traversal = scene::RayTraversalMethod::Binary;
     settings.async_software_blas = true;
     settings.terrain_cell_proxies = true;
-    EXPECT_FALSE(scene::render_setting_inactive_reason(settings, "split_ray_triangles").empty());
+    EXPECT_FALSE(tajs::renderer::ProjectRenderPlan(settings).inactive_reason("split_ray_triangles").empty());
     FrameAvailability limits{.ray_scene = RaySceneStatus::Unavailable, .has_instances = true, .ray_build_pending = true};
     auto              plan = make_frame_plan(frame_options(settings), limits);
     verify_dependencies(plan);
@@ -1696,7 +1702,7 @@ TEST(RendererFramePlan, PendingReflectionsAndBindingLimitsKeepAuthoredChoices) {
     settings.descriptor_binding = scene::DescriptorBinding::Automatic;
     settings.primary_visibility = scene::PrimaryVisibility::SoftwareRay;
     settings.lighting_transport = scene::LightingTransport::Path;
-    EXPECT_TRUE(scene::render_setting_inactive_reason(settings, "split_ray_triangles").empty());
+    EXPECT_TRUE(tajs::renderer::ProjectRenderPlan(settings).inactive_reason("split_ray_triangles").empty());
     limits.ray_scene = RaySceneStatus::Populated;
     limits.ray_build_pending = false;
     limits.ray_build = settings.ray_build();
@@ -1713,7 +1719,7 @@ TEST(RendererFramePlan, PendingReflectionsAndBindingLimitsKeepAuthoredChoices) {
 TEST(RendererFramePlan, SettingsDescribeStoredButInactiveEffects) {
     using namespace tajs;
     scene::RenderSettings settings;
-    auto                  active = [&](std::string_view key) { return scene::render_setting_inactive_reason(settings, key).empty(); };
+    auto active = [&](std::string_view key) { return tajs::renderer::ProjectRenderPlan(settings).inactive_reason(key).empty(); };
     EXPECT_FALSE(active("light_half_life_s"));
     EXPECT_FALSE(active("probe_updates_per_frame"));
     EXPECT_FALSE(active("ssil_strength"));
@@ -1806,7 +1812,7 @@ TEST(RendererFramePlan, InterleavedPathBatches) {
 
 TEST(RendererFramePlan, ReceiverListsAndWorldSamplingStayIndependent) {
     FrameOptions frame;
-    frame.visibility_buffer = true;
+    frame.primary_visibility = tajs::scene::PrimaryVisibility::VisibilityBuffer;
     frame.light_trial = AnalyticLightTrial::ReceiverClusters;
     FrameAvailability scene{.ray_scene = RaySceneStatus::Populated, .has_instances = true, .receiver_lists_supported = true};
     auto              plan = make_frame_plan(frame, scene);
@@ -1847,7 +1853,7 @@ TEST(RendererFramePlan, SpatialReservoirOnlySamplesOpaqueFinalPaths) {
     frame.direct_light_sampling = SpatialReservoir;
     FrameAvailability available{.ray_scene = RaySceneStatus::Populated, .has_instances = true};
     for (bool software : {false, true}) {
-        frame.software_primary = software;
+        frame.primary_visibility = software ? tajs::scene::PrimaryVisibility::SoftwareRay : tajs::scene::PrimaryVisibility::Raster;
         auto const plan = make_frame_plan(frame, available);
         EXPECT_EQ(plan.effective.direct_light_sampling, SpatialReservoir);
         EXPECT_EQ(plan.effective.light_trial, AnalyticLightTrial::WorldAllHits);
@@ -1958,7 +1964,7 @@ TEST(RendererFramePlan, ConcurrentFallbacksRetainEachCauseOnce) {
     frame.indirect_ray_budget = 480;
     frame.gpu_occlusion_culling = true;
     frame.depth_prediction = DepthPrediction::Enabled;
-    frame.visibility_buffer = true;
+    frame.primary_visibility = tajs::scene::PrimaryVisibility::VisibilityBuffer;
     FrameAvailability limits{
         .has_instances = true, .shadow_culling_supported = false, .depth_pyramid_supported = false, .screen_diffuse_supported = false};
     auto const plan = make_frame_plan(frame, limits);
@@ -2013,11 +2019,10 @@ TEST(RendererFramePlan, PathConstraintsPreserveRequestedIntegrator) {
     EXPECT_FALSE(std::ranges::contains(normals.fallback_reasons(), MeshLightBounceLimit));
 }
 
-TEST(RendererFramePlan, ConflictingPrimariesAndInactiveCulling) {
+TEST(RendererFramePlan, SoftwarePrimaryExcludesRasterCulling) {
     using enum FrameFallback;
     FrameOptions frame;
-    frame.software_primary = true;
-    frame.visibility_buffer = true;
+    frame.primary_visibility = tajs::scene::PrimaryVisibility::SoftwareRay;
     frame.gpu_occlusion_culling = true;
     frame.mesh_cluster_culling = true;
     frame.secondary.measure = true;
@@ -2026,9 +2031,121 @@ TEST(RendererFramePlan, ConflictingPrimariesAndInactiveCulling) {
     verify_dependencies(plan);
     EXPECT_EQ(plan.primary.effective, Provider::SoftwarePrimary);
     auto const reasons = plan.fallback_reasons();
-    for (auto reason : {ConflictingPrimary, RasterCullingRequired, MeshClustersUnavailable, SecondaryTrialUnavailable})
+    for (auto reason : {RasterCullingRequired, MeshClustersUnavailable, SecondaryTrialUnavailable})
         EXPECT_TRUE(std::ranges::contains(reasons, reason));
     EXPECT_FALSE(std::ranges::contains(reasons, WaveCullingUnavailable));
     EXPECT_FALSE(std::ranges::contains(reasons, DepthPyramidUnavailable));
     EXPECT_FALSE(plan.executes(Stage::Culling));
+}
+
+TEST(RendererFramePlan, RecordingFollowsCheckedOrderAndOnlyRecordsActivePasses) {
+    FrameOptions frame{.output = Output::ShadowMap};
+    auto const   plan = make_frame_plan(frame, {.has_instances = true, .directional_shadow_cached = true});
+    verify_dependencies(plan);
+    FramePassCursor recording(plan);
+    EXPECT_THROW((void)recording.next(Stage::Preview), std::logic_error);
+    EXPECT_FALSE(recording.next(Stage::Atmosphere));
+    EXPECT_THROW((void)recording.next(Stage::Atmosphere), std::logic_error);
+    EXPECT_THROW((void)recording.next(Stage::Count), std::logic_error);
+    for (unsigned index = 1; index < stages.size(); ++index) {
+        auto const stage = static_cast<Stage>(index);
+        EXPECT_EQ(recording.next(stage), stage == Stage::Preview);
+    }
+    EXPECT_FALSE(recording.next(Stage::Count));
+    EXPECT_THROW((void)recording.next(Stage::Count), std::logic_error);
+}
+
+TEST(RendererFramePlan, RetentionRequiresCurrentOwnerValidity) {
+    FrameAvailability ready{.ray_scene = RaySceneStatus::Populated,
+                            .has_instances = true,
+                            .has_local_shadow_views = true,
+                            .directional_shadow_cached = true,
+                            .local_shadows_cached = true,
+                            .probes_cached = true,
+                            .procedural_sky = true,
+                            .atmosphere_cached = true};
+    FrameOptions      frame;
+    frame.diffuse_indirect = DiffuseIndirect::Probes;
+    auto const cached = make_frame_plan(frame, ready);
+    verify_dependencies(cached);
+    ASSERT_TRUE(
+        includes(cached.published, Product::DirectionalShadow | Product::LocalShadows | Product::ProbeAtlas | Product::SkyRadiance));
+    for (auto valid :
+         {&FrameAvailability::directional_shadow_cached, &FrameAvailability::local_shadows_cached, &FrameAvailability::probes_cached,
+          &FrameAvailability::probe_grid_valid, &FrameAvailability::probe_atlas_supported, &FrameAvailability::atmosphere_cached}) {
+        auto stale = cached;
+        stale.availability.*valid = false;
+        EXPECT_THROW((void)stale.checked_writes(), std::logic_error);
+    }
+    auto wrong_owner = cached;
+    std::swap(wrong_owner.passes[static_cast<unsigned>(Stage::Shadow)], wrong_owner.passes[static_cast<unsigned>(Stage::LocalShadows)]);
+    EXPECT_THROW((void)wrong_owner.checked_writes(), std::logic_error);
+    auto revoked = cached;
+    revoked.availability.ray_scene = RaySceneStatus::Unavailable;
+    EXPECT_THROW((void)revoked.checked_writes(), std::logic_error);
+}
+
+TEST(RendererFramePlan, SaturatedReferenceDropsSkyWorkUntilSamplingResumes) {
+    FrameOptions frame{.output = Output::PathReference};
+    for (bool cached_sky : {true, false}) {
+        FrameAvailability ready{
+            .ray_scene = RaySceneStatus::Populated, .reference_cached = true, .procedural_sky = true, .atmosphere_cached = cached_sky};
+        auto plan = make_frame_plan(frame, ready);
+        verify_dependencies(plan);
+        EXPECT_FALSE(plan.pass(Stage::Atmosphere).required);
+        EXPECT_FALSE(includes(plan.published, Product::SkyRadiance));
+        plan.set_reference_cached(false, true);
+        verify_dependencies(plan);
+        EXPECT_TRUE(plan.pass(Stage::Atmosphere).required);
+        EXPECT_EQ(plan.executes(Stage::Atmosphere), !cached_sky);
+        EXPECT_EQ(includes(plan.published, Product::SkyRadiance), cached_sky);
+        EXPECT_TRUE(plan.executes(Stage::PathResolve));
+        plan.set_reference_cached(true);
+        verify_dependencies(plan);
+        EXPECT_FALSE(plan.pass(Stage::Atmosphere).required);
+        EXPECT_FALSE(includes(plan.published, Product::SkyRadiance));
+        plan.availability.reference_cached = false;
+        EXPECT_THROW((void)plan.checked_writes(), std::logic_error);
+    }
+}
+
+TEST(RendererFramePlan, PublicationFollowsTheRequestedProducersBeforeAdmission) {
+    using namespace tajs;
+    scene::RenderSettings settings;
+    settings.specular_indirect = SpecularIndirect::ScreenThenRays;
+    settings.mip_streaming_enabled = true;
+    settings.gpu_particle_instances = true;
+    settings.async_software_blas = true;
+    auto const original = settings;
+    auto       request = frame_options(settings);
+    auto pending = make_frame_plan(request, {.ray_build = settings.ray_build(), .ray_build_pending = true, .interactive_materials = true});
+    EXPECT_EQ(pending.reflections.fallback, FrameFallback::RayBuildPending);
+    EXPECT_EQ(pending.effective.specular_indirect, SpecularIndirect::ScreenSpace);
+    EXPECT_EQ(pending.effective.material_mip_upload_kib, 0U);
+    EXPECT_TRUE(frame_publication(request).defer_rays);
+    EXPECT_FALSE(render_extraction(settings).compact_particles);
+
+    request.indirect_debug = IndirectDebug::DiffuseWeights;
+    EXPECT_FALSE(frame_publication(request).ray_scene);
+    EXPECT_FALSE(frame_publication(request).defer_rays);
+    request.indirect_debug = IndirectDebug::SpecularWeights;
+    EXPECT_TRUE(frame_publication(request).ray_scene);
+    EXPECT_FALSE(frame_publication(request).defer_rays);
+    request.output = Output::ShadowMap;
+    request.indirect_debug = IndirectDebug::None;
+    request.primary_visibility = scene::PrimaryVisibility::SoftwareRay;
+    EXPECT_FALSE(frame_publication(request).ray_scene);
+    auto const shadows = make_frame_plan(request, {});
+    EXPECT_EQ(shadows.primary.requested, Provider::Unavailable);
+    EXPECT_EQ(shadows.primary.fallback, FrameFallback::None);
+    EXPECT_EQ(request.intent, original);
+    EXPECT_EQ(settings, original);
+
+    settings.specular_indirect_enabled = false;
+    auto const project = ProjectRenderPlan(settings);
+    EXPECT_TRUE(render_extraction(settings).compact_particles);
+    EXPECT_FALSE(project.publication.ray_scene);
+    EXPECT_EQ(project.publication.mip_upload_kib, settings.material_mip_upload_kib);
+    EXPECT_EQ(project.final.effective.material_mip_upload_kib, settings.material_mip_upload_kib);
+    EXPECT_FALSE(project.inactive_reason("ray_build_method").empty());
 }

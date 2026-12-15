@@ -32,7 +32,7 @@ void verify_reconstruction(renderer::Renderer& renderer, graphics::Device& devic
 
     renderer::FrameOptions frame;
     frame.path_transport = true;
-    frame.software_primary = true;
+    frame.primary_visibility = tajs::scene::PrimaryVisibility::SoftwareRay;
     frame.reference_samples = 5;
     frame.reference_bounces = 2;
     frame.reference_samples_per_frame = 3;
@@ -127,12 +127,13 @@ void verify_reconstruction(renderer::Renderer& renderer, graphics::Device& devic
     EXPECT_TRUE(renderer.frame_plan().executes(renderer::Stage::Reference));
     EXPECT_TRUE(renderer.frame_plan().executes(renderer::Stage::Denoise));
     EXPECT_EQ(renderer.latest_completed_frame()->path_sample_begin, 0U);
-    frame.software_primary = false;
+    frame.primary_visibility = tajs::scene::PrimaryVisibility::Raster;
     frame.reference_denoise = false;
     for (bool visibility_buffer : {false, true, false}) {
-        frame.visibility_buffer = visibility_buffer;
+        frame.primary_visibility =
+            visibility_buffer ? tajs::scene::PrimaryVisibility::VisibilityBuffer : tajs::scene::PrimaryVisibility::Raster;
         renderer.draw(world.camera, frame);
-        EXPECT_EQ(renderer.frame_plan().effective.visibility_buffer, visibility_buffer);
+        EXPECT_EQ(renderer.frame_plan().effective.visibility_buffer(), visibility_buffer);
         EXPECT_TRUE(renderer.frame_plan().executes(renderer::Stage::Reference));
         EXPECT_EQ(renderer.latest_completed_frame()->path_sample_begin, 0U);
     }
@@ -293,7 +294,7 @@ TEST(RendererPathReconstructionGpu, InteractivePhaseTargets) {
     view.resize(width, height);
     FrameOptions frame;
     frame.path_transport = true;
-    frame.software_primary = true;
+    frame.primary_visibility = tajs::scene::PrimaryVisibility::SoftwareRay;
     frame.reference_bounces = 4;
     frame.reference_samples = 8;
     frame.path_phase_target_ms = 1.F;
@@ -490,7 +491,7 @@ TEST(RendererPathReconstructionGpu, ProgressiveViewAndExactCapture) {
     // Cross both boundaries during matching fixed-budget software-primary
     // batches. Neither side may continue the other's partially traced grid.
     frame.path_transport = true;
-    frame.software_primary = true;
+    frame.primary_visibility = tajs::scene::PrimaryVisibility::SoftwareRay;
     for (auto output : {renderer::Output::Lighting, renderer::Output::PathReference}) {
         frame.output = output;
         auto const record = submit();
@@ -501,7 +502,7 @@ TEST(RendererPathReconstructionGpu, ProgressiveViewAndExactCapture) {
         EXPECT_THROW(static_cast<void>(view.capture_linear(renderer::Output::PathReference)), std::invalid_argument);
     }
     frame.path_transport = false;
-    frame.software_primary = false;
+    frame.primary_visibility = tajs::scene::PrimaryVisibility::Raster;
     world.camera.position.x += .2F;
     renderer::CaptureRefinement refinement(frame);
     for (unsigned batch = 0; batch < 2; ++batch) {

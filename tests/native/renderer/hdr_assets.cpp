@@ -111,8 +111,8 @@ void verify(graphics::Device& device, std::filesystem::path const& shaders, std:
     // Exercise all material producers so a hidden/zero-strength environment
     // cannot leave residual raster light while reference transport is dark.
     std::array<renderer::FrameOptions, 3> providers{options, options, options};
-    providers[1].visibility_buffer = true;
-    providers[2].software_primary = true;
+    providers[1].primary_visibility = tajs::scene::PrimaryVisibility::VisibilityBuffer;
+    providers[2].primary_visibility = tajs::scene::PrimaryVisibility::SoftwareRay;
     for (auto const& provider : providers) {
         world.environment.strength = 1;
         static_cast<void>(test::publish(renderer, world, true));

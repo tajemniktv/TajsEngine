@@ -207,7 +207,7 @@ TEST(RendererParticleInstancesGpu, ViewsShadowsAndExactFallback) {
         EXPECT_EQ(rows.front().owners[i].entity, exact[i].id);
         EXPECT_EQ(rows.front().owners[i].primitive, exact[i].primitive);
     }
-    second.draw(world.camera, {.output = Output::Normals, .software_primary = true});
+    second.draw(world.camera, {.output = Output::Normals, .primary_visibility = tajs::scene::PrimaryVisibility::SoftwareRay});
     EXPECT_EQ(second.particle_instances().route, ParticleRoute::CpuExact);
 
     auto layer = *world.particle_batch;

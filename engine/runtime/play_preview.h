@@ -9,7 +9,7 @@ class PlayPreview {
 public:
     explicit PlayPreview(PlaySession& session) : borrowed_(&session) {}
     PlayPreview(assets::AssetId id, std::shared_ptr<scene::SceneDocument const> root, std::shared_ptr<assets::AssetDatabase const> database,
-                scene::RenderSettings settings = {});
+                scene::RenderExtraction extraction = {});
 
     [[nodiscard]] PlaySession& session() const { return owned_ ? *owned_ : *borrowed_; }
     [[nodiscard]] bool supports_checkpoint() const { return static_cast<bool>(id_); }

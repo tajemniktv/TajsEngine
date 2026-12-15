@@ -477,9 +477,8 @@ TEST(RendererScreenDiffuseGpu, CurrentFrameBounce) {
          {scene::PrimaryVisibility::Raster, scene::PrimaryVisibility::VisibilityBuffer, scene::PrimaryVisibility::SoftwareRay}) {
         SCOPED_TRACE(static_cast<int>(primary));
         auto world = corner();
-        frame.visibility_buffer = primary == scene::PrimaryVisibility::VisibilityBuffer;
-        frame.software_primary = primary == scene::PrimaryVisibility::SoftwareRay;
-        static_cast<void>(test::publish(viewer, world, frame.software_primary));
+        frame.primary_visibility = primary;
+        static_cast<void>(test::publish(viewer, world, frame.software_primary()));
         auto const red = receiver_energy(viewer, world, frame);
         EXPECT_GT(red[0], 1.);
         EXPECT_EQ(red[1] + red[2], 0.);
@@ -489,14 +488,13 @@ TEST(RendererScreenDiffuseGpu, CurrentFrameBounce) {
         EXPECT_EQ(receiver_energy(viewer, world, frame), red);
         frame.surface_emission = true;
         world.sections.back().material.emission = {0, 0, 3};
-        static_cast<void>(test::publish(viewer, world, frame.software_primary));
+        static_cast<void>(test::publish(viewer, world, frame.software_primary()));
         auto const blue = receiver_energy(viewer, world, frame);
         EXPECT_EQ(blue[0] + blue[1], 0.);
         EXPECT_GT(blue[2], 1.);
     }
 
-    frame.software_primary = false;
-    frame.visibility_buffer = false;
+    frame.primary_visibility = tajs::scene::PrimaryVisibility::Raster;
     auto world = corner();
     static_cast<void>(test::publish(viewer, world, false));
     auto const red = receiver_energy(viewer, world, frame);
