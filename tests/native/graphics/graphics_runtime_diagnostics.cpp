@@ -1,4 +1,5 @@
 #include "tests/support/graphics.h"
+#include "engine/renderer/diagnostics/gpu_detail.h"
 #include "tests/support/render_fixture.h"
 #include "engine/graphics/diagnostics/gpu_markers.h"
 #include "engine/graphics/diagnostics/resource_events.h"
@@ -129,7 +130,18 @@ void timestamp_contract(Device& device) {
         rejected = true;
     }
     require(rejected, "Timestamp capacity must reject an out-of-range query before recording it");
+    auto                 detail_timer = std::make_shared<graphics::GpuTimestamps>(device, 2 * renderer::GpuDetails::capacity - 1);
+    renderer::GpuDetails details(detail_timer);
+    details.stage = renderer::Stage::Culling;
     timestamps.stamp(commands, 0);
+    {
+        renderer::GpuDetailRecording bind(commands, &details);
+        auto const                   root = renderer::gpu_detail(commands, "Parent");
+        for (unsigned i = 0; i < renderer::GpuDetails::capacity; ++i) {
+            auto const child = renderer::gpu_detail(commands, "Child");
+        }
+    }
+    details.resolve(commands);
     timestamps.stamp(commands, 1);
     timestamps.stamp(commands, 2);
     timestamps.resolve(commands);
@@ -138,6 +150,16 @@ void timestamp_contract(Device& device) {
     require(result.status == Status::Valid && result.ticks.size() == 3 && result.intervals.size() == 2 &&
                 std::all_of(result.intervals.begin(), result.intervals.end(), [](Status value) { return value == Status::Valid; }),
             "Adjacent native queries must support valid zero-duration intervals");
+    Frame detailed;
+    detailed.gpu = result;
+    details.stage = renderer::Stage::Count;
+    detailed.gpu.ticks.assign(renderer::stages.size() + 1, result.ticks.back());
+    detailed.gpu.ticks[static_cast<unsigned>(renderer::Stage::Culling)] = result.ticks.front();
+    details.publish(detailed);
+    require(detailed.details_truncated && detailed.gpu_details.size() == renderer::GpuDetails::capacity &&
+                detailed.gpu_details.front().valid && detailed.gpu_details.back().valid && detailed.gpu_details.back().parent == 0 &&
+                detailed.gpu_details.back().milliseconds <= detailed.gpu_details.front().milliseconds,
+            "Nested queries lost their parent when the detail buffer filled");
     timestamps.enabled(false);
     require(timestamps.read_result().status == Status::NotRecorded, "Disabled timestamp readback must stay unrecorded");
     rejected = false;
@@ -300,11 +322,14 @@ void immutable_completion(Device& device, std::filesystem::path const& assets) {
     auto const frozen = frames.front();
     auto const frozen_ticks = frozen->gpu.ticks;
     auto       diagnostics_options = graphics::graphics_diagnostics_options();
+    diagnostics_options.detailed_gpu = true;
     diagnostics_options.gpu_timestamps = false;
     diagnostics_options.gpu_markers = false;
     graphics::configure_graphics_diagnostics(diagnostics_options);
     viewer->draw(world.camera, options);
     assert_completed(*viewer->latest_completed_frame(), false);
+    require(!viewer->latest_completed_frame()->detailed_gpu && viewer->latest_completed_frame()->gpu_details.empty(),
+            "Disabled stage queries recorded nested intervals");
     require(frozen->gpu.ticks == frozen_ticks && frozen->context.settings_revision == 200,
             "Query-slot reuse mutated an immutable completed frame");
     auto& commands = device.begin();
@@ -320,6 +345,13 @@ void immutable_completion(Device& device, std::filesystem::path const& assets) {
     graphics::configure_graphics_diagnostics(diagnostics_options);
     viewer->draw(world.camera, options);
     assert_completed(*viewer->latest_completed_frame(), true);
+    auto const nested = viewer->latest_completed_frame();
+    require(nested->detailed_gpu && !nested->gpu_details.empty() && !nested->details_truncated, "Detailed GPU intervals were not recorded");
+    for (auto const& d : nested->gpu_details)
+        require(d.valid && d.milliseconds >= 0 && d.milliseconds <= nested->timings.stage(d.stage) + 1e-6,
+                "Nested interval outside its stage");
+    diagnostics_options.detailed_gpu = false;
+    graphics::configure_graphics_diagnostics(diagnostics_options);
     auto const                      before_close = viewer->latest_completed_frame()->completion_sequence;
     diagnostics::PublicationTracker preview(812);
     preview.queue(3);

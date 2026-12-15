@@ -1,5 +1,6 @@
 #include "engine/renderer/frame/renderer.h"
 #include "engine/renderer/frame/capture_refinement.h"
+#include "engine/renderer/diagnostics/gpu_detail.h"
 #include "engine/renderer/frame/frame_layout.h"
 #include "engine/renderer/emitters/lights.h"
 
@@ -106,7 +107,7 @@ bool same_reflection_inputs(FrameOptions const& current, FrameOptions const& pre
             (current.diffuse_indirect == scene::DiffuseIndirect::Off) == (previous.diffuse_indirect == scene::DiffuseIndirect::Off));
 }
 
-std::uint64_t settings_identity(FramePlan const& plan, bool instrumented) {
+std::uint64_t settings_identity(FramePlan const& plan, bool instrumented, bool detailed) {
     std::uint64_t hash = 14695981039346656037ULL;
     auto          mix = [&](auto value) {
         std::uint32_t word;
@@ -211,6 +212,8 @@ std::uint64_t settings_identity(FramePlan const& plan, bool instrumented) {
     mix(plan.thin_path_transport);
     mix(plan.path_uses_surface());
     mix(instrumented);
+    if (detailed)
+        mix(detailed);
     if (instrumented && plan.effective.shadow_receiver) {
         mix(0x53524447U);
     }
@@ -371,6 +374,7 @@ void draw_viewport_overlay(ID3D12GraphicsCommandList& list, ID3D12PipelineState*
     static_assert(constant_count == 7U && constant_count <= pass_constant_count);
     list.SetPipelineState(pipeline);
     list.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    auto const scope = gpu_detail(list, [&] { return std::format("Viewport overlay ({} triangles)", overlay.size()); });
     for (auto const& triangle : overlay) {
         list.SetGraphicsRoot32BitConstants(2U, constant_count, &triangle, 0U);
         list.DrawInstanced(3U, 1U, 0U, 0U);
@@ -384,9 +388,10 @@ std::shared_ptr<RenderResources> resources_for(Device& device, std::shared_ptr<R
     return resources ? resources : std::make_shared<RenderResources>(device);
 }
 
-void complete_render_frame(std::shared_ptr<CompletedRenderFrame> frame, std::shared_ptr<graphics::GpuTimestamps> const& timestamps,
-                           std::shared_ptr<RayCounters> const& ray_counters, std::shared_ptr<DiagnosticBuffer> const& receiver,
-                           std::shared_ptr<RendererDiagnosticState> const& destination, graphics::SubmissionSnapshot const& submission) {
+void complete_render_frame(std::shared_ptr<CompletedRenderFrame> frame, std::shared_ptr<GpuDetails> const& details,
+                           std::shared_ptr<graphics::GpuTimestamps> const& timestamps, std::shared_ptr<RayCounters> const& ray_counters,
+                           std::shared_ptr<DiagnosticBuffer> const& receiver, std::shared_ptr<RendererDiagnosticState> const& destination,
+                           graphics::SubmissionSnapshot const& submission) {
     frame->submission = submission;
     frame->recording_id = submission.recording_id;
     frame->submission_id = submission.submission_id;
@@ -403,6 +408,13 @@ void complete_render_frame(std::shared_ptr<CompletedRenderFrame> frame, std::sha
         }
     } else {
         frame->gpu.status = frame->status;
+    }
+    if (details && frame->status == diagnostics::Status::Valid) {
+        try {
+            details->publish(*frame);
+        } catch (...) {
+            frame->details_truncated = true;
+        }
     }
     if (receiver && frame->status == diagnostics::Status::Valid) {
         try {
@@ -478,7 +490,8 @@ void complete_render_frame(std::shared_ptr<CompletedRenderFrame> frame, std::sha
     }
     // Keep only the newest measured interactive phase. A cached fractional
     // update, disabled timestamps or a canceled submission supplies no timing.
-    if (frame->status == diagnostics::Status::Valid && frame->path_timing_generation && frame->timings.measured(Stage::Reference) &&
+    if (!frame->detailed_gpu && frame->status == diagnostics::Status::Valid && frame->path_timing_generation &&
+        frame->timings.measured(Stage::Reference) &&
         (!frame->plan.executes(Stage::PathResolve) || frame->timings.measured(Stage::PathResolve)) && frame->workload.pixel_samples &&
         frame->frame_id > destination->path_timing.frame) {
         destination->path_timing = {frame->path_timing_generation, frame->frame_id,
@@ -511,9 +524,12 @@ void complete_render_frame(std::shared_ptr<CompletedRenderFrame> frame, std::sha
     summary.height = frame->render_height;
     summary.sample_begin = frame->path_sample_begin;
     summary.sample_end = frame->path_samples_total;
-    auto const label = std::string("Scene.") + frame->integrator +
-                       ((frame->ray_counters.instrumented || frame->plan.effective.shadow_receiver) ? ".instrumented" : "");
+    auto const label =
+        std::string("Scene.") + frame->integrator +
+        ((frame->detailed_gpu || frame->ray_counters.instrumented || frame->plan.effective.shadow_receiver) ? ".instrumented" : "");
     std::copy_n(label.begin(), std::min(label.size(), summary.label.size() - 1), summary.label.begin());
+    if (!destination->frames.empty())
+        frame->measure_cadence(*destination->frames.back());
     record_publication_retired(*frame);
     static_cast<void>(diagnostics::record(summary));
     {
@@ -1263,7 +1279,17 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
     if (plan.pass(Stage::Atmosphere).required)
         atmosphere_.prepare(graphics_, rtvs_, srvs_);
     srvs_.begin_frame(graphics_.command_slot(), &list);
-    slot.timestamps->enabled(graphics::graphics_diagnostics_options().gpu_timestamps);
+    auto const collection = graphics::graphics_diagnostics_options();
+    slot.timestamps->enabled(collection.gpu_timestamps);
+    std::shared_ptr<GpuDetails> details;
+    if (collection.gpu_timestamps && collection.detailed_gpu) {
+        if (!slot.detail_timestamps)
+            slot.detail_timestamps = std::make_shared<graphics::GpuTimestamps>(graphics_, 2U * GpuDetails::capacity - 1U);
+        details = std::make_shared<GpuDetails>(slot.detail_timestamps);
+    } else
+        slot.detail_timestamps.reset();
+    GpuDetailRecording detail_recording(list, details.get());
+    recorded->detailed_gpu = bool(details);
     recorded->recording_id = graphics_.recording_snapshot().recording_id;
     recorded->plan = plan;
     recorded->path_sample_begin = history_.path_samples();
@@ -1276,10 +1302,11 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
     recorded->path_timing_frame = phase.timing_frame;
     recorded->integrator = plan.integrates_paths() ? plan.path_integrator() : "none";
     bool const reflection_pass = plan.executes(Stage::Reflections) && scene::traces_specular(options.specular_indirect);
-    auto const instrument_rays = graphics::graphics_diagnostics_options().ray_counters && (accumulate || reflection_pass);
-    recorded->ray_counters.requested = graphics::graphics_diagnostics_options().ray_counters;
+    auto const instrument_rays = collection.ray_counters && (accumulate || reflection_pass);
+    recorded->ray_counters.requested = collection.ray_counters;
     recorded->ray_counters.instrumented = instrument_rays;
-    recorded->render_settings_identity = settings_identity(plan, instrument_rays || options.shadow_receiver.has_value());
+    recorded->render_settings_identity =
+        settings_identity(plan, instrument_rays || options.shadow_receiver.has_value(), recorded->detailed_gpu);
     std::shared_ptr<RayCounters> counters;
     if (instrument_rays) {
         auto const mask_pixels = options.reflection_allocation_mask ? plan.indirect.reflection_pixels : 0U;
@@ -1299,15 +1326,15 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
     // Keep diagnostic copies with their owning submission. No CPU wait and
     // no references to a subsequently republished scene or reused slot.
     using Copies = std::array<std::pair<Stage, SubmissionReadback>, 3>;
-    auto copies = graphics::graphics_diagnostics_options().submission_counters ? std::make_shared<Copies>() : nullptr;
-    graphics_.observe_recording([recorded, timestamps = slot.timestamps, counters, receiver, copies, destination = diagnostic_state_,
-                                 interrupted = interrupted_](auto const& submission) {
+    auto copies = collection.submission_counters ? std::make_shared<Copies>() : nullptr;
+    graphics_.observe_recording([recorded, details, timestamps = slot.timestamps, counters, receiver, copies,
+                                 destination = diagnostic_state_, interrupted = interrupted_](auto const& submission) {
         if (!submission.complete() || submission.error != graphics::SubmissionError::None)
             interrupted->store(true);
         if (copies && submission.complete() && submission.error == graphics::SubmissionError::None)
             for (auto const& [stage, copy] : *copies)
                 copy.collect(recorded->workload.submissions[static_cast<unsigned>(stage)]);
-        complete_render_frame(recorded, timestamps, counters, receiver, destination, submission);
+        complete_render_frame(recorded, details, timestamps, counters, receiver, destination, submission);
     });
     record_publication_pending(*recorded);
     graphics::GpuStageEvents                 stage_events(list);
@@ -1322,6 +1349,8 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
         bool const execute = passes.next(stage);
         auto const index = static_cast<unsigned>(stage);
         slot.timestamps->stamp(list, index);
+        if (details)
+            details->stage = execute ? stage : Stage::Count;
         char const* name = nullptr;
         if (execute) {
             name = stages[index].key;
@@ -1432,7 +1461,10 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
         auto const target = rtvs_.cpu(receiver_lights_rtv);
         list.OMSetRenderTargets(1U, &target, FALSE, nullptr);
         list.SetPipelineState(pipelines_.receiver_lights_pipeline_.Get());
-        list.DrawInstanced(3U, 1U, 0U, 0U);
+        {
+            auto const detail = gpu_detail(list, "Build receiver lists");
+            list.DrawInstanced(3U, 1U, 0U, 0U);
+        }
         Device::transition(list, table, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
         viewport(list, targets_.width_, targets_.height_);
     }
@@ -1458,7 +1490,10 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
         Device::transition(list, *materials, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
         list.OMSetRenderTargets(0, nullptr, FALSE, nullptr);
         list.SetPipelineState(pipelines_.material_resolve_.Get());
-        list.DrawInstanced(3, 1, 0, 0);
+        {
+            auto const detail = gpu_detail(list, "Material resolve draw");
+            list.DrawInstanced(3, 1, 0, 0);
+        }
         list.ResourceBarrier(1, &barrier);
     }
     if (begin_stage(Stage::Lighting)) {
@@ -1584,6 +1619,8 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
         Device::transition(list, *targets_.view_depth_.Get(), sampled_depth, D3D12_RESOURCE_STATE_DEPTH_WRITE);
     }
     slot.timestamps->resolve(list);
+    if (details)
+        details->resolve(list);
     shadows_.finish_frame(plan.executes(Stage::Shadow), plan.executes(Stage::LocalShadows));
     if (plan.has_camera_depth()) {
         finish_surface_frame(frame.view_projection);
@@ -1764,9 +1801,15 @@ void Renderer::draw_camera_depth(ID3D12GraphicsCommandList& list, FramePlan cons
         // camera coverage is rasterized into the resolved products afterward.
         // Direct draws and whole-mesh indirect draws start at primitive zero.
         list.SetGraphicsRoot32BitConstant(primitive_base_root, 0U, 0U);
-        scene_.draw(list, camera_culling_, plan.integrates_paths());
+        {
+            auto const detail = gpu_detail(list, "Depth and triangle ID geometry");
+            scene_.draw(list, camera_culling_, plan.integrates_paths());
+        }
     } else {
-        scene_.draw(list, camera_culling_, pipelines_.geometry(pipelines_.visibility_depth_pipeline_.Get()), plan.integrates_paths());
+        {
+            auto const detail = gpu_detail(list, "Depth geometry");
+            scene_.draw(list, camera_culling_, pipelines_.geometry(pipelines_.visibility_depth_pipeline_.Get()), plan.integrates_paths());
+        }
     }
     if (identity) {
         Device::transition(list, *targets_.visibility_buffer_.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET,
@@ -1814,7 +1857,10 @@ void Renderer::draw_surfaces(ID3D12GraphicsCommandList& list, FramePlan const& p
     if (plan.effective.visibility_buffer()) {
         list.SetPipelineState(plan.shared_surfaces ? pipelines_.visibility_resolve_shared_pipeline_.Get()
                                                    : pipelines_.visibility_guides_[plan.guide_mask()].Get());
-        list.DrawInstanced(3U, 1U, 0U, 0U);
+        {
+            auto const detail = gpu_detail(list, "Fullscreen surface draw");
+            list.DrawInstanced(3U, 1U, 0U, 0U);
+        }
     } else if (plan.effective.software_primary()) {
         XMFLOAT4X4 inverse{};
         XMStoreFloat4x4(&inverse, centered_inverse_projection);
@@ -1822,14 +1868,20 @@ void Renderer::draw_surfaces(ID3D12GraphicsCommandList& list, FramePlan const& p
         list.SetGraphicsRootDescriptorTable(4U, srvs_.gpu(ray_nodes_srv));
         list.SetGraphicsRootDescriptorTable(5U, srvs_.gpu(ray_triangles_srv));
         list.SetPipelineState(pipelines_.software_primary_pipeline_.Get());
-        list.DrawInstanced(3U, 1U, 0U, 0U);
+        {
+            auto const detail = gpu_detail(list, "Fullscreen surface draw");
+            list.DrawInstanced(3U, 1U, 0U, 0U);
+        }
     } else {
         auto* pipeline = prepassed
                              ? (plan.shared_surfaces ? pipelines_.shared_surface_prepassed_pipeline_.Get()
                                                      : pipelines_.surface_prepassed_pipeline_.Get())
                              : (plan.shared_surfaces ? pipelines_.shared_surface_pipeline_.Get() : pipelines_.surface_pipeline_.Get());
         list.SetPipelineState(pipeline);
-        scene_.draw(list, camera_culling_, pipelines_.geometry(pipeline), plan.integrates_paths());
+        {
+            auto const detail = gpu_detail(list, "Surface geometry");
+            scene_.draw(list, camera_culling_, pipelines_.geometry(pipeline), plan.integrates_paths());
+        }
     }
     if (scene_.has_nontriangles() && (plan.effective.visibility_buffer() || plan.effective.software_primary())) {
         // Exact D3D point/line raster coverage shares depth, material IDs, motion,
@@ -1841,7 +1893,10 @@ void Renderer::draw_surfaces(ID3D12GraphicsCommandList& list, FramePlan const& p
         auto const writable_depth = dsvs_.cpu(1U);
         list.OMSetRenderTargets(product_count, targets.data(), FALSE, &writable_depth);
         auto* pipeline = plan.shared_surfaces ? pipelines_.shared_surface_pipeline_.Get() : pipelines_.surface_pipeline_.Get();
-        scene_.draw(list, camera_culling_, pipelines_.geometry(pipeline), plan.integrates_paths(), true);
+        {
+            auto const detail = gpu_detail(list, "Point and line surfaces");
+            scene_.draw(list, camera_culling_, pipelines_.geometry(pipeline), plan.integrates_paths(), true);
+        }
         if (read_depth)
             Device::transition(list, *targets_.view_depth_.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE, sampled_depth);
     }
@@ -1878,12 +1933,18 @@ void Renderer::draw_visibility(ID3D12GraphicsCommandList& list, FrameOptions con
         std::array<std::uint32_t, pass_constant_count> const parameters{shadow_filter_mode(technique),
                                                                         std::bit_cast<std::uint32_t>(options.shadow_filter_scale)};
         list.SetGraphicsRoot32BitConstants(2U, pass_constant_count, parameters.data(), 0U);
-        list.DrawInstanced(3U, 1U, 0U, 0U);
+        {
+            auto const detail = gpu_detail(list, "Triangle receiver resolve");
+            list.DrawInstanced(3U, 1U, 0U, 0U);
+        }
         if (scene_.has_nontriangles()) {
             list.OMSetRenderTargets(1U, &target, FALSE, &depth);
             list.SetGraphicsRoot32BitConstant(2U, std::bit_cast<std::uint32_t>(options.shadow_filter_scale), 0U);
             auto* const tail = pipelines_.visibility_pipeline(options, true).Get();
-            scene_.draw(list, camera_culling_, pipelines_.geometry(tail), false, true);
+            {
+                auto const detail = gpu_detail(list, "Point and line receivers");
+                scene_.draw(list, camera_culling_, pipelines_.geometry(tail), false, true);
+            }
         }
     } else if (primary) {
         std::array<std::uint32_t, pass_constant_count> const parameters{ray_traced ? 1U : 0U, shadow_filter_mode(technique),
@@ -1892,19 +1953,28 @@ void Renderer::draw_visibility(ID3D12GraphicsCommandList& list, FrameOptions con
         list.SetGraphicsRootDescriptorTable(1U, srvs_.gpu(static_cast<unsigned>(Output::ShadowMap)));
         list.SetGraphicsRootDescriptorTable(4U, srvs_.gpu(ray_nodes_srv));
         list.SetGraphicsRootDescriptorTable(5U, srvs_.gpu(ray_triangles_srv));
-        list.DrawInstanced(3U, 1U, 0U, 0U);
+        {
+            auto const detail = gpu_detail(list, "Fullscreen shadow draw");
+            list.DrawInstanced(3U, 1U, 0U, 0U);
+        }
     } else if (ray_traced) {
         list.SetGraphicsRootDescriptorTable(1U, srvs_.gpu(static_cast<unsigned>(Output::Depth)));
         list.SetGraphicsRootDescriptorTable(4U, srvs_.gpu(ray_nodes_srv));
         list.SetGraphicsRootDescriptorTable(5U, srvs_.gpu(ray_triangles_srv));
-        list.DrawInstanced(3U, 1U, 0U, 0U);
+        {
+            auto const detail = gpu_detail(list, "Fullscreen shadow draw");
+            list.DrawInstanced(3U, 1U, 0U, 0U);
+        }
     } else {
         list.SetGraphicsRootDescriptorTable(1U, srvs_.gpu(static_cast<unsigned>(Output::ShadowMap)));
         if (technique == Technique::Filtered || technique == Technique::ContactHardening) {
             std::array<float, pass_constant_count> const parameters{options.shadow_filter_scale};
             list.SetGraphicsRoot32BitConstants(2U, pass_constant_count, parameters.data(), 0U);
         }
-        scene_.draw(list, camera_culling_, pipelines_.geometry(pipeline));
+        {
+            auto const detail = gpu_detail(list, "Receiver geometry");
+            scene_.draw(list, camera_culling_, pipelines_.geometry(pipeline));
+        }
     }
     Device::transition(list, *targets_.visibility_.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
 }
@@ -1927,7 +1997,10 @@ void Renderer::draw_occlusion(ID3D12GraphicsCommandList& list, XMMATRIX const& p
         list.SetGraphicsRoot32BitConstants(2U, pass_constant_count, parameters.data(), 0U);
     }
     list.SetPipelineState(pipelines_.occlusion_pipeline(options).Get());
-    list.DrawInstanced(3U, 1U, 0U, 0U);
+    {
+        auto const detail = gpu_detail(list, "Occlusion draw");
+        list.DrawInstanced(3U, 1U, 0U, 0U);
+    }
     Device::transition(list, *targets_.occlusion_.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
 }
 
@@ -1946,10 +2019,16 @@ void Renderer::draw_local_shadow_mask(ID3D12GraphicsCommandList& list, FramePlan
     auto* const pipeline = pipelines_.local_mask_pipeline(plan).Get();
     list.SetPipelineState(pipeline);
     if (frame.visibility_buffer()) {
-        list.DrawInstanced(3U, 1U, 0U, 0U);
+        {
+            auto const detail = gpu_detail(list, "Fullscreen local mask");
+            list.DrawInstanced(3U, 1U, 0U, 0U);
+        }
     } else {
         list.SetGraphicsRootShaderResourceView(surface_instances_root, surface_instances_address_);
-        scene_.draw(list, camera_culling_, pipelines_.geometry(pipeline));
+        {
+            auto const detail = gpu_detail(list, "Local mask geometry");
+            scene_.draw(list, camera_culling_, pipelines_.geometry(pipeline));
+        }
     }
     Device::transition(list, mask, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
 }
@@ -2012,22 +2091,34 @@ void Renderer::draw_lighting(ID3D12GraphicsCommandList& list, FramePlan const& p
     auto* const raster = pipelines_.lighting_pipeline(plan, false, outputs).Get();
     if (frame.software_primary()) {
         list.SetPipelineState(pipelines_.primary_lighting_pipeline(plan, outputs).Get());
-        list.DrawInstanced(3U, 1U, 0U, 0U);
+        {
+            auto const detail = gpu_detail(list, "Software surface lighting");
+            list.DrawInstanced(3U, 1U, 0U, 0U);
+        }
         ++lighting_draws_.fullscreen_resolves;
     } else if (frame.visibility_buffer()) {
         list.SetPipelineState(pipelines_.lighting_pipeline(plan, true, outputs).Get());
-        list.DrawInstanced(3U, 1U, 0U, 0U);
+        {
+            auto const detail = gpu_detail(list, "Triangle lighting resolve");
+            list.DrawInstanced(3U, 1U, 0U, 0U);
+        }
         ++lighting_draws_.fullscreen_resolves;
         if (scene_.has_nontriangles()) {
             // Point and line products already own their nearest camera depth.
             // Their exact native raster coverage overwrites the triangle resolve
             // only where that primitive won, without replaying triangle draws.
             list.OMSetRenderTargets(count, colors.data(), FALSE, &depth);
-            scene_.draw(list, camera_culling_, pipelines_.geometry(raster), false, true, &lighting_draws_.geometry);
+            {
+                auto const detail = gpu_detail(list, "Point and line lighting");
+                scene_.draw(list, camera_culling_, pipelines_.geometry(raster), false, true, &lighting_draws_.geometry);
+            }
         }
     } else {
         list.SetPipelineState(raster);
-        scene_.draw(list, camera_culling_, pipelines_.geometry(raster), false, false, &lighting_draws_.geometry);
+        {
+            auto const detail = gpu_detail(list, "Forward lighting geometry");
+            scene_.draw(list, camera_culling_, pipelines_.geometry(raster), false, false, &lighting_draws_.geometry);
+        }
     }
     Device::transition(list, color, writable, sampled);
     if (diffuse) {
@@ -2047,7 +2138,10 @@ void Renderer::draw_sky(ID3D12GraphicsCommandList& list, XMMATRIX const& centere
     XMStoreFloat4x4(&matrix, centered_inverse_projection);
     list.SetGraphicsRoot32BitConstants(2U, pass_constant_count, &matrix, 0U);
     list.SetPipelineState(pipelines_.sky_pipeline_.Get());
-    list.DrawInstanced(3U, 1U, 0U, 0U);
+    {
+        auto const detail = gpu_detail(list, "Sky draw");
+        list.DrawInstanced(3U, 1U, 0U, 0U);
+    }
 }
 
 void Renderer::draw_reflections(ID3D12GraphicsCommandList& list, XMMATRIX const& view_projection, FramePlan const& plan, bool instrument,
@@ -2076,7 +2170,10 @@ void Renderer::draw_reflections(ID3D12GraphicsCommandList& list, XMMATRIX const&
     } else {
         list.SetPipelineState(pipelines_.reflection_pipeline(plan.effective, instrument).Get());
     }
-    list.DrawInstanced(3U, 1U, 0U, 0U);
+    {
+        auto const detail = gpu_detail(list, "Specular trace draw");
+        list.DrawInstanced(3U, 1U, 0U, 0U);
+    }
     Device::transition(list, *targets_.reflections_.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
 }
 
@@ -2092,15 +2189,22 @@ void Renderer::draw_material_preview(ID3D12GraphicsCommandList& list, FrameOptio
     list.SetGraphicsRoot32BitConstants(2U, pass_constant_count, parameters.data(), 0U);
     if (options.software_primary()) {
         list.SetPipelineState(pipelines_.primary_material_pipeline_.Get());
-        list.DrawInstanced(3U, 1U, 0U, 0U);
+        {
+            auto const detail = gpu_detail(list, "Material preview draw");
+            list.DrawInstanced(3U, 1U, 0U, 0U);
+        }
     } else {
         if (options.visibility_buffer()) {
             list.SetPipelineState(pipelines_.visibility_material_.Get());
-            list.DrawInstanced(3U, 1U, 0U, 0U);
+            {
+                auto const detail = gpu_detail(list, "Triangle material preview");
+                list.DrawInstanced(3U, 1U, 0U, 0U);
+            }
         }
         if (!options.visibility_buffer() || scene_.has_nontriangles()) {
             list.OMSetRenderTargets(1U, &target, FALSE, &depth);
             list.SetPipelineState(pipelines_.material_pipeline_.Get());
+            auto const scope = gpu_detail(list, "Material preview geometry");
             scene_.draw(list, camera_culling_, pipelines_.geometry(pipelines_.material_pipeline_.Get()), false,
                         options.visibility_buffer());
         }
@@ -2139,7 +2243,10 @@ void Renderer::compose_radiance(ID3D12GraphicsCommandList& list, FramePlan const
             ? 1U
             : (frame.specular_indirect == scene::SpecularIndirect::ScreenThenRays ? 2U : 0U)};
     list.SetGraphicsRoot32BitConstants(2U, pass_constant_count, options.data(), 0U);
-    list.DrawInstanced(3U, 1U, 0U, 0U);
+    {
+        auto const detail = gpu_detail(list, "Composition draw");
+        list.DrawInstanced(3U, 1U, 0U, 0U);
+    }
     if (!layers) {
         Device::transition(list, opaque, writable, sampled);
         return;
@@ -2185,7 +2292,8 @@ void Renderer::draw_view_layers(ID3D12GraphicsCommandList& list, FrameOptions co
     list.SetGraphicsRoot32BitConstants(2U, pass_constant_count, parameters.data(), 0U);
     auto& kernels = pipelines_.layer_kernels(options);
     for (auto const layer : layers) {
-        auto* layer_pipeline = layer.kind == ViewLayerKind::Refraction ? kernels.refractive.Get() : kernels.ordered.Get();
+        auto const layer_scope = gpu_detail(list, [&] { return std::format("Layer row {}", layer.row); });
+        auto*      layer_pipeline = layer.kind == ViewLayerKind::Refraction ? kernels.refractive.Get() : kernels.ordered.Get();
         if (layer.kind == ViewLayerKind::BlendedRefraction) {
             // Partial coverage must not publish occluding depth. Snapshot the
             // current full-coverage depth separately for each refractive section,
@@ -2200,7 +2308,10 @@ void Renderer::draw_view_layers(ID3D12GraphicsCommandList& list, FrameOptions co
             auto const section_dsv = dsvs_.cpu(blended_refraction_depth_dsv);
             list.OMSetRenderTargets(0U, nullptr, FALSE, &section_dsv);
             list.SetPipelineState(pipelines_.blended_refraction_depth_pipeline_.Get());
-            scene_.draw_view_layer(list, layer.row, pipelines_.geometry(pipelines_.blended_refraction_depth_pipeline_.Get()));
+            {
+                auto const detail = gpu_detail(list, "Refraction depth");
+                scene_.draw_view_layer(list, layer.row, pipelines_.geometry(pipelines_.blended_refraction_depth_pipeline_.Get()));
+            }
             list.OMSetRenderTargets(graphics::d3d_uint<target.size()>(), target.data(), FALSE, &section_dsv);
             list.SetPipelineState(kernels.blended.Get());
             layer_pipeline = kernels.blended.Get();
@@ -2208,7 +2319,10 @@ void Renderer::draw_view_layers(ID3D12GraphicsCommandList& list, FrameOptions co
             list.OMSetRenderTargets(graphics::d3d_uint<target.size()>(), target.data(), FALSE, &depth);
             list.SetPipelineState(layer_pipeline);
         }
-        scene_.draw_view_layer(list, layer.row, pipelines_.geometry(layer_pipeline));
+        {
+            auto const detail = gpu_detail(list, "Layer shading");
+            scene_.draw_view_layer(list, layer.row, pipelines_.geometry(layer_pipeline));
+        }
     }
     Device::transition(list, *targets_.composited_radiance_.Get(), writable, sampled);
     Device::transition(list, *targets_.surface_id_.Get(), writable, sampled);
@@ -2244,7 +2358,10 @@ void Renderer::draw_preview(ID3D12GraphicsCommandList& list, FramePlan const& pl
                                          .camera_far = inputs.far_distance_m,
                                          .low_light_desaturation = options.low_light_desaturation};
         list.SetGraphicsRoot32BitConstants(2U, pass_constant_count, &constants, 0U);
-        list.DrawInstanced(3U, 1U, 0U, 0U);
+        {
+            auto const detail = gpu_detail(list, "Display transform");
+            list.DrawInstanced(3U, 1U, 0U, 0U);
+        }
     }
     if (available && selection != nullptr && output != Output::ShadowMap && layer != PreviewLayer::Scene) {
         std::array const bounds{selection->min.x, selection->min.y, selection->min.z, 0.0F,
@@ -2252,7 +2369,10 @@ void Renderer::draw_preview(ID3D12GraphicsCommandList& list, FramePlan const& pl
         list.SetPipelineState(pipelines_.outline_pipeline_.Get());
         list.SetGraphicsRoot32BitConstants(2U, graphics::d3d_uint<bounds.size()>(), bounds.data(), 0U);
         list.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_LINELIST);
-        list.DrawInstanced(24U, 1U, 0U, 0U);
+        {
+            auto const detail = gpu_detail(list, "Selection bounds");
+            list.DrawInstanced(24U, 1U, 0U, 0U);
+        }
     }
     if (output != Output::ShadowMap && layer != PreviewLayer::Scene) {
         draw_viewport_overlay(list, pipelines_.overlay_pipeline_.Get(), overlay);

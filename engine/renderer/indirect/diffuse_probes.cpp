@@ -1,3 +1,4 @@
+#include "engine/renderer/diagnostics/gpu_detail.h"
 #include "engine/renderer/indirect/diffuse_probes.h"
 
 #include "engine/graphics/d3d12/device.h"
@@ -121,7 +122,10 @@ void DiffuseProbes::record(ID3D12GraphicsCommandList& list, ID3D12PipelineState&
     list.SetGraphicsRootDescriptorTable(4U, srvs_.gpu(ray_nodes_srv));
     list.SetGraphicsRootDescriptorTable(5U, srvs_.gpu(ray_triangles_srv));
     list.SetPipelineState(&pipeline);
-    list.DrawInstanced(6U, static_cast<UINT>(updates_.requests().size()), 0U, 0U);
+    {
+        auto const detail = gpu_detail(list, "Probe updates");
+        list.DrawInstanced(6U, static_cast<UINT>(updates_.requests().size()), 0U, 0U);
+    }
     Device::transition(list, *probe_atlas_.Get(), target_state, sampled);
 }
 } // namespace tajs::renderer

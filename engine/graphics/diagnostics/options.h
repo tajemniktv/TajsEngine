@@ -9,6 +9,7 @@ struct GraphicsDiagnosticsOptions {
     bool resource_events = true;
     bool ray_counters = false;
     bool submission_counters = false;
+    bool detailed_gpu = false;
     bool api_validation = false;
     bool gpu_validation = false;
     bool dred_breadcrumbs = false;

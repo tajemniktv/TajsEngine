@@ -433,8 +433,7 @@ private:
 
     struct LevelRuntime {
         LevelViewport                                         viewport;
-        Clock::time_point                                     last_scene_start{};
-        double                                                scene_seconds = 0.0;
+        std::uint64_t                                         cadence_epoch = 0;
         LevelTransformGesture                                 gesture;
         bool                                                  staged_transform = false;
         std::optional<Bounds>                                 selection_bounds;
@@ -610,6 +609,20 @@ private:
     }
 
     void collect_diagnostics() {
+        auto&       state = *diagnostics_.view();
+        auto const* current = views_.find(state.viewport_id);
+        if (!current || current->document.kind != DocumentKind::Scene || views_.active(current->host) != current->id) {
+            ViewId active = 0;
+            for (auto const& view : views_.ordered()) {
+                if (view.document.kind == DocumentKind::Scene && views_.active(view.host) == view.id) {
+                    active = view.id;
+                    if (view.host == main_document_host)
+                        break;
+                }
+            }
+            state.follow_scene(active);
+        } else
+            state.follow_scene(current->id);
         graphics_.collect_diagnostics();
         bool availability_changed = false;
         for (auto const& completed : renderer::completed_diagnostics_history(completion_cursor_)) {
@@ -626,6 +639,7 @@ private:
                     }
                     if (views_.active(view->host) == view->id) {
                         host_workspace(view->host).set_completed_frame(completed);
+                        host_workspace(view->host).set_frame_interval(completed->viewport_seconds);
                     }
                 }
             }
@@ -674,7 +688,7 @@ private:
                 continue;
             }
             if (auto level = level_runtimes_.find(view.id); level != level_runtimes_.end()) {
-                level->second.last_scene_start = {};
+                ++level->second.cadence_epoch;
             }
             auto const inactive = inactive_views_.try_emplace(view.id, now).first;
             if (now - inactive->second < grace) {
@@ -974,10 +988,13 @@ private:
             handle_keys();
             if (active_level_id()) {
                 for (auto const& event : host.window.take_pointer_events()) {
+                    diagnostics_.view()->follow_scene(views_.active(host.host));
                     handle_pointer(event, extent.viewport);
                 }
                 update_terrain_preview();
                 moving = update_camera(elapsed);
+                if (moving)
+                    diagnostics_.view()->follow_scene(views_.active(host.host));
                 auto& viewport = level_runtime().viewport;
                 if (moving && viewport.available() && viewport.world().cell_source) {
                     viewport.set_camera(level_view(), level_view().camera, false);
@@ -1174,7 +1191,7 @@ private:
 
     void update_pipeline_status(EditorWindow& host, ViewportWork const& work) {
         if (!work.pending) {
-            level_runtime().last_scene_start = {};
+            ++level_runtime().cadence_epoch;
         }
         host.workspace.set_pipeline_status(wide(work.pipelines.detail), work.pipelines.state == PipelinePreparation::State::Failed);
         host.dirty |= host.workspace.consume_present_dirty();
@@ -1234,17 +1251,7 @@ private:
                                                    static_cast<unsigned>(view->document.kind), assets::asset_id_string(view->document.id)));
         }
         auto& runtime = level_runtime();
-        // Count fresh scenes only. Keep the last reading across finite
-        // accumulation pauses without including idle time in the next sample.
-        if (work.render) {
-            if (runtime.last_scene_start != Clock::time_point{}) {
-                auto const interval = std::chrono::duration<double>(start - runtime.last_scene_start).count();
-                runtime.scene_seconds = runtime.scene_seconds > 0.0 ? std::lerp(runtime.scene_seconds, interval, 0.15) : interval;
-            }
-            runtime.last_scene_start = start;
-        }
-        host.workspace.set_frame_interval(runtime.scene_seconds);
-
+        host.diagnostic_context.cadence_epoch = runtime.cadence_epoch;
         auto                            level = snapshot_level(extent.viewport, work);
         AssetDocumentPreview::Recording asset;
         if (preview) {
@@ -1421,6 +1428,8 @@ private:
         auto const host = view->host;
         finish_move(false);
         views_.activate(id);
+        if (view->level_state)
+            diagnostics_.view()->follow_scene(id);
         if (auto* tool = windows_.secondary(host)) {
             tool->window.show(activate_tool_windows_);
         } else if (context_host_) {
@@ -1458,6 +1467,8 @@ private:
         auto& detached = windows_.adopt(std::move(tool));
         views_.move(id, host);
         views_.activate(id);
+        if (view->level_state)
+            diagnostics_.view()->follow_scene(id);
         detached.workspace.set_project_scenes(project_.scenes());
         sync_floating_panels();
         refresh_content_paths();
@@ -1478,6 +1489,8 @@ private:
         finish_move(false);
         views_.move(id, HostId{});
         views_.activate(id);
+        if (view->level_state)
+            diagnostics_.view()->follow_scene(id);
         if (auto* tool = windows_.secondary(host)) {
             windows_.retire(*tool);
         }
@@ -1553,6 +1566,7 @@ private:
             tick_level_animation(input.extent, animation_elapsed);
             auto const [client, viewport, dpi] = input.extent;
             if (client.cx <= 0 || client.cy <= 0) {
+                ++level_runtime().cadence_epoch;
                 continue;
             }
             auto* const preview = prepare_asset_document(host->workspace, host->host, dpi);
@@ -3613,6 +3627,7 @@ private:
         workspace.set_document_tabs(std::move(tabs), active, detached);
         sync_navigation(workspace, true);
         workspace.set_completed_frame(level_runtime().completed_frame);
+        workspace.set_frame_interval(level_runtime().completed_frame ? level_runtime().completed_frame->viewport_seconds : 0);
         if (view && view->project_settings_state) {
             workspace.set_quality_preview(last_scene_availability_);
         }

@@ -6,6 +6,7 @@
 #include "engine/graphics/d3d12/device.h"
 #include "engine/graphics/resources/resource.h"
 #include "engine/graphics/shaders/bytecode.h"
+#include "engine/renderer/diagnostics/gpu_detail.h"
 #include "engine/renderer/frame/frame_layout.h"
 #include "engine/renderer/frame/frame_plan.h"
 #include "thirdparty/amd-fsr-api/api/include/dx12/ffx_api_dx12.h"
@@ -310,7 +311,11 @@ void FsrUpscaler::record(ID3D12GraphicsCommandList& list, D3D12_GPU_VIRTUAL_ADDR
     list.SetComputeRootConstantBufferView(0U, frame_constants);
     list.SetComputeRootDescriptorTable(1U, views_.gpu(0U));
     list.SetComputeRootDescriptorTable(2U, views_.gpu(3U));
-    list.Dispatch((status_.render_width + 7U) / 8U, (status_.render_height + 7U) / 8U, 1U);
+    {
+        auto const scope = gpu_detail(list, "Prepare motion, depth and reactive mask");
+        list.Dispatch((status_.render_width + 7U) / 8U, (status_.render_height + 7U) / 8U, 1U);
+    }
+
     for (auto* input : inputs)
         Device::transition(list, *input, writable, sampled);
     if (!active()) {
@@ -345,7 +350,11 @@ void FsrUpscaler::record(ID3D12GraphicsCommandList& list, D3D12_GPU_VIRTUAL_ADDR
     dispatch.cameraFar = configured_infinite_ ? std::numeric_limits<float>::infinity() : camera.far_distance_m;
     dispatch.cameraFovAngleVertical = XMConvertToRadians(camera.vertical_fov_degrees);
     dispatch.viewSpaceToMetersFactor = 1.0F;
-    FsrApi::check(FsrApi::instance().dispatch(&context_, &dispatch.header), "Dispatch FSR upscaling");
+    {
+        auto const scope = gpu_detail(list, "FSR provider");
+        FsrApi::check(FsrApi::instance().dispatch(&context_, &dispatch.header), "Dispatch FSR upscaling");
+    }
+
     Device::transition(list, *output_.Get(), writable, pixel);
     Device::transition(list, color, sampled, pixel);
     Device::transition(list, depth, sampled, frame_layout::sampled_depth);

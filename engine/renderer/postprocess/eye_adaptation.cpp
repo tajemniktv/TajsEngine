@@ -3,6 +3,7 @@
 #include "engine/graphics/d3d12/device.h"
 #include "engine/graphics/resources/resource.h"
 #include "engine/graphics/shaders/bytecode.h"
+#include "engine/renderer/diagnostics/gpu_detail.h"
 #include "engine/renderer/frame/frame_layout.h"
 #include "engine/renderer/geometry/render_resources.h"
 
@@ -129,13 +130,21 @@ void EyeAdaptation::record(ID3D12GraphicsCommandList& list, ID3D12Resource& sour
     list.SetComputeRoot32BitConstants(0U, constant_count, &params, 0U);
     list.SetComputeRootDescriptorTable(1U, srvs_.gpu(source_srv));
     list.SetComputeRootUnorderedAccessView(2U, state_->GetGPUVirtualAddress());
-    list.SetPipelineState(pipelines_.meter.Get());
-    list.Dispatch((params.width + 15U) / 16U, (params.height + 15U) / 16U, 1U);
+    {
+        auto const scope = gpu_detail(list, "Luminance metering");
+        list.SetPipelineState(pipelines_.meter.Get());
+        list.Dispatch((params.width + 15U) / 16U, (params.height + 15U) / 16U, 1U);
+    }
+
     D3D12_RESOURCE_BARRIER const barrier{
         .Type = D3D12_RESOURCE_BARRIER_TYPE_UAV, .Flags = D3D12_RESOURCE_BARRIER_FLAG_NONE, .UAV = {.pResource = state_.Get()}};
     list.ResourceBarrier(1U, &barrier);
-    list.SetPipelineState(pipelines_.adapt.Get());
-    list.Dispatch(1U, 1U, 1U);
+    {
+        auto const scope = gpu_detail(list, "Exposure update");
+        list.SetPipelineState(pipelines_.adapt.Get());
+        list.Dispatch(1U, 1U, 1U);
+    }
+
     Device::transition(list, *state_.Get(), writable, sampled);
     Device::transition(list, source, compute, sampled);
     last_frame_ = now;

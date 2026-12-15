@@ -318,7 +318,15 @@ void write_frame(std::ostream& out, const FrameReport& report) {
                            sample->frame_id, sample->submission_id, sample->settings_identity, sample->adapter_luid_low,
                            sample->adapter_luid_high, sample->draw_wait_ms, sample->cpu_record_ms,
                            sample->gpu_ms ? std::format("{}", *sample->gpu_ms) : "null", sample->terrain_chunks, sample->terrain_triangles);
-        out << "\"geometry_submissions\": {";
+        out << std::format("\"detailed_gpu\": {}, \"details_truncated\": {}, \"gpu_details\": [", sample->detailed_gpu,
+                           sample->details_truncated);
+        for (unsigned i = 0; i < sample->gpu_details.size(); ++i) {
+            auto const& d = sample->gpu_details[i];
+            out << std::format("{}{{\"stage\":\"{}\",\"label\":{},\"parent\":{},\"ms\":{}}}", i ? "," : "",
+                               renderer::stages[static_cast<unsigned>(d.stage)].key, json_string(d.label),
+                               d.parent == ~0U ? "null" : std::to_string(d.parent), d.valid ? std::format("{}", d.milliseconds) : "null");
+        }
+        out << "], \"geometry_submissions\": {";
         bool comma = false;
         for (unsigned i = 0; i < sample->submissions.size(); ++i) {
             auto const& draws = sample->submissions[i];

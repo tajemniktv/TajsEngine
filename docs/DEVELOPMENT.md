@@ -304,7 +304,39 @@ Pass `--scale-scene` for the optional culling comparison. Use
 For performance comparisons use the same Release binary configuration, adapter,
 inputs and warmups, with graphics validation disabled.
 
+### Profiling shader workloads
+
+Run `python tools/tajs.py benchmark render --profile-shaders` for controlled
+comparisons of direct components, texturing, layering, split material
+evaluation and primary visibility. Read `shader-trials.csv` alongside the
+linear checks and Cornell path counters in `render.json`. Signed differences
+include shader specialization, memory traffic and scheduling changes. They
+cannot be summed or interpreted as timings of individual instructions.
+
 ### Reading submission costs
+
+The viewport HUD and **Diagnostics → GPU** use completed scene frames.
+FPS is the reciprocal of the smoothed interval between recording starts
+for successful frames of the same view. The interval includes pacing and
+backpressure. Scene GPU measures only the timestamped renderer interval.
+UI redraws, generated presentations and overlay refreshes contribute no
+new samples. A settled view retains its last reading until rendering resumes.
+
+The view filter follows the scene viewport by default. Choose a specific
+view to pin it, **All views** to inspect other documents, or **Follow scene
+viewport** to resume tracking. A session records the selected view and host
+filters at capture start. Raw records still include other views. Process-wide
+CPU scopes and editor updates remain separate from viewport recording time.
+
+Enable **GPU stage queries** and **Detailed GPU timings** in project
+diagnostics to inspect nested work. Expand stages for draws, shadow
+cascades, local light faces and updated regions, pyramid mip levels,
+denoiser iterations and other recorded operations. Batched page regions
+share one interval. Children are included in their parent. Setup, barriers
+and unmeasured commands can leave a remainder. A frame accepts 512 child
+intervals and reports truncation. Extra queries perturb timing, so disable
+detail for normal performance runs. Camera routes and diagnostic benchmark
+samples expose `gpu_details` with zero-based parent indices within each frame.
 
 Expand a GPU timing group in Diagnostics to see its stage intervals and
 geometry submissions. The parent covers disjoint intervals within the
@@ -374,6 +406,7 @@ uses RelWithDebInfo. Release remains test-free.
 
 ```powershell
 python tools/tajs.py benchmark render --list
+python tools/tajs.py benchmark render --profile-shaders --size 1280x720
 python tools/tajs.py benchmark render --fixture directional --fixture geometry --fixture coverage
 python tools/tajs.py benchmark render --fixture directional --fixture directional-visibility --fixture directional-software
 python tools/tajs.py benchmark render --fixture directional-depth --fixture geometry-depth --fixture directional-cpu

@@ -2,7 +2,7 @@
 
 #include "engine/graphics/d3d12/device.h"
 #include "engine/renderer/frame/frame_plan.h"
-#include "engine/renderer/diagnostics/submissions.h"
+#include "engine/renderer/diagnostics/completed_frame.h"
 #include "engine/renderer/transport/ray_scene.h"
 #include "engine/renderer/geometry/mesh_lod.h"
 #include "engine/renderer/geometry/mesh_displacement.h"
@@ -57,6 +57,8 @@ struct RouteSample {
     renderer::MeshLodStatus                                                                  mesh_lod{};
     renderer::MeshDisplacementStatus                                                         displacement{};
     std::array<renderer::GeometrySubmissions, static_cast<unsigned>(renderer::Stage::Count)> submissions{};
+    bool                             detailed_gpu = false, details_truncated = false;
+    std::vector<renderer::GpuDetail> gpu_details;
 };
 
 struct FrameReport {

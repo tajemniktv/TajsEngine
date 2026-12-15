@@ -2,6 +2,7 @@
 
 #include "engine/graphics/resources/resource.h"
 #include "engine/graphics/memory/admission.h"
+#include "engine/renderer/diagnostics/gpu_detail.h"
 #include "engine/renderer/shadows/local_shadow_maps.h"
 #include "engine/renderer/frame/frame_layout.h"
 #include "engine/renderer/geometry/render_scene.h"
@@ -10,6 +11,7 @@
 #include <bit>
 #include <cmath>
 #include <cstring>
+#include <format>
 #include <limits>
 #include <span>
 #include <stdexcept>
@@ -373,6 +375,7 @@ void DirectionalCascades::record(ID3D12GraphicsCommandList& list, RenderScene co
         if (valid_[index]) {
             continue;
         }
+        auto const scope = gpu_detail(list, [&] { return std::format("Cascade {}", index); });
         auto const depth = dsvs_.cpu(index);
         list.OMSetRenderTargets(0, nullptr, FALSE, &depth);
         list.ClearDepthStencilView(depth, D3D12_CLEAR_FLAG_DEPTH, 1, 0, 0, nullptr);
@@ -383,6 +386,7 @@ void DirectionalCascades::record(ID3D12GraphicsCommandList& list, RenderScene co
         if (!pages_.redraw[index]) {
             continue;
         }
+        auto const scope = gpu_detail(list, [&] { return std::format("Detail page {}", index); });
         auto const depth = dsvs_.cpu(directional_cascade_count);
         list.OMSetRenderTargets(0, nullptr, FALSE, &depth);
         unsigned const x = (index & 1U) * directional_page_extent;

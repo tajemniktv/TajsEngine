@@ -121,6 +121,41 @@ TEST(EditorDocumentViews, SettingsRetainUnrelatedPublications) {
     EXPECT_TRUE(viewport.publication_pending());
 }
 
+TEST(EditorDocumentViews, CompletedViewportCadence) {
+    using namespace tajs;
+    renderer::CompletedRenderFrame first, next;
+    first.status = next.status = diagnostics::Status::Valid;
+    first.frame_id = 1;
+    next.frame_id = 2;
+    first.context.view_id = next.context.view_id = 7;
+    first.record_begin_ns = 10000000;
+    next.record_begin_ns = 30000000;
+    next.measure_cadence(first);
+    EXPECT_DOUBLE_EQ(next.viewport_seconds, 0.02);
+    first.status = diagnostics::Status::Canceled;
+    next.measure_cadence(first);
+    EXPECT_EQ(next.viewport_seconds, 0.);
+    first.status = diagnostics::Status::Valid;
+    first.context.cadence_epoch++;
+    next.measure_cadence(first);
+    EXPECT_EQ(next.viewport_seconds, 0.);
+    first.context.cadence_epoch--;
+    first.context.view_id++;
+    next.measure_cadence(first);
+    EXPECT_EQ(next.viewport_seconds, 0.);
+    editor::DiagnosticsView view;
+    view.follow_viewport = true;
+    view.render_frames = {std::make_shared<renderer::CompletedRenderFrame>(next), std::make_shared<renderer::CompletedRenderFrame>(first)};
+    view.follow_scene(7);
+    EXPECT_EQ(view.selected_frame(), view.render_frames.front());
+    view.freeze(true);
+    view.follow_scene(8);
+    EXPECT_EQ(view.selected_frame(), view.render_frames.front());
+    view.freeze(false);
+    view.follow_scene(8);
+    EXPECT_EQ(view.selected_frame(), view.render_frames.back());
+}
+
 TEST(EditorDocumentViews, SceneTimingRequiresACompleteMonotonicClock) {
     using namespace tajs;
     renderer::CompletedRenderFrame frame;

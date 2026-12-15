@@ -2,11 +2,13 @@
 
 #include "engine/graphics/d3d12/device.h"
 #include "engine/graphics/resources/resource.h"
+#include "engine/renderer/diagnostics/gpu_detail.h"
 #include "engine/renderer/frame/frame_layout.h"
 #include "engine/renderer/frame/frame_plan.h"
 
 #include <algorithm>
 #include <cmath>
+#include <format>
 
 namespace tajs::renderer {
 namespace {
@@ -224,7 +226,10 @@ void ViewHistory::record_path(ID3D12GraphicsCommandList& list, XMMATRIX const& i
     list.OMSetRenderTargets(1U, &rtv, FALSE, nullptr);
     viewport(list, phase.width, phase.height);
     list.SetPipelineState(&pipeline);
-    list.DrawInstanced(3U, 1U, 0U, 0U);
+    {
+        auto const detail = gpu_detail(list, "Path integration draw");
+        list.DrawInstanced(3U, 1U, 0U, 0U);
+    }
     Device::transition(list, target, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
 }
 
@@ -238,7 +243,10 @@ void ViewHistory::resolve_path_phase(ID3D12GraphicsCommandList& list, ID3D12Pipe
     list.OMSetRenderTargets(1U, &rtv, FALSE, nullptr);
     viewport(list, width_, height_);
     list.SetPipelineState(&pipeline);
-    list.DrawInstanced(3U, 1U, 0U, 0U);
+    {
+        auto const detail = gpu_detail(list, "Phase accumulation draw");
+        list.DrawInstanced(3U, 1U, 0U, 0U);
+    }
     Device::transition(list, target, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
 }
 
@@ -296,6 +304,7 @@ void ViewHistory::record_denoise(ID3D12GraphicsCommandList& list, ID3D12Pipeline
     list.SetPipelineState(&pipeline);
     viewport(list, width_, height_);
     for (unsigned pass = 0U; pass < path_denoise_iterations; ++pass) {
+        auto const scope = gpu_detail(list, [&] { return std::format("Iteration {} (step {})", pass + 1U, 1U << pass); });
         auto const index = pass % 2U;
         auto&      target = *path_denoise_[index].Get();
         Device::transition(list, target, sampled, writable);
@@ -326,11 +335,15 @@ void ViewHistory::record_temporal(ID3D12GraphicsCommandList& list, ID3D12Pipelin
     constexpr auto sampled = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
     Device::transition(list, *target.color.Get(), sampled, render_target);
     Device::transition(list, *target.surface.Get(), sampled, render_target);
-    std::array const views{rtvs_.cpu(temporal_target_rtv + next * 2U), rtvs_.cpu(temporal_target_rtv + next * 2U + 1U)};
-    list.OMSetRenderTargets(graphics::d3d_uint<views.size()>(), views.data(), FALSE, nullptr);
-    viewport(list, width_, height_);
-    list.SetPipelineState(&pipeline);
-    list.DrawInstanced(3U, 1U, 0U, 0U);
+    {
+        auto const       scope = gpu_detail(list, "Temporal resolve draw");
+        std::array const views{rtvs_.cpu(temporal_target_rtv + next * 2U), rtvs_.cpu(temporal_target_rtv + next * 2U + 1U)};
+        list.OMSetRenderTargets(graphics::d3d_uint<views.size()>(), views.data(), FALSE, nullptr);
+        viewport(list, width_, height_);
+        list.SetPipelineState(&pipeline);
+        list.DrawInstanced(3U, 1U, 0U, 0U);
+    }
+
     Device::transition(list, *target.color.Get(), render_target, sampled);
     Device::transition(list, *target.surface.Get(), render_target, sampled);
 }

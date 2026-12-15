@@ -111,6 +111,7 @@ void apply_graphics_policy(scene::DiagnosticsSettings const& settings) {
                                               .resource_events = settings.enabled && settings.resource_events,
                                               .ray_counters = settings.enabled && settings.ray_counters,
                                               .submission_counters = settings.enabled && settings.submission_counters,
+                                              .detailed_gpu = settings.enabled && settings.gpu_timestamps && settings.detailed_gpu,
                                               .api_validation = settings.api_validation,
                                               .gpu_validation = settings.gpu_validation,
                                               .dred_breadcrumbs = settings.dred_breadcrumbs,
@@ -126,8 +127,8 @@ void finalize_render_manifest(diagnostics::CaptureManifest& manifest, diagnostic
     std::set<Identity>                                wanted;
     std::set<std::pair<std::uint64_t, std::uint64_t>> populations;
     for (auto const& frame : window.frames) {
-        if (frame.kind != diagnostics::FrameKind::Scene || frame.status != diagnostics::Status::Valid || frame.reused_image ||
-            frame.generated || frame.begin < window.begin || frame.end > window.end) {
+        if (frame.kind != diagnostics::FrameKind::Scene || !manifest.includes_view(frame) || frame.status != diagnostics::Status::Valid ||
+            frame.reused_image || frame.generated || frame.begin < window.begin || frame.end > window.end) {
             continue;
         }
         wanted.emplace(frame.renderer_id, frame.recording_id, frame.scene_image_id);
@@ -248,6 +249,7 @@ EditorDiagnostics::EditorDiagnostics(graphics::Device& device, std::filesystem::
     }
     view_->caps = device.capabilities();
     auto const effective = device.diagnostics_status();
+    view_->follow_viewport = true;
     view_->command = [this](DiagnosticsAction requested) { action(requested); };
     auto const adapter = device.native().GetAdapterLuid();
     auto const identity = native_adapter_identity(adapter);
@@ -581,6 +583,10 @@ diagnostics::CaptureManifest EditorDiagnostics::manifest() const {
     result.instrumentation["tracy_compiled"] = diagnostics::tracy_compiled() ? "true" : "false";
     result.instrumentation["tracy_connected"] = diagnostics::tracy_connected() ? "true" : "false";
     result.instrumentation["clock"] = diagnostics::clock_provider().name;
+    if (view_->view_filter)
+        result.metadata["profile_view"] = *view_->view_filter ? std::to_string(*view_->view_filter) : "none";
+    if (view_->host_filter)
+        result.metadata["profile_host"] = std::to_string(*view_->host_filter);
     result.instrumentation["display_observations"] = "not_recorded";
     if (auto const frame = view_->latest_document_frame()) {
         if (auto source = view_sources_.find(frame->context.view_id); source != view_sources_.end()) {

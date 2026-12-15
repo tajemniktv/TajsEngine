@@ -21,6 +21,9 @@ public:
     [[nodiscard]] bool enabled() const noexcept { return enabled_; }
     void stamp(ID3D12GraphicsCommandList& list, unsigned slot) const;
     void resolve(ID3D12GraphicsCommandList& list) const;
+    // Dynamic scope lists write a contiguous prefix. Unwritten slots must never be resolved.
+    void resolve_prefix(ID3D12GraphicsCommandList& list, unsigned count) const;
+    [[nodiscard]] GpuTimestampResult read_prefix(unsigned count, GpuClockCalibration calibration = {}) const;
     void read(std::span<double> milliseconds, std::span<bool> available) const;
     [[nodiscard]] GpuTimestampResult read_result(GpuClockCalibration calibration = {}) const;
 

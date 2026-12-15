@@ -31,10 +31,13 @@ void GpuTimestamps::stamp(ID3D12GraphicsCommandList& list, unsigned const slot) 
     list.EndQuery(queries_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, slot);
 }
 
-void GpuTimestamps::resolve(ID3D12GraphicsCommandList& list) const {
-    if (!enabled_)
+void GpuTimestamps::resolve(ID3D12GraphicsCommandList& list) const { resolve_prefix(list, count_); }
+void GpuTimestamps::resolve_prefix(ID3D12GraphicsCommandList& list, unsigned count) const {
+    if (!enabled_ || !count)
         return;
-    list.ResolveQueryData(queries_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 0U, count_, readback_.Get(), 0U);
+    if (count > count_)
+        throw std::out_of_range("GPU timestamp resolve exceeds capacity.");
+    list.ResolveQueryData(queries_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 0U, count, readback_.Get(), 0U);
 }
 
 void GpuTimestamps::read(std::span<double> milliseconds, std::span<bool> available) const {
@@ -48,21 +51,24 @@ void GpuTimestamps::read(std::span<double> milliseconds, std::span<bool> availab
     }
 }
 
-GpuTimestampResult GpuTimestamps::read_result(GpuClockCalibration calibration) const {
+GpuTimestampResult GpuTimestamps::read_result(GpuClockCalibration calibration) const { return read_prefix(count_, calibration); }
+GpuTimestampResult GpuTimestamps::read_prefix(unsigned count, GpuClockCalibration calibration) const {
+    if (!count || count > count_)
+        throw std::out_of_range("Invalid GPU timestamp read count.");
     TAJS_PROFILE_SCOPE_CATEGORY("GPU.Diagnostics.ReadTimestamps", diagnostics::Category::Capture);
     GpuTimestampResult result;
     result.frequency = frequency_;
     result.calibration = calibration;
-    result.milliseconds.resize(count_ - 1U);
-    result.intervals.resize(count_ - 1U, diagnostics::Status::NotRecorded);
+    result.milliseconds.resize(count - 1U);
+    result.intervals.resize(count - 1U, diagnostics::Status::NotRecorded);
     if (!enabled_)
         return result;
-    result.ticks.resize(count_);
-    D3D12_RANGE const read_range{.Begin = 0U, .End = count_ * sizeof(std::uint64_t)};
+    result.ticks.resize(count);
+    D3D12_RANGE const read_range{.Begin = 0U, .End = count * sizeof(std::uint64_t)};
     void*             data = nullptr;
     check(readback_->Map(0U, &read_range, &data), "Map completed GPU timestamps");
     auto const* ticks = static_cast<std::uint64_t const*>(data);
-    for (unsigned index = 0; index < count_; ++index)
+    for (unsigned index = 0; index < count; ++index)
         result.ticks[index] = ticks[index];
     constexpr D3D12_RANGE no_writes{.Begin = 0U, .End = 0U};
     readback_->Unmap(0U, &no_writes);

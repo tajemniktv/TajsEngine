@@ -291,7 +291,10 @@ RouteSample draw_route_frame(Renderer& renderer, scene::Camera const& camera, Fr
             .terrain_triangles = terrain.rendered_triangles,
             .mesh_lod = renderer.mesh_lods(),
             .displacement = renderer.mesh_displacement(),
-            .submissions = completed->workload.submissions};
+            .submissions = completed->workload.submissions,
+            .detailed_gpu = completed->detailed_gpu,
+            .details_truncated = completed->details_truncated,
+            .gpu_details = completed->gpu_details};
 }
 
 FrameReport capture_frame(Renderer& renderer, const scene::Camera& camera, scene::EntityId camera_entity, FrameOptions frame,

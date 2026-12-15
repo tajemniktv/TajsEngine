@@ -22,6 +22,7 @@ VERSION = 1
 CONTROLS = {
     "clear": None, "empty": None, "direct-1080": None, "direct-split": "direct-1080", "unlit": "empty", "pbr": "unlit",
     "directional": "pbr", "geometry": "directional", "coverage": "directional",
+    "directional-diffuse": "directional", "directional-specular": "directional",
     "directional-depth": "directional", "geometry-depth": "geometry", "directional-cpu": "directional",
     "geometry-split-depth": "geometry-depth", "geometry-degenerate-depth": "geometry-depth",
     "directional-visibility": "directional", "directional-software": "directional",
@@ -34,6 +35,14 @@ CONTROLS = {
 }
 REFERENCE = {"cornell": (128, 128), "material": (160, 80), "penumbra": (160, 80), "energy": (160, 90)}
 CHANGING = {"dynamic", "streaming", "shadow-moving"}
+SHADER_TRIALS = {
+    "Add direct specular": ("directional-diffuse", "directional"),
+    "Add direct diffuse": ("directional-specular", "directional"),
+    "Add base color texture": ("directional", "textured"),
+    "Add masked layer": ("textured", "layered"),
+    "Split material resolve": ("direct-1080", "direct-split"),
+    "Switch to software primary rays": ("directional", "directional-software"),
+}
 PERIOD = 12
 HARDWARE_KEYS = ("adapter", "vendor_id", "device_id", "subsystem_id", "revision", "driver",
                  "shader_model", "gpu_validation", "api_validation", "gpu_markers", "resource_events")
@@ -71,7 +80,7 @@ def validate(data, config, diagnostic):
             raise ValueError(f"{name}: native {field} differs from request")
     hw = data["hardware"]
     if (hw["api_validation"] or hw["gpu_validation"] or hw["ray_counters"] != diagnostic
-            or hw["submission_counters"] != diagnostic or data["diagnostic"] != diagnostic):
+            or hw["submission_counters"] != diagnostic or hw["detailed_gpu"] != diagnostic or data["diagnostic"] != diagnostic):
         raise ValueError(f"{name}: unexpected measurement instrumentation")
     rows = data["frames"]
     moving = name in CHANGING
@@ -108,6 +117,11 @@ def validate(data, config, diagnostic):
             decision = data["settings"][row["settings_index"]]
             if decision["denied_resources"] or decision["fallback_reasons"]:
                 raise ValueError(f"{name}: unexpected provider fallback {decision['fallback_reasons']}")
+            if name in ("directional", "directional-diffuse", "directional-specular", "textured", "layered"):
+                effective = decision["effective_settings"]
+                if (effective["direct_diffuse"] != (name != "directional-specular")
+                        or effective["direct_specular"] != (name != "directional-diffuse")):
+                    raise ValueError(f"{name}: unexpected direct contributions")
     if diagnostic:
         counts = rows[-1]["counters"]
         if name in REFERENCE and not counts.get("Ray.NearestQueries"):
@@ -341,6 +355,56 @@ def qualify_direct(root, cases):
     return dict(passed=not issues, failures=issues, budgets=checks, split_comparison=comparison)
 
 
+def shader_profile(root, cases):
+    """Only compare ordinary timings. Diagnostic replays supply counts, never elapsed costs."""
+    note = ("Differences of steady-state medians in ms. Each trial changes a complete workload. "
+            "Deltas include scheduling, memory traffic and shader specialization and are not additive. "
+            "Only split material resolve has an independent material timer. "
+            "Cornell path counters come from a separate 128x128 replay, not software primary visibility.")
+    rows = []
+    for label, (control, variant) in SHADER_TRIALS.items():
+        a, b = cases[control], cases[variant]
+        if a["size"] != b["size"] or a["identity"]["hardware"] != b["identity"]["hardware"]:
+            raise ValueError(f"{label}: different resolution or device")
+        x, y = (case["summary"]["steady"]["gpu_ms"] for case in (a, b))
+        for stage in ("frame", "lighting", "material_resolve", "surface", "depth_prepass"):
+            if stage not in x and stage not in y:
+                continue
+            left, right = x.get(stage, {}), y.get(stage, {})
+            rows.append(dict(trial=label, control=control, variant=variant, stage=stage,
+                             control_ms=left.get("p50"), variant_ms=right.get("p50"),
+                             delta_ms=right["p50"] - left["p50"] if left and right else None,
+                             control_run_sd_ms=left.get("run_median_stddev"),
+                             variant_run_sd_ms=right.get("run_median_stddev")))
+    if "material_resolve" not in cases["direct-split"]["summary"]["steady"]["gpu_ms"] or (
+            "material_resolve" in cases["direct-1080"]["summary"]["steady"]["gpu_ms"]):
+        raise ValueError("Expected distinct split and fused material paths")
+
+    def image(name):
+        return root / cases[name]["images"]["final"]["file"]
+
+    split = compare_linear(image("direct-1080"), image("direct-split"), cases["direct-split"]["size"])
+    size = "x".join(map(str, cases["directional"]["size"]))
+    full, diffuse, specular = (read_pfm(image(name), size) for name in
+                              ("directional", "directional-diffuse", "directional-specular"))
+    combined = rgb_error(full, (d + s for d, s in zip(diffuse, specular, strict=True)))
+    for check in (split, combined):
+        if check["linear_rgb_relative_rmse"] is None or check["linear_rgb_relative_rmse"] > .002:
+            raise ValueError(f"Shader profile radiance mismatch: {check}")
+    counts = {k: v["p50"] for k, v in cases["cornell"]["diagnostic_counters"].items()
+              if k.startswith(("Path.", "Ray."))}
+    with (root / "shader-trials.csv").open("w", newline="", encoding="utf-8") as file:
+        writer = csv.DictWriter(file, fieldnames=list(rows[0]))
+        writer.writeheader()
+        writer.writerows(rows)
+    print(note)
+    for row in rows:
+        if row["stage"] == "frame":
+            print(f'  {row["trial"]}: {row["delta_ms"]:+.4f} ms')
+    return dict(note=note, trials=rows, split_comparison=split, diffuse_plus_specular=combined,
+                cornell_diagnostic_p50=counts)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--exe", type=Path, required=True, help=argparse.SUPPRESS)
@@ -355,7 +419,13 @@ def main():
     parser.add_argument("--frames", type=int, default=120, help="Measured frames per repeat, in multiples of 12.")
     parser.add_argument("--runs", type=int, default=3, help="Fresh process repeats, minimum two.")
     parser.add_argument("--qualify-direct", action="store_true", help="Gate native 1080p presented direct lighting at p95.")
+    parser.add_argument("--profile-shaders", action="store_true",
+                        help="Measure controlled workload deltas, split material timings and Cornell path counts.")
     args = parser.parse_args()
+    if args.profile_shaders:
+        if args.fixture or args.qualify_direct:
+            parser.error("Shader profiling uses its own fixed fixture set.")
+        args.fixture = [name for pair in SHADER_TRIALS.values() for name in pair] + ["cornell"]
     if args.qualify_direct:
         if args.fixture or args.size not in (None, "1920x1080") or args.frames < 120 or args.warmup < 36 or args.runs < 3:
             parser.error("Direct qualification fixes fixtures and 1080p and requires at least 3 runs, 36 warmup and 120 frames.")
@@ -412,6 +482,8 @@ def main():
             destination.write_text(json.dumps(report, allow_nan=False), encoding="utf-8")
         check_equivalence(output, report["cases"])
         write_summary(output, report["cases"])
+        if args.profile_shaders:
+            report["shader_profile"] = shader_profile(output, report["cases"])
         if build != build_fingerprint(args.exe, args.exe.parent / "assets") or sources(args.exe) != report["source"]:
             raise ValueError("Source, executable or shaders changed during the benchmark")
         if args.qualify_direct:

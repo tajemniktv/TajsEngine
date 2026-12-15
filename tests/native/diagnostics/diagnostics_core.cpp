@@ -515,6 +515,22 @@ void comparisons() {
     require(metric != result.metrics.end() && metric->before.count == 100 && metric->before.p99 == 108 &&
                 metric->median_delta_percent == 100.0,
             "Quantiles and percentage deltas must be defined and reproducible.");
+    auto focused = before;
+    focused.manifest.metadata["profile_view"] = "12";
+    focused.manifest.metadata["profile_host"] = "0";
+    for (auto& frame : focused.frames)
+        frame.view_id = 12;
+    auto unrelated = focused.frames.back();
+    unrelated.view_id = 0;
+    unrelated.gpu_elapsed_ms = 900;
+    focused.frames.push_back(unrelated);
+    auto filtered = compare_sessions(focused, focused);
+    require(std::ranges::any_of(filtered.metrics,
+                                [](auto const& metric) {
+                                    return metric.metric.ends_with(":gpu_elapsed_ms") && metric.before.count == 100 &&
+                                           metric.before.maximum < 900;
+                                }),
+            "Thumbnail contaminated selected viewport timing");
     after.manifest.workload["settings"] = "different settings";
     require(!compare_sessions(before, after).comparable, "Different rendering work must not produce a regression verdict.");
     after = before;

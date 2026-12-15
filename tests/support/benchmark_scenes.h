@@ -15,7 +15,7 @@
 #include <vector>
 
 namespace tajs::test::benchmark {
-inline constexpr std::array<std::string_view, 39> names{"empty",
+inline constexpr std::array<std::string_view, 41> names{"empty",
                                                         "direct-1080",
                                                         "direct-split",
                                                         "unlit",
@@ -25,6 +25,8 @@ inline constexpr std::array<std::string_view, 39> names{"empty",
                                                         "textured",
                                                         "layered",
                                                         "directional",
+                                                        "directional-diffuse",
+                                                        "directional-specular",
                                                         "point",
                                                         "spot",
                                                         "point-cluster",
@@ -177,6 +179,8 @@ inline void direct_fixture(Fixture& fixture) {
     auto& receiver = world.sections.emplace_back(test::section(1));
     receiver.mesh = triangle(name.starts_with("geometry") ? 64U : 1U, name);
     receiver.material.unlit = name == "unlit";
+    frame.direct_diffuse = name != "directional-specular";
+    frame.direct_specular = name != "directional-diffuse";
     if (name == "unlit" || name == "pbr") {
         return;
     }

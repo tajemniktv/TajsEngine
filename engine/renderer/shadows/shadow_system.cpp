@@ -2,6 +2,7 @@
 
 #include "engine/graphics/d3d12/device.h"
 #include "engine/graphics/resources/resource.h"
+#include "engine/renderer/diagnostics/gpu_detail.h"
 #include "engine/renderer/frame/frame_layout.h"
 #include "engine/renderer/geometry/render_scene.h"
 
@@ -9,6 +10,8 @@
 #include <array>
 #include <bit>
 #include <cmath>
+#include <format>
+#include <ranges>
 #include <span>
 #include <stdexcept>
 #include <tuple>
@@ -329,6 +332,7 @@ void ShadowSystem::finish_frame(bool const directional, bool const local) {
 void ShadowSystem::record_directional(ID3D12GraphicsCommandList& list, RenderScene const& scene, ID3D12PipelineState& pipeline,
                                       ID3D12PipelineState& cascade_pipeline) const {
     if (!directional_ready_) {
+        auto const scope = gpu_detail(list, "Sun base map");
         Device::transition(list, *shadow_.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_DEPTH_WRITE);
         viewport(list, shadow_size, shadow_size);
         auto const depth = dsvs_.cpu(0U);
@@ -346,30 +350,52 @@ void ShadowSystem::record_local(ID3D12GraphicsCommandList& list, RenderScene con
     viewport(list, LocalShadowMaps::extent, LocalShadowMaps::extent);
     list.SetPipelineState(&pipeline);
     auto const matrices = local_shadows_.matrices();
-    for (auto const& update : local_updates_) {
-        auto const  index = update.slice;
-        auto const& regions = update.regions;
-        auto const  depth = local_shadows_.dsv(index);
-        list.OMSetRenderTargets(0U, nullptr, FALSE, &depth);
-        list.SetGraphicsRoot32BitConstants(2U, pass_constant_count, &matrices[index], 0U);
-        if (!regions.count) {
-            if (tracks_local_pages()) {
-                viewport(list, LocalShadowMaps::extent, LocalShadowMaps::extent);
+    // A budget can interleave updates from different lights. Time contiguous
+    // runs in scheduler order, including anonymous lights with distinct slots.
+    auto const first_slice = [&](LocalUpdate const& update) { return update.slice - local_owners_[update.slice].face; };
+    for (auto const run :
+         local_updates_ | std::views::chunk_by([&](auto const& a, auto const& b) { return first_slice(a) == first_slice(b); })) {
+        auto const light_scope = gpu_detail(list, [&] {
+            auto const slice = run.front().slice;
+            auto const light = local_owners_[slice].light;
+            return light ? std::format("Light {} from slice {}", light, slice) : std::format("Preview light from slice {}", slice);
+        });
+        for (auto const& update : run) {
+            auto const  index = update.slice;
+            auto const  projection_scope = gpu_detail(list, [&] {
+                constexpr std::array faces{"+X", "-X", "+Y", "-Y", "+Z", "-Z"};
+                auto const           face = local_owners_[index].face;
+                bool const           cube = face || (index + 1U < local_owners_.size() && local_owners_[index + 1U].face == 1U);
+                return cube ? std::format("Face {} (slice {})", faces.at(face), index) : std::format("Projection {}", index);
+            });
+            auto const& regions = update.regions;
+            auto const  depth = local_shadows_.dsv(index);
+            list.OMSetRenderTargets(0U, nullptr, FALSE, &depth);
+            list.SetGraphicsRoot32BitConstants(2U, pass_constant_count, &matrices[index], 0U);
+            if (!regions.count) {
+                if (tracks_local_pages()) {
+                    viewport(list, LocalShadowMaps::extent, LocalShadowMaps::extent);
+                }
+                list.ClearDepthStencilView(depth, D3D12_CLEAR_FLAG_DEPTH, 1.0F, 0U, 0U, nullptr);
+                scene.draw_shadows(list, update.view);
+                ++local_page_stats_.draw_regions;
+                local_page_stats_.updated_pages += LocalShadowMaps::pages_per_slice;
+                continue;
             }
-            list.ClearDepthStencilView(depth, D3D12_CLEAR_FLAG_DEPTH, 1.0F, 0U, 0U, nullptr);
-            scene.draw_shadows(list, update.view);
-            ++local_page_stats_.draw_regions;
-            local_page_stats_.updated_pages += LocalShadowMaps::pages_per_slice;
-            continue;
-        }
-        list.ClearDepthStencilView(depth, D3D12_CLEAR_FLAG_DEPTH, 1.0F, 0U, regions.count, regions.rectangles.data());
-        for (unsigned region = 0; region < regions.count; ++region) {
-            auto const& rect = regions.rectangles[region];
-            list.RSSetScissorRects(1, &rect);
-            scene.draw_shadows(list, update.view);
-            ++local_page_stats_.draw_regions;
-            local_page_stats_.updated_pages += static_cast<unsigned>((rect.right - rect.left) * (rect.bottom - rect.top)) /
-                                               (LocalShadowMaps::page_extent * LocalShadowMaps::page_extent);
+            list.ClearDepthStencilView(depth, D3D12_CLEAR_FLAG_DEPTH, 1.0F, 0U, regions.count, regions.rectangles.data());
+            for (unsigned region = 0; region < regions.count; ++region) {
+                auto const& rect = regions.rectangles[region];
+                auto const  region_scope = gpu_detail(list, [&] {
+                    constexpr LONG page = LocalShadowMaps::page_extent;
+                    return std::format("Pages ({}, {}) {}x{}", rect.left / page, rect.top / page, (rect.right - rect.left) / page,
+                                       (rect.bottom - rect.top) / page);
+                });
+                list.RSSetScissorRects(1, &rect);
+                scene.draw_shadows(list, update.view);
+                ++local_page_stats_.draw_regions;
+                local_page_stats_.updated_pages += static_cast<unsigned>((rect.right - rect.left) * (rect.bottom - rect.top)) /
+                                                   (LocalShadowMaps::page_extent * LocalShadowMaps::page_extent);
+            }
         }
     }
     local_shadows_.end_depth(list);

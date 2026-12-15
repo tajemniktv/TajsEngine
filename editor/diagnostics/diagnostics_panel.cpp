@@ -40,7 +40,7 @@ bool matches_frame(FrameSummary const& frame, DiagnosticsView const& state) {
 FrameSummary const* last_frame(Snapshot const* snapshot, FrameKind kind, DiagnosticsView const& state) {
     if (snapshot) {
         for (auto frame = snapshot->frames.rbegin(); frame != snapshot->frames.rend(); ++frame) {
-            if (frame->kind == kind && frame->status == Status::Valid && matches_frame(*frame, state)) {
+            if (frame->kind == kind && frame->status == Status::Valid && (kind == FrameKind::Editor || matches_frame(*frame, state))) {
                 return &*frame;
             }
         }
@@ -83,6 +83,9 @@ void selected_frame_rows(Readouts& rows, renderer::CompletedRenderFrame const& f
     row(rows, L"Configuration",
         std::format(L"Project {} · settings {} · scene {}", frame.context.project_generation, frame.context.settings_revision,
                     frame.scene_revision));
+    if (frame.viewport_seconds > 0)
+        row(rows, L"Viewport cadence",
+            std::format(L"{:.1f} FPS · {:.2f} ms (smoothed)", 1. / frame.viewport_seconds, frame.viewport_seconds * 1000.));
     row(rows, L"Resolution",
         std::format(L"Render {} × {} · display {} × {}", frame.render_width, frame.render_height, frame.display_width,
                     frame.display_height));
@@ -279,6 +282,7 @@ void gpu_history(Readouts& rows, DiagnosticsView const& state, renderer::Complet
             frame.render_settings_identity != selected.render_settings_identity || frame.render_width != selected.render_width ||
             frame.render_height != selected.render_height || frame.display_width != selected.display_width ||
             frame.display_height != selected.display_height || frame.shader_variant != selected.shader_variant ||
+            frame.detailed_gpu != selected.detailed_gpu || frame.details_truncated != selected.details_truncated ||
             frame.ray_counters.instrumented != selected.ray_counters.instrumented ||
             frame.workload.submission_counters != selected.workload.submission_counters)
             break;
@@ -300,7 +304,8 @@ void gpu_history(Readouts& rows, DiagnosticsView const& state, renderer::Complet
     }
     if (scenes.size() < 2)
         return;
-    heading(rows, L"GPU history", std::format(L"{} frames · same view, settings and size", scenes.size()));
+    heading(rows, selected.detailed_gpu ? L"GPU history (detailed)" : L"GPU history",
+            std::format(L"{} frames · same view, settings and size", scenes.size()));
     auto append = [&rows](std::wstring name, std::vector<double> samples) {
         auto const d = diagnostics::distribution(std::move(samples));
         row(rows, std::move(name),
@@ -334,6 +339,40 @@ void gpu_history(Readouts& rows, DiagnosticsView const& state, renderer::Complet
     }
 }
 
+// A nested interval is already included in its parent. Keep it separate
+// from stage/group accounting, even when timestamps are unavailable.
+struct DetailTree {
+    std::array<std::vector<unsigned>, renderer::stages.size()> roots;
+    std::vector<std::vector<unsigned>>                         children;
+
+    explicit DetailTree(renderer::CompletedRenderFrame const& frame) : children(frame.gpu_details.size()) {
+        for (unsigned i = 0; i < frame.gpu_details.size(); ++i) {
+            auto const& detail = frame.gpu_details[i];
+            if (detail.parent == UINT_MAX)
+                roots.at(static_cast<unsigned>(detail.stage)).push_back(i);
+            else if (detail.parent < i && frame.gpu_details[detail.parent].stage == detail.stage)
+                children[detail.parent].push_back(i);
+        }
+    }
+
+    void append(Readouts& rows, DiagnosticsView const& state, renderer::CompletedRenderFrame const& frame,
+                std::vector<unsigned> const& indices, std::string const& parent, unsigned indent) const {
+        // Labels can repeat, and unrelated scopes can disappear between frames.
+        std::map<std::string_view, unsigned> occurrences;
+        for (auto index : indices) {
+            auto const& detail = frame.gpu_details[index];
+            row(rows, wide(detail.label), detail.valid ? elapsed(detail.milliseconds) : L"Not recorded", !detail.valid);
+            rows.back().indent = indent;
+            if (children[index].empty())
+                continue;
+            auto const id = std::format("{}.{}:{}:{}", parent, detail.label.size(), detail.label, occurrences[detail.label]++);
+            rows.back().group = id;
+            if (!state.collapsed_groups.contains(id))
+                append(rows, state, frame, children[index], id, indent + 1U);
+        }
+    }
+};
+
 void gpu_intervals(Readouts& rows, DiagnosticsView const& state, renderer::CompletedRenderFrame const& frame) {
     auto const total = frame.scene_gpu_ms();
     heading(rows, L"Scene GPU", scene_time(frame));
@@ -352,9 +391,15 @@ void gpu_intervals(Readouts& rows, DiagnosticsView const& state, renderer::Compl
         }
     }
     bool const counted = std::ranges::any_of(frame.workload.submissions, [](auto const& stage) { return stage.gpu_counts_valid; });
-    if (counted || frame.ray_counters.instrumented || frame.plan.effective.shadow_receiver || frame.plan.effective.secondary.measure ||
-        frame.plan.effective.depth_prediction == renderer::DepthPrediction::Measure) {
+    if (frame.detailed_gpu || counted || frame.ray_counters.instrumented || frame.plan.effective.shadow_receiver ||
+        frame.plan.effective.secondary.measure || frame.plan.effective.depth_prediction == renderer::DepthPrediction::Measure) {
         row(rows, L"Instrumented frame", L"Includes diagnostic work", true);
+    }
+    DetailTree const details(frame);
+    if (frame.detailed_gpu) {
+        row(rows, L"GPU detail",
+            frame.details_truncated ? L"Query limit reached · some intervals omitted" : L"Child times included in parents",
+            frame.details_truncated);
     }
     auto const&   work = frame.workload;
     std::uint64_t batches = 0, bindings = 0, direct = 0, indirect = 0;
@@ -422,6 +467,13 @@ void gpu_intervals(Readouts& rows, DiagnosticsView const& state, renderer::Compl
                                 begin, fraction});
             }
             rows.back().indent = 1;
+            if (!details.roots[index].empty()) {
+                auto const stage_id = std::string("detail.") + renderer::stages[index].key;
+                rows.back().group = stage_id;
+                if (state.collapsed_groups.contains(stage_id))
+                    continue;
+                details.append(rows, state, frame, details.roots[index], stage_id, 2U);
+            }
             auto const& draws = work.submissions[index];
             if (draws.batches || draws.direct || draws.indirect) {
                 row(rows, L"Geometry submission",
@@ -495,7 +547,16 @@ void cpu_rows(Readouts& rows, DiagnosticsView const& state) {
                 threads[event.thread].push_back(&event);
         }
     }
-    heading(rows, L"Native CPU phases", L"Per-thread elapsed coverage includes waits. Nested scopes overlap.");
+    if (auto const frame = state.selected_frame()) {
+        heading(rows, L"Viewport CPU", std::format(L"View {} · frame {}", frame->context.view_id, frame->frame_id));
+        row(rows, L"Scene recording",
+            frame->status == Status::Valid && frame->record_end_ns >= frame->record_begin_ns
+                ? elapsed(static_cast<double>(frame->record_end_ns - frame->record_begin_ns) / 1e6)
+                : L"Not recorded");
+        if (frame->viewport_seconds > 0)
+            row(rows, L"Frame interval (smoothed)", elapsed(1000. * frame->viewport_seconds));
+    }
+    heading(rows, L"Native CPU phases", L"Process-wide · includes waits and overlapping scopes");
     for (auto& [thread, events] : threads) {
         // Recorder order is completion order. Count overlapping and nested
         // spans only once per thread. Concurrent threads have no shared sum.
@@ -964,7 +1025,10 @@ void Workspace::State::build_diagnostics_workspace(Item& root, Box b) {
     control_y += 36.F;
     auto filter = [&](std::string id, bool host) {
         auto const selected = host ? state->host_filter : state->view_filter;
-        auto const title = selected ? std::format(L"{} {}", host ? L"Host" : L"View", *selected) : host ? L"All hosts" : L"All views";
+        auto const title = !host && state->follow_viewport ? std::format(L"Viewport {}", selected.value_or(0))
+                           : selected                      ? std::format(L"{} {}", host ? L"Host" : L"View", *selected)
+                           : host                          ? L"All hosts"
+                                                           : L"All views";
         button(shell, id, slot(122.F, 25.F), title, [this, state, host, id] {
             std::set<std::uint64_t> ids;
             if (auto const* snapshot = state->snapshot()) {
@@ -974,11 +1038,29 @@ void Workspace::State::build_diagnostics_workspace(Item& root, Box b) {
             }
             std::vector<MenuItem> items;
             auto                  choose = [this, state, host](std::optional<std::uint64_t> id) {
+                if (!host || (id && state->follow_viewport)) {
+                    if (host)
+                        state->view_filter.reset();
+                    state->follow_viewport = false;
+                }
                 (host ? state->host_filter : state->view_filter) = id;
                 state->selected_render.reset();
                 state->scroll_y = 0;
                 request();
             };
+            if (!host) {
+                items.push_back({.id = id + ".viewport", .label = L"Follow scene viewport", .choose = [this, state] {
+                                     state->follow_viewport = true;
+                                     state->host_filter.reset();
+                                     state->view_filter = state->viewport_id;
+                                     state->selected_render.reset();
+                                     state->scroll_y = 0;
+                                     request();
+                                 }});
+                for (auto const& frame : state->history())
+                    ids.insert(frame->context.view_id);
+                ids.erase(0);
+            }
             items.push_back({.id = id + ".all", .label = host ? L"All hosts" : L"All views", .choose = [choose] { choose({}); }});
             for (auto value : ids) {
                 items.push_back({.id = id + "." + std::to_string(value),
@@ -1126,12 +1208,12 @@ void Workspace::State::build_diagnostics_workspace(Item& root, Box b) {
         auto const  inset = entry.indent > 0 ? 26.F + 14.F * static_cast<float>(entry.indent) : entry.group.empty() ? 4.F : 28.F;
         if (!entry.group.empty()) {
             bool const collapsed = state->collapsed_groups.contains(entry.group);
-            auto&      disclosure = button(list, "diagnostics.toggle." + entry.group, {.x = 2.F, .y = y, .width = 24.F, .height = 26.F},
-                                           (collapsed ? L"Expand " : L"Collapse ") + entry.name, [this, state, id = entry.group] {
+            auto& disclosure = button(list, "diagnostics.toggle." + entry.group, {.x = inset - 26.F, .y = y, .width = 24.F, .height = 26.F},
+                                      (collapsed ? L"Expand " : L"Collapse ") + entry.name, [this, state, id = entry.group] {
                                           if (!state->collapsed_groups.erase(id))
                                               state->collapsed_groups.insert(id);
                                           request();
-                                           });
+                                      });
             style_button(disclosure, collapsed ? Icon::ChevronRight : Icon::ChevronDown, false, true, true);
         }
         label(list, key("diagnostics.row.name", i), {.x = inset, .y = y, .width = std::max(0.F, name_width - inset - 6.F), .height = 27.F},

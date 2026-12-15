@@ -18,6 +18,13 @@
 #include <vector>
 
 namespace tajs::renderer {
+struct GpuDetail {
+    Stage       stage = Stage::Count;
+    std::string label;
+    unsigned    parent = ~0U;
+    double      milliseconds = 0;
+    bool        valid = false;
+};
 struct RenderDiagnosticContext {
     std::uint64_t               view_id = 0;
     std::uint64_t               host_id = 0;
@@ -25,6 +32,7 @@ struct RenderDiagnosticContext {
     std::uint64_t               project_generation = 0;
     std::uint64_t               settings_revision = 0;
     std::uint64_t               camera_revision = 0;
+    std::uint64_t               cadence_epoch = 0;
     diagnostics::PublicationKey publication;
 };
 
@@ -82,9 +90,26 @@ struct CompletedRenderFrame {
     std::string                         integrator;
     std::string                         shader_variant;
     graphics::GpuTimestampResult        gpu;
+    bool                                detailed_gpu = false, details_truncated = false;
+    std::vector<GpuDetail>              gpu_details;
     RayCounterResult                    ray_counters;
     std::optional<ShadowReceiverSample> shadow_receiver{};
     RenderWorkload                      workload;
+
+    // Smoothed start-to-start interval of successful recordings from this
+    // renderer. A host changes epoch across a pause in viewport rendering.
+    double viewport_seconds = 0;
+    void measure_cadence(CompletedRenderFrame const& previous) {
+        viewport_seconds = 0;
+        if (status != diagnostics::Status::Valid || previous.status != diagnostics::Status::Valid || renderer_id != previous.renderer_id ||
+            frame_id <= previous.frame_id || context.view_id != previous.context.view_id || context.host_id != previous.context.host_id ||
+            context.project_generation != previous.context.project_generation || context.cadence_epoch != previous.context.cadence_epoch ||
+            render_settings_identity != previous.render_settings_identity || record_begin_ns <= previous.record_begin_ns ||
+            cpu_clock_domain != previous.cpu_clock_domain)
+            return;
+        auto const interval = static_cast<double>(record_begin_ns - previous.record_begin_ns) * 1e-9;
+        viewport_seconds = previous.viewport_seconds > 0 ? previous.viewport_seconds * 0.85 + interval * 0.15 : interval;
+    }
 
     // Scene boundaries include timestamp gaps around inactive stages. They
     // exclude separate uploads, composition of the editor UI and Present.

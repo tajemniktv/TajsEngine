@@ -11,7 +11,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools" / "benchmarks"))
 from render_metrics import compare_linear, summarize
-from render import qualify_direct
+from render import SHADER_TRIALS, qualify_direct, shader_profile
 
 
 def frame(index, elapsed, phase="steady"):
@@ -99,6 +99,30 @@ class LinearMetricsTests(unittest.TestCase):
         self.assertTrue(metrics["exact"])
         self.assertIsNone(metrics["linear_rgb_relative_rmse"])
         self.assertIsNone(metrics["relative_energy_change"])
+
+    def test_shader_contrasts_and_linear_recombination(self):
+        root = self.reference.parent
+        cases = {"cornell": {"diagnostic_counters": {"Path.Steps": {"p50": 17}}}}
+        for name in {name for pair in SHADER_TRIALS.values() for name in pair}:
+            path = root / f"{name}.pfm"
+            self.write(path, *([1 if name in ("directional-diffuse", "directional-specular") else 2] * 3))
+            sample = frame(1, 3 if name == "directional" else 2)
+            if name == "direct-split":
+                sample["gpu_ms"]["material_resolve"] = .1
+            cases[name] = dict(size=[1, 1], identity={"hardware": "test"}, summary=summarize([[sample]]),
+                               images={"final": {"file": path.name}})
+        result = shader_profile(root, cases)
+        self.assertEqual(result["cornell_diagnostic_p50"], {"Path.Steps": 17})
+        self.assertEqual(result["diffuse_plus_specular"]["linear_rgb_max_abs_error"], 0)
+        rows = {(row["trial"], row["stage"]): row for row in result["trials"]}
+        self.assertEqual(rows["Add direct specular", "frame"]["delta_ms"], 1)
+        self.assertIsNone(rows["Split material resolve", "material_resolve"]["delta_ms"])
+        self.write(root / "directional-diffuse.pfm", 1, 2, 1)
+        with self.assertRaisesRegex(ValueError, "radiance mismatch"):
+            shader_profile(root, cases)
+        cases["directional"]["size"] = [2, 1]
+        with self.assertRaisesRegex(ValueError, "different resolution"):
+            shader_profile(root, cases)
 
     def test_reject_corrupt_or_mismatched_images(self):
         self.write(self.reference, 0, 1, 2)

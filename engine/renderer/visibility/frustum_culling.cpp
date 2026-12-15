@@ -5,6 +5,7 @@
 #include "engine/graphics/resources/resource.h"
 #include "engine/graphics/memory/admission.h"
 #include "engine/graphics/shaders/bytecode.h"
+#include "engine/renderer/diagnostics/gpu_detail.h"
 #include "engine/renderer/frame/frame_plan.h"
 #include "engine/renderer/geometry/render_resources.h"
 #include "engine/renderer/visibility/depth_pyramid.h"
@@ -298,7 +299,12 @@ void FrustumCulling::dispatch(ID3D12GraphicsCommandList& list, XMFLOAT4X4 const&
     list.SetComputeRootDescriptorTable(6U, depth ? depth->view() : null_depth_.gpu(0U));
     constexpr auto limit = graphics::d3d_uint<D3D12_CS_DISPATCH_MAX_THREAD_GROUPS_PER_DIMENSION>();
     auto const     groups = layout_.dispatch_groups();
-    list.Dispatch(std::min(groups, limit), shadows ? shadow_count_ : 1U, (groups + limit - 1U) / limit);
+    {
+        auto const scope = gpu_detail(list, [&] {
+            return std::format("{} culling (views {})", options.wave_culling ? "Wave" : "Scalar", shadows ? shadow_count_ : 1U);
+        });
+        list.Dispatch(std::min(groups, limit), shadows ? shadow_count_ : 1U, (groups + limit - 1U) / limit);
+    }
     Device::transition(list, *output.Get(), compute_output_state, indirect_state);
     recorded = true;
 }
@@ -312,6 +318,7 @@ SubmissionReadback FrustumCulling::copy_counts(ID3D12GraphicsCommandList& list, 
     auto       buffer = graphics::create_buffer(device_.native(), bytes * views, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST,
                                                 L"Culling counters", graphics::MemorySubsystem::Diagnostics);
     auto&      source = *(shadows ? shadow_arguments_ : draw_arguments_).Get();
+    auto const scope = gpu_detail(list, "Copy draw counts");
     Device::transition(list, source, indirect_state, D3D12_RESOURCE_STATE_COPY_SOURCE);
     for (unsigned view = 0; view < views; ++view)
         list.CopyBufferRegion(buffer.Get(), view * bytes, &source, view * layout_.view_bytes, bytes);

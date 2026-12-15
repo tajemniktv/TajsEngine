@@ -45,7 +45,8 @@ def snapshot(source, root):
 
 def configure(exe, project, settings):
     command = [exe, "--project", project, "--set-diagnostics-setting", "ray_counters", "false",
-               "--set-diagnostics-setting", "submission_counters", "false"]
+               "--set-diagnostics-setting", "submission_counters", "false",
+               "--set-diagnostics-setting", "detailed_gpu", "false"]
     for key, value in settings.items():
         command.extend(["--set-render-setting", key, str(value).lower()])
     subprocess.run(command, check=True)

@@ -108,6 +108,7 @@ Json hardware(graphics::Device& device) {
             {"gpu_markers", options.gpu_markers},
             {"resource_events", options.resource_events},
             {"submission_counters", options.submission_counters},
+            {"detailed_gpu", options.detailed_gpu},
             {"ray_counters", options.ray_counters}};
 }
 
@@ -215,7 +216,16 @@ Json metrics(renderer::Renderer& view, bool diagnostic) {
     if (diagnostic) {
         read_diagnostics(counts, view, *frame);
     }
-    return {{"gpu_ms", elapsed(*frame, diagnostic)},
+    Json details = Json::array();
+    for (auto const& d : frame->gpu_details) {
+        details.push_back({{"stage", renderer::stages[static_cast<unsigned>(d.stage)].key},
+                           {"label", d.label},
+                           {"parent", d.parent == ~0U ? Json(nullptr) : Json(d.parent)},
+                           {"ms", d.valid ? Json(d.milliseconds) : Json(nullptr)}});
+    }
+    return {{"gpu_details", std::move(details)},
+            {"details_truncated", frame->details_truncated},
+            {"gpu_ms", elapsed(*frame, diagnostic)},
             {"counters", std::move(counts)},
             {"cached_stages", std::move(cached)},
             {"settings_id", frame->render_settings_identity},

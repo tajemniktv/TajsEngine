@@ -1,3 +1,4 @@
+#include "engine/renderer/diagnostics/gpu_detail.h"
 #include "engine/renderer/frame/gpu_atmosphere.h"
 #include "engine/renderer/frame/frame_layout.h"
 #include "engine/graphics/d3d12/device.h"
@@ -75,7 +76,9 @@ void GpuAtmosphere::record(Device& device, ID3D12GraphicsCommandList& list, Heap
             flag->store(true);
     });
     auto const draw = [&](unsigned i, ID3D12PipelineState* pipeline, unsigned offset = 0) {
-        auto& texture = *targets_[i].Get();
+        constexpr char const* names[]{"Transmittance", "Multiple scattering", "Sky radiance", "Environment filtering"};
+        auto const            detail = gpu_detail(list, names[i]);
+        auto&                 texture = *targets_[i].Get();
         Device::transition(list, texture, sampled, target);
         viewport(list, layers[i].w, layers[i].h - offset, 0, offset);
         auto const rtv = rtvs.cpu(atmosphere_rtv + i);
@@ -102,7 +105,10 @@ void GpuAtmosphere::record(Device& device, ID3D12GraphicsCommandList& list, Heap
     Device::transition(list, atlas, sampled, D3D12_RESOURCE_STATE_COPY_DEST);
     D3D12_TEXTURE_COPY_LOCATION src{.pResource = &raw, .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, .SubresourceIndex = 0};
     D3D12_TEXTURE_COPY_LOCATION dst{.pResource = &atlas, .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, .SubresourceIndex = 0};
-    list.CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
+    {
+        auto const detail = gpu_detail(list, "Sky atlas copy");
+        list.CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
+    }
     Device::transition(list, raw, D3D12_RESOURCE_STATE_COPY_SOURCE, sampled);
     Device::transition(list, atlas, D3D12_RESOURCE_STATE_COPY_DEST, sampled);
     // Only continuous interactive playback may reuse the filtered strip.

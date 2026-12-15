@@ -1727,6 +1727,7 @@ Storage can outlive valid data. Scratch buffers never authorize a cache hit.
 | ViewHistory and FSR per view | Reprojectable color and guides for the same unjittered projection, clip range and effective lighting | Keep provider storage while compatible. Reject discontinuities, provider changes, changed shadow coverage or probe updates. Ordinary camera motion uses reprojection and per-pixel rejection. |
 | ViewHistory path accumulation per view | Completed samples for a fixed scene, camera, medium, contribution selection and estimator | Keep the latest batch across idle frames. Restart on changed inputs. Only the diagnostic reprojection trial may carry a validated proposal through motion for one frame independently of radiance. |
 | EyeAdaptation per view | Exposure from the preceding metered frame | Keep one meter through motion. Reset on bypass or a surface history cut. |
+| Nested GPU timestamps per renderer frame slot | A written query prefix resolves on the recording list. Its submission must retire successfully and each child must lie within its stage. | Allocate on demand, retain through retirement and release on slot reuse with detail disabled. Store only values in completed history. Detailed frames are excluded from adaptive path timing feedback. |
 | Completion diagnostics per view and process | Terminal submission records with explicit status and frame identity | Evict oldest records at capacity. Only successful matching measurements may feed scheduling decisions. |
 
 #### Progressive updates

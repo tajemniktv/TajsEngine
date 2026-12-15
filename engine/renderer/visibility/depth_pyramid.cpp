@@ -6,12 +6,14 @@
 #include "engine/graphics/resources/resource.h"
 #include "engine/graphics/memory/admission.h"
 #include "engine/graphics/shaders/bytecode.h"
+#include "engine/renderer/diagnostics/gpu_detail.h"
 #include "engine/renderer/frame/frame_layout.h"
 #include "engine/renderer/geometry/render_resources.h"
 
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <format>
 #include <stdexcept>
 #include <string>
 
@@ -183,6 +185,7 @@ void DepthPyramid::record(ID3D12GraphicsCommandList& list, ID3D12Resource& depth
     for (unsigned mip = 0U; mip < mip_count_; ++mip) {
         auto const       width = std::max(1U, padded_width_ >> mip);
         auto const       height = std::max(1U, padded_height_ >> mip);
+        auto const       scope = gpu_detail(list, [&] { return std::format("Mip {} ({}x{})", mip, width, height); });
         std::array const dimensions{mip == 0U ? width_ : std::max(1U, padded_width_ >> (mip - 1U)),
                                     mip == 0U ? height_ : std::max(1U, padded_height_ >> (mip - 1U)), width, height};
         mip_transition(list, *pyramid_.Get(), mip, sampled, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);

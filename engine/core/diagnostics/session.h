@@ -20,6 +20,15 @@ struct CaptureManifest {
     std::map<std::string, std::string, std::less<>> workload;
     std::map<std::string, std::string, std::less<>> instrumentation;
     std::vector<std::string>                        artifacts;
+
+    // These are capture-local selectors. Retain all raw events, but never
+    // fold another document or a thumbnail into selected viewport statistics.
+    [[nodiscard]] bool includes_view(FrameSummary const& frame) const {
+        auto const view = metadata.find("profile_view");
+        auto const host = metadata.find("profile_host");
+        return (view == metadata.end() || view->second == std::to_string(frame.view_id)) &&
+               (host == metadata.end() || host->second == std::to_string(frame.host_id));
+    }
 };
 enum class SessionState : std::uint8_t { Idle, Recording, PostTrigger, Exporting, Complete, Failed };
 struct CaptureWindow {

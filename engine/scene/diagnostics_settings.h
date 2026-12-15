@@ -16,6 +16,7 @@ struct DiagnosticsSettings {
     bool     resource_events = true;
     bool     ray_counters = false;
     bool     submission_counters = false;
+    bool     detailed_gpu = false;
     unsigned event_capacity = 8192;
     unsigned frame_capacity = 2048;
     unsigned capture_event_limit = 262144;

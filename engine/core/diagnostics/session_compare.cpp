@@ -47,7 +47,8 @@ Samples metrics(SessionData const& session) {
     for (auto const& frame : session.frames) {
         // Boundary frames and reused/generated scene records are not comparable
         // native scene workloads. UI/composition still retain their own timings.
-        if (frame.begin < session.begin || frame.end > session.end) {
+        if (frame.begin < session.begin || frame.end > session.end ||
+            (frame.kind != FrameKind::Editor && !session.manifest.includes_view(frame))) {
             continue;
         }
         if (frame.kind == FrameKind::Scene && (frame.reused_image || frame.generated)) {
@@ -103,8 +104,8 @@ bool missing_hash(auto const& values, std::string_view key) {
            });
 }
 bool scene_workload_frame(SessionData const& session, FrameSummary const& frame) {
-    return frame.kind == FrameKind::Scene && frame.status == Status::Valid && !frame.reused_image && !frame.generated &&
-           frame.end >= session.begin && frame.begin <= session.end;
+    return frame.kind == FrameKind::Scene && session.manifest.includes_view(frame) && frame.status == Status::Valid &&
+           !frame.reused_image && !frame.generated && frame.end >= session.begin && frame.begin <= session.end;
 }
 unsigned settings_identity_modes(SessionData const& session) {
     unsigned modes = 0;

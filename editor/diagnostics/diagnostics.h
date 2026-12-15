@@ -34,9 +34,19 @@ struct DiagnosticsCapture {
 };
 
 struct DiagnosticsView {
-    std::set<std::string>                        collapsed_groups;
-    DiagnosticsPage                              page = DiagnosticsPage::Overview;
-    float                                        scroll_y = 0;
+    std::set<std::string> collapsed_groups;
+    DiagnosticsPage       page = DiagnosticsPage::Overview;
+    float                 scroll_y = 0;
+    bool                  follow_viewport = false;
+    std::uint64_t         viewport_id = 0;
+    void follow_scene(std::uint64_t id) {
+        viewport_id = id;
+        if (follow_viewport && !frozen && view_filter != id) {
+            view_filter = id;
+            selected_render.reset();
+            ++revision;
+        }
+    }
     bool                                         frozen = false;
     bool                                         armed_spike = false;
     bool                                         next_frame = false;
