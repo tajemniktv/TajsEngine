@@ -254,9 +254,18 @@ To inspect one shadow, use `--shadow-receiver X,Y,LIGHT` with
 Pixels start at the top left of the internal render grid. Slot zero is the
 first directional light. The other lights follow in scene order from one.
 The report includes the authored light ID. Use a single composable raster
-or visibility-buffer view with opaque or masked triangles. Read the
-`shadow_receiver` source and ray result separately. A null caster alone
+view with forward or visibility-buffer shading and opaque or masked triangles.
+Read the `shadow_receiver` source and ray result separately. A null caster alone
 does not establish visibility. Keep these instrumented captures out of timings.
+
+For a separate CPU caustic estimate run
+`TajsEngine --open Scene.tscene --export-caustics NewFile.pfm`. Use a new
+destination and a fully resident Scene with a camera and an active directional
+light. Inspect the reported flux and skipped paths. The first active directional light
+emits 256 × 256 stratified photons. The estimate follows up to six smooth
+mirror or solid glass events and gathers within 8 cm. It treats roughness
+up to 0.06 as a delta lobe and unsupported materials as opaque blockers.
+The PFM contains only the estimated caustic contribution.
 
 Use `--open FILE.tproject --list-render-settings` to see authored values,
 defaults, changes and project-level reasons a setting is inactive. Use
@@ -407,6 +416,43 @@ The optional `--benchmark-sun` comparison replaces the extracted analytic
 lights with one shadow-casting directional light (5 lux, direction
 −0.36, 0.48, −0.8). Keep this control separate from authored illumination.
 The survey does not impose a universal scene time limit.
+
+### Publish a matched comparison
+
+Use the [method contracts](ARCHITECTURE.md#supported-rendering-combinations)
+to identify the intended estimator and the [regression fixtures](../tests/fixtures/rendering/README.md#contribution-and-visibility-checks)
+to check correctness. Keep the fixture definitions and benchmark runner
+identical across builds. If a new fixture is needed, apply it to the control
+as well. Record local differences and the executable and shader identities
+for both runs. A commit alone cannot identify a modified build.
+
+Run the control before changing the implementation. Keep the entire output
+directory, including its PFMs. The following PowerShell commands retain the
+control report path for the candidate run on the same host.
+
+```powershell
+$control = Join-Path '.codex/temp' ([guid]::NewGuid().ToString())
+python tools/tajs.py benchmark render --qualify-direct --out $control
+if ($LASTEXITCODE) { throw 'Inspect the control report before comparing' }
+$baseline = (Get-Item "$control/render-*/render.json").FullName
+# Build the candidate with the same preset and unchanged fixture inputs.
+python tools/tajs.py benchmark render --qualify-direct --compare $baseline
+```
+
+The comparator requires a passing baseline and matching identities. If the
+control misses a budget, retain the failure. Run both builds independently,
+verify the host, build configuration, per-case identity, repeat counts and
+image checks, then label the comparison as a manual review. A changed fixture
+hash requires a separate series even when the final images match.
+
+Publish a compact table on the owning issue. Include the revision or binary
+hash, device and driver, internal and output sizes, effective methods, sampling
+protocol, median and tail GPU times, run spread, linear error and budget
+verdict. Report regressions and cold stalls. Distinguish elapsed GPU frames
+from stage costs and editor presentation. Associate each proposed cause with
+a controlled change or counter. Record untested cases and remaining uncertainty
+alongside the [validation results](#test). A passing control or a selectable
+setting cannot qualify another workload.
 
 ### Renderer benchmark suite
 

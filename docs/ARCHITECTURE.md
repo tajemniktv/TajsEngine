@@ -909,83 +909,82 @@ both exact step heights are required. No tile is persisted.
 
 ### Rendering technology boundaries
 
-TajsRenderer builds a [frame plan](../engine/renderer/frame/frame_plan.h) per
-view from an evaluated Scene and shared device resources. The names below
-describe responsibilities within that renderer. They do not imply separate
-libraries or selectable providers.
-The sections that follow describe current behavior. The [integration roadmap](https://github.com/tajemniktv/TajsEngine/issues/249)
-tracks the work needed to meet these contracts.
+TajsRenderer produces images for editor views, Play in Editor, headless
+runs and captures. Hosts supply a view request and consume the resulting
+image. Changing the primary visibility method, lighting estimator or host
+does not change who interprets the Scene.
 
-| Owner | Responsibility | Current limit |
-| --- | --- | --- |
-| **TajsGeometry** | Select detail, maintain residency and publish geometry for camera, shadow and ray consumers. | Indexed mesh pages can change independently. Visibility and ray atlases still publish aggregate generations. |
-| **TajsShadows** | Estimate direct-light visibility and decide which maps, cached regions and ray queries to update. | The update limit covers assigned map projections. Critical sun coverage can exceed it. |
-| **TajsGI** | Coordinate indirect diffuse and specular transport across screen, world and environment estimates. | Probe diffuse and substrate specular share a query limit. Secondary visibility remains separate. |
-| **TajsRT** | Build and refit spatial indices and answer intersection and visibility queries. Lighting policy belongs to the caller. | TajsBVH supports GPU node construction for Binary and both BVH8 layouts. The CPU supplies BVH8 topology. |
-| **TajsPT** | Integrate light transport for interactive paths and independent Path Reference. | Progressive sampling and a raster first hit are available. Interactive reuse needs separate qualification. |
-| **TajsReconstruction** | Define guide conventions, history validity, denoising and presentation inputs for each view. | Path accumulation and composable temporal upscaling use different input contracts. |
+| Owner | Contract |
+| --- | --- |
+| [Scene evaluation](#evaluation-and-planning) | Publish a consistent version of geometry, transforms, materials, lights, media and environment. Preserve source identity through batching, residency changes and acceleration builds. |
+| [Frame planner](#frame-planning) | Resolve project intent, view overrides, capabilities and resource denials. Assign each contribution once and declare the producers and consumers of each product. |
+| [Geometry](#geometry) and [ray queries](#software-ray-geometry) | Supply coverage, ordered intersections and visibility queries. Camera culling cannot remove off-screen casters or contributors. Missing geometry is distinct from a confirmed miss. |
+| [Surface and light evaluation](#lighting-contributions) | Interpret authored materials, coverage, emission and radiometric units once. All estimators consume the same scattering and incident-light conventions. |
+| Direct visibility | Supply transmittance for a light sample. Unshadowed illumination uses unit visibility. A shadow result never supplies a second lighting term. |
+| Transport | Evaluate the enabled terms. Coordinate overlapping estimates by explicit coverage, replacement or sampling weights. Preserve valid black samples. |
+| [View and device resources](#view-and-device-lifetime) | Share immutable uploads and pipelines. Keep targets and histories private to a view. Validate reuse against the consuming inputs and retire storage after the last GPU use. |
+| Reconstruction and presentation | Consume compatible guides and resolved radiance. Keep exposure, overlays and generated frames out of physical accumulation and rendered-frame counts. |
 
-Geometry, GI and shadows are the three flagship systems. **TajsAO** names
-the supporting ambient visibility work within indirect lighting. Materials,
-lights, media and environment definitions are shared across interactive and
-reference transport. Terrain supplies geometry through the same Scene
-boundary. Integration follows these rules.
+A logical product can stay in registers, cross a pass boundary or come from
+a [valid cache entry](#cache-ownership). Fusion and batching must preserve
+identity, coverage and ordering. Qualify changes with completed GPU intervals,
+work counters and scene-linear comparisons. The [frame ownership table](#frame-ownership)
+describes the handoffs independent of pass count.
 
-- **Publish consistent geometry.** Preserve source identity, material coverage,
-  deformation and placement across representations. Consumers may request
-  different detail. Each needs a known revision and a defined fallback when
-  detail is missing. Camera visibility cannot exclude off-screen shadow casters
-  or indirect contributors. TajsRT keeps CPU queries available independently
-  of the GPU layout.
-- **Account for each light path once.** Shared materials define scattering and
-  emission. TajsShadows supplies visibility for direct light. TajsGI chooses
-  or blends estimates of the same indirect contribution with explicit coverage
-  and a miss policy. Ambient occlusion is a local visibility estimate. Apply
-  it only to an eligible approximation that lacks that visibility. Preserve
-  direct lighting, emission and independently traced transport.
-- **Share guides, isolate histories.** Consumers agree on depth, normal space,
-  motion direction, jitter and exposure. Each view and estimator owns its
-  history and decides whether a camera, resolution, provider or scene change
-  invalidates it. Path Reference uses independent camera rays and retains raw
-  scene-linear radiance before reconstruction and display transforms. A shared
-  material or intersection bug can affect both paths, so reference agreement
-  alone cannot establish correctness.
-- **Resolve policy once.** Standard controls express quality and work budgets.
-  Advanced controls may pin an implementation for experiments. Resolve both
-  through the same plan and report requested and effective choices, inactive
-  controls and fallback reasons to the editor and captures. Budget pressure
-  may reduce interactive work. It must never silently change the reference
-  workload or represent missing geometry as a confirmed miss.
+### Supported rendering combinations
 
-### Interactive frame design
+Read the effective plan for the current Scene. A method retained in project
+settings can be inactive. A diagnostic output may request work that Final
+does not need.
 
-The [combined frame experiment](https://github.com/tajemniktv/TajsEngine/issues/274)
-tests how the systems above work together. Its initial control uses hardware
-rasterization and visibility-buffer shading with composable lighting. Keep these decisions
-independent so the cost and error of one change remain visible.
+| View | Primary visibility | Lighting and visibility | Reconstruction |
+| --- | --- | --- | --- |
+| Final with composable lighting | Hardware rasterization with visibility-buffer shading by default, forward control, or software camera rays | Independent direct lobes, shadow method, diffuse and specular estimators, residual ambient visibility and ordered layers | Native, temporal AA, or FSR upscaling for eligible perspective views |
+| Final with interactive path transport | Raster first hit or software camera rays | The path integrator honors contribution switches and owns direct sampling, visibility and continuation. Composable map, AO and indirect estimators are inactive. | Native progressive accumulation with optional path denoising. No temporal upscaling or frame generation. |
+| Path Reference override | Independent software camera rays for triangles, subject to the geometry rules below | Complete contribution set, exhaustive analytic lights and fixed work. Bypasses interactive caches, sampling shortcuts and work limits. | Native raw progressive output. Capture linear radiance before display exposure. |
+| Material, visibility and indirect diagnostics | Determined by the requested product | Only declared dependencies run. A raw hit view requires a tracer. An unavailable diagnostic cannot substitute a lit image. | Native diagnostic output |
 
-1. **Find surfaces.** Geometry selects resident detail. Camera depth can
-   prioritize primary draws. If a previous view predicts occlusion, a current
-   view check must recover newly visible surfaces before the frame completes.
-2. **Choose light samples.** A screen cluster can narrow the candidates for
-   a visible receiver. Secondary hits need world-space coverage. A proposed
-   light still needs a visibility test and the correct sampling weight.
-3. **Choose what to reuse.** A screen hit, a world-space intersection and a
-   cached radiance estimate answer different questions. Check surface identity,
-   direction, age and known changes before reuse. A cache miss is not proof of
-   darkness. Preserve opacity and emission when reducing material work.
-4. **Allocate remaining work.** New coverage and unstable reflections can
-   receive extra samples within a fixed budget. Bound how long other regions
-   wait. A view that requests only specular work should incur no diffuse
-   refresh unless another active consumer requires it.
-5. **Reconstruct and measure.** Compare raw contributions, guides and final
-   output from the same frame. Account for geometry updates, transfers,
-   lighting, reconstruction, CPU waits and presentation. Measure elapsed
-   frame time directly because overlapping passes cannot be added together.
+**Geometry limits.** Software queries omit points and lines. Raster coverage
+handles these primitives. Path views containing them require a raster first
+hit. Path transport through active medium interfaces requires software
+camera rays to preserve ordered crossings. A path view needing both is unavailable. Composable
+lighting approximates optical boundaries as slabs and does not integrate
+authored volume media. If the ray scene is unavailable, composable camera
+rays can fall back to rasterization. A missing required path query cannot.
 
-These are decision points in the existing plan. A candidate earns a default
-only when it improves a complete workload at comparable quality and has a
-defined fallback. Interactive approximations must stay out of Path Reference.
+**Composable methods.** Hard, filtered and contact-hardening maps, software
+shadow rays, and near rays blending into filtered maps estimate direct
+visibility. Without ray coverage, the two ray choices fall back to hard and
+filtered maps respectively. Diffuse can use environment, probes, screen space,
+or screen space followed by probes. Specular can use environment, screen
+space, software rays, or screen space followed by rays. A combined method
+gives screen hits priority and uses the other source for uncovered directions.
+An unavailable component leaves the eligible sources and enabled environment
+fallback. Disabling a lobe removes its fallback too. Screen or ray AO is
+eligible only for environment diffuse. [Contribution accounting](#lighting-contributions)
+defines the material and visibility limits of each method.
+
+**Presentation limits.** Frame generation requires an eligible perspective
+Final view, presentation support and valid inputs. Native rendering can
+supply those inputs without upscaling. Orthographic Final can use temporal
+AA. Confirm display cadence separately from submitted frames.
+
+**Controls and experiments.** Forward opaque shading is a comparison control.
+Native raster coverage for lines, points, ordered layers, maps and overlays
+remains independent. The full-precision split resolve, receiver-list trials,
+adaptive reflection allocation, secondary shading reuse, reduced detail
+normals and proposal reprojection are measurement variants. They do not
+establish a production scheduling policy. Project-selectable direct sampling
+methods have their own eligibility rules. The CPU caustic export is a
+separate diagnostic. Partial path ownership alongside composable estimators
+and automatic selection between split and fused shading remain deferred.
+Legacy additive reflection composition would count the covered environment
+twice and is excluded.
+
+Use the [regression fixtures](../tests/fixtures/rendering/README.md#contribution-and-visibility-checks)
+to check analytic expectations independently of reference agreement. Use the
+[benchmark procedure](DEVELOPMENT.md#rdna1-direct-lighting-qualification)
+to qualify cost on a particular device and workload.
 
 ### Evaluation and planning
 
@@ -1331,14 +1330,10 @@ combines the same layers for a filtered source and the analytic hemisphere.
 Their convolution estimates differ because the hemisphere has no texture
 or prefiltered mip chain. Path transport samples incident radiance directly.
 
-TajsRenderer selects **hardware rasterization** or **software ray tracing**
-for primary visibility independently of light transport. Raster opaque
-shading is a separate choice. Visibility-buffer shading is the default.
-Forward opaque shading remains a qualification control until parity and
-cost are established across representative content and devices. Retiring
-that control leaves native coverage for points, lines, ordered layers,
-shadow maps and overlays intact. Software primary retains the authored
-raster choice and uses it if resolution falls back to hardware.
+Primary visibility and raster opaque shading are independent choices.
+Software primary retains the authored raster choice and uses it on a
+fallback to hardware. Retiring the forward control requires correctness,
+coverage and cost evidence across representative content and devices.
 
 For raster triangles the visibility buffer records the winning source row,
 primitive and orientation. The material preview and lighting resolve that
@@ -1408,8 +1403,9 @@ light intact. The optional visibility estimator attenuates only the
 uncovered environment diffuse share. It has no work when environment
 illumination or reflected diffuse is disabled.
 
-**Diffuse indirect** starts with probe lobes and fills missing coverage from
-the environment. Screen-space hits replace the covered directional share.
+**Diffuse indirect** uses the enabled environment for uncovered directions.
+When selected, probe lobes supply world coverage. Screen-space hits take
+priority over either source for their covered directional share.
 A valid black probe keeps its coverage. In a coverage diagnostic the three
 channels describe screen, world and remaining environment. Each eligible
 receiver has unit total coverage before tint and atmospheric attenuation.
@@ -1640,15 +1636,9 @@ scene revision. Only a complete single-sample frame can contribute. It
 never imports previous radiance, visibility or weights. This experiment
 stays off in projects, continuous multi-phase work and fixed references.
 
-For a separate CPU diagnostic, run
-`TajsEngine --open Scene.tscene --export-caustics NewFile.pfm`. The output
-is a linear RGB caustic contribution, with no direct light. The first active
-directional light emits 256 × 256 stratified photons. The estimator follows
-up to six smooth mirror or solid glass events, then gathers on diffuse
-receivers within 8 cm. It treats roughness up to 0.06 as a delta lobe and
-unsupported materials as opaque blockers. This approximation is biased.
-The command reports flux and skipped paths and requires a Scene camera,
-fully resident geometry and a new destination.
+The [CPU caustic diagnostic](DEVELOPMENT.md#capture-and-compare) exports
+a biased photon estimate separately from the rendered image. Its output
+does not participate in direct lighting or path accumulation.
 
 A finite target counts accumulated samples per pixel. The sampling rate
 controls how many samples each pixel receives per rendered frame. Fractional
@@ -1741,9 +1731,9 @@ Storage can outlive valid data. Scratch buffers never authorize a cache hit.
 #### Progressive updates
 
 Visible composable views keep rendering after temporal and probe convergence.
-Large path batches span multiple queue submissions. Each submission traces
-one pixel per block at a different offset, with at most 131,072 requested
-bounce slots. This bounds requested work, not GPU time. Pixel coordinates,
+Large path batches span multiple queue submissions. Each phase traces a distinct
+subset of the full pixel grid under a bounded work budget. Equal work
+counts can have different GPU costs. Pixel coordinates,
 random streams and primary surfaces stay at the full view resolution.
 The first phase fills a coarse preview. Later phases replace only the
 pixels they trace. Accumulation, proposal history and linear capture advance
@@ -1751,8 +1741,8 @@ only after a complete batch. A camera or scene change discards partial work.
 Interactive hosts submit one phase per update. A positive phase target in
 milliseconds lets Final path lighting adapt the next batch from the newest
 completed measurement for that view and history generation. The scheduler
-keeps the active grid fixed, limits each change to a factor of two and keeps
-4,096 to 131,072 bounce slots. Zero selects fixed work by default. Path
+keeps the active grid fixed and adjusts the next batch within bounded
+limits. Disabling adaptation selects fixed work. Path
 Reference and captures always use fixed work. Synchronous draws finish the
 batch before returning.
 
