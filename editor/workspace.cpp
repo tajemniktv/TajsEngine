@@ -16,7 +16,6 @@
 #include <cwctype>
 #include <format>
 #include <memory>
-#include <numeric>
 #include <utility>
 
 namespace tajs::editor {
@@ -2083,7 +2082,6 @@ void Workspace::set_completed_frame(std::shared_ptr<renderer::CompletedRenderFra
     std::wstring sample_progress;
     std::wstring fallback;
     if (s.completed_frame) {
-        auto const& timings = s.completed_frame->timings;
         auto const& plan = s.completed_frame->plan;
         if (plan.available() && plan.integrates_paths()) {
             sample_progress = std::format(L"{} spp", s.completed_frame->path_samples_total);
@@ -2092,8 +2090,8 @@ void Workspace::set_completed_frame(std::shared_ptr<renderer::CompletedRenderFra
             }
         }
         if (plan.available()) {
-            if (auto const ms = std::accumulate(timings.milliseconds.begin(), timings.milliseconds.end(), 0.0); ms > 0.0) {
-                gpu_timing = std::format(L"Scene GPU {:.2f} ms", ms);
+            if (auto const ms = s.completed_frame->scene_gpu_ms()) {
+                gpu_timing = std::format(L"Scene GPU {:.2f} ms", *ms);
             }
         }
         for (auto const reason : plan.fallback_reasons()) {

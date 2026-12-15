@@ -1405,6 +1405,15 @@ specular, emission and path transport remain independent. Material AO is a
 separate authored input. The ambient visibility view can inspect either
 estimator independently of the lighting configuration.
 
+The first directional light consumes a dedicated visibility product. The
+lighting pass owns visibility for the remaining rows, including secondary
+directional lights. Its ordinary shader includes local shadow traversal only
+when an active lighting term can query a populated ray scene for a shadowed
+row. Atlas capacity cannot disprove that need. Primary surface reconstruction
+and the first light can still require ray data independently. Pipeline
+preparation and recording use the same frame decision. Receiver diagnostics
+keep their instrumented implementation.
+
 The shadow system owns per-view map storage. Scene publication assigns
 local projections and tracks caster changes. Depth arrays and cascade
 metadata are allocated on the first map request. Cached maps survive

@@ -200,18 +200,8 @@ void finalize_render_manifest(diagnostics::CaptureManifest& manifest, diagnostic
         manifest.metadata[key] = value;
 }
 
-double completed_scene_ms(renderer::CompletedRenderFrame const& frame) {
-    double result = 0;
-    for (std::size_t index = 0; index < frame.timings.available.size(); ++index) {
-        if (frame.timings.available[index]) {
-            result += frame.timings.milliseconds[index];
-        }
-    }
-    return result;
-}
-
 std::shared_ptr<renderer::CompletedRenderFrame const> DiagnosticsView::selected_frame() const {
-    return selected_render ? selected_render : latest_document_frame();
+    return selected_render ? selected_render : latest_matching(history());
 }
 
 void DiagnosticsView::freeze(bool value) {
@@ -220,9 +210,11 @@ void DiagnosticsView::freeze(bool value) {
     }
     if (value) {
         frozen_snapshot = live;
+        frozen_frames = render_frames;
         selected_render = selected_frame();
     } else {
         frozen_snapshot.reset();
+        frozen_frames.clear();
         selected_render.reset();
     }
     frozen = value;
@@ -352,8 +344,7 @@ void EditorDiagnostics::consume(std::shared_ptr<renderer::CompletedRenderFrame c
         view_->next_frame = false;
         view_->message = "Captured the next completed scene frame; export is running.";
     }
-    if (view_->armed_spike && selected && completed.gpu.status == diagnostics::Status::Valid &&
-        completed_scene_ms(completed) > project_settings_.diagnostics.spike_threshold_ms) {
+    if (view_->armed_spike && selected && completed.scene_gpu_ms().value_or(0.0) > project_settings_.diagnostics.spike_threshold_ms) {
         start_capture(true, false);
     }
     ++view_->revision;

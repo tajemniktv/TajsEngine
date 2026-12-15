@@ -121,6 +121,46 @@ TEST(EditorDocumentViews, SettingsRetainUnrelatedPublications) {
     EXPECT_TRUE(viewport.publication_pending());
 }
 
+TEST(EditorDocumentViews, SceneTimingRequiresACompleteMonotonicClock) {
+    using namespace tajs;
+    renderer::CompletedRenderFrame frame;
+    frame.status = frame.gpu.status = diagnostics::Status::Valid;
+    frame.gpu.frequency = 1'000;
+    frame.gpu.ticks.resize(renderer::stages.size() + 1, 5);
+    frame.gpu.ticks.front() = 1;
+    frame.timings.milliseconds.front() = 3;
+    EXPECT_EQ(frame.scene_gpu_ms(), 4.0);
+    frame.gpu.ticks[2] = 3;
+    EXPECT_FALSE(frame.scene_gpu_ms());
+    frame.gpu.ticks[2] = 5;
+    frame.gpu.status = diagnostics::Status::NotRecorded;
+    EXPECT_FALSE(frame.scene_gpu_ms());
+    frame.gpu.status = diagnostics::Status::Valid;
+    frame.gpu.ticks.pop_back();
+    EXPECT_FALSE(frame.scene_gpu_ms());
+}
+
+TEST(EditorDocumentViews, FrozenGpuHistoryRetainsViewSelectionAfterEviction) {
+    using namespace tajs;
+    editor::DiagnosticsView view;
+    auto                    main = std::make_shared<renderer::CompletedRenderFrame>();
+    main->context.view_id = 1;
+    auto other = std::make_shared<renderer::CompletedRenderFrame>();
+    other->context.view_id = 2;
+    view.render_frames = {main, other};
+    view.freeze(true);
+    auto newest = std::make_shared<renderer::CompletedRenderFrame>(*main);
+    view.render_frames = {newest};
+    EXPECT_EQ(view.selected_frame(), other);
+    view.view_filter = 1;
+    view.selected_render.reset();
+    EXPECT_EQ(view.selected_frame(), main);
+    EXPECT_EQ(view.latest_document_frame(), newest);
+    view.freeze(false);
+    EXPECT_EQ(view.selected_frame(), newest);
+    EXPECT_TRUE(view.frozen_frames.empty());
+}
+
 TEST(EditorDocumentViews, Contracts) {
     using namespace tajs;
     using editor::HostId;

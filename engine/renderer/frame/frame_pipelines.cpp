@@ -515,7 +515,6 @@ FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path
     auto const shadow_ps = material_shader("ShadowCoverage.dxil");
     auto const local_shadow_vs = assets / "LocalShadowVertex.dxil";
     auto const view_vs = assets / "ViewVertex.dxil";
-    auto const lighting_ps = material_shader("Shade.dxil");
     auto const view_layer_ps = material_shader("ShadeViewLayer.dxil");
     auto const view_layer_depth_ps = material_shader("ViewLayerDepth.dxil");
     auto const composition_ps = assets / "ComposeRadiance.dxil";
@@ -536,9 +535,7 @@ FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path
     auto const visibility_depth_ps = material_shader("VisibilityDepth.dxil");
     auto const visibility_resolve_ps = material_shader("ResolveVisibility.dxil");
     auto const visibility_resolve_shared_ps = material_shader("ResolveVisibilityShared.dxil");
-    auto const visibility_lighting_ps = material_shader("ShadeVisibility.dxil");
     auto const software_primary_ps = material_shader("TracePrimary.dxil");
-    auto const primary_lighting_ps = material_shader("ShadePrimary.dxil");
     auto const primary_visibility_ps = material_shader("PrimaryVisibility.dxil");
     auto const primary_material_ps = material_shader("PrimaryMaterial.dxil");
     auto const reflections_ps = assets / "ScreenReflections.dxil";
@@ -648,21 +645,19 @@ FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path
                         static_cast<Technique>(index) != Technique::RayTraced);
     }
 
-    desc.pixel = lighting_ps;
     desc.RTVFormats[0] = lighting_format;
-    auto const lighting_set = [&](Description lighting, LightingSet& set, char const* extended, bool raster,
-                                  LightingSet* diagnostics = nullptr, char const* normal = nullptr) {
-        for (unsigned outputs = 0; outputs < set.size(); ++outputs) {
+    auto const lighting_set = [&](Description lighting, LightingKernels& set, char const* extended, bool raster, LightingSet* diagnostics,
+                                  char const* normal) {
+        for (unsigned outputs = 0; outputs < set.general.size(); ++outputs) {
             if (!valid_receiver_outputs(outputs)) {
                 continue;
             }
             auto const            responses = outputs & (diffuse_output | specular_output);
-            std::filesystem::path file = extended;
+            std::filesystem::path file = outputs ? extended : normal;
             if (outputs) {
                 if (responses == diffuse_output || responses == specular_output) {
                     file.replace_filename(file.stem().wstring() + (responses == diffuse_output ? L"-diffuse.dxil" : L"-specular.dxil"));
                 }
-                lighting.pixel = material_shader(file);
             }
             lighting.NumRenderTargets = lighting_target_count(outputs);
             for (unsigned slot = 1; slot < 5; ++slot) {
@@ -678,13 +673,21 @@ FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path
             if (outputs & reflection_source_output) {
                 lighting.RTVFormats[specular_slot(outputs) + 1U] = lighting_format;
             }
-            if (raster) {
-                create_geometry(lighting, set[outputs], "Create raster lighting pipelines");
-            } else {
-                create_pipeline(lighting, set[outputs], "Create surface lighting resolve");
+            for (bool trace : {false, true}) {
+                auto shader = file;
+                if (!trace) {
+                    shader.replace_filename(shader.stem().wstring() + L"-no-local-rays.dxil");
+                }
+                lighting.pixel = material_shader(shader);
+                auto& pipeline = set.select(trace)[outputs];
+                if (raster) {
+                    create_geometry(lighting, pipeline, "Create raster lighting pipelines");
+                } else {
+                    create_pipeline(lighting, pipeline, "Create surface lighting resolve");
+                }
             }
             if (diagnostics) {
-                create_receiver(lighting, (*diagnostics)[outputs], outputs ? file : std::filesystem::path(normal), raster);
+                create_receiver(lighting, (*diagnostics)[outputs], file, raster);
             }
         }
     };
@@ -726,12 +729,10 @@ FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path
 
     auto primary = desc;
     primary.vertex = preview_vs;
-    primary.pixel = primary_lighting_ps;
     primary.InputLayout = {};
     primary.DepthStencilState.DepthEnable = FALSE;
     primary.DSVFormat = DXGI_FORMAT_UNKNOWN;
-    lighting_set(primary, primary_lighting_, "ShadePrimaryScreenDiffuse.dxil", false);
-    primary.pixel = visibility_lighting_ps;
+    lighting_set(primary, primary_lighting_, "ShadePrimaryScreenDiffuse.dxil", false, nullptr, "ShadePrimary.dxil");
     lighting_set(primary, visibility_lighting_, "ShadeVisibilityScreenDiffuse.dxil", false, &receiver_visibility_lighting_,
                  "ShadeVisibility.dxil");
     primary.pixel = primary_material_ps;
@@ -857,6 +858,20 @@ FramePipelines::Pipeline& FramePipelines::path_pipeline(FramePlan const& plan, b
     }
     auto& variants = plan.complex_path_transport ? paths.optical : plan.thin_path_transport ? paths.thin : paths.opaque;
     return variants[instrumented ? 1U : 0U];
+}
+
+FramePipelines::Pipeline& FramePipelines::lighting_pipeline(FramePlan const& plan, bool visibility, unsigned mask) {
+    if (plan.effective.shadow_receiver) {
+        return (visibility ? receiver_visibility_lighting_ : receiver_raster_lighting_)[mask];
+    }
+    return (visibility ? visibility_lighting_ : raster_lighting_).select(plan.trace_local_shadows)[mask];
+}
+
+std::string FramePipelines::lighting_shader(FramePlan const& plan) {
+    auto const mask = frame_layout::receiver_outputs(plan.effective);
+    auto&      pipeline = plan.effective.software_primary() ? primary_lighting_.select(plan.trace_local_shadows)[mask]
+                                                            : lighting_pipeline(plan, plan.effective.visibility_buffer(), mask);
+    return entries_.at(std::addressof(pipeline)).recipe.pixel.filename().string();
 }
 
 std::string FramePipelines::path_shader(FramePlan const& plan, bool instrumented) {
@@ -990,13 +1005,13 @@ PipelinePreparation FramePipelines::prepare(FramePlan const& plan, NonTriangleTo
                 continue;
             }
             if (frame.software_primary()) {
-                add(primary_lighting_[mask]);
+                add(primary_lighting_.select(plan.trace_local_shadows)[mask]);
             } else {
                 if (frame.visibility_buffer()) {
-                    add(lighting_pipeline(frame, true, mask));
+                    add(lighting_pipeline(plan, true, mask));
                 }
                 if (!frame.visibility_buffer() || nontriangles.any()) {
-                    add(lighting_pipeline(frame, false, mask));
+                    add(lighting_pipeline(plan, false, mask));
                 }
             }
         }

@@ -40,7 +40,22 @@ class CaptureAnalysisTest(unittest.TestCase):
         self.assertEqual(parent["recorded_child_exclusive_wall_ms"], 50)
         self.assertEqual(result["thread_wall_coverage"][0]["instrumented_union_ms"], 100)
         self.assertEqual(result["thread_wall_coverage"][0]["explicit_wait_union_ms"], 20)
-        self.assertAlmostEqual(result["scene_gpu_pass_sum_ms"], .03)
+        self.assertAlmostEqual(result["scene_gpu_elapsed_sum_ms"], .03)
+
+    def test_scene_clock_includes_cached_edges_without_summing_overlap(self):
+        source = fixture()
+        source["events"][-1].update(payload=[1080, 1300, 10000000, 22], value=.022)
+        source["events"].append({**source["events"][-1], "id": 6, "status": 3,
+                                 "payload": [1300, 1340, 10000000, 22], "value": 0})
+        source["frames"][0]["gpu_elapsed_ms"] = .034
+        result = analyze(source)
+        self.assertTrue(result["passed"], result["errors"])
+        self.assertTrue(result["scene_frame_checks"][0]["scene_interval_verified"])
+        source["frames"][0]["gpu_elapsed_ms"] = .032
+        self.assertFalse(analyze(source)["passed"])
+        source["frames"][0]["gpu_elapsed_ms"] = .034
+        source["events"][-1]["payload"][-1] = 23
+        self.assertFalse(analyze(source)["passed"])
 
     def test_raw_gpu_tick_disagreement_fails(self):
         source = fixture()

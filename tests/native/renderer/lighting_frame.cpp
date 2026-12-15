@@ -21,7 +21,7 @@ using namespace renderer;
 using test::require;
 using Provider = FrameProvider;
 
-constexpr unsigned width = 1920, height = 1080;
+constexpr unsigned width = 1280, height = 720;
 constexpr unsigned poses = 2U * static_cast<unsigned>(test::route::travel.size());
 constexpr unsigned pixels = width * height;
 
@@ -213,7 +213,7 @@ struct Control {
 using Sequence = std::array<Control, poses>;
 
 // Use the identical native high-detail visibility masks for all comparisons,
-// including reconstructed 1080p output. Separate fixed-pixel changes from a
+// including reconstructed output. Separate fixed-pixel changes from a
 // surface hidden by another entity at its reprojected location.
 void classify(Control& control, Renderer& viewer, SurfaceIdImage& last) {
     auto ids = viewer.capture_surface_ids();

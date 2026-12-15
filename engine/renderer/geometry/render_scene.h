@@ -102,6 +102,7 @@ public:
     [[nodiscard]] std::size_t instance_count() const { return instances_.size(); }
     // Used only when enabling mesh LODs on an already published world.
     [[nodiscard]] scene::RenderWorldSnapshot snapshot_for_lods(scene::Camera const& camera) const;
+    [[nodiscard]] bool has_local_shadow_lights() const { return local_shadow_lights_; }
     [[nodiscard]] std::size_t light_count() const { return lights_.size(); }
     [[nodiscard]] std::optional<scene::EntityId> source_light(unsigned slot) const;
     [[nodiscard]] ShadowReceiverResult explain_receiver(ShadowPublication publication, std::uint64_t frame_id,
@@ -139,6 +140,7 @@ private:
     std::shared_ptr<RenderEnvironment const>       environment_texture_;
     scene::EvaluatedEnvironment                    environment_;
     scene::Bounds                                  world_bounds_{};
+    bool                                           local_shadow_lights_ = false;
     std::vector<AnalyticLight>                     lights_;
     std::vector<scene::EvaluatedLight>             source_lights_;
     RayScene                                       rays_;

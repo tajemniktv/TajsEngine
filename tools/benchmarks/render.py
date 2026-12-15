@@ -1,6 +1,7 @@
 """Benchmark one source submission at a time through the native renderer tests."""
 
 import argparse
+from array import array
 import csv
 from datetime import datetime, timezone
 import hashlib
@@ -12,7 +13,7 @@ import subprocess
 import sys
 import tempfile
 
-from lab import ROOT, build_fingerprint, image_size, sha256
+from lab import ROOT, build_fingerprint, image_size, read_pfm, rgb_error, sha256
 from motion import asset_digest, distribution
 from render_metrics import compare_linear, summarize
 
@@ -21,8 +22,12 @@ VERSION = 1
 CONTROLS = {
     "clear": None, "empty": None, "unlit": "empty", "pbr": "unlit",
     "directional": "pbr", "geometry": "directional", "coverage": "directional",
+    "directional-depth": "directional", "geometry-depth": "geometry", "directional-cpu": "directional",
+    "geometry-split-depth": "geometry-depth", "geometry-degenerate-depth": "geometry-depth",
+    "directional-visibility": "directional", "directional-software": "directional",
     "textured": "directional", "layered": "textured", "point": "pbr", "spot": "point",
     "point-visibility": "point", "point-cluster": "point-visibility", "many-spread": "point-cluster", "many-overlap": "many-spread",
+    "point-software": "point", "many-spread-raster": "many-spread", "many-overlap-raster": "many-overlap",
     "shadow-off": None, "shadow-static": "shadow-off", "shadow-moving": "shadow-static",
     "cornell": None, "material": None, "energy": None, "penumbra": None,
     "studio": None, "courtyard": None, "indoor": None, "outdoor": None, "dynamic": "indoor", "streaming": "outdoor",
@@ -88,6 +93,12 @@ def validate(data, config, diagnostic):
                 "present" in row["cpu_ms"]) != config["present"]:
             raise ValueError(f"{name}: missing or unexpected CPU boundary")
         gpu = row["gpu_ms"]
+        if name.endswith("-depth") and not {"depth_prepass", "depth_pyramid", "occlusion_culling"} <= gpu.keys():
+            raise ValueError("Missing depth prepass or occlusion work")
+        if name == "directional-cpu" and "culling" in gpu:
+            raise ValueError("Unexpected GPU camera culling")
+        if name.endswith("-raster") and "receiver_lights" in gpu:
+            raise ValueError("Unexpected receiver clustering on the raster control")
         if not 0 <= gpu["direct_list"] <= gpu["covered"] <= gpu["frame"]:
             raise ValueError(f"{name}: invalid GPU intervals")
         if row["memory_bytes"]["peak_allocated"] < row["memory_bytes"]["allocated"]:
@@ -100,7 +111,7 @@ def validate(data, config, diagnostic):
         counts = rows[-1]["counters"]
         if name in REFERENCE and not counts.get("Ray.NearestQueries"):
             raise ValueError(f"{name}: no measured ray queries")
-        if name in ("pbr", "directional", "geometry", "coverage", "unlit"):
+        if name.startswith(("directional", "point", "geometry")) or name in ("pbr", "coverage", "unlit"):
             area = size[0] * size[1] * (.125 if name == "coverage" else .5)
             if counts["visible_receivers"] != 1 or abs(counts["receiver_pixels"] - area) > sum(size):
                 raise ValueError(f"{name}: receiver coverage changed")
@@ -231,14 +242,37 @@ def write_summary(output, cases):
                                  memory["allocated"]["p50"], memory["peak_allocated"]["max"]])
 
 
+def without_triangle_edges(path, size):
+    # PFM starts at the triangle base. Exclude one pixel on each side of
+    # the two sloping edges and keep both the interior and the background.
+    width, height = size
+    pixels = read_pfm(path, f"{width}x{height}")
+    for y in range(height):
+        x = int(width * (y + .5) / (2 * height))
+        for column in (x, width - x - 1):
+            begin = 3 * (y * width + max(0, column - 1))
+            end = 3 * (y * width + min(width, column + 2))
+            pixels[begin:end] = array("f", [0]) * (end - begin)
+    return pixels
+
+
 def check_equivalence(output, cases):
-    for name in ("geometry", "point-visibility", "point-cluster"):
+    for name in ("geometry", "geometry-depth", "geometry-split-depth", "geometry-degenerate-depth",
+                 "point-visibility", "point-cluster", "directional-depth", "directional-cpu",
+                 "directional-visibility", "directional-software", "point-software", "many-spread-raster", "many-overlap-raster"):
         if name not in cases or CONTROLS[name] not in cases:
             continue
         result, control = cases[name], cases[CONTROLS[name]]
-        error = compare_linear(output / control["images"]["final"]["file"],
-                               output / result["images"]["final"]["file"], result["size"])
+        baseline = output / control["images"]["final"]["file"]
+        candidate = output / result["images"]["final"]["file"]
+        error = compare_linear(baseline, candidate, result["size"])
         result["control_error"] = error
+        if name.endswith("-software") and not error["exact"]:
+            # Ray edge ties can differ from rasterization. Keep the full error
+            # and compare everything outside the silhouette tolerance.
+            error = rgb_error(without_triangle_edges(baseline, result["size"]),
+                              without_triangle_edges(candidate, result["size"]))
+            result["interior_error"] = error
         # Identical surfaces can reconstruct slightly different interpolants.
         # Allow numerical differences but reject visible changes in energy.
         if error["linear_rgb_relative_rmse"] is None or error["linear_rgb_relative_rmse"] > 1e-4:

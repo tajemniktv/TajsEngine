@@ -33,36 +33,38 @@ struct DiagnosticsCapture {
 };
 
 struct DiagnosticsView {
-    DiagnosticsPage                                                   page = DiagnosticsPage::Overview;
-    float                                                             scroll_y = 0;
-    bool                                                              frozen = false;
-    bool                                                              armed_spike = false;
-    bool                                                              next_frame = false;
-    std::optional<std::uint64_t>                                      host_filter;
-    std::optional<std::uint64_t>                                      view_filter;
-    std::shared_ptr<diagnostics::Snapshot const>                      live;
-    std::shared_ptr<diagnostics::Snapshot const>                      frozen_snapshot;
-    std::deque<std::shared_ptr<renderer::CompletedRenderFrame const>> render_frames;
-    std::shared_ptr<renderer::CompletedRenderFrame const>             selected_render;
-    diagnostics::SessionProgress                                      session;
-    scene::DiagnosticsSettings                                        settings;
-    platform::ProcessMetrics                                          process;
-    std::optional<diagnostics::RecorderStorage>                       recorder_storage;
-    platform::SystemLoad                                              system;
-    graphics::VendorTelemetrySnapshot                                 vendor;
-    std::optional<graphics::GpuMemorySnapshot>                        gpu_memory;
-    graphics::UploadStagingStats                                      upload;
-    graphics::DeviceCapabilities                                      caps;
-    std::vector<std::pair<std::string, std::string>>                  device;
-    std::vector<DiagnosticsCapture>                                   captures;
-    std::optional<std::size_t>                                        compare_before;
-    std::optional<std::size_t>                                        compare_after;
-    std::shared_ptr<diagnostics::SessionComparison const>             comparison;
-    std::function<void(DiagnosticsAction)>                            command;
-    std::string                                                       message;
-    bool                                                              worker_busy = false;
-    bool                                                              captures_available = false;
-    std::uint64_t                                                     revision = 0;
+    DiagnosticsPage                              page = DiagnosticsPage::Overview;
+    float                                        scroll_y = 0;
+    bool                                         frozen = false;
+    bool                                         armed_spike = false;
+    bool                                         next_frame = false;
+    std::optional<std::uint64_t>                 host_filter;
+    std::optional<std::uint64_t>                 view_filter;
+    std::shared_ptr<diagnostics::Snapshot const> live;
+    std::shared_ptr<diagnostics::Snapshot const> frozen_snapshot;
+    using RenderHistory = std::deque<std::shared_ptr<renderer::CompletedRenderFrame const>>;
+    RenderHistory                                         render_frames;
+    RenderHistory                                         frozen_frames;
+    std::shared_ptr<renderer::CompletedRenderFrame const> selected_render;
+    diagnostics::SessionProgress                          session;
+    scene::DiagnosticsSettings                            settings;
+    platform::ProcessMetrics                              process;
+    std::optional<diagnostics::RecorderStorage>           recorder_storage;
+    platform::SystemLoad                                  system;
+    graphics::VendorTelemetrySnapshot                     vendor;
+    std::optional<graphics::GpuMemorySnapshot>            gpu_memory;
+    graphics::UploadStagingStats                          upload;
+    graphics::DeviceCapabilities                          caps;
+    std::vector<std::pair<std::string, std::string>>      device;
+    std::vector<DiagnosticsCapture>                       captures;
+    std::optional<std::size_t>                            compare_before;
+    std::optional<std::size_t>                            compare_after;
+    std::shared_ptr<diagnostics::SessionComparison const> comparison;
+    std::function<void(DiagnosticsAction)>                command;
+    std::string                                           message;
+    bool                                                  worker_busy = false;
+    bool                                                  captures_available = false;
+    std::uint64_t                                         revision = 0;
 
     [[nodiscard]] diagnostics::Snapshot const* snapshot() const { return (frozen ? frozen_snapshot : live).get(); }
     [[nodiscard]] bool matches_document_frame(renderer::RenderDiagnosticContext const& context) const {
@@ -71,8 +73,12 @@ struct DiagnosticsView {
         return context.view_id != 0 && (!host_filter || context.host_id == *host_filter) &&
                (!view_filter || context.view_id == *view_filter);
     }
+    [[nodiscard]] RenderHistory const& history() const { return frozen ? frozen_frames : render_frames; }
     [[nodiscard]] std::shared_ptr<renderer::CompletedRenderFrame const> latest_document_frame() const {
-        for (auto entry = render_frames.rbegin(); entry != render_frames.rend(); ++entry) {
+        return latest_matching(render_frames);
+    }
+    [[nodiscard]] std::shared_ptr<renderer::CompletedRenderFrame const> latest_matching(RenderHistory const& frames) const {
+        for (auto entry = frames.rbegin(); entry != frames.rend(); ++entry) {
             if (matches_document_frame((*entry)->context)) {
                 return *entry;
             }
@@ -135,7 +141,6 @@ private:
 };
 
 void apply_diagnostics_policy(scene::DiagnosticsSettings const& settings);
-double completed_scene_ms(renderer::CompletedRenderFrame const& frame);
 // Worker-only finalizer: snapshots are immutable and remain valid after the renderer closes.
 void finalize_render_manifest(diagnostics::CaptureManifest& manifest, diagnostics::CaptureWindow const& window,
                               std::map<std::uint64_t, std::string> const& view_sources = {});

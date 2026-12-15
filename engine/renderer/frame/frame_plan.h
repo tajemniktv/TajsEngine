@@ -18,9 +18,11 @@ struct FrameAvailability {
     RaySceneStatus ray_scene = RaySceneStatus::Unavailable;
     bool           has_instances = false;
     bool           has_local_shadow_views = false;
-    bool           directional_shadow_cached = false;
-    bool           local_shadows_cached = false;
-    bool           probes_cached = false;
+    // Publication preflight conservatively allows lights before scene evaluation.
+    bool has_local_shadow_lights = true;
+    bool directional_shadow_cached = false;
+    bool local_shadows_cached = false;
+    bool probes_cached = false;
     // Reuse the validated accumulation on a settled frame or a fractional sampling interval.
     bool                    reference_cached = false;
     bool                    probe_grid_valid = true;
@@ -249,6 +251,7 @@ struct FramePlan {
     bool          previous_surface_available = false;
     bool          temporal_history_used = false;
     bool          lighting_history_invalidated = false;
+    bool          trace_local_shadows = false;
     bool          composite_reflections = false;
     bool          composite_radiance = false;
     TransportPlan transport;

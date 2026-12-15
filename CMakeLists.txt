@@ -218,10 +218,19 @@ function(tajs_shader source entry stage)
     elseif(entry MATCHES "^(UpdateDiffuseProbes|ScreenThenRaysReflections|RayTracedReflections)$")
         tajs_shader("${source}" "${entry}" "${stage}" ${ARGN} SECONDARY)
     endif()
+    # Local shadow traversal carries a private ray stack even when a runtime
+    # switch prevents every query. Strip it from receivers without that input.
+    if("NO_LOCAL_RAYS" IN_LIST ARGN)
+        string(PREPEND variant "-no-local-rays")
+        list(APPEND shader_defines "-DTAJS_NO_LOCAL_SHADOW_RAYS=1")
+    elseif(NOT "RECEIVER" IN_LIST ARGN AND NOT "DIFFUSE_ONLY" IN_LIST ARGN AND NOT "SPECULAR_ONLY" IN_LIST ARGN AND
+           entry MATCHES "^Shade(Primary|Visibility)?(ScreenDiffuse)?$")
+        tajs_shader("${source}" "${entry}" "${stage}" ${ARGN} NO_LOCAL_RAYS)
+    endif()
     if("RECEIVER" IN_LIST ARGN)
         string(PREPEND variant "-receiver")
         list(APPEND shader_defines "-DTAJS_SHADOW_RECEIVER=1")
-    elseif(NOT "DIFFUSE_ONLY" IN_LIST ARGN AND NOT "SPECULAR_ONLY" IN_LIST ARGN AND
+    elseif(NOT "NO_LOCAL_RAYS" IN_LIST ARGN AND NOT "DIFFUSE_ONLY" IN_LIST ARGN AND NOT "SPECULAR_ONLY" IN_LIST ARGN AND
            entry MATCHES "^(HardVisibility|FilteredVisibility|SoftVisibility|RayVisibility|PrimaryVisibility|Shade(Visibility)?(ScreenDiffuse)?)$")
         tajs_shader("${source}" "${entry}" "${stage}" ${ARGN} RECEIVER)
     endif()

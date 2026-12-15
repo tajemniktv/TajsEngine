@@ -103,8 +103,38 @@ TEST(EditorInputDesktop, GpuDiagnosticsSeparateTimedStagesFromShaderWork) {
     frame->plan = renderer::make_frame_plan({.technique = renderer::Technique::RayTraced, .output = renderer::Output::Lighting},
                                             {.ray_scene = renderer::RaySceneStatus::Populated, .has_instances = true});
     auto const sky = static_cast<unsigned>(renderer::Stage::Sky);
+    frame->context.view_id = 1;
+    frame->completion_sequence = 3;
+    frame->status = frame->gpu.status = tajs::diagnostics::Status::Valid;
+    frame->gpu.frequency = 1'000'000;
+    frame->gpu.ticks.resize(renderer::stages.size() + 1, 250);
+    std::fill_n(frame->gpu.ticks.begin(), sky + 1, 125);
+    frame->gpu.ticks.front() = 0;
+    frame->submission_id = 42;
+    frame->submission.queue_id = 2;
+    auto  snapshot = std::make_shared<tajs::diagnostics::Snapshot>();
+    auto& submitted = snapshot->events.emplace_back(tajs::diagnostics::make_event(
+        tajs::diagnostics::EventKind::GpuPass, tajs::diagnostics::Category::Render, "GPU.Submission.Envelope"));
+    submitted.related_id = 42;
+    submitted.payload[3] = 2;
+    submitted.value = 2;
+    diagnostics->live = snapshot;
     frame->timings.available[sky] = true;
     frame->timings.milliseconds[sky] = 0.125;
+    auto cached = std::make_shared<renderer::CompletedRenderFrame>(*frame);
+    cached->completion_sequence = 1;
+    cached->gpu.ticks.back() = 500;
+    cached->plan.passes[sky].execute = false;
+    cached->timings.available[sky] = false;
+    auto detached = std::make_shared<renderer::CompletedRenderFrame>(*cached);
+    detached->context.view_id = 2;
+    detached->completion_sequence = 2;
+    auto previous = std::make_shared<renderer::CompletedRenderFrame>(*frame);
+    previous->completion_sequence = 0;
+    previous->render_width = 128;
+    auto later = std::make_shared<renderer::CompletedRenderFrame>(*frame);
+    later->completion_sequence = 4;
+    diagnostics->render_frames = {previous, cached, detached, frame, later};
     diagnostics->selected_render = frame;
     workspace.bind_diagnostics(diagnostics);
     if (!workspace.diagnostics_visible())
@@ -119,12 +149,21 @@ TEST(EditorInputDesktop, GpuDiagnosticsSeparateTimedStagesFromShaderWork) {
         }
         return {};
     };
-    EXPECT_EQ(value(L"Sky and HDR clear"), L"0.125 ms");
+    EXPECT_EQ(value(L"Scene GPU"), L"0.250 ms");
+    EXPECT_EQ(value(L"Whole GPU command list"), L"2.000 ms · includes this scene");
+    EXPECT_EQ(value(L"Sky and HDR clear"), L"0.125 ms · 50.0%");
+    EXPECT_EQ(value(L"Scene elapsed"), L"p50 0.250 · max 0.500 ms · n=2");
+    EXPECT_EQ(value(L"GPU history"), L"2 frames · same view, settings and size");
     EXPECT_EQ(value(L"Sun shadow rays"), L"Not recorded");
     EXPECT_EQ(value(L"Local shadow maps"), L"Not required");
     EXPECT_EQ(value(L"Within shader passes"), L"No separate GPU timestamps");
     for (auto label : {L"Material evaluation", L"Texture sampling", L"BRDF evaluation", L"Light iteration", L"Local shadow rays"})
         EXPECT_EQ(value(label), L"Surface lighting");
+    frame->plan = renderer::make_frame_plan(
+        frame->plan.requested, {.ray_scene = renderer::RaySceneStatus::Populated, .has_instances = true, .has_local_shadow_lights = false});
+    workspace.bind_diagnostics(diagnostics);
+    EXPECT_EQ(value(L"Sun shadow rays"), L"Not recorded");
+    EXPECT_TRUE(value(L"Local shadow rays").empty());
 }
 
 TEST(EditorInputDesktop, TimingHudUsesVisibleRowsEvenWithoutNewFrames) {
@@ -146,7 +185,12 @@ TEST(EditorInputDesktop, TimingHudUsesVisibleRowsEvenWithoutNewFrames) {
 
     auto completed = std::make_shared<renderer::CompletedRenderFrame>();
     completed->plan.output_producer.effective = renderer::FrameProvider::SurfaceLighting;
-    completed->timings.milliseconds.front() = 4.F;
+    // The full scene spans 4 ms even if only one active interval is shown.
+    completed->timings.milliseconds.front() = 1.F;
+    completed->status = completed->gpu.status = tajs::diagnostics::Status::Valid;
+    completed->gpu.frequency = 1'000;
+    completed->gpu.ticks.resize(renderer::stages.size() + 1, 4);
+    completed->gpu.ticks.front() = 0;
     workspace.set_frame_interval(1.0 / 60.0);
     workspace.set_completed_frame(completed);
     ASSERT_NE(find("viewport.metrics"), nullptr);

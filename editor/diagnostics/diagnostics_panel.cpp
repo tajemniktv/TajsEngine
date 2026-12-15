@@ -117,7 +117,7 @@ void selected_frame_rows(Readouts& rows, renderer::CompletedRenderFrame const& f
                                     : L"Not recorded · GPU and CPU timelines are not overlaid");
     auto const& uploads = frame.workload.uploads;
     row(rows, L"Submitted scene",
-        std::format(L"{} instances · {} meshes · {} lights", frame.workload.instances, uploads.meshes_in_use, frame.workload.lights));
+        std::format(L"{} instances · {} meshes · {} light slots", frame.workload.instances, uploads.meshes_in_use, frame.workload.lights));
     row(rows, L"Last scene upload",
         std::format(L"{} meshes · {} textures · {} instance bytes", uploads.mesh_uploads, uploads.texture_uploads, uploads.instance_bytes));
     if (uploads.ray_blas_pending || uploads.ray_atlas_pending || uploads.ray_atlas_meshes ||
@@ -180,6 +180,119 @@ void selected_frame_rows(Readouts& rows, renderer::CompletedRenderFrame const& f
         }
     }
 }
+std::wstring scene_time(renderer::CompletedRenderFrame const& frame) {
+    if (auto total = frame.scene_gpu_ms())
+        return elapsed(*total);
+    if (frame.status != Status::Valid)
+        return wide(status_name(frame.status));
+    return frame.gpu.status == Status::Valid ? L"Incomplete timing" : wide(status_name(frame.gpu.status));
+}
+
+std::wstring_view stage_label(renderer::CompletedRenderFrame const& frame, std::size_t index) {
+    auto const stage = static_cast<renderer::Stage>(index);
+    if (stage == renderer::Stage::Visibility && frame.plan.passes[index].required) {
+        auto const technique = frame.plan.effective.technique;
+        return technique == renderer::Technique::Off               ? L"Visibility clear"
+               : technique == renderer::Technique::NearRaysFarMaps ? L"Sun shadows (rays and maps)"
+               : renderer::traces_shadows(technique)               ? L"Sun shadow rays"
+                                                                   : L"Sun shadow lookup";
+    }
+    if (stage == renderer::Stage::Surface && frame.plan.passes[index].required) {
+        return frame.plan.effective.software_primary()    ? L"Software ray surfaces"
+               : frame.plan.effective.visibility_buffer() ? L"Visibility buffer resolve"
+                                                          : L"Raster surfaces";
+    }
+    return renderer::stages[index].label;
+}
+
+void gpu_history(Readouts& rows, DiagnosticsView const& state, renderer::CompletedRenderFrame const& selected) {
+    // Stay on the selected renderer and view. Camera motion and scene edits
+    // are part of the workload. Stop at a change in resolution or settings.
+    std::vector<double>                                      scenes;
+    std::array<std::vector<double>, renderer::stages.size()> stages;
+    for (auto i = state.history().rbegin(); i != state.history().rend() && scenes.size() < 120U; ++i) {
+        auto const& frame = **i;
+        if (frame.renderer_id != selected.renderer_id || frame.context.host_id != selected.context.host_id ||
+            frame.context.view_id != selected.context.view_id || frame.completion_sequence > selected.completion_sequence)
+            continue;
+        if (frame.context.project_generation != selected.context.project_generation ||
+            frame.render_settings_identity != selected.render_settings_identity || frame.render_width != selected.render_width ||
+            frame.render_height != selected.render_height || frame.display_width != selected.display_width ||
+            frame.display_height != selected.display_height || frame.shader_variant != selected.shader_variant ||
+            frame.ray_counters.instrumented != selected.ray_counters.instrumented)
+            break;
+        auto const time = frame.scene_gpu_ms();
+        if (!time)
+            continue;
+        scenes.push_back(*time);
+        for (std::size_t index = 0; index < stages.size(); ++index) {
+            if (frame.plan.passes[index].execute && frame.timings.available[index])
+                stages[index].push_back(frame.timings.milliseconds[index]);
+        }
+    }
+    if (scenes.size() < 2)
+        return;
+    heading(rows, L"GPU history", std::format(L"{} frames · same view, settings and size", scenes.size()));
+    auto append = [&rows](std::wstring name, std::vector<double> samples) {
+        auto const d = diagnostics::distribution(std::move(samples));
+        row(rows, std::move(name),
+            d.tails_sufficient ? std::format(L"p50 {:.3f} · p95 {:.3f} · p99 {:.3f} ms · n={}", d.median, d.p95, d.p99, d.count)
+                               : std::format(L"p50 {:.3f} · max {:.3f} ms · n={}", d.median, d.maximum, d.count));
+    };
+    append(L"Scene elapsed", std::move(scenes));
+    for (std::size_t index = 0; index < stages.size(); ++index) {
+        if (!stages[index].empty())
+            append(std::wstring(stage_label(selected, index)), std::move(stages[index]));
+    }
+}
+
+void gpu_intervals(Readouts& rows, DiagnosticsView const& state, renderer::CompletedRenderFrame const& frame) {
+    auto const total = frame.scene_gpu_ms();
+    heading(rows, L"Scene GPU", scene_time(frame));
+    row(rows, L"Primary visibility", std::wstring(renderer::provider_label(frame.plan.primary.effective)));
+    row(rows, L"Render size",
+        std::format(L"{} × {} · display {} × {}", frame.render_width, frame.render_height, frame.display_width, frame.display_height));
+    if (auto const* snapshot = state.snapshot(); snapshot && frame.submission_id) {
+        for (auto i = snapshot->events.rbegin(); i != snapshot->events.rend(); ++i) {
+            if (i->kind == EventKind::GpuPass && i->related_id == frame.submission_id && i->payload[3] == frame.submission.queue_id &&
+                std::string_view(i->label.data()) == "GPU.Submission.Envelope" && i->status == Status::Valid) {
+                row(rows, L"Whole GPU command list", elapsed(i->value) + L" · includes this scene");
+                break;
+            }
+        }
+    }
+    if (frame.ray_counters.instrumented || frame.plan.effective.shadow_receiver || frame.plan.effective.secondary.measure ||
+        frame.plan.effective.depth_prediction == renderer::DepthPrediction::Measure) {
+        row(rows, L"Instrumented frame", L"Includes diagnostic work", true);
+    }
+    auto const& work = frame.workload;
+    if (frame.plan.executes(renderer::Stage::Lighting)) {
+        auto const geometry = work.lighting_triangle_draws + work.lighting_line_draws + work.lighting_point_draws;
+        row(rows, L"Lighting draw commands",
+            std::format(L"{} geometry ({} indirect) · {} fullscreen", geometry, work.lighting_indirect_draws,
+                        work.lighting_fullscreen_draws));
+    }
+    heading(rows, L"Scene stage intervals", L"Selected frame · bars show position in scene");
+    for (std::size_t index = 0; index < frame.plan.passes.size(); ++index) {
+        auto const& pass = frame.plan.passes[index];
+        if (!pass.required)
+            continue;
+        auto const name = std::wstring(stage_label(frame, index));
+        if (!pass.execute || !frame.timings.available[index] || !total) {
+            row(rows, name, !pass.execute ? L"Cached / reused" : L"Not recorded");
+            continue;
+        }
+        auto const&  ticks = frame.gpu.ticks;
+        auto const   span = static_cast<double>(ticks.back() - ticks.front());
+        double const begin = span > 0 ? static_cast<double>(ticks[index] - ticks.front()) / span : 0;
+        double const fraction = span > 0 ? static_cast<double>(ticks[index + 1] - ticks[index]) / span : 0;
+        auto const   ms = frame.timings.milliseconds[index];
+        rows.push_back(
+            {name, std::format(L"{:.3f} ms · {:.1f}%", ms, 100.0 * fraction), false, ms > state.settings.gpu_budget_ms, begin, fraction});
+    }
+    gpu_history(rows, state, frame);
+}
+
 void overview(Readouts& rows, DiagnosticsView const& state) {
     auto const* snapshot = state.snapshot();
     heading(rows, L"Live measurements", state.frozen ? L"Analysis selection frozen; collection continues" : L"Recent bounded history");
@@ -189,10 +302,8 @@ void overview(Readouts& rows, DiagnosticsView const& state) {
     auto const* present = last_frame(snapshot, FrameKind::Present, state);
     row(rows, L"Present API call CPU", present ? elapsed(present->cpu_elapsed_ms) : L"Not recorded");
     auto const frame = state.selected_frame();
-    row(rows, L"Completed scene GPU stages",
-        frame ? frame->gpu.status == Status::Valid ? elapsed(completed_scene_ms(*frame)) : wide(status_name(frame->gpu.status))
-              : L"Pending",
-        frame && completed_scene_ms(*frame) > state.settings.gpu_budget_ms);
+    row(rows, L"Completed scene GPU", frame ? scene_time(*frame) : L"Pending",
+        frame && frame->scene_gpu_ms().value_or(0.0) > state.settings.gpu_budget_ms);
     row(rows, L"Observed display cadence", L"Not recorded · Present return is a CPU boundary");
     row(rows, L"Tracy", !tracy_compiled() ? L"Not compiled" : tracy_connected() ? L"Connected" : L"Available · waiting for a client");
     if (snapshot) {
@@ -300,6 +411,7 @@ void gpu_rows(Readouts& rows, DiagnosticsView const& state) {
         heading(rows, L"GPU stages", L"Waiting for a completed render frame");
         return;
     }
+    gpu_intervals(rows, state, *frame);
     selected_frame_rows(rows, *frame);
     heading(rows, L"Requested and effective methods", L"Metadata belongs to this completed frame");
     auto const& plan = frame->plan;
@@ -395,43 +507,34 @@ void gpu_rows(Readouts& rows, DiagnosticsView const& state) {
         !frame->plan.requested.frame_generation  ? L"Off"
         : frame->plan.effective.frame_generation ? L"Requested · ready"
                                                  : L"Requested · unavailable");
-    heading(rows, L"Scene stage intervals", L"Excludes UI composition and display latency");
-    double const total = completed_scene_ms(*frame);
-    for (std::size_t index = 0; index < frame->timings.available.size(); ++index) {
-        auto const& pass = frame->plan.passes[index];
-        auto const  measured = frame->timings.available[index];
-        auto const  stage = static_cast<renderer::Stage>(index);
-        auto        name = renderer::stages[index].label;
-        if (stage == renderer::Stage::Visibility && pass.required) {
-            auto const technique = frame->plan.effective.technique;
-            name = technique == renderer::Technique::Off               ? L"Visibility clear"
-                   : technique == renderer::Technique::NearRaysFarMaps ? L"Sun shadows (rays and maps)"
-                   : renderer::traces_shadows(technique)               ? L"Sun shadow rays"
-                                                                       : L"Sun shadow lookup";
-        }
-        rows.push_back({std::wstring(name),
-                        measured        ? elapsed(frame->timings.milliseconds[index])
-                        : pass.execute  ? L"Not recorded"
-                        : pass.required ? L"Cached / reused"
-                                        : L"Not required",
-                        false, false, 0, measured && total > 0 ? frame->timings.milliseconds[index] / total : 0});
-    }
     auto const lighting = frame->plan.executes(renderer::Stage::Lighting);
     auto const path = frame->plan.executes(renderer::Stage::Reference);
     auto const preview = frame->plan.executes(renderer::Stage::Materials);
     if (lighting || path || preview) {
         heading(rows, L"Within shader passes", L"No separate GPU timestamps");
-        auto const pass = path ? L"Path reference" : preview ? L"Material preview" : L"Surface lighting";
+        auto const pass = path      ? (plan.effective.output == renderer::Output::PathReference ? L"Path reference" : L"Path transport")
+                          : preview ? L"Material preview"
+                                    : L"Surface lighting";
         row(rows, L"Material evaluation", pass);
         row(rows, L"Texture sampling", pass);
-        if (path || (lighting && frame->plan.effective.output != renderer::Output::ProbeDiffuse)) {
+        if (path || (lighting && plan.effective.output != renderer::Output::ProbeDiffuse)) {
             row(rows, L"BRDF evaluation", pass);
-            row(rows, L"Light iteration", pass);
-            if (path || renderer::traces_shadows(frame->plan.effective.technique))
-                row(rows, path ? L"Shadow traversal" : L"Local shadow rays", pass);
-            if (path)
-                row(rows, L"Sky on ray misses", pass);
+            if (plan.analytic_lighting_enabled())
+                row(rows, L"Light iteration", pass);
+            if (plan.trace_local_shadows)
+                row(rows, L"Local shadow rays", pass);
+            if (path) {
+                if (plan.analytic_lighting_enabled() && plan.effective.technique != renderer::Technique::Off)
+                    row(rows, L"Shadow traversal", pass);
+                if (plan.effective.environment_lighting)
+                    row(rows, L"Sky on ray misses", pass);
+            }
         }
+    }
+    heading(rows, L"Inactive stages");
+    for (std::size_t index = 0; index < plan.passes.size(); ++index) {
+        if (!plan.passes[index].required)
+            row(rows, renderer::stages[index].label, L"Not required");
     }
 }
 void presentation(Readouts& rows, DiagnosticsView const& state) {
@@ -722,14 +825,14 @@ void Workspace::State::build_diagnostics_workspace(Item& root, Box b) {
                                     request();
                                 }});
                unsigned count = 0;
-               for (auto frame = state->render_frames.rbegin(); frame != state->render_frames.rend() && count < 80; ++frame) {
+               for (auto frame = state->history().rbegin(); frame != state->history().rend() && count < 80; ++frame) {
                    if (!state->matches_document_frame((*frame)->context)) {
                        continue;
                    }
                    auto saved = *frame;
                    items.push_back({.id = std::format("diagnostics.frame.{}.{}", saved->renderer_id, saved->frame_id),
-                                    .label = std::format(L"{}:{} · host {} / view {} · {:.2f} ms", saved->renderer_id, saved->frame_id,
-                                                         saved->context.host_id, saved->context.view_id, completed_scene_ms(*saved)),
+                                    .label = std::format(L"{}:{} · host {} / view {} · {}", saved->renderer_id, saved->frame_id,
+                                                         saved->context.host_id, saved->context.view_id, scene_time(*saved)),
                                     .choose = [this, state, saved] {
                                         state->freeze(true);
                                         state->selected_render = saved;

@@ -9,7 +9,9 @@
 #include "engine/renderer/materials/material_mip_stats.h"
 #include "engine/scene/document.h"
 
+#include <algorithm>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <memory>
 #include <vector>
@@ -80,6 +82,16 @@ struct CompletedRenderFrame {
     RayCounterResult                    ray_counters;
     std::optional<ShadowReceiverSample> shadow_receiver{};
     RenderWorkload                      workload;
+
+    // Scene boundaries include timestamp gaps around inactive stages. They
+    // exclude separate uploads, composition of the editor UI and Present.
+    [[nodiscard]] std::optional<double> scene_gpu_ms() const {
+        if (status != diagnostics::Status::Valid || gpu.status != diagnostics::Status::Valid || !gpu.frequency ||
+            gpu.ticks.size() != stages.size() + 1U || !std::ranges::is_sorted(gpu.ticks)) {
+            return std::nullopt;
+        }
+        return static_cast<double>(gpu.ticks.back() - gpu.ticks.front()) * 1000.0 / static_cast<double>(gpu.frequency);
+    }
 };
 inline void record_publication_pending(CompletedRenderFrame const& frame) noexcept {
     diagnostics::record_publication(frame.context.publication, diagnostics::PublicationStage::Recorded, diagnostics::recorder(),

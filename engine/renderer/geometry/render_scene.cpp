@@ -1177,6 +1177,9 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
                         std::max(1U, static_cast<unsigned>(local_shadows.matrices().size())), graphics::d3d_uint<sizeof(XMFLOAT4X4)>(),
                         srvs_.cpu(local_matrices_srv));
         local_shadows.write_srv(srvs_.cpu(local_depth_srv));
+        // Row zero owns the dedicated visibility pass. The remaining rows
+        // include secondary directional lights and may lack atlas space.
+        local_shadow_lights_ = std::any_of(lights.begin() + 1, lights.end(), [](auto const& light) { return light.shadows != 0; });
         lights_ = std::move(lights);
     }
     if (geometry_changed || surfaces_changed) {

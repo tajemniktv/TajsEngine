@@ -104,16 +104,30 @@ def analyze(session, expected_frames=None, expected_size=None, expected_samples=
             raise ValueError("Invalid scene GPU duration")
         recorded = passes[(frame["id"], frame["submission_id"])]
         valid = [event for event in recorded if event["status"] == 0]
-        if valid and not math.isclose(sum(event["value"] for event in valid), elapsed, rel_tol=1e-8, abs_tol=1e-6):
-            errors.append(f"Scene frame {frame['id']} does not equal its valid pass intervals")
-        for event in valid:
+        # Cached and inactive stages retain timestamp boundaries. The elapsed
+        # scene interval includes those gaps and counts overlapping time once.
+        before_checks = len(errors)
+        clocks = set()
+        intervals = []
+        for event in recorded:
             first, last, gpu_frequency, queue = event["payload"]
             if gpu_frequency <= 0 or last < first or queue == 0:
                 errors.append(f"GPU pass {event['id']} lacks valid raw clock/queue evidence")
-            elif not math.isclose((last - first) * 1000.0 / gpu_frequency, event["value"], rel_tol=1e-8, abs_tol=1e-6):
+                continue
+            clocks.add((gpu_frequency, queue))
+            intervals.append((first, last))
+            if event["status"] == 0 and not math.isclose((last - first) * 1000.0 / gpu_frequency, event["value"],
+                                                          rel_tol=1e-8, abs_tol=1e-6):
                 errors.append(f"GPU pass {event['id']} interval disagrees with raw timestamp ticks")
+        if len(clocks) > 1:
+            errors.append(f"Scene frame {frame['id']} spans incompatible GPU clocks")
+        elif intervals:
+            span = max(end for _, end in intervals) - min(begin for begin, _ in intervals)
+            if not math.isclose(span * 1000.0 / next(iter(clocks))[0], elapsed, rel_tol=1e-8, abs_tol=1e-6):
+                errors.append(f"Scene frame {frame['id']} disagrees with its raw GPU timestamp span")
         stage_checks.append({"frame_id": frame["id"], "submission_id": frame["submission_id"],
-                             "valid_passes": len(valid), "pass_sum_verified": bool(valid), "gpu_elapsed_ms": elapsed,
+                             "valid_passes": len(valid), "scene_interval_verified": bool(valid) and len(errors) == before_checks,
+                             "gpu_elapsed_ms": elapsed,
                              "sample_begin": frame["sample_begin"], "sample_end": frame["sample_end"]})
     if expected_samples is not None and (not scene or scene[-1]["sample_end"] != expected_samples):
         errors.append(f"Final scene sample count does not equal {expected_samples}")
@@ -145,7 +159,7 @@ def analyze(session, expected_frames=None, expected_size=None, expected_samples=
     identity_ms = None
     if "identity_begin_ticks" in metadata and "identity_end_ticks" in metadata:
         identity_ms = (int(metadata["identity_end_ticks"]) - int(metadata["identity_begin_ticks"])) * scale
-    return {"schema_version": 1, "kind": "tajs_capture_analysis", "passed": not errors, "errors": errors,
+    return {"schema_version": 2, "kind": "tajs_capture_analysis", "passed": not errors, "errors": errors,
             "clock": {"name": session["clock_name"], "frequency": frequency, "domain": session["clock_domain"]},
             "requested_window_ms": (end - begin) * scale, "pretrigger_window_ms": (trigger - begin) * scale,
             "trigger_to_stop_ms": (end - trigger) * scale,
@@ -157,7 +171,7 @@ def analyze(session, expected_frames=None, expected_size=None, expected_samples=
             "thread_wall_coverage": [{"thread": thread, "instrumented_union_ms": interval_union(intervals) * scale,
                                        "explicit_wait_union_ms": interval_union(thread_waits[thread]) * scale}
                                       for thread, intervals in thread_intervals.items()],
-            "scene_frames": len(scene), "scene_gpu_pass_sum_ms": sum(valid_gpu), "scene_frame_checks": stage_checks,
+            "scene_frames": len(scene), "scene_gpu_elapsed_sum_ms": sum(valid_gpu), "scene_frame_checks": stage_checks,
             "scene_populations": len(populations), "workload_variations": variations, "identity_worker_elapsed_ms": identity_ms,
             "render_settings_identity_mode": identity_mode,
             "source_revision": metadata.get("source_revision"), "driver": metadata.get("driver"),
@@ -181,7 +195,7 @@ def main(argv=None):
     result["source"] = str(path.resolve())
     if args.output:
         write_new(args.output, result)
-        print(json.dumps({key: result[key] for key in ("passed", "errors", "scene_frames", "scene_gpu_pass_sum_ms", "trigger_to_stop_ms")}))
+        print(json.dumps({key: result[key] for key in ("passed", "errors", "scene_frames", "scene_gpu_elapsed_sum_ms", "trigger_to_stop_ms")}))
     else:
         print(json.dumps(result, indent=2, allow_nan=False))
     return 0 if result["passed"] else 2

@@ -15,12 +15,44 @@
 #include <vector>
 
 namespace tajs::test::benchmark {
-inline constexpr std::array<std::string_view, 27> names{
-    "empty",         "unlit",     "pbr",        "geometry",      "coverage",    "textured",        "layered",
-    "directional",   "point",     "spot",       "point-cluster", "many-spread", "many-overlap",    "shadow-static",
-    "shadow-moving", "cornell",   "material",   "energy",        "penumbra",    "indoor",          "outdoor",
-    "dynamic",       "streaming", "shadow-off", "studio",        "courtyard",   "point-visibility"};
-inline constexpr unsigned period = 12;
+inline constexpr std::array<std::string_view, 37> names{"empty",
+                                                        "unlit",
+                                                        "pbr",
+                                                        "geometry",
+                                                        "coverage",
+                                                        "textured",
+                                                        "layered",
+                                                        "directional",
+                                                        "point",
+                                                        "spot",
+                                                        "point-cluster",
+                                                        "many-spread",
+                                                        "many-overlap",
+                                                        "shadow-static",
+                                                        "shadow-moving",
+                                                        "cornell",
+                                                        "material",
+                                                        "energy",
+                                                        "penumbra",
+                                                        "indoor",
+                                                        "outdoor",
+                                                        "dynamic",
+                                                        "streaming",
+                                                        "shadow-off",
+                                                        "studio",
+                                                        "courtyard",
+                                                        "point-visibility",
+                                                        "directional-depth",
+                                                        "geometry-depth",
+                                                        "geometry-split-depth",
+                                                        "geometry-degenerate-depth",
+                                                        "directional-cpu",
+                                                        "directional-visibility",
+                                                        "directional-software",
+                                                        "point-software",
+                                                        "many-spread-raster",
+                                                        "many-overlap-raster"};
+inline constexpr unsigned                         period = 12;
 
 struct Fixture {
     scene::RenderWorldSnapshot world{};
@@ -32,7 +64,7 @@ struct Fixture {
 namespace detail {
 // A 3.2 x 1.8 metre orthographic film. Subdivide the same triangle without
 // changing its silhouette, UVs, draw count or depth complexity.
-inline std::shared_ptr<assets::MeshAsset const> triangle(unsigned n) {
+inline std::shared_ptr<assets::MeshAsset const> triangle(unsigned n, std::string_view name) {
     auto mesh = std::make_shared<assets::MeshAsset>();
     mesh->min = {-1.6F, -.9F, 0};
     mesh->max = {1.6F, .9F, 0};
@@ -51,6 +83,22 @@ inline std::shared_ptr<assets::MeshAsset const> triangle(unsigned n) {
                     mesh->indices.insert(mesh->indices.end(), {a + 1U, b, b + 1U});
                 }
             }
+        }
+    }
+    if (name == "geometry-split-depth") {
+        // Preserve primitive order and all attributes, with no index reuse.
+        auto const vertices = std::move(mesh->vertices);
+        mesh->vertices.clear();
+        mesh->vertices.reserve(mesh->indices.size());
+        for (auto& index : mesh->indices) {
+            mesh->vertices.push_back(vertices[index]);
+            index = static_cast<unsigned>(mesh->vertices.size() - 1U);
+        }
+    } else if (name == "geometry-degenerate-depth") {
+        // Stress primitive assembly without new coverage or distinct vertices.
+        // The driver can reject these before triangle setup.
+        for (unsigned i = 0; i < n * n; ++i) {
+            mesh->indices.insert(mesh->indices.end(), {0U, 0U, 0U});
         }
     }
     return mesh;
@@ -124,7 +172,7 @@ inline void direct_fixture(Fixture& fixture) {
         return;
     }
     auto& receiver = world.sections.emplace_back(test::section(1));
-    receiver.mesh = triangle(name == "geometry" ? 64U : 1U);
+    receiver.mesh = triangle(name.starts_with("geometry") ? 64U : 1U, name);
     receiver.material.unlit = name == "unlit";
     if (name == "unlit" || name == "pbr") {
         return;
@@ -143,13 +191,21 @@ inline void direct_fixture(Fixture& fixture) {
         }
     }
 
-    bool const many = name == "many-spread" || name == "many-overlap";
-    if (name == "point-visibility" || name == "point-cluster" || many) {
+    bool const many = name.starts_with("many-");
+    bool const clustered = name == "point-cluster" || name == "many-spread" || name == "many-overlap";
+    if (name.ends_with("-depth")) {
+        frame.gpu_occlusion_culling = true;
+    } else if (name == "directional-cpu") {
+        frame.gpu_frustum_culling = false;
+    } else if (name.ends_with("-software")) {
+        frame.primary_visibility = scene::PrimaryVisibility::SoftwareRay;
+    } else if (name.ends_with("-visibility") || clustered) {
         frame.primary_visibility = scene::PrimaryVisibility::VisibilityBuffer;
-        if (name != "point-visibility")
+        if (clustered) {
             frame.light_trial = renderer::AnalyticLightTrial::ReceiverClusters;
+        }
     }
-    bool const local = many || name == "point-visibility" || name == "point-cluster" || name == "point" || name == "spot";
+    bool const local = many || name.starts_with("point") || name == "spot";
     if (local) {
         for (unsigned i = 0; i < (many ? 32U : 1U); ++i) {
             auto& light = world.lights.emplace_back();
@@ -159,7 +215,7 @@ inline void direct_fixture(Fixture& fixture) {
             if (many) {
                 // Equal ranges, powers and depth. Compress only the lateral spread
                 // to force the tile overflow path alongside sparse receivers.
-                float const spacing = name == "many-overlap" ? .04F : .36F;
+                float const spacing = name.starts_with("many-overlap") ? .04F : .36F;
                 light.position = {spacing * (float(i % 8) - 3.5F), spacing * (float(i / 8) - 1.5F), -.25F};
                 light.properties.intensity = .05F;
                 light.properties.range = .54F;
@@ -293,7 +349,8 @@ inline void verify(Fixture const& fixture, platform::LinearImage const& image) {
         return;
     }
     require(lit > 0, "The benchmark produced black output.");
-    if (name == "coverage" || name == "geometry" || name == "directional" || name == "unlit" || name == "textured" || name == "layered") {
+    if (name == "coverage" || name.starts_with("geometry") || name.starts_with("directional") || name.starts_with("point") ||
+        name == "unlit" || name == "textured" || name == "layered") {
         // A one-pixel boundary allowance accounts for edge tie breaking.
         auto const expected = name == "coverage" ? .125 : .5;
         require(std::abs(double(lit) - double(count) * expected) <= image.width + image.height, "Triangle screen coverage changed.");

@@ -193,6 +193,12 @@ With `$exe` set to the Development executable above, isolate the failing layer.
 - **Editor** — Check Output Log (**Ctrl+L**) for subsystem messages. Use the Gallery
   to reproduce widget behavior outside the workspace.
 - **Frame** — Check Diagnostics for the effective provider and completed GPU timings.
+  On the GPU page, inspect active and cached stages and the selected shader.
+  Scene elapsed spans the first through last renderer timestamp inside the
+  command list. Never add nested intervals. Work fused in a shader has no
+  independent timestamp. History uses compatible completed frames for the
+  same renderer, view, settings, shader and dimensions. Each stage includes
+  only executions. Tails appear at 100 samples.
   Reproduce with the same Scene, camera, size and settings before comparing captures.
 - **GPU memory** — Open the Memory page in Diagnostics or collect a capture report.
   See [View and device lifetime](ARCHITECTURE.md#view-and-device-lifetime) for
@@ -287,6 +293,8 @@ uses RelWithDebInfo. Release remains test-free.
 ```powershell
 python tools/tajs.py benchmark render --list
 python tools/tajs.py benchmark render --fixture directional --fixture geometry --fixture coverage
+python tools/tajs.py benchmark render --fixture directional --fixture directional-visibility --fixture directional-software
+python tools/tajs.py benchmark render --fixture directional-depth --fixture geometry-depth --fixture directional-cpu
 python tools/tajs.py benchmark render --out .codex/temp/baseline
 python tools/tajs.py benchmark render --fixture streaming --compare $previousRenderJson
 ```
@@ -303,6 +311,12 @@ one-sample update in each submission.
 | --- | --- |
 | Empty, unlit, PBR | No geometry, one unlit triangle, one standard triangle with no incident light |
 | Directional, geometry, coverage | 1 or 4,096 triangles at half coverage, then one at one-eighth coverage |
+| Directional-depth, geometry-depth | Time the camera depth prepass separately from pyramid generation, culling and surface evaluation |
+| Geometry-split-depth | Same 4,096 triangles and attributes with a distinct vertex per index |
+| Geometry-degenerate-depth | Append 4,096 zero-area primitives without adding vertices or pixels. Measures early rejection and assembly, excluding filled-triangle setup |
+| Directional-cpu | Submit the same triangle without GPU frustum culling |
+| Directional or point with -visibility or -software | Change primary visibility and retain the same analytic light and receiver |
+| Many-spread-raster, many-overlap-raster | Raster controls for the same 32 lights without receiver lists |
 | Directional, textured, layered | Add a checker, then a second masked material |
 | Point, spot, point-visibility, point-cluster | Cone restriction, primary visibility and receiver list construction |
 | Many-spread, many-overlap | Same 32 lights, ranges and powers. Vary lateral spacing to exercise tile overflow |
@@ -344,6 +358,8 @@ directory including the native samples and scene-linear PFMs.
 - Each scene validates native image invariants and requires exact scene-linear
   endpoint replay. Selecting matching geometry and point-light controls also
   checks radiance across subdivisions, primary visibility and receiver lists.
+  For software rays, retain the full error and test the interior separately
+  when silhouette ties differ. Coverage is checked independently.
   `--compare` checks matching inputs, hardware, driver, build
   configuration, route, providers and resolutions. It reports timing deltas
   and linear error, including all 12 poses on changing routes. Review the
@@ -373,7 +389,7 @@ full-scene comparison includes material evaluation and frame costs.
 
 The [lighting route](../tests/native/renderer/lighting_frame.cpp) pairs an
 interior with an exterior that streams mesh detail. Each uses 12 fixed
-poses at 1920×1080 output. The first lap collects image differences and
+poses at 1280×720 output. The first lap collects image differences and
 warms the view. Set `TAJS_LIGHTING_FRAME_EVIDENCE` to `1` for nine timed laps.
 To isolate one variant, set `TAJS_LIGHTING_FRAME_MODE` to a name from `trials`,
 such as `combined`, `pressure` or `no-rays`. Leave it unset for all variants.

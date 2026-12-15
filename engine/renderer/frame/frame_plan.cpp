@@ -448,7 +448,9 @@ void schedule_lighting(FramePlan& plan, FrameAvailability const& availability, P
     if (local_maps) {
         inputs = inputs | Product::LocalShadows;
     }
-    if (traces_shadows(plan.effective.technique)) {
+    plan.trace_local_shadows = traces_shadows(plan.effective.technique) && plan.analytic_lighting_enabled() &&
+                               availability.has_local_shadow_lights && availability.ray_scene == RaySceneStatus::Populated;
+    if (plan.trace_local_shadows) {
         inputs = inputs | Product::RayScene;
     }
     auto const diffuse = plan.effective.uses_screen_diffuse() || plan.effective.diffuse_view();

@@ -111,6 +111,7 @@ float3 shade_analytic(Surface input, EvaluatedMaterial material, float3 geometri
                 record_receiver_visibility(selected, index, 4u, 0.0);
                 continue;
             }
+#ifndef TAJS_NO_LOCAL_SHADOW_RAYS
             // A light without atlas space still needs full visibility coverage.
             if (trace_local_shadows != 0u && (ray_weight > 0.0 || !covered))
             {
@@ -122,6 +123,7 @@ float3 shade_analytic(Surface input, EvaluatedMaterial material, float3 geometri
                 evidence.flags |= 4u | (occluded ? 8u : 0u);
                 local_visibility = lerp(local_visibility, occluded ? 0.0 : 1.0, evidence.ray_weight);
             }
+#endif
             record_shadow_evidence(input.position.xy, index, evidence);
         }
         record_receiver_visibility(selected, index, light.shadows != 0u ? 1u : 5u, local_visibility);

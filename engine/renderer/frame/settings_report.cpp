@@ -278,6 +278,7 @@ void report_capabilities(FrameSettingsReport& report, FramePlan const& plan) {
              {"ray_counters", inputs.ray_counters},
              {"has_instances", inputs.has_instances},
              {"has_local_shadow_views", inputs.has_local_shadow_views},
+             {"has_local_shadow_lights", inputs.has_local_shadow_lights},
              {"has_view_layers", inputs.has_view_layers},
              {"has_nontriangles", inputs.has_nontriangles},
              {"has_medium_interfaces", inputs.has_medium_interfaces},

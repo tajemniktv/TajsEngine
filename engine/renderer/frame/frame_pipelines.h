@@ -141,11 +141,8 @@ private:
         auto& pipelines = receiver ? self.receiver_visibility_pipelines_ : self.visibility_pipelines_;
         return pipelines[static_cast<unsigned>(frame.technique)];
     }
-    [[nodiscard]] auto& lighting_pipeline(this auto& self, FrameOptions const& frame, bool visibility, unsigned mask) {
-        auto& set = frame.shadow_receiver ? (visibility ? self.receiver_visibility_lighting_ : self.receiver_raster_lighting_)
-                                          : (visibility ? self.visibility_lighting_ : self.raster_lighting_);
-        return set[mask];
-    }
+    [[nodiscard]] Pipeline& lighting_pipeline(FramePlan const& plan, bool visibility, unsigned mask);
+    [[nodiscard]] std::string lighting_shader(FramePlan const& plan);
     [[nodiscard]] Pipeline& path_pipeline(FramePlan const& plan, bool instrumented);
     Pipeline receiver_lights_pipeline_;
     Pipeline secondary_probes_, secondary_screen_then_rays_, secondary_rays_;
@@ -172,7 +169,11 @@ private:
     };
     PathKernels generic_paths_, compressed_paths_;
     using LightingSet = std::array<Pipeline, 8>;
-    LightingSet                                 raster_lighting_, primary_lighting_, visibility_lighting_;
+    struct LightingKernels {
+        LightingSet general, no_local_rays;
+        [[nodiscard]] auto& select(this auto& self, bool trace) { return trace ? self.general : self.no_local_rays; }
+    };
+    LightingKernels                             raster_lighting_, primary_lighting_, visibility_lighting_;
     Pipeline                                    screen_diffuse_composition_pipeline_;
     Microsoft::WRL::ComPtr<ID3D12PipelineState> shadow_pipeline_, local_shadow_pipeline_, preview_pipeline_, outline_pipeline_,
         overlay_pipeline_, occlusion_pipeline_, ray_ao_pipeline_, surface_pipeline_, reflections_pipeline_, material_pipeline_,

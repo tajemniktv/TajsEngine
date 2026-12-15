@@ -38,6 +38,31 @@ void verify_dependencies(const FramePlan& plan) {
     }
 }
 
+TEST(RendererFramePlan, LocalShadowTraversalIsIndependentOfPrimaryAndDirectionalQueries) {
+    FrameOptions frame;
+    frame.technique = Technique::RayTraced;
+    FrameAvailability ready{.ray_scene = RaySceneStatus::Populated, .has_instances = true, .has_local_shadow_lights = false};
+    for (auto primary : {tajs::scene::PrimaryVisibility::Raster, tajs::scene::PrimaryVisibility::VisibilityBuffer,
+                         tajs::scene::PrimaryVisibility::SoftwareRay}) {
+        frame.primary_visibility = primary;
+        for (auto local : {false, true}) {
+            ready.has_local_shadow_lights = local;
+            auto const plan = make_frame_plan(frame, ready);
+            verify_dependencies(plan);
+            ASSERT_TRUE(plan.executes(Stage::Lighting));
+            EXPECT_TRUE(includes(plan.pass(Stage::Visibility).reads, Product::RayScene));
+            EXPECT_EQ(plan.trace_local_shadows, local);
+            EXPECT_EQ(includes(plan.pass(Stage::Lighting).reads, Product::RayScene), local || frame.software_primary());
+        }
+    }
+    frame.primary_visibility = tajs::scene::PrimaryVisibility::Raster;
+    ready.ray_scene = RaySceneStatus::Unavailable;
+    EXPECT_FALSE(make_frame_plan(frame, ready).trace_local_shadows);
+    ready.ray_scene = RaySceneStatus::Populated;
+    frame.technique = Technique::Hard;
+    EXPECT_FALSE(make_frame_plan(frame, ready).trace_local_shadows);
+}
+
 TEST(RendererFramePlan, DormantChoicesSurviveRoundTripWithoutRequestingWork) {
     using namespace tajs;
     auto       settings = scene::decode_render_settings(R"({

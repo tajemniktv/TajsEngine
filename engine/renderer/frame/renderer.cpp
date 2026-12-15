@@ -118,6 +118,7 @@ std::uint64_t settings_identity(FramePlan const& plan, bool instrumented) {
             hash *= 1099511628211ULL;
         }
     };
+    mix(plan.trace_local_shadows);
     for (auto const* options : {&plan.requested, &plan.effective}) {
         auto const& o = *options;
         mix(o.technique);
@@ -447,7 +448,6 @@ void complete_render_frame(std::shared_ptr<CompletedRenderFrame> frame, std::sha
     }
     frame->gpu.intervals.resize(stages.size(), frame->gpu.status);
     frame->gpu.milliseconds.resize(stages.size());
-    double gpu_ms = 0;
     for (unsigned index = 0; index < stages.size(); ++index) {
         if (!frame->plan.passes[index].execute) {
             frame->gpu.intervals[index] =
@@ -457,7 +457,6 @@ void complete_render_frame(std::shared_ptr<CompletedRenderFrame> frame, std::sha
         auto const valid = frame->gpu.intervals[index] == diagnostics::Status::Valid;
         frame->timings.available[index] = valid;
         frame->timings.milliseconds[index] = valid ? frame->gpu.milliseconds[index] : 0;
-        gpu_ms += frame->timings.milliseconds[index];
         auto event =
             diagnostics::make_event(diagnostics::EventKind::GpuPass, diagnostics::Category::Render, stages[index].key, frame->integrator);
         event.frame_id = frame->frame_id;
@@ -503,7 +502,7 @@ void complete_render_frame(std::shared_ptr<CompletedRenderFrame> frame, std::sha
     summary.status = frame->status;
     summary.gpu_status = frame->gpu.status;
     summary.cpu_elapsed_ms = diagnostics::milliseconds(summary.begin, summary.end);
-    summary.gpu_elapsed_ms = gpu_ms;
+    summary.gpu_elapsed_ms = frame->scene_gpu_ms().value_or(0.0);
     summary.width = frame->render_width;
     summary.height = frame->render_height;
     summary.sample_begin = frame->path_sample_begin;
@@ -800,6 +799,7 @@ FrameAvailability Renderer::availability(Camera const& camera) const {
     return {.ray_scene = ray_scene,
             .has_instances = scene_.has_instances(),
             .has_local_shadow_views = shadows_.has_local_views(),
+            .has_local_shadow_lights = scene_.has_local_shadow_lights(),
             // Camera-dependent cascades qualify only after prepare_view.
             // Preflight must include the culling variant a camera move can require.
             .directional_shadow_cached = false,
@@ -1276,6 +1276,8 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
     }
     if (plan.integrates_paths())
         recorded->shader_variant = pipelines_.path_shader(plan, instrument_rays);
+    else if (plan.executes(Stage::Lighting))
+        recorded->shader_variant = pipelines_.lighting_shader(plan);
     graphics_.observe_recording([recorded, timestamps = slot.timestamps, counters, receiver, destination = diagnostic_state_,
                                  interrupted = interrupted_](auto const& submission) {
         if (!submission.complete() || submission.error != graphics::SubmissionError::None)
@@ -1405,7 +1407,7 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
         draw_sky(list, centered_inverse_projection);
     }
     if (begin_stage(Stage::Lighting)) {
-        draw_lighting(list, options, slot.constants->GetGPUVirtualAddress(), receiver.get());
+        draw_lighting(list, plan, slot.constants->GetGPUVirtualAddress(), receiver.get());
     }
     if (receiver) {
         receiver->resolve(list);
@@ -1853,8 +1855,9 @@ void Renderer::draw_occlusion(ID3D12GraphicsCommandList& list, XMMATRIX const& p
     Device::transition(list, *targets_.occlusion_.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
 }
 
-void Renderer::draw_lighting(ID3D12GraphicsCommandList& list, FrameOptions const& frame, D3D12_GPU_VIRTUAL_ADDRESS constants,
+void Renderer::draw_lighting(ID3D12GraphicsCommandList& list, FramePlan const& plan, D3D12_GPU_VIRTUAL_ADDRESS constants,
                              DiagnosticBuffer const* receiver) {
+    auto const&    frame = plan.effective;
     bool const     show_probes = frame.output == Output::ProbeDiffuse;
     bool const     fullscreen = frame.software_primary() || frame.visibility_buffer();
     bool const     diffuse = diffuse_inputs(frame) || captures_probe_diffuse(frame);
@@ -1904,17 +1907,16 @@ void Renderer::draw_lighting(ID3D12GraphicsCommandList& list, FrameOptions const
     list.SetGraphicsRootDescriptorTable(4U, srvs_.gpu(ray_nodes_srv));
     list.SetGraphicsRootDescriptorTable(5U, srvs_.gpu(ray_triangles_srv));
     std::array<std::uint32_t, pass_constant_count> const options{
-        frame.ambient_occlusion ? 1U : 0U, traces_shadows(frame.technique) && scene_.has_ray_geometry() ? 1U : 0U,
-        frame.technique == Technique::Hard ? 0U : 1U, maps_shadows(frame.technique) && shadows_.has_local_views() ? 1U : 0U,
-        frame.output == Output::ProbeDiffuse ? 1U : 0U};
+        frame.ambient_occlusion ? 1U : 0U, plan.trace_local_shadows ? 1U : 0U, frame.technique == Technique::Hard ? 0U : 1U,
+        maps_shadows(frame.technique) && shadows_.has_local_views() ? 1U : 0U, frame.output == Output::ProbeDiffuse ? 1U : 0U};
     list.SetGraphicsRoot32BitConstants(2U, pass_constant_count, options.data(), 0U);
-    auto* const raster = pipelines_.lighting_pipeline(frame, false, outputs).Get();
+    auto* const raster = pipelines_.lighting_pipeline(plan, false, outputs).Get();
     if (frame.software_primary()) {
-        list.SetPipelineState(pipelines_.primary_lighting_[outputs].Get());
+        list.SetPipelineState(pipelines_.primary_lighting_.select(plan.trace_local_shadows)[outputs].Get());
         list.DrawInstanced(3U, 1U, 0U, 0U);
         ++lighting_draws_.fullscreen_resolves;
     } else if (frame.visibility_buffer()) {
-        list.SetPipelineState(pipelines_.lighting_pipeline(frame, true, outputs).Get());
+        list.SetPipelineState(pipelines_.lighting_pipeline(plan, true, outputs).Get());
         list.DrawInstanced(3U, 1U, 0U, 0U);
         ++lighting_draws_.fullscreen_resolves;
         if (scene_.has_nontriangles()) {

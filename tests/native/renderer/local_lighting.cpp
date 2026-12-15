@@ -307,7 +307,9 @@ void run(const std::filesystem::path& assets, graphics::ValidationMode validate)
     for (const auto technique : {renderer::Technique::Hard, renderer::Technique::RayTraced}) {
         const auto dark = capture(unlit, technique);
         const auto shadowed = capture(doc, technique);
+        EXPECT_EQ(renderer.frame_plan().trace_local_shadows, technique == renderer::Technique::RayTraced);
         const auto unshadowed = capture(no_shadows, technique);
+        EXPECT_FALSE(renderer.frame_plan().trace_local_shadows);
         require(shadowed > dark * 1.08, "Point and spot lights must contribute HDR radiance.");
         require(unshadowed > shadowed * 1.005, "Disabling local-light shadows should reveal blocked radiance.");
     }
