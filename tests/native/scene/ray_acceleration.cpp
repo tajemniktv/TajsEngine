@@ -297,6 +297,27 @@ TEST(SceneRayAcceleration, EdgeTolerancePreservesFiniteEndpoints) {
     check({{.5F, .5F, -1}, {0, 0, 1}, std::nextafter(1.F, 2.F), 2}, false);
 }
 
+TEST(SceneRayAcceleration, InteriorSlabsPreserveOctantsAndParallelAxes) {
+    auto const      mesh = make_mesh(16);
+    RayAcceleration acceleration;
+    acceleration.set_instances(std::array{RayInstanceInput{build_ray_blas(mesh.vertices, mesh.indices), store(XMMatrixIdentity())}});
+    ASSERT_GT(acceleration.blas_nodes().size(), 1U);
+    for (float x : {-.25F, .25F, -0.F, 0.F, std::numeric_limits<float>::denorm_min()}) {
+        for (float y : {-.125F, .125F}) {
+            for (float z : {-1.F, 1.F}) {
+                RayQuery   ray{{-2.75F - x, -.75F - y, -z}, {x, y, z}, 1.F, 1.F};
+                auto const hit = acceleration.trace_nearest(ray);
+                ASSERT_TRUE(hit);
+                EXPECT_EQ(acceleration.triangle(*hit).source_triangle, 0U);
+                EXPECT_TRUE(acceleration.trace_any(ray));
+                ray.minimum = 0.F;
+                ray.maximum = std::nextafter(1.F, 0.F);
+                EXPECT_FALSE(acceleration.trace_any(ray));
+            }
+        }
+    }
+}
+
 TEST(SceneRayAcceleration, BuildersChooseDistinctSpatialPartitions) {
     auto mesh = make_mesh(12);
     // The outlier dominates surface area on X. Three raised triangles share

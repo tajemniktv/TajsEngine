@@ -1,3 +1,4 @@
+#include "tests/native/renderer/compressed_order.h"
 #include "tests/support/graphics.h"
 #include "tests/support/render_fixture.h"
 
@@ -338,8 +339,10 @@ void check_compressed_tree(graphics::Device& device, PackedRayGeometry const& at
         ASSERT_EQ(count, children.size());
         ASSERT_GE(count, 2U);
         ASSERT_LE(count, 8U);
-        for (unsigned slot = 0; slot < count; ++slot) {
-            auto const& child = binary[children[slot]];
+        auto const order = test::compressed_source_order(nodes, output);
+        for (unsigned index = 0; index < count; ++index) {
+            auto const  slot = order[index];
+            auto const& child = binary[children[index]];
             auto const  low = std::bit_cast<Coordinates>(child.minimum);
             auto const  high = std::bit_cast<Coordinates>(child.maximum);
             for (unsigned axis = 0; axis < 3; ++axis) {
@@ -366,7 +369,7 @@ void check_compressed_tree(graphics::Device& device, PackedRayGeometry const& at
                 EXPECT_EQ(((reference >> 29U) & 3U) + 1U, child.right_or_count & ~ray_bvh_leaf_flag);
             } else {
                 ASSERT_GT(reference, output);
-                ASSERT_NO_FATAL_FAILURE(self(self, children[slot], reference));
+                ASSERT_NO_FATAL_FAILURE(self(self, children[index], reference));
             }
         }
     };

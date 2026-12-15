@@ -646,6 +646,9 @@ FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path
         }
         if (static_cast<Technique>(index) == Technique::RayTraced) {
             create_pipeline(visibility_desc, visibility_pipelines_[index], "Create ray visibility pipeline");
+            auto compressed = visibility_desc;
+            compressed.pixel = material_shader("RayVisibility-compressed8.dxil");
+            create_pipeline(compressed, compressed_ray_visibility_, "Create compressed ray visibility pipeline");
         } else {
             create_geometry(visibility_desc, visibility_pipelines_[index], "Create visibility pipelines");
         }
@@ -728,10 +731,10 @@ FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path
     layer_blend.DestBlend = D3D12_BLEND_INV_SRC_ALPHA;
     layer_blend.SrcBlendAlpha = D3D12_BLEND_ONE;
     layer_blend.DestBlendAlpha = D3D12_BLEND_INV_SRC_ALPHA;
-    create_geometry(layer_desc, view_layer_pipeline_, "Create ordered view-layer pipelines");
+
     auto blended_refraction_desc = layer_desc;
     blended_refraction_desc.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_EQUAL;
-    create_geometry(blended_refraction_desc, blended_refraction_pipeline_, "Create nearest blended refraction pipelines");
+
     auto layer_depth_desc = layer_desc;
     layer_depth_desc.pixel = view_layer_depth_ps;
     layer_depth_desc.NumRenderTargets = 0U;
@@ -746,14 +749,25 @@ FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path
     // Full-coverage refraction represents the nearest boundary of a section. A
     // separate depth copy prevents an arbitrary later back face replacing it.
     // Fractional-alpha shading retains the depth-write-off pipelines above.
-    layer_desc.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;
-    create_geometry(layer_desc, refractive_layer_pipeline_, "Create nearest refractive view-layer pipelines");
+    for (auto* set : {&layers_, &compressed_layers_}) {
+        if (set == &compressed_layers_) {
+            layer_desc.pixel = material_shader("ShadeViewLayer-compressed8.dxil");
+            blended_refraction_desc.pixel = layer_desc.pixel;
+        }
+        create_geometry(layer_desc, set->ordered, "Create ordered view-layer pipelines");
+        create_geometry(blended_refraction_desc, set->blended, "Create nearest blended refraction pipelines");
+        auto refractive = layer_desc;
+        refractive.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;
+        create_geometry(refractive, set->refractive, "Create nearest refractive view-layer pipelines");
+    }
 
     auto primary = desc;
     primary.vertex = preview_vs;
     primary.InputLayout = {};
     primary.DepthStencilState.DepthEnable = FALSE;
     primary.DSVFormat = DXGI_FORMAT_UNKNOWN;
+    primary.pixel = material_shader("ShadePrimary-compressed8.dxil");
+    create_pipeline(primary, compressed_primary_lighting_, "Create compressed primary lighting resolve");
     lighting_set(primary, primary_lighting_, "ShadePrimaryScreenDiffuse.dxil", false, nullptr, "ShadePrimary.dxil");
     lighting_set(primary, visibility_lighting_, "ShadeVisibilityScreenDiffuse.dxil", false, &receiver_visibility_lighting_,
                  "ShadeVisibility.dxil");
@@ -774,6 +788,8 @@ FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path
     primary.RTVFormats[0] = visibility_format;
     create_pipeline(primary, primary_visibility_pipeline_, "Create primary visibility pipeline");
     create_receiver(primary, receiver_primary_visibility_pipeline_, "PrimaryVisibility.dxil", false);
+    primary.pixel = material_shader("PrimaryVisibility-compressed8.dxil");
+    create_pipeline(primary, compressed_primary_visibility_, "Create compressed primary visibility pipeline");
 
     desc.pixel = material_ps;
     create_geometry(desc, material_pipeline_, "Create material preview pipelines");
@@ -793,6 +809,8 @@ FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path
     create_pipeline(desc, occlusion_pipeline_, "Create ambient occlusion pipeline");
     desc.pixel = ray_ao_ps;
     create_pipeline(desc, ray_ao_pipeline_, "Create ray-traced AO pipeline");
+    desc.pixel = material_shader("RayAmbientOcclusion-compressed8.dxil");
+    create_pipeline(desc, compressed_ao_, "Create compressed ray AO pipeline");
     desc.pixel = sky_ps;
     desc.RTVFormats[0] = lighting_format;
     create_pipeline(desc, sky_pipeline_, "Create HDR sky pipeline");
@@ -849,6 +867,8 @@ FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path
     create_pipeline(desc, screen_then_rays_reflections_pipeline_, "Create screen then ray reflection pipeline");
     desc.pixel = ray_reflections_ps;
     create_pipeline(desc, ray_reflections_pipeline_, "Create software ray reflection pipeline");
+    desc.pixel = material_shader("RayTracedReflections-compressed8.dxil");
+    create_pipeline(desc, compressed_reflections_, "Create compressed ray reflection pipeline");
     secondary(secondary_screen_then_rays_, "ScreenThenRaysReflections-secondary.dxil");
     secondary(secondary_rays_, "RayTracedReflections-secondary.dxil");
     desc.pixel = material_shader("ScreenThenRaysReflectionsCounters.dxil");
@@ -884,7 +904,7 @@ FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path
 }
 
 FramePipelines::Pipeline& FramePipelines::path_pipeline(FramePlan const& plan, bool instrumented) {
-    auto& paths = plan.effective.ray_build.traversal == scene::RayTraversalMethod::Compressed8 ? compressed_paths_ : generic_paths_;
+    auto& paths = compressed_walk(plan.effective) ? compressed_paths_ : generic_paths_;
     if (plan.effective.light_trial == AnalyticLightTrial::WorldAllHits ||
         plan.effective.light_trial == AnalyticLightTrial::UniformAllHits) {
         return paths.light_trial[instrumented ? 1U : 0U];
@@ -895,7 +915,7 @@ FramePipelines::Pipeline& FramePipelines::path_pipeline(FramePlan const& plan, b
 
 FramePipelines::Pipeline& FramePipelines::local_mask_pipeline(FramePlan const& plan) {
     auto& masks = plan.effective.visibility_buffer() ? visibility_local_masks_ : raster_local_masks_;
-    return masks[plan.effective.ray_build.traversal == scene::RayTraversalMethod::Compressed8 ? 1U : 0U];
+    return masks[compressed_walk(plan.effective) ? 1U : 0U];
 }
 
 FramePipelines::Pipeline& FramePipelines::lighting_pipeline(FramePlan const& plan, bool visibility, unsigned mask) {
@@ -907,9 +927,15 @@ FramePipelines::Pipeline& FramePipelines::lighting_pipeline(FramePlan const& pla
     return (visibility ? visibility_lighting_ : raster_lighting_).select(plan.inline_local_shadows())[mask];
 }
 
+FramePipelines::Pipeline& FramePipelines::primary_lighting_pipeline(FramePlan const& plan, unsigned mask) {
+    if (mask == 0 && plan.inline_local_shadows() && compressed_walk(plan.effective))
+        return compressed_primary_lighting_;
+    return primary_lighting_.select(plan.inline_local_shadows())[mask];
+}
+
 std::string FramePipelines::lighting_shader(FramePlan const& plan) {
     auto const mask = frame_layout::receiver_outputs(plan.effective);
-    auto&      pipeline = plan.effective.software_primary() ? primary_lighting_.select(plan.inline_local_shadows())[mask]
+    auto&      pipeline = plan.effective.software_primary() ? primary_lighting_pipeline(plan, mask)
                                                             : lighting_pipeline(plan, plan.effective.visibility_buffer(), mask);
     return entries_.at(std::addressof(pipeline)).recipe.pixel.filename().string();
 }
@@ -1010,7 +1036,7 @@ PipelinePreparation FramePipelines::prepare(FramePlan const& plan, NonTriangleTo
     if (plan.pass(Stage::Visibility).required && frame.technique != Technique::Off)
         add(visibility_pipeline(frame));
     if (plan.pass(Stage::Occlusion).required) {
-        add(frame.ray_ambient_occlusion ? ray_ao_pipeline_ : occlusion_pipeline_);
+        add(occlusion_pipeline(frame));
     } else if ((plan.uses_probes || frame.uses_screen_diffuse()) && plan.requested.ambient_occlusion &&
                plan.pass(Stage::Lighting).required) {
         // Admission can fail during recording. Warm the AO provider the
@@ -1020,7 +1046,7 @@ PipelinePreparation FramePipelines::prepare(FramePlan const& plan, NonTriangleTo
         denied.probe_grid_valid = false;
         auto const fallback = make_frame_plan(plan.requested, denied);
         if (fallback.executes(Stage::Occlusion)) {
-            add(fallback.effective.ray_ambient_occlusion ? ray_ao_pipeline_ : occlusion_pipeline_);
+            add(occlusion_pipeline(fallback.effective));
         }
     }
     if (plan.pass(Stage::Probes).required) {
@@ -1050,7 +1076,7 @@ PipelinePreparation FramePipelines::prepare(FramePlan const& plan, NonTriangleTo
                 continue;
             }
             if (frame.software_primary()) {
-                add(primary_lighting_.select(plan.inline_local_shadows())[mask]);
+                add(primary_lighting_pipeline(plan, mask));
             } else {
                 if (frame.visibility_buffer()) {
                     add(lighting_pipeline(plan, true, mask));
@@ -1070,11 +1096,7 @@ PipelinePreparation FramePipelines::prepare(FramePlan const& plan, NonTriangleTo
         if (frame.secondary.active() && scene::traces_specular(frame.specular_indirect)) {
             add(frame.specular_indirect == scene::SpecularIndirect::RayTraced ? secondary_rays_ : secondary_screen_then_rays_);
         }
-        add(frame.specular_indirect == scene::SpecularIndirect::RayTraced
-                ? (reflection_counters ? ray_reflection_counters_ : ray_reflections_pipeline_)
-            : frame.specular_indirect == scene::SpecularIndirect::ScreenThenRays
-                ? (reflection_counters ? screen_then_rays_reflection_counters_ : screen_then_rays_reflections_pipeline_)
-                : reflections_pipeline_);
+        add(reflection_pipeline(frame, reflection_counters));
     }
     if (plan.pass(Stage::Materials).required) {
         if (frame.visibility_buffer())
@@ -1092,12 +1114,13 @@ PipelinePreparation FramePipelines::prepare(FramePlan const& plan, NonTriangleTo
     if (plan.pass(Stage::Composition).required)
         add(frame_layout::diffuse_inputs(frame) ? screen_diffuse_composition_pipeline_ : composition_pipeline_);
     if (plan.pass(Stage::ViewLayers).required) {
-        add(view_layer_pipeline_);
+        auto& layers = layer_kernels(frame);
+        add(layers.ordered);
         if (refractive)
-            add(refractive_layer_pipeline_);
+            add(layers.refractive);
         if (blended) {
             add(blended_refraction_depth_pipeline_);
-            add(blended_refraction_pipeline_);
+            add(layers.blended);
         }
     }
     if (plan.pass(Stage::Reconstruction).required)

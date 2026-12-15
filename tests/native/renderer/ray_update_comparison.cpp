@@ -308,8 +308,12 @@ TEST(RendererGpuBvhGpu, CompressedRefitMatchesFreshBuildAcrossPoses) {
         bool      gpu;
     };
     constexpr std::array variants{
-        Variant{Traversal::Compressed8, Mode::Rebuild, false},          Variant{Traversal::Binary, Mode::Rebuild, true},
-        Variant{Traversal::Compressed8, Mode::Rebuild, true},           Variant{Traversal::Compressed8, Mode::Refit, true},
+        Variant{Traversal::Compressed8, Mode::Rebuild, false},
+        Variant{Traversal::Compressed8, Mode::Refit, false},
+        Variant{Traversal::Compressed8, Mode::SplitDeformations, false},
+        Variant{Traversal::Binary, Mode::Rebuild, true},
+        Variant{Traversal::Compressed8, Mode::Rebuild, true},
+        Variant{Traversal::Compressed8, Mode::Refit, true},
         Variant{Traversal::Compressed8, Mode::SplitDeformations, true},
     };
     std::array<Mesh, 4> poses;
@@ -370,12 +374,19 @@ TEST(RendererGpuBvhGpu, CompressedRefitMatchesFreshBuildAcrossPoses) {
             EXPECT_EQ(animated->triangles, 2U * side * side);
             EXPECT_EQ(animated->traversal, variant.traversal);
             EXPECT_EQ(animated->gpu_built, variant.gpu);
-            EXPECT_EQ(animated->gpu_refitted, reused);
+            EXPECT_EQ(animated->gpu_refitted, variant.gpu && reused);
             EXPECT_EQ(animated->fallback, RayMeshFallback::None);
-            EXPECT_EQ(update.ray_gpu_refit_meshes != 0U, reused);
+            EXPECT_EQ(update.ray_gpu_refit_meshes != 0U, variant.gpu && reused);
             EXPECT_EQ(update.ray_blas_refits != 0U, reused);
             EXPECT_EQ(update.ray_gpu_topology_bytes != 0U, variant.gpu && !reused);
-            EXPECT_EQ(update.ray_node_upload_bytes, variant.gpu ? 0U : update.ray_atlas_node_bytes);
+            if (!variant.gpu && variant.mode == Mode::SplitDeformations && f != 0) {
+                EXPECT_FALSE(update.ray_static_atlas_uploaded);
+                EXPECT_TRUE(update.ray_deformed_atlas_uploaded);
+                EXPECT_GT(update.ray_node_upload_bytes, 0U);
+                EXPECT_LT(update.ray_node_upload_bytes, update.ray_atlas_node_bytes);
+            } else {
+                EXPECT_EQ(update.ray_node_upload_bytes, variant.gpu ? 0U : update.ray_atlas_node_bytes);
+            }
             if (variant.gpu && variant.traversal == Traversal::Compressed8) {
                 EXPECT_GT(update.ray_gpu_scratch_bytes, 0U);
                 EXPECT_GT(update.ray_gpu_dispatches, 0U);

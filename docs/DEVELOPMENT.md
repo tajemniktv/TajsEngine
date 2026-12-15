@@ -406,15 +406,23 @@ using timings. This isolates layout and topology effects. The separate
 full-scene comparison includes material evaluation and frame costs.
 
 The native layout trials retain the original compressed tree and leaf
-membership. Fixed order drops the nearest-child search. XOR reverses
-axis bits according to ray direction. Direction also assigns child slots
-spatially at pack time. Batch visits intersected leaves before descending
+membership. Native96 restores binary slot order for the historical
+nearest-child control. Direction uses the engine's spatial slots. Fixed
+order drops the nearest-child search. XOR reverses
+axis bits according to ray direction. Batch visits intersected leaves before descending
 into inner nodes. Both combines direction and batching. Compare native80
 against native96 with both enabled to include compact link decoding.
 The compact arm reorders sibling groups and triangle spans and reports
 its conversion cost separately.
 
-The queue arm runs the same combined walk with 128 persistent groups.
+Compare the Tiny80 scheduling variants against Tiny80 octant. Tile maps
+groups to 8×8 neighborhoods of the replay stream. Bin sorts blocks of 256
+directions into octants in shared memory. Persistent uses a global counter.
+Refill claims new rays for individual completed lanes after a node visit.
+Steal starts each group on its own queue and probes the other queues in
+turn. These are compute replays. Pixel shaders have hardware scheduling.
+
+The native queue arm runs the combined walk with 128 persistent groups.
 Waves claim adjacent ray indices with one atomic operation. Its interval
 includes queue reset and the UAV barrier. The comparison needs wave
 intrinsics. Check primary, diffuse and bounded shadow results separately.

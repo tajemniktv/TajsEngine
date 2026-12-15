@@ -356,13 +356,38 @@ void BuildCompressedBvh(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
         output_nodes[job.x] = root;
     }
 
+    // Match spatial_slots in the CPU encoder. Only lane zero of this
+    // group writes these eight slots, after the last group barrier.
+    uint permutation[8] = {0, 1, 2, 3, 4, 5, 6, 7};
+    uint remaining = (1u << job.w) - 1u;
+    [loop] for (uint dst = 0u; dst < job.w; ++dst)
+    {
+        int best = 2000;
+        uint winner = 0u;
+        [loop] for (uint bits = remaining; bits != 0u; bits &= bits - 1u)
+        {
+            const uint i = uint(firstbitlow(bits));
+            const int3 center = int3(group_lower[lane + i] + group_upper[lane + i]);
+            const int score = ((dst & 4u) != 0u ? -center.x : center.x)
+                    + ((dst & 2u) != 0u ? -center.y : center.y)
+                    + ((dst & 1u) != 0u ? -center.z : center.z);
+            if (score < best)
+            {
+                best = score;
+                winner = i;
+            }
+        }
+        remaining &= ~(1u << winner);
+        // Keep source cells intact until all winners have been selected.
+        permutation[dst] = winner;
+    }
     uint3 low0 = 0u, low1 = 0u, high0 = 0u, high1 = 0u;
     [unroll] for (uint i = 0u; i < 4u; ++i)
     {
-        low0 |= group_lower[lane + i] << (8u * i);
-        low1 |= group_lower[lane + i + 4u] << (8u * i);
-        high0 |= group_upper[lane + i] << (8u * i);
-        high1 |= group_upper[lane + i + 4u] << (8u * i);
+        low0 |= group_lower[lane + permutation[i]] << (8u * i);
+        low1 |= group_lower[lane + permutation[i + 4u]] << (8u * i);
+        high0 |= group_upper[lane + permutation[i]] << (8u * i);
+        high1 |= group_upper[lane + permutation[i + 4u]] << (8u * i);
     }
     RayBvhNode a, b, links;
     a.minimum = low;
@@ -373,10 +398,10 @@ void BuildCompressedBvh(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
     b.left_or_first = high1.y;
     b.maximum = asfloat(uint3(low0.z, low1.z, high0.z));
     b.right_or_count = high1.z;
-    links.minimum = asfloat(uint3(slots[lane], slots[lane + 1u], slots[lane + 2u]));
-    links.left_or_first = slots[lane + 3u];
-    links.maximum = asfloat(uint3(slots[lane + 4u], slots[lane + 5u], slots[lane + 6u]));
-    links.right_or_count = slots[lane + 7u];
+    links.minimum = asfloat(uint3(slots[lane + permutation[0u]], slots[lane + permutation[1u]], slots[lane + permutation[2u]]));
+    links.left_or_first = slots[lane + permutation[3u]];
+    links.maximum = asfloat(uint3(slots[lane + permutation[4u]], slots[lane + permutation[5u]], slots[lane + permutation[6u]]));
+    links.right_or_count = slots[lane + permutation[7u]];
     output_nodes[job.y] = a;
     output_nodes[job.y + 1u] = b;
     output_nodes[job.y + 2u] = links;

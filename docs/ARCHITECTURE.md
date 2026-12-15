@@ -1105,11 +1105,15 @@ the outgoing side of the geometric plane and stop short of finite emitters.
 The offset accounts for world-space precision. Reconstructed receivers use
 a sampling-scale floor and path hits include error from distance traveled.
 
-Compressed traversal intersects two groups of four child boxes at a time,
-then follows the nearest candidate before the other surviving siblings.
-For path transport the renderer selects a dedicated compressed shader
-from the effective mesh layout. It still handles binary fallback meshes.
-Other passes can consume either representation through the shared query code.
+Compressed traversal intersects two groups of four child boxes at a time.
+The ray signs select near and far byte planes before decoding. Parallel axes
+retain a separate conservative slab test. Traversal consumes the hit mask in
+octant order and tests each leaf against the current distance limit.
+
+Path transport, local shadow masks, ray AO, software reflections and selected
+direct shading passes have specialized Compressed8 shaders. Pipeline preparation
+and recording select them from the effective frame layout and required outputs. Binary fallback
+meshes remain valid. Other permutations use the same shared ray query code.
 
 Rigid movement refits changed TLAS branches. A nonzero **Instance rebuild
 threshold** permits a fresh build when the estimated cost rises by the given
@@ -1131,11 +1135,15 @@ Both preserve leaf order on a compatible refit and insert UAV barriers
 between dependent dispatches. Atlases beyond the 32-bit byte-address range
 use CPU nodes. Stackless and Wide4 use CPU packing.
 
-Compressed8 uses the CPU partition order for every builder. The CPU describes
+Compressed8 preserves the same triangle stream for every builder. The CPU describes
 the child links and leaf ranges. Compute groups reduce bounds from the current
 triangles, quantize outward and publish the compact nodes from leaves to root.
-Compatible pose refits can retain the uploaded topology. A topology, eligibility
-or root mapping change requires a fresh layout. The capture report identifies
+Both encoders assign child slots by quantized center and octant, keeping bounds
+and references together. A ray permutes its pending mask by direction signs.
+Slot order can change on refit. Source triangle identity and closest-hit ties
+remain independent of visit order. Compatible pose refits can retain the
+uploaded topology. A change to topology, eligibility or root mapping requires
+a fresh layout. The capture report identifies
 the actual layout and build path of each bound mesh, including binary fallbacks.
 
 For one compatible, same-capacity rigid mesh replacement, the GPU can

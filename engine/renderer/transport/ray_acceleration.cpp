@@ -391,6 +391,13 @@ RayQuery local_ray(RayQuery const& world, XMFLOAT4X4 const& inverse) {
 constexpr float barycentric_tolerance = 1.e-6F;
 constexpr float slab_margin = 2.F * barycentric_tolerance;
 
+inline bool overlaps_slabs(float minimum, float maximum, float& entry) {
+    if (std::isfinite(entry)) {
+        entry = std::max(minimum, entry - std::abs(entry) * slab_margin);
+    }
+    return entry <= maximum + std::abs(maximum) * slab_margin;
+}
+
 bool intersect_bounds(RayQuery const& ray, RayBvhNode const& node, float maximum, float& entry) {
     std::array const origins{ray.origin.x, ray.origin.y, ray.origin.z};
     std::array const directions{ray.direction.x, ray.direction.y, ray.direction.z};
@@ -410,10 +417,41 @@ bool intersect_bounds(RayQuery const& ray, RayBvhNode const& node, float maximum
         entry = std::max(entry, std::min(a, b));
         maximum = std::min(maximum, std::max(a, b));
     }
-    if (std::isfinite(entry)) {
-        entry = std::max(ray.minimum, entry - std::abs(entry) * slab_margin);
+    return overlaps_slabs(ray.minimum, maximum, entry);
+}
+
+// Compute once per coordinate space. Parallel axes need the conservative
+// edge test above. Divide directly for extreme directions to avoid
+// overflow or subnormal reciprocals.
+struct SlabRay {
+    RayQuery const& ray;
+    XMVECTOR        origin;
+    XMVECTOR        inverse;
+    bool            regular;
+
+    explicit SlabRay(RayQuery const& query) : ray(query), origin(XMLoadFloat3(&query.origin)) {
+        auto const     direction = XMVectorSetW(XMLoadFloat3(&query.direction), 1.F);
+        auto const     magnitude = XMVectorAbs(direction);
+        constexpr auto smallest = std::numeric_limits<float>::min();
+        regular = XMVector3GreaterOrEqual(magnitude, XMVectorReplicate(smallest)) &&
+                  XMVector3LessOrEqual(magnitude, XMVectorReplicate(1.F / smallest));
+        inverse = regular ? XMVectorReciprocal(direction) : XMVectorZero();
     }
-    return entry <= maximum + std::abs(maximum) * slab_margin;
+};
+
+inline bool intersect_bounds(SlabRay const& prepared, RayBvhNode const& node, float maximum, float& entry) {
+    auto const& ray = prepared.ray;
+    if (!prepared.regular)
+        return intersect_bounds(ray, node, maximum, entry);
+    auto const low = XMLoadFloat3(&node.minimum);
+    auto const high = XMLoadFloat3(&node.maximum);
+    auto const a = XMVectorMultiply(XMVectorSubtract(low, prepared.origin), prepared.inverse);
+    auto const b = XMVectorMultiply(XMVectorSubtract(high, prepared.origin), prepared.inverse);
+    auto const near_t = XMVectorMin(a, b);
+    auto const far_t = XMVectorMax(a, b);
+    entry = std::max(std::max(ray.minimum, XMVectorGetX(near_t)), std::max(XMVectorGetY(near_t), XMVectorGetZ(near_t)));
+    maximum = std::min(std::min(maximum, XMVectorGetX(far_t)), std::min(XMVectorGetY(far_t), XMVectorGetZ(far_t)));
+    return overlaps_slabs(ray.minimum, maximum, entry);
 }
 
 bool intersect_triangle(RayQuery const& ray, RayGeometryTriangle const& triangle, float const maximum, float& distance,
@@ -453,6 +491,10 @@ bool walk(std::span<RayBvhNode const> const nodes, std::uint32_t root, RayQuery 
     if (!intersect_bounds(ray, nodes[root], maximum, entry)) {
         return false;
     }
+    if (leaf(nodes[root])) {
+        return visit_leaf(nodes[root].left_or_first, nodes[root].right_or_count & ~ray_bvh_leaf_flag);
+    }
+    SlabRay const                         prepared(ray);
     std::array<Work, max_tree_depth + 1U> stack{};
     std::size_t                           pending = 1U;
     stack[0U] = {root, entry};
@@ -472,8 +514,9 @@ bool walk(std::span<RayBvhNode const> const nodes, std::uint32_t root, RayQuery 
         auto const right = node.right_or_count;
         float      left_entry = 0.0F;
         float      right_entry = 0.0F;
-        bool const intersects_left = intersect_bounds(ray, nodes[left], maximum, left_entry);
-        if (bool const intersects_right = intersect_bounds(ray, nodes[right], maximum, right_entry); intersects_left && intersects_right) {
+        bool const intersects_left = intersect_bounds(prepared, nodes[left], maximum, left_entry);
+        if (bool const intersects_right = intersect_bounds(prepared, nodes[right], maximum, right_entry);
+            intersects_left && intersects_right) {
             bool const first_left = left_entry <= right_entry;
             stack[pending++] = first_left ? Work{right, right_entry} : Work{left, left_entry};
             stack[pending++] = first_left ? Work{left, left_entry} : Work{right, right_entry};

@@ -489,14 +489,15 @@ float4 ray_plane(uint word)
 // Each component covers one child. Compare in the same precision and
 // coordinate system as the enclosing scalar boxes to preserve slab ties.
 uint ray_packet(RaySegment ray, RayCompressedBounds box, uint3 lower, uint3 upper,
-        float maximum, uint start, inout float nearest, inout uint selected)
+        float maximum, uint start, uint order)
 {
     float4 entry = ray.minimum;
     float4 exit_t = maximum;
     [unroll] for (uint axis = 0u; axis < 3u; ++axis)
     {
-        precise float4 lo = box.origin[axis] + ray_plane(lower[axis]) * box.scale[axis];
-        precise float4 hi = box.origin[axis] + ray_plane(upper[axis]) * box.scale[axis];
+        const bool reverse_axis = ray.direction[axis] < 0.0;
+        precise float4 lo = box.origin[axis] + ray_plane(reverse_axis ? upper[axis] : lower[axis]) * box.scale[axis];
+        precise float4 hi = box.origin[axis] + ray_plane(reverse_axis ? lower[axis] : upper[axis]) * box.scale[axis];
         const float origin = ray.origin[axis];
         if (ray.direction[axis] == 0.0)
         {
@@ -508,33 +509,22 @@ uint ray_packet(RaySegment ray, RayCompressedBounds box, uint3 lower, uint3 uppe
             const float4 high = hi - origin;
             const float4 a = select(low == 0.0, 0.0, low * ray.inverse_direction[axis]);
             const float4 b = select(high == 0.0, 0.0, high * ray.inverse_direction[axis]);
-            entry = max(entry, min(a, b));
-            exit_t = min(exit_t, max(a, b));
+            entry = max(entry, a);
+            exit_t = min(exit_t, b);
         }
     }
     const uint4 slot = start + uint4(0u, 1u, 2u, 3u);
     const bool4 accepted = ray_overlaps_slabs(entry, exit_t) & (slot < box.count);
-    const uint4 masks = select(accepted, 1u << slot, 0u);
-    float4 distance = select(accepted, entry, 3.402823466e38);
-    const float minimum = min(min(distance.x, distance.y), min(distance.z, distance.w));
-    const uint4 chosen = select(distance == minimum, masks, 0u);
-    uint best = chosen.x | chosen.y | chosen.z | chosen.w;
-    if (best != 0u && (minimum < nearest || selected == 8u))
-    {
-        nearest = minimum;
-        selected = uint(firstbitlow(best));
-    }
+    const uint4 masks = select(accepted, 1u << (slot ^ order), 0u);
     return masks.x | masks.y | masks.z | masks.w;
 }
 
-public uint ray_compressed_mask(RaySegment ray, uint base, uint geometry_layout, float maximum, out uint selected)
+public uint ray_compressed_mask(RaySegment ray, uint base, uint geometry_layout, float maximum, uint order)
 {
     const RayCompressedBounds bounds = ray_compressed_bounds(base, geometry_layout);
     ray_counter_add(2u, bounds.count);
-    selected = 8u;
-    float nearest = maximum;
-    uint mask = ray_packet(ray, bounds, bounds.low0, bounds.high0, maximum, 0u, nearest, selected);
-    mask |= ray_packet(ray, bounds, bounds.low1, bounds.high1, maximum, 4u, nearest, selected);
+    uint mask = ray_packet(ray, bounds, bounds.low0, bounds.high0, maximum, 0u, order);
+    mask |= ray_packet(ray, bounds, bounds.low1, bounds.high1, maximum, 4u, order);
     return mask;
 }
 
@@ -564,14 +554,14 @@ bool ray_walk_alternate(RaySegment ray, uint root_index, RayBvhNode root, uint i
         inout RayCandidate candidate)
 {
 #if defined(TAJS_COMPRESSED8_PATH)
-    // The compressed pipeline only receives packed groups or ordinary binary
-    // fallbacks. Binary roots bypass this function in both query paths.
+    // Binary fallback roots bypass this dispatcher.
     const bool stackless = false;
     const bool compressed = true;
 #else
     const bool stackless = root.right_or_count == 0u;
     const bool compressed = root.right_or_count == 8u;
 #endif
+    const uint order = (uint(ray.direction.x < 0) << 2u) | (uint(ray.direction.y < 0) << 1u) | uint(ray.direction.z < 0);
     const uint first_or_end = root.left_or_first & ~ray_alternate_root;
     uint cursor = root_index + 1u;
     // At least two binary levels per descent, one pending mask per level. At depth
@@ -610,7 +600,7 @@ bool ray_walk_alternate(RaySegment ray, uint root_index, RayBvhNode root, uint i
             {
                 if (compressed)
                 {
-                    group.y = ray_compressed_mask(ray, group.x, geometry_layout, candidate.distance, slot);
+                    group.y = ray_compressed_mask(ray, group.x, geometry_layout, candidate.distance, order);
                 }
                 else
                 {
@@ -631,8 +621,8 @@ bool ray_walk_alternate(RaySegment ray, uint root_index, RayBvhNode root, uint i
                     }
                 }
             }
-            // Visit the nearest child first. Later siblings retain their
-            // original mask, and leaf tests use the current closest distance.
+            // Compressed masks are already in ray-octant order. Wide4
+            // still chooses its nearest child on the initial descent.
             if (group.y == 0u)
             {
                 if (pending == 0u)
@@ -640,6 +630,10 @@ bool ray_walk_alternate(RaySegment ray, uint root_index, RayBvhNode root, uint i
                     break;
                 }
                 group = groups[--pending];
+                slot = uint(firstbitlow(group.y));
+            }
+            else if (compressed)
+            {
                 slot = uint(firstbitlow(group.y));
             }
             group.y &= ~(1u << slot);
@@ -650,7 +644,7 @@ bool ray_walk_alternate(RaySegment ray, uint root_index, RayBvhNode root, uint i
             }
             if (compressed)
             {
-                node = ray_compressed_child(group.x, slot, geometry_layout);
+                node = ray_compressed_child(group.x, slot ^ order, geometry_layout);
             }
             else
             {

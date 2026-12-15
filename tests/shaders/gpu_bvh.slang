@@ -35,11 +35,11 @@ void ValidateGpuBvh(uint3 id : SV_DispatchThreadID)
         if (compressed)
         {
             uint2 group = groups[--pending];
-            uint slot = uint(firstbitlow(group.y));
             if (group.y == 0u)
-                group.y = ray_compressed_mask(ray, group.x, 0u, maximum, slot);
+                group.y = ray_compressed_mask(ray, group.x, 0u, maximum, 0u);
             if (group.y == 0u) continue;
-            group.y &= ~(1u << slot);
+            const uint slot = uint(firstbitlow(group.y));
+            group.y &= group.y - 1u;
             if (group.y != 0u) groups[pending++] = group;
             node = ray_compressed_child(group.x, slot, 0u);
             if ((node.right_or_count & 0x80000000u) == 0u)

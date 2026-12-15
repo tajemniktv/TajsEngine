@@ -1,3 +1,4 @@
+#include "tests/native/renderer/compressed_order.h"
 #include "tests/support/graphics.h"
 #include "engine/graphics/descriptors/descriptor_heap.h"
 #include "engine/graphics/diagnostics/gpu_timestamps.h"
@@ -30,11 +31,15 @@ using test::require;
 using Microsoft::WRL::ComPtr;
 using Clock = std::chrono::steady_clock;
 using Bytes = std::span<std::byte const>;
-using Names = std::array<char const*, 12>;
-constexpr Names    layouts{"binary",         "native96",      "tiny96",        "tiny80",         "tiny80_octant", "native96_direction",
-                           "native96_batch", "native96_both", "native80_both", "native96_fixed", "native96_xor",  "native96_queue"};
-constexpr Names    kernels{"Binary", "Native", "Native",  "Tiny",  "Octant",    "Direction",
-                           "Batch",  "Both",   "Compact", "Fixed", "Direction", "Queue"};
+using Names = std::array<char const*, 17>;
+constexpr Names    layouts{"binary",         "native96",      "tiny96",
+                           "tiny80",         "tiny80_octant", "native96_direction",
+                           "native96_batch", "native96_both", "native80_both",
+                           "native96_fixed", "native96_xor",  "native96_queue",
+                           "tiny80_tile",    "tiny80_bin",    "tiny80_persistent",
+                           "tiny80_steal",   "tiny80_refill"};
+constexpr Names    kernels{"Binary", "Native",    "Native", "Tiny", "Octant", "Direction",  "Batch", "Both",  "Compact",
+                           "Fixed",  "Direction", "Queue",  "Tile", "Bin",    "Persistent", "Steal", "Refill"};
 constexpr unsigned variants = layouts.size(), warmups = 5, repetitions = 15, side = 192;
 constexpr unsigned n = side * side, miss = 0xffffffffU;
 static_assert(n % 1024 == 0);
@@ -82,38 +87,19 @@ struct NativeGroup {
 };
 static_assert(sizeof(TinyNode) == 80 && sizeof(NativeGroup) == 96);
 
-// Permute only occupied slots. Keep the native count, planes, absolute
-// links and DFS group order. Give low slots to the negative octant.
-std::vector<RayBvhNode> directional(std::span<RayBvhNode const> nodes) {
+// Undo production spatial assignment for the original-order control.
+std::vector<RayBvhNode> binary_slots(std::span<RayBvhNode const> nodes) {
     std::vector<RayBvhNode> result(nodes.begin(), nodes.end());
     require(nodes.size() % 3 == 1, "Expected a single native C8 tree");
-    for (std::size_t base = 1; base < nodes.size(); base += 3) {
+    for (unsigned base = 1; base < nodes.size(); base += 3) {
         NativeGroup src;
         std::memcpy(&src, nodes.data() + base, sizeof(src));
         NativeGroup dst = src;
-        unsigned    count = src.header >> 24;
-        require(count <= 8, "Invalid C8 count");
-        unsigned remaining = (1U << count) - 1;
-        for (unsigned slot = 0; slot < count; ++slot) {
-            int      best = 2000;
-            unsigned winner = 0;
-            for (unsigned j = 0; j < count; ++j) {
-                if (!(remaining & (1U << j)))
-                    continue;
-                int score = 0;
-                for (unsigned axis = 0; axis < 3; ++axis) {
-                    int center = src.planes[axis * 2][j] + src.planes[axis * 2 + 1][j];
-                    score += (slot & (4U >> axis)) ? -center : center;
-                }
-                if (score < best) {
-                    best = score;
-                    winner = j;
-                }
-            }
-            remaining &= ~(1U << winner);
+        auto const  order = test::compressed_source_order(nodes, base);
+        for (unsigned slot = 0; slot < 8; ++slot) {
             for (unsigned k = 0; k < 6; ++k)
-                dst.planes[k][slot] = src.planes[k][winner];
-            dst.links[slot] = src.links[winner];
+                dst.planes[k][slot] = src.planes[k][order[slot]];
+            dst.links[slot] = src.links[order[slot]];
         }
         std::memcpy(result.data() + base, &dst, sizeof(dst));
     }
@@ -301,7 +287,10 @@ struct Result {
     unsigned                     failures = 0;
 };
 
-// Equal dispatch sizes, rotating trial order, no readback or upload inside a GPU interval.
+// Equal ray counts, rotating trial order, no readback or upload inside a GPU interval.
+// Steal owns one atomic cursor per persistent group. Keep in sync with ValidateLayoutReset.
+constexpr unsigned workers = 128;
+static_assert(side == 192 && n % (workers * 32) == 0 && n % 256 == 0);
 Result replay(graphics::Device& device, ID3D12RootSignature& root, std::array<Pipeline, variants> const& pipelines,
               std::span<Query const> queries, std::string_view label, bool shadow, bool alpha, bool measure) {
     constexpr auto           state = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
@@ -315,8 +304,9 @@ Result replay(graphics::Device& device, ID3D12RootSignature& root, std::array<Pi
     view.Format = DXGI_FORMAT_R32G32B32A32_UINT;
     view.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
     device.native().CreateUnorderedAccessView(output.Get(), nullptr, &view, heap.cpu(0));
-    auto counter = graphics::create_buffer(device.native(), 4, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON, L"Ray queue",
-                                           graphics::MemorySubsystem::General, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+    auto counter =
+        graphics::create_buffer(device.native(), workers * sizeof(unsigned), D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON,
+                                L"Ray queue", graphics::MemorySubsystem::General, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
     graphics::GpuTimestamps timer(device, 2U * repetitions * variants - 1U);
     auto const              reset = test::compute_pipeline(device, root, test::shader_assets() / "ValidateLayoutReset.dxil");
     auto&                   list = device.begin();
@@ -342,14 +332,15 @@ Result replay(graphics::Device& device, ID3D12RootSignature& root, std::array<Pi
             list.SetComputeRoot32BitConstants(4, 4, constants, 0);
             if (round >= warmups)
                 timer.stamp(list, slot++);
-            if (std::string_view(kernels[v]) == "Queue") {
+            std::string_view const kernel = kernels[v];
+            if (kernel == "Queue" || kernel == "Persistent" || kernel == "Steal" || kernel == "Refill") {
                 list.SetPipelineState(reset.Get());
                 list.Dispatch(1, 1, 1);
                 list.ResourceBarrier(1, &barrier);
                 list.SetPipelineState(p.shader.Get());
-                list.Dispatch(128, 1, 1);
+                list.Dispatch(workers, 1, 1);
             } else
-                list.Dispatch(n / 64U, 1, 1);
+                list.Dispatch(n / (kernel == "Bin" ? 256U : 64U), 1, 1);
             if (round >= warmups)
                 timer.stamp(list, slot++);
             list.ResourceBarrier(1, &barrier);
@@ -550,32 +541,44 @@ TEST(RendererRayLayoutHardware, GodotBallControl) {
         ordered[i] = source.at(f.order[i]);
     std::cout << "CPU triangle reorder ms for both streams " << elapsed(start) << '\n';
     start = Clock::now();
-    auto const reordered = directional(packed.nodes);
-    auto const reorder_ms = elapsed(start);
+    auto const  original = binary_slots(packed.nodes);
+    auto const& reordered = packed.nodes;
+    auto const  reorder_ms = elapsed(start);
     start = Clock::now();
     auto const compact = compact_native(reordered, triangles);
     auto const compact_ms = elapsed(start);
-    start = Clock::now();
-    auto const moved_order = directional(updated.nodes);
-    auto const moved_ms = elapsed(start);
+
     start = Clock::now();
     std::vector<Triangle> moved_stream;
     moved_stream.reserve(refit->triangles().size());
     for (auto const& t : refit->triangles())
         moved_stream.push_back({t.a, t.source_triangle, t.b, t.normal_a, t.c, t.normal_b});
-    auto const repacked = compact_native(moved_order, moved_stream);
+    auto const repacked = compact_native(updated.nodes, moved_stream);
     auto const compact_update_ms = elapsed(start);
     ASSERT_EQ(compact.nodes.size(), repacked.nodes.size());
-    std::cout << std::format("Extra CPU ms order={} compact={} refit_order={} refit_stream_compact={}\n", reorder_ms, compact_ms, moved_ms,
+    std::cout << std::format("Extra CPU ms restore_binary_slots={} compact={} refit_stream_compact={}\n", reorder_ms, compact_ms,
                              compact_update_ms);
     auto const                     root = make_root(device);
     std::array<Pipeline, variants> pipelines{};
     auto const                     as_bytes = [](auto const& data) -> Bytes { return std::as_bytes(std::span(data)); };
-    std::array<Bytes, variants>    nodes{
-        std::as_bytes(blas->nodes()), as_bytes(packed.nodes), as_bytes(tiny96),    as_bytes(f.nodes),       as_bytes(f.nodes),
-        as_bytes(reordered),          as_bytes(packed.nodes), as_bytes(reordered), as_bytes(compact.nodes), as_bytes(packed.nodes),
-        as_bytes(packed.nodes),       as_bytes(reordered)};
-    constexpr auto state = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+    std::array<Bytes, variants>    nodes{std::as_bytes(blas->nodes()),
+                                         as_bytes(original),
+                                         as_bytes(tiny96),
+                                         as_bytes(f.nodes),
+                                         as_bytes(f.nodes),
+                                         as_bytes(reordered),
+                                         as_bytes(original),
+                                         as_bytes(reordered),
+                                         as_bytes(compact.nodes),
+                                         as_bytes(original),
+                                         as_bytes(original),
+                                         as_bytes(reordered),
+                                         as_bytes(f.nodes),
+                                         as_bytes(f.nodes),
+                                         as_bytes(f.nodes),
+                                         as_bytes(f.nodes),
+                                         as_bytes(f.nodes)};
+    constexpr auto                 state = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
     for (unsigned v = 0; v < variants; ++v) {
         auto const file = test::shader_assets() / std::format("ValidateLayout{}.dxil", kernels[v]);
         auto const shader = graphics::load_shader(file);

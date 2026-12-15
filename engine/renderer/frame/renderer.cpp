@@ -1461,8 +1461,7 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
             bind_view(list, slot.constants->GetGPUVirtualAddress(), true);
             secondary_.bind(list, plan.executes(Stage::Probes));
         }
-        draw_reflections(list, view_projection, plan.reflections.effective, instrument_rays, plan.indirect.reflection_retained != 0U,
-                         use_table, options.separate_reflection_source());
+        draw_reflections(list, view_projection, plan, instrument_rays, use_table);
         if (use_table) {
             bind_view(list, slot.constants->GetGPUVirtualAddress());
         }
@@ -1883,7 +1882,6 @@ void Renderer::draw_occlusion(ID3D12GraphicsCommandList& list, XMMATRIX const& p
     if (options.ray_ambient_occlusion) {
         list.SetGraphicsRootDescriptorTable(4U, srvs_.gpu(ray_nodes_srv));
         list.SetGraphicsRootDescriptorTable(5U, srvs_.gpu(ray_triangles_srv));
-        list.SetPipelineState(pipelines_.ray_ao_pipeline_.Get());
     } else {
         list.SetGraphicsRootDescriptorTable(3U, srvs_.gpu(static_cast<unsigned>(Output::Normals)));
         XMFLOAT4X4 matrix{};
@@ -1891,8 +1889,8 @@ void Renderer::draw_occlusion(ID3D12GraphicsCommandList& list, XMMATRIX const& p
         std::array<float, pass_constant_count> const parameters{matrix._11, matrix._22,        matrix._33,
                                                                 matrix._43, options.ao_radius, options.ao_intensity};
         list.SetGraphicsRoot32BitConstants(2U, pass_constant_count, parameters.data(), 0U);
-        list.SetPipelineState(pipelines_.occlusion_pipeline_.Get());
     }
+    list.SetPipelineState(pipelines_.occlusion_pipeline(options).Get());
     list.DrawInstanced(3U, 1U, 0U, 0U);
     Device::transition(list, *targets_.occlusion_.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
 }
@@ -1977,7 +1975,7 @@ void Renderer::draw_lighting(ID3D12GraphicsCommandList& list, FramePlan const& p
     list.SetGraphicsRoot32BitConstants(2U, pass_constant_count, options.data(), 0U);
     auto* const raster = pipelines_.lighting_pipeline(plan, false, outputs).Get();
     if (frame.software_primary()) {
-        list.SetPipelineState(pipelines_.primary_lighting_.select(plan.inline_local_shadows())[outputs].Get());
+        list.SetPipelineState(pipelines_.primary_lighting_pipeline(plan, outputs).Get());
         list.DrawInstanced(3U, 1U, 0U, 0U);
         ++lighting_draws_.fullscreen_resolves;
     } else if (frame.visibility_buffer()) {
@@ -2016,8 +2014,11 @@ void Renderer::draw_sky(ID3D12GraphicsCommandList& list, XMMATRIX const& centere
     list.DrawInstanced(3U, 1U, 0U, 0U);
 }
 
-void Renderer::draw_reflections(ID3D12GraphicsCommandList& list, XMMATRIX const& view_projection, FrameProvider const provider,
-                                bool instrument, bool preserve, bool secondary, bool separate_source) const {
+void Renderer::draw_reflections(ID3D12GraphicsCommandList& list, XMMATRIX const& view_projection, FramePlan const& plan, bool instrument,
+                                bool secondary) const {
+    auto const provider = plan.reflections.effective;
+    bool const preserve = plan.indirect.reflection_retained != 0U;
+    bool const separate_source = plan.effective.separate_reflection_source();
     Device::transition(list, *targets_.reflections_.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
     auto const target = rtvs_.cpu(5U);
     list.OMSetRenderTargets(1U, &target, FALSE, nullptr);
@@ -2037,12 +2038,7 @@ void Renderer::draw_reflections(ID3D12GraphicsCommandList& list, XMMATRIX const&
         list.SetPipelineState(provider == FrameProvider::RayTracedReflections ? pipelines_.secondary_rays_.Get()
                                                                               : pipelines_.secondary_screen_then_rays_.Get());
     } else {
-        list.SetPipelineState(provider == FrameProvider::RayTracedReflections
-                                  ? (instrument ? pipelines_.ray_reflection_counters_.Get() : pipelines_.ray_reflections_pipeline_.Get())
-                              : provider == FrameProvider::ScreenThenRaysReflections
-                                  ? (instrument ? pipelines_.screen_then_rays_reflection_counters_.Get()
-                                                : pipelines_.screen_then_rays_reflections_pipeline_.Get())
-                                  : pipelines_.reflections_pipeline_.Get());
+        list.SetPipelineState(pipelines_.reflection_pipeline(plan.effective, instrument).Get());
     }
     list.DrawInstanced(3U, 1U, 0U, 0U);
     Device::transition(list, *targets_.reflections_.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
@@ -2151,9 +2147,9 @@ void Renderer::draw_view_layers(ID3D12GraphicsCommandList& list, FrameOptions co
         traces_shadows(options.technique) ? 1U : 0U, shadow_filter_mode(options.technique),
         maps_shadows(options.technique) && shadows_.has_local_views() ? 1U : 0U, std::bit_cast<std::uint32_t>(options.shadow_filter_scale)};
     list.SetGraphicsRoot32BitConstants(2U, pass_constant_count, parameters.data(), 0U);
+    auto& kernels = pipelines_.layer_kernels(options);
     for (auto const layer : layers) {
-        auto* layer_pipeline =
-            layer.kind == ViewLayerKind::Refraction ? pipelines_.refractive_layer_pipeline_.Get() : pipelines_.view_layer_pipeline_.Get();
+        auto* layer_pipeline = layer.kind == ViewLayerKind::Refraction ? kernels.refractive.Get() : kernels.ordered.Get();
         if (layer.kind == ViewLayerKind::BlendedRefraction) {
             // Partial coverage must not publish occluding depth. Snapshot the
             // current full-coverage depth separately for each refractive section,
@@ -2170,12 +2166,11 @@ void Renderer::draw_view_layers(ID3D12GraphicsCommandList& list, FrameOptions co
             list.SetPipelineState(pipelines_.blended_refraction_depth_pipeline_.Get());
             scene_.draw_view_layer(list, layer.row, pipelines_.geometry(pipelines_.blended_refraction_depth_pipeline_.Get()));
             list.OMSetRenderTargets(graphics::d3d_uint<target.size()>(), target.data(), FALSE, &section_dsv);
-            list.SetPipelineState(pipelines_.blended_refraction_pipeline_.Get());
-            layer_pipeline = pipelines_.blended_refraction_pipeline_.Get();
+            list.SetPipelineState(kernels.blended.Get());
+            layer_pipeline = kernels.blended.Get();
         } else {
             list.OMSetRenderTargets(graphics::d3d_uint<target.size()>(), target.data(), FALSE, &depth);
-            list.SetPipelineState(layer.kind == ViewLayerKind::Refraction ? pipelines_.refractive_layer_pipeline_.Get()
-                                                                          : pipelines_.view_layer_pipeline_.Get());
+            list.SetPipelineState(layer_pipeline);
         }
         scene_.draw_view_layer(list, layer.row, pipelines_.geometry(layer_pipeline));
     }

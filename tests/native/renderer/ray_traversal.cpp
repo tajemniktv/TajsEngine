@@ -1,3 +1,4 @@
+#include "tests/native/renderer/compressed_order.h"
 #include "tests/support/graphics.h"
 #include "tests/support/render_fixture.h"
 
@@ -212,8 +213,9 @@ TEST(RendererRayTraversal, CompressedGroupsEncloseEveryOriginalLeaf) {
             ASSERT_LE(count, 8U);
             full_group = full_group || count == 8U;
             nested = nested || ref != root + 1U;
+            auto const order = test::compressed_source_order(nodes, ref);
             for (auto remaining = count; remaining != 0U; --remaining) {
-                auto const slot = remaining - 1U;
+                auto const slot = order[remaining - 1U];
                 auto       child = item;
                 child.reference = words[16U + slot];
                 ASSERT_GE(child.reference, ref + 3U);

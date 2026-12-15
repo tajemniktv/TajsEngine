@@ -204,41 +204,44 @@ void near_walk(RaySegment ray, bool tiny, inout Hit hit)
 // Godot's CWBVH traversal policy: process leaf bits first, then pop
 // octant-ordered inner children from a pending mask. A saturated stack
 // is a failed comparison, never a miss or an untimed linear retry.
-void octant_walk(RaySegment ray, inout Hit hit)
+bool octant_step(RaySegment ray, inout Hit hit, inout uint2 stack[32], inout uint count, inout uint2 work)
 {
     const uint order = 7u ^ ((ray.direction.x < 0 ? 4u : 0u) | (ray.direction.y < 0 ? 2u : 0u) | uint(ray.direction.z < 0));
+    const uint bit = uint(firstbithigh(work.y));
+    const uint slot = (bit - 24u) ^ order;
+    const uint node = work.x + countbits(work.y & ((1u << slot) - 1u));
+    work.y &= ~(1u << bit);
+    if (work.y >= 0x01000000u)
+    {
+        if (count == 32u) { hit.id = overflow; return true; }
+        stack[count++] = work;
+    }
+    uint selected, inner;
+    uint4 links;
+    uint mask = children(ray, node * 80u, true, hit.distance, true, order, selected, links, inner);
+    work = uint2(links.x, (mask & 0xff000000u) | inner);
+    uint leaves = mask & 0x00ffffffu;
+    [loop] while (leaves != 0u)
+    {
+        const uint index = uint(firstbithigh(leaves));
+        leaves &= ~(1u << index);
+        if (visit(ray, links.y / 3u + index, hit)) return true;
+    }
+    if (work.y < 0x01000000u)
+    {
+        if (count == 0u) return true;
+        work = stack[--count];
+    }
+    return false;
+}
+
+void octant_walk(RaySegment ray, inout Hit hit)
+{
     uint2 stack[32];
     stack[0] = 0u;
     uint count = 0u;
     uint2 work = uint2(0, 0x80000000u);
-    [loop] for (;;)
-    {
-        const uint bit = uint(firstbithigh(work.y));
-        const uint slot = (bit - 24u) ^ order;
-        const uint node = work.x + countbits(work.y & ((1u << slot) - 1u));
-        work.y &= ~(1u << bit);
-        if (work.y >= 0x01000000u)
-        {
-            if (count == 32u) { hit.id = overflow; return; }
-            stack[count++] = work;
-        }
-        uint selected, inner;
-        uint4 links;
-        uint mask = children(ray, node * 80u, true, hit.distance, true, order, selected, links, inner);
-        work = uint2(links.x, (mask & 0xff000000u) | inner);
-        uint leaves = mask & 0x00ffffffu;
-        [loop] while (leaves != 0u)
-        {
-            const uint index = uint(firstbithigh(leaves));
-            leaves &= ~(1u << index);
-            if (visit(ray, links.y / 3u + index, hit)) return;
-        }
-        if (work.y < 0x01000000u)
-        {
-            if (count == 0u) return;
-            work = stack[--count];
-        }
-    }
+    [loop] while (!octant_step(ray, hit, stack, count, work)) {}
 }
 
 // The same eight child bounds, triangle predicate and overflow policy.
@@ -320,6 +323,12 @@ void native_walk(RaySegment ray, bool ordered, bool batch, bool compact, inout H
     }
 }
 
+void store_hit(uint index, Hit hit)
+{
+    const uint word = offset + index;
+    output_hits[uint2(word % 1024u, word / 1024u)] = uint4(hit.id, asuint(hit.distance), asuint(hit.uv));
+}
+
 void replay(uint index, uint mode)
 {
     if (index >= rays) return;
@@ -330,8 +339,7 @@ void replay(uint index, uint mode)
     else if (mode == 3u) octant_walk(ray, hit);
     else if (mode >= 4u) native_walk(ray, mode != 5u && mode != 8u, mode >= 5u && mode <= 7u, mode == 7u, hit);
     else near_walk(ray, mode == 2u, hit);
-    const uint word = offset + index;
-    output_hits[uint2(word % 1024u, word / 1024u)] = uint4(hit.id, asuint(hit.distance), asuint(hit.uv));
+    store_hit(index, hit);
 }
 
 [numthreads(64, 1, 1)] void ValidateLayoutBinary(uint3 id : SV_DispatchThreadID) { replay(id.x, 0u); }
@@ -348,12 +356,12 @@ void replay(uint index, uint mode)
 RWByteAddressBuffer queue_head : register(u1);
 
 // Include reset and synchronization in the timing. Waves consume adjacent queries.
-[numthreads(1, 1, 1)] void ValidateLayoutReset(uint3 id : SV_DispatchThreadID)
+[numthreads(128, 1, 1)] void ValidateLayoutReset(uint3 id : SV_DispatchThreadID)
 {
-    queue_head.Store(0u, 0u);
+    queue_head.Store(id.x * 4u, 0u);
 }
 
-[numthreads(64, 1, 1)] void ValidateLayoutQueue(uint3 id : SV_DispatchThreadID)
+void persistent(uint mode)
 {
     [loop] for (;;)
     {
@@ -362,6 +370,100 @@ RWByteAddressBuffer queue_head : register(u1);
             queue_head.InterlockedAdd(0u, WaveGetLaneCount(), first);
         first = WaveReadLaneFirst(first);
         if (first >= rays) return;
-        replay(first + WaveGetLaneIndex(), 6u);
+        replay(first + WaveGetLaneIndex(), mode);
+    }
+}
+
+[numthreads(64, 1, 1)] void ValidateLayoutQueue(uint3 id : SV_DispatchThreadID) { persistent(6u); }
+[numthreads(64, 1, 1)] void ValidateLayoutPersistent(uint3 id : SV_DispatchThreadID) { persistent(3u); }
+
+// Remap each 64-lane group to an 8x8 tile of the 192x192 replay.
+// For bounce rays these are tiles of the compacted stream, not screen pixels.
+[numthreads(64, 1, 1)] void ValidateLayoutTile(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
+{
+    const uint x = (group.x % 24u) * 8u + lane % 8u;
+    const uint y = (group.x / 24u) * 8u + lane / 8u;
+    replay(y * 192u + x, 3u);
+}
+
+// Fused local direction sorting. Charge histogram, scatter, synchronization
+// and original-index output to the same interval as traversal.
+groupshared uint histogram[8];
+groupshared uint ordered[256];
+
+[numthreads(256, 1, 1)] void ValidateLayoutBin(uint3 id : SV_DispatchThreadID, uint lane : SV_GroupIndex)
+{
+    if (lane < 8u) histogram[lane] = 0u;
+    const float3 d = queries[id.x].direction;
+    const uint bin = (uint(d.x < 0) << 2u) | (uint(d.y < 0) << 1u) | uint(d.z < 0);
+    GroupMemoryBarrierWithGroupSync();
+    uint rank;
+    InterlockedAdd(histogram[bin], 1u, rank);
+    GroupMemoryBarrierWithGroupSync();
+    [unroll] for (uint i = 0u; i < 7u; ++i)
+        rank += i < bin ? histogram[i] : 0u;
+    ordered[rank] = id.x;
+    GroupMemoryBarrierWithGroupSync();
+    replay(ordered[lane], 3u);
+}
+
+// 128 private queues. An idle wave steals a packet from the next group.
+// Monotonic cursors mean a single circuit suffices. No inter-group waiting.
+[numthreads(64, 1, 1)] void ValidateLayoutSteal(uint3 group : SV_GroupID)
+{
+    const uint length = rays / 128u;
+    [loop] for (uint step = 0u; step < 128u; ++step)
+    {
+        const uint victim = (group.x + step) % 128u;
+        [loop] for (;;)
+        {
+            uint first = 0u;
+            if (WaveIsFirstLane())
+                queue_head.InterlockedAdd(victim * 4u, WaveGetLaneCount(), first);
+            first = WaveReadLaneFirst(first);
+            if (first >= length) break;
+            const uint local = first + WaveGetLaneIndex();
+            if (local < length) replay(victim * length + local, 3u);
+        }
+    }
+}
+
+// Refill completed lanes after a group visit. Other lanes retain their
+// current ray, unfinished siblings and closest accepted hit.
+[numthreads(64, 1, 1)] void ValidateLayoutRefill(uint3 id : SV_DispatchThreadID)
+{
+    uint2 stack[32];
+    stack[0] = 0u;
+    uint count = 0u;
+    uint2 work = 0u;
+    uint index = 0u;
+    RaySegment ray = {};
+    Hit hit = {};
+    bool ready = true;
+    [loop] for (;;)
+    {
+        const uint needed = WaveActiveCountBits(ready);
+        if (needed != 0u)
+        {
+            uint first = 0u;
+            if (WaveIsFirstLane())
+                queue_head.InterlockedAdd(0u, needed, first);
+            first = WaveReadLaneFirst(first);
+            const uint rank = WavePrefixCountBits(ready);
+            if (ready)
+            {
+                index = first + rank;
+                if (index >= rays) return;
+                const Query q = queries[index];
+                ray = ray_segment(q.origin, q.direction, q.minimum);
+                hit.id = miss;
+                hit.distance = q.maximum;
+                hit.uv = 0.0;
+                count = 0u;
+                work = uint2(0, 0x80000000u);
+            }
+        }
+        ready = octant_step(ray, hit, stack, count, work);
+        if (ready) store_hit(index, hit);
     }
 }

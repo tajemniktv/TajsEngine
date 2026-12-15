@@ -133,8 +133,39 @@ private:
         PipelineJob<Pipeline> job;
         Variants              variants;
     };
+    struct LayerKernels {
+        Pipeline ordered, refractive, blended;
+    };
+    LayerKernels layers_, compressed_layers_;
+    Pipeline     compressed_primary_lighting_, compressed_primary_visibility_, compressed_ray_visibility_;
+    Pipeline     compressed_ao_, compressed_reflections_;
+    [[nodiscard]] auto& occlusion_pipeline(this auto& self, FrameOptions const& frame) {
+        if (!frame.ray_ambient_occlusion)
+            return self.occlusion_pipeline_;
+        return compressed_walk(frame) ? self.compressed_ao_ : self.ray_ao_pipeline_;
+    }
+    [[nodiscard]] auto& reflection_pipeline(this auto& self, FrameOptions const& frame, bool counters) {
+        if (frame.specular_indirect == scene::SpecularIndirect::RayTraced) {
+            if (counters)
+                return self.ray_reflection_counters_;
+            return compressed_walk(frame) ? self.compressed_reflections_ : self.ray_reflections_pipeline_;
+        }
+        if (frame.specular_indirect == scene::SpecularIndirect::ScreenThenRays)
+            return counters ? self.screen_then_rays_reflection_counters_ : self.screen_then_rays_reflections_pipeline_;
+        return self.reflections_pipeline_;
+    }
+    [[nodiscard]] static bool compressed_walk(FrameOptions const& frame) {
+        return frame.ray_build.traversal == scene::RayTraversalMethod::Compressed8;
+    }
+    [[nodiscard]] auto& layer_kernels(this auto& self, FrameOptions const& frame) {
+        return compressed_walk(frame) && traces_shadows(frame.technique) ? self.compressed_layers_ : self.layers_;
+    }
+    [[nodiscard]] Pipeline& primary_lighting_pipeline(FramePlan const& plan, unsigned mask);
     [[nodiscard]] auto& visibility_pipeline(this auto& self, FrameOptions const& frame) {
         bool const receiver = frame.shadow_receiver.has_value();
+        if (!receiver && compressed_walk(frame) && frame.technique == Technique::RayTraced) {
+            return uses_primary_visibility_pass(frame) ? self.compressed_primary_visibility_ : self.compressed_ray_visibility_;
+        }
         if (uses_primary_visibility_pass(frame)) {
             return receiver ? self.receiver_primary_visibility_pipeline_ : self.primary_visibility_pipeline_;
         }
@@ -180,11 +211,10 @@ private:
     Microsoft::WRL::ComPtr<ID3D12PipelineState> shadow_pipeline_, local_shadow_pipeline_, preview_pipeline_, outline_pipeline_,
         overlay_pipeline_, occlusion_pipeline_, ray_ao_pipeline_, surface_pipeline_, reflections_pipeline_, material_pipeline_,
         sky_pipeline_, transmittance_, multiple_scattering_, sky_radiance_, sky_filter_, screen_then_rays_reflections_pipeline_,
-        ray_reflections_pipeline_, temporal_pipeline_, probe_pipeline_, composition_pipeline_, view_layer_pipeline_,
-        refractive_layer_pipeline_, path_denoise_pipeline_, path_phase_pipeline_, shared_surface_pipeline_, software_primary_pipeline_,
-        primary_visibility_pipeline_, primary_material_pipeline_, blended_refraction_depth_pipeline_, blended_refraction_pipeline_,
-        visibility_identity_pipeline_, visibility_depth_pipeline_, visibility_resolve_shared_pipeline_, surface_prepassed_pipeline_,
-        shared_surface_prepassed_pipeline_;
+        ray_reflections_pipeline_, temporal_pipeline_, probe_pipeline_, composition_pipeline_, path_denoise_pipeline_, path_phase_pipeline_,
+        shared_surface_pipeline_, software_primary_pipeline_, primary_visibility_pipeline_, primary_material_pipeline_,
+        blended_refraction_depth_pipeline_, visibility_identity_pipeline_, visibility_depth_pipeline_, visibility_resolve_shared_pipeline_,
+        surface_prepassed_pipeline_, shared_surface_prepassed_pipeline_;
     Pipeline                                material_resolve_, resolved_lighting_, visibility_material_;
     std::array<Pipeline, 16>                visibility_guides_;
     std::array<Pipeline, techniques.size()> visibility_pipelines_, receiver_visibility_pipelines_;

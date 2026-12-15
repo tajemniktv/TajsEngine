@@ -122,6 +122,45 @@ bool encode_bound(float value, float origin, float scale, bool upper, std::uint3
     return false;
 }
 
+// Match BuildCompressedBvh using integer cell centers so flat axes and
+// equal distances preserve the original child order on both builders.
+CompressedGroup spatial_slots(CompressedGroup const& group) {
+    struct Bytes {
+        std::array<float, 3>                         origin;
+        std::uint32_t                                header;
+        std::array<std::array<unsigned char, 16>, 3> planes;
+        std::array<std::uint32_t, 8>                 references;
+    };
+    auto const src = std::bit_cast<Bytes>(group);
+    auto       dst = src;
+    unsigned   count = src.header >> 24;
+
+    unsigned remaining = (1U << count) - 1;
+    for (unsigned slot = 0; slot < count; ++slot) {
+        int      best = 2000;
+        unsigned winner = 0;
+        for (unsigned j = 0; j < count; ++j) {
+            if (!(remaining & (1U << j)))
+                continue;
+            int score = 0;
+            for (unsigned axis = 0; axis < 3; ++axis) {
+                int center = src.planes[axis][j] + src.planes[axis][j + 8];
+                score += (slot & (4U >> axis)) ? -center : center;
+            }
+            if (score < best) {
+                best = score;
+                winner = j;
+            }
+        }
+        remaining &= ~(1U << winner);
+        for (unsigned k = 0; k < 6; ++k)
+            dst.planes[k / 2][(k % 2) * 8 + slot] = src.planes[k / 2][(k % 2) * 8 + winner];
+        dst.references[slot] = src.references[winner];
+    }
+
+    return std::bit_cast<CompressedGroup>(dst);
+}
+
 bool write_compressed(std::span<RayBvhNode const> binary, std::span<RayBvhNode> output, std::uint32_t source, std::uint32_t& next) {
     if (next + group_slots > output.size()) {
         return false;
@@ -176,7 +215,7 @@ bool write_compressed(std::span<RayBvhNode const> binary, std::span<RayBvhNode> 
             }
         }
     }
-    auto const slots = std::bit_cast<GroupSlots>(group);
+    auto const slots = std::bit_cast<GroupSlots>(spatial_slots(group));
     std::ranges::copy(slots, output.subspan(destination).begin());
     return true;
 }
