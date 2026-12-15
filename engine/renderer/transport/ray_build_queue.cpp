@@ -21,7 +21,7 @@ namespace {
 RayAtlasReason replace_rigid_mesh(RayAtlasInput const& input, PreparedRayAtlas& result) {
     if (input.repack != RayAtlasReason::None)
         return input.repack;
-    if (!input.previous || !input.partitioned)
+    if (!input.previous || !input.partitioned || input.traversal == scene::RayTraversalMethod::Compact8)
         return RayAtlasReason::Builder;
     auto const& previous = *input.previous;
     if (previous.meshes().size() != input.meshes.size())
@@ -64,12 +64,18 @@ PreparedRayAtlas RayAtlasInput::pack() const {
     result.reason = replace_rigid_mesh(*this, result);
     if (!atlas)
         atlas = std::make_shared<PackedRayGeometry const>(meshes);
-    auto& alternate = result.alternate;
-    auto  nodes = atlas->nodes();
-    if (partitioned && traversal == scene::RayTraversalMethod::Compressed8 && gpu_bvh_supported(*atlas)) {
-        bool const refit =
-            previous_compressed && previous && gpu_bvh_can_refit(*previous, *atlas) && previous_compressed->accepts_bounds(*atlas);
-        result.compressed = result.changed || refit ? previous_compressed : std::make_shared<CompressedPartitions const>(*atlas);
+    auto&      alternate = result.alternate;
+    auto       nodes = atlas->nodes();
+    bool const compact = traversal == scene::RayTraversalMethod::Compact8;
+    bool const gpu = partitioned && gpu_bvh_supported(*atlas);
+    if (compact || (gpu && traversal == scene::RayTraversalMethod::Compressed8)) {
+        bool const refit = previous_compressed && previous_compressed->compact == compact && previous &&
+                           gpu_bvh_can_refit(*previous, *atlas) && previous_compressed->accepts_bounds(*atlas);
+        result.compressed = result.changed || refit ? previous_compressed : std::make_shared<CompressedPartitions const>(*atlas, compact);
+        if (!gpu) {
+            alternate = result.compressed->encode_compact(*atlas);
+            nodes = alternate.nodes;
+        }
     } else if (traversal != scene::RayTraversalMethod::Binary) {
         alternate = gpu_ray_nodes(*atlas, traversal);
         nodes = alternate.nodes;
@@ -82,7 +88,8 @@ PreparedRayAtlas RayAtlasInput::pack() const {
         auto const& mesh = atlas->meshes()[index];
         auto const  binary_root = atlas->root(*mesh);
         auto const& root = nodes[alternate.roots.empty() ? binary_root : alternate.roots.at(binary_root)];
-        if ((root.right_or_count & ray_bvh_leaf_flag) != 0U) {
+        if (result.compressed ? result.compressed->meshes[index].mode == CompressedPartitions::Mode::SingleLeaf
+                              : (root.right_or_count & ray_bvh_leaf_flag) != 0U) {
             ++result.single_leaves;
         } else if (result.compressed
                        ? !result.compressed->meshes[index].gpu()
@@ -95,13 +102,19 @@ PreparedRayAtlas RayAtlasInput::pack() const {
     auto const triangles = std::as_bytes(upload);
     auto&      positions = result.positions;
     auto&      attributes = result.attributes;
-    if (separate) {
-        positions.resize(upload.size() * ray_vertex_stride);
-        attributes.resize(upload.size() * ray_attribute_stride);
+    // Scatter complete records in one pass. All attributes, previous
+    // positions and source IDs follow the same permutation as vertices.
+    if (separate || compact) {
+        auto const stride = separate ? ray_vertex_stride : sizeof(RayGeometryTriangle);
+        positions.resize(upload.size() * stride);
+        if (separate)
+            attributes.resize(upload.size() * ray_attribute_stride);
         for (std::size_t index = 0; index < upload.size(); ++index) {
-            auto const* record = triangles.data() + index * sizeof(RayGeometryTriangle);
-            std::memcpy(positions.data() + index * ray_vertex_stride, record, ray_vertex_stride);
-            std::memcpy(attributes.data() + index * ray_attribute_stride, record + ray_vertex_stride, ray_attribute_stride);
+            auto const  source = compact ? result.compressed->triangle_order[index] : index;
+            auto const* record = triangles.data() + source * sizeof(RayGeometryTriangle);
+            std::memcpy(positions.data() + index * stride, record, stride);
+            if (separate)
+                std::memcpy(attributes.data() + index * ray_attribute_stride, record + ray_vertex_stride, ray_attribute_stride);
         }
     }
     return result;

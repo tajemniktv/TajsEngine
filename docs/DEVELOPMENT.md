@@ -389,6 +389,19 @@ directory including the native samples and scene-linear PFMs.
 
 ### Compare compressed layouts
 
+In **Project Settings → Rendering → Advanced**, set **Mesh BVH partitioning**
+and **Mesh BVH layout** independently. Choose **Compact BVH8 (80 B)** for
+TajsBVH compact links and reordered triangles. **Compressed BVH8 (96 B)**
+uses explicit links. The stored layout key is `ray_traversal`. Only Compact
+BVH8 uses the `ray_traversal_order` choice (`octant` or `near_first`).
+Other layouts retain that preference and report the control as inactive.
+
+With **Build BVH nodes on GPU** enabled, the CPU still builds its query
+tree and provides BVH8 topology. The GPU produces nodes for eligible meshes.
+Turn it off to compare CPU packing with the same GPU walk. Check the
+**Mesh BVHs** and **GPU node build** diagnostics for the actual layout and
+fallback counts. The instance hierarchy uses a separate builder.
+
 The optional Godot Ball control needs a local TajsGodot source tree with the
 pinned mesh, packer and TinyBVH headers. Only the offline generator uses
 those headers. In an x64 Visual Studio developer shell, set `$godot` to that

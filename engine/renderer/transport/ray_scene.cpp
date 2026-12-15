@@ -72,7 +72,7 @@ std::vector<RayMeshLayout> RayScene::mesh_layouts(std::span<SceneInstance const>
                 row.gpu_built = layout.gpu();
                 switch (layout.mode) {
                     case Mode::Group:
-                        row.traversal = scene::RayTraversalMethod::Compressed8;
+                        row.traversal = bound->traversal;
                         break;
                     case Mode::SingleLeaf:
                         row.fallback = RayMeshFallback::SingleLeaf;
@@ -89,7 +89,8 @@ std::vector<RayMeshLayout> RayScene::mesh_layouts(std::span<SceneInstance const>
                     row.traversal = bound->cpu_layouts[index];
                 if (bound->gpu_unavailable)
                     row.fallback = RayMeshFallback::GpuAddressRange;
-                else if (mesh->nodes().size() == 1U && bound->traversal != scene::RayTraversalMethod::Binary)
+                else if (row.traversal == scene::RayTraversalMethod::Binary && mesh->nodes().size() == 1U &&
+                         bound->traversal != scene::RayTraversalMethod::Binary)
                     row.fallback = RayMeshFallback::SingleLeaf;
                 else if (row.traversal != bound->traversal)
                     row.fallback = RayMeshFallback::CompressionEncoding;
@@ -182,7 +183,8 @@ std::optional<RayScene::Publication> RayScene::prepare(std::span<RayInstanceInpu
     stats.ray_tlas_refitted = update.tlas_refitted;
     stats.ray_tlas_quality_rebuilt = update.quality_rebuilt;
     // Alternate layouts can move GPU roots even when packed CPU roots stay fixed.
-    bool const remap = publication.geometry != geometry_ || publication.poses != poses_;
+    publication.near_first = settings.effective_order() == scene::RayTraversalOrder::NearFirst;
+    bool const remap = near_first_ != publication.near_first || publication.geometry != geometry_ || publication.poses != poses_;
     bool const changed[] = {update.tlas_rebuilt || update.tlas_refitted || restore, update.instances_changed || restore || remap,
                             publication.materials != material_bytes_ || restore};
     auto       gpu_instances = acceleration_.instances();
@@ -204,6 +206,10 @@ std::optional<RayScene::Publication> RayScene::prepare(std::span<RayInstanceInpu
             auto const& roots = (placements[row].deformed ? publication.poses : publication.geometry)->gpu_roots;
             if (!roots.empty()) {
                 record.blas_root = roots.at(record.blas_root);
+                // GPU-only instance flag. The CPU hierarchy and immutable
+                // packed atlas stay reusable when only visit order changes.
+                if (publication.near_first)
+                    record.blas_root |= 0x80000000U;
             }
         }
         gpu_instances = publication.remapped_instances;
@@ -250,6 +256,7 @@ void RayScene::publish(Publication publication, std::span<Microsoft::WRL::ComPtr
         poses_ = std::move(publication.poses);
         bind_geometry();
     }
+    near_first_ = publication.near_first;
     unsigned buffer = 0U;
     for (unsigned index = 0U; index < resources_.size(); ++index) {
         if (auto const count = publication.counts[index]) {

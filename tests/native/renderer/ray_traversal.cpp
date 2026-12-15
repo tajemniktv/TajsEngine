@@ -276,6 +276,65 @@ TEST(RendererRayTraversal, CompressionFallbackIsLocalToEachMesh) {
     }
 }
 
+TEST(RendererRayTraversal, CompactPackingBudgetsSlotsForSplitLeaves) {
+    // Median produces eight four-triangle leaves. Their sixteen halves fit
+    // in three groups including the root, without a group per original leaf.
+    RayAtlasInput input{.traversal = scene::RayTraversalMethod::Compact8};
+    input.include(layered_mesh(32));
+    auto const  packed = input.pack();
+    auto const& jobs = packed.compressed->jobs;
+    ASSERT_EQ(jobs.size(), 3U);
+    EXPECT_EQ(jobs[0].count + jobs[1].count + jobs[2].count, 16U + 2U);
+    // One 32-byte root, three 80-byte groups and a single half-record pad.
+    EXPECT_EQ(packed.nodes().size_bytes(), 32U + 3U * 80U + 16U);
+}
+
+TEST(RendererRayTraversal, CompactAtlasPermutesOnlyInsideEachMeshAndKeepsBinaryExceptions) {
+    auto const       limit = std::numeric_limits<float>::max();
+    std::array const vertices{assets::MeshVertex{.position = {-limit, 0, 0}}, assets::MeshVertex{.position = {limit, 0, 0}},
+                              assets::MeshVertex{.position = {0, 1, 0}}};
+    std::array<std::uint32_t, 6> const indices{0, 1, 2, 0, 1, 2};
+    RayAtlasInput                      input{.traversal = scene::RayTraversalMethod::Compact8};
+    for (auto const& mesh : {layered_mesh(3), layered_mesh(4), layered_mesh(129), build_ray_blas(vertices, indices), layered_mesh(63)})
+        input.include(mesh);
+    for (bool split : {false, true}) {
+        input.separate = split;
+        auto const packed = input.pack();
+        ASSERT_EQ(packed.binary_fallbacks, 1U);
+        ASSERT_EQ(packed.single_leaves, 1U);
+        auto const& plan = *packed.compressed;
+        auto const& atlas = *packed.atlas;
+        auto const  stride = split ? ray_vertex_stride : sizeof(RayGeometryTriangle);
+        ASSERT_EQ(packed.triangle_bytes().size(), atlas.triangles().size() * stride);
+        ASSERT_EQ(packed.attributes.size(), split ? atlas.triangles().size() * ray_attribute_stride : 0U);
+        EXPECT_FALSE(std::ranges::is_sorted(plan.triangle_order));
+        std::vector<bool> visited(atlas.triangles().size());
+        for (unsigned i = 0; i < atlas.meshes().size(); ++i) {
+            unsigned const first = atlas.first_triangle(i);
+            auto const     end = first + atlas.meshes()[i]->triangles().size();
+            auto const     root = packed.alternate.roots.at(atlas.root(*atlas.meshes()[i]));
+            ASSERT_LT(root, packed.nodes().size());
+            bool const group = i != 0 && i != 3;
+            EXPECT_EQ(gpu_ray_traversal(packed.nodes()[root]),
+                      group ? scene::RayTraversalMethod::Compact8 : scene::RayTraversalMethod::Binary);
+            for (auto j = first; j < end; ++j) {
+                unsigned const source = plan.triangle_order.at(j);
+                ASSERT_GE(source, first);
+                ASSERT_LT(source, end);
+                ASSERT_FALSE(visited[source]);
+                visited[source] = true;
+                if (!group)
+                    EXPECT_EQ(source, j);
+                auto const record = std::as_bytes(atlas.triangles().subspan(source, 1));
+                EXPECT_TRUE(std::ranges::equal(packed.triangle_bytes().subspan(j * stride, stride), record.first(stride)));
+                if (split)
+                    EXPECT_TRUE(std::ranges::equal(std::span(packed.attributes).subspan(j * ray_attribute_stride, ray_attribute_stride),
+                                                   record.last(ray_attribute_stride)));
+            }
+        }
+    }
+}
+
 TEST(RendererRayTraversal, BackgroundBuildDeliversResultsErrorsAndRetiresJobs) {
     using namespace std::chrono_literals;
     auto sphere = assets::primitive_mesh(assets::PrimitiveKind::Sphere);
@@ -379,13 +438,24 @@ TEST(RendererRayTraversalGpu, BuildersAndTraversalAgreeOnPrimaryShadowsAndPath) 
         for (auto builder : {scene::RayBuildMethod::Median, scene::RayBuildMethod::BinnedSah, scene::RayBuildMethod::Morton}) {
             std::size_t binary_bytes = 0;
             using Traversal = scene::RayTraversalMethod;
-            for (auto const& [traversal, gpu] :
-                 {std::pair{Traversal::Binary, false}, std::pair{Traversal::Stackless, false}, std::pair{Traversal::Wide4, true},
-                  std::pair{Traversal::Compressed8, false}, std::pair{Traversal::Compressed8, true}, std::pair{Traversal::Binary, true}}) {
+            using Order = scene::RayTraversalOrder;
+            struct Variant {
+                Traversal traversal;
+                bool      gpu;
+                Order     order = Order::Octant;
+            };
+            // Keep each octant view alive until its near-first replacement
+            // has drawn. Both views must share the identical mesh atlas.
+            for (auto const& [traversal, gpu, order] :
+                 {Variant{Traversal::Binary, false}, Variant{Traversal::Stackless, false}, Variant{Traversal::Wide4, true},
+                  Variant{Traversal::Compressed8, false}, Variant{Traversal::Compressed8, true}, Variant{Traversal::Compact8, false},
+                  Variant{Traversal::Compact8, false, Order::NearFirst}, Variant{Traversal::Compact8, true},
+                  Variant{Traversal::Compact8, true, Order::NearFirst}, Variant{Traversal::Binary, true}}) {
+                SCOPED_TRACE(std::string(scene::ray_order_names.at(static_cast<unsigned>(order))));
                 SCOPED_TRACE(std::string(scene::ray_build_names.at(static_cast<unsigned>(builder))));
                 SCOPED_TRACE(std::string(scene::ray_traversal_names.at(static_cast<unsigned>(traversal))));
                 SCOPED_TRACE(gpu ? "GPU build requested" : "CPU build");
-                scene::RayBuildSettings const selected{builder, traversal, false, builder, 50, split, gpu};
+                scene::RayBuildSettings const selected{builder, traversal, false, builder, 50, split, gpu, order};
                 auto                          effective = selected;
                 effective.gpu_binary &= scene::supports_gpu_build(traversal);
                 effective.split_triangles &= device.capabilities().resource_binding >= D3D12_RESOURCE_BINDING_TIER_2;
@@ -393,13 +463,20 @@ TEST(RendererRayTraversalGpu, BuildersAndTraversalAgreeOnPrimaryShadowsAndPath) 
                                                        RendererLifetime::WaitForIdle, scene::RayGeometryMode::SplitDeformations, selected);
                 view->resize(47, 35);
                 auto const update = test::publish(*view, world, true);
-                EXPECT_TRUE(update.ray_blas_uploaded);
+                bool const reused = order == Order::NearFirst;
+                EXPECT_EQ(update.ray_blas_uploaded, !reused);
                 EXPECT_GT(update.ray_atlas_node_bytes, 0U);
                 EXPECT_GT(update.ray_atlas_triangle_bytes, 0U);
                 EXPECT_GE(update.ray_atlas_meshes, 3U);
                 EXPECT_EQ(update.ray_gpu_meshes, effective.gpu_binary ? update.ray_atlas_meshes : 0U);
                 EXPECT_EQ(update.ray_gpu_fallback_meshes, 0U);
-                if (effective.gpu_binary) {
+                if (reused) {
+                    EXPECT_FALSE(update.ray_static_atlas_uploaded);
+                    EXPECT_FALSE(update.ray_deformed_atlas_uploaded);
+                    EXPECT_EQ(update.ray_node_upload_bytes, 0U);
+                    EXPECT_EQ(update.ray_gpu_dispatches, 0U);
+                    EXPECT_EQ(update.ray_gpu_topology_bytes, 0U);
+                } else if (effective.gpu_binary) {
                     EXPECT_EQ(update.ray_node_upload_bytes, 0U);
                     EXPECT_GT(update.ray_gpu_dispatches, 0U);
                     EXPECT_GT(update.ray_gpu_topology_bytes, 0U);
@@ -413,7 +490,7 @@ TEST(RendererRayTraversalGpu, BuildersAndTraversalAgreeOnPrimaryShadowsAndPath) 
                 } else {
                     EXPECT_LT(update.ray_atlas_node_bytes, binary_bytes);
                 }
-                if (traversal == scene::RayTraversalMethod::Compressed8) {
+                if (traversal == Traversal::Compressed8 || traversal == Traversal::Compact8) {
                     // Both the mirrored sphere and the posed cylinder should use
                     // compressed groups. An all-binary fallback cannot pass.
                     EXPECT_GE(update.ray_atlas_meshes - update.ray_atlas_single_leaves - update.ray_atlas_binary_fallbacks, 2U);

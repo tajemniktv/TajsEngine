@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <memory>
+#include <mutex>
 #include <unordered_map>
 
 namespace tajs::graphics {
@@ -60,10 +61,13 @@ public:
                                                 std::optional<CompressedPatch> patch = {}) const;
 
 private:
-    graphics::Device&                           device_;
-    Microsoft::WRL::ComPtr<ID3D12RootSignature> root_;
-    Microsoft::WRL::ComPtr<ID3D12PipelineState> pipeline_;
-    Microsoft::WRL::ComPtr<ID3D12PipelineState> partition_pipeline_;
-    Microsoft::WRL::ComPtr<ID3D12PipelineState> compressed_pipeline_;
+    graphics::Device&                                   device_;
+    Microsoft::WRL::ComPtr<ID3D12RootSignature>         root_;
+    Microsoft::WRL::ComPtr<ID3D12PipelineState>         pipeline_;
+    Microsoft::WRL::ComPtr<ID3D12PipelineState>         partition_pipeline_;
+    Microsoft::WRL::ComPtr<ID3D12PipelineState>         compressed_pipeline_;
+    std::filesystem::path                               compact_shader_;
+    mutable std::once_flag                              compact_ready_;
+    mutable Microsoft::WRL::ComPtr<ID3D12PipelineState> compact_pipeline_;
 };
 } // namespace tajs::renderer

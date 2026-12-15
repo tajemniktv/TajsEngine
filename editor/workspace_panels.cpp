@@ -2514,7 +2514,7 @@ void Workspace::State::build_project_settings(Item& dialog, float w, float h, Do
                 detail_row("providers", line);
                 if (project_plan.publication.ray_scene) {
                     detail_row("layout",
-                               std::format(L"Mesh traversal · {}",
+                               std::format(L"Mesh BVH layout · {}",
                                            wide(scene::ray_traversal_labels.at(static_cast<unsigned>(limits.ray_build.traversal)))));
                 }
             } else {

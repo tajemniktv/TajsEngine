@@ -110,6 +110,7 @@ struct RenderSettings {
     RayGeometryMode        ray_geometry_mode = RayGeometryMode::Rebuild;
     RayBuildMethod         ray_build_method = RayBuildMethod::Median;
     RayTraversalMethod     ray_traversal = RayTraversalMethod::Binary;
+    RayTraversalOrder      ray_traversal_order = RayBuildSettings{}.order;
     bool                   async_software_blas = false;
     RayBuildMethod         ray_instance_builder = RayBuildMethod::Median;
     bool                   ray_instance_rebuild_enabled = false;
@@ -195,7 +196,8 @@ struct RenderSettings {
                 ray_instance_builder,
                 ray_instance_rebuild_enabled ? ray_instance_rebuild_percent : 0U,
                 split_ray_triangles,
-                gpu_binary_bvh};
+                gpu_binary_bvh,
+                ray_traversal_order};
     }
 
     bool operator==(RenderSettings const&) const = default;

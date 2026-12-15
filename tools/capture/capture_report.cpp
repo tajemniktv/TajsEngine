@@ -302,6 +302,7 @@ void write_frame(std::ostream& out, const FrameReport& report) {
     out << "        {";
     write_work_limits(out, report);
     auto const settings = settings_report(plan);
+    auto const order = renderer::effective_ray_order(plan);
     out << std::format("\"authored_settings\": {},\n         \"inactive_settings\": {},\n         "
                        "\"view_overrides\": {},\n         \"requested_settings\": {},\n         "
                        "\"capabilities\": {},\n         \"denied_resources\": {},\n         \"effective_settings\": {},\n         "
@@ -347,6 +348,7 @@ void write_frame(std::ostream& out, const FrameReport& report) {
         "         \"gpu_binary_bvh\": {{\"requested\": {}, \"effective\": {}}},\n"
         "         \"split_ray_triangles\": {{\"requested\": {}, \"effective\": {}}},\n"
         "         \"ray_traversal\": {{\"requested\": \"{}\", \"effective\": \"{}\"}},\n"
+        "         \"ray_traversal_order\": {{\"requested\": \"{}\", \"effective\": {}}},\n"
         "         \"async_software_blas\": {{\"requested\": {}, \"effective\": {}}},\n"
         "         \"gpu_occlusion_culling\": {{\"requested\": {}, \"effective\": {}}},\n"
         "         \"gpu_shadow_culling\": {{\"requested\": {}, \"effective\": {}, \"dirty_views\": {}, \"indirect_views\": {}, \"direct_views\": {}}},\n"
@@ -382,12 +384,14 @@ void write_frame(std::ostream& out, const FrameReport& report) {
         plan.requested.ray_build.instance_rebuild_percent, plan.effective.ray_build.instance_rebuild_percent,
         plan.requested.ray_build.gpu_binary, plan.effective.ray_build.gpu_binary, plan.requested.ray_build.split_triangles,
         plan.effective.ray_build.split_triangles, scene::ray_traversal_names.at(static_cast<unsigned>(plan.requested.ray_build.traversal)),
-        scene::ray_traversal_names.at(static_cast<unsigned>(plan.effective.ray_build.traversal)), plan.requested.ray_build.asynchronous,
-        plan.effective.ray_build.asynchronous, plan.requested.gpu_occlusion_culling, plan.effective.gpu_occlusion_culling,
-        plan.requested.gpu_shadow_culling, plan.effective.gpu_shadow_culling, plan.dirty_shadow_views, plan.gpu_shadow_views,
-        plan.dirty_shadow_views - plan.gpu_shadow_views, plan.requested.wave_culling, plan.effective.wave_culling,
-        samples ? std::to_string(plan.requested.reference_samples) : "null", samples ? std::to_string(*samples) : "null",
-        samples ? std::to_string(plan.effective.reference_bounces) : "null", plan.effective.exposure_ev, plan.effective.eye_adaptation,
+        scene::ray_traversal_names.at(static_cast<unsigned>(plan.effective.ray_build.traversal)),
+        scene::ray_order_names.at(static_cast<unsigned>(plan.requested.ray_build.order)),
+        order.empty() ? "null" : std::format("\"{}\"", order), plan.requested.ray_build.asynchronous, plan.effective.ray_build.asynchronous,
+        plan.requested.gpu_occlusion_culling, plan.effective.gpu_occlusion_culling, plan.requested.gpu_shadow_culling,
+        plan.effective.gpu_shadow_culling, plan.dirty_shadow_views, plan.gpu_shadow_views, plan.dirty_shadow_views - plan.gpu_shadow_views,
+        plan.requested.wave_culling, plan.effective.wave_culling, samples ? std::to_string(plan.requested.reference_samples) : "null",
+        samples ? std::to_string(*samples) : "null", samples ? std::to_string(plan.effective.reference_bounces) : "null",
+        plan.effective.exposure_ev, plan.effective.eye_adaptation,
         samples ? std::format("{}", report.requested_path_samples_per_frame.value_or(plan.requested.reference_samples_per_frame)) : "null",
         plan.effective.reference_samples_per_frame, report.requested_phase_target_ms.value_or(plan.requested.path_phase_target_ms),
         plan.effective.path_phase_target_ms, plan.executes(Stage::Denoise), plan.effective.mesh_light_sampling,

@@ -79,7 +79,9 @@ struct RenderRayGeometry {
     bool                                      rigid = false;
     std::vector<scene::RayTraversalMethod>    cpu_layouts;
     std::shared_ptr<CompressedTopology const> compressed;
-    GpuBvhWork                                work;
+    // Animated CPU-packed atlases retain only the topology needed to refit.
+    std::shared_ptr<CompressedPartitions const> cpu_compact;
+    GpuBvhWork                                  work;
     // Keyed by the original CPU root. Empty for layouts retaining all offsets.
     std::unordered_map<std::uint32_t, std::uint32_t> gpu_roots;
     std::shared_ptr<PackedRayGeometry const>         atlas;

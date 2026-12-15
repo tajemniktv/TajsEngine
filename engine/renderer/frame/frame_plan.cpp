@@ -169,6 +169,8 @@ void choose_providers(FramePlan& plan, FrameNeeds const& needs, FrameAvailabilit
     // The atlas layout is fixed before a frame is planned.
     plan.effective.ray_geometry_mode = availability.ray_geometry_mode;
     plan.effective.ray_build = availability.ray_build;
+    plan.effective.ray_build.order = availability.ray_build.effective_order();
+    plan.effective.ray_build.gpu_binary &= scene::supports_gpu_build(availability.ray_build.traversal);
     auto const constraint = reconstruction_constraint(plan.requested, availability.perspective_camera);
     plan.effective.temporal_antialiasing =
         requested.temporal_antialiasing && (constraint == FrameFallback::None || constraint == FrameFallback::OrthographicUpscaling);
@@ -1042,8 +1044,9 @@ FramePlan make_frame_plan(FrameOptions request, FrameAvailability const& availab
     bool const complete = availability.ray_scene != RaySceneStatus::Unavailable && availability.probe_grid_valid &&
                           availability.probe_atlas_supported && availability.screen_diffuse_supported &&
                           availability.specular_response_supported;
-    bool const report_layout = request.ray_build.traversal != plan.effective.ray_build.traversal ||
-                               (request.ray_build.gpu_binary && !plan.effective.ray_build.gpu_binary);
+    bool const changed_layout = request.ray_build.traversal != plan.effective.ray_build.traversal ||
+                                request.ray_build.effective_order() != plan.effective.ray_build.order;
+    bool const report_layout = changed_layout || (request.ray_build.gpu_binary && !plan.effective.ray_build.gpu_binary);
     bool const needs_publication =
         report_layout || plan.effective.ray_build.asynchronous || (availability.interactive_materials && request.material_mip_upload_kib);
     plan.effective.material_mip_upload_kib = 0;
@@ -1058,7 +1061,7 @@ FramePlan make_frame_plan(FrameOptions request, FrameAvailability const& availab
         plan.effective.material_mip_upload_kib = publication.mip_upload_kib;
     }
     if (publication.ray_scene) {
-        if (request.ray_build.traversal != plan.effective.ray_build.traversal) {
+        if (changed_layout) {
             plan.ray_layout_fallback = FrameFallback::PublishedRayLayout;
         }
         if (request.ray_build.gpu_binary && !plan.effective.ray_build.gpu_binary) {
@@ -1444,9 +1447,9 @@ std::wstring_view fallback_label(FrameFallback const fallback_reason) {
         case FrameFallback::IndirectViewUnavailable:
             return L"The selected indirect contribution is unavailable";
         case FrameFallback::PublishedRayLayout:
-            return L"Using the traversal layout of the published ray scene";
+            return L"Using the layout and traversal order of the published ray scene";
         case FrameFallback::UnsupportedGpuLayout:
-            return L"GPU node builds require Binary or Compressed 8 traversal";
+            return L"GPU node builds require Binary, Compressed BVH8 or Compact BVH8";
         case FrameFallback::CpuNodeBuild:
             return L"The published ray scene uses CPU-built nodes";
         case FrameFallback::InvalidProbeGrid:

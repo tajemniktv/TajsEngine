@@ -40,6 +40,7 @@ struct RayMeshLayout {
 class RayScene {
 public:
     struct Publication {
+        bool                                     near_first = false;
         std::array<std::optional<unsigned>, 3>   counts;
         std::vector<std::byte>                   materials;
         std::vector<RayGpuInstance>              remapped_instances;
@@ -77,6 +78,7 @@ private:
     std::array<Microsoft::WRL::ComPtr<ID3D12Resource>, 3> resources_;
     std::shared_ptr<RenderRayGeometry const>              geometry_;
     std::shared_ptr<RenderRayGeometry const>              poses_;
+    bool                                                  near_first_ = false;
     bool                                                  ready_ = false;
     bool                                                  rebuild_buffers_ = true;
 };

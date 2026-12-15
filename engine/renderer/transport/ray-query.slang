@@ -138,6 +138,8 @@ RayGeometryTriangle ray_triangle(uint index, uint geometry_layout)
 static const uint ray_leaf_flag = 0x80000000u;
 // GPU-only layouts tag the left word of internal mesh roots (ray_layout.cpp).
 static const uint ray_alternate_root = 0x80000000u;
+// Compact8 visit order belongs to the instance, independent of atlas storage.
+static const uint ray_near_first = 0x80000000u;
 static const uint ray_stack_size = 32; // Builders split to depth 31 at most.
 
 public struct RayHit
@@ -481,23 +483,23 @@ RayCompressedBounds ray_compressed_bounds(uint base, uint geometry_layout)
     return bounds;
 }
 
-float4 ray_plane(uint word)
+uint4 ray_bytes(uint word)
 {
-    return float4((word >> uint4(0u, 8u, 16u, 24u)) & 255u);
+    return (word >> uint4(0u, 8u, 16u, 24u)) & 255u;
 }
 
 // Each component covers one child. Compare in the same precision and
 // coordinate system as the enclosing scalar boxes to preserve slab ties.
-uint ray_packet(RaySegment ray, RayCompressedBounds box, uint3 lower, uint3 upper,
-        float maximum, uint start, uint order)
+bool4 ray_packet_slabs(RaySegment ray, RayCompressedBounds box, uint3 lower, uint3 upper,
+        float maximum, out float4 entry)
 {
-    float4 entry = ray.minimum;
+    entry = ray.minimum;
     float4 exit_t = maximum;
     [unroll] for (uint axis = 0u; axis < 3u; ++axis)
     {
         const bool reverse_axis = ray.direction[axis] < 0.0;
-        precise float4 lo = box.origin[axis] + ray_plane(reverse_axis ? upper[axis] : lower[axis]) * box.scale[axis];
-        precise float4 hi = box.origin[axis] + ray_plane(reverse_axis ? lower[axis] : upper[axis]) * box.scale[axis];
+        precise float4 lo = box.origin[axis] + float4(ray_bytes(reverse_axis ? upper[axis] : lower[axis])) * box.scale[axis];
+        precise float4 hi = box.origin[axis] + float4(ray_bytes(reverse_axis ? lower[axis] : upper[axis])) * box.scale[axis];
         const float origin = ray.origin[axis];
         if (ray.direction[axis] == 0.0)
         {
@@ -513,8 +515,15 @@ uint ray_packet(RaySegment ray, RayCompressedBounds box, uint3 lower, uint3 uppe
             exit_t = min(exit_t, b);
         }
     }
+    return ray_overlaps_slabs(entry, exit_t);
+}
+
+uint ray_packet(RaySegment ray, RayCompressedBounds box, uint3 lower, uint3 upper,
+        float maximum, uint start, uint order)
+{
+    float4 entry;
     const uint4 slot = start + uint4(0u, 1u, 2u, 3u);
-    const bool4 accepted = ray_overlaps_slabs(entry, exit_t) & (slot < box.count);
+    const bool4 accepted = ray_packet_slabs(ray, box, lower, upper, maximum, entry) & (slot < box.count);
     const uint4 masks = select(accepted, 1u << (slot ^ order), 0u);
     return masks.x | masks.y | masks.z | masks.w;
 }
@@ -547,23 +556,155 @@ public RayBvhNode ray_compressed_child(uint base, uint slot, uint geometry_layou
     return node;
 }
 
+// Compact8 addresses are absolute 16-byte blocks. Two successive 80-byte
+// groups share one 32-byte buffer element without sharing any data.
+uint4 ray_compact_block(uint address, uint geometry_layout)
+{
+    const RayBvhNode node = ray_blas_node(address >> 1u, geometry_layout);
+    return (address & 1u) == 0u ? uint4(asuint(node.minimum), node.left_or_first)
+                                : uint4(asuint(node.maximum), node.right_or_count);
+}
+
+// Metadata stores a bit position and a unary span. The low 24 bits of
+// the result name triangles, the upper eight name inner children.
+uint ray_compact_packet(RaySegment ray, RayCompressedBounds box, uint3 lower, uint3 upper,
+        float maximum, uint metadata, uint order, bool near_first, uint allowed, uint start,
+        inout float nearest, inout uint selected)
+{
+    float4 entry;
+    const uint4 meta = ray_bytes(metadata);
+    ray_counter_add(2u, dot(select(meta != 0u, 1u, 0u), uint4(1u)));
+    const bool4 accepted = ray_packet_slabs(ray, box, lower, upper, maximum, entry) & (meta != 0u);
+    if (near_first)
+    {
+        const uint4 bits = uint4(1u, 2u, 4u, 8u) << start;
+        const uint4 live = select(accepted, bits & allowed, 0u);
+        const float4 distances = select(live != 0u, entry, 3.402823466e38);
+        const float first = min(min(distances.x, distances.y), min(distances.z, distances.w));
+        const uint4 ties = select(distances == first, live, 0u);
+        const uint tied = ties.x | ties.y | ties.z | ties.w;
+        if (tied != 0u && (selected == 8u || first < nearest))
+        {
+            nearest = first;
+            selected = uint(firstbitlow(tied));
+        }
+        return live.x | live.y | live.z | live.w;
+    }
+    const uint4 lane = meta & 31u;
+    const uint4 mask = select(accepted, (meta >> 5u) << select(lane >= 24u, lane ^ order, lane), 0u);
+    return mask.x | mask.y | mask.z | mask.w;
+}
+
+bool ray_walk_compact(RaySegment ray, uint root_index, RayBvhNode root, uint instance_slot, uint geometry_layout,
+        RayGpuMaterial material, bool shadow_query, bool optical_boundaries, float2 visible_range, bool any_hit,
+        inout RayCandidate candidate)
+{
+    const bool near_first = (root_index & ray_near_first) != 0u;
+    const uint order = 7u ^ ((uint(ray.direction.x < 0) << 2u) | (uint(ray.direction.y < 0) << 1u) | uint(ray.direction.z < 0));
+    // The encoder bounds the tree depth. Each level saves at most one
+    // sibling set, even when all eight children overlap.
+    uint2 stack[ray_stack_size];
+    stack[0] = 0u;
+    uint pending = 0u;
+    bool hit = false;
+    uint address = root.left_or_first & ~ray_alternate_root;
+    uint allowed = 255u;
+    [loop] for (;;)
+    {
+        const uint4 header = ray_compact_block(address, geometry_layout);
+        const uint4 links = ray_compact_block(address + 1u, geometry_layout);
+        const uint4 a = ray_compact_block(address + 2u, geometry_layout);
+        const uint4 b = ray_compact_block(address + 3u, geometry_layout);
+        const uint4 c = ray_compact_block(address + 4u, geometry_layout);
+        const uint inner = header.w >> 24u;
+        RayCompressedBounds box = {};
+        box.origin = asfloat(header.xyz);
+        box.scale = asfloat(ray_bytes(header.w).xyz << 23u);
+        float nearest = candidate.distance;
+        uint selected = 8u;
+        uint mask = ray_compact_packet(ray, box, uint3(a.x, a.z, b.x), uint3(b.z, c.x, c.z),
+                candidate.distance, links.z, order, near_first, allowed, 0u, nearest, selected);
+        mask |= ray_compact_packet(ray, box, uint3(a.y, a.w, b.y), uint3(b.w, c.y, c.w),
+                candidate.distance, links.w, order, near_first, allowed, 4u, nearest, selected);
+        if (near_first && mask != 0u)
+        {
+            // Re-test unvisited siblings on return with the shortened ray.
+            mask &= ~(1u << selected);
+            if (mask != 0u)
+            {
+                stack[pending++] = uint2(address, mask);
+                ray_counter_max(14u, pending);
+            }
+            const uint meta = ((selected < 4u ? links.z : links.w) >> (8u * (selected & 3u))) & 255u;
+            mask = (meta >> 5u) << (meta & 31u);
+        }
+        uint leaves = mask & 0x00ffffffu;
+        [loop] while (leaves != 0u)
+        {
+            const uint index = uint(firstbithigh(leaves));
+            leaves &= ~(1u << index);
+            RayBvhNode leaf = {};
+            leaf.left_or_first = links.y + index;
+            leaf.right_or_count = ray_leaf_flag | 1u;
+            if (ray_visit_leaf(ray, leaf, instance_slot, geometry_layout, material, shadow_query, optical_boundaries,
+                    visible_range, any_hit, candidate))
+            {
+                if (any_hit) return true;
+                hit = true;
+            }
+        }
+        // Octant mode saves a child base with ordered hits in the upper
+        // byte and the original inner-slot mask for compact addressing.
+        uint2 work = uint2(links.x, (mask & 0xff000000u) | inner);
+        if (work.y < 0x01000000u)
+        {
+            if (pending == 0u) return hit;
+            work = stack[--pending];
+            if (near_first)
+            {
+                address = work.x;
+                allowed = work.y;
+                continue;
+            }
+        }
+        const uint bit = uint(firstbithigh(work.y));
+        const uint slot = (bit - 24u) ^ (near_first ? 0u : order);
+        address = work.x + 5u * countbits(work.y & ((1u << slot) - 1u));
+        ray_counter_add(6u);
+        allowed = 255u;
+        work.y &= ~(1u << bit);
+        if (work.y >= 0x01000000u)
+        {
+            stack[pending++] = work;
+            ray_counter_max(14u, pending);
+        }
+    }
+}
+
 // The caller has already accepted the internal root's bounds. A zero child
 // count selects threaded preorder. Wide layouts use a sibling mask per level.
 bool ray_walk_alternate(RaySegment ray, uint root_index, RayBvhNode root, uint instance_slot, uint geometry_layout,
         RayGpuMaterial material, bool shadow_query, bool optical_boundaries, float2 visible_range, bool any_hit,
         inout RayCandidate candidate)
 {
+#if defined(TAJS_COMPACT8_PATH)
+    return ray_walk_compact(ray, root_index, root, instance_slot, geometry_layout, material, shadow_query,
+            optical_boundaries, visible_range, any_hit, candidate);
+#else
 #if defined(TAJS_COMPRESSED8_PATH)
     // Binary fallback roots bypass this dispatcher.
     const bool stackless = false;
     const bool compressed = true;
 #else
+    if (root.right_or_count == 80u)
+        return ray_walk_compact(ray, root_index, root, instance_slot, geometry_layout, material, shadow_query,
+                optical_boundaries, visible_range, any_hit, candidate);
     const bool stackless = root.right_or_count == 0u;
     const bool compressed = root.right_or_count == 8u;
 #endif
     const uint order = (uint(ray.direction.x < 0) << 2u) | (uint(ray.direction.y < 0) << 1u) | uint(ray.direction.z < 0);
     const uint first_or_end = root.left_or_first & ~ray_alternate_root;
-    uint cursor = root_index + 1u;
+    uint cursor = (root_index & ~ray_near_first) + 1u;
     // At least two binary levels per descent, one pending mask per level. At depth
     // 31 the final group contains only leaves, so 16 slots cover all paths.
     uint2 groups[ray_stack_size / 2];
@@ -667,6 +808,7 @@ bool ray_walk_alternate(RaySegment ray, uint root_index, RayBvhNode root, uint i
         }
     }
     return hit;
+#endif
 }
 
 bool ray_walk_mesh(RaySegment world, uint instance_slot, bool optical_boundaries, bool opaque_only, bool skip_null, bool shadow_query,
@@ -700,7 +842,7 @@ bool ray_walk_mesh(RaySegment world, uint instance_slot, bool optical_boundaries
     const RaySegment ray = ray_segment(origin, direction, world.minimum, instance_coverage_seed(world, instance_slot));
     float entry;
     const uint geometry_layout = instance.geometry_layout;
-    const RayBvhNode root = ray_blas_node(instance.blas_root, geometry_layout);
+    const RayBvhNode root = ray_blas_node(instance.blas_root & ~ray_near_first, geometry_layout);
     if (!ray_intersects_bounds(ray, root, candidate.distance, entry))
     {
         return false;
@@ -716,7 +858,7 @@ bool ray_walk_mesh(RaySegment world, uint instance_slot, bool optical_boundaries
     uint pending = 1;
     stack[0] =
     {
-        instance.blas_root, entry
+        instance.blas_root & ~ray_near_first, entry
     };
     bool hit = false;
     [loop] while (pending != 0u)
@@ -830,7 +972,7 @@ bool ray_any_hit(float3 origin, float3 direction, float minimum, float maximum, 
             ray_counter_add(6u);
             ray_counter_max(14u, blas_pending);
             const uint node_index = blas_stack[--blas_pending];
-            const RayBvhNode node = ray_blas_node(node_index, geometry_layout);
+            const RayBvhNode node = ray_blas_node(node_index & ~ray_near_first, geometry_layout);
             float entry;
             if (!ray_intersects_bounds(local, node, maximum, entry))
             {

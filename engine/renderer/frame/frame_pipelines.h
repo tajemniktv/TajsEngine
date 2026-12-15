@@ -136,38 +136,49 @@ private:
     struct LayerKernels {
         Pipeline ordered, refractive, blended;
     };
-    LayerKernels layers_, compressed_layers_;
-    Pipeline     compressed_primary_lighting_, compressed_primary_visibility_, compressed_ray_visibility_;
-    Pipeline     compressed_ao_, compressed_reflections_;
+    // Index zero is the general walk. Only cost-qualified passes have
+    // extra permutations, all selected from the effective mesh encoding.
+    static constexpr std::array layout_suffixes{"", "-compressed8", "-compact8"};
+    template <typename T> using LayoutSet = std::array<T, layout_suffixes.size()>;
+    static unsigned walk_index(FrameOptions const& frame) {
+        switch (frame.ray_build.traversal) {
+            case scene::RayTraversalMethod::Compressed8:
+                return 1U;
+            case scene::RayTraversalMethod::Compact8:
+                return 2U;
+            default:
+                return 0U;
+        }
+    }
+    LayoutSet<LayerKernels> layers_;
+    LayoutSet<Pipeline>     primary_lighting_inline_, primary_visibility_, ray_visibility_, ray_ao_, ray_reflections_;
     [[nodiscard]] auto& occlusion_pipeline(this auto& self, FrameOptions const& frame) {
         if (!frame.ray_ambient_occlusion)
             return self.occlusion_pipeline_;
-        return compressed_walk(frame) ? self.compressed_ao_ : self.ray_ao_pipeline_;
+        return self.ray_ao_[walk_index(frame)];
     }
     [[nodiscard]] auto& reflection_pipeline(this auto& self, FrameOptions const& frame, bool counters) {
         if (frame.specular_indirect == scene::SpecularIndirect::RayTraced) {
             if (counters)
                 return self.ray_reflection_counters_;
-            return compressed_walk(frame) ? self.compressed_reflections_ : self.ray_reflections_pipeline_;
+            return self.ray_reflections_[walk_index(frame)];
         }
         if (frame.specular_indirect == scene::SpecularIndirect::ScreenThenRays)
             return counters ? self.screen_then_rays_reflection_counters_ : self.screen_then_rays_reflections_pipeline_;
         return self.reflections_pipeline_;
     }
-    [[nodiscard]] static bool compressed_walk(FrameOptions const& frame) {
-        return frame.ray_build.traversal == scene::RayTraversalMethod::Compressed8;
-    }
     [[nodiscard]] auto& layer_kernels(this auto& self, FrameOptions const& frame) {
-        return compressed_walk(frame) && traces_shadows(frame.technique) ? self.compressed_layers_ : self.layers_;
+        return self.layers_[traces_shadows(frame.technique) ? walk_index(frame) : 0U];
     }
     [[nodiscard]] Pipeline& primary_lighting_pipeline(FramePlan const& plan, unsigned mask);
     [[nodiscard]] auto& visibility_pipeline(this auto& self, FrameOptions const& frame) {
         bool const receiver = frame.shadow_receiver.has_value();
-        if (!receiver && compressed_walk(frame) && frame.technique == Technique::RayTraced) {
-            return uses_primary_visibility_pass(frame) ? self.compressed_primary_visibility_ : self.compressed_ray_visibility_;
+        if (!receiver && frame.technique == Technique::RayTraced) {
+            return uses_primary_visibility_pass(frame) ? self.primary_visibility_[walk_index(frame)]
+                                                       : self.ray_visibility_[walk_index(frame)];
         }
         if (uses_primary_visibility_pass(frame)) {
-            return receiver ? self.receiver_primary_visibility_pipeline_ : self.primary_visibility_pipeline_;
+            return receiver ? self.receiver_primary_visibility_pipeline_ : self.primary_visibility_[0];
         }
         auto& pipelines = receiver ? self.receiver_visibility_pipelines_ : self.visibility_pipelines_;
         return pipelines[static_cast<unsigned>(frame.technique)];
@@ -175,8 +186,8 @@ private:
     [[nodiscard]] Pipeline& lighting_pipeline(FramePlan const& plan, bool visibility, unsigned mask);
     [[nodiscard]] std::string lighting_shader(FramePlan const& plan);
     [[nodiscard]] Pipeline& path_pipeline(FramePlan const& plan, bool instrumented);
-    Pipeline                receiver_lights_pipeline_;
-    std::array<Pipeline, 2> raster_local_masks_, visibility_local_masks_;
+    Pipeline            receiver_lights_pipeline_;
+    LayoutSet<Pipeline> raster_local_masks_, visibility_local_masks_;
     [[nodiscard]] Pipeline& local_mask_pipeline(FramePlan const& plan);
     Pipeline secondary_probes_, secondary_screen_then_rays_, secondary_rays_;
     Pipeline screen_then_rays_reflection_counters_, ray_reflection_counters_;
@@ -200,7 +211,7 @@ private:
     struct PathKernels {
         std::array<Pipeline, 2> optical, opaque, thin, light_trial;
     };
-    PathKernels generic_paths_, compressed_paths_;
+    LayoutSet<PathKernels> paths_;
     using LightingSet = std::array<Pipeline, 8>;
     struct LightingKernels {
         LightingSet general, no_local_rays;
@@ -209,12 +220,11 @@ private:
     LightingKernels                             raster_lighting_, primary_lighting_, visibility_lighting_;
     Pipeline                                    screen_diffuse_composition_pipeline_;
     Microsoft::WRL::ComPtr<ID3D12PipelineState> shadow_pipeline_, local_shadow_pipeline_, preview_pipeline_, outline_pipeline_,
-        overlay_pipeline_, occlusion_pipeline_, ray_ao_pipeline_, surface_pipeline_, reflections_pipeline_, material_pipeline_,
-        sky_pipeline_, transmittance_, multiple_scattering_, sky_radiance_, sky_filter_, screen_then_rays_reflections_pipeline_,
-        ray_reflections_pipeline_, temporal_pipeline_, probe_pipeline_, composition_pipeline_, path_denoise_pipeline_, path_phase_pipeline_,
-        shared_surface_pipeline_, software_primary_pipeline_, primary_visibility_pipeline_, primary_material_pipeline_,
-        blended_refraction_depth_pipeline_, visibility_identity_pipeline_, visibility_depth_pipeline_, visibility_resolve_shared_pipeline_,
-        surface_prepassed_pipeline_, shared_surface_prepassed_pipeline_;
+        overlay_pipeline_, occlusion_pipeline_, surface_pipeline_, reflections_pipeline_, material_pipeline_, sky_pipeline_, transmittance_,
+        multiple_scattering_, sky_radiance_, sky_filter_, screen_then_rays_reflections_pipeline_, temporal_pipeline_, probe_pipeline_,
+        composition_pipeline_, path_denoise_pipeline_, path_phase_pipeline_, shared_surface_pipeline_, software_primary_pipeline_,
+        primary_material_pipeline_, blended_refraction_depth_pipeline_, visibility_identity_pipeline_, visibility_depth_pipeline_,
+        visibility_resolve_shared_pipeline_, surface_prepassed_pipeline_, shared_surface_prepassed_pipeline_;
     Pipeline                                material_resolve_, resolved_lighting_, visibility_material_;
     std::array<Pipeline, 16>                visibility_guides_;
     std::array<Pipeline, techniques.size()> visibility_pipelines_, receiver_visibility_pipelines_;

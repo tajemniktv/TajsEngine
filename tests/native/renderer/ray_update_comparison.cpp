@@ -302,10 +302,12 @@ TEST(RendererRayUpdateComparisonGpu, MatchedDeformation) {
 TEST(RendererGpuBvhGpu, CompressedRefitMatchesFreshBuildAcrossPoses) {
     graphics::Device device(test::validation());
     using Traversal = scene::RayTraversalMethod;
+    using Order = scene::RayTraversalOrder;
     struct Variant {
         Traversal traversal;
         Mode      mode;
         bool      gpu;
+        Order     order = Order::Octant;
     };
     constexpr std::array variants{
         Variant{Traversal::Compressed8, Mode::Rebuild, false},
@@ -315,6 +317,12 @@ TEST(RendererGpuBvhGpu, CompressedRefitMatchesFreshBuildAcrossPoses) {
         Variant{Traversal::Compressed8, Mode::Rebuild, true},
         Variant{Traversal::Compressed8, Mode::Refit, true},
         Variant{Traversal::Compressed8, Mode::SplitDeformations, true},
+        Variant{Traversal::Compact8, Mode::Refit, false},
+        Variant{Traversal::Compact8, Mode::Refit, true},
+        Variant{Traversal::Compact8, Mode::SplitDeformations, false},
+        Variant{Traversal::Compact8, Mode::SplitDeformations, true},
+        Variant{Traversal::Compact8, Mode::SplitDeformations, false, Order::NearFirst},
+        Variant{Traversal::Compact8, Mode::SplitDeformations, true, Order::NearFirst},
     };
     std::array<Mesh, 4> poses;
     for (unsigned f = 0; f < poses.size(); ++f) {
@@ -342,6 +350,7 @@ TEST(RendererGpuBvhGpu, CompressedRefitMatchesFreshBuildAcrossPoses) {
         options.ambient_occlusion = false;
         options.ray_geometry_mode = variant.mode;
         options.ray_build.traversal = variant.traversal;
+        options.ray_build.order = variant.order;
         options.ray_build.gpu_binary = variant.gpu;
         Renderer view(device, test::shader_assets(), {}, options.descriptor_binding, RendererLifetime::WaitForIdle, variant.mode,
                       options.ray_build);
@@ -361,6 +370,7 @@ TEST(RendererGpuBvhGpu, CompressedRefitMatchesFreshBuildAcrossPoses) {
             ASSERT_EQ(frame->plan.primary.effective, FrameProvider::SoftwarePrimary);
             ASSERT_EQ(frame->plan.visibility.effective, FrameProvider::RayTracedShadows);
             ASSERT_EQ(frame->plan.effective.ray_build.traversal, variant.traversal);
+            ASSERT_EQ(frame->plan.effective.ray_build.effective_order(), variant.order);
             bool const compatible = f != 0 && f + 1U < poses.size();
             bool const reused = compatible && variant.mode != Mode::Rebuild;
             EXPECT_EQ(update.ray_gpu_meshes, variant.gpu ? update.ray_atlas_meshes : 0U);
@@ -387,7 +397,7 @@ TEST(RendererGpuBvhGpu, CompressedRefitMatchesFreshBuildAcrossPoses) {
             } else {
                 EXPECT_EQ(update.ray_node_upload_bytes, variant.gpu ? 0U : update.ray_atlas_node_bytes);
             }
-            if (variant.gpu && variant.traversal == Traversal::Compressed8) {
+            if (variant.gpu && (variant.traversal == Traversal::Compressed8 || variant.traversal == Traversal::Compact8)) {
                 EXPECT_GT(update.ray_gpu_scratch_bytes, 0U);
                 EXPECT_GT(update.ray_gpu_dispatches, 0U);
             }
@@ -397,7 +407,8 @@ TEST(RendererGpuBvhGpu, CompressedRefitMatchesFreshBuildAcrossPoses) {
                       << " refit_meshes=" << update.ray_gpu_refit_meshes << " publish_ms=" << publish_ms
                       << " pose_to_first_trace_ms=" << first_trace_ms << " static_staging_B=" << staged
                       << " topology_B=" << update.ray_gpu_topology_bytes << " node_upload_B=" << update.ray_node_upload_bytes
-                      << " scratch_B=" << update.ray_gpu_scratch_bytes << " dispatches=" << update.ray_gpu_dispatches << " gpu_primary_ms=";
+                      << " scratch_B=" << update.ray_gpu_scratch_bytes << " dispatches=" << update.ray_gpu_dispatches
+                      << " order=" << scene::ray_order_names.at(static_cast<unsigned>(variant.order)) << " gpu_primary_ms=";
             if (frame->timings.measured(Stage::Surface))
                 std::cout << frame->timings.stage(Stage::Surface);
             else

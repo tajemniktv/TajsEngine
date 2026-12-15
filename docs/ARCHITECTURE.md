@@ -913,7 +913,7 @@ tracks the work needed to meet these contracts.
 | **TajsGeometry** | Select detail, maintain residency and publish geometry for camera, shadow and ray consumers. | Indexed mesh pages can change independently. Visibility and ray atlases still publish aggregate generations. |
 | **TajsShadows** | Estimate direct-light visibility and decide which maps, cached regions and ray queries to update. | The update limit covers assigned map projections. Critical sun coverage can exceed it. |
 | **TajsGI** | Coordinate indirect diffuse and specular transport across screen, world and environment estimates. | Probe diffuse and substrate specular share a query limit. Secondary visibility remains separate. |
-| **TajsRT** | Build and refit spatial indices and answer intersection and visibility queries. Lighting policy belongs to the caller. | Binary and Compressed8 can build nodes on the GPU. The CPU supplies spatial partitions for Compressed8. |
+| **TajsRT** | Build and refit spatial indices and answer intersection and visibility queries. Lighting policy belongs to the caller. | TajsBVH supports GPU node construction for Binary and both BVH8 layouts. The CPU supplies BVH8 topology. |
 | **TajsPT** | Integrate light transport for interactive paths and independent Path Reference. | Progressive sampling and a raster first hit are available. Interactive reuse needs separate qualification. |
 | **TajsReconstruction** | Define guide conventions, history validity, denoising and presentation inputs for each view. | Path accumulation and composable temporal upscaling use different input contracts. |
 
@@ -1084,14 +1084,13 @@ The extra draw can cost more than it saves on sparse scenes.
 
 ### Software ray geometry
 
-The renderer builds one mesh hierarchy (BLAS) per immutable source and builder.
+TajsBVH builds one mesh hierarchy (BLAS) per immutable source and builder.
 The top-level hierarchy (TLAS) indexes placements. Either builder can use a
 median split, 16-bin surface area heuristic or Morton order. Stable instance and
 source triangle IDs break equal-distance ties. The CPU keeps binary hierarchies
 for queries. GPU traversal can use the binary tree, stackless escape links,
 four-child groups or eight-child groups with conservative byte bounds.
-Wide uploads compact the node stream and remap placement roots. Triangle offsets
-stay fixed. A mesh that cannot be encoded conservatively in its original space
+Wide uploads compact the node stream and remap placement roots. Each mesh retains its triangle range. A mesh that cannot be encoded conservatively in its original space
 keeps its binary tree. A single leaf needs no traversal. Scalar and packed
 box tests admit a small rounding margin at finite ray endpoints and shared
 edges. CPU and GPU triangle tests admit the same barycentric rounding
@@ -1105,13 +1104,15 @@ the outgoing side of the geometric plane and stop short of finite emitters.
 The offset accounts for world-space precision. Reconstructed receivers use
 a sampling-scale floor and path hits include error from distance traveled.
 
-Compressed traversal intersects two groups of four child boxes at a time.
+BVH8 traversal intersects two groups of four child boxes at a time.
 The ray signs select near and far byte planes before decoding. Parallel axes
-retain a separate conservative slab test. Traversal consumes the hit mask in
-octant order and tests each leaf against the current distance limit.
+retain a separate conservative slab test. Both BVH8 layouts use direction signs to
+prioritize inner children. Compact8 can instead revisit pending children in
+order of box entry distance, pruning against the latest closest hit. The
+instance selects the walk order without rebuilding the mesh atlas.
 
 Path transport, local shadow masks, ray AO, software reflections and selected
-direct shading passes have specialized Compressed8 shaders. Pipeline preparation
+direct shading passes have specialized shaders for both BVH8 layouts. Pipeline preparation
 and recording select them from the effective frame layout and required outputs. Binary fallback
 meshes remain valid. Other permutations use the same shared ray query code.
 
@@ -1124,7 +1125,7 @@ geometry resident across animation updates. The optional split triangle layout
 separates the 48-byte intersection record from 148 bytes of shading attributes.
 Bounded descriptors keep ordinary interleaved geometry and support refitting.
 
-Binary and Compressed8 traversal request GPU node builds by default. Turn off
+Binary and both BVH8 layouts request GPU node builds by default. Turn off
 **Build BVH nodes on GPU** for CPU-built nodes. CPU queries keep their own
 hierarchy. In the Binary layout, median and binned SAH share the spatial
 partitions through a compact stream of leaf ranges and split depths.
@@ -1135,18 +1136,31 @@ Both preserve leaf order on a compatible refit and insert UAV barriers
 between dependent dispatches. Atlases beyond the 32-bit byte-address range
 use CPU nodes. Stackless and Wide4 use CPU packing.
 
-Compressed8 preserves the same triangle stream for every builder. The CPU describes
-the child links and leaf ranges. Compute groups reduce bounds from the current
-triangles, quantize outward and publish the compact nodes from leaves to root.
-Both encoders assign child slots by quantized center and octant, keeping bounds
-and references together. A ray permutes its pending mask by direction signs.
-Slot order can change on refit. Source triangle identity and closest-hit ties
-remain independent of visit order. Compatible pose refits can retain the
-uploaded topology. A change to topology, eligibility or root mapping requires
-a fresh layout. The capture report identifies
-the actual layout and build path of each bound mesh, including binary fallbacks.
+The two TajsBVH BVH8 layouts share conservative bounds, query semantics
+and a bottom-up GPU reduction. The CPU defines the topology. Both CPU
+packing and GPU construction encode the same logical groups.
 
-For one compatible, same-capacity rigid mesh replacement, the GPU can
+- **Compressed8** uses 96-byte groups with explicit references. It preserves
+  binary triangle order. Both encoders assign child slots by quantized center
+  and octant, so slot order can change on refit.
+- **Compact8** uses 80-byte groups with consecutive inner children, a triangle
+  base and per-slot metadata. Each leaf holds at most three triangles.
+  Wider CPU leaves split during packing. The packer minimizes group count
+  for the given binary tree, breaking ties by total group surface area.
+  The CPU assigns octant slots and
+  permutes complete triangle records, including motion, attributes and source
+  IDs. The GPU consumes this order directly. Octant traversal processes the
+  group's triangle mask before descending into inner children.
+
+Compatible pose refits can retain topology and triangle order. A change to
+topology, eligibility or root mapping requires a fresh layout. Source triangle
+identity and closest-hit ties remain independent of visit order. Capture
+reports identify the actual layout and build path of each bound mesh,
+including binary fallbacks. TinyBVH is an offline comparison source only.
+
+Compact8 repacks rigid replacements because their permutation and group
+ranges can change. In layouts supporting partial updates, for one
+compatible, same-capacity rigid mesh replacement, the GPU can
 copy unchanged ranges from an immutable predecessor. The new triangle
 payload must occupy at most half the atlas. CPU query arrays still need
 a new generation. Growth, changed membership or incompatible topology

@@ -97,6 +97,7 @@
     "ray_instance_rebuild_percent": 50,
     "split_ray_triangles": false,
     "ray_traversal": "binary",
+    "ray_traversal_order": "octant",
     "async_software_blas": false,
     "reconstruction_enabled": false,
     "reconstruction_method": "taa",

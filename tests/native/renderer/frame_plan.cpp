@@ -1,6 +1,7 @@
 #include "tests/support/environment.h"
 #include "tests/support/primary_cases.h"
 #include "engine/renderer/frame/frame_plan.h"
+#include "engine/renderer/frame/settings_report.h"
 #include "engine/renderer/reconstruction/path_schedule.h"
 #include "engine/renderer/visibility/indirect_draws.h"
 
@@ -1489,6 +1490,44 @@ TEST(RendererFramePlan, EyeAdaptation) {
             EXPECT_EQ(plan.pass(Stage::EyeAdaptation).reads, Product::UpscaledRadiance);
         }
     }
+}
+
+TEST(RendererFramePlan, TajsBvhPartitionLayoutOrderAndExecutionAreIndependent) {
+    using namespace tajs;
+    using Order = scene::RayTraversalOrder;
+    using Layout = scene::RayTraversalMethod;
+    auto settings = scene::decode_render_settings(R"({"ray_build_method":"morton","ray_traversal":"compact8","gpu_binary_bvh":false})");
+    EXPECT_EQ(settings.ray_traversal_order, Order::Octant);
+    settings.primary_visibility = scene::PrimaryVisibility::SoftwareRay;
+    scene::edit_render_setting(settings, "ray_traversal_order", "near_first");
+    EXPECT_EQ(scene::decode_render_settings(scene::encode_render_settings(settings)), settings);
+    for (bool gpu : {false, true}) {
+        settings.gpu_binary_bvh = gpu;
+        ProjectRenderPlan const compact(settings);
+        EXPECT_TRUE(compact.inactive_reason("ray_traversal_order").empty());
+        EXPECT_TRUE(compact.inactive_reason("gpu_binary_bvh").empty());
+        EXPECT_EQ(compact.final.effective.ray_build.build, scene::RayBuildMethod::Morton);
+        EXPECT_EQ(compact.final.effective.ray_build.gpu_binary, gpu);
+        EXPECT_EQ(effective_ray_order(compact.final), "near_first");
+        auto published = settings.ray_build();
+        published.order = Order::Octant;
+        auto const fallback = make_frame_plan(frame_options(settings),
+                                              {.ray_scene = RaySceneStatus::Populated, .has_instances = true, .ray_build = published});
+        EXPECT_EQ(fallback.ray_layout_fallback, FrameFallback::PublishedRayLayout);
+        EXPECT_EQ(fallback.requested.ray_build.order, Order::NearFirst);
+        EXPECT_EQ(effective_ray_order(fallback), "octant");
+    }
+    for (auto layout : {Layout::Binary, Layout::Wide4, Layout::Stackless, Layout::Compressed8}) {
+        settings.ray_traversal = layout;
+        ProjectRenderPlan const fixed(settings);
+        EXPECT_FALSE(fixed.inactive_reason("ray_traversal_order").empty());
+        EXPECT_EQ(fixed.final.requested.ray_build.order, Order::NearFirst);
+        EXPECT_EQ(fixed.final.effective.ray_build.gpu_binary, scene::supports_gpu_build(layout));
+        EXPECT_TRUE(effective_ray_order(fixed.final).empty());
+        EXPECT_EQ(fixed.final.ray_layout_fallback, FrameFallback::None);
+    }
+    settings.ray_traversal = Layout::Compact8;
+    EXPECT_EQ(effective_ray_order(ProjectRenderPlan(settings).final), "near_first");
 }
 
 TEST(RendererFramePlan, RaySettingsAndFallbacksStayConsistentAcrossLightingChoices) {

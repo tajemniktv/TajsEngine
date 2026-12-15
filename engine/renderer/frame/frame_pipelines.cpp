@@ -515,7 +515,16 @@ FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path
     auto const shadow_ps = material_shader("ShadowCoverage.dxil");
     auto const local_shadow_vs = assets / "LocalShadowVertex.dxil";
     auto const view_vs = assets / "ViewVertex.dxil";
-    auto const view_layer_ps = material_shader("ShadeViewLayer.dxil");
+    auto const layout_shader = [&](std::string_view entry, unsigned index) {
+        return material_shader(std::format("{}{}.dxil", entry, layout_suffixes[index]));
+    };
+    auto const layout_pipelines = [&](Description recipe, LayoutSet<Pipeline>& pipelines, std::string_view entry, char const* name,
+                                      unsigned first = 0) {
+        for (auto i = first; i < pipelines.size(); ++i) {
+            recipe.pixel = layout_shader(entry, i);
+            create_pipeline(recipe, pipelines[i], name);
+        }
+    };
     auto const view_layer_depth_ps = material_shader("ViewLayerDepth.dxil");
     auto const composition_ps = assets / "ComposeRadiance.dxil";
     auto const path_denoise_ps = assets / "DenoisePath.dxil";
@@ -526,7 +535,6 @@ FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path
     auto const overlay_vs = assets / "OverlayVertex.dxil";
     auto const overlay_ps = assets / "OverlayPixel.dxil";
     auto const occlusion_ps = assets / "AmbientOcclusion.dxil";
-    auto const ray_ao_ps = material_shader("RayAmbientOcclusion.dxil");
     auto const surface_vs = assets / "SurfaceVertex.dxil";
     auto const surface_ps = material_shader("SurfaceProducts.dxil");
     auto const shared_surface_ps = material_shader("SurfaceProductsShared.dxil");
@@ -535,11 +543,9 @@ FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path
     auto const visibility_depth_ps = material_shader("VisibilityDepth.dxil");
     auto const visibility_resolve_shared_ps = material_shader("ResolveVisibilityShared.dxil");
     auto const software_primary_ps = material_shader("TracePrimary.dxil");
-    auto const primary_visibility_ps = material_shader("PrimaryVisibility.dxil");
     auto const primary_material_ps = material_shader("PrimaryMaterial.dxil");
     auto const reflections_ps = assets / "ScreenReflections.dxil";
     auto const screen_then_rays_reflections_ps = material_shader("ScreenThenRaysReflections.dxil");
-    auto const ray_reflections_ps = material_shader("RayTracedReflections.dxil");
     auto const temporal_ps = assets / "TemporalResolve.dxil";
     auto const probes_ps = material_shader("UpdateDiffuseProbes.dxil");
     auto const probes_vs = assets / "ProbeUpdateVertex.dxil";
@@ -645,10 +651,7 @@ FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path
             visibility_desc.DSVFormat = DXGI_FORMAT_UNKNOWN;
         }
         if (static_cast<Technique>(index) == Technique::RayTraced) {
-            create_pipeline(visibility_desc, visibility_pipelines_[index], "Create ray visibility pipeline");
-            auto compressed = visibility_desc;
-            compressed.pixel = material_shader("RayVisibility-compressed8.dxil");
-            create_pipeline(compressed, compressed_ray_visibility_, "Create compressed ray visibility pipeline");
+            layout_pipelines(visibility_desc, ray_visibility_, "RayVisibility", "Create ray visibility pipeline");
         } else {
             create_geometry(visibility_desc, visibility_pipelines_[index], "Create visibility pipelines");
         }
@@ -661,13 +664,13 @@ FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path
         for (unsigned i = 0; i < raster_local_masks_.size(); ++i) {
             auto mask = desc;
             mask.RTVFormats[0] = local_shadow_mask_format;
-            mask.pixel = material_shader(i ? "RasterLocalShadowMask-compressed8.dxil" : "RasterLocalShadowMask.dxil");
+            mask.pixel = layout_shader("RasterLocalShadowMask", i);
             create_geometry(mask, raster_local_masks_[i], "Create raster local shadow mask");
             mask.vertex = preview_vs;
             mask.InputLayout = {};
             mask.DepthStencilState.DepthEnable = FALSE;
             mask.DSVFormat = DXGI_FORMAT_UNKNOWN;
-            mask.pixel = material_shader(i ? "VisibilityLocalShadowMask-compressed8.dxil" : "VisibilityLocalShadowMask.dxil");
+            mask.pixel = layout_shader("VisibilityLocalShadowMask", i);
             create_pipeline(mask, visibility_local_masks_[i], "Create visibility buffer local shadow mask");
         }
     }
@@ -720,7 +723,7 @@ FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path
 
     auto layer_desc = desc;
     layer_desc.vertex = surface_vs;
-    layer_desc.pixel = view_layer_ps;
+
     layer_desc.NumRenderTargets = 2U;
     layer_desc.RTVFormats[1] = surface_id_format;
     layer_desc.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_LESS_EQUAL;
@@ -749,11 +752,10 @@ FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path
     // Full-coverage refraction represents the nearest boundary of a section. A
     // separate depth copy prevents an arbitrary later back face replacing it.
     // Fractional-alpha shading retains the depth-write-off pipelines above.
-    for (auto* set : {&layers_, &compressed_layers_}) {
-        if (set == &compressed_layers_) {
-            layer_desc.pixel = material_shader("ShadeViewLayer-compressed8.dxil");
-            blended_refraction_desc.pixel = layer_desc.pixel;
-        }
+    for (unsigned i = 0; i < layers_.size(); ++i) {
+        auto* set = &layers_[i];
+        layer_desc.pixel = layout_shader("ShadeViewLayer", i);
+        blended_refraction_desc.pixel = layer_desc.pixel;
         create_geometry(layer_desc, set->ordered, "Create ordered view-layer pipelines");
         create_geometry(blended_refraction_desc, set->blended, "Create nearest blended refraction pipelines");
         auto refractive = layer_desc;
@@ -766,8 +768,7 @@ FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path
     primary.InputLayout = {};
     primary.DepthStencilState.DepthEnable = FALSE;
     primary.DSVFormat = DXGI_FORMAT_UNKNOWN;
-    primary.pixel = material_shader("ShadePrimary-compressed8.dxil");
-    create_pipeline(primary, compressed_primary_lighting_, "Create compressed primary lighting resolve");
+    layout_pipelines(primary, primary_lighting_inline_, "ShadePrimary", "Create compressed primary lighting resolve", 1U);
     lighting_set(primary, primary_lighting_, "ShadePrimaryScreenDiffuse.dxil", false, nullptr, "ShadePrimary.dxil");
     lighting_set(primary, visibility_lighting_, "ShadeVisibilityScreenDiffuse.dxil", false, &receiver_visibility_lighting_,
                  "ShadeVisibility.dxil");
@@ -784,12 +785,9 @@ FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path
     create_pipeline(primary, visibility_material_, "Create visibility material preview");
     primary.pixel = primary_material_ps;
     create_pipeline(primary, primary_material_pipeline_, "Create primary material preview pipeline");
-    primary.pixel = primary_visibility_ps;
     primary.RTVFormats[0] = visibility_format;
-    create_pipeline(primary, primary_visibility_pipeline_, "Create primary visibility pipeline");
+    layout_pipelines(primary, primary_visibility_, "PrimaryVisibility", "Create primary visibility pipeline");
     create_receiver(primary, receiver_primary_visibility_pipeline_, "PrimaryVisibility.dxil", false);
-    primary.pixel = material_shader("PrimaryVisibility-compressed8.dxil");
-    create_pipeline(primary, compressed_primary_visibility_, "Create compressed primary visibility pipeline");
 
     desc.pixel = material_ps;
     create_geometry(desc, material_pipeline_, "Create material preview pipelines");
@@ -807,10 +805,7 @@ FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path
     desc.pixel = occlusion_ps;
     desc.RTVFormats[0] = visibility_format;
     create_pipeline(desc, occlusion_pipeline_, "Create ambient occlusion pipeline");
-    desc.pixel = ray_ao_ps;
-    create_pipeline(desc, ray_ao_pipeline_, "Create ray-traced AO pipeline");
-    desc.pixel = material_shader("RayAmbientOcclusion-compressed8.dxil");
-    create_pipeline(desc, compressed_ao_, "Create compressed ray AO pipeline");
+    layout_pipelines(desc, ray_ao_, "RayAmbientOcclusion", "Create ray AO pipeline");
     desc.pixel = sky_ps;
     desc.RTVFormats[0] = lighting_format;
     create_pipeline(desc, sky_pipeline_, "Create HDR sky pipeline");
@@ -847,8 +842,8 @@ FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path
         add(paths.thin, "TraceReferenceThin", L"Path transport: thin surface");
         add(paths.light_trial, "TraceReferenceLightTrial", L"Path transport with all-hit light proposals");
     };
-    path_variants(generic_paths_, "");
-    path_variants(compressed_paths_, "-compressed8");
+    for (unsigned i = 0; i < paths_.size(); ++i)
+        path_variants(paths_[i], layout_suffixes[i]);
     desc.pixel = probes_ps;
     desc.vertex = probes_vs;
     desc.RTVFormats[0] = lighting_format;
@@ -865,10 +860,7 @@ FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path
     create_pipeline(desc, reflections_pipeline_, "Create screen reflection pipeline");
     desc.pixel = screen_then_rays_reflections_ps;
     create_pipeline(desc, screen_then_rays_reflections_pipeline_, "Create screen then ray reflection pipeline");
-    desc.pixel = ray_reflections_ps;
-    create_pipeline(desc, ray_reflections_pipeline_, "Create software ray reflection pipeline");
-    desc.pixel = material_shader("RayTracedReflections-compressed8.dxil");
-    create_pipeline(desc, compressed_reflections_, "Create compressed ray reflection pipeline");
+    layout_pipelines(desc, ray_reflections_, "RayTracedReflections", "Create software ray reflection pipeline");
     secondary(secondary_screen_then_rays_, "ScreenThenRaysReflections-secondary.dxil");
     secondary(secondary_rays_, "RayTracedReflections-secondary.dxil");
     desc.pixel = material_shader("ScreenThenRaysReflectionsCounters.dxil");
@@ -904,7 +896,7 @@ FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path
 }
 
 FramePipelines::Pipeline& FramePipelines::path_pipeline(FramePlan const& plan, bool instrumented) {
-    auto& paths = compressed_walk(plan.effective) ? compressed_paths_ : generic_paths_;
+    auto& paths = paths_[walk_index(plan.effective)];
     if (plan.effective.light_trial == AnalyticLightTrial::WorldAllHits ||
         plan.effective.light_trial == AnalyticLightTrial::UniformAllHits) {
         return paths.light_trial[instrumented ? 1U : 0U];
@@ -915,7 +907,7 @@ FramePipelines::Pipeline& FramePipelines::path_pipeline(FramePlan const& plan, b
 
 FramePipelines::Pipeline& FramePipelines::local_mask_pipeline(FramePlan const& plan) {
     auto& masks = plan.effective.visibility_buffer() ? visibility_local_masks_ : raster_local_masks_;
-    return masks[compressed_walk(plan.effective) ? 1U : 0U];
+    return masks[walk_index(plan.effective)];
 }
 
 FramePipelines::Pipeline& FramePipelines::lighting_pipeline(FramePlan const& plan, bool visibility, unsigned mask) {
@@ -928,8 +920,8 @@ FramePipelines::Pipeline& FramePipelines::lighting_pipeline(FramePlan const& pla
 }
 
 FramePipelines::Pipeline& FramePipelines::primary_lighting_pipeline(FramePlan const& plan, unsigned mask) {
-    if (mask == 0 && plan.inline_local_shadows() && compressed_walk(plan.effective))
-        return compressed_primary_lighting_;
+    if (mask == 0 && plan.inline_local_shadows() && walk_index(plan.effective) != 0U)
+        return primary_lighting_inline_[walk_index(plan.effective)];
     return primary_lighting_.select(plan.inline_local_shadows())[mask];
 }
 

@@ -166,8 +166,10 @@ std::string ProjectRenderPlan::inactive_reason(std::string_view key) const {
                 return "Select a software ray effect or path lighting.";
             if (key == "async_software_blas" && (path || software))
                 return "Primary and path rays need complete geometry.";
+            if (key == "ray_traversal_order" && !s.ray_build().selectable_order())
+                return "Select Compact BVH8 to choose the traversal order. Other layouts have a fixed walk.";
             if (key == "gpu_binary_bvh" && !supports_gpu_build(s.ray_traversal)) {
-                return "Select Binary or Compressed 8 traversal to build nodes on the GPU.";
+                return "Select Binary, Compressed BVH8 or Compact BVH8 to build nodes on the GPU.";
             }
             if (key == "split_ray_triangles" && s.descriptor_binding == DescriptorBinding::Bounded)
                 return "Select automatic descriptor binding.";

@@ -221,18 +221,22 @@ function(tajs_shader source entry stage)
     endif()
     # Each atlas uses one mesh traversal setting. Keep
     # their compressed sibling loop separate from stackless / Wide4 traversal.
-    if("COMPRESSED8" IN_LIST ARGN)
+    if("COMPACT8" IN_LIST ARGN)
+        string(PREPEND variant "-compact8")
+        list(APPEND shader_defines "-DTAJS_COMPACT8_PATH=1")
+    elseif("COMPRESSED8" IN_LIST ARGN)
         string(PREPEND variant "-compressed8")
         list(APPEND shader_defines "-DTAJS_COMPRESSED8_PATH=1")
     elseif(entry MATCHES "^TraceReference|^(Raster|Visibility)LocalShadowMask$" OR
            (entry MATCHES "^(ShadePrimary|ShadeViewLayer|RayVisibility|PrimaryVisibility|RayAmbientOcclusion|RayTracedReflections)$" AND
             NOT "NO_LOCAL_RAYS" IN_LIST ARGN AND NOT "RECEIVER" IN_LIST ARGN AND NOT "SECONDARY" IN_LIST ARGN))
         tajs_shader("${source}" "${entry}" "${stage}" ${ARGN} COMPRESSED8)
+        tajs_shader("${source}" "${entry}" "${stage}" ${ARGN} COMPACT8)
     endif()
     if("SECONDARY" IN_LIST ARGN)
         string(PREPEND variant "-secondary")
         list(APPEND shader_defines "-DTAJS_SECONDARY_TRIAL=1")
-    elseif(NOT "COMPRESSED8" IN_LIST ARGN AND entry MATCHES "^(UpdateDiffuseProbes|ScreenThenRaysReflections|RayTracedReflections)$")
+    elseif(NOT "COMPACT8" IN_LIST ARGN AND NOT "COMPRESSED8" IN_LIST ARGN AND entry MATCHES "^(UpdateDiffuseProbes|ScreenThenRaysReflections|RayTracedReflections)$")
         tajs_shader("${source}" "${entry}" "${stage}" ${ARGN} SECONDARY)
     endif()
     # Local shadow traversal carries a private ray stack even when a runtime
@@ -240,14 +244,14 @@ function(tajs_shader source entry stage)
     if("NO_LOCAL_RAYS" IN_LIST ARGN)
         string(PREPEND variant "-no-local-rays")
         list(APPEND shader_defines "-DTAJS_NO_LOCAL_SHADOW_RAYS=1")
-    elseif(NOT "COMPRESSED8" IN_LIST ARGN AND NOT "RECEIVER" IN_LIST ARGN AND NOT "DIFFUSE_ONLY" IN_LIST ARGN AND NOT "SPECULAR_ONLY" IN_LIST ARGN AND
+    elseif(NOT "COMPACT8" IN_LIST ARGN AND NOT "COMPRESSED8" IN_LIST ARGN AND NOT "RECEIVER" IN_LIST ARGN AND NOT "DIFFUSE_ONLY" IN_LIST ARGN AND NOT "SPECULAR_ONLY" IN_LIST ARGN AND
            entry MATCHES "^Shade(Primary|Visibility)?(ScreenDiffuse)?$")
         tajs_shader("${source}" "${entry}" "${stage}" ${ARGN} NO_LOCAL_RAYS)
     endif()
     if("RECEIVER" IN_LIST ARGN)
         string(PREPEND variant "-receiver")
         list(APPEND shader_defines "-DTAJS_SHADOW_RECEIVER=1")
-    elseif(NOT "COMPRESSED8" IN_LIST ARGN AND NOT "NO_LOCAL_RAYS" IN_LIST ARGN AND NOT "DIFFUSE_ONLY" IN_LIST ARGN AND NOT "SPECULAR_ONLY" IN_LIST ARGN AND
+    elseif(NOT "COMPACT8" IN_LIST ARGN AND NOT "COMPRESSED8" IN_LIST ARGN AND NOT "NO_LOCAL_RAYS" IN_LIST ARGN AND NOT "DIFFUSE_ONLY" IN_LIST ARGN AND NOT "SPECULAR_ONLY" IN_LIST ARGN AND
            entry MATCHES "^(HardVisibility|FilteredVisibility|SoftVisibility|RayVisibility|PrimaryVisibility|Shade(Visibility)?(ScreenDiffuse)?)$")
         tajs_shader("${source}" "${entry}" "${stage}" ${ARGN} RECEIVER)
     endif()
@@ -351,6 +355,7 @@ tajs_shader("${shader_renderer_dir}/visibility/visibility-lighting.slang" ShadeV
 tajs_shader("${shader_renderer_dir}/transport/gpu_bvh.slang" BuildGpuBvh compute)
 tajs_shader("${shader_renderer_dir}/transport/gpu_bvh.slang" BuildPartitionedBvh compute)
 tajs_shader("${shader_renderer_dir}/transport/gpu_bvh.slang" BuildCompressedBvh compute)
+tajs_shader("${shader_renderer_dir}/transport/gpu_bvh.slang" BuildCompactBvh compute)
 tajs_shader("${shader_renderer_dir}/geometry/particle-instances.slang" GenerateParticleInstances compute)
 tajs_shader("${shader_renderer_dir}/geometry/particle-instances.slang" ParticleSurfaceHistory compute)
 tajs_shader("${shader_renderer_dir}/visibility/depth-pyramid.slang" CopyCameraDepth compute)

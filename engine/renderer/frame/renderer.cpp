@@ -190,6 +190,7 @@ std::uint64_t settings_identity(FramePlan const& plan, bool instrumented) {
         mix(o.ray_geometry_mode);
         mix(o.ray_build.build);
         mix(o.ray_build.traversal);
+        mix(o.ray_build.effective_order());
         mix(o.ray_build.asynchronous);
         mix(o.ray_build.instance_build);
         mix(o.ray_build.instance_rebuild_percent);

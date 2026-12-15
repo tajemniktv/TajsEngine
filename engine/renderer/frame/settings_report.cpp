@@ -236,7 +236,7 @@ Json provider_record(ProviderChoice const& provider) {
             {"fallback", id(fallback_id(provider.fallback))}};
 }
 
-Json ray_settings(scene::RayGeometryMode geometry, scene::RayBuildSettings const& build) {
+Json ray_settings(scene::RayGeometryMode geometry, scene::RayBuildSettings const& build, bool requested = false) {
     return {{"ray_geometry_mode", ray_geometry_id(geometry)},
             {"ray_build_method", scene::ray_build_names.at(static_cast<unsigned>(build.build))},
             {"ray_instance_builder", scene::ray_build_names.at(static_cast<unsigned>(build.instance_build))},
@@ -245,6 +245,8 @@ Json ray_settings(scene::RayGeometryMode geometry, scene::RayBuildSettings const
             {"split_ray_triangles", build.split_triangles},
             {"gpu_binary_bvh", build.gpu_binary},
             {"ray_traversal", scene::ray_traversal_names.at(static_cast<unsigned>(build.traversal))},
+            {"ray_traversal_order",
+             requested || build.selectable_order() ? Json(scene::ray_order_names.at(static_cast<unsigned>(build.order))) : Json(nullptr)},
             {"async_software_blas", build.asynchronous}};
 }
 
@@ -406,10 +408,12 @@ Json frame_settings(FrameOptions const& frame, FramePlan const* resolved) {
         {"indirect_ray_budget", frame.indirect_ray_budget},
         {"directional_shadow_pages", frame.directional_shadow_pages},
         {"descriptor_binding", frame.descriptor_binding == scene::DescriptorBinding::Bounded ? "bounded" : "automatic"}};
-    settings.update(ray_settings(frame.ray_geometry_mode, frame.ray_build));
+    settings.update(ray_settings(frame.ray_geometry_mode, frame.ray_build, !resolved));
     if (resolved) {
         if (!resolved->available())
             return nullptr;
+        if (effective_ray_order(*resolved).empty())
+            settings["ray_traversal_order"] = nullptr;
         settings["material_resolve"] = paths ? (resolved->path_uses_surface() ? "shared_surface_path" : "ray_path")
                                        : !resolved->executes(Stage::Lighting) ? "inactive"
                                        : frame.software_primary()             ? "shared_ray_surface"
@@ -450,6 +454,16 @@ Json frame_settings(FrameOptions const& frame, FramePlan const* resolved) {
 }
 
 } // namespace
+
+std::string_view effective_ray_order(FramePlan const& plan) {
+    auto const& build = plan.effective.ray_build;
+    if (plan.available() && build.selectable_order()) {
+        for (auto const& pass : plan.passes)
+            if (pass.required && includes(pass.reads, FrameProduct::RayScene))
+                return scene::ray_order_names.at(static_cast<unsigned>(build.order));
+    }
+    return {};
+}
 
 FrameSettingsReport settings_report(FramePlan const& plan) {
     FrameSettingsReport report;

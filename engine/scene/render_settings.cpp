@@ -44,6 +44,8 @@ template <class T> Choices choices() {
         return {ray_build_names, ray_build_labels};
     } else if constexpr (std::is_same_v<T, RayTraversalMethod>) {
         return {ray_traversal_names, ray_traversal_labels};
+    } else if constexpr (std::is_same_v<T, RayTraversalOrder>) {
+        return {ray_order_names, ray_order_labels};
     } else if constexpr (std::is_same_v<T, RenderQuality>) {
         static constexpr std::array labels{"Custom"sv, "Low"sv, "Balanced"sv, "High"sv};
         return {render_quality_names, labels};
@@ -350,16 +352,21 @@ std::array const schema{
                                              "Color lost in dark areas after adaptation. Bright lights retain their color.", Group::Display,
                                              {}, core::SettingRange{0, 1}),
     field<&Settings::ray_build_method>(
-        "ray_build_method", "Mesh BVH builder",
+        "ray_build_method", "Mesh BVH partitioning",
         "Median balances triangle counts. Binned SAH estimates traversal cost. Morton groups nearby triangle centers by a spatial key.",
         Group::Implementation),
     field<&Settings::ray_traversal>(
-        "ray_traversal", "Mesh BVH traversal",
-        "Binary visits nearer nodes first. Stackless uses escape links. Wide groups four children. Compressed groups eight with conservative bounds and binary fallback.",
+        "ray_traversal", "Mesh BVH layout",
+        "TajsBVH mesh nodes. Compressed BVH8 uses explicit links. Compact BVH8 uses base indices, child masks and reordered triangles.",
+        Group::Implementation),
+    field<&Settings::ray_traversal_order>(
+        "ray_traversal_order", "Mesh traversal order",
+        "Ray octant uses direction signs to prioritize children. Near first compares box entry distances. Applies to Compact BVH8.",
         Group::Implementation),
     field<&Settings::gpu_binary_bvh>(
         "gpu_binary_bvh", "Build BVH nodes on GPU",
-        "Build and refit Binary or Compressed 8 mesh nodes on the GPU. Unsupported meshes retain a CPU fallback.", Group::Implementation),
+        "Build and refit supported mesh nodes on the GPU. The CPU retains its query tree and supplies topology for BVH8. Unsupported meshes use CPU nodes.",
+        Group::Implementation),
     field<&Settings::async_software_blas>(
         "async_software_blas", "Build mesh BVHs in background",
         "Raster views can use fallback lighting during mesh builds and atlas packing. Primary rays, path lighting and captures wait for complete geometry.",
