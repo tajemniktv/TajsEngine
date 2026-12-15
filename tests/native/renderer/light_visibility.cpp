@@ -1,3 +1,4 @@
+#include "tests/support/primary_cases.h"
 #include "tests/support/graphics.h"
 #include "tests/support/render_fixture.h"
 #include "engine/assets/terrain.h"
@@ -93,8 +94,7 @@ void verify_light_tree(renderer::Renderer& viewer) {
     for (auto const& mode : modes) {
         renderer::FrameOptions frame;
         frame.output = mode.output;
-        frame.primary_visibility =
-            mode.software_primary ? tajs::scene::PrimaryVisibility::SoftwareRay : tajs::scene::PrimaryVisibility::Raster;
+        (mode.software_primary ? tajs::test::software_primary : tajs::test::forward_control).apply(frame);
         frame.ambient_occlusion = false;
         frame.reference_bounces = 1;
         frame.reference_samples = 1;
@@ -319,7 +319,7 @@ void verify_imported_light_boundaries(graphics::Device& device, std::filesystem:
     for (bool software : {false, true}) {
         renderer::FrameOptions frame;
         frame.ambient_occlusion = false;
-        frame.primary_visibility = software ? tajs::scene::PrimaryVisibility::SoftwareRay : tajs::scene::PrimaryVisibility::Raster;
+        (software ? tajs::test::software_primary : tajs::test::forward_control).apply(frame);
         for (auto kind : {scene::LightKind::Directional, scene::LightKind::Spot}) {
             auto& light = world.lights.back();
             light.kind = kind;
@@ -416,7 +416,7 @@ void verify_sun_shadow_flag(graphics::Device& device, std::filesystem::path cons
                                renderer::Technique::RayTraced}) {
             renderer::FrameOptions frame;
             frame.ambient_occlusion = false;
-            frame.primary_visibility = software ? tajs::scene::PrimaryVisibility::SoftwareRay : tajs::scene::PrimaryVisibility::Raster;
+            (software ? tajs::test::software_primary : tajs::test::forward_control).apply(frame);
             frame.technique = technique;
             auto const context = std::string(software ? "Software primary " : "Raster primary ") + names[static_cast<unsigned>(technique)];
             verify_sun_shadow_case(device, asset_directory, warm, world, frame, context, true);
@@ -445,7 +445,7 @@ void verify_sun_shadow_flag(graphics::Device& device, std::filesystem::path cons
     for (bool software : {false, true}) {
         renderer::FrameOptions frame;
         frame.ambient_occlusion = false;
-        frame.primary_visibility = software ? tajs::scene::PrimaryVisibility::SoftwareRay : tajs::scene::PrimaryVisibility::Raster;
+        (software ? tajs::test::software_primary : tajs::test::forward_control).apply(frame);
         for (auto const technique : {renderer::Technique::Hard, renderer::Technique::Filtered, renderer::Technique::ContactHardening,
                                      renderer::Technique::RayTraced}) {
             frame.technique = technique;
@@ -468,7 +468,7 @@ void verify_sun_shadow_flag(graphics::Device& device, std::filesystem::path cons
         for (auto technique : {renderer::Technique::Filtered, renderer::Technique::RayTraced}) {
             renderer::FrameOptions frame;
             frame.ambient_occlusion = false;
-            frame.primary_visibility = software ? tajs::scene::PrimaryVisibility::SoftwareRay : tajs::scene::PrimaryVisibility::Raster;
+            (software ? tajs::test::software_primary : tajs::test::forward_control).apply(frame);
             frame.technique = technique;
             world.lights.front().properties.shadows = false;
             world.lights.back().properties.shadows = true;
@@ -505,11 +505,9 @@ void verify_clear_slope(renderer::Renderer& viewer) {
     receiver.authored_outward_normals = false;
     receiver.material.double_sided = true;
     test::set_translation(receiver, {-4, 10, -38});
-    for (unsigned provider = 0; provider < 3; ++provider) {
+    for (auto const& provider : test::primary_cases) {
         FrameOptions frame{.ambient_occlusion = false, .reference_samples = 1U, .reference_bounces = 1U};
-        frame.primary_visibility = provider == 2   ? tajs::scene::PrimaryVisibility::SoftwareRay
-                                   : provider == 1 ? tajs::scene::PrimaryVisibility::VisibilityBuffer
-                                                   : tajs::scene::PrimaryVisibility::Raster;
+        provider.apply(frame);
         for (auto const& [technique, path] :
              {std::pair{Technique::Hard, false}, std::pair{Technique::Filtered, false}, std::pair{Technique::ContactHardening, false},
               std::pair{Technique::RayTraced, false}, std::pair{Technique::RayTraced, true}}) {
@@ -529,7 +527,7 @@ void verify_clear_slope(renderer::Renderer& viewer) {
                 }
             }
             EXPECT_GT(covered, 300U);
-            EXPECT_EQ(darkened, 0U) << "primary " << provider << ", technique " << static_cast<unsigned>(technique) << ", path "
+            EXPECT_EQ(darkened, 0U) << "primary " << provider.label << ", technique " << static_cast<unsigned>(technique) << ", path "
                                     << frame.path_transport;
         }
     }
@@ -549,6 +547,7 @@ void verify_terrain_shadows_and_global_controls(renderer::Renderer& renderer) {
     test::set_translation(receiver, {0, 0, 1});
 
     FrameOptions frame{.ambient_occlusion = false, .reference_samples = 1U, .reference_bounces = 1U};
+    frame.opaque_shading = scene::OpaqueShading::ForwardControl;
     world.sections.back().casts_shadows = false;
     auto const no_caster = lighting_image(renderer, world, frame);
     auto const ids = renderer.capture_surface_ids().pixels;
@@ -567,7 +566,7 @@ void verify_terrain_shadows_and_global_controls(renderer::Renderer& renderer) {
 
     frame.path_transport = true;
     for (bool const software : {false, true}) {
-        frame.primary_visibility = software ? tajs::scene::PrimaryVisibility::SoftwareRay : tajs::scene::PrimaryVisibility::Raster;
+        (software ? tajs::test::software_primary : tajs::test::forward_control).apply(frame);
         frame.technique = Technique::RayTraced;
         auto const shaded = lighting_image(renderer, world, frame);
         world.sections.back().casts_shadows = false;
@@ -579,7 +578,7 @@ void verify_terrain_shadows_and_global_controls(renderer::Renderer& renderer) {
     }
 
     frame.path_transport = false;
-    frame.primary_visibility = tajs::scene::PrimaryVisibility::Raster;
+    tajs::test::forward_control.apply(frame);
     frame.diffuse_indirect = scene::DiffuseIndirect::Off;
     require_same_radiance(lighting_image(renderer, world, frame), no_caster, "Diffuse indirect Off with direct-only light");
     world.environment.strength = 1;
@@ -649,8 +648,10 @@ void verify_multiple_directionals(renderer::FrameOptions const& frame) {
                 "The reference image must trace independent primary rays.");
     } else {
         auto const expected =
-            frame.visibility_buffer() ? renderer::FrameProvider::VisibilityBufferSurfaces : renderer::FrameProvider::CameraSurfaces;
-        require(viewer.frame_plan().primary.effective == expected, "The requested raster surface provider must be active.");
+            frame.visibility_buffer() ? renderer::FrameProvider::VisibilityBufferSurfaces : renderer::FrameProvider::ForwardSurfaces;
+        require(viewer.frame_plan().primary.effective == renderer::FrameProvider::HardwareRaster &&
+                    viewer.frame_plan().opaque_shading.effective == expected,
+                "The requested raster surface provider must be active.");
     }
 
     for (auto const [entity, channel] : {std::pair{red, 0U}, std::pair{blue, 2U}}) {
@@ -717,6 +718,7 @@ TEST(RendererLightVisibilityGpu, Contracts) {
 
 TEST(RendererLightVisibilityGpu, DirectionalLightsForward) {
     renderer::FrameOptions frame;
+    frame.opaque_shading = tajs::scene::OpaqueShading::ForwardControl;
     frame.ambient_occlusion = false;
     frame.technique = renderer::Technique::Filtered;
     verify_multiple_directionals(frame);
@@ -726,7 +728,7 @@ TEST(RendererLightVisibilityHardware, DirectionalLightsVisibilityBuffer) {
     renderer::FrameOptions frame;
     frame.ambient_occlusion = false;
     frame.technique = renderer::Technique::Filtered;
-    frame.primary_visibility = tajs::scene::PrimaryVisibility::VisibilityBuffer;
+    frame.opaque_shading = tajs::scene::OpaqueShading::VisibilityBuffer;
     verify_multiple_directionals(frame);
 }
 
@@ -1382,7 +1384,7 @@ TEST(RendererLightVisibilityHardware, ShadowReceiverExplainsActualVisibility) {
         test::publish(viewer, world, true);
         ShadowReceiverRequest const request{width / 2, height / 2, local ? 1U : 0U};
         FrameOptions                frame{.ambient_occlusion = false};
-        frame.primary_visibility = local ? tajs::scene::PrimaryVisibility::VisibilityBuffer : tajs::scene::PrimaryVisibility::Raster;
+        frame.opaque_shading = local ? tajs::scene::OpaqueShading::VisibilityBuffer : tajs::scene::OpaqueShading::ForwardControl;
         frame.shadow_ray_distance_m = 5.F;
         auto const draw = [&](Technique technique) {
             frame.technique = technique;
@@ -1482,11 +1484,10 @@ TEST(RendererLightVisibilityHardware, RayMapTransition) {
     blocker.material.opacity = .5F;
     world.sections.push_back(blocker);
 
-    for (auto primary :
-         {scene::PrimaryVisibility::SoftwareRay, scene::PrimaryVisibility::Raster, scene::PrimaryVisibility::VisibilityBuffer}) {
-        SCOPED_TRACE(static_cast<int>(primary));
+    for (auto const& primary : tajs::test::primary_cases) {
+        SCOPED_TRACE(primary.label);
         auto&      light = world.lights.front();
-        bool const sun = primary == scene::PrimaryVisibility::SoftwareRay;
+        bool const sun = primary.primary_visibility == scene::PrimaryVisibility::SoftwareRay;
         light.kind = sun ? scene::LightKind::Directional : scene::LightKind::Point;
         light.position = light.properties.direction = {3, 0, -2};
         light.properties.intensity = sun ? 12.F : 150.F;
@@ -1494,7 +1495,7 @@ TEST(RendererLightVisibilityHardware, RayMapTransition) {
         light.properties.shadows = true;
         test::publish(viewer, world, true);
         FrameOptions frame{.ambient_occlusion = false};
-        frame.primary_visibility = primary;
+        primary.apply(frame);
         auto const capture = [&](Technique technique, float distance) {
             frame.technique = technique;
             frame.shadow_ray_distance_m = distance;

@@ -1,4 +1,5 @@
 #include "engine/renderer/frame/frame_plan.h"
+#include "engine/renderer/frame/frame_layout.h"
 
 #include <algorithm>
 #include <bit>
@@ -55,6 +56,7 @@ constexpr std::array products{
     FrameProductInfo{Product::PresentationLayers, "presentation_layers", "frame_generation"},
     FrameProductInfo{Product::ReflectionSource, "reflection_source"},
     FrameProductInfo{Product::LocalShadowMask, "local_shadow_mask"},
+    FrameProductInfo{Product::EvaluatedMaterial, "evaluated_material"},
 };
 static_assert([] {
     for (unsigned index = 0; index < products.size(); ++index)
@@ -147,7 +149,7 @@ struct FrameNeeds {
 };
 
 ProviderChoice choose_primary(FrameOptions const& request, FrameAvailability const& scene, bool paths, bool ray_ready) {
-    auto const raster = request.visibility_buffer() ? Provider::VisibilityBufferSurfaces : Provider::CameraSurfaces;
+    auto const raster = Provider::HardwareRaster;
     auto const primary = request.software_primary() ? Provider::SoftwarePrimary : raster;
     // Camera paths through media need every oriented crossing. Points and lines
     // require the native coverage tail, which inline camera rays cannot read.
@@ -158,7 +160,7 @@ ProviderChoice choose_primary(FrameOptions const& request, FrameAvailability con
     if (paths && scene.has_nontriangles && request.software_primary())
         return {primary, raster, FrameFallback::NonTriangleRasterPrimary};
     if (request.software_primary() && !ray_ready)
-        return fallback(primary, paths ? Provider::Unavailable : Provider::CameraSurfaces);
+        return fallback(primary, paths ? Provider::Unavailable : raster);
     return unchanged(primary);
 }
 
@@ -200,10 +202,12 @@ void choose_providers(FramePlan& plan, FrameNeeds const& needs, FrameAvailabilit
     if (requested.output != Output::ShadowMap) {
         plan.primary = choose_primary(requested, availability, plan.integrates_paths(), ray_ready);
     }
-    plan.effective.primary_visibility = plan.primary.effective == Provider::SoftwarePrimary ? scene::PrimaryVisibility::SoftwareRay
-                                        : plan.primary.effective == Provider::VisibilityBufferSurfaces
-                                            ? scene::PrimaryVisibility::VisibilityBuffer
-                                            : scene::PrimaryVisibility::Raster;
+    plan.effective.primary_visibility =
+        plan.primary.effective == Provider::SoftwarePrimary ? scene::PrimaryVisibility::SoftwareRay : scene::PrimaryVisibility::Raster;
+    if (plan.primary.effective == Provider::HardwareRaster) {
+        plan.opaque_shading =
+            unchanged(plan.effective.visibility_buffer() ? Provider::VisibilityBufferSurfaces : Provider::ForwardSurfaces);
+    }
     if (needs.visibility) {
         if (traces_shadows(requested.technique) && !ray_ready) {
             plan.effective.technique = requested.technique == Technique::NearRaysFarMaps ? Technique::Filtered : Technique::Hard;
@@ -352,7 +356,7 @@ void describe_output(FramePlan& plan) {
         case Output::Metallic:
         case Output::Emission:
             plan.output_product = Product::MaterialPreview;
-            plan.output_producer = unchanged(Provider::RasterMaterial);
+            plan.output_producer = unchanged(Provider::MaterialPreview);
             break;
         case Output::ProbeDiffuse:
             plan.output_product = Product::ProbeDiffuse;
@@ -466,6 +470,16 @@ void schedule_lighting(FramePlan& plan, FrameAvailability const& availability, P
         schedule(plan, Stage::Sky, Product::RasterScene, Product::Sky);
         inputs = inputs | Product::Sky;
     }
+    // Both resolves use the same winning triangle. The split trial stores
+    // only material properties; lighting reconstructs the receiver geometry.
+    if (plan.requested.split_material_trial && availability.split_material_supported && plan.effective.visibility_buffer() &&
+        !availability.has_nontriangles && plan.requested.output == Output::Lighting && !plan.requested.shadow_receiver &&
+        !plan.inline_local_shadows() && frame_layout::receiver_outputs(plan.effective) == 0U && !plan.requested.secondary.active()) {
+        plan.effective.split_material_trial = true;
+        schedule(plan, Stage::MaterialResolve, Product::RasterScene | Product::PrimitiveVisibility | Product::CameraDepth,
+                 Product::EvaluatedMaterial);
+        inputs = inputs | Product::EvaluatedMaterial;
+    }
     schedule(plan, Stage::Lighting, inputs,
              (plan.effective.separate_reflection_source() ? Product::ReflectionSource : Product::None) | Product::Lighting |
                  (diffuse ? Product::ScreenDiffuseInputs : Product::None) |
@@ -504,6 +518,7 @@ FrameOptions frame_options(scene::RenderSettings const& settings) {
             .mesh_page_budget_kib = settings.mesh_paging_enabled ? settings.mesh_page_budget_kib : 0,
             .material_mip_upload_kib = settings.mip_streaming_enabled ? settings.material_mip_upload_kib : 0,
             .primary_visibility = settings.primary_visibility,
+            .opaque_shading = settings.opaque_shading,
             .reference_samples = settings.path_sample_limit,
             .continuous_reference = settings.path_continuous,
             .reference_bounces = settings.path_max_bounces,
@@ -625,6 +640,8 @@ FramePlan plan_passes(FrameOptions requested, FrameAvailability const& published
         requested.transmission = true;
         requested.participating_media = true;
         requested.primary_visibility = scene::PrimaryVisibility::SoftwareRay;
+        // Only the native point/line fallback uses rasterization in Reference.
+        requested.opaque_shading = scene::OpaqueShading::ForwardControl;
         requested.path_transport = true;
         requested.reference_denoise = false;
         requested.temporal_antialiasing = false;
@@ -674,6 +691,7 @@ FramePlan plan_passes(FrameOptions requested, FrameAvailability const& published
     plan.effective.mesh_light_sampling = plan.integrates_paths() && requested.mesh_light_sampling &&
                                          plan.effective.reference_bounces >= 2U && (primary_reflection || later_receiver);
     plan.effective.light_trial = AnalyticLightTrial::None;
+    plan.effective.split_material_trial = false;
     plan.effective.secondary = {};
     bool const all_hits = plan.integrates_paths() && requested.output == Output::Lighting && !plan.complex_path_transport &&
                           !plan.thin_path_transport && !availability.has_nontriangles;
@@ -874,8 +892,7 @@ FramePlan plan_passes(FrameOptions requested, FrameAvailability const& published
         study.entries = study.reduce_normals ? 0U : std::bit_floor(std::min(65536U, study.entries));
     }
     if (plan.output_product == Product::MaterialPreview) {
-        auto const source = plan.effective.software_primary() ? shared_interaction | Product::RayScene : geometry;
-        schedule(plan, Stage::Materials, source | Product::CameraDepth, Product::MaterialPreview);
+        schedule(plan, Stage::Materials, lighting_geometry | Product::CameraDepth, Product::MaterialPreview);
     }
     if (integrating) {
         schedule(plan, Stage::Reference,
@@ -957,6 +974,18 @@ FramePlan plan_passes(FrameOptions requested, FrameAvailability const& published
     }
     schedule(plan, Stage::Preview, preview_inputs,
              Product::DisplayImage | (plan.effective.frame_generation ? Product::PresentationLayers : Product::None));
+    // Visibility identities already contain the winning source row. Only
+    // materialize additional guides for actual downstream readers. A mixed
+    // topology draw shares the forward tail's native MRT layout.
+    if (surfaces && plan.effective.visibility_buffer() && !plan.shared_surfaces && !availability.has_nontriangles) {
+        Product demand = requested.capture_guides ? Product::SurfaceNormals | Product::MotionVectors : Product::None;
+        for (auto const& consumer : plan.passes)
+            demand = demand | consumer.reads;
+        auto& guides = pass(plan, Stage::Surface);
+        guides.writes = static_cast<Product>(static_cast<std::uint64_t>(guides.writes) & static_cast<std::uint64_t>(demand));
+        if (guides.writes == Product::None)
+            guides = {};
+    }
     return plan;
 }
 
@@ -1032,6 +1061,13 @@ FramePlan make_frame_plan(FrameOptions request, FrameAvailability const& availab
     return plan;
 }
 
+unsigned FramePlan::guide_mask() const {
+    auto const writes = pass(Stage::Surface).writes;
+    return (includes(writes, Product::SurfaceNormals) ? 1U : 0U) | (includes(writes, Product::GeometricNormals) ? 2U : 0U) |
+           (includes(writes, Product::MotionVectors) ? 4U : 0U) |
+           (includes(writes, Product::SurfaceId) || includes(writes, Product::OpaqueSurfaceId) ? 8U : 0U);
+}
+
 std::span<FrameProductInfo const> frame_products() { return products; }
 
 FrameProduct FramePlan::checked_writes() const {
@@ -1040,11 +1076,15 @@ FrameProduct FramePlan::checked_writes() const {
         if (transport.support(transport_terms(effective)) != TransportSupport::Supported || integrates_paths() != integration.required ||
             integrates_paths() != effective.path_transport || (transport.surface && !pass(Stage::Lighting).required))
             throw std::logic_error("Transport requires one supported owner per enabled contribution.");
+        if (effective.split_material_trial != pass(Stage::MaterialResolve).required ||
+            effective.split_material_trial != includes(pass(Stage::Lighting).reads, Product::EvaluatedMaterial))
+            throw std::logic_error("A split material resolve requires a matching lighting consumer.");
         if (integrates_paths()) {
             if (path_uses_surface() != includes(integration.reads, Product::SurfaceMaterial))
                 throw std::logic_error("Path input does not match the primary visibility provider.");
-            for (auto stage : {Stage::Lighting, Stage::Visibility, Stage::Shadow, Stage::LocalShadows, Stage::LocalShadowMask,
-                               Stage::Occlusion, Stage::Probes, Stage::Reflections, Stage::Composition, Stage::ViewLayers})
+            for (auto stage :
+                 {Stage::MaterialResolve, Stage::Lighting, Stage::Visibility, Stage::Shadow, Stage::LocalShadows, Stage::LocalShadowMask,
+                  Stage::Occlusion, Stage::Probes, Stage::Reflections, Stage::Composition, Stage::ViewLayers})
                 if (pass(stage).required)
                     throw std::logic_error("Full path integration already owns this lighting work.");
         }
@@ -1146,8 +1186,8 @@ bool same_temporal_lighting_inputs(FrameOptions const& left, FrameOptions const&
            left.directional_shadow_pages == right.directional_shadow_pages &&
            (!filtered || left.shadow_filter_scale == right.shadow_filter_scale) &&
            (left.technique != Technique::NearRaysFarMaps || left.shadow_ray_distance_m == right.shadow_ray_distance_m) &&
-           left.primary_visibility == right.primary_visibility && left.secondary.reduce_normals == right.secondary.reduce_normals &&
-           left.ambient_occlusion == right.ambient_occlusion &&
+           left.primary_visibility == right.primary_visibility && left.visibility_buffer() == right.visibility_buffer() &&
+           left.secondary.reduce_normals == right.secondary.reduce_normals && left.ambient_occlusion == right.ambient_occlusion &&
            (!left.ambient_occlusion || (left.ray_ambient_occlusion == right.ray_ambient_occlusion && left.ao_radius == right.ao_radius &&
                                         left.ao_intensity == right.ao_intensity)) &&
            left.indirect_ray_budget == right.indirect_ray_budget && left.specular_indirect == right.specular_indirect &&
@@ -1182,9 +1222,11 @@ std::wstring_view provider_label(FrameProvider const provider) {
         case Provider::UnoccludedLights:
             return L"Shadows off";
         case Provider::VisibilityBufferSurfaces:
-            return L"Visibility-buffer surfaces";
-        case Provider::CameraSurfaces:
-            return L"Camera surfaces";
+            return L"Visibility buffer";
+        case Provider::HardwareRaster:
+            return L"Hardware rasterization";
+        case Provider::ForwardSurfaces:
+            return L"Forward (control)";
         case Provider::ScreenSpaceOcclusion:
             return L"Screen-space AO";
         case Provider::RayTracedOcclusion:
@@ -1201,8 +1243,8 @@ std::wstring_view provider_label(FrameProvider const provider) {
             return L"Screen → software rays";
         case Provider::RayTracedReflections:
             return L"Software ray-traced reflections";
-        case Provider::RasterMaterial:
-            return L"Raster material";
+        case Provider::MaterialPreview:
+            return L"Material preview";
         case Provider::SpecularIndirectOff:
             return L"Specular indirect off";
         case Provider::EnvironmentSpecular:
@@ -1218,7 +1260,7 @@ std::wstring_view provider_label(FrameProvider const provider) {
         case Provider::PathIntegration:
             return L"Path integration";
         case Provider::SoftwarePrimary:
-            return L"Software primary visibility";
+            return L"Software ray tracing";
     }
     return L"Unavailable";
 }
@@ -1290,6 +1332,8 @@ std::vector<FrameFallback> FramePlan::fallback_reasons() const {
     }
     if (requested.light_trial != AnalyticLightTrial::None && requested.light_trial != effective.light_trial)
         add(LightTrialUnavailable);
+    if (requested.split_material_trial && !effective.split_material_trial)
+        add(availability.split_material_supported ? SplitMaterialTrialUnavailable : SplitMaterialStorageUnavailable);
     if ((requested.secondary.entries && !effective.secondary.entries) || (requested.secondary.measure && !effective.secondary.measure) ||
         (requested.secondary.reduce_normals && !effective.secondary.reduce_normals))
         add(SecondaryTrialUnavailable);
@@ -1373,6 +1417,10 @@ std::wstring_view fallback_label(FrameFallback const fallback_reason) {
             return L"Depth prediction needs compatible completed depth history.";
         case FrameFallback::LightTrialUnavailable:
             return L"The direct-light comparison is incompatible with this view or scene.";
+        case FrameFallback::SplitMaterialTrialUnavailable:
+            return L"Split material resolve requires triangle visibility-buffer lighting without extra receiver outputs, inline local shadows or diagnostic trials.";
+        case FrameFallback::SplitMaterialStorageUnavailable:
+            return L"Split material storage is unavailable. Lighting evaluates the material directly.";
         case FrameFallback::SecondaryTrialUnavailable:
             return L"The secondary-lighting comparison cannot run as requested with the active providers and diagnostics.";
         case FrameFallback::ProposalReuseUnavailable:

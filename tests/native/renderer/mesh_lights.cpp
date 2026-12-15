@@ -1,3 +1,4 @@
+#include "tests/support/primary_cases.h"
 #include "engine/renderer/emitters/mesh_lights.h"
 #include "engine/renderer/transport/path_data.h"
 #include "engine/assets/absorption_spectrum.h"
@@ -230,7 +231,7 @@ TEST(RendererMeshLightsGpu, DiffuseSquareAndBlocker) {
 
     frame.output = renderer::Output::PathReference;
     frame.path_transport = false;
-    frame.primary_visibility = tajs::scene::PrimaryVisibility::Raster;
+    tajs::test::forward_control.apply(frame);
     world.sections.front() = receiver;
     world.sections[1].material.emission_strength = 2;
     test::publish(viewer, world, true);

@@ -63,12 +63,15 @@ public PrimaryTargets pack_primary(SurfaceTargets guides, uint source_row, bool 
 
 // Guide-only consumers need no optical layer evaluation. Visibility
 // reconstruction supplies explicit gradients for the same material calls.
-public SurfaceTargets raster_guides(RasterSurface input, bool front_face, SurfaceDerivatives derivatives)
+public SurfaceTargets raster_guides(RasterSurface input, bool front_face, SurfaceDerivatives derivatives,
+        bool need_shading_normal = true)
 {
     const Surface surface = input.surface;
+    float4 guide = 0.0;
+    if (need_shading_normal)
+        guide = material_normal_roughness_guide(surface, front_face, derivatives);
     return surface_guides(surface.world, surface.position.xyz, material_geometric_normal(surface, front_face, derivatives),
-            shading_normal(surface, front_face, derivatives), roughness_metallic(surface, derivatives).x,
-            input.entity_id, input.previous_clip, input.has_previous);
+            guide.xyz, guide.w, input.entity_id, input.previous_clip, input.has_previous);
 }
 
 public PrimaryTargets raster_primary(RasterSurface input, bool front_face, SurfaceDerivatives derivatives)

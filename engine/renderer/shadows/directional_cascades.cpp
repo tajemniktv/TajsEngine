@@ -306,7 +306,7 @@ void DirectionalCascades::prepare(scene::Camera const& camera, float aspect, sce
     pages_.active = {};
     pages_.redraw = {};
     if (detail && page_storage_) {
-        pages_.prepare(camera, aspect, bounds, direction, scene.shadow_receivers(), scene.complete_shadow_depth(), allowance);
+        pages_.prepare(camera, aspect, bounds, direction, scene.source_instances(), scene.complete_shadow_depth(), allowance);
         pages_.stats.admitted = true;
     } else {
         pages_.invalidate();

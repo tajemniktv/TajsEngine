@@ -113,6 +113,7 @@ TEST(RendererGeometryComparisonGpu, ScalarAndWaveFrustumMasks) {
     auto const world = textured_grid();
     static_cast<void>(test::publish(viewer, world, false));
     renderer::FrameOptions options;
+    options.opaque_shading = tajs::scene::OpaqueShading::ForwardControl;
     options.technique = renderer::Technique::Off;
     options.ambient_occlusion = false;
     options.mesh_cluster_culling = true;
@@ -173,7 +174,8 @@ TEST(RendererGeometryComparisonGpu, ClusteredVisibilityResolvesOriginalTriangles
     test::publish(direct, world, false);
     test::publish(culled, world, false);
     renderer::FrameOptions control;
-    control.primary_visibility = tajs::scene::PrimaryVisibility::VisibilityBuffer;
+    control.opaque_shading = tajs::scene::OpaqueShading::VisibilityBuffer;
+    control.capture_guides = true;
     control.gpu_frustum_culling = control.gpu_shadow_culling = control.ambient_occlusion = false;
     control.technique = renderer::Technique::Off;
     auto options = control;
@@ -247,6 +249,7 @@ TEST(RendererGeometryComparisonGpu, IndexedLodClustersAndPages) {
     for (auto const& variant : variants) {
         SCOPED_TRACE(variant.name);
         renderer::FrameOptions options;
+        options.opaque_shading = tajs::scene::OpaqueShading::ForwardControl;
         options.technique = renderer::Technique::Off;
         options.ambient_occlusion = false;
         options.static_mesh_lod_error_pixels = variant.error_pixels;

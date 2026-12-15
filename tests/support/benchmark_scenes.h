@@ -56,9 +56,10 @@ inline constexpr unsigned                         period = 12;
 
 struct Fixture {
     scene::RenderWorldSnapshot world{};
-    renderer::FrameOptions     frame{};
-    std::string_view           name;
-    bool                       changing = false;
+    // Keep the historical forward baseline for the matched visibility and software trials.
+    renderer::FrameOptions frame{.opaque_shading = scene::OpaqueShading::ForwardControl};
+    std::string_view       name;
+    bool                   changing = false;
 };
 
 namespace detail {
@@ -200,7 +201,7 @@ inline void direct_fixture(Fixture& fixture) {
     } else if (name.ends_with("-software")) {
         frame.primary_visibility = scene::PrimaryVisibility::SoftwareRay;
     } else if (name.ends_with("-visibility") || clustered) {
-        frame.primary_visibility = scene::PrimaryVisibility::VisibilityBuffer;
+        frame.opaque_shading = scene::OpaqueShading::VisibilityBuffer;
         if (clustered) {
             frame.light_trial = renderer::AnalyticLightTrial::ReceiverClusters;
         }

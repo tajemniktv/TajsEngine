@@ -201,30 +201,18 @@ float3 layered_normal(Surface input, float3 vertex_normal, GpuAdvancedMaterial a
     return painted_normal(paint, base, lower, upper);
 }
 
-public float3 shading_normal(Surface input, bool front_face, SurfaceDerivatives derivatives)
+public float4 material_normal_roughness_guide(Surface input, bool front_face, SurfaceDerivatives derivatives)
 {
     const GpuAdvancedMaterial advanced = advanced_materials[input.source_row];
     const LayerCoordinates coordinates = surface_coordinates(input, derivatives);
     const SurfacePaint paint = sample_surface_paint(advanced, coordinates);
     const float3 normal = layered_normal(input, material_bumped_normal(input, front_face, derivatives), advanced, paint, derivatives);
-    return visible_material_normal(input, front_face, derivatives, normal);
-}
-
-public float2 roughness_metallic(Surface input, SurfaceDerivatives derivatives)
-{
-    if (material_uses_hair(surface_layers(input)))
+    float roughness = 1.0;
+    if (!material_uses_hair(surface_layers(input)))
     {
-        return float2(1.0, 0.0);
+        roughness = material_roughness_metallic(paint, advanced, input.material_factors.xy, input.textures.y, coordinates).x;
     }
-    const GpuAdvancedMaterial advanced = advanced_materials[input.source_row];
-    const LayerCoordinates coordinates = surface_coordinates(input, derivatives);
-    const SurfacePaint paint = sample_surface_paint(advanced, coordinates);
-    return material_roughness_metallic(paint, advanced, input.material_factors.xy, input.textures.y, coordinates);
-}
-
-public float2 roughness_metallic(Surface input)
-{
-    return roughness_metallic(input, raster_derivatives(input));
+    return float4(visible_material_normal(input, front_face, derivatives, normal), roughness);
 }
 
 public EvaluatedMaterial evaluate_material(Surface input, bool front_face, SurfaceDerivatives derivatives,

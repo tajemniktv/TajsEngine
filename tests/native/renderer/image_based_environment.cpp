@@ -1,3 +1,4 @@
+#include "tests/support/primary_cases.h"
 #include "tests/support/graphics.h"
 #include "engine/assets/gltf.h"
 #include "engine/assets/native_asset_codec.h"
@@ -168,14 +169,12 @@ void gpu(std::filesystem::path const& shaders, graphics::ValidationMode validati
     material.specular_factor = 0;
     renderer::Renderer viewer(device, shaders);
     viewer.resize(33, 25);
-    for (unsigned mode = 0; mode < 3; ++mode) {
-        auto const name = mode == 0 ? "raster" : mode == 1 ? "visibility buffer" : "software primary";
+    for (auto const& mode : test::primary_cases) {
+        auto const name = mode.label;
         std::cout << "[IBL] Publishing diffuse SH fixture: " << name << std::endl;
         renderer::FrameOptions options;
         options.ambient_occlusion = false;
-        options.primary_visibility = mode == 2   ? tajs::scene::PrimaryVisibility::SoftwareRay
-                                     : mode == 1 ? tajs::scene::PrimaryVisibility::VisibilityBuffer
-                                                 : tajs::scene::PrimaryVisibility::Raster;
+        mode.apply(options);
         static_cast<void>(test::publish(viewer, world, true));
         std::cout << "[IBL] Drawing diffuse SH fixture: " << name << std::endl;
         viewer.draw(world.camera, options);

@@ -1,3 +1,4 @@
+#include "tests/support/primary_cases.h"
 #include "tests/support/frame_measurement.h"
 #include "tests/support/graphics.h"
 #include "tests/support/render_fixture.h"
@@ -182,8 +183,7 @@ void compare_lighting(renderer::Renderer& direct, renderer::Renderer& tested, st
                 resolved_draws.fullscreen_resolves == 1U,
             "Visibility lighting must replace the direct control's actual triangle draw commands with one fullscreen resolve.");
     require(tested.frame_plan().output_producer.effective == renderer::FrameProvider::SurfaceLighting &&
-                tested.frame_plan().primary.effective == renderer::FrameProvider::VisibilityBufferSurfaces &&
-                !tested.frame_plan().shared_surfaces,
+                tajs::test::visibility_buffer.matches(tested.frame_plan()) && !tested.frame_plan().shared_surfaces,
             "Visibility lighting must report its actual provider without allocating wide primary material guides.");
     auto const control = direct.capture_linear();
     auto const resolved = tested.capture_linear();
@@ -221,14 +221,15 @@ void verify_modes(graphics::Device& device, std::filesystem::path const& assets)
     };
     publish();
     renderer::FrameOptions reference;
+    reference.opaque_shading = tajs::scene::OpaqueShading::ForwardControl;
+    reference.capture_guides = true;
     reference.output = renderer::Output::SurfaceId;
     reference.gpu_frustum_culling = false;
     reference.ambient_occlusion = false;
     for (bool const visbuffer : {false, true}) {
         for (bool const frustum : {false, true}) {
             auto options = reference;
-            options.primary_visibility =
-                visbuffer ? tajs::scene::PrimaryVisibility::VisibilityBuffer : tajs::scene::PrimaryVisibility::Raster;
+            options.opaque_shading = visbuffer ? tajs::scene::OpaqueShading::VisibilityBuffer : tajs::scene::OpaqueShading::ForwardControl;
             options.gpu_frustum_culling = frustum;
             options.gpu_occlusion_culling = true;
             options.wave_culling = false;
@@ -271,13 +272,13 @@ void verify_modes(graphics::Device& device, std::filesystem::path const& assets)
     world.sections = {hidden, sheet};
     publish();
     auto options = reference;
-    options.primary_visibility = tajs::scene::PrimaryVisibility::VisibilityBuffer;
+    options.opaque_shading = tajs::scene::OpaqueShading::VisibilityBuffer;
     options.gpu_frustum_culling = true;
     options.gpu_occlusion_culling = true;
     // Forward shading consumes the second cull's actual survivors. The
     // visibility buffer can still resolve IDs from the earlier depth pass.
     auto forward = options;
-    forward.primary_visibility = tajs::scene::PrimaryVisibility::Raster;
+    tajs::test::forward_control.apply(forward);
     direct.draw(world.camera, reference);
     tested.draw(world.camera, forward);
     compare_ids(direct, tested);
@@ -438,7 +439,7 @@ void verify_modes(graphics::Device& device, std::filesystem::path const& assets)
     options.primary_visibility = tajs::scene::PrimaryVisibility::SoftwareRay;
     tested.draw(world.camera, options);
     require_terrain_color();
-    options.primary_visibility = tajs::scene::PrimaryVisibility::Raster;
+    tajs::test::forward_control.apply(options);
     options.path_transport = true;
     options.reference_samples = 1U;
     options.reference_bounces = 1U;
@@ -479,7 +480,7 @@ void verify_modes(graphics::Device& device, std::filesystem::path const& assets)
     }
 
     options = reference;
-    options.primary_visibility = tajs::scene::PrimaryVisibility::VisibilityBuffer;
+    options.opaque_shading = tajs::scene::OpaqueShading::VisibilityBuffer;
     options.gpu_occlusion_culling = true;
     world.sections.clear();
     publish();
@@ -519,7 +520,8 @@ TEST(RendererVisibilityPipelineGpu, PreviousDepthRecoversNewCoverage) {
     world.lights = {point};
     world.sections = {hidden, door, caster};
     FrameOptions reference{.technique = Technique::Hard, .ambient_occlusion = false};
-    reference.primary_visibility = tajs::scene::PrimaryVisibility::VisibilityBuffer;
+    reference.capture_guides = true;
+    reference.opaque_shading = tajs::scene::OpaqueShading::VisibilityBuffer;
     reference.gpu_frustum_culling = false;
     reference.gpu_shadow_culling = false;
     auto compare = [&](bool expect_prediction) {
@@ -676,7 +678,7 @@ TEST(RendererVisibilityPipelineGpu, PreviousDepthCompleteFrameCost) {
         world.sections.push_back(panel);
     }
     FrameOptions base{.technique = Technique::Off, .ambient_occlusion = false};
-    base.primary_visibility = tajs::scene::PrimaryVisibility::VisibilityBuffer;
+    base.opaque_shading = tajs::scene::OpaqueShading::VisibilityBuffer;
     base.mesh_cluster_culling = base.gpu_frustum_culling = base.gpu_occlusion_culling = true;
     auto experiment = base;
     experiment.depth_prediction = DepthPrediction::Enabled;
@@ -819,4 +821,83 @@ TEST(RendererVisibilityPipelineGpu, Contracts) {
     verify_modes(device, tajs::test::shader_assets());
     device.wait_idle();
     std::cout << "Visibility identities, gradients, motion and conservative current-depth culling passed.\n";
+}
+
+TEST(RendererVisibilityPipelineGpu, MaterialResolveComparison) {
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    if (!device.timestamp_frequency() || !graphics::graphics_diagnostics_options().gpu_timestamps)
+        GTEST_SKIP() << "Direct queue GPU timestamps unavailable.";
+    Renderer   view(device, test::shader_assets());
+    auto const level = scene::open_scene(test::lab_level("Cornell.tscene"));
+    auto const room = scene::extract_render_world(level.document, level.assets);
+    view.resize(1280, 720);
+    test::publish(view, room, false);
+    FrameOptions frame;
+    frame.technique = Technique::Off;
+    frame.ambient_occlusion = false;
+    frame.diffuse_indirect = scene::DiffuseIndirect::Off;
+    frame.specular_indirect = scene::SpecularIndirect::Off;
+    frame.split_material_trial = true;
+    device.set_optional_resources_enabled(false);
+    view.draw(room.camera, frame);
+    EXPECT_FALSE(view.frame_plan().effective.split_material_trial);
+    EXPECT_TRUE(view.frame_plan().requested.split_material_trial);
+    EXPECT_FALSE(view.frame_plan().availability.split_material_supported);
+    auto const control = view.capture_linear();
+    auto const ids = view.capture_surface_ids();
+    EXPECT_FALSE(view.frame_plan().executes(Stage::Surface));
+    EXPECT_THROW((void)view.capture_linear(Output::Normals), std::logic_error);
+    EXPECT_THROW((void)view.capture_linear(Output::MotionVectors), std::logic_error);
+    device.set_optional_resources_enabled(true);
+    for (unsigned trial : {0U, 1U, 2U}) {
+        frame.opaque_shading = trial == 0 ? scene::OpaqueShading::ForwardControl : scene::OpaqueShading::VisibilityBuffer;
+        frame.split_material_trial = trial == 2;
+        std::array<double, 36> elapsed{}, material{}, lighting{};
+        for (unsigned i = 0; i < 12 + elapsed.size(); ++i) {
+            view.draw(room.camera, frame);
+            auto const completed = view.latest_completed_frame();
+            ASSERT_TRUE(completed && completed->frame_id == view.last_recorded_frame_id());
+            auto const& plan = completed->plan;
+            ASSERT_TRUE(plan.available());
+            ASSERT_EQ(plan.primary.effective, FrameProvider::HardwareRaster);
+            ASSERT_EQ(plan.effective.opaque_shading, frame.opaque_shading);
+            if (trial == 2 && !plan.availability.split_material_supported)
+                GTEST_SKIP() << "Insufficient full-precision trial storage.";
+            ASSERT_EQ(plan.executes(Stage::MaterialResolve), frame.split_material_trial);
+            ASSERT_EQ(plan.executes(Stage::Surface), trial == 0);
+            if (i >= 12) {
+                auto const cost = test::frame_cost(*completed);
+                elapsed[i - 12] = cost.total_ms;
+                material[i - 12] = cost.pass_ms[static_cast<unsigned>(Stage::MaterialResolve)];
+                lighting[i - 12] = cost.pass_ms[static_cast<unsigned>(Stage::Lighting)];
+            }
+        }
+        EXPECT_TRUE(view.capture_surface_ids().pixels == ids.pixels);
+        auto const image = view.capture_linear();
+        double     error = 0, energy = 0;
+        ASSERT_EQ(image.pixels.size(), control.pixels.size());
+        for (std::size_t i = 0; i < control.pixels.size(); ++i) {
+            if (i % 4 == 3)
+                continue;
+            auto const delta = double(image.pixels[i]) - control.pixels[i];
+            error += delta * delta;
+            energy += double(control.pixels[i]) * control.pixels[i];
+        }
+        ASSERT_GT(energy, 0.);
+        EXPECT_TRUE(std::isfinite(error));
+        if (trial != 0) {
+            test::require_close_images(
+                image, control, 3, [](float, float expected) { return 2.e-6F * std::max(1.F, std::abs(expected)); },
+                "Fused and split visibility lighting");
+        }
+        std::cout << "Cornell 1280x720 "
+                  << (trial == 0   ? "forward"
+                      : trial == 1 ? "fused"
+                                   : "split")
+                  << " gpu_p50_ms=" << test::percentile(elapsed, .5) << " gpu_p95_ms=" << test::percentile(elapsed, .95)
+                  << " relative_rgb_rmse=" << std::sqrt(error / energy)
+                  << " material_ms=" << (trial == 2 ? test::percentile(material, .5) : 0.)
+                  << " lighting_ms=" << test::percentile(lighting, .5) << '\n';
+    }
 }

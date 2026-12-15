@@ -221,6 +221,7 @@ TEST(RendererRayUpdateComparisonGpu, MatchedDeformation) {
             SCOPED_TRACE(name);
             SCOPED_TRACE(split);
             FrameOptions options;
+            options.capture_guides = true;
             options.primary_visibility = tajs::scene::PrimaryVisibility::SoftwareRay;
             options.technique = Technique::RayTraced;
             options.ambient_occlusion = false;
@@ -331,6 +332,7 @@ TEST(RendererGpuBvhGpu, CompressedRefitMatchesFreshBuildAcrossPoses) {
     for (auto const variant : variants) {
         auto         world = scene_fixture();
         FrameOptions options;
+        options.capture_guides = true;
         options.primary_visibility = tajs::scene::PrimaryVisibility::SoftwareRay;
         options.technique = Technique::RayTraced;
         options.ambient_occlusion = false;

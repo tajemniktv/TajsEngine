@@ -1,3 +1,4 @@
+#include "tests/support/primary_cases.h"
 #include "tests/support/graphics.h"
 #include "tests/support/render_fixture.h"
 
@@ -48,6 +49,7 @@ void verify_modes(renderer::Renderer& renderer) {
     world.sections.push_back(object);
     static_cast<void>(test::publish(renderer, world, true));
     renderer::FrameOptions frame;
+    frame.opaque_shading = scene::OpaqueShading::ForwardControl;
     frame.ambient_occlusion = false;
     renderer.draw(world.camera, frame);
     require_color(renderer);
@@ -112,11 +114,16 @@ void verify_modes(renderer::Renderer& renderer) {
     static_cast<void>(test::publish(renderer, world, false));
     frame.path_transport = false;
     frame.reference_denoise = false;
-    renderer.draw(world.camera, frame);
-    require_color(renderer);
-    require(!renderer.frame_plan().effective.software_primary() &&
-                renderer.frame_plan().primary.fallback == renderer::FrameFallback::RaySceneUnavailable,
-            "Missing ray data must select and report the raster primary fallback.");
+    for (auto const& fallback : {test::forward_control, test::visibility_buffer}) {
+        SCOPED_TRACE(fallback.label);
+        frame.opaque_shading = fallback.opaque_shading;
+        renderer.draw(world.camera, frame);
+        require_color(renderer);
+        auto const& plan = renderer.frame_plan();
+        require(plan.requested.software_primary() && !plan.effective.software_primary() && fallback.matches(plan) &&
+                    plan.primary.fallback == renderer::FrameFallback::RaySceneUnavailable,
+                "Missing ray data must select hardware rasterization and honor the retained opaque shading choice.");
+    }
 
     // A back-facing, single-sided unlit sheet must not become an optical-volume
     // boundary merely because its retained thickness and transmission are positive.
@@ -141,19 +148,18 @@ void verify_modes(renderer::Renderer& renderer) {
     static_cast<void>(test::publish(renderer, world, true));
     frame = {};
     frame.ambient_occlusion = false;
-    renderer.draw(world.camera, frame);
-    require_color(renderer);
-    require(renderer.capture_surface_ids().pixels[center] == durable_id,
-            "Raster primary must reject a single-sided unlit back face despite stale optical settings.");
-    frame.primary_visibility = tajs::scene::PrimaryVisibility::SoftwareRay;
-    renderer.draw(world.camera, frame);
-    require_color(renderer);
-    require(renderer.capture_surface_ids().pixels[center] == durable_id,
-            "Software primary must apply ordinary sidedness to an unlit material with stale optical settings.");
+    for (auto const& primary : test::primary_cases) {
+        SCOPED_TRACE(primary.label);
+        primary.apply(frame);
+        renderer.draw(world.camera, frame);
+        require_color(renderer);
+        EXPECT_TRUE(primary.matches(renderer.frame_plan()));
+        require(renderer.capture_surface_ids().pixels[center] == durable_id,
+                "Primary visibility must reject a single-sided unlit back face despite stale optical settings.");
+    }
 }
 
 void verify_interactions(renderer::Renderer& viewer) {
-    using renderer::FrameProvider;
     auto world = test::world();
     world.camera.position = {0, 0, -6};
     world.environment.strength = 0;
@@ -177,18 +183,15 @@ void verify_interactions(renderer::Renderer& viewer) {
     using Rgb = std::array<float, 3>;
     auto check = [&](renderer::Output output, Rgb expected) {
         static_cast<void>(test::publish(viewer, world, true));
-        for (auto provider : {FrameProvider::CameraSurfaces, FrameProvider::VisibilityBufferSurfaces, FrameProvider::SoftwarePrimary}) {
-            SCOPED_TRACE(static_cast<int>(provider));
+        for (auto const& provider : tajs::test::primary_cases) {
+            SCOPED_TRACE(provider.label);
             renderer::FrameOptions frame;
             frame.ambient_occlusion = false;
             frame.technique = renderer::Technique::Off;
-            frame.primary_visibility = provider == FrameProvider::SoftwarePrimary ? tajs::scene::PrimaryVisibility::SoftwareRay
-                                       : provider == FrameProvider::VisibilityBufferSurfaces
-                                           ? tajs::scene::PrimaryVisibility::VisibilityBuffer
-                                           : tajs::scene::PrimaryVisibility::Raster;
+            provider.apply(frame);
             frame.output = output;
             viewer.draw(world.camera, frame);
-            EXPECT_EQ(viewer.frame_plan().primary.effective, provider);
+            EXPECT_TRUE(provider.matches(viewer.frame_plan()));
             EXPECT_EQ(viewer.capture_surface_ids().pixels[center], durable_id);
             auto const actual = viewer.capture_linear(output);
             for (unsigned channel = 0; channel < 3; ++channel)
@@ -287,17 +290,15 @@ void verify_interactions(renderer::Renderer& viewer) {
     world.environment.strength = 1;
     light.properties.direction = {0, 0, -1};
     static_cast<void>(test::publish(viewer, world, true));
-    for (auto primary : {FrameProvider::CameraSurfaces, FrameProvider::VisibilityBufferSurfaces, FrameProvider::SoftwarePrimary}) {
-        SCOPED_TRACE(static_cast<int>(primary));
+    for (auto const& primary : tajs::test::primary_cases) {
+        SCOPED_TRACE(primary.label);
         auto frame = controls;
         frame.ambient_occlusion = false;
-        frame.primary_visibility = primary == FrameProvider::SoftwarePrimary            ? tajs::scene::PrimaryVisibility::SoftwareRay
-                                   : primary == FrameProvider::VisibilityBufferSurfaces ? tajs::scene::PrimaryVisibility::VisibilityBuffer
-                                                                                        : tajs::scene::PrimaryVisibility::Raster;
+        primary.apply(frame);
         auto sample = [&] {
             viewer.draw(world.camera, frame);
             auto const image = viewer.capture_linear();
-            EXPECT_EQ(viewer.frame_plan().primary.effective, primary);
+            EXPECT_TRUE(primary.matches(viewer.frame_plan()));
             return std::array{image.pixels[center * 4U], image.pixels[0]};
         };
         auto const emission = sample();
@@ -380,7 +381,7 @@ TEST(RendererPrimaryModesGpu, PublicationUsesEvaluatedReceiversAndCaptureUnion) 
     viewer.set_capture_world(world, {&frame, 1}, false);
     viewer.draw(world.camera, frame);
     EXPECT_EQ(viewer.frame_plan().primary.fallback, renderer::FrameFallback::RaySceneUnavailable);
-    EXPECT_EQ(viewer.frame_plan().primary.effective, renderer::FrameProvider::CameraSurfaces);
+    EXPECT_EQ(viewer.frame_plan().primary.effective, renderer::FrameProvider::HardwareRaster);
     EXPECT_EQ(viewer.frame_plan().availability.ray_scene, renderer::RaySceneStatus::Unavailable);
     device.wait_idle();
 }

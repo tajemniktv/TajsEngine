@@ -12,7 +12,8 @@
 #include <string_view>
 
 namespace tajs::scene {
-enum class PrimaryVisibility { Raster, VisibilityBuffer, SoftwareRay };
+enum class PrimaryVisibility { Raster, SoftwareRay };
+enum class OpaqueShading { VisibilityBuffer, ForwardControl };
 enum class DescriptorBinding { Automatic, Bounded };
 enum class RayGeometryMode { Rebuild, Refit, SplitDeformations };
 enum class RenderQuality { Custom, Low, Balanced, High };
@@ -104,6 +105,7 @@ struct RenderSettings {
     bool          directional_shadow_pages = false;
 
     PrimaryVisibility      primary_visibility = PrimaryVisibility::Raster;
+    OpaqueShading          opaque_shading = OpaqueShading::VisibilityBuffer;
     DescriptorBinding      descriptor_binding = DescriptorBinding::Automatic;
     RayGeometryMode        ray_geometry_mode = RayGeometryMode::Rebuild;
     RayBuildMethod         ray_build_method = RayBuildMethod::Median;

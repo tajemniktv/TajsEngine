@@ -1,3 +1,4 @@
+#include "tests/support/primary_cases.h"
 #include "tests/support/environment.h"
 #include "tests/support/graphics.h"
 #include "tests/support/render_fixture.h"
@@ -468,9 +469,7 @@ TEST(RendererOutdoorHardware, FoliageAndStreamedRegions) {
     static_cast<void>(test::publish(viewer, world, true));
     auto const draw = [&](unsigned provider) {
         renderer::FrameOptions frame{.output = renderer::Output::Lighting, .ambient_occlusion = false};
-        frame.primary_visibility = provider == 2   ? tajs::scene::PrimaryVisibility::SoftwareRay
-                                   : provider == 1 ? tajs::scene::PrimaryVisibility::VisibilityBuffer
-                                                   : tajs::scene::PrimaryVisibility::Raster;
+        tajs::test::primary_cases[provider].apply(frame);
         viewer.draw(world.camera, frame);
         auto const ids = viewer.capture_surface_ids();
         auto const colors = viewer.capture_linear();

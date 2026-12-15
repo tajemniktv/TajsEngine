@@ -1,3 +1,4 @@
+#include "tests/support/primary_cases.h"
 #include "tests/support/graphics.h"
 #include "tests/support/render_fixture.h"
 #include "engine/renderer/frame/frame_layout.h"
@@ -386,15 +387,16 @@ TEST(RendererLocalLightingGpu, MaskMatchesInlineAcrossLightRows) {
         auto const& plan = viewer.frame_plan();
         EXPECT_TRUE(plan.available());
         EXPECT_EQ(plan.effective.primary_visibility, frame.primary_visibility);
+        EXPECT_EQ(plan.effective.opaque_shading, frame.opaque_shading);
         EXPECT_EQ(plan.effective.technique, frame.technique);
         EXPECT_EQ(plan.executes(Stage::LocalShadowMask), mask);
         EXPECT_EQ(plan.inline_local_shadows(), inline_rays);
         return viewer.capture_linear();
     };
     auto const tolerance = [](float, float expected) { return 2.e-6F * std::max(1.F, std::abs(expected)); };
-    for (auto primary : {scene::PrimaryVisibility::Raster, scene::PrimaryVisibility::VisibilityBuffer}) {
-        SCOPED_TRACE(static_cast<int>(primary));
-        frame.primary_visibility = primary;
+    for (auto primary : {tajs::test::forward_control, tajs::test::visibility_buffer}) {
+        SCOPED_TRACE(primary.label);
+        primary.apply(frame);
         frame.technique = Technique::RayTraced;
         device.set_optional_resources_enabled(false);
         auto const denied = draw(room, false, true);

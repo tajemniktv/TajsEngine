@@ -1,3 +1,4 @@
+#include "tests/support/primary_cases.h"
 #include "tests/support/graphics.h"
 #include "tests/support/render_fixture.h"
 #include "engine/renderer/geometry/terrain_lod.h"
@@ -91,11 +92,9 @@ void run(graphics::Device& device, std::filesystem::path const& shaders) {
                 section.terrain_lods.reset();
             }
             static_cast<void>(test::publish(control, std::move(explicit_world), true));
-            for (unsigned provider = 0U; provider < 3U; ++provider) {
+            for (auto const& provider : test::primary_cases) {
                 renderer::FrameOptions frame{.output = renderer::Output::Normals, .ambient_occlusion = false, .gpu_frustum_culling = false};
-                frame.primary_visibility = provider == 2U   ? tajs::scene::PrimaryVisibility::SoftwareRay
-                                           : provider == 1U ? tajs::scene::PrimaryVisibility::VisibilityBuffer
-                                                            : tajs::scene::PrimaryVisibility::Raster;
+                provider.apply(frame);
                 actual.draw(camera, frame);
                 control.draw(camera, frame);
                 require(actual.terrain_lods().rendered_triangles == expected.status.rendered_triangles &&
@@ -178,11 +177,9 @@ void run(graphics::Device& device, std::filesystem::path const& shaders) {
     camera.orthographic_width_m = 20;
     camera.orthographic_height_m = 15;
     static_cast<void>(test::publish(actual, std::move(cut), true));
-    for (unsigned provider = 0U; provider < 3U; ++provider) {
+    for (auto const& provider : test::primary_cases) {
         renderer::FrameOptions frame{.output = renderer::Output::Lighting, .ambient_occlusion = false, .gpu_frustum_culling = false};
-        frame.primary_visibility = provider == 2U   ? tajs::scene::PrimaryVisibility::SoftwareRay
-                                   : provider == 1U ? tajs::scene::PrimaryVisibility::VisibilityBuffer
-                                                    : tajs::scene::PrimaryVisibility::Raster;
+        provider.apply(frame);
         actual.draw(camera, frame);
         auto const ids = actual.capture_surface_ids();
         auto const pixel = static_cast<std::size_t>(ids.height / 2U) * ids.width + ids.width / 2U;

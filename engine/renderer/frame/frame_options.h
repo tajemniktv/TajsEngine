@@ -57,6 +57,7 @@ enum class Stage : unsigned {
     ReceiverLights,
     LocalShadowMask,
     Sky,
+    MaterialResolve,
     Lighting,
     Reflections,
     Materials,
@@ -94,6 +95,7 @@ inline constexpr std::array stages{
     StageInfo{"receiver_lights", L"Receiver light lists"},
     StageInfo{"local_shadow_mask", L"Local shadow rays"},
     StageInfo{"sky", L"Sky and HDR clear"},
+    StageInfo{"material_resolve", L"Split material resolve"},
     StageInfo{"lighting", L"Surface lighting"},
     StageInfo{"reflections", L"Reflections"},
     StageInfo{"materials", L"Material preview"},
@@ -132,31 +134,34 @@ struct FrameOptions {
     bool                    ray_ambient_occlusion = false;
     scene::SpecularIndirect specular_indirect = scene::SpecularIndirect::Environment;
     // Internal fixed-budget world reflection experiment. The mask requires ray counters.
-    bool                                 adaptive_reflections = false;
-    bool                                 reflection_allocation_mask = false;
-    bool                                 temporal_antialiasing = false;
-    float                                exposure_ev = 0;
-    bool                                 eye_adaptation = false;
-    float                                light_half_life_s = 0.25F;
-    float                                dark_half_life_s = 1.5F;
-    float                                low_light_desaturation = 0.75F;
-    float                                ao_radius = 1.15F;
-    float                                ao_intensity = 2.4F;
-    float                                reflection_range = 28;
-    float                                shadow_filter_scale = 1;
-    float                                shadow_ray_distance_m = scene::RenderSettings::default_shadow_ray_distance_m;
-    bool                                 paged_local_shadows = false;
-    bool                                 gpu_frustum_culling = true;
-    bool                                 gpu_occlusion_culling = false;
-    DepthPrediction                      depth_prediction = DepthPrediction::Off;
-    bool                                 gpu_shadow_culling = true;
-    bool                                 wave_culling = true;
-    float                                static_mesh_lod_error_pixels = 0;
-    bool                                 terrain_cell_proxies = false;
-    bool                                 mesh_cluster_culling = false;
-    unsigned                             mesh_page_budget_kib = 0;
-    unsigned                             material_mip_upload_kib = 0;
-    scene::PrimaryVisibility             primary_visibility = scene::PrimaryVisibility::Raster;
+    bool                     adaptive_reflections = false;
+    bool                     reflection_allocation_mask = false;
+    bool                     temporal_antialiasing = false;
+    float                    exposure_ev = 0;
+    bool                     eye_adaptation = false;
+    float                    light_half_life_s = 0.25F;
+    float                    dark_half_life_s = 1.5F;
+    float                    low_light_desaturation = 0.75F;
+    float                    ao_radius = 1.15F;
+    float                    ao_intensity = 2.4F;
+    float                    reflection_range = 28;
+    float                    shadow_filter_scale = 1;
+    float                    shadow_ray_distance_m = scene::RenderSettings::default_shadow_ray_distance_m;
+    bool                     paged_local_shadows = false;
+    bool                     gpu_frustum_culling = true;
+    bool                     gpu_occlusion_culling = false;
+    DepthPrediction          depth_prediction = DepthPrediction::Off;
+    bool                     gpu_shadow_culling = true;
+    bool                     wave_culling = true;
+    float                    static_mesh_lod_error_pixels = 0;
+    bool                     terrain_cell_proxies = false;
+    bool                     mesh_cluster_culling = false;
+    unsigned                 mesh_page_budget_kib = 0;
+    unsigned                 material_mip_upload_kib = 0;
+    scene::PrimaryVisibility primary_visibility = scene::PrimaryVisibility::Raster;
+    scene::OpaqueShading     opaque_shading = scene::OpaqueShading::VisibilityBuffer;
+    // Explicit readback of auxiliary guides after drawing another output.
+    bool                                 capture_guides = false;
     unsigned                             reference_samples = scene::RenderSettings::default_path_samples;
     bool                                 continuous_reference = false;
     unsigned                             reference_bounces = scene::RenderSettings::default_path_bounces;
@@ -190,6 +195,7 @@ struct FrameOptions {
     IndirectDebug                        indirect_debug = IndirectDebug::None;
     std::optional<ShadowReceiverRequest> shadow_receiver{};
     AnalyticLightTrial                   light_trial = AnalyticLightTrial::None;
+    bool                                 split_material_trial = false;
     SecondaryTrial                       secondary{};
     // Host capability, independent of the authored frame generation request.
     bool presentation_supported = true;
@@ -207,7 +213,9 @@ struct FrameOptions {
     std::optional<scene::RenderSettings> intent{};
 
     [[nodiscard]] constexpr bool software_primary() const { return primary_visibility == scene::PrimaryVisibility::SoftwareRay; }
-    [[nodiscard]] constexpr bool visibility_buffer() const { return primary_visibility == scene::PrimaryVisibility::VisibilityBuffer; }
+    [[nodiscard]] constexpr bool visibility_buffer() const {
+        return !software_primary() && opaque_shading == scene::OpaqueShading::VisibilityBuffer;
+    }
 
     // Disabled terms are bits in frame_data.composable_controls. Bits 2..7
     // are reserved for per-pass controls and do not belong in history keys.

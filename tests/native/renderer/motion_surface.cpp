@@ -1,3 +1,4 @@
+#include "tests/support/primary_cases.h"
 #include "tests/support/graphics.h"
 #include "tests/support/render_fixture.h"
 #include "engine/assets/engine_content.h"
@@ -71,6 +72,7 @@ void run(const std::filesystem::path& assets, graphics::ValidationMode validate)
     test::publish(viewer, document, false);
 
     renderer::FrameOptions frame;
+    frame.capture_guides = true;
     frame.output = renderer::Output::SurfaceId;
     const auto     render = [&] { viewer.draw(document.camera, frame); };
     const XMFLOAT3 front{box.transform._41, box.transform._42, -0.5f * box.transform._33};
@@ -254,6 +256,7 @@ TEST(RendererMotionSurfaceGpu, SkinnedDisocclusion) {
     foreground.mesh = skin(0, {});
     world.sections = {foreground, background};
     renderer::FrameOptions frame;
+    frame.capture_guides = true;
     frame.temporal_antialiasing = true;
     frame.ambient_occlusion = false;
     frame.technique = renderer::Technique::Off;
@@ -304,10 +307,12 @@ TEST(RendererMotionSurfaceGpu, IsolatedViewHistories) {
         test::publish(*view, world, true);
     }
     renderer::FrameOptions temporal;
+    temporal.capture_guides = true;
     temporal.temporal_antialiasing = true;
     temporal.ambient_occlusion = false;
     temporal.technique = renderer::Technique::Off;
-    auto               frame = temporal;
+    auto frame = temporal;
+    frame.opaque_shading = tajs::scene::OpaqueShading::ForwardControl;
     auto               camera = world.camera;
     constexpr unsigned smaller_width = 100, smaller_height = 80;
     // The unchanged eye must see consecutive Halton phases, even when the
@@ -323,7 +328,7 @@ TEST(RendererMotionSurfaceGpu, IsolatedViewHistories) {
             camera.position.x = .25F;
             edited.reset_surface_history();
         } else if (step == 4) {
-            frame.primary_visibility = tajs::scene::PrimaryVisibility::VisibilityBuffer;
+            frame.opaque_shading = tajs::scene::OpaqueShading::VisibilityBuffer;
         }
         edited.draw(camera, frame);
         auto const a = edited.capture_linear(renderer::Output::MotionVectors);
@@ -356,7 +361,7 @@ TEST(RendererMotionSurfaceGpu, IsolatedViewHistories) {
     auto const raw = steady.capture_linear(reference.output);
     ASSERT_GT(sample(raw, pixel(front))[0], 0.F);
     frame.path_transport = true;
-    frame.primary_visibility = tajs::scene::PrimaryVisibility::Raster;
+    tajs::test::forward_control.apply(frame);
     frame.reference_bounces = 1;
     frame.reference_samples = 1;
     frame.reference_denoise = true;

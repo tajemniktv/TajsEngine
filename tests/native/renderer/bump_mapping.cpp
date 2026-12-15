@@ -1,3 +1,4 @@
+#include "tests/support/primary_cases.h"
 #include "tests/support/graphics.h"
 #include "tests/support/render_fixture.h"
 #include "engine/assets/material_edit.h"
@@ -140,7 +141,7 @@ std::shared_ptr<assets::MeshAsset const> sheet(float curvature = 0) {
     return result;
 }
 
-void expect_normal(renderer::Renderer& viewer, Vector expected, char const* context, unsigned mode) {
+void expect_normal(renderer::Renderer& viewer, Vector expected, char const* context, char const* mode) {
     auto const actual = viewer.capture_linear(renderer::Output::Normals);
     auto const offset = (static_cast<std::size_t>(actual.height / 2U) * actual.width + actual.width / 2U) * 4U;
     for (unsigned component = 0U; component < 3U; ++component) {
@@ -172,15 +173,13 @@ void verify_rendering(graphics::Device& device, std::filesystem::path const& sha
     auto const check = [&](Vector expected, char const* context) {
         std::cout << context << '\n' << std::flush;
         static_cast<void>(test::publish(viewer, world, true));
-        for (unsigned mode = 0U; mode < 3U; ++mode) {
+        for (auto const& mode : test::primary_cases) {
             renderer::FrameOptions options;
             options.output = renderer::Output::Normals;
             options.ambient_occlusion = false;
-            options.primary_visibility = mode == 2U   ? tajs::scene::PrimaryVisibility::SoftwareRay
-                                         : mode == 1U ? tajs::scene::PrimaryVisibility::VisibilityBuffer
-                                                      : tajs::scene::PrimaryVisibility::Raster;
+            mode.apply(options);
             viewer.draw(world.camera, options);
-            expect_normal(viewer, expected, context, mode);
+            expect_normal(viewer, expected, context, mode.label);
         }
     };
 

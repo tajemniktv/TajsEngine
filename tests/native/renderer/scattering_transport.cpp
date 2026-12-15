@@ -1,3 +1,4 @@
+#include "tests/support/primary_cases.h"
 #include "tests/support/graphics.h"
 #include "tests/support/render_fixture.h"
 
@@ -75,8 +76,8 @@ std::array<renderer::FrameOptions, 4U> modes() {
         mode.reference_samples = 1U;
         mode.reference_bounces = 1U;
     }
-    modes[1U].primary_visibility = tajs::scene::PrimaryVisibility::VisibilityBuffer;
-    modes[2U].primary_visibility = tajs::scene::PrimaryVisibility::SoftwareRay;
+    for (std::size_t i = 0; i < tajs::test::primary_cases.size(); ++i)
+        tajs::test::primary_cases[i].apply(modes[i]);
     modes[3U].output = renderer::Output::PathReference;
     return modes;
 }

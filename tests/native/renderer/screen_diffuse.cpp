@@ -1,3 +1,4 @@
+#include "tests/support/primary_cases.h"
 #include "tests/support/graphics.h"
 #include "tests/support/render_fixture.h"
 
@@ -473,11 +474,10 @@ TEST(RendererScreenDiffuseGpu, CurrentFrameBounce) {
     Renderer         viewer(device, test::shader_assets());
     viewer.resize(96, 64);
     FrameOptions frame{.technique = Technique::Off, .ambient_occlusion = false, .diffuse_indirect = scene::DiffuseIndirect::ScreenSpace};
-    for (auto primary :
-         {scene::PrimaryVisibility::Raster, scene::PrimaryVisibility::VisibilityBuffer, scene::PrimaryVisibility::SoftwareRay}) {
-        SCOPED_TRACE(static_cast<int>(primary));
+    for (auto const& primary : tajs::test::primary_cases) {
+        SCOPED_TRACE(primary.label);
         auto world = corner();
-        frame.primary_visibility = primary;
+        primary.apply(frame);
         static_cast<void>(test::publish(viewer, world, frame.software_primary()));
         auto const red = receiver_energy(viewer, world, frame);
         EXPECT_GT(red[0], 1.);
@@ -494,7 +494,7 @@ TEST(RendererScreenDiffuseGpu, CurrentFrameBounce) {
         EXPECT_GT(blue[2], 1.);
     }
 
-    frame.primary_visibility = tajs::scene::PrimaryVisibility::Raster;
+    tajs::test::forward_control.apply(frame);
     auto world = corner();
     static_cast<void>(test::publish(viewer, world, false));
     auto const red = receiver_energy(viewer, world, frame);

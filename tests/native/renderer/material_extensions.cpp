@@ -1,3 +1,4 @@
+#include "tests/support/primary_cases.h"
 #include "tests/support/graphics.h"
 #include "tests/support/render_fixture.h"
 
@@ -29,7 +30,9 @@ char const* provider(renderer::FrameOptions const& frame) {
     if (frame.path_transport) {
         return "visibility path";
     }
-    return frame.software_primary() ? "software primary" : frame.visibility_buffer() ? "visibility buffer" : "raster";
+    return frame.software_primary()    ? "software primary"
+           : frame.visibility_buffer() ? "raster visibility buffer"
+                                       : "raster forward control";
 }
 
 using tajs::test::require;
@@ -91,9 +94,9 @@ std::array<renderer::FrameOptions, 5U> modes() {
         frame.reference_bounces = 1U;
         frame.reference_samples = 1U;
     }
-    result[1U].primary_visibility = tajs::scene::PrimaryVisibility::VisibilityBuffer;
-    result[2U].primary_visibility = tajs::scene::PrimaryVisibility::SoftwareRay;
-    result[3U].primary_visibility = tajs::scene::PrimaryVisibility::VisibilityBuffer;
+    for (std::size_t i = 0; i < tajs::test::primary_cases.size(); ++i)
+        tajs::test::primary_cases[i].apply(result[i]);
+    result[3U].opaque_shading = tajs::scene::OpaqueShading::VisibilityBuffer;
     result[3U].path_transport = true;
     result[4U].output = renderer::Output::PathReference;
     return result;
@@ -109,18 +112,21 @@ void draw_material(renderer::Renderer& viewer, scene::RenderWorldSnapshot const&
     bool const  path = independent || frame.path_transport;
     bool const  lighting = !path && frame.output == renderer::Output::Lighting;
     EXPECT_TRUE(plan.available());
-    EXPECT_EQ(plan.executes(Stage::Surface), !independent);
-    EXPECT_EQ(plan.executes(Stage::DepthPrepass), frame.visibility_buffer());
+    // These opaque lighting fixtures have no guide consumer. A material
+    // diagnostic or raster-assisted path still needs its surface resolve.
+    EXPECT_EQ(plan.executes(Stage::Surface), !independent && !(lighting && frame.visibility_buffer()));
+    EXPECT_EQ(plan.executes(Stage::DepthPrepass), !independent && frame.visibility_buffer());
     EXPECT_EQ(plan.executes(Stage::Lighting), lighting);
     EXPECT_EQ(plan.executes(Stage::Reference), path);
     EXPECT_EQ(plan.shared_surfaces, frame.software_primary() || frame.path_transport);
     EXPECT_EQ(plan.path_uses_surface(), frame.path_transport);
 
     // Independent camera rays bypass the surface pass entirely.
-    auto const primary = frame.software_primary()    ? Provider::SoftwarePrimary
-                         : frame.visibility_buffer() ? Provider::VisibilityBufferSurfaces
-                                                     : Provider::CameraSurfaces;
-    EXPECT_EQ(plan.primary.effective, independent ? Provider::SoftwarePrimary : primary);
+    auto const primary = independent || frame.software_primary() ? Provider::SoftwarePrimary : Provider::HardwareRaster;
+    EXPECT_EQ(plan.primary.effective, primary);
+    if (primary == Provider::HardwareRaster)
+        EXPECT_EQ(plan.opaque_shading.effective,
+                  frame.visibility_buffer() ? Provider::VisibilityBufferSurfaces : Provider::ForwardSurfaces);
     EXPECT_EQ(plan.primary.fallback, renderer::FrameFallback::None);
     auto const output = path ? Provider::PathIntegration : lighting ? Provider::SurfaceLighting : primary;
     EXPECT_EQ(plan.output_producer.effective, output);

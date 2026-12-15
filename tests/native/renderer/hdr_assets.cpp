@@ -1,3 +1,4 @@
+#include "tests/support/primary_cases.h"
 #include "tests/support/graphics.h"
 #include "tests/support/render_fixture.h"
 #include "engine/assets/native_asset_codec.h"
@@ -110,10 +111,9 @@ void verify(graphics::Device& device, std::filesystem::path const& shaders, std:
     // Its strength scales reflected illumination but must never scale emission.
     // Exercise all material producers so a hidden/zero-strength environment
     // cannot leave residual raster light while reference transport is dark.
-    std::array<renderer::FrameOptions, 3> providers{options, options, options};
-    providers[1].primary_visibility = tajs::scene::PrimaryVisibility::VisibilityBuffer;
-    providers[2].primary_visibility = tajs::scene::PrimaryVisibility::SoftwareRay;
-    for (auto const& provider : providers) {
+    for (auto const& primary : test::primary_cases) {
+        auto provider = options;
+        primary.apply(provider);
         world.environment.strength = 1;
         static_cast<void>(test::publish(renderer, world, true));
         renderer.draw(world.camera, provider);

@@ -26,8 +26,12 @@ struct Choices {
 template <class T> Choices choices() {
     using namespace std::literals;
     if constexpr (std::is_same_v<T, PrimaryVisibility>) {
-        static constexpr std::array names{"raster"sv, "visibility_buffer"sv, "software_ray"sv};
-        static constexpr std::array labels{"Raster"sv, "Visibility buffer"sv, "Software rays"sv};
+        static constexpr std::array names{"raster"sv, "software_ray"sv};
+        static constexpr std::array labels{"Hardware rasterization"sv, "Software ray tracing"sv};
+        return {names, labels};
+    } else if constexpr (std::is_same_v<T, OpaqueShading>) {
+        static constexpr std::array names{"visibility_buffer"sv, "forward_control"sv};
+        static constexpr std::array labels{"Visibility buffer"sv, "Forward (control)"sv};
         return {names, labels};
     } else if constexpr (std::is_same_v<T, DescriptorBinding>) {
         static constexpr std::array names{"automatic"sv, "bounded"sv};
@@ -160,6 +164,8 @@ std::array const schema{
         "Sets the probe and reflection ray allowances per frame. Custom uses the individual query and probe limits.", Group::Quality),
     field<&Settings::primary_visibility>("primary_visibility", "Primary visibility", "Selects how the first visible surface is found.",
                                          Group::Geometry),
+    field<&Settings::opaque_shading>("opaque_shading", "Raster opaque shading",
+                                     "Resolve visible triangles from stored IDs or shade them directly for comparison.", Group::Geometry),
     field<&Settings::gpu_frustum_culling>("gpu_frustum_culling", "GPU frustum culling", "Culls objects outside the camera frustum.",
                                           Group::Geometry),
     field<&Settings::gpu_occlusion_culling>("gpu_occlusion_culling", "GPU occlusion culling",
@@ -177,8 +183,7 @@ std::array const schema{
         "terrain_cell_proxies", "Distant terrain proxies",
         "Use spare cell memory to show coarse terrain beyond loaded regions. Excludes props and collision.", Group::Geometry),
     field<&Settings::mesh_cluster_culling>("mesh_cluster_culling", "Mesh cluster culling",
-                                           "Cull triangle groups in static meshes with raster or visibility-buffer camera culling.",
-                                           Group::Geometry),
+                                           "Cull triangle groups in static meshes during raster camera culling.", Group::Geometry),
     field<&Settings::mesh_paging_enabled>("mesh_paging_enabled", "Mesh detail paging",
                                           "Stream fine pages of large meshes within the selected geometry budget.", Group::Geometry),
     field<&Settings::mesh_page_budget_kib>("mesh_page_budget_kib", "Detail page budget",

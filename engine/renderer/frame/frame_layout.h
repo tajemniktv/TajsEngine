@@ -9,6 +9,7 @@ namespace tajs::renderer::frame_layout {
 constexpr unsigned    shadow_size = 2048;
 constexpr DXGI_FORMAT depth_format = DXGI_FORMAT_D32_FLOAT;
 constexpr DXGI_FORMAT visibility_format = DXGI_FORMAT_R8_UNORM;
+constexpr unsigned    evaluated_material_stride = 348U;
 constexpr DXGI_FORMAT scene_color_format = DXGI_FORMAT_R16G16B16A16_FLOAT;
 constexpr DXGI_FORMAT lighting_format = DXGI_FORMAT_R32G32B32A32_FLOAT;
 constexpr DXGI_FORMAT reference_format = DXGI_FORMAT_R32G32B32A32_FLOAT;

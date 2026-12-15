@@ -1,3 +1,4 @@
+#include "tests/support/primary_cases.h"
 #include "tests/support/graphics.h"
 #include "tests/support/render_fixture.h"
 
@@ -129,7 +130,8 @@ void check_primary_provider_parity(renderer::Renderer& view, bool has_silhouette
         test::set_scale(object, {3.0F, 3.0F, .25F});
     }
     FrameOptions frame{.ambient_occlusion = false, .reference_samples = 1U, .reference_bounces = 1U};
-    float        builtin_red = 0.F;
+    frame.opaque_shading = tajs::scene::OpaqueShading::ForwardControl;
+    float builtin_red = 0.F;
     if (authored_sky) {
         auto control = world;
         control.environment = {};
@@ -151,17 +153,13 @@ void check_primary_provider_parity(renderer::Renderer& view, bool has_silhouette
     EXPECT_NEAR(forward.pixels[center], has_silhouette ? .72F : forward.pixels[0], 1e-5F);
     for (bool const path : {false, true}) {
         frame.path_transport = path;
-        for (auto const provider :
-             {FrameProvider::CameraSurfaces, FrameProvider::VisibilityBufferSurfaces, FrameProvider::SoftwarePrimary}) {
-            frame.primary_visibility = provider == FrameProvider::SoftwarePrimary ? tajs::scene::PrimaryVisibility::SoftwareRay
-                                       : provider == FrameProvider::VisibilityBufferSurfaces
-                                           ? tajs::scene::PrimaryVisibility::VisibilityBuffer
-                                           : tajs::scene::PrimaryVisibility::Raster;
+        for (auto const& provider : tajs::test::primary_cases) {
+            provider.apply(frame);
             for (float const batch : {0.F, 1.F, 4.F, 8.F}) {
                 if (batch > 0.F && (!path || !authored_sky)) {
                     continue;
                 }
-                SCOPED_TRACE(::testing::Message() << "path " << path << ", provider " << static_cast<int>(provider) << ", batch " << batch);
+                SCOPED_TRACE(::testing::Message() << "path " << path << ", provider " << provider.label << ", batch " << batch);
                 frame.reference_samples = batch > 0.F ? 8U : 1U;
                 frame.reference_samples_per_frame = std::max(batch, 1.F);
                 view.reset_surface_history();
@@ -172,7 +170,7 @@ void check_primary_provider_parity(renderer::Renderer& view, bool has_silhouette
                     }
                 }
                 auto const& plan = view.frame_plan();
-                EXPECT_EQ(plan.primary.effective, provider);
+                EXPECT_TRUE(provider.matches(plan));
                 EXPECT_EQ(plan.path_uses_surface(), path && !frame.software_primary());
                 if (path) {
                     EXPECT_EQ(view.path_samples(), frame.reference_samples);

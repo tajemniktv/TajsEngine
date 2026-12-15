@@ -98,8 +98,9 @@ bool same_reflection_inputs(FrameOptions const& current, FrameOptions const& pre
     }
     // World-only reflection hits read surface guides, secondary shading and
     // camera extinction. AO, shadow maps and camera-visible emission are downstream.
-    return current.primary_visibility == previous.primary_visibility && current.reflection_range == previous.reflection_range &&
-           same_secondary_direct(current, previous) && (current.technique == Technique::Off) == (previous.technique == Technique::Off) &&
+    return current.primary_visibility == previous.primary_visibility && current.visibility_buffer() == previous.visibility_buffer() &&
+           current.reflection_range == previous.reflection_range && same_secondary_direct(current, previous) &&
+           (current.technique == Technique::Off) == (previous.technique == Technique::Off) &&
            current.participating_media == previous.participating_media && current.environment_lighting == previous.environment_lighting &&
            (!current.environment_lighting ||
             (current.diffuse_indirect == scene::DiffuseIndirect::Off) == (previous.diffuse_indirect == scene::DiffuseIndirect::Off));
@@ -196,13 +197,15 @@ std::uint64_t settings_identity(FramePlan const& plan, bool instrumented) {
         mix(o.ray_build.gpu_binary);
     }
     for (auto const* choice : {&plan.output_producer, &plan.visibility, &plan.occlusion, &plan.reflections, &plan.diffuse, &plan.primary,
-                               &plan.reconstruction}) {
+                               &plan.opaque_shading, &plan.reconstruction}) {
         mix(choice->requested);
         mix(choice->effective);
         mix(choice->fallback);
     }
     mix(plan.integrates_paths());
     mix(plan.shared_surfaces);
+    mix(plan.guide_mask());
+    mix(plan.effective.split_material_trial);
     mix(plan.complex_path_transport);
     mix(plan.thin_path_transport);
     mix(plan.path_uses_surface());
@@ -970,6 +973,8 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
     auto const initial_availability = availability(camera);
     auto       frame_availability = initial_availability;
     auto       plan = make_frame_plan(requested, frame_availability);
+    auto const prepared_guides = plan.guide_mask();
+    auto const prepared_split = plan.effective.split_material_trial;
     auto const constrain = [&](bool& fact, bool value = false) {
         if (fact != value) {
             fact = value;
@@ -1005,6 +1010,8 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
     if (plan.effective.secondary.active() && !secondary_.prepare(graphics_, plan.effective.secondary)) {
         constrain(frame_availability.secondary_supported);
     }
+    if (plan.executes(Stage::MaterialResolve) && !targets_.prepare_evaluated_material())
+        constrain(frame_availability.split_material_supported);
     if (!plan.effective.secondary.active()) {
         secondary_.reset();
     }
@@ -1062,8 +1069,10 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
     plan.dirty_shadow_views = dirty;
     plan.gpu_shadow_views = indirect;
     plan.shadow_work = shadows_.local_page_stats();
-    // Only an actual mask denial requires the heavier inline traversal PSO.
-    auto const preparation = prepare_pipelines(plan, resources_->pipeline_worker() == nullptr || mask_denied);
+    // Replay can change the selected shader layout after resource admission.
+    auto const preparation =
+        prepare_pipelines(plan, resources_->pipeline_worker() == nullptr || mask_denied || prepared_guides != plan.guide_mask() ||
+                                    prepared_split != plan.effective.split_material_trial);
     if (preparation.state != PipelinePreparation::State::Ready)
         throw std::runtime_error(std::string(preparation.detail));
     if (plan.effective.directional_shadow_pages) {
@@ -1202,7 +1211,7 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
                           phase.samples};
     frame.ambient_controls = {options.ao_radius, options.ao_intensity, 0.0F, 0.0F};
     frame.previous_view_projection = history_.previous_view();
-    plan.previous_surface_available = plan.executes(Stage::Surface) && previous_surface_valid_;
+    plan.previous_surface_available = plan.has_camera_depth() && previous_surface_valid_;
     if (options.depth_prediction != DepthPrediction::Off) {
         auto const previous = latest_completed_frame();
         if (!plan.previous_surface_available || !last_plan_.executes(Stage::DepthPyramid) || !previous ||
@@ -1246,7 +1255,7 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
         targets_.prepare_visibility();
         scene_.prepare_visibility(list);
     }
-    surface_instances_address_ = plan.executes(Stage::Surface) ? scene_.surface_instances(graphics_.command_slot()) : 0;
+    surface_instances_address_ = plan.has_camera_depth() ? scene_.surface_instances(graphics_.command_slot()) : 0;
     auto& slot = frame_slots_[graphics_.command_slot()];
     if (plan.pass(Stage::Atmosphere).required)
         atmosphere_.prepare(graphics_, rtvs_, srvs_);
@@ -1415,13 +1424,30 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
         list.OMSetRenderTargets(1U, &target, FALSE, nullptr);
         draw_sky(list, centered_inverse_projection);
     }
+    if (begin_stage(Stage::MaterialResolve)) {
+        // Only the qualification trial exchanges full-precision materials.
+        // Reusing the scratch UAV requires ordering both read/write boundaries.
+        bind_view(list, slot.constants->GetGPUVirtualAddress(), true);
+        auto* const materials = targets_.evaluated_material_.Get();
+        list.SetGraphicsRootUnorderedAccessView(ray_diagnostics_root, materials->GetGPUVirtualAddress());
+        D3D12_RESOURCE_BARRIER barrier{};
+        barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+        barrier.UAV.pResource = materials;
+        Device::transition(list, *materials, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        list.OMSetRenderTargets(0, nullptr, FALSE, nullptr);
+        list.SetPipelineState(pipelines_.material_resolve_.Get());
+        list.DrawInstanced(3, 1, 0, 0);
+        list.ResourceBarrier(1, &barrier);
+    }
     if (begin_stage(Stage::Lighting)) {
         draw_lighting(list, plan, slot.constants->GetGPUVirtualAddress(), receiver.get());
     }
-    if (receiver) {
+    if (receiver)
         receiver->resolve(list);
+    if (options.split_material_trial)
+        Device::transition(list, *targets_.evaluated_material_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
+    if (receiver || options.split_material_trial)
         bind_view(list, slot.constants->GetGPUVirtualAddress());
-    }
     if (begin_stage(Stage::Reflections)) {
         if (counters) {
             counters->begin(list);
@@ -1533,12 +1559,12 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
         draw_preview(list, plan, preview, selection, overlay, PreviewLayer::Overlay);
     }
     begin_stage(Stage::Count);
-    if (plan.executes(Stage::Surface)) {
+    if (plan.has_camera_depth()) {
         Device::transition(list, *targets_.view_depth_.Get(), sampled_depth, D3D12_RESOURCE_STATE_DEPTH_WRITE);
     }
     slot.timestamps->resolve(list);
     shadows_.finish_frame(plan.executes(Stage::Shadow), plan.executes(Stage::LocalShadows));
-    if (plan.executes(Stage::Surface)) {
+    if (plan.has_camera_depth()) {
         finish_surface_frame(frame.view_projection);
     }
     if (plan.executes(Stage::Probes)) {
@@ -1733,23 +1759,27 @@ void Renderer::draw_surfaces(ID3D12GraphicsCommandList& list, FramePlan const& p
                                                        targets_.motion_.Get(),           targets_.surface_id_.Get(),
                                                        targets_.primary_material_.Get(), targets_.primary_uv_.Get(),
                                                        targets_.primary_coat_.Get(),     targets_.primary_vertex_modulation_.Get()};
-    auto const                            product_count = plan.shared_surfaces ? 8U : 4U;
     bool const                            prepassed = plan.executes(Stage::DepthPrepass);
-    auto const                            products = std::span(all_products).first(product_count);
-    for (auto* product : products) {
-        Device::transition(list, *product, sampled, writable);
-    }
     viewport(list, targets_.width_, targets_.height_);
-    std::array const all_targets{rtvs_.cpu(4U),
-                                 rtvs_.cpu(7U),
-                                 rtvs_.cpu(motion_rtv),
-                                 rtvs_.cpu(surface_id_rtv),
-                                 rtvs_.cpu(primary_material_rtv),
-                                 rtvs_.cpu(primary_uv_rtv),
-                                 rtvs_.cpu(primary_coat_rtv),
-                                 rtvs_.cpu(primary_vertex_modulation_rtv)};
-    auto const       targets = std::span(all_targets).first(product_count);
-    auto const       depth = dsvs_.cpu(prepassed ? 2U : 1U);
+    std::array const                           all_targets{rtvs_.cpu(4U),
+                                                           rtvs_.cpu(7U),
+                                                           rtvs_.cpu(motion_rtv),
+                                                           rtvs_.cpu(surface_id_rtv),
+                                                           rtvs_.cpu(primary_material_rtv),
+                                                           rtvs_.cpu(primary_uv_rtv),
+                                                           rtvs_.cpu(primary_coat_rtv),
+                                                           rtvs_.cpu(primary_vertex_modulation_rtv)};
+    unsigned const                             attachments = plan.shared_surfaces ? 0xffU : plan.guide_mask();
+    std::array<D3D12_CPU_DESCRIPTOR_HANDLE, 8> packed{};
+    unsigned                                   product_count = 0;
+    for (unsigned i = 0; i < all_products.size(); ++i) {
+        if (attachments & (1U << i)) {
+            Device::transition(list, *all_products[i], sampled, writable);
+            packed[product_count++] = all_targets[i];
+        }
+    }
+    auto const targets = std::span(packed).first(product_count);
+    auto const depth = dsvs_.cpu(prepassed ? 2U : 1U);
     list.OMSetRenderTargets(product_count, targets.data(), FALSE, plan.effective.visibility_buffer() ? nullptr : &depth);
     for (auto const target : targets) {
         list.ClearRenderTargetView(target, empty_background.data(), 0U, nullptr);
@@ -1760,7 +1790,7 @@ void Renderer::draw_surfaces(ID3D12GraphicsCommandList& list, FramePlan const& p
     list.SetGraphicsRootShaderResourceView(surface_instances_root, surface_instances_address_);
     if (plan.effective.visibility_buffer()) {
         list.SetPipelineState(plan.shared_surfaces ? pipelines_.visibility_resolve_shared_pipeline_.Get()
-                                                   : pipelines_.visibility_resolve_pipeline_.Get());
+                                                   : pipelines_.visibility_guides_[plan.guide_mask()].Get());
         list.DrawInstanced(3U, 1U, 0U, 0U);
     } else if (plan.effective.software_primary()) {
         XMFLOAT4X4 inverse{};
@@ -1792,8 +1822,9 @@ void Renderer::draw_surfaces(ID3D12GraphicsCommandList& list, FramePlan const& p
         if (read_depth)
             Device::transition(list, *targets_.view_depth_.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE, sampled_depth);
     }
-    for (auto* product : products) {
-        Device::transition(list, *product, writable, sampled);
+    for (unsigned i = 0; i < all_products.size(); ++i) {
+        if (attachments & (1U << i))
+            Device::transition(list, *all_products[i], writable, sampled);
     }
     if (!prepassed) {
         Device::transition(list, *targets_.view_depth_.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE, sampled_depth);
@@ -2020,7 +2051,7 @@ void Renderer::draw_material_preview(ID3D12GraphicsCommandList& list, FrameOptio
                        D3D12_RESOURCE_STATE_RENDER_TARGET);
     auto const target = rtvs_.cpu(6U);
     auto const depth = dsvs_.cpu(2U);
-    list.OMSetRenderTargets(1U, &target, FALSE, options.software_primary() ? nullptr : &depth);
+    list.OMSetRenderTargets(1U, &target, FALSE, options.software_primary() || options.visibility_buffer() ? nullptr : &depth);
     list.ClearRenderTargetView(target, empty_background.data(), 0U, nullptr);
     std::array<std::uint32_t, pass_constant_count> const parameters{static_cast<unsigned>(options.output) -
                                                                     static_cast<unsigned>(Output::BaseColor)};
@@ -2029,8 +2060,16 @@ void Renderer::draw_material_preview(ID3D12GraphicsCommandList& list, FrameOptio
         list.SetPipelineState(pipelines_.primary_material_pipeline_.Get());
         list.DrawInstanced(3U, 1U, 0U, 0U);
     } else {
-        list.SetPipelineState(pipelines_.material_pipeline_.Get());
-        scene_.draw(list, camera_culling_, pipelines_.geometry(pipelines_.material_pipeline_.Get()));
+        if (options.visibility_buffer()) {
+            list.SetPipelineState(pipelines_.visibility_material_.Get());
+            list.DrawInstanced(3U, 1U, 0U, 0U);
+        }
+        if (!options.visibility_buffer() || scene_.has_nontriangles()) {
+            list.OMSetRenderTargets(1U, &target, FALSE, &depth);
+            list.SetPipelineState(pipelines_.material_pipeline_.Get());
+            scene_.draw(list, camera_culling_, pipelines_.geometry(pipelines_.material_pipeline_.Get()), false,
+                        options.visibility_buffer());
+        }
     }
     Device::transition(list, *targets_.material_preview_.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET,
                        D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
@@ -2249,8 +2288,32 @@ std::vector<std::vector<unsigned>> Renderer::capture_shadow_culling_counts() {
 
 SurfaceIdImage Renderer::capture_surface_ids() {
     require_frame_products();
-    if (!last_plan_.executes(Stage::Surface)) {
-        throw std::logic_error("The current frame has no surface IDs.");
+    if (!includes(last_plan_.pass(Stage::Surface).writes, FrameProduct::SurfaceId) && !last_plan_.executes(Stage::ViewLayers)) {
+        // Triangle visibility already stores the original source row. Only a
+        // readback client needs the conversion to entity IDs on this path.
+        if (!last_plan_.effective.visibility_buffer() || !last_plan_.executes(Stage::DepthPrepass))
+            throw std::logic_error("The current frame has no surface IDs.");
+        // A queued draw may still be in flight. Its readback orders completion
+        // before we validate the publication used for the row-to-ID mapping.
+        auto const bytes = graphics_.read_texture_2d(*targets_.visibility_buffer_.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+        auto const completed = latest_completed_frame();
+        if (!completed || completed->frame_id != last_recorded_frame_id_ || completed->scene_revision != scene_revision_)
+            throw std::logic_error("Visibility IDs belong to a different publication.");
+        auto const     rows = scene_.source_instances();
+        SurfaceIdImage image{.width = targets_.width_,
+                             .height = targets_.height_,
+                             .pixels = std::vector<scene::EntityId>(static_cast<std::size_t>(targets_.width_) * targets_.height_)};
+        if (bytes.size() != image.pixels.size() * 8U)
+            throw std::runtime_error("Unexpected visibility readback size.");
+        for (std::size_t pixel = 0; pixel < image.pixels.size(); ++pixel) {
+            std::uint32_t row;
+            std::memcpy(&row, bytes.data() + 8U * pixel, sizeof(row));
+            if (row > rows.size())
+                throw std::runtime_error("Visibility identity exceeds the current publication.");
+            if (row)
+                image.pixels[pixel] = rows[row - 1U].id;
+        }
+        return image;
     }
     auto const     bytes = graphics_.read_texture_2d(*targets_.surface_id_.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
     SurfaceIdImage result{.width = targets_.width_,
@@ -2272,7 +2335,7 @@ platform::LinearImage Renderer::capture_linear(Output const output) {
     if (output == Output::Lighting && last_plan_.executes(Stage::Upscaling))
         return graphics::read_hdr_texture(graphics_, *fsr_.output(), sampled);
     if (output == Output::Normals) {
-        if (!last_plan_.executes(Stage::Surface)) {
+        if (!includes(last_plan_.pass(Stage::Surface).writes, FrameProduct::SurfaceNormals)) {
             throw std::logic_error("The current frame has no surface normals.");
         }
         // Preserve signed world-space XYZ and linear roughness W. The display
@@ -2280,7 +2343,7 @@ platform::LinearImage Renderer::capture_linear(Output const output) {
         return graphics::read_hdr_texture(graphics_, *targets_.normals_.Get(), sampled);
     }
     if (output == Output::MotionVectors) {
-        if (!last_plan_.executes(Stage::Surface)) {
+        if (!includes(last_plan_.pass(Stage::Surface).writes, FrameProduct::MotionVectors)) {
             throw std::logic_error("The current frame has no motion vectors.");
         }
         return graphics::read_hdr_texture(graphics_, *targets_.motion_.Get(), sampled);

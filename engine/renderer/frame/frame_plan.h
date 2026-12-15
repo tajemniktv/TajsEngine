@@ -47,6 +47,7 @@ struct FrameAvailability {
     bool                    interactive_materials = false;
     bool                    receiver_lists_supported = false;
     bool                    local_shadow_mask_supported = false;
+    bool                    split_material_supported = true;
     bool                    ray_counters = false;
     bool                    secondary_supported = true;
     bool                    procedural_sky = false;
@@ -106,6 +107,7 @@ enum class FrameProduct : std::uint64_t {
     PresentationLayers = 1ULL << 40,
     ReflectionSource = 1ULL << 41,
     LocalShadowMask = 1ULL << 42,
+    EvaluatedMaterial = 1ULL << 43,
 };
 
 constexpr FrameProduct operator|(FrameProduct left, FrameProduct right) {
@@ -133,14 +135,15 @@ enum class FrameProvider {
     FilteredShadows,
     ContactHardeningShadows,
     RayTracedShadows,
-    CameraSurfaces,
+    HardwareRaster,
+    ForwardSurfaces,
     ScreenSpaceOcclusion,
     RayTracedOcclusion,
     SurfaceLighting,
     TemporalLighting,
     ScreenSpaceReflections,
     ScreenThenRaysReflections,
-    RasterMaterial,
+    MaterialPreview,
     EnvironmentSpecular,
     SpecularIndirectOff,
     EnvironmentDiffuse,
@@ -201,6 +204,8 @@ enum class FrameFallback {
     DepthPredictionUnsupported,
     DepthHistoryUnavailable,
     LightTrialUnavailable,
+    SplitMaterialTrialUnavailable,
+    SplitMaterialStorageUnavailable,
     SecondaryTrialUnavailable,
     ProposalReuseUnavailable,
     ReflectionAllocationUnavailable
@@ -237,6 +242,7 @@ struct FramePlan {
     ProviderChoice       reflections;
     ProviderChoice       diffuse;
     ProviderChoice       primary;
+    ProviderChoice       opaque_shading;
     ProviderChoice       reconstruction;
     FrameFallback        depth_prediction_fallback = FrameFallback::None;
     FrameFallback        direct_sampling_fallback = FrameFallback::None;
@@ -262,13 +268,12 @@ struct FramePlan {
     bool          shared_surfaces = false;
 
     [[nodiscard]] bool integrates_paths() const { return transport.paths != 0U; }
-    [[nodiscard]] bool path_uses_surface() const {
-        return integrates_paths() &&
-               (primary.effective == FrameProvider::CameraSurfaces || primary.effective == FrameProvider::VisibilityBufferSurfaces);
-    }
+    [[nodiscard]] bool path_uses_surface() const { return integrates_paths() && primary.effective == FrameProvider::HardwareRaster; }
 
     [[nodiscard]] FramePass const& pass(Stage stage) const { return passes[static_cast<unsigned>(stage)]; }
     [[nodiscard]] bool executes(Stage const stage) const { return pass(stage).execute; }
+    [[nodiscard]] bool has_camera_depth() const { return executes(Stage::DepthPrepass) || executes(Stage::Surface); }
+    [[nodiscard]] unsigned guide_mask() const;
     [[nodiscard]] bool inline_local_shadows() const { return trace_local_shadows && !executes(Stage::LocalShadowMask); }
     [[nodiscard]] bool needs_diffuse_response() const {
         // A standalone probe view writes one target. The allocation diagnostic

@@ -183,8 +183,10 @@ private:
         ray_reflections_pipeline_, temporal_pipeline_, probe_pipeline_, composition_pipeline_, view_layer_pipeline_,
         refractive_layer_pipeline_, path_denoise_pipeline_, path_phase_pipeline_, shared_surface_pipeline_, software_primary_pipeline_,
         primary_visibility_pipeline_, primary_material_pipeline_, blended_refraction_depth_pipeline_, blended_refraction_pipeline_,
-        visibility_identity_pipeline_, visibility_depth_pipeline_, visibility_resolve_pipeline_, visibility_resolve_shared_pipeline_,
-        surface_prepassed_pipeline_, shared_surface_prepassed_pipeline_;
+        visibility_identity_pipeline_, visibility_depth_pipeline_, visibility_resolve_shared_pipeline_, surface_prepassed_pipeline_,
+        shared_surface_prepassed_pipeline_;
+    Pipeline                                material_resolve_, resolved_lighting_, visibility_material_;
+    std::array<Pipeline, 16>                visibility_guides_;
     std::array<Pipeline, techniques.size()> visibility_pipelines_, receiver_visibility_pipelines_;
     Pipeline                                receiver_primary_visibility_pipeline_;
     LightingSet                             receiver_raster_lighting_, receiver_visibility_lighting_;

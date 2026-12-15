@@ -136,10 +136,10 @@ TEST(RendererMaterialCoverageGpu, LayeredCutoutsAcrossMipPromotions) {
             SCOPED_TRACE(mip);
             // Hold each published state for both controls, then promote exactly one level.
             frame.material_mip_upload_kib = 1U;
-            frame.primary_visibility = tajs::scene::PrimaryVisibility::Raster;
+            frame.opaque_shading = tajs::scene::OpaqueShading::ForwardControl;
             auto const direct = draw(raster, world.camera, frame, footprint);
             EXPECT_EQ(raster.material_mips().resident_mip, mip);
-            frame.primary_visibility = tajs::scene::PrimaryVisibility::VisibilityBuffer;
+            frame.opaque_shading = tajs::scene::OpaqueShading::VisibilityBuffer;
             auto const visible = draw(raster, world.camera, frame, footprint);
             auto const stats = raster.material_mips();
             EXPECT_EQ(stats.streamed, 1U);

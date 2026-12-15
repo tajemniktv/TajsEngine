@@ -352,6 +352,7 @@ TEST(RendererAdaptiveReflectionsGpu, FixedQueriesAndEqualTime) {
         auto     options = settings();
         options.adaptive_reflections = arm != 0;
         options.reflection_allocation_mask = true;
+        options.capture_guides = true;
         std::vector<unsigned> missed(pixels);
         std::vector<double>   previous_error(pixels * 4);
         unsigned              moved = 0, valid = 0;

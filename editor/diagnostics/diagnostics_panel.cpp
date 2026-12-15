@@ -197,9 +197,11 @@ std::wstring_view stage_label(renderer::CompletedRenderFrame const& frame, std::
                : renderer::traces_shadows(technique)               ? L"Sun shadow rays"
                                                                    : L"Sun shadow lookup";
     }
+    if (stage == renderer::Stage::DepthPrepass && frame.plan.passes[index].required && frame.plan.effective.visibility_buffer())
+        return L"Raster depth and triangle IDs";
     if (stage == renderer::Stage::Surface && frame.plan.passes[index].required) {
         return frame.plan.effective.software_primary()    ? L"Software ray surfaces"
-               : frame.plan.effective.visibility_buffer() ? L"Visibility buffer resolve"
+               : frame.plan.effective.visibility_buffer() ? L"Visibility buffer guides"
                                                           : L"Raster surfaces";
     }
     return renderer::stages[index].label;
@@ -250,6 +252,8 @@ void gpu_intervals(Readouts& rows, DiagnosticsView const& state, renderer::Compl
     auto const total = frame.scene_gpu_ms();
     heading(rows, L"Scene GPU", scene_time(frame));
     row(rows, L"Primary visibility", std::wstring(renderer::provider_label(frame.plan.primary.effective)));
+    if (frame.plan.opaque_shading.effective != renderer::FrameProvider::Unavailable)
+        row(rows, L"Raster opaque shading", std::wstring(renderer::provider_label(frame.plan.opaque_shading.effective)));
     row(rows, L"Render size",
         std::format(L"{} × {} · display {} × {}", frame.render_width, frame.render_height, frame.display_width, frame.display_height));
     if (auto const* snapshot = state.snapshot(); snapshot && frame.submission_id) {
@@ -423,6 +427,7 @@ void gpu_rows(Readouts& rows, DiagnosticsView const& state) {
         std::string_view key;
     };
     constexpr Selector choices[]{{L"Primary visibility", "primary_visibility"},
+                                 {L"Raster opaque shading", "opaque_shading"},
                                  {L"Shadows", "shadow_method"},
                                  {L"AO", "ao_method"},
                                  {L"Specular indirect", "specular_indirect"},
@@ -515,8 +520,9 @@ void gpu_rows(Readouts& rows, DiagnosticsView const& state) {
         auto const pass = path      ? (plan.effective.output == renderer::Output::PathReference ? L"Path reference" : L"Path transport")
                           : preview ? L"Material preview"
                                     : L"Surface lighting";
-        row(rows, L"Material evaluation", pass);
-        row(rows, L"Texture sampling", pass);
+        auto const material = plan.executes(renderer::Stage::MaterialResolve) ? L"Split material resolve" : pass;
+        row(rows, L"Material evaluation", material);
+        row(rows, L"Texture sampling", material);
         if (path || (lighting && plan.effective.output != renderer::Output::ProbeDiffuse)) {
             row(rows, L"BRDF evaluation", pass);
             if (plan.analytic_lighting_enabled())

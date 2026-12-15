@@ -1,3 +1,4 @@
+#include "tests/support/primary_cases.h"
 #include "tests/support/graphics.h"
 #include "tests/support/render_fixture.h"
 #include "engine/graphics/shaders/fsr_api.h"
@@ -122,10 +123,8 @@ void verify(graphics::Device& device, std::filesystem::path const& shaders) {
     require(view.frame_plan().reconstruction.fallback == renderer::FrameFallback::OrthographicUpscaling &&
                 view.upscaling_status().effective_quality == 0U && !view.frame_generation_inputs(),
             "Unsupported projection must report a full-resolution fallback and disable incompatible presentation inputs.");
-    for (unsigned primary = 0; primary < 3; ++primary) {
-        frame.primary_visibility = primary == 2   ? tajs::scene::PrimaryVisibility::SoftwareRay
-                                   : primary == 1 ? tajs::scene::PrimaryVisibility::VisibilityBuffer
-                                                  : tajs::scene::PrimaryVisibility::Raster;
+    for (auto const& primary : test::primary_cases) {
+        primary.apply(frame);
         for (auto projection : {scene::CameraProjection::Perspective, scene::CameraProjection::Orthographic}) {
             world.camera.projection_kind = projection;
             for (auto output : {renderer::Output::Lighting, renderer::Output::Normals, renderer::Output::PathReference}) {
@@ -148,7 +147,8 @@ void verify(graphics::Device& device, std::filesystem::path const& shaders) {
                                 view.frame_generation_inputs().has_value() == enabled &&
                                 view.upscaling_status().effective_quality == (enabled ? 2U : 0U),
                             "Hardware FSR bypass or presentation inputs disagree with the requested camera and transport.");
-                    std::wcout << L"Primary " << renderer::provider_label(plan.primary.effective) << L" output "
+                    std::wcout << L"Primary " << renderer::provider_label(plan.primary.effective) << L" opaque "
+                               << renderer::provider_label(plan.opaque_shading.effective) << L" output "
                                << renderer::provider_label(plan.output_producer.effective) << L" perspective "
                                << (projection == scene::CameraProjection::Perspective) << L" FSR 2 -> "
                                << view.upscaling_status().effective_quality << L" generation inputs requested -> "
@@ -192,6 +192,7 @@ TEST(RendererFsrUpscalingGpu, RasterPathPresentationFallback) {
     test::publish(view, world, true);
 
     renderer::FrameOptions frame;
+    frame.capture_guides = true;
     frame.path_transport = true;
     frame.reference_bounces = 8;
     frame.reference_samples = 1;

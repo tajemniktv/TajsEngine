@@ -1,3 +1,4 @@
+#include "tests/support/primary_cases.h"
 #include "tests/support/graphics.h"
 #include "engine/assets/density_grid.h"
 #include "engine/assets/absorption_spectrum.h"
@@ -284,7 +285,7 @@ void first_receiver(renderer::Renderer& viewer) {
         return mean(viewer.capture_linear(frame.output));
     };
     for (bool software : {true, false}) {
-        frame.primary_visibility = software ? tajs::scene::PrimaryVisibility::SoftwareRay : tajs::scene::PrimaryVisibility::Raster;
+        (software ? tajs::test::software_primary : tajs::test::forward_control).apply(frame);
         auto const full = sample();
         require(viewer.frame_plan().path_uses_surface() == !software, "Both path primary estimators must be exercised.");
         frame.direct_specular = false;

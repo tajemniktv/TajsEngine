@@ -41,6 +41,8 @@ struct FrameTargets {
     void prepare_primary();
     void prepare_visibility();
     Microsoft::WRL::ComPtr<ID3D12Resource> receiver_lights_, local_shadow_mask_;
+    Microsoft::WRL::ComPtr<ID3D12Resource> evaluated_material_;
+    [[nodiscard]] bool prepare_evaluated_material();
     [[nodiscard]] bool prepare_receiver_lights();
     [[nodiscard]] bool prepare_local_shadow_mask();
     [[nodiscard]] bool prepare_screen_diffuse();

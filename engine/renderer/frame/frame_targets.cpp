@@ -53,6 +53,7 @@ bool FrameTargets::resize(unsigned width, unsigned height, unsigned display_widt
                                      screen_diffuse_response_.Get(),
                                      specular_response_.Get(),
                                      reflection_source_.Get(),
+                                     evaluated_material_.Get(),
                                      receiver_lights_.Get(),
                                      local_shadow_mask_.Get(),
                                      hudless_preview_.Get(),
@@ -76,6 +77,7 @@ bool FrameTargets::resize(unsigned width, unsigned height, unsigned display_widt
     screen_diffuse_response_.Reset();
     specular_response_.Reset();
     reflection_source_.Reset();
+    evaluated_material_.Reset();
     receiver_lights_.Reset();
     local_shadow_mask_.Reset();
     hudless_preview_.Reset();
@@ -197,6 +199,8 @@ void FrameTargets::prepare_passes(FramePlan const& plan) {
             retire(target);
         }
     };
+    if (!produces(Product::EvaluatedMaterial) && evaluated_material_)
+        retire(evaluated_material_);
     release_unused(produces(Product::ReceiverLights), receiver_lights_, receiver_lights_srv);
     release_unused(produces(Product::LocalShadowMask), local_shadow_mask_, local_shadow_mask_srv);
     release_unused(produces(Product::SpecularResponse), specular_response_, specular_response_srv);
@@ -269,6 +273,18 @@ bool FrameTargets::prepare_receiver_lights() {
     device.CreateRenderTargetView(receiver_lights_.Get(), nullptr, rtvs_.cpu(receiver_lights_rtv));
     shader_view(device, *receiver_lights_.Get(), receiver_list_format, srvs_.cpu(receiver_lights_srv));
     return true;
+}
+
+bool FrameTargets::prepare_evaluated_material() {
+    if (evaluated_material_)
+        return true;
+    auto const bytes = static_cast<std::uint64_t>(width_) * height_ * evaluated_material_stride;
+    if (bytes > D3D12_REQ_RESOURCE_SIZE_IN_MEGABYTES_EXPRESSION_C_TERM * 1024ULL * 1024ULL)
+        return false;
+    auto const description = graphics::buffer_description(bytes, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+    evaluated_material_ = graphics::create_optional_resource(graphics_, description, D3D12_RESOURCE_STATE_COMMON,
+                                                             L"Evaluated material trial", graphics::MemorySubsystem::FrameTargets);
+    return evaluated_material_ != nullptr;
 }
 
 bool FrameTargets::prepare_local_shadow_mask() {

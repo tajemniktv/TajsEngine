@@ -256,7 +256,7 @@ void run(bool present) {
             row["counters"]["authored_triangles"] =
                 std::accumulate(fixture->world.sections.begin(), fixture->world.sections.end(), std::size_t{},
                                 [](std::size_t count, auto const& section) { return count + section.mesh->indices.size() / 3; });
-            if (request.diagnostic && frame->plan.executes(renderer::Stage::Surface))
+            if (request.diagnostic && frame->plan.has_camera_depth())
                 require(row["counters"].at("ia_primitives").get<std::uint64_t>() > 0, "Missing diagnostic pipeline statistics.");
             if (frame->plan.integrates_paths()) {
                 require(frame->path_phase_count == 1U && frame->path_samples_generated == 1U,

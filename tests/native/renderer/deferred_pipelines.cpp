@@ -31,7 +31,7 @@ TEST(RendererDeferredPipelinesGpu, SwitchCancelAndRetry) {
     auto const                shaders = test::shader_assets();
     for (auto const& entry : std::filesystem::directory_iterator(shaders)) {
         auto const filename = entry.path().filename();
-        if (entry.is_regular_file() && entry.path().extension() == L".dxil" && !filename.native().starts_with(L"MaterialPreview"))
+        if (entry.is_regular_file() && entry.path().extension() == L".dxil" && !filename.native().starts_with(L"VisibilityMaterial"))
             std::filesystem::copy_file(entry, directory.path() / filename);
     }
 
@@ -66,13 +66,13 @@ TEST(RendererDeferredPipelinesGpu, SwitchCancelAndRetry) {
 
     auto const failure = wait_for_pipeline(replacement, camera, material);
     ASSERT_EQ(failure.state, PipelineState::Failed);
-    EXPECT_NE(failure.detail.find("MaterialPreview"), std::string_view::npos);
+    EXPECT_NE(failure.detail.find("VisibilityMaterial"), std::string_view::npos);
     EXPECT_EQ(replacement.poll_pipelines(camera, lighting).state, PipelineState::Ready);
     EXPECT_EQ(replacement.capture(), image);
 
     for (auto const& entry : std::filesystem::directory_iterator(shaders)) {
         auto const filename = entry.path().filename();
-        if (filename.native().starts_with(L"MaterialPreview"))
+        if (filename.native().starts_with(L"VisibilityMaterial"))
             std::filesystem::copy_file(entry, directory.path() / filename);
     }
     replacement.retry_pipelines();

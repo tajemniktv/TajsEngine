@@ -297,6 +297,7 @@ TEST(RendererDirectLightHardware, MovingProposalReprojection) {
     }
     frame.output = Output::Lighting;
     frame.path_transport = true;
+    frame.capture_guides = true;
     frame.reference_samples = 1;
     frame.reference_samples_per_frame = 1;
     auto const draw = [&](unsigned i) {

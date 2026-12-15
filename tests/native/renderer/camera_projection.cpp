@@ -1,3 +1,4 @@
+#include "tests/support/primary_cases.h"
 #include "tests/support/graphics.h"
 #include "tests/support/render_fixture.h"
 #include "engine/platform/pfm_image.h"
@@ -106,9 +107,7 @@ std::size_t pixel_for(scene::Camera const& camera, XMFLOAT3 point) {
 renderer::FrameOptions options(unsigned provider) {
     renderer::FrameOptions frame;
     frame.ambient_occlusion = false;
-    frame.primary_visibility = provider == 2 || provider == 5   ? tajs::scene::PrimaryVisibility::SoftwareRay
-                               : provider == 1 || provider == 4 ? tajs::scene::PrimaryVisibility::VisibilityBuffer
-                                                                : tajs::scene::PrimaryVisibility::Raster;
+    tajs::test::primary_cases[provider % tajs::test::primary_cases.size()].apply(frame);
     frame.path_transport = provider >= 3 && provider <= 5;
     frame.output = provider == 6 ? renderer::Output::PathReference : renderer::Output::Lighting;
     frame.gpu_occlusion_culling = frame.visibility_buffer();
@@ -121,7 +120,9 @@ void geometry(renderer::Renderer& viewer) {
     auto world = geometry_world();
     static_cast<void>(test::publish(viewer, world, true));
     auto const check = [&](unsigned provider, bool back) {
-        auto const frame = options(provider);
+        auto       frame = options(provider);
+        bool const surfaces = frame.output != renderer::Output::PathReference && !(frame.path_transport && frame.software_primary());
+        frame.capture_guides = surfaces && !back;
         auto const label = std::format("Camera provider {}, projection {}, reflected {}, back {}", provider,
                                        unsigned(world.camera.projection_kind), world.camera.reflected_y, back);
         viewer.reset_surface_history();
@@ -134,7 +135,7 @@ void geometry(renderer::Renderer& viewer) {
             rgb(radiance, pixel_for(world.camera, centers[index]), visible ? colors[index] : background, label,
                 visible && provider >= 3 && provider <= 5);
         }
-        if (viewer.frame_plan().executes(renderer::Stage::Surface)) {
+        if (surfaces) {
             auto const ids = viewer.capture_surface_ids();
             for (unsigned index = 0; index < centers.size(); ++index) {
                 bool const visible = index == 3 || ((index == 0 || index == 2) != back);

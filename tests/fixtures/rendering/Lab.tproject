@@ -85,6 +85,7 @@
     "path_sample_limit": 256,
     "path_samples_per_frame": 1.0,
     "primary_visibility": "raster",
+    "opaque_shading": "visibility_buffer",
     "probe_radius_m": 12.0,
     "probe_spacing_m": 1.25,
     "probe_strength": 1.0,

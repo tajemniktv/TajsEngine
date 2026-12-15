@@ -1,4 +1,5 @@
 #include "tests/support/environment.h"
+#include "tests/support/primary_cases.h"
 #include "engine/renderer/frame/frame_plan.h"
 #include "engine/renderer/reconstruction/path_schedule.h"
 #include "engine/renderer/visibility/indirect_draws.h"
@@ -38,13 +39,48 @@ void verify_dependencies(const FramePlan& plan) {
     }
 }
 
+TEST(RendererFramePlan, RasterGuideDemandAndResolveOwnership) {
+    FrameOptions frame;
+    frame.ambient_occlusion = false;
+    frame.technique = Technique::Off;
+    frame.specular_indirect = SpecularIndirect::Off;
+    frame.diffuse_indirect = DiffuseIndirect::Off;
+    FrameAvailability scene{.has_instances = true};
+    auto              plan = make_frame_plan(frame, scene);
+    verify_dependencies(plan);
+    EXPECT_EQ(plan.primary.effective, Provider::HardwareRaster);
+    EXPECT_EQ(plan.opaque_shading.effective, Provider::VisibilityBufferSurfaces);
+    EXPECT_TRUE(plan.has_camera_depth());
+    EXPECT_FALSE(plan.executes(Stage::Surface));
+    EXPECT_FALSE(plan.executes(Stage::MaterialResolve));
+    EXPECT_TRUE(includes(plan.pass(Stage::Lighting).reads, Product::PrimitiveVisibility));
+    frame.split_material_trial = true;
+    plan = make_frame_plan(frame, scene);
+    verify_dependencies(plan);
+    ASSERT_TRUE(plan.executes(Stage::MaterialResolve));
+    EXPECT_TRUE(includes(plan.pass(Stage::Lighting).reads, Product::EvaluatedMaterial));
+    frame.capture_guides = true;
+    plan = make_frame_plan(frame, scene);
+    EXPECT_EQ(plan.pass(Stage::Surface).writes, Product::SurfaceNormals | Product::MotionVectors);
+    frame.capture_guides = false;
+    frame.technique = Technique::RayTraced;
+    scene.ray_scene = RaySceneStatus::Populated;
+    plan = make_frame_plan(frame, scene);
+    EXPECT_EQ(plan.pass(Stage::Surface).writes, Product::GeometricNormals);
+    frame.output = Output::PathReference;
+    plan = make_frame_plan(frame, scene);
+    EXPECT_FALSE(plan.executes(Stage::MaterialResolve));
+    EXPECT_FALSE(plan.executes(Stage::Surface));
+    EXPECT_EQ(plan.opaque_shading.effective, Provider::Unavailable);
+    EXPECT_EQ(plan.primary.effective, Provider::SoftwarePrimary);
+}
+
 TEST(RendererFramePlan, LocalShadowTraversalIsIndependentOfPrimaryAndDirectionalQueries) {
     FrameOptions frame;
     frame.technique = Technique::RayTraced;
     FrameAvailability ready{.ray_scene = RaySceneStatus::Populated, .has_instances = true, .has_local_shadow_lights = false};
-    for (auto primary : {tajs::scene::PrimaryVisibility::Raster, tajs::scene::PrimaryVisibility::VisibilityBuffer,
-                         tajs::scene::PrimaryVisibility::SoftwareRay}) {
-        frame.primary_visibility = primary;
+    for (auto primary : tajs::test::primary_cases) {
+        primary.apply(frame);
         for (auto local : {false, true}) {
             ready.has_local_shadow_lights = local;
             auto const plan = make_frame_plan(frame, ready);
@@ -55,7 +91,7 @@ TEST(RendererFramePlan, LocalShadowTraversalIsIndependentOfPrimaryAndDirectional
             EXPECT_EQ(includes(plan.pass(Stage::Lighting).reads, Product::RayScene), local || frame.software_primary());
         }
     }
-    frame.primary_visibility = tajs::scene::PrimaryVisibility::Raster;
+    tajs::test::forward_control.apply(frame);
     ready.ray_scene = RaySceneStatus::Unavailable;
     EXPECT_FALSE(make_frame_plan(frame, ready).trace_local_shadows);
     ready.ray_scene = RaySceneStatus::Populated;
@@ -64,7 +100,8 @@ TEST(RendererFramePlan, LocalShadowTraversalIsIndependentOfPrimaryAndDirectional
 }
 
 TEST(RendererFramePlan, OpaqueLocalShadowMaskUsesOnlyReceiverInputs) {
-    FrameOptions      frame{.technique = Technique::NearRaysFarMaps};
+    FrameOptions frame{.technique = Technique::NearRaysFarMaps};
+    tajs::test::forward_control.apply(frame);
     FrameAvailability world{.ray_scene = RaySceneStatus::Populated,
                             .has_instances = true,
                             .has_local_shadow_views = true,
@@ -83,7 +120,7 @@ TEST(RendererFramePlan, OpaqueLocalShadowMaskUsesOnlyReceiverInputs) {
     EXPECT_TRUE(includes(plan.pass(Stage::ViewLayers).reads, Product::RayScene));
     EXPECT_FALSE(includes(plan.pass(Stage::ViewLayers).reads, Product::LocalShadowMask));
 
-    frame.primary_visibility = tajs::scene::PrimaryVisibility::VisibilityBuffer;
+    tajs::test::visibility_buffer.apply(frame);
     frame.light_trial = AnalyticLightTrial::ReceiverClusters;
     world.has_view_layers = false;
     world.receiver_lists_supported = true;
@@ -123,7 +160,7 @@ TEST(RendererFramePlan, LocalShadowMaskAdmissionPreservesInlineAndInactivePaths)
     frame.primary_visibility = tajs::scene::PrimaryVisibility::SoftwareRay;
     check_inline();
 
-    frame.primary_visibility = tajs::scene::PrimaryVisibility::Raster;
+    tajs::test::forward_control.apply(frame);
     world.has_local_shadow_lights = false;
     auto const directional = make_frame_plan(frame, world);
     verify_dependencies(directional);
@@ -206,12 +243,11 @@ TEST(RendererFramePlan, DormantChoicesSurviveRoundTripWithoutRequestingWork) {
 
 TEST(RendererFramePlan, PrimaryVisibilityIsIndependentOfTransportOwnership) {
     FrameAvailability const ready{.ray_scene = RaySceneStatus::Populated, .has_instances = true, .has_view_layers = true};
-    for (auto primary : {Provider::CameraSurfaces, Provider::VisibilityBufferSurfaces, Provider::SoftwarePrimary}) {
+    for (auto method : tajs::test::primary_cases) {
         for (bool paths : {false, true}) {
             FrameOptions frame;
-            frame.primary_visibility = primary == Provider::SoftwarePrimary            ? tajs::scene::PrimaryVisibility::SoftwareRay
-                                       : primary == Provider::VisibilityBufferSurfaces ? tajs::scene::PrimaryVisibility::VisibilityBuffer
-                                                                                       : tajs::scene::PrimaryVisibility::Raster;
+            method.apply(frame);
+            auto const primary = frame.software_primary() ? Provider::SoftwarePrimary : Provider::HardwareRaster;
             frame.path_transport = paths;
             frame.diffuse_indirect = DiffuseIndirect::ScreenThenProbes;
             frame.specular_indirect = SpecularIndirect::ScreenThenRays;
@@ -261,7 +297,7 @@ TEST(RendererFramePlan, ReferenceIsolatesTransportInputsAndSampling) {
     using namespace tajs;
     FrameOptions frame;
     frame.output = Output::PathReference;
-    frame.primary_visibility = tajs::scene::PrimaryVisibility::VisibilityBuffer;
+    tajs::test::visibility_buffer.apply(frame);
     frame.indirect_debug = IndirectDebug::DiffuseWeights;
     frame.shadow_receiver.emplace();
     frame.path_phase_target_ms = 9;
@@ -342,7 +378,7 @@ TEST(RendererFramePlan, ProductVersionsFollowPhysicalRecording) {
     EXPECT_EQ(plan.visibility.effective, Provider::UnoccludedLights);
 
     frame.output = Output::Lighting;
-    frame.primary_visibility = tajs::scene::PrimaryVisibility::VisibilityBuffer;
+    tajs::test::visibility_buffer.apply(frame);
     frame.gpu_occlusion_culling = true;
     frame.depth_prediction = DepthPrediction::Enabled;
     world.has_view_layers = false;
@@ -432,8 +468,9 @@ void verify_minimal_views() {
 
     options.output = Output::BaseColor;
     plan = make_frame_plan(options, world);
-    require(plan.executes(Stage::Culling) && plan.executes(Stage::Surface) && plan.executes(Stage::Materials) &&
-                !plan.executes(Stage::Lighting) && !plan.pass(Stage::Shadow).required,
+    require(plan.executes(Stage::Culling) && plan.executes(Stage::DepthPrepass) && !plan.executes(Stage::Surface) &&
+                includes(plan.pass(Stage::Materials).reads, Product::PrimitiveVisibility | Product::CameraDepth) &&
+                plan.executes(Stage::Materials) && !plan.executes(Stage::Lighting) && !plan.pass(Stage::Shadow).required,
             "A material preview needs camera depth and geometry, with no lighting dependencies.");
 
     options.output = Output::ProbeDiffuse;
@@ -541,7 +578,7 @@ void verify_temporal_inputs() {
 void verify_reference_override() {
     FrameOptions requested;
     requested.output = Output::PathReference;
-    requested.primary_visibility = tajs::scene::PrimaryVisibility::VisibilityBuffer;
+    tajs::test::visibility_buffer.apply(requested);
     requested.reference_denoise = true;
     requested.temporal_antialiasing = true;
     requested.fsr_quality = 3;
@@ -631,10 +668,10 @@ void verify_primary_modes() {
     plan = make_frame_plan(options, {.has_instances = true});
     verify_dependencies(plan);
     require(plan.available() && !plan.effective.software_primary() &&
-                plan.primary == ProviderChoice{Provider::SoftwarePrimary, Provider::CameraSurfaces, FrameFallback::RaySceneUnavailable},
+                plan.primary == ProviderChoice{Provider::SoftwarePrimary, Provider::HardwareRaster, FrameFallback::RaySceneUnavailable},
             "A missing software primary scene must explicitly fall back to available raster visibility.");
     options.path_transport = true;
-    options.primary_visibility = tajs::scene::PrimaryVisibility::Raster;
+    tajs::test::forward_control.apply(options);
     plan = make_frame_plan(options, present);
     verify_dependencies(plan);
     require(plan.path_uses_surface() && plan.shared_surfaces && plan.output_producer.effective == Provider::PathIntegration &&
@@ -659,11 +696,11 @@ void verify_visibility_modes() {
     FrameAvailability const present{.has_instances = true};
     FrameOptions            options;
     options.output = Output::Normals;
-    options.primary_visibility = tajs::scene::PrimaryVisibility::VisibilityBuffer;
+    tajs::test::visibility_buffer.apply(options);
     auto plan = make_frame_plan(options, present);
     verify_dependencies(plan);
-    require(plan.primary.effective == Provider::VisibilityBufferSurfaces && plan.executes(Stage::DepthPrepass) &&
-                !plan.executes(Stage::DepthPyramid) && !plan.executes(Stage::OcclusionCulling) &&
+    require(plan.primary.effective == Provider::HardwareRaster && plan.opaque_shading.effective == Provider::VisibilityBufferSurfaces &&
+                plan.executes(Stage::DepthPrepass) && !plan.executes(Stage::DepthPyramid) && !plan.executes(Stage::OcclusionCulling) &&
                 includes(plan.pass(Stage::Surface).reads, Product::PrimitiveVisibility | Product::CameraDepth) &&
                 !frame_needs_ray_scene(options),
             "Visibility decoding must have an explicit coverage producer and must not require ray acceleration geometry.");
@@ -678,8 +715,8 @@ void verify_visibility_modes() {
     options.output = Output::Lighting;
     plan = make_frame_plan(options, present);
     verify_dependencies(plan);
-    require(plan.output_producer.effective == Provider::SurfaceLighting && plan.primary.effective == Provider::VisibilityBufferSurfaces &&
-                !plan.shared_surfaces &&
+    require(plan.output_producer.effective == Provider::SurfaceLighting && plan.primary.effective == Provider::HardwareRaster &&
+                plan.opaque_shading.effective == Provider::VisibilityBufferSurfaces && !plan.shared_surfaces &&
                 includes(plan.pass(Stage::Lighting).reads, Product::RasterScene | Product::PrimitiveVisibility | Product::Visibility) &&
                 !includes(plan.pass(Stage::Lighting).reads, Product::OcclusionVisibleInstances) &&
                 !includes(plan.pass(Stage::Lighting).reads, Product::SurfaceMaterial),
@@ -694,10 +731,10 @@ void verify_visibility_modes() {
             "Unavailable upscaling must report the actual visibility lighting fallback provider.");
     options.fsr_quality = 0U;
     options.output = Output::Normals;
-    options.primary_visibility = tajs::scene::PrimaryVisibility::Raster;
+    tajs::test::forward_control.apply(options);
     plan = make_frame_plan(options, present);
     verify_dependencies(plan);
-    require(plan.primary.effective == Provider::CameraSurfaces && plan.executes(Stage::DepthPrepass) &&
+    require(plan.primary.effective == Provider::HardwareRaster && plan.executes(Stage::DepthPrepass) &&
                 !includes(plan.pass(Stage::DepthPrepass).writes, Product::PrimitiveVisibility),
             "Direct raster surfaces must be able to consume conservative depth culling without visibility-buffer decoding.");
     options.primary_visibility = tajs::scene::PrimaryVisibility::SoftwareRay;
@@ -709,14 +746,13 @@ void verify_visibility_modes() {
     for (auto output : viewport_outputs) {
         options.output = output;
         for (bool software : {false, true}) {
-            options.primary_visibility =
-                software ? tajs::scene::PrimaryVisibility::SoftwareRay : tajs::scene::PrimaryVisibility::VisibilityBuffer;
+            (software ? tajs::test::software_primary : tajs::test::visibility_buffer).apply(options);
             for (auto ray : {RaySceneStatus::Unavailable, RaySceneStatus::Empty, RaySceneStatus::Populated}) {
                 verify_dependencies(make_frame_plan(options, {.ray_scene = ray, .has_instances = true, .has_view_layers = true}));
             }
         }
     }
-    options.primary_visibility = tajs::scene::PrimaryVisibility::Raster;
+    tajs::test::forward_control.apply(options);
     options.output = Output::PathReference;
     plan = make_frame_plan(options, {.ray_scene = RaySceneStatus::Populated, .has_instances = true});
     require(!plan.executes(Stage::DepthPrepass) && !plan.executes(Stage::OcclusionCulling) && !plan.path_uses_surface(),
@@ -757,14 +793,11 @@ void verify_upscaling() {
     options.frame_generation = true;
     available.presentation_inputs = true;
     for (auto output : {Output::Normals, Output::PathReference, Output::Lighting}) {
-        for (auto primary : {FrameProvider::CameraSurfaces, FrameProvider::VisibilityBufferSurfaces, FrameProvider::SoftwarePrimary}) {
+        for (auto primary : tajs::test::primary_cases) {
             for (bool perspective : {false, true}) {
                 for (bool path : {false, true}) {
                     options.output = output;
-                    options.primary_visibility = primary == FrameProvider::SoftwarePrimary ? tajs::scene::PrimaryVisibility::SoftwareRay
-                                                 : primary == FrameProvider::VisibilityBufferSurfaces
-                                                     ? tajs::scene::PrimaryVisibility::VisibilityBuffer
-                                                     : tajs::scene::PrimaryVisibility::Raster;
+                    primary.apply(options);
                     options.path_transport = path;
                     available.perspective_camera = perspective;
                     plan = make_frame_plan(options, available);
@@ -824,7 +857,7 @@ void verify_nontriangle_primary() {
     for (bool visibility : {false, true}) {
         FrameOptions options;
         options.output = Output::PathReference;
-        options.primary_visibility = visibility ? tajs::scene::PrimaryVisibility::VisibilityBuffer : tajs::scene::PrimaryVisibility::Raster;
+        (visibility ? tajs::test::visibility_buffer : tajs::test::forward_control).apply(options);
         auto const plan = make_frame_plan(options, available);
         require(plan.path_uses_surface() && plan.shared_surfaces && !plan.effective.software_primary() &&
                     !plan.effective.visibility_buffer() && plan.primary.fallback == FrameFallback::NonTriangleRasterPrimary,
@@ -843,7 +876,7 @@ void verify_medium_primary() {
     FrameAvailability available{.ray_scene = RaySceneStatus::Populated, .has_instances = true, .has_medium_interfaces = true};
     for (bool visibility : {false, true}) {
         FrameOptions options;
-        options.primary_visibility = visibility ? tajs::scene::PrimaryVisibility::VisibilityBuffer : tajs::scene::PrimaryVisibility::Raster;
+        (visibility ? tajs::test::visibility_buffer : tajs::test::forward_control).apply(options);
         options.path_transport = true;
         auto plan = make_frame_plan(options, available);
         verify_dependencies(plan);
@@ -852,8 +885,7 @@ void verify_medium_primary() {
                 plan.executes(Stage::Reference) && !plan.executes(Stage::Surface) && !plan.executes(Stage::Culling) &&
                 !includes(plan.pass(Stage::Reference).reads, Product::SurfaceMaterial) &&
                 plan.output_producer == ProviderChoice{Provider::PathIntegration, Provider::PathIntegration, FrameFallback::None} &&
-                plan.primary == ProviderChoice{visibility ? Provider::VisibilityBufferSurfaces : Provider::CameraSurfaces,
-                                               Provider::SoftwarePrimary, FrameFallback::MediumInterfacePrimary},
+                plan.primary == ProviderChoice{Provider::HardwareRaster, Provider::SoftwarePrimary, FrameFallback::MediumInterfacePrimary},
             "A participating camera medium or explicit interface must trace every camera boundary instead of skipping to a raster hit.");
         options.reference_denoise = true;
         plan = make_frame_plan(options, available);
@@ -1255,7 +1287,7 @@ TEST(RendererFramePlan, ContributionsOwnOnlyTheirDependencies) {
     FrameAvailability world{.ray_scene = RaySceneStatus::Populated, .has_instances = true};
     world.receiver_lists_supported = world.procedural_sky = world.has_local_shadow_views = true;
     FrameOptions frame;
-    frame.primary_visibility = tajs::scene::PrimaryVisibility::VisibilityBuffer;
+    tajs::test::visibility_buffer.apply(frame);
     frame.light_trial = AnalyticLightTrial::ReceiverClusters;
     frame.technique = Technique::NearRaysFarMaps;
     frame.ray_ambient_occlusion = true;
@@ -1434,9 +1466,9 @@ TEST(RendererFramePlan, RaySettingsAndFallbacksStayConsistentAcrossLightingChoic
     EXPECT_TRUE(inactive("ray_traversal"));
     EXPECT_TRUE(inactive("async_software_blas"));
     auto const original = settings.ray_build();
-    for (auto primary :
-         {scene::PrimaryVisibility::Raster, scene::PrimaryVisibility::VisibilityBuffer, scene::PrimaryVisibility::SoftwareRay}) {
-        settings.primary_visibility = primary;
+    for (auto primary : test::primary_cases) {
+        settings.primary_visibility = primary.primary_visibility;
+        settings.opaque_shading = primary.opaque_shading;
         for (auto transport : {scene::LightingTransport::Composable, scene::LightingTransport::Path}) {
             settings.lighting_transport = transport;
             for (auto shadow : {scene::ShadowMethod::Hard, scene::ShadowMethod::NearRaysFarMaps, scene::ShadowMethod::RayTraced,
@@ -1911,7 +1943,7 @@ TEST(RendererFramePlan, InterleavedPathBatches) {
 
 TEST(RendererFramePlan, ReceiverListsAndWorldSamplingStayIndependent) {
     FrameOptions frame;
-    frame.primary_visibility = tajs::scene::PrimaryVisibility::VisibilityBuffer;
+    tajs::test::visibility_buffer.apply(frame);
     frame.light_trial = AnalyticLightTrial::ReceiverClusters;
     FrameAvailability scene{.ray_scene = RaySceneStatus::Populated, .has_instances = true, .receiver_lists_supported = true};
     auto              plan = make_frame_plan(frame, scene);
@@ -2063,7 +2095,7 @@ TEST(RendererFramePlan, ConcurrentFallbacksRetainEachCauseOnce) {
     frame.indirect_ray_budget = 480;
     frame.gpu_occlusion_culling = true;
     frame.depth_prediction = DepthPrediction::Enabled;
-    frame.primary_visibility = tajs::scene::PrimaryVisibility::VisibilityBuffer;
+    tajs::test::visibility_buffer.apply(frame);
     FrameAvailability limits{
         .has_instances = true, .shadow_culling_supported = false, .depth_pyramid_supported = false, .screen_diffuse_supported = false};
     auto const plan = make_frame_plan(frame, limits);
@@ -2102,7 +2134,7 @@ TEST(RendererFramePlan, PathConstraintsPreserveRequestedIntegrator) {
     auto const        path = make_frame_plan(frame, scene);
     verify_dependencies(path);
     EXPECT_EQ(path.output_producer, (ProviderChoice{Provider::PathIntegration, Provider::PathIntegration, None}));
-    EXPECT_EQ(path.primary, (ProviderChoice{Provider::SoftwarePrimary, Provider::CameraSurfaces, NonTriangleRasterPrimary}));
+    EXPECT_EQ(path.primary, (ProviderChoice{Provider::SoftwarePrimary, Provider::HardwareRaster, NonTriangleRasterPrimary}));
     auto const reasons = path.fallback_reasons();
     for (auto reason : {NonTriangleRasterPrimary, PathOwnsLighting, MeshLightBounceLimit, ReferenceDenoiseBypassed})
         EXPECT_EQ(std::ranges::count(reasons, reason), 1);

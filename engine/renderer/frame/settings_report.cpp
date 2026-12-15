@@ -24,8 +24,10 @@ std::string_view provider_id(FrameProvider provider) {
             return "unoccluded_lights";
         case FrameProvider::VisibilityBufferSurfaces:
             return "visibility_buffer";
-        case FrameProvider::CameraSurfaces:
-            return "camera_surfaces";
+        case FrameProvider::HardwareRaster:
+            return "raster";
+        case FrameProvider::ForwardSurfaces:
+            return "forward_control";
         case FrameProvider::ScreenSpaceOcclusion:
             return "screen_space_occlusion";
         case FrameProvider::RayTracedOcclusion:
@@ -42,8 +44,8 @@ std::string_view provider_id(FrameProvider provider) {
             return "screen_then_rays_reflections";
         case FrameProvider::RayTracedReflections:
             return "ray_traced_reflections";
-        case FrameProvider::RasterMaterial:
-            return "raster_material";
+        case FrameProvider::MaterialPreview:
+            return "material_preview";
         case FrameProvider::EnvironmentSpecular:
             return "environment_specular";
         case FrameProvider::EnvironmentDiffuse:
@@ -150,6 +152,10 @@ std::string_view fallback_id(FrameFallback fallback) {
             return "depth_history_unavailable";
         case FrameFallback::LightTrialUnavailable:
             return "light_trial_unavailable";
+        case FrameFallback::SplitMaterialTrialUnavailable:
+            return "split_material_trial_unavailable";
+        case FrameFallback::SplitMaterialStorageUnavailable:
+            return "split_material_storage_unavailable";
         case FrameFallback::SecondaryTrialUnavailable:
             return "secondary_trial_unavailable";
         case FrameFallback::ProposalReuseUnavailable:
@@ -181,6 +187,8 @@ std::string_view ray_geometry_id(scene::RayGeometryMode mode) {
 ProviderChoice const* setting_provider(FramePlan const& plan, std::string_view key) {
     if (key == "primary_visibility")
         return &plan.primary;
+    if (key == "opaque_shading")
+        return &plan.opaque_shading;
     if (key == "shadow_method")
         return &plan.visibility;
     if (key == "ao_method")
@@ -259,6 +267,7 @@ void report_capabilities(FrameSettingsReport& report, FramePlan const& plan) {
     resource("specular_response", &FrameAvailability::specular_response_supported);
     resource("receiver_lists", &FrameAvailability::receiver_lists_supported);
     resource("local_shadow_mask", &FrameAvailability::local_shadow_mask_supported);
+    resource("split_material", &FrameAvailability::split_material_supported);
     resource("secondary", &FrameAvailability::secondary_supported);
     resource("probe_atlas", &FrameAvailability::probe_atlas_supported);
     report.denied_resources = denied.dump();
@@ -315,14 +324,14 @@ Json frame_settings(FrameOptions const& frame, FramePlan const* resolved) {
              : Json(nullptr)},
         {"depth_prediction", prediction_names.at(index(frame.depth_prediction))},
         {"light_trial", light_trials.at(index(frame.light_trial))},
+        {"split_material_trial", frame.split_material_trial},
         {"secondary_trial",
          {{"entries", frame.secondary.entries}, {"measure", frame.secondary.measure}, {"reduce_normals", frame.secondary.reduce_normals}}},
         {"reproject_light_proposals", frame.reproject_light_proposals},
         {"adaptive_reflections", frame.adaptive_reflections},
         {"reflection_allocation_mask", frame.reflection_allocation_mask},
-        {"primary_visibility", frame.software_primary()    ? "software_ray"
-                               : frame.visibility_buffer() ? "visibility_buffer"
-                                                           : "raster"},
+        {"primary_visibility", frame.software_primary() ? "software_ray" : "raster"},
+        {"opaque_shading", frame.opaque_shading == scene::OpaqueShading::VisibilityBuffer ? "visibility_buffer" : "forward_control"},
         {"lighting_transport", frame.path_transport ? "path" : "composable"},
         {"shadows_enabled", shadows},
         {"shadow_method", scene::shadow_method_names.at(index(frame.technique))},
@@ -400,9 +409,16 @@ Json frame_settings(FrameOptions const& frame, FramePlan const* resolved) {
     if (resolved) {
         if (!resolved->available())
             return nullptr;
+        settings["material_resolve"] = paths ? (resolved->path_uses_surface() ? "shared_surface_path" : "ray_path")
+                                       : !resolved->executes(Stage::Lighting) ? "inactive"
+                                       : frame.software_primary()             ? "shared_ray_surface"
+                                       : frame.split_material_trial           ? "split_trial"
+                                                                              : "fused";
         if (!resolved->transport.surface && !paths)
             settings["lighting_transport"] = nullptr;
-        if (!resolved->pass(Stage::Surface).required && !paths)
+        if (resolved->opaque_shading.effective == FrameProvider::Unavailable)
+            settings["opaque_shading"] = nullptr;
+        if (resolved->primary.effective == FrameProvider::Unavailable && !paths)
             settings["primary_visibility"] = nullptr;
         if (!resolved->pass(Stage::Reflections).required)
             settings["reflection_range_m"] = nullptr;
@@ -467,6 +483,7 @@ FrameSettingsReport settings_report(FramePlan const& plan) {
                             {"reflections", provider_record(plan.reflections)},
                             {"diffuse", provider_record(plan.diffuse)},
                             {"primary", provider_record(plan.primary)},
+                            {"opaque_shading", provider_record(plan.opaque_shading)},
                             {"reconstruction", provider_record(plan.reconstruction)}}
                            .dump();
     auto reasons = Json::array();

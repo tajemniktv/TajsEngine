@@ -204,6 +204,21 @@ function(tajs_shader source entry stage)
         set(variant "-extended")
         set(shader_defines "-DTAJS_EXTENDED_MATERIAL_BINDINGS=1")
     endif()
+    # Pack only the guide attachments consumed by this frame. Slang eliminates
+    # unused fields of raster_guides, including texture reads and motion math.
+    if(entry STREQUAL "ResolveVisibility")
+        set(slot 0)
+        set(bit 1)
+        foreach(guide NORMAL GEOMETRY MOTION ID)
+            math(EXPR enabled "${guide_mask} & ${bit}")
+            if(enabled)
+                list(APPEND shader_defines "-DTAJS_GUIDE_${guide}=SV_Target${slot}")
+                math(EXPR slot "${slot} + 1")
+            endif()
+            math(EXPR bit "${bit} * 2")
+        endforeach()
+        string(PREPEND variant "-${guide_mask}")
+    endif()
     # Each atlas uses one mesh traversal setting. Keep
     # their compressed sibling loop separate from stackless / Wide4 traversal.
     if("COMPRESSED8" IN_LIST ARGN)
@@ -252,6 +267,19 @@ function(tajs_shader source entry stage)
     if(entry MATCHES "Counters$")
         list(APPEND shader_defines "-DTAJS_RAY_DIAGNOSTICS=1")
     endif()
+    if(entry STREQUAL "PrimaryMaterial")
+        list(APPEND shader_defines "-DTAJS_PRIMARY_PREVIEW=1")
+    endif()
+    set(stride_check)
+    set(stride_dependencies)
+    if(entry MATCHES "^(ResolveOpaqueMaterial|ShadeResolvedMaterial)$")
+        list(APPEND shader_defines "-DTAJS_SPLIT_MATERIAL=1" "-DTAJS_NO_LOCAL_SHADOW_RAYS=1")
+        set(stride_dependencies "${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckMaterialStride.cmake"
+            "${shader_frame_dir}/frame_layout.h" "${TAJS_DXC_LIBRARY_DIR}/dxc.exe")
+        set(stride_check COMMAND "${CMAKE_COMMAND}" "-DDXC=${TAJS_DXC_LIBRARY_DIR}/dxc.exe"
+            "-DSHADER=${CMAKE_CURRENT_BINARY_DIR}/shaders/${entry}${variant}.dxil"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckMaterialStride.cmake")
+    endif()
     set(output "${CMAKE_CURRENT_BINARY_DIR}/shaders/${entry}${variant}.dxil")
     set(reflection_args)
     set(reflection_byproducts)
@@ -268,12 +296,13 @@ function(tajs_shader source entry stage)
             ${shader_defines} -matrix-layout-row-major -fp-mode precise
             "-O${tajs_slang_optimization}" "-g${tajs_slang_debug_info}" ${reflection_args}
             -depfile "${output}.d" -o "${output}"
-        DEPENDS "${source}" "${TAJS_SLANG_COMPILER}" "${TAJS_DXC_LIBRARY_DIR}/dxcompiler.dll"
+        ${stride_check}
+        DEPENDS ${stride_dependencies} "${source}" "${TAJS_SLANG_COMPILER}" "${TAJS_DXC_LIBRARY_DIR}/dxcompiler.dll"
         DEPFILE "${output}.d"
         VERBATIM
     )
     list(APPEND viewer_assets "${output}")
-    if(NOT ARGN AND entry MATCHES "^(ShadowCoverage|HardVisibility|FilteredVisibility|SoftVisibility|RayVisibility|RayAmbientOcclusion|UpdateDiffuseProbes|SurfaceProducts|SurfaceProductsShared|TracePrimary|ShadePrimary|PrimaryVisibility|PrimaryMaterial|MaterialPreview|ScreenThenRaysReflections(Counters)?|RayTracedReflections(Counters)?|TraceReference|TraceReferenceLightTrial(Counters)?|TraceReferenceOpaque|TraceReferenceThin|TraceReferenceCounters|TraceReferenceOpaqueCounters|TraceReferenceThinCounters|Shade|ShadeViewLayer|ViewLayerDepth|VisibilityIdentity|VisibilityDepth|ResolveVisibility|ResolveVisibilityShared|ShadeVisibility|Shade(Primary|Visibility)?ScreenDiffuse)$")
+    if(NOT ARGN AND entry MATCHES "^(ShadowCoverage|HardVisibility|FilteredVisibility|SoftVisibility|RayVisibility|RayAmbientOcclusion|UpdateDiffuseProbes|SurfaceProducts|SurfaceProductsShared|TracePrimary|ShadePrimary|PrimaryVisibility|PrimaryMaterial|VisibilityMaterial|MaterialPreview|ScreenThenRaysReflections(Counters)?|RayTracedReflections(Counters)?|TraceReference|TraceReferenceLightTrial(Counters)?|TraceReferenceOpaque|TraceReferenceThin|TraceReferenceCounters|TraceReferenceOpaqueCounters|TraceReferenceThinCounters|Shade|ShadeViewLayer|ViewLayerDepth|VisibilityIdentity|VisibilityDepth|ResolveVisibility|ResolveVisibilityShared|ResolveOpaqueMaterial|ShadeResolvedMaterial|ShadeVisibility|Shade(Primary|Visibility)?ScreenDiffuse)$")
         tajs_shader("${source}" "${entry}" "${stage}" EXTENDED)
         tajs_shader("${source}" "${entry}" "${stage}" BINDLESS)
     endif()
@@ -300,7 +329,8 @@ tajs_shader("${shader_frame_dir}/software-primary.slang" TracePrimary fragment)
 tajs_shader("${shader_frame_dir}/primary-lighting.slang" ShadePrimary fragment)
 tajs_shader("${shader_frame_dir}/primary-lighting.slang" ShadePrimaryScreenDiffuse fragment)
 tajs_shader("${shader_frame_dir}/primary-visibility.slang" PrimaryVisibility fragment)
-tajs_shader("${shader_frame_dir}/primary-material.slang" PrimaryMaterial fragment)
+tajs_shader("${shader_frame_dir}/material_preview.slang" PrimaryMaterial fragment)
+tajs_shader("${shader_frame_dir}/material_preview.slang" VisibilityMaterial fragment)
 tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/visibility/frustum_culling.slang" CullInstances compute)
 tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/visibility/frustum_culling.slang" CullInstances compute WAVE)
 set(visibility_source "${shader_renderer_dir}/visibility/visibility-buffer.slang")
@@ -308,8 +338,12 @@ tajs_shader("${visibility_source}" VisibilityVertex vertex)
 tajs_shader("${visibility_source}" VisibilityIdentity fragment)
 tajs_shader("${visibility_source}" VisibilityDepth fragment)
 set(visibility_resolve_source "${shader_renderer_dir}/visibility/visibility-resolve.slang")
-tajs_shader("${visibility_resolve_source}" ResolveVisibility fragment)
+foreach(guide_mask RANGE 1 15)
+    tajs_shader("${visibility_resolve_source}" ResolveVisibility fragment)
+endforeach()
 tajs_shader("${visibility_resolve_source}" ResolveVisibilityShared fragment)
+tajs_shader("${shader_renderer_dir}/visibility/visibility-lighting.slang" ResolveOpaqueMaterial fragment)
+tajs_shader("${shader_renderer_dir}/visibility/visibility-lighting.slang" ShadeResolvedMaterial fragment)
 tajs_shader("${shader_renderer_dir}/visibility/visibility-lighting.slang" ShadeVisibility fragment)
 tajs_shader("${shader_renderer_dir}/visibility/visibility-lighting.slang" ShadeVisibilityScreenDiffuse fragment)
 tajs_shader("${shader_renderer_dir}/transport/gpu_bvh.slang" BuildGpuBvh compute)
@@ -385,9 +419,17 @@ if(BUILD_TESTING)
     tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/pbrt_transport.slang" PbrtTransportMath compute)
 endif()
 
+# Bound each copy invocation on Windows, even for long checkout paths.
+set(asset_copy_commands)
+list(LENGTH viewer_assets asset_count)
+math(EXPR last_asset "${asset_count} - 1")
+foreach(start RANGE 0 ${last_asset} 32)
+    list(SUBLIST viewer_assets ${start} 32 batch)
+    list(APPEND asset_copy_commands COMMAND "${CMAKE_COMMAND}" -E copy_if_different ${batch} "$<TARGET_FILE_DIR:TajsEngine>/assets")
+endforeach()
 add_custom_target(TajsEngineAssets
     COMMAND "${CMAKE_COMMAND}" -E make_directory "$<TARGET_FILE_DIR:TajsEngine>/assets"
-    COMMAND "${CMAKE_COMMAND}" -E copy_if_different ${viewer_assets} "$<TARGET_FILE_DIR:TajsEngine>/assets"
+    ${asset_copy_commands}
     DEPENDS ${viewer_assets}
     VERBATIM
 )

@@ -23,7 +23,7 @@ constexpr unsigned budget = width * height + refresh * probe_ray_count;
 
 FrameOptions lighting(bool diffuse = true, bool glossy = true) {
     FrameOptions frame{.technique = Technique::RayTraced, .ambient_occlusion = false};
-    frame.primary_visibility = tajs::scene::PrimaryVisibility::VisibilityBuffer;
+    frame.opaque_shading = tajs::scene::OpaqueShading::VisibilityBuffer;
     frame.specular_indirect = glossy ? scene::SpecularIndirect::RayTraced : scene::SpecularIndirect::Environment;
     frame.diffuse_indirect = diffuse ? scene::DiffuseIndirect::Probes : scene::DiffuseIndirect::Environment;
     frame.probe_spacing = 2.F;

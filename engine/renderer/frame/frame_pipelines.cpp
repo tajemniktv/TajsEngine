@@ -533,7 +533,6 @@ FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path
     auto const visibility_vs = assets / "VisibilityVertex.dxil";
     auto const visibility_identity_ps = material_shader("VisibilityIdentity.dxil");
     auto const visibility_depth_ps = material_shader("VisibilityDepth.dxil");
-    auto const visibility_resolve_ps = material_shader("ResolveVisibility.dxil");
     auto const visibility_resolve_shared_ps = material_shader("ResolveVisibilityShared.dxil");
     auto const software_primary_ps = material_shader("TracePrimary.dxil");
     auto const primary_visibility_ps = material_shader("PrimaryVisibility.dxil");
@@ -595,12 +594,21 @@ FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path
 
     auto resolved = desc;
     resolved.vertex = preview_vs;
-    resolved.pixel = visibility_resolve_ps;
     resolved.InputLayout = {};
     resolved.DepthStencilState.DepthEnable = FALSE;
     resolved.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
     resolved.DSVFormat = DXGI_FORMAT_UNKNOWN;
-    create_pipeline(resolved, visibility_resolve_pipeline_, "Create fullscreen visibility material resolve");
+    for (unsigned mask = 1U; mask < visibility_guides_.size(); ++mask) {
+        resolved.pixel = material_shader("ResolveVisibility-" + std::to_string(mask) + ".dxil");
+        resolved.NumRenderTargets = 0;
+        for (unsigned index = 0; index < 4; ++index) {
+            if (mask & (1U << index))
+                resolved.RTVFormats[resolved.NumRenderTargets++] = desc.RTVFormats[index];
+        }
+        for (unsigned i = resolved.NumRenderTargets; i < 4U; ++i)
+            resolved.RTVFormats[i] = DXGI_FORMAT_UNKNOWN;
+        create_pipeline(resolved, visibility_guides_[mask], "Create visibility guide resolve");
+    }
     auto resolved_shared = shared_surface;
     resolved_shared.vertex = resolved.vertex;
     resolved_shared.pixel = visibility_resolve_shared_ps;
@@ -749,6 +757,17 @@ FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path
     lighting_set(primary, primary_lighting_, "ShadePrimaryScreenDiffuse.dxil", false, nullptr, "ShadePrimary.dxil");
     lighting_set(primary, visibility_lighting_, "ShadeVisibilityScreenDiffuse.dxil", false, &receiver_visibility_lighting_,
                  "ShadeVisibility.dxil");
+    auto trial = primary;
+    trial.pixel = material_shader("ShadeResolvedMaterial.dxil");
+    create_pipeline(trial, resolved_lighting_, "Create split visibility lighting");
+    entries_.at(&resolved_lighting_).recipe.instrumented = true;
+    trial.NumRenderTargets = 0;
+    trial.RTVFormats[0] = DXGI_FORMAT_UNKNOWN;
+    trial.pixel = material_shader("ResolveOpaqueMaterial.dxil");
+    create_pipeline(trial, material_resolve_, "Create split visibility material resolve");
+    entries_.at(&material_resolve_).recipe.instrumented = true;
+    primary.pixel = material_shader("VisibilityMaterial.dxil");
+    create_pipeline(primary, visibility_material_, "Create visibility material preview");
     primary.pixel = primary_material_ps;
     create_pipeline(primary, primary_material_pipeline_, "Create primary material preview pipeline");
     primary.pixel = primary_visibility_ps;
@@ -880,6 +899,8 @@ FramePipelines::Pipeline& FramePipelines::local_mask_pipeline(FramePlan const& p
 }
 
 FramePipelines::Pipeline& FramePipelines::lighting_pipeline(FramePlan const& plan, bool visibility, unsigned mask) {
+    if (visibility && plan.effective.split_material_trial)
+        return resolved_lighting_;
     if (plan.effective.shadow_receiver) {
         return (visibility ? receiver_visibility_lighting_ : receiver_raster_lighting_)[mask];
     }
@@ -977,7 +998,7 @@ PipelinePreparation FramePipelines::prepare(FramePlan const& plan, NonTriangleTo
         add(frame.visibility_buffer() ? visibility_identity_pipeline_ : visibility_depth_pipeline_);
     if (plan.pass(Stage::Surface).required) {
         if (frame.visibility_buffer()) {
-            add(plan.shared_surfaces ? visibility_resolve_shared_pipeline_ : visibility_resolve_pipeline_);
+            add(plan.shared_surfaces ? visibility_resolve_shared_pipeline_ : visibility_guides_[plan.guide_mask()]);
         } else if (frame.software_primary()) {
             add(software_primary_pipeline_);
         } else {
@@ -1014,6 +1035,8 @@ PipelinePreparation FramePipelines::prepare(FramePlan const& plan, NonTriangleTo
     if (plan.executes(Stage::LocalShadowMask)) {
         add(local_mask_pipeline(plan));
     }
+    if (plan.executes(Stage::MaterialResolve))
+        add(material_resolve_);
     if (plan.pass(Stage::Lighting).required) {
         if (plan.pass(Stage::Sky).required) {
             add(sky_pipeline_);
@@ -1053,8 +1076,12 @@ PipelinePreparation FramePipelines::prepare(FramePlan const& plan, NonTriangleTo
                 ? (reflection_counters ? screen_then_rays_reflection_counters_ : screen_then_rays_reflections_pipeline_)
                 : reflections_pipeline_);
     }
-    if (plan.pass(Stage::Materials).required)
-        add(frame.software_primary() ? primary_material_pipeline_ : material_pipeline_);
+    if (plan.pass(Stage::Materials).required) {
+        if (frame.visibility_buffer())
+            add(visibility_material_);
+        if (!frame.visibility_buffer() || nontriangles.any())
+            add(frame.software_primary() ? primary_material_pipeline_ : material_pipeline_);
+    }
     bool const instrument = reflection_counters || (ray_counters && plan.pass(Stage::Reference).required);
     if (plan.pass(Stage::Reference).required) {
         add(path_phase_pipeline_);
@@ -1082,7 +1109,7 @@ PipelinePreparation FramePipelines::prepare(FramePlan const& plan, NonTriangleTo
         add(overlay_pipeline_);
     }
 
-    bool const diagnostic_root = instrument || frame.shadow_receiver.has_value() || frame.secondary.active();
+    bool const diagnostic_root = frame.split_material_trial || instrument || frame.shadow_receiver.has_value() || frame.secondary.active();
     auto const requested = std::span(needed).first(count);
     if (worker_) {
         for (auto& [destination, entry] : entries_) {

@@ -952,8 +952,8 @@ boundary. Integration follows these rules.
 ### Interactive frame design
 
 The [combined frame experiment](https://github.com/tajemniktv/TajsEngine/issues/274)
-tests how the systems above work together. Its initial control is a raster or
-visibility-buffer first hit with composable lighting. Keep these decisions
+tests how the systems above work together. Its initial control uses hardware
+rasterization and visibility-buffer shading with composable lighting. Keep these decisions
 independent so the cost and error of one change remain visible.
 
 1. **Find surfaces.** Geometry selects resident detail. Camera depth can
@@ -1289,11 +1289,27 @@ combines the same layers for a filtered source and the analytic hemisphere.
 Their convolution estimates differ because the hemisphere has no texture
 or prefiltered mip chain. Path transport samples incident radiance directly.
 
-TajsRenderer resolves primary visibility independently of light transport.
-Camera rasterization, visibility-buffer resolve and software rays can supply
-the first hit for either method. A path kernel can evaluate that hit inline
-or read the shared surface interaction. Guides, scene publication, ray
-queries, view history and display remain renderer services. The same
+TajsRenderer selects **hardware rasterization** or **software ray tracing**
+for primary visibility independently of light transport. Raster opaque
+shading is a separate choice. Visibility-buffer shading is the default.
+Forward opaque shading remains a qualification control until parity and
+cost are established across representative content and devices. Retiring
+that control leaves native coverage for points, lines, ordered layers,
+shadow maps and overlays intact. Software primary retains the authored
+raster choice and uses it if resolution falls back to hardware.
+
+For raster triangles the visibility buffer records the winning source row,
+primitive and orientation. The material preview and lighting resolve that
+winner using the same interpolation and gradients. Lighting evaluates the
+material once outside the light loop. A full-precision split trial can
+materialize that same value for a later lighting draw. Its frame-local UAV
+belongs to the view, is ordered across reads and writes, and retires on
+resize or when inactive. Unsupported layouts and allocation denial retain
+the fused resolve with a reported reason. No project profile selects pass
+fusion. A path kernel evaluates its first hit inline or reads the shared
+surface interaction. Path Reference owns its primary override independently.
+Guides, scene publication, ray queries, history and display remain renderer
+services. The same
 [analytic sampler](../engine/renderer/emitters/direct-sampling.slang)
 enumerates lights or selects weighted candidates for eligible receivers.
 The receiver evaluates visibility, medium attenuation and scattering.
@@ -1579,10 +1595,17 @@ Raster-assisted paths share one jittered first hit per batch, so raising the
 batch size can reduce silhouette coverage at the same accumulated sample count.
 Independent software camera rays sample each path separately.
 
-Raster, visibility-buffer and software primary hits use one
+Hardware and software hits use one
 [guide writer](../engine/renderer/frame/primary-targets.slang). It preserves
 the full entity ID for picking, packs shading normal with roughness, and
-stores the geometric plane separately for position reconstruction. Missing
+stores the geometric plane separately for position reconstruction.
+The frame graph selects the guide attachments read by consumers of
+triangle visibility. With no guide demand the depth and identity draw
+feeds lighting directly. Picking can recover the entity from the original
+source row while that publication is current. Explicit auxiliary readback
+requests retain normals and motion. The forward control, native point and
+line tail, and shared path or software interactions keep their matched
+attachment layouts. Missing
 vertex normals fall back to the triangle plane. Two-sided sheets orient
 that plane toward the viewer. Procedural meshes with mixed winding use
 authored outward normals for sidedness. Fiber scattering uses its strand

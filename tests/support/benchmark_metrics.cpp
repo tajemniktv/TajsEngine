@@ -36,7 +36,7 @@ Json elapsed(CompletedRenderFrame const& frame, bool diagnostic) {
 }
 
 void read_diagnostics(Json& counts, renderer::Renderer& view, CompletedRenderFrame const& frame) {
-    if (frame.plan.executes(Stage::Surface)) {
+    if (frame.plan.has_camera_depth()) {
         auto const                          ids = view.capture_surface_ids();
         std::unordered_set<scene::EntityId> visible;
         std::size_t                         pixels = 0;

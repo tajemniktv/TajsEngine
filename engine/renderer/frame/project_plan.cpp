@@ -81,8 +81,9 @@ std::string ProjectRenderPlan::inactive_reason(std::string_view key) const {
             }
             if (key == "terrain_cell_proxies" && path)
                 return composable;
-            if (software && (key == "gpu_frustum_culling" || key == "gpu_occlusion_culling" || key == "mesh_cluster_culling"))
-                return "Requires raster or visibility buffer.";
+            if (software && (key == "opaque_shading" || key == "gpu_frustum_culling" || key == "gpu_occlusion_culling" ||
+                             key == "mesh_cluster_culling"))
+                return "Requires hardware rasterization.";
             if (!camera_culling && key == "mesh_cluster_culling")
                 return "Enable camera frustum or occlusion culling.";
             break;

@@ -1,3 +1,4 @@
+#include "tests/support/primary_cases.h"
 #include "tests/support/graphics.h"
 #include "tests/support/render_fixture.h"
 #include "engine/assets/asset_database.h"
@@ -89,11 +90,12 @@ void verify(graphics::Device& device, std::filesystem::path const& shaders) {
     std::array         views{&direct, &visibility, &software};
     std::array<renderer::FrameOptions, 3> options{};
     for (auto& option : options) {
+        option.capture_guides = true;
         option.ambient_occlusion = false;
         option.gpu_frustum_culling = false;
     }
-    options[1].primary_visibility = tajs::scene::PrimaryVisibility::VisibilityBuffer;
-    options[2].primary_visibility = tajs::scene::PrimaryVisibility::SoftwareRay;
+    for (std::size_t i = 0; i < tajs::test::primary_cases.size(); ++i)
+        tajs::test::primary_cases[i].apply(options[i]);
     auto world = test::world();
     world.camera.position = {0, 0, -6};
     world.camera.projection_kind = scene::CameraProjection::Orthographic;

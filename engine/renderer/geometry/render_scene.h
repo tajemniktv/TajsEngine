@@ -126,7 +126,7 @@ public:
     [[nodiscard]] bool has_blended_refractive_layers() const { return blended_refractive_layers_; }
     [[nodiscard]] scene::Bounds const& bounds() const { return world_bounds_; }
     // Borrowed until the next publication. Fine pages require complete caster coverage.
-    [[nodiscard]] std::span<SceneInstance const> shadow_receivers() const { return instances_; }
+    [[nodiscard]] std::span<SceneInstance const> source_instances() const { return instances_; }
     [[nodiscard]] bool complete_shadow_depth() const { return excluded_cells_.empty(); }
     [[nodiscard]] bool has_environment() const { return environment_texture_ != nullptr; }
     [[nodiscard]] scene::EvaluatedEnvironment const& environment() const { return environment_; }

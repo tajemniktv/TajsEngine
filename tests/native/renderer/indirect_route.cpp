@@ -72,7 +72,8 @@ FrameOptions options(Mode mode) {
     bool const   low = mode == Mode::Low || mode == Mode::NoAo || mode == Mode::Unavailable;
     frame.technique = Technique::NearRaysFarMaps;
     frame.ambient_occlusion = mode != Mode::NoAo;
-    frame.primary_visibility = tajs::scene::PrimaryVisibility::VisibilityBuffer;
+    frame.opaque_shading = tajs::scene::OpaqueShading::VisibilityBuffer;
+    frame.capture_guides = true;
     frame.gpu_occlusion_culling = true;
     frame.mesh_cluster_culling = true;
     frame.mesh_page_budget_kib = low ? 24U : 2048U;
@@ -152,7 +153,8 @@ void replay(graphics::Device& device, scene::RenderWorldSnapshot world, bool out
         ASSERT_TRUE(completed && completed->frame_id == viewer.last_recorded_frame_id());
         auto const& plan = completed->plan;
         ASSERT_TRUE(plan.available());
-        EXPECT_EQ(plan.primary.effective, FrameProvider::VisibilityBufferSurfaces);
+        EXPECT_EQ(plan.primary.effective, FrameProvider::HardwareRaster);
+        EXPECT_EQ(plan.opaque_shading.effective, FrameProvider::VisibilityBufferSurfaces);
         auto const& gi = plan.indirect;
         EXPECT_LE(gi.probe_queries + gi.reflection_slots, frame.indirect_ray_budget);
         if (mode == Mode::Specular) {

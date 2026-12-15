@@ -94,7 +94,7 @@ enum class Mode {
     Near,
     Sparse,
     SparseFsr,
-    Raster,
+    ForwardControl,
     Prediction,
     Lists,
     Maps,
@@ -118,7 +118,7 @@ constexpr Trial trials[] = {{Mode::High, "high"},
                             {Mode::Near, "near-2m"},
                             {Mode::Sparse, "sparse"},
                             {Mode::SparseFsr, "sparse-fsr"},
-                            {Mode::Raster, "raster-primary"},
+                            {Mode::ForwardControl, "raster-primary"},
                             {Mode::Prediction, "depth-prediction"},
                             {Mode::Lists, "receiver-lists"},
                             {Mode::Maps, "maps"},
@@ -138,11 +138,12 @@ FrameOptions options(Mode mode) {
     bool const   low = mode == Mode::Pressure || mode == Mode::NoRays;
     bool const   cheap = mode == Mode::Cheap;
     bool const   sparse = mode == Mode::Sparse || mode == Mode::SparseFsr;
+    frame.capture_guides = high;
     frame.ambient_occlusion = false;
     frame.temporal_antialiasing = mode != Mode::NoTaa;
     frame.fsr_quality = mode == Mode::Fsr || mode == Mode::SparseFsr ? 2U : 0U;
-    frame.primary_visibility =
-        !cheap && mode != Mode::Raster ? tajs::scene::PrimaryVisibility::VisibilityBuffer : tajs::scene::PrimaryVisibility::Raster;
+    frame.opaque_shading =
+        !cheap && mode != Mode::ForwardControl ? tajs::scene::OpaqueShading::VisibilityBuffer : tajs::scene::OpaqueShading::ForwardControl;
     frame.gpu_occlusion_culling = !cheap;
     frame.depth_prediction = mode == Mode::Prediction ? DepthPrediction::Enabled : DepthPrediction::Off;
     frame.light_trial = mode == Mode::Lists ? AnalyticLightTrial::ReceiverClusters : AnalyticLightTrial::None;
@@ -304,7 +305,9 @@ void check(CompletedRenderFrame const& frame, FrameOptions const& options, Mode 
     } else {
         require(frame.render_width == width && frame.render_height == height, "Non-native timing in native route");
     }
-    require(plan.primary.effective == (options.visibility_buffer() ? Provider::VisibilityBufferSurfaces : Provider::CameraSurfaces) &&
+    require(plan.primary.effective == Provider::HardwareRaster &&
+                plan.opaque_shading.effective ==
+                    (options.visibility_buffer() ? Provider::VisibilityBufferSurfaces : Provider::ForwardSurfaces) &&
                 actual.gpu_occlusion_culling == options.gpu_occlusion_culling && actual.mesh_cluster_culling &&
                 actual.mesh_page_budget_kib == options.mesh_page_budget_kib &&
                 actual.shadow_update_budget == options.shadow_update_budget && actual.light_trial == options.light_trial &&
@@ -506,13 +509,14 @@ bool replay(graphics::Device& device, scene::RenderWorldSnapshot world, bool out
             if (!i) {
                 auto const& e = plan.effective;
                 std::cout << std::format(
-                    "{} plan internal={}x{} output={}x{} primary={} shadows={} diffuse={} glossy={} resolve={} "
+                    "{} plan internal={}x{} output={}x{} primary={} opaque={} shadows={} diffuse={} glossy={} resolve={} "
                     "fsr={} provider=\"{}\" page_KiB={} shadow_views={} ray_distance_m={} probe_updates={} indirect_limit={} "
                     "ray_fallback={} luid={:08x}{:08x} settings={:016x}\n",
-                    tag, current->render_width, current->render_height, width, height, label(plan.primary), label(plan.visibility),
-                    label(plan.diffuse), label(plan.reflections), label(plan.output_producer), size.effective_quality, size.provider,
-                    e.mesh_page_budget_kib, e.shadow_update_budget, e.shadow_ray_distance_m, e.probe_updates_per_frame,
-                    e.indirect_ray_budget, plan.visibility.fallback == FrameFallback::RaySceneUnavailable ? "scene_unavailable" : "none",
+                    tag, current->render_width, current->render_height, width, height, label(plan.primary), label(plan.opaque_shading),
+                    label(plan.visibility), label(plan.diffuse), label(plan.reflections), label(plan.output_producer),
+                    size.effective_quality, size.provider, e.mesh_page_budget_kib, e.shadow_update_budget, e.shadow_ray_distance_m,
+                    e.probe_updates_per_frame, e.indirect_ray_budget,
+                    plan.visibility.fallback == FrameFallback::RaySceneUnavailable ? "scene_unavailable" : "none",
                     current->adapter_luid_high, current->adapter_luid_low, current->render_settings_identity);
             }
             auto image = viewer.capture_linear();
@@ -652,16 +656,19 @@ platform::LinearImage capture_static(graphics::Device& device, scene::RenderWorl
                     actual.mesh_light_sampling && actual.reference_bounces == 3 && current->path_samples_total == 32,
                 "Expected raw exhaustive path transport with mesh lights");
     } else {
-        require(plan.primary.effective == (frame.visibility_buffer() ? Provider::VisibilityBufferSurfaces : Provider::CameraSurfaces) &&
+        require(plan.primary.effective == Provider::HardwareRaster &&
+                    plan.opaque_shading.effective ==
+                        (frame.visibility_buffer() ? Provider::VisibilityBufferSurfaces : Provider::ForwardSurfaces) &&
                     actual.technique == frame.technique && actual.diffuse_indirect == frame.diffuse_indirect &&
                     actual.specular_indirect == frame.specular_indirect && plan.visibility.fallback == FrameFallback::None &&
                     plan.diffuse.fallback == FrameFallback::None && plan.reflections.fallback == FrameFallback::None,
                 "Unexpected static lighting fallback");
     }
-    std::cout << std::format("{} extent={}x{} geometry=source draws={} primary={} visibility={} diffuse={} reflections={} output={}{}\n",
-                             tag, current->render_width, current->render_height, draws, label(plan.primary), label(plan.visibility),
-                             label(plan.diffuse), label(plan.reflections), label(plan.output_producer),
-                             path ? " spp=32 bounces=3 direct=exhaustive mesh_lights=on denoise=off" : "");
+    std::cout << std::format(
+        "{} extent={}x{} geometry=source draws={} primary={} opaque={} visibility={} diffuse={} reflections={} output={}{}\n", tag,
+        current->render_width, current->render_height, draws, label(plan.primary), label(plan.opaque_shading), label(plan.visibility),
+        label(plan.diffuse), label(plan.reflections), label(plan.output_producer),
+        path ? " spp=32 bounces=3 direct=exhaustive mesh_lights=on denoise=off" : "");
     auto image = viewer.capture_linear(path ? Output::PathReference : Output::Lighting);
     require(image.width == reference_width && image.height == reference_height, "Wrong static image extent");
     return image;
@@ -730,7 +737,7 @@ TEST(RendererLightingFrameHardware, ReferenceLighting) {
     auto interactive = path;
     interactive.output = Output::Lighting;
     interactive.path_transport = true;
-    interactive.primary_visibility = tajs::scene::PrimaryVisibility::VisibilityBuffer;
+    interactive.opaque_shading = tajs::scene::OpaqueShading::VisibilityBuffer;
     for (bool outside : {false, true}) {
         auto world = fixture(outside);
         for (unsigned index : {0U, 4U, 10U}) {

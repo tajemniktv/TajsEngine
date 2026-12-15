@@ -1,3 +1,4 @@
+#include "tests/support/primary_cases.h"
 #include "tests/support/graphics.h"
 #include "tests/support/gpu_gate.h"
 #include "tests/support/render_fixture.h"
@@ -602,6 +603,8 @@ TEST(RendererMeshLodGpu, PageSwapPreservesMotionMaterialAndOffscreenCoverage) {
     world.sections = {grid_row, wall};
     test::publish(viewer, world, true);
     FrameOptions frame{.technique = Technique::Hard, .ambient_occlusion = false};
+    frame.opaque_shading = tajs::scene::OpaqueShading::ForwardControl;
+    frame.capture_guides = true;
     frame.mesh_page_budget_kib = 1;
     frame.static_mesh_lod_error_pixels = .000001F;
     frame.gpu_frustum_culling = false;
@@ -634,7 +637,7 @@ TEST(RendererMeshLodGpu, PageSwapPreservesMotionMaterialAndOffscreenCoverage) {
     EXPECT_GT(direct.pixels[center], direct.pixels[center + 1]);
     frame.gpu_frustum_culling = frame.gpu_shadow_culling = true;
     frame.mesh_cluster_culling = true;
-    frame.primary_visibility = tajs::scene::PrimaryVisibility::VisibilityBuffer;
+    frame.opaque_shading = tajs::scene::OpaqueShading::VisibilityBuffer;
     viewer.draw(world.camera, frame);
     ASSERT_TRUE(viewer.frame_plan().effective.visibility_buffer());
     EXPECT_EQ(viewer.capture_surface_ids().pixels, ids);
@@ -711,6 +714,8 @@ TEST(RendererMeshLodGpu, SharedPageSwapKeepsEachMovingPlacement) {
     test::set_translation(right, {9, 0, 0});
     world.sections = {left, right};
     FrameOptions frame{.technique = Technique::Off, .ambient_occlusion = false};
+    frame.opaque_shading = tajs::scene::OpaqueShading::ForwardControl;
+    frame.capture_guides = true;
     frame.mesh_page_budget_kib = 1;
     frame.static_mesh_lod_error_pixels = .000001F;
     static_cast<void>(test::publish(viewer, world, false));
@@ -722,7 +727,7 @@ TEST(RendererMeshLodGpu, SharedPageSwapKeepsEachMovingPlacement) {
     world.sections[1].transform._41 -= delta;
     frame.mesh_page_budget_kib = 14;
     frame.gpu_frustum_culling = true;
-    frame.primary_visibility = tajs::scene::PrimaryVisibility::VisibilityBuffer;
+    frame.opaque_shading = tajs::scene::OpaqueShading::VisibilityBuffer;
     static_cast<void>(test::publish(viewer, world, false));
     viewer.draw(world.camera, frame);
     ASSERT_EQ(viewer.mesh_lods().paging.resident, 1U);
@@ -752,7 +757,7 @@ TEST(RendererMeshLodGpu, SharedPageSwapKeepsEachMovingPlacement) {
         EXPECT_GT(lit.pixels[center + side], lit.pixels[center + 1U - side]);
     }
     frame.gpu_frustum_culling = false;
-    frame.primary_visibility = tajs::scene::PrimaryVisibility::Raster;
+    tajs::test::forward_control.apply(frame);
     viewer.draw(world.camera, frame);
     EXPECT_EQ(viewer.capture_surface_ids().pixels, ids);
     test::require_close_images(
@@ -772,6 +777,7 @@ TEST(RendererMeshLodGpu, IndexedClustersPreserveIdentity) {
     world.sections = {row};
     static_cast<void>(test::publish(viewer, world, false));
     renderer::FrameOptions options;
+    options.opaque_shading = tajs::scene::OpaqueShading::ForwardControl;
     options.output = renderer::Output::SurfaceId;
     options.gpu_frustum_culling = false;
     viewer.draw(world.camera, options);
@@ -793,12 +799,12 @@ TEST(RendererMeshLodGpu, IndexedClustersPreserveIdentity) {
     EXPECT_EQ(viewer.frame_plan().effective.wave_culling, device.capabilities().wave_operations);
     EXPECT_EQ(viewer.capture_culling_counts(), counts);
     EXPECT_EQ(viewer.capture_surface_ids().pixels, baseline);
-    options.primary_visibility = tajs::scene::PrimaryVisibility::VisibilityBuffer;
+    options.opaque_shading = tajs::scene::OpaqueShading::VisibilityBuffer;
     viewer.draw(world.camera, options);
     ASSERT_TRUE(viewer.frame_plan().effective.mesh_cluster_culling && viewer.frame_plan().effective.visibility_buffer());
     EXPECT_EQ(viewer.capture_culling_counts(), counts);
     EXPECT_EQ(viewer.capture_surface_ids().pixels, baseline);
-    options.primary_visibility = tajs::scene::PrimaryVisibility::Raster;
+    tajs::test::forward_control.apply(options);
     options.mesh_page_budget_kib = 1;
     viewer.draw(world.camera, options);
     require(viewer.mesh_lods().paging.pages > 0 && viewer.mesh_lods().paging.resident == 0 &&

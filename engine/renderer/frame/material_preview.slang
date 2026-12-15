@@ -1,3 +1,9 @@
+#ifdef TAJS_PRIMARY_PREVIEW
+import frame.primary_surface;
+#else
+import frame.surface_history;
+import visibility.visibility_surface;
+#endif
 import frame.raster_surface;
 import materials.surface_eval;
 
@@ -6,10 +12,8 @@ cbuffer MaterialPreviewOptions : register(b1)
     uint channel;
 };
 
-float4 MaterialPreview(Surface input, bool front_face : SV_IsFrontFace) : SV_Target
+float4 preview_material(EvaluatedMaterial material)
 {
-    require_coverage(input, front_face);
-    const EvaluatedMaterial material = evaluate_material(input, front_face);
     switch (channel)
     {
         case 0:
@@ -22,3 +26,30 @@ float4 MaterialPreview(Surface input, bool front_face : SV_IsFrontFace) : SV_Tar
             return float4(material.emission, 1);
     }
 }
+
+#ifndef TAJS_PRIMARY_PREVIEW
+float4 MaterialPreview(Surface input, bool front_face : SV_IsFrontFace) : SV_Target
+{
+    require_coverage(input, front_face);
+    return preview_material(evaluate_material(input, front_face));
+}
+
+float4 VisibilityMaterial(float4 pixel : SV_Position) : SV_Target
+{
+    RasterSurface input;
+    SurfaceDerivatives derivatives;
+    bool front_face;
+    if (!reconstruct_visibility(pixel, input, derivatives, front_face))
+        discard;
+    return preview_material(evaluate_material(input.surface, front_face, derivatives));
+}
+
+#else
+float4 PrimaryMaterial(float4 pixel : SV_Position) : SV_Target
+{
+    PrimarySurface primary;
+    if (!load_primary(int2(pixel.xy), primary))
+        discard;
+    return preview_material(primary_evaluated_material(primary));
+}
+#endif
