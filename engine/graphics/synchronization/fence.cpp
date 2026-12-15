@@ -5,6 +5,8 @@
 #include "engine/core/diagnostics/diagnostics.h"
 #include "engine/core/log.h"
 
+#include <algorithm>
+#include <stdexcept>
 #include <string>
 
 namespace tajs::graphics {
@@ -16,7 +18,38 @@ Fence::Fence(ID3D12Device& device) : device_(device), diagnostics_id_(diagnostic
     }
 }
 
-Fence::~Fence() { static_cast<void>(CloseHandle(event_)); }
+Fence::~Fence() {
+    if (readiness_)
+        CloseHandle(readiness_);
+    CloseHandle(event_);
+}
+
+HANDLE Fence::readiness_event(std::uint64_t value) {
+    if (value > latest())
+        throw std::invalid_argument("Cannot wait for an unissued graphics fence.");
+    auto const done = completed();
+    if (done >= value)
+        return nullptr;
+
+    // A window can wake for input many times before the same slot retires.
+    // Keep at most one registration per in-flight submission. The owner
+    // rechecks the fence after each wake, including coalesced notifications.
+    if (!readiness_) {
+        readiness_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        if (!readiness_)
+            check(HRESULT_FROM_WIN32(GetLastError()), "Create graphics readiness event");
+    }
+    std::erase_if(armed_, [done](auto target) { return target <= done; });
+    if (std::ranges::find(armed_, value) == armed_.end()) {
+        armed_.push_back(value);
+        if (auto const hr = fence_->SetEventOnCompletion(value, readiness_); FAILED(hr)) {
+            armed_.pop_back();
+            check_device_removed(device_, "Arm graphics readiness event");
+            check(hr, "Arm graphics readiness event");
+        }
+    }
+    return readiness_;
+}
 
 std::uint64_t Fence::signal(ID3D12CommandQueue& queue) {
     auto const next_value = value_ + 1U;

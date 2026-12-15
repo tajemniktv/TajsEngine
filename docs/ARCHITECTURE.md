@@ -432,7 +432,15 @@ The FSR proxy paces through Present because its optional waitable-object
 tracker can keep a CPU busy per window even with frame generation disabled.
 The UI continues processing edits and camera input during recording. New
 edits replace the pending publication for that view. No frame queue grows
-behind a slow GPU.
+behind a slow GPU. Worker completion, frame-slot fences, window messages
+and presentation deadlines wake the scheduler. A stable view can submit
+into a free slot while older frames execute. Resizing or replacing shared
+view resources waits for their last use.
+
+A fresh scene can reuse an immutable UI draw list until the workspace
+repaints. Diagnostics updates join the next eligible viewport presentation
+when rendering is continuous. A settled view can still present UI changes
+over its last image. Composition and Present share the submission path.
 
 The worker receives owned draw commands, thumbnail IDs, camera, selection,
 overlay and immutable Scene data. A replacement render view has its own

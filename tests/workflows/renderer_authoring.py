@@ -254,7 +254,7 @@ depth_blend = capture_settings("quality-depth-blend", "--output", "lighting", "-
 effective = depth_blend["work_limits"]
 assert (effective["lod_error_px"], effective["page_kib"], effective["shadow_views_per_frame"],
         effective["probe_updates_per_frame"]) == (4, 8192, 2, 16), effective
-for role, provider, label in (("primary", "camera_surfaces", "Camera surfaces"),
+for role, provider, label in (("primary", "raster", "Hardware rasterization"),
                               ("visibility", "near_rays_far_maps_shadows", "Near rays → filtered maps"),
                               ("diffuse", "diffuse_probes", "Diffuse probes")):
     assert depth_blend["providers"][role]["effective"] == provider and label in labels["project.quality.providers"], (role, depth_blend)

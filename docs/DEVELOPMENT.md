@@ -322,6 +322,16 @@ backpressure. Scene GPU measures only the timestamped renderer interval.
 UI redraws, generated presentations and overlay refreshes contribute no
 new samples. A settled view retains its last reading until rendering resumes.
 
+Expand **Viewport frame interval** on Overview or Presentation for one
+pair of recording starts. Compare fresh and reused presents, scene recording,
+composition, Present and editor waits. This interval can differ from smoothed
+HUD timing. Process-wide waits can overlap worker execution. The remainder
+excludes the union of measured CPU intervals. GPU time runs concurrently
+and Present return does not measure display time. Check for partial records
+before attributing a stall. In exported capture analysis, `queue_evidence`
+links verified scene intervals to matching GPU submission envelopes and
+UI work when available. Calibration age includes CPU work before submission.
+
 The view filter follows the scene viewport by default. Choose a specific
 view to pin it, **All views** to inspect other documents, or **Follow scene
 viewport** to resume tracking. A session records the selected view and host

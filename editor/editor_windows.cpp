@@ -244,7 +244,9 @@ void EditorWindow::present(graphics::Device& device, ui::D3D12Compositor& compos
     last_present = now;
     if (frame_limit_ != 0U) {
         auto const period = std::chrono::ceil<Clock::duration>(std::chrono::duration<double>(1.0 / static_cast<double>(frame_limit_)));
-        next_frame = start + period;
+        // Keep the cadence through normal wake jitter. A missed period
+        // starts a fresh schedule and never earns catch-up presentations.
+        next_frame = next_frame != Clock::time_point{} && start < next_frame + period ? next_frame + period : start + period;
     }
     ready_event = nullptr;
 }

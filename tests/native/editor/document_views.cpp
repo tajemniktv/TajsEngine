@@ -1,4 +1,6 @@
 #include "tests/support/environment.h"
+#include "tests/support/graphics.h"
+#include "engine/renderer/geometry/render_resources.h"
 #include "editor/document_views.h"
 #include "editor/level_viewport.h"
 #include "editor/diagnostics/diagnostics.h"
@@ -64,6 +66,65 @@ void retained_history_coverage() {
                 pending.manifest.metadata.at("pending_frame_reservations") == "2",
             "Unpublished reservations must preserve explicit incomplete coverage through retained-history export.");
 }
+}
+
+TEST(EditorViewportGpu, SteadyFramesOverlapButResizeAndPublicationWait) {
+    using namespace tajs;
+    graphics::Device               device(test::validation(graphics::ValidationMode::Api));
+    auto const                     document = scene::create_default_scene();
+    assets::AssetDatabase const    assets;
+    editor::LevelViewport          viewport;
+    editor::SceneDocumentViewState view;
+    auto const                     options = renderer::frame_options(scene::RenderSettings{});
+    viewport.refresh(document, assets, view, options, test::shader_assets(), std::make_shared<renderer::RenderResources>(device));
+    SIZE const extent{96, 64};
+    auto       work = viewport.plan(device, extent, false);
+    ASSERT_TRUE(work.render);
+    auto request = viewport.request(extent, work, viewport.display_camera(view), {}, {});
+    request.prepare(extent, work, {});
+    auto& gpu = *request.target->renderer;
+    gpu.draw(request.camera, request.frame);
+    auto const warm = gpu.last_recorded_frame_id();
+    // Hold the queue after warmup. A stable view must be able to record
+    // different camera frames into all slots before any one retires.
+    struct Gate {
+        Microsoft::WRL::ComPtr<ID3D12Fence> fence;
+        ~Gate() {
+            if (fence)
+                fence->Signal(1);
+        }
+    } gate;
+    ASSERT_TRUE(SUCCEEDED(device.native().CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&gate.fence))));
+    device.enqueue_wait(*gate.fence.Get(), 1);
+    for (unsigned index = 0; index < graphics::CommandQueue::slot_count; ++index) {
+        auto pending = viewport.plan(device, extent, true);
+        ASSERT_TRUE(pending.render);
+        ASSERT_FALSE(pending.waiting_for_submission);
+        auto camera = viewport.display_camera(view);
+        camera.position.x += static_cast<float>(index) * .1F;
+        auto next = viewport.request(extent, pending, camera, {}, {});
+        next.prepare(extent, pending, {});
+        ASSERT_TRUE(pending.render);
+        ASSERT_NE(device.try_begin_frame(), nullptr);
+        next.record(pending);
+        device.submit(false);
+        next.target->submission = device.last_submission();
+        EXPECT_FALSE(device.submission_complete(next.target->submission));
+    }
+    EXPECT_NE(device.frame_slot_event(), nullptr);
+    EXPECT_TRUE(gpu.diagnostics_history(warm).empty());
+    auto const resize = viewport.plan(device, {128, 72}, false);
+    EXPECT_FALSE(resize.render);
+    EXPECT_TRUE(resize.waiting_for_submission);
+    viewport.stage(document, assets, view, options);
+    auto const publish = viewport.plan(device, extent, false);
+    EXPECT_FALSE(publish.render);
+    EXPECT_TRUE(publish.waiting_for_submission);
+    ASSERT_TRUE(SUCCEEDED(gate.fence->Signal(1)));
+    device.wait_idle();
+    gpu.collect_diagnostics();
+    EXPECT_EQ(gpu.diagnostics_history(warm).size(), graphics::CommandQueue::slot_count);
+    EXPECT_TRUE(viewport.plan(device, extent, false).render);
 }
 
 TEST(EditorDocumentViews, SettingsRetainUnrelatedPublications) {

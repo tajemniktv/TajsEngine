@@ -271,6 +271,69 @@ TEST(EditorInputDesktop, GpuDiagnosticsGroupDisjointIntervalsAndPreserveSelectio
     EXPECT_FALSE(has(L"4.000 ms · 40.0%"));
 }
 
+TEST(EditorInputDesktop, ViewportIntervalSeparatesPresentationAndOverlappingWaits) {
+    using namespace tajs;
+    platform::Window  window(nullptr);
+    editor::Workspace workspace(window);
+    workspace.resize(1280.F, 720.F);
+    auto view = std::make_shared<editor::DiagnosticsView>();
+    view->page = editor::DiagnosticsPage::Presentation;
+    auto snapshot = std::make_shared<diagnostics::Snapshot>();
+    snapshot->clock.frequency = 1000;
+    snapshot->captured_at = 130;
+    for (unsigned i = 0; i < 3; ++i) {
+        auto frame = std::make_shared<renderer::CompletedRenderFrame>();
+        frame->status = diagnostics::Status::Valid;
+        frame->cpu_frequency = snapshot->clock.frequency;
+        frame->cpu_clock_domain = snapshot->clock.domain;
+        frame->context.view_id = 7;
+        frame->frame_id = frame->completion_sequence = i + 1;
+        frame->record_begin_ticks = 100 + 20 * i;
+        frame->record_end_ticks = frame->record_begin_ticks + 3;
+        view->render_frames.push_back(frame);
+    }
+    for (unsigned i = 0; i < 3; ++i) {
+        auto& frame = snapshot->frames.emplace_back();
+        frame.kind = diagnostics::FrameKind::Present;
+        frame.id = 10 + i;
+        frame.view_id = i == 2 ? 8 : 7;
+        frame.scene_image_id = 1;
+        frame.reused_image = i != 0;
+        frame.begin = 105 + 5 * i;
+        frame.end = frame.begin + 2;
+    }
+    auto& generated = snapshot->events.emplace_back(
+        diagnostics::make_event(diagnostics::EventKind::Presentation, diagnostics::Category::Present, "Frame generation outputs"));
+    generated.related_id = 10;
+    generated.clock_domain = snapshot->clock.domain;
+    generated.payload[3] = 3;
+    for (auto label : {"Editor recording worker wait", "Editor GPU readiness wait"}) {
+        auto& wait =
+            snapshot->events.emplace_back(diagnostics::make_event(diagnostics::EventKind::CpuWait, diagnostics::Category::Wait, label));
+        wait.clock_domain = snapshot->clock.domain;
+        wait.begin = 98;
+        wait.end = 106;
+    }
+    view->live = snapshot;
+    workspace.bind_diagnostics(view);
+    if (!workspace.diagnostics_visible())
+        workspace.toggle_diagnostics();
+    auto const has = [&](std::wstring_view label) {
+        auto const& tree = workspace.semantic_tree();
+        for (unsigned i = 0; auto const* cell = tree.find(std::format("diagnostics.row.value.{}", i)); ++i)
+            if (cell->label == label)
+                return true;
+        return false;
+    };
+    EXPECT_TRUE(has(L"20.000 ms · frames 1 → 2"));
+    EXPECT_TRUE(has(L"1 fresh · 1 reused · 3 generated outputs"));
+    EXPECT_TRUE(has(L"6.000 ms · process-wide, can overlap recording"));
+    EXPECT_TRUE(has(L"4.000 ms"));
+    EXPECT_TRUE(has(L"11.000 ms"));
+    ASSERT_TRUE(workspace.semantic_tree().perform("diagnostics.toggle.viewport.interval", ui::Action::Activate));
+    EXPECT_FALSE(has(L"11.000 ms"));
+}
+
 TEST(EditorInputDesktop, CpuDiagnosticsCountNestedWaitOnlyOncePerThread) {
     using namespace tajs;
     platform::Window  window(nullptr);

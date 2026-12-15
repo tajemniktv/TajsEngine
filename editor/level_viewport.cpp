@@ -65,6 +65,7 @@ void LevelViewport::update_settings(scene::SceneDocument const& document, SceneD
     }
     // Keep scene identity, drag previews and camera motion intact. The renderer
     // checks effective lighting and path inputs on the next recorded frame.
+    configuration_changed_ = true;
     frame_ = frame;
     dirty_ = true;
 }
@@ -97,6 +98,7 @@ void LevelViewport::refresh(scene::SceneDocument const& document, assets::AssetD
     if (needs_new_view(frame))
         replacement = std::make_shared<RenderView>(frame, resources, shaders);
     publish(std::move(staged), std::move(world), frame, std::move(replacement));
+    configuration_changed_ = true;
     frame_ = frame;
     if (failed_ || camera_cut) {
         reset_ = true;
@@ -312,6 +314,7 @@ void LevelViewport::set_output(scene::SceneDocument const& document, assets::Ass
     if (!same_publication_inputs(world_, frame, frame_)) {
         stage(document, database, view, frame);
     }
+    configuration_changed_ = true;
     frame_ = frame;
     view.output = ordinary_output;
     view.reference_override = reference_override;
@@ -334,8 +337,13 @@ ViewportWork LevelViewport::plan(graphics::Device const& device, SIZE viewport, 
         !ready || changed || live || gpu->probes_pending() != 0U || gpu->shadows_pending() != 0U || gpu->ray_build_pending();
     overlay_dirty_ |= renderer_->retry_overlay;
     // Playback and publication can wake a settled view before they produce a new scene.
-    bool const                    live_updates = animation_.playing() || animation_pending_ || sky_pending_ || sky_clock_playing();
-    bool const                    can_record = device.submission_complete(renderer_->submission);
+    bool const live_updates = animation_.playing() || animation_pending_ || sky_pending_ || sky_clock_playing();
+    // Stable scene work is ordered on the direct queue. Frame-local uploads,
+    // descriptors and queries are owned by the command slot. Drain only the
+    // old view before changing its resources or publishing a pending pose.
+    bool const replacing = publication_ || animation_pending_ || sky_pending_ || reset_ || retry_ || viewport.cx != extent_.cx ||
+                           viewport.cy != extent_.cy || configuration_changed_;
+    bool const can_record = !replacing || device.submission_complete(renderer_->submission);
     renderer::PipelinePreparation pipelines{renderer_->pipelines, renderer_->detail};
     if (pipelines.state == renderer::PipelinePreparation::State::Failed && !dirty_) {
         return {.pipelines = pipelines, .pending = live_updates, .live_updates = live_updates};
@@ -365,6 +373,7 @@ LevelViewport::Request LevelViewport::request(SIZE size, ViewportWork const& wor
         result.moved = std::exchange(moved_, false);
         result.retry = std::exchange(retry_, false);
         extent_ = size;
+        configuration_changed_ = false;
         dirty_ = false;
     }
     return result;

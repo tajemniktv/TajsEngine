@@ -228,7 +228,8 @@ public:
                 }
                 measure_host(main_window(), elapsed);
                 update_measurement.finish();
-                timer.wait_until(tick + std::chrono::milliseconds(3));
+                TAJS_PROFILE_WAIT("Editor recording worker wait");
+                timer.wait_until(Clock::now() + std::chrono::milliseconds(200), recording_.completion_event());
                 continue;
             }
             retained_views_.clear();
@@ -292,14 +293,15 @@ public:
                 continue;
             }
             tick_capture(tick);
-            record_secondary_frames(elapsed, animation_elapsed);
+            FrameWake wake;
+            record_secondary_frames(elapsed, animation_elapsed, wake);
             auto work = input.extent.client.cx > 0 && input.extent.client.cy > 0
                             ? level_runtime().viewport.plan(graphics_, input.extent.viewport, input.moving_camera)
                             : ViewportWork{};
             update_pipeline_status(main_window(), work);
             update_measurement.finish();
             auto const frame_start = Clock::now();
-            if (main_frame_due(input, work, timer, tick, frame_start, script_delay)) {
+            if (main_frame_due(input, work, timer, tick, frame_start, script_delay, wake)) {
                 queue_host_frame(main_window(), input.extent, work, preview, frame_start);
             }
             submit_frame_batch();
@@ -444,6 +446,7 @@ private:
         std::uint64_t                                         terrain_preview_revision = 0;
         std::unordered_map<scene::EntityId, TerrainFillMesh>  terrain_fill_meshes;
         std::shared_ptr<renderer::CompletedRenderFrame const> completed_frame;
+        Clock::time_point                                     next_hud{};
         std::unique_ptr<physics::PhysicsWorld>                walking;
         NavigationOverlay                                     navigation;
         physics::CharacterId                                  walking_character = 0;
@@ -632,12 +635,22 @@ private:
             if (view && view->document.kind == DocumentKind::Scene) {
                 auto& runtime = level_runtimes_.at(view->id);
                 if (completed->renderer_id == runtime.viewport.diagnostics_id()) {
+                    // Preserve every completion for analysis. Refresh the text at
+                    // human-readable cadence so continuous rendering can reuse UI
+                    // commands. Sample progress and state changes remain immediate.
+                    auto const& prior = runtime.completed_frame;
+                    auto const  now = Clock::now();
+                    bool const  refresh = now >= runtime.next_hud || !prior || !prior->viewport_seconds ||
+                                          prior->status != completed->status || prior->gpu.status != completed->gpu.status ||
+                                          prior->render_settings_identity != completed->render_settings_identity ||
+                                          completed->plan.integrates_paths() || !completed->viewport_seconds;
                     runtime.completed_frame = completed;
                     if (last_scene_availability_ != completed->plan.availability) {
                         last_scene_availability_ = completed->plan.availability;
                         availability_changed = true;
                     }
-                    if (views_.active(view->host) == view->id) {
+                    if (refresh && views_.active(view->host) == view->id) {
+                        runtime.next_hud = now + std::chrono::milliseconds(100);
                         host_workspace(view->host).set_completed_frame(completed);
                         host_workspace(view->host).set_frame_interval(completed->viewport_seconds);
                     }
@@ -1130,48 +1143,111 @@ private:
         return false;
     }
 
-    bool main_frame_due(FrameInput const& input, ViewportWork& work, platform::MessageTimer& timer, Clock::time_point tick,
-                        Clock::time_point start, std::chrono::milliseconds script_delay) {
-        using namespace std::chrono_literals;
-        auto&      host = main_window();
-        auto const client = input.extent.client;
-        host.dirty |= std::exchange(host.retry_present, false);
-        bool const detached_viewport_pending = std::ranges::any_of(windows_.secondary(), [](auto const& window) {
-            return !window->closing && window->viewport_pending && window->window.presentable();
-        });
-        bool const background_work =
-            viewport_capture_ || import_pending() || navigation_job_ || thumbnails_.pending() || detached_viewport_pending ||
-            work.live_updates || work.pipelines.state == PipelinePreparation::State::Pending ||
-            std::ranges::any_of(windows_.secondary(),
-                                [](auto const& window) { return window->closing || (window->dirty && window->window.presentable()); });
-        if (client.cx <= 0 || client.cy <= 0 || (!host.dirty && !work.render && !work.refresh_overlay)) {
-            if (!work.waiting_for_submission) {
-                host.last_present = {};
+    // Wake on messages, the first available dependency or a scheduling
+    // deadline. Never park the UI with another host already ready to record.
+    struct FrameWake {
+        Clock::time_point deadline = Clock::time_point::max();
+        HANDLE            event = nullptr;
+        EditorWindow*     surface = nullptr;
+
+        void arm(HANDLE handle, EditorWindow* owner = nullptr) {
+            if (!event) {
+                event = handle;
+                surface = owner;
             }
-            auto const idle_delay = work.waiting_for_submission || detached_viewport_pending ? 1ms
-                                    : viewport_capture_                                      ? 4ms
-                                    : work.live_updates                                      ? 16ms
-                                    : background_work                                        ? 32ms
-                                    : project_.session().settings().diagnostics.enabled      ? 200ms
-                                                                                             : 1000ms;
-            auto const delay = script_delay > 0ms ? std::min(idle_delay, script_delay) : idle_delay;
-            TAJS_PROFILE_WAIT("Editor idle event wait");
-            if (batch_.empty())
-                timer.wait_until(start + delay);
+        }
+        void wait(platform::MessageTimer& timer, Clock::time_point until) const {
+            auto const limit = std::min(deadline, until);
+            if (surface) {
+                TAJS_PROFILE_WAIT("Editor presentation readiness wait");
+                // Consuming the latency token authorizes exactly one Present.
+                if (timer.wait_until(limit, event))
+                    surface->ready_event = event;
+            } else if (event) {
+                TAJS_PROFILE_WAIT("Editor GPU readiness wait");
+                timer.wait_until(limit, event);
+            } else if (deadline <= until) {
+                TAJS_PROFILE_WAIT("Editor frame-limit pacing");
+                timer.wait_until(limit);
+            } else {
+                TAJS_PROFILE_WAIT("Editor idle event wait");
+                timer.wait_until(limit);
+            }
+        }
+    };
+
+    bool host_ready(EditorWindow& host, SIZE client, ViewportWork const& work, Clock::time_point now, FrameWake& wake) {
+        host.set_frame_limit(preferences_.frame_limit);
+        host.dirty |= std::exchange(host.retry_present, false);
+        if (client.cx <= 0 || client.cy <= 0)
+            return false;
+        // A redraw while a new scene is due must ride that scene's Present.
+        // Reusing the previous image here would consume its refresh slot.
+        if (work.waiting_for_submission) {
+            auto const& view = level_runtime().viewport.render_view();
+            if (auto event = graphics_.submission_event(view->submission))
+                wake.arm(event);
+            else
+                wake.deadline = now;
             return false;
         }
-        host.set_frame_limit(preferences_.frame_limit);
-        if (start < host.next_frame) {
-            auto deadline = input.moving_camera || background_work ? std::min(host.next_frame, start + 16ms) : host.next_frame;
-            if (script_delay > 0ms) {
-                deadline = std::min(deadline, tick + script_delay);
-            }
-            TAJS_PROFILE_WAIT("Editor frame-limit pacing");
-            if (batch_.empty())
-                timer.wait_until(deadline);
+        if (!host.dirty && !work.render && !work.refresh_overlay)
             return false;
+        if (now < host.next_frame) {
+            wake.deadline = std::min(wake.deadline, host.next_frame);
+            return false;
+        }
+        bool const resizing =
+            host.surface && host.surface->needs_resize(static_cast<unsigned>(client.cx), static_cast<unsigned>(client.cy));
+        if (resizing || (host.role != WindowRole::Main && !work.render)) {
+            if (auto event = graphics_.submission_event(host.submission)) {
+                wake.arm(event);
+                return false;
+            }
+        }
+        if (auto event = graphics_.frame_slot_event()) {
+            wake.arm(event);
+            return false;
+        }
+        if (host.surface && !resizing) {
+            if (auto event = host.surface->frame_ready_event(); event && event != host.ready_event) {
+                auto const result = platform::wait_for_messages_or_event(event, 0);
+                if (result == WAIT_FAILED)
+                    throw std::system_error(static_cast<int>(GetLastError()), std::system_category(), "Check presentation readiness");
+                if (result != WAIT_OBJECT_0) {
+                    wake.arm(event, &host);
+                    return false;
+                }
+                host.ready_event = event;
+            }
         }
         return true;
+    }
+
+    bool main_frame_due(FrameInput const& input, ViewportWork const& work, platform::MessageTimer& timer, Clock::time_point tick,
+                        Clock::time_point start, std::chrono::milliseconds script_delay, FrameWake& wake) {
+        using namespace std::chrono_literals;
+        auto& host = main_window();
+        if (host_ready(host, input.extent.client, work, start, wake))
+            return true;
+        if (!batch_.empty())
+            return false;
+        if (!work.pending && !host.dirty)
+            host.last_present = {};
+        bool const background = import_pending() || navigation_job_ || thumbnails_.pending() ||
+                                work.pipelines.state == PipelinePreparation::State::Pending ||
+                                std::ranges::any_of(windows_.secondary(), [](auto const& window) { return window->closing.load(); });
+        bool const animate = input.moving_camera || work.live_updates || std::ranges::any_of(windows_.secondary(), [](auto const& w) {
+                                 return w->viewport_pending && !w->closing && w->window.presentable();
+                             });
+        auto const interval = viewport_capture_                                   ? 4ms
+                              : animate                                           ? 16ms
+                              : background                                        ? 32ms
+                              : project_.session().settings().diagnostics.enabled ? 200ms
+                                                                                  : 1000ms;
+        auto const deadline = script_delay > 0ms ? std::min(start + interval, tick + script_delay) : start + interval;
+        wake.wait(timer, deadline);
+        return false;
     }
 
     bool resize_surface(EditorWindow& host, SIZE client) {
@@ -1258,9 +1334,15 @@ private:
             preview->set_diagnostic_context(host.diagnostic_context);
             asset = preview->snapshot();
         }
-        auto                                               draw = host.workspace.draw_list();
+        auto const& ui_draw = host.workspace.draw_list();
+        auto const  revision = host.workspace.profile().draws;
+        if (!host.ui_snapshot || host.ui_revision != revision) {
+            host.ui_snapshot = std::make_shared<ui::DrawList const>(ui_draw);
+            host.ui_revision = revision;
+        }
+        auto                                               draw = host.ui_snapshot;
         std::unordered_map<ui::TextureId, assets::AssetId> tokens;
-        for (auto const& item : draw.commands()) {
+        for (auto const& item : draw->commands()) {
             if (item.type == ui::DrawType::Image) {
                 if (auto id = host.workspace.native_asset_for_thumbnail(item.texture))
                     tokens.emplace(item.texture, id);
@@ -1330,8 +1412,8 @@ private:
                 auto context = host.diagnostic_context;
                 context.view_id = 0;
                 thumbnails_.set_diagnostic_context(context);
-                thumbnails_.append(graphics_, *commands, draw, tokens, images);
-                host.present(graphics_, compositor_, draw, *commands, extent, images, vsync, work.render, start,
+                thumbnails_.append(graphics_, *commands, *draw, tokens, images);
+                host.present(graphics_, compositor_, *draw, *commands, extent, images, vsync, work.render, start,
                              generation ? &*generation : nullptr);
                 host.retry_present = false;
                 if (work.render || work.refresh_overlay)
@@ -1554,7 +1636,7 @@ private:
         close_document(id);
     }
 
-    void record_secondary_frames(float elapsed, float animation_elapsed) {
+    void record_secondary_frames(float elapsed, float animation_elapsed, FrameWake& wake) {
         windows_.collect();
         for (auto& host : windows_.secondary()) {
             if (host->closing || !host->window.presentable()) {
@@ -1576,11 +1658,8 @@ private:
             auto  work = level.plan(graphics_, viewport, input.moving_camera);
             update_pipeline_status(*host, work);
             host->viewport_pending = work.pending;
-            host->set_frame_limit(preferences_.frame_limit);
             auto const start = Clock::now();
-            host->dirty |= std::exchange(host->retry_present, false);
-            if (start < host->next_frame || (!host->dirty && !work.render && !work.refresh_overlay) ||
-                !graphics_.submission_complete(host->submission))
+            if (!host_ready(*host, client, work, start, wake))
                 continue;
             queue_host_frame(*host, input.extent, work, preview, start);
         }

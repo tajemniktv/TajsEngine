@@ -21,6 +21,8 @@ public:
     [[nodiscard]] std::uint64_t timestamp_frequency() const;
     ID3D12GraphicsCommandList& begin();
     ID3D12GraphicsCommandList* try_begin();
+    [[nodiscard]] HANDLE frame_slot_event() { return fence_.readiness_event(slots_[slot_].fence); }
+    [[nodiscard]] HANDLE submission_event(std::uint64_t submission) { return fence_.readiness_event(submission); }
     [[nodiscard]] ID3D12GraphicsCommandList& recording_list() const;
     void execute();
     using CompletionObserver = std::function<void(SubmissionSnapshot const&)>;

@@ -32,6 +32,34 @@ def interval_union(intervals):
     return total + (last[1] - last[0] if last else 0)
 
 
+def queue_evidence(frame, valid, intervals, clocks, envelopes, compositions, calibrations):
+    """Only correlate sibling intervals on the same submission and GPU clock."""
+    first = min(start for start, _ in intervals)
+    last = max(end for _, end in intervals)
+    frequency, queue = next(iter(clocks))
+    longest = max(valid, key=lambda event: event["value"])
+    covered = interval_union((event["payload"][0], event["payload"][1]) for event in valid)
+    result = {"queue_id": queue, "longest_stage": longest["label"], "longest_stage_ms": longest["value"],
+              "outside_active_stages_ms": (last - first - covered) * 1000 / frequency}
+    submission = frame["submission_id"]
+    matches = [(a, b) for a, b, hz, owner in envelopes.get(submission, [])
+               if (hz, owner) == (frequency, queue) and a <= first and last <= b]
+    if len(matches) != 1:
+        return result
+    start, stop = matches[0]
+    result["submission_envelope_ms"] = (stop - start) * 1000 / frequency
+    ui = [(a, b) for a, b, hz, owner in compositions.get(submission, [])
+          if (hz, owner) == (frequency, queue) and start <= a <= b <= stop]
+    if ui:
+        result["submission_ui_union_ms"] = interval_union(ui) * 1000 / frequency
+    pairs = calibrations.get(frame["recording_id"], [])
+    if len(pairs) == 1:
+        origin, _, hz, _ = pairs[0]
+        if hz == frequency and origin <= start:
+            result["calibration_to_envelope_start_ms"] = (start - origin) * 1000 / frequency
+    return result
+
+
 def analyze(session, expected_frames=None, expected_size=None, expected_samples=None, require_static=False):
     errors = []
     try:
@@ -86,9 +114,18 @@ def analyze(session, expected_frames=None, expected_size=None, expected_samples=
     if len({frame["id"] for frame in scene}) != len(scene):
         errors.append("Duplicate Scene frame identity")
     passes = defaultdict(list)
+    envelopes, compositions, calibrations = defaultdict(list), defaultdict(list), defaultdict(list)
     for event in events:
         if event["kind"] == 6:
             passes[(event["frame_id"], event["related_id"])].append(event)
+        if event["status"] != 0 or event.get("boundary_truncated"):
+            continue
+        if event["kind"] == 6 and event["label"] == "GPU.Submission.Envelope":
+            envelopes[event["related_id"]].append(event["payload"])
+        elif event["kind"] == 6 and event["label"] == "UI.Composition.Complete":
+            compositions[event["related_id"]].append(event["payload"])
+        elif event["kind"] == 12 and event["label"] == "GPU.Queue.ClockCalibration":
+            calibrations[event["related_id"]].append(event["payload"])
     stage_checks = []
     for frame in scene:
         if frame["status"] != 0 or frame["gpu_status"] != 0:
@@ -125,8 +162,10 @@ def analyze(session, expected_frames=None, expected_size=None, expected_samples=
             span = max(end for _, end in intervals) - min(begin for begin, _ in intervals)
             if not math.isclose(span * 1000.0 / next(iter(clocks))[0], elapsed, rel_tol=1e-8, abs_tol=1e-6):
                 errors.append(f"Scene frame {frame['id']} disagrees with its raw GPU timestamp span")
+        verified = bool(valid) and len(errors) == before_checks
+        evidence = queue_evidence(frame, valid, intervals, clocks, envelopes, compositions, calibrations) if verified else None
         stage_checks.append({"frame_id": frame["id"], "submission_id": frame["submission_id"],
-                             "valid_passes": len(valid), "scene_interval_verified": bool(valid) and len(errors) == before_checks,
+                             "valid_passes": len(valid), "scene_interval_verified": verified, "queue_evidence": evidence,
                              "gpu_elapsed_ms": elapsed,
                              "sample_begin": frame["sample_begin"], "sample_end": frame["sample_end"]})
     if expected_samples is not None and (not scene or scene[-1]["sample_end"] != expected_samples):

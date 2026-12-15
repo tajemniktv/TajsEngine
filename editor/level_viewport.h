@@ -125,6 +125,7 @@ private:
     double                                            playback_minutes_ = 0.0;
     bool                                              sky_pending_ = false;
     bool                                              animation_pending_ = false;
+    bool                                              configuration_changed_ = true;
     bool                                              dirty_ = true;
     SIZE                                              extent_{};
 

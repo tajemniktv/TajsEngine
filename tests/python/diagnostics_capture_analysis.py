@@ -57,6 +57,29 @@ class CaptureAnalysisTest(unittest.TestCase):
         source["events"][-1]["payload"][-1] = 23
         self.assertFalse(analyze(source)["passed"])
 
+    def test_correlates_queue_by_submission_and_calibration_by_recording(self):
+        source = fixture()
+        sample = source["events"][-1]
+        for i, (name, start, end, owner) in enumerate((
+                ("GPU.Submission.Envelope", 900, 2000, 22),
+                ("UI.Composition.Complete", 1300, 1600, 22),
+                ("UI.Composition.Complete", 1500, 1800, 22),
+                ("UI.Composition.Complete", 1800, 1900, 23))):
+            source["events"].append({**sample, "id": 6 + i, "label": name, "frame_id": 0,
+                                     "payload": [start, end, 10000000, owner]})
+        source["events"].append({**sample, "id": 10, "label": "GPU.Queue.ClockCalibration",
+                                 "kind": 12, "related_id": 11, "payload": [700, 0, 10000000, 1000000]})
+        row = analyze(source)["scene_frame_checks"][0]["queue_evidence"]
+        self.assertEqual(row["submission_envelope_ms"], .11)
+        self.assertEqual(row["submission_ui_union_ms"], .05)
+        self.assertEqual(row["calibration_to_envelope_start_ms"], .02)
+        self.assertEqual(row["longest_stage_ms"], .02)
+        self.assertEqual(row["outside_active_stages_ms"], 0)
+        source["events"][5]["related_id"] = 78
+        isolated = analyze(source)["scene_frame_checks"][0]["queue_evidence"]
+        self.assertNotIn("submission_envelope_ms", isolated)
+        self.assertNotIn("submission_ui_union_ms", isolated)
+
     def test_raw_gpu_tick_disagreement_fails(self):
         source = fixture()
         source["events"][-1]["payload"][1] += 100

@@ -104,6 +104,11 @@ public:
     ID3D12GraphicsCommandList& begin();
     // Checks the direct queue slot fence without waiting. The host owns DXGI presentation pacing.
     ID3D12GraphicsCommandList* try_begin_frame();
+    // Queue owner only. Null means already ready. Both methods return the
+    // same borrowed auto-reset wake hint, independent of synchronous waits.
+    // Recheck the relevant predicate on wake. No slot reservation or retirement.
+    [[nodiscard]] HANDLE frame_slot_event() { return commands_->frame_slot_event(); }
+    [[nodiscard]] HANDLE submission_event(std::uint64_t submission) { return commands_->submission_event(submission); }
     ID3D12GraphicsCommandList& recording_list() const { return commands_->recording_list(); }
     void observe_recording(CommandQueue::CompletionObserver observer) { commands_->observe_recording(std::move(observer)); }
     // Keep an owner alive until this recording is canceled or its GPU work retires.

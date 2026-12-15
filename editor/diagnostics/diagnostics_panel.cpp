@@ -500,6 +500,127 @@ void gpu_intervals(Readouts& rows, DiagnosticsView const& state, renderer::Compl
     gpu_history(rows, state, frame);
 }
 
+// A completed render and the recorder snapshot are published independently.
+// End the interval at a recording start covered by both histories. Never
+// substitute the next host present for a fresh scene.
+void viewport_interval(Readouts& rows, DiagnosticsView const& state) {
+    auto const* snapshot = state.snapshot();
+    auto const  selected = state.selected_frame();
+    if (!selected || !snapshot || !snapshot->clock.frequency)
+        return;
+    renderer::CompletedRenderFrame const* end = nullptr;
+    renderer::CompletedRenderFrame const* start = nullptr;
+    auto const&                           history = state.history();
+    for (auto it = history.rbegin(); it != history.rend(); ++it) {
+        auto const& frame = **it;
+        if (frame.completion_sequence > selected->completion_sequence || frame.renderer_id != selected->renderer_id ||
+            frame.context.view_id != selected->context.view_id || frame.context.host_id != selected->context.host_id)
+            continue;
+        if (frame.status != Status::Valid || frame.cpu_clock_domain != snapshot->clock.domain ||
+            frame.cpu_frequency != snapshot->clock.frequency || frame.context.cadence_epoch != selected->context.cadence_epoch ||
+            frame.context.project_generation != selected->context.project_generation ||
+            frame.render_settings_identity != selected->render_settings_identity)
+            break;
+        if (frame.record_begin_ticks > snapshot->captured_at)
+            continue;
+        if (!end) {
+            end = &frame;
+            continue;
+        }
+        start = &frame;
+        break;
+    }
+    if (!start || start->record_begin_ticks >= end->record_begin_ticks || start->frame_id >= end->frame_id) {
+        row(rows, L"Viewport frame interval", L"Waiting for two comparable renders");
+        return;
+    }
+    auto const first = start->record_begin_ticks;
+    auto const last = end->record_begin_ticks;
+    auto       ms = [&](Tick ticks) { return 1000. * static_cast<double>(ticks) / static_cast<double>(snapshot->clock.frequency); };
+    row(rows, L"Viewport frame interval", std::format(L"{:.3f} ms · frames {} → {}", ms(last - first), start->frame_id, end->frame_id));
+    rows.back().group = "viewport.interval";
+    if (state.collapsed_groups.contains("viewport.interval"))
+        return;
+    auto const children = rows.size();
+
+    using Spans = std::vector<std::pair<Tick, Tick>>;
+    Spans coverage;
+    auto  add = [&](Tick begin, Tick finish) {
+        auto a = std::max(begin, first), b = std::min(finish, last);
+        if (b <= a)
+            return Tick{};
+        coverage.emplace_back(a, b);
+        return b - a;
+    };
+    auto covered = [](Spans& spans) {
+        std::ranges::sort(spans);
+        Tick total = 0, cursor = 0;
+        for (auto [a, b] : spans)
+            if (b > cursor) {
+                total += b - std::max(cursor, a);
+                cursor = b;
+            }
+        return total;
+    };
+    auto const record = add(first, start->record_end_ticks);
+    row(rows, L"Scene CPU recording", elapsed(ms(record)));
+    row(rows, L"Scene GPU (overlaps CPU)", scene_time(*start));
+    unsigned     fresh = 0, reused = 0;
+    Tick         present = 0, composition = 0;
+    std::set<Id> calls;
+    for (auto const& frame : snapshot->frames) {
+        if (frame.status != Status::Valid || frame.host_id != start->context.host_id || frame.view_id != start->context.view_id ||
+            frame.renderer_id != start->renderer_id || frame.project_generation != start->context.project_generation ||
+            frame.begin < first || frame.begin >= last || frame.generated || !frame.scene_image_id)
+            continue;
+        if (frame.kind == FrameKind::Composition)
+            composition += add(frame.begin, frame.end);
+        if (frame.kind != FrameKind::Present)
+            continue;
+        present += add(frame.begin, frame.end);
+        calls.insert(frame.id);
+        if (frame.reused_image)
+            ++reused;
+        else
+            ++fresh;
+    }
+    constexpr std::array wait_names{"Editor recording worker wait", "Editor GPU readiness wait", "Editor presentation readiness wait",
+                                    "Editor frame-limit pacing", "Editor idle event wait"};
+    std::array<Spans, wait_names.size()> waits;
+    Spans                                all_waits;
+    std::uint64_t                        generated = 0;
+    for (auto const& event : snapshot->events) {
+        if (event.clock_domain != snapshot->clock.domain || event.status != Status::Valid || event.boundary_truncated)
+            continue;
+        auto const label = std::string_view(event.label.data());
+        if (event.kind == EventKind::Presentation && label == "Frame generation outputs" && calls.contains(event.related_id))
+            generated += event.payload[3];
+        if (event.kind != EventKind::CpuWait || event.end <= first || event.begin >= last)
+            continue;
+        auto const found = std::ranges::find(wait_names, label);
+        if (found == wait_names.end() || !add(event.begin, event.end))
+            continue;
+        waits[static_cast<std::size_t>(found - wait_names.begin())].push_back(coverage.back());
+        all_waits.push_back(coverage.back());
+    }
+    row(rows, L"Present calls", std::format(L"{} fresh · {} reused · {} generated outputs", fresh, reused, generated));
+    row(rows, L"UI composition CPU", elapsed(ms(composition)));
+    row(rows, L"Present CPU", elapsed(ms(present)));
+    row(rows, L"Editor waits", std::format(L"{:.3f} ms · process-wide, can overlap recording", ms(covered(all_waits))));
+    for (std::size_t i = 0; i < waits.size(); ++i)
+        if (!waits[i].empty())
+            row(rows, wide(wait_names[i]), elapsed(ms(covered(waits[i]))));
+    row(rows, L"Outside above CPU intervals", elapsed(ms(last - first - covered(coverage))));
+    auto const& stats = snapshot->statistics;
+    if (!snapshot->settings.cpu_scopes || !snapshot->settings.enabled || stats.event_queue_overflows || stats.frame_queue_overflows ||
+        stats.contention_drops || (stats.events_overwritten && (snapshot->events.empty() || snapshot->events.front().begin > first)) ||
+        (stats.frames_overwritten && (snapshot->frames.empty() || snapshot->frames.front().begin > first))) {
+        row(rows, L"Partial recorder data", L"Missing intervals can understate counts and costs", true);
+    }
+    for (auto i = children; i < rows.size(); ++i)
+        rows[i].indent = 1;
+}
+
 void overview(Readouts& rows, DiagnosticsView const& state) {
     auto const* snapshot = state.snapshot();
     heading(rows, L"Live measurements", state.frozen ? L"Analysis selection frozen; collection continues" : L"Recent bounded history");
@@ -511,6 +632,7 @@ void overview(Readouts& rows, DiagnosticsView const& state) {
     auto const frame = state.selected_frame();
     row(rows, L"Completed scene GPU", frame ? scene_time(*frame) : L"Pending",
         frame && frame->scene_gpu_ms().value_or(0.0) > state.settings.gpu_budget_ms);
+    viewport_interval(rows, state);
     row(rows, L"Observed display cadence", L"Not recorded · Present return is a CPU boundary");
     row(rows, L"Tracy", !tracy_compiled() ? L"Not compiled" : tracy_connected() ? L"Connected" : L"Available · waiting for a client");
     if (snapshot) {
@@ -778,6 +900,7 @@ void gpu_rows(Readouts& rows, DiagnosticsView const& state) {
     }
 }
 void presentation(Readouts& rows, DiagnosticsView const& state) {
+    viewport_interval(rows, state);
     heading(rows, L"Image and presentation lineage", L"Composition and Present records are CPU-side evidence");
     row(rows, L"Displayed / dropped frames", L"Not observed in-process · correlate an external PresentMon trace");
     auto const* snapshot = state.snapshot();

@@ -15,8 +15,8 @@ namespace tajs::core {
 // consumer's result storage back to the producer, including on failure.
 class FrameWorker {
 public:
-    explicit FrameWorker(std::string_view name)
-        : thread_([this, name = std::string(name)] {
+    explicit FrameWorker(std::string_view name, std::move_only_function<void() noexcept> wake = {})
+        : thread_([this, name = std::string(name), wake = std::move(wake)]() mutable {
               diagnostics::name_thread(name);
               for (;;) {
                   state_.wait(State::Idle);
@@ -31,6 +31,9 @@ public:
                   work_ = {};
                   state_.store(State::Idle);
                   state_.notify_one();
+                  // A window owner can now poll results, including exceptions.
+                  if (wake)
+                      wake();
               }
           }) {}
     ~FrameWorker() { stop(); }

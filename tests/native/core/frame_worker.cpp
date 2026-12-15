@@ -3,6 +3,7 @@
 #include "tests/support/environment.h"
 #include "engine/core/frame_worker.h"
 #include "engine/platform/window_worker.h"
+#include "engine/platform/message_timer.h"
 
 #include <future>
 #include <thread>
@@ -60,6 +61,29 @@ TEST(CoreFrameWorker, FailureIsDeliveredOnceAndShutdownDrains) {
         worker.submit([&] { result = 42; });
     }
     EXPECT_EQ(result, 42);
+}
+
+TEST(CoreFrameWorker, WindowCompletionWakesAfterPublishingResults) {
+    using namespace std::chrono_literals;
+    using Clock = std::chrono::steady_clock;
+    tajs::platform::WindowWorker worker("Test window owner");
+    tajs::platform::MessageTimer timer;
+    EXPECT_FALSE(timer.wait_until(Clock::now(), worker.completion_event()));
+    worker.submit([] { throw std::runtime_error("Canceled"); });
+    ASSERT_EQ(WaitForSingleObject(worker.completion_event(), 2000), WAIT_OBJECT_0);
+    EXPECT_FALSE(worker.busy());
+    EXPECT_THROW(worker.poll(), std::runtime_error);
+    EXPECT_EQ(WaitForSingleObject(worker.completion_event(), 0), WAIT_TIMEOUT);
+
+    // Let the signal become pending before the UI thread arms its timer.
+    worker.submit([] {});
+    collect(worker);
+    auto const deadline = Clock::now() + 2s;
+    bool       woke = false;
+    while (!woke && Clock::now() < deadline)
+        woke = timer.wait_until(deadline, worker.completion_event());
+    EXPECT_TRUE(woke);
+    EXPECT_EQ(WaitForSingleObject(worker.completion_event(), 0), WAIT_TIMEOUT);
 }
 
 TEST(CoreFrameWorker, WindowOwnerServicesSentMessagesThroughThreadExit) {

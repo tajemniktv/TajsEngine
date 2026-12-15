@@ -300,9 +300,17 @@ void immutable_completion(Device& device, std::filesystem::path const& assets) {
     require(viewer->diagnostics_history(warm->frame_id).empty() && viewer->path_samples() == 1,
             "Blocked GPU work published completed data, or final CPU accumulation did not settle");
     require(device.try_begin_frame() == nullptr, "Blocked native submissions did not retain all three query slots");
+    auto const wake = device.frame_slot_event();
+    auto const last = device.last_submission();
+    require(wake && device.frame_slot_event() == wake && device.submission_event(last) == wake &&
+                WaitForSingleObject(wake, 0) == WAIT_TIMEOUT,
+            "Blocked slots must expose a stable, unsignaled readiness handle");
     viewer->set_diagnostic_context({.view_id = 999, .settings_revision = 999});
     gate.release();
+    require(WaitForSingleObject(wake, 30000) == WAIT_OBJECT_0 && !device.frame_slot_event(),
+            "Queue retirement did not wake the owner of the next recording slot");
     collect_until(device, [&] { return viewer->diagnostics_history(warm->frame_id).size() == ids.size(); });
+    require(!device.submission_event(last), "Retired submissions should not request another wait");
     auto frames = viewer->diagnostics_history(warm->frame_id);
     auto native = diagnostics::recorder().snapshot();
     for (unsigned index = 0; index < frames.size(); ++index) {

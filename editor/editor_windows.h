@@ -49,22 +49,24 @@ public:
                  WindowExtent const& extent, std::vector<ui::ImageBinding>& images, bool vsync, bool rendered_scene,
                  Clock::time_point start, FrameGenerationPresentation const* generation = nullptr);
 
-    WindowRole const                  role;
-    HostId const                      host;
-    Workspace                         workspace;
-    std::uint64_t                     submission = 0;
-    Clock::time_point                 next_frame{}, last_present{};
-    HANDLE                            ready_event = nullptr;
-    bool                              viewport_pending = false;
-    bool                              retry_present = false;
-    bool                              dirty = true;
-    std::atomic<bool>                 closing{false};
-    std::optional<DockPanel>          panel;
-    HostId                            panel_source = main_document_host;
-    renderer::RenderDiagnosticContext diagnostic_context;
-    std::uint64_t                     scene_renderer_id = 0;
-    std::uint64_t                     scene_image_id = 0;
-    std::uint64_t                     last_presented_image_id = 0;
+    WindowRole const                    role;
+    HostId const                        host;
+    Workspace                           workspace;
+    std::shared_ptr<ui::DrawList const> ui_snapshot;
+    std::uint64_t                       ui_revision = 0;
+    std::uint64_t                       submission = 0;
+    Clock::time_point                   next_frame{}, last_present{};
+    HANDLE                              ready_event = nullptr;
+    bool                                viewport_pending = false;
+    bool                                retry_present = false;
+    bool                                dirty = true;
+    std::atomic<bool>                   closing{false};
+    std::optional<DockPanel>            panel;
+    HostId                              panel_source = main_document_host;
+    renderer::RenderDiagnosticContext   diagnostic_context;
+    std::uint64_t                       scene_renderer_id = 0;
+    std::uint64_t                       scene_image_id = 0;
+    std::uint64_t                       last_presented_image_id = 0;
 
 private:
     friend class EditorWindows;

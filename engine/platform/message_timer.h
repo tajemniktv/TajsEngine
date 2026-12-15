@@ -35,24 +35,33 @@ public:
     MessageTimer(MessageTimer const&) = delete;
     MessageTimer& operator=(MessageTimer const&) = delete;
 
-    void wait_until(Clock::time_point const deadline) const {
+    // True only when the caller's event was consumed. This distinction
+    // matters for DXGI frame latency handles, which reset when acquired.
+    bool wait_until(Clock::time_point const deadline, HANDLE event = nullptr) const {
         auto const remaining = deadline - Clock::now();
         if (remaining <= Clock::duration::zero()) {
-            return;
+            return false;
         }
 
         using TimerTicks = std::chrono::duration<LONGLONG, std::ratio<1, 10'000'000>>;
         LARGE_INTEGER const due{.QuadPart = -std::chrono::ceil<TimerTicks>(remaining).count()};
-        if (timer_ != nullptr && SetWaitableTimer(timer_, &due, 0, nullptr, nullptr, FALSE) != FALSE &&
-            wait_for_messages_or_event(timer_) != WAIT_FAILED) {
-            return;
-        }
-
-        if (auto const fallback = deadline - Clock::now(); fallback > Clock::duration::zero()) {
+        HANDLE              handles[2]{};
+        DWORD               count = 0;
+        if (event)
+            handles[count++] = event;
+        DWORD timeout_ms = INFINITE;
+        if (timer_ != nullptr && SetWaitableTimer(timer_, &due, 0, nullptr, nullptr, FALSE) != FALSE) {
+            handles[count++] = timer_;
+        } else {
+            auto const                          fallback = std::max(deadline - Clock::now(), Clock::duration::zero());
             auto const                          timeout = std::chrono::ceil<std::chrono::milliseconds>(fallback);
             constexpr std::chrono::milliseconds maximum{INFINITE - 1UL};
-            wait_for_window_messages(static_cast<DWORD>(std::min(timeout, maximum).count()));
+            timeout_ms = static_cast<DWORD>(std::min(timeout, maximum).count());
         }
+        DWORD const result = MsgWaitForMultipleObjectsEx(count, handles, timeout_ms, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+        if (result == WAIT_FAILED)
+            throw std::system_error(static_cast<int>(GetLastError()), std::system_category(), "Wait for messages or completion");
+        return event && result == WAIT_OBJECT_0;
     }
 
 private:
