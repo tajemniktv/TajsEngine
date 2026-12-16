@@ -2,6 +2,7 @@
 #include "engine/assets/fbx.h"
 #include "engine/assets/fbx_animation.h"
 #include "engine/platform/image.h"
+#include "engine/platform/import_scratch.h"
 #include "engine/platform/dds_image.h"
 
 #include <ufbx/ufbx.h>
@@ -12,7 +13,6 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <fstream>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -25,7 +25,6 @@
 
 namespace tajs::assets {
 namespace {
-using Bytes = std::vector<std::uint8_t>;
 using Path = std::filesystem::path;
 using DirectX::XMFLOAT2;
 using DirectX::XMFLOAT3;
@@ -33,6 +32,7 @@ using DirectX::XMFLOAT4X4;
 
 constexpr std::size_t max_payload_bytes = 1ULL << 30;
 constexpr std::size_t max_vertices = max_payload_bytes / sizeof(MeshVertex);
+constexpr std::size_t max_indices = max_payload_bytes / sizeof(std::uint32_t);
 constexpr std::size_t max_face_vertices = 4096;
 
 std::string text(ufbx_string value) { return {value.data, value.length}; }
@@ -175,7 +175,8 @@ public:
     }
 
     ModelSource read(bool include_unused_images) {
-        auto const     input = bytes(path_.filename());
+        auto const     document = bytes(path_.filename());
+        auto const     input = document.bytes();
         auto const     filename = path_text(path_);
         ufbx_load_opts options{};
         options.filename = {filename.data(), filename.size()};
@@ -196,8 +197,14 @@ public:
         options.index_error_handling = UFBX_INDEX_ERROR_HANDLING_ABORT_LOADING;
         options.unicode_error_handling = UFBX_UNICODE_ERROR_HANDLING_ABORT_LOADING;
         options.node_depth_limit = 1024;
-        options.temp_allocator.memory_limit = max_payload_bytes;
-        options.result_allocator.memory_limit = max_payload_bytes;
+        // ufbx owns the DOM and embedded content until the scene is released.
+        // Keep small allocations on the heap and page large arrays through disk.
+        ufbx_allocator_opts allocator{};
+        allocator.allocator.alloc_fn = [](void*, std::size_t size) { return platform::allocate_import_scratch(size); };
+        allocator.allocator.free_fn = [](void*, void* data, std::size_t size) { platform::free_import_scratch(data, size); };
+        allocator.memory_limit = max_payload_bytes + std::min<std::size_t>(input.size(), 3ULL << 30);
+        options.temp_allocator = allocator;
+        options.result_allocator = allocator;
         options.retain_dom = true;
         options.path_separator = '/';
         // External resources are read through the same observed dependency path as
@@ -304,23 +311,10 @@ private:
                    ". Imported without this texture; repair its native material binding or relink a complete source.");
     }
 
-    Bytes bytes(Path const& relative) {
-        std::ifstream input(path_.parent_path() / relative, std::ios::binary | std::ios::ate);
-        if (!input) {
-            throw std::runtime_error("Could not open an FBX source dependency: " + path_text(relative));
-        }
-        auto const size = input.tellg();
-        if (size < 0 || static_cast<std::uint64_t>(size) > max_payload_bytes - read_bytes_) {
-            throw std::invalid_argument("The FBX source group exceeds the 1 GiB importer payload limit.");
-        }
-        Bytes data(static_cast<std::size_t>(size));
-        if (input.seekg(0).fail() || input.read(reinterpret_cast<char*>(data.data()), static_cast<std::streamsize>(data.size())).fail() ||
-            input.peek() != std::char_traits<char>::eof() || input.bad()) {
-            throw std::runtime_error("Could not read an FBX source dependency: " + path_text(relative));
-        }
-        read_bytes_ += data.size();
+    platform::MappedFile bytes(Path const& relative) {
+        platform::MappedFile const data(path_.parent_path() / relative);
         if (observer_) {
-            observer_(relative, data);
+            observer_(relative, data.bytes());
         }
         observed_.insert(relative);
         return data;
@@ -368,6 +362,28 @@ private:
         return matches[0];
     }
 
+    Image& decoded(Image& image) {
+        if (image.pixels.pixels.empty()) {
+            auto const extent = platform::texture_image_dimensions(image.source->bytes());
+            auto const size = std::size_t(extent.width) * extent.height * 4;
+            if (size > max_payload_bytes - decoded_image_bytes_) {
+                throw std::invalid_argument("FBX material exceeds the 1 GiB decoded-image staging limit.");
+            }
+            image.pixels = platform::decode_texture_image(image.source->bytes());
+            decoded_image_bytes_ += size;
+            active_images_.push_back(&image);
+        }
+        return image;
+    }
+    void release_pixels() {
+        for (auto* image : active_images_) {
+            image->pixels = {};
+        }
+        active_images_.clear();
+        decoded_image_bytes_ = 0;
+    }
+    std::vector<Image*> active_images_;
+
     Image& image(ufbx_texture const& texture) {
         auto                blob = texture.content;
         std::optional<Path> relative;
@@ -384,30 +400,23 @@ private:
         key =
             relative ? "path:" + path_text(*relative) : "index:" + std::to_string(texture.has_file ? texture.file_index : texture.typed_id);
         if (auto found = images_.find(key); found != images_.end()) {
-            return found->second;
+            return decoded(found->second);
         }
-        Bytes encoded;
+        platform::MappedFile          file;
+        std::span<std::uint8_t const> encoded;
         if (relative) {
-            encoded = bytes(*relative);
+            file = bytes(*relative);
+            encoded = file.bytes();
         } else {
-            if (blob.size == 0 || blob.size > max_payload_bytes - read_bytes_) {
-                throw std::invalid_argument("An embedded FBX texture is empty or exceeds the importer payload limit.");
+            if (blob.size == 0 || blob.size > max_payload_bytes) {
+                throw std::invalid_argument("Invalid embedded FBX image size.");
             }
-            auto const* begin = static_cast<std::uint8_t const*>(blob.data);
-            encoded.assign(begin, begin + blob.size);
-            read_bytes_ += blob.size;
+            encoded = {static_cast<std::uint8_t const*>(blob.data), blob.size};
         }
-        auto const extent = platform::texture_image_dimensions(encoded);
-        auto const decoded_size = std::size_t(extent.width) * extent.height * 4;
-        if (decoded_size > max_payload_bytes - decoded_image_bytes_) {
-            throw std::invalid_argument("FBX textures exceed the 1 GiB decoded-image staging limit.");
-        }
-        auto pixels = platform::decode_texture_image(encoded);
-        decoded_image_bytes_ += decoded_size;
-        auto source = std::make_shared<ImageAsset const>(ImageAsset{std::move(encoded)});
+        auto source = std::make_shared<ImageAsset const>(ImageAsset::imported(encoded));
         result_.images.push_back(
             {.image = source, .name = relative ? path_text(relative->stem()) : clean_name(texture.name, "Embedded texture"), .key = key});
-        return images_.emplace(std::move(key), Image{std::move(source), std::move(pixels)}).first->second;
+        return decoded(images_.emplace(std::move(key), Image{std::move(source), {}}).first->second);
     }
 
     Texture texture(ufbx_texture const& source) {
@@ -465,8 +474,7 @@ private:
         if (pixels.pixels.size() > max_payload_bytes - decoded_image_bytes_) {
             throw std::invalid_argument("FBX source and derived textures exceed the 1 GiB decoded-image staging limit.");
         }
-        auto image = std::make_shared<ImageAsset const>(ImageAsset{platform::encode_texture_png(pixels)});
-        decoded_image_bytes_ += pixels.pixels.size();
+        auto image = std::make_shared<ImageAsset const>(ImageAsset::imported(platform::encode_texture_png(pixels)));
         result_.images.push_back(
             {.image = image, .name = material.name + " " + std::string(role), .key = "derived:" + material.key + ":" + std::string(role)});
         return image;
@@ -525,7 +533,7 @@ private:
         auto const& input = image(*source->file);
         auto        pixels = input.pixels;
         bool const  two_channels =
-            platform::is_dds_image(input.source->encoded) && platform::dds_image_info(input.source->encoded).channels == 2;
+            platform::is_dds_image(input.source->bytes()) && platform::dds_image_info(input.source->bytes()).channels == 2;
         // Normal maps use the original +V tangent direction; native UVs flip V.
         for (std::size_t offset = 0; offset < pixels.pixels.size(); offset += 4) {
             pixels.pixels[offset + 1] = 255 - pixels.pixels[offset + 1];
@@ -760,6 +768,7 @@ private:
         if (source->features.double_sided.is_explicit) {
             surface.double_sided = source->features.double_sided.enabled;
         }
+        release_pixels();
         result.surface = std::make_shared<SurfaceMaterial const>(std::move(surface));
         return materials_.emplace(source, std::move(result)).first->second;
     }
@@ -806,8 +815,8 @@ private:
 
     std::shared_ptr<MeshAsset const> primitive(ufbx_node const& node, ufbx_mesh const& mesh, ufbx_mesh_part const& part,
                                                Material const& material, std::string const& name, std::size_t slot, bool unique_name) {
-        if (part.num_triangles > (max_vertices - geometry_vertices_) / 3 || mesh.max_face_triangles > max_face_vertices - 2) {
-            throw std::invalid_argument("FBX geometry exceeds the importer vertex or polygon size limit.");
+        if (part.num_triangles > (max_indices - geometry_indices_) / 3 || mesh.max_face_triangles > max_face_vertices - 2) {
+            throw std::invalid_argument("FBX geometry exceeds the importer index or polygon size limit.");
         }
         if (part.num_empty_faces || part.num_line_faces || part.num_point_faces) {
             throw std::invalid_argument("FBX meshes must contain polygon faces; empty, line, and point faces are unsupported.");
@@ -828,10 +837,14 @@ private:
             throw std::invalid_argument("An FBX textured material is used by geometry without its required UV coordinates.");
         }
         result->texcoord_mask = static_cast<std::uint8_t>((first_uv ? 1 : 0) | (second_uv ? 2 : 0));
-        std::unordered_map<VertexKey, std::uint32_t, VertexHash> lookup;
-        std::vector<std::uint32_t>                               indices(mesh.max_face_triangles * 3);
-        std::vector<std::uint32_t>                               control_points;
-        bool const                                               deformed = mesh.skin_deformers.count || mesh.blend_deformers.count;
+        // Keep only indices in the lookup. The output already owns the full
+        // vertex and control point. Mirrored UV islands use the high bit.
+        constexpr std::uint32_t                             mirror_bit = 1U << 31;
+        std::unordered_multimap<std::size_t, std::uint32_t> lookup;
+        result->indices.reserve(part.num_triangles * 3);
+        std::vector<std::uint32_t> indices(mesh.max_face_triangles * 3);
+        std::vector<std::uint32_t> control_points;
+        bool const                 deformed = mesh.skin_deformers.count || mesh.blend_deformers.count;
         for (auto const face_index : part.face_indices) {
             if (mesh.face_hole.count > face_index && mesh.face_hole.data[face_index]) {
                 throw std::invalid_argument("FBX polygon holes must be triangulated by the source authoring tool.");
@@ -871,12 +884,24 @@ private:
                     auto const&     vertex = vertices[corner];
                     auto const      point = mesh.vertex_indices.data[corners[corner]];
                     VertexKey const key{std::bit_cast<VertexKey::Values>(vertex), determinant < 0, deformed ? point : 0};
-                    auto const [found, inserted] = lookup.try_emplace(key, static_cast<std::uint32_t>(result->vertices.size()));
-                    if (inserted) {
+                    auto const      hash = VertexHash{}(key);
+                    auto const [first, last] = lookup.equal_range(hash);
+                    auto const found = std::find_if(first, last, [&](auto const& entry) {
+                        auto const index = entry.second & ~mirror_bit;
+                        return bool(entry.second & mirror_bit) == key.mirrored && (!deformed || control_points[index] == point) &&
+                               std::bit_cast<VertexKey::Values>(result->vertices[index]) == key.values;
+                    });
+                    auto       index = static_cast<std::uint32_t>(result->vertices.size());
+                    if (found == last) {
+                        if (index >= max_vertices - geometry_vertices_) {
+                            throw std::invalid_argument("FBX vertex stream exceeds the import limit.");
+                        }
+                        lookup.emplace(hash, index | (key.mirrored ? mirror_bit : 0U));
                         result->vertices.push_back(vertex);
                         control_points.push_back(point);
+                    } else {
+                        index = found->second & ~mirror_bit;
                     }
-                    auto const index = found->second;
                     result->indices.push_back(index);
                 }
             }
@@ -884,7 +909,7 @@ private:
         if (result->vertices.empty()) {
             throw std::invalid_argument("An FBX material primitive contains no triangles.");
         }
-        geometry_vertices_ += result->vertices.size();
+        decltype(lookup){}.swap(lookup);
         result->min = result->max = result->vertices[0].position;
         for (std::size_t i = 0; i < result->vertices.size(); ++i) {
             auto&      vertex = result->vertices[i];
@@ -894,6 +919,11 @@ private:
         }
         animation_->deformers(*result, node, control_points);
         generate_tangents(*result);
+        if (result->vertices.size() > max_vertices - geometry_vertices_) {
+            throw std::invalid_argument("FBX tangent splitting exceeds the vertex limit.");
+        }
+        geometry_vertices_ += result->vertices.size();
+        geometry_indices_ += result->indices.size();
         return result;
     }
 
@@ -1056,7 +1086,7 @@ private:
     ModelSource                                        result_;
     ufbx_scene const*                                  scene_ = nullptr;
     FbxAnimationImport*                                animation_ = nullptr;
-    std::size_t                                        read_bytes_ = 0, decoded_image_bytes_ = 0, geometry_vertices_ = 0;
+    std::size_t                                        decoded_image_bytes_ = 0, geometry_vertices_ = 0, geometry_indices_ = 0;
     std::unordered_set<Path>                           observed_;
     std::unordered_map<std::string, Image>             images_;
     std::unordered_map<ufbx_material const*, Material> materials_;

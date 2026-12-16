@@ -25,7 +25,6 @@
 namespace tajs::assets {
 namespace {
 using Path = std::filesystem::path;
-using Bytes = std::vector<std::uint8_t>;
 using Point = DirectX::XMFLOAT3;
 using Matrix = DirectX::XMFLOAT4X4;
 constexpr float       pi = std::numbers::pi_v<float>;
@@ -119,7 +118,8 @@ struct Token {
 };
 class Lexer {
 public:
-    Lexer(Bytes const& bytes, Path path) : text_(reinterpret_cast<char const*>(bytes.data()), bytes.size()), path_(std::move(path)) {
+    Lexer(std::span<std::uint8_t const> bytes, Path path)
+        : text_(reinterpret_cast<char const*>(bytes.data()), bytes.size()), path_(std::move(path)) {
         if (text_.starts_with("\xef\xbb\xbf"))
             offset_ = 3;
         next();
@@ -384,25 +384,15 @@ private:
         if (messages_.insert(message).second)
             result_.diagnostics.push_back(std::move(message));
     }
-    Bytes bytes(Path const& relative, bool image = false) {
+    platform::MappedFile bytes(Path const& relative, bool image = false) {
         auto const actual = path_.parent_path() / relative;
         if (image && !std::filesystem::is_regular_file(actual)) {
             throw MissingTextureDependency("PBRT image dependency is missing: " + path_text(relative));
         }
-        std::ifstream file(actual, std::ios::binary | std::ios::ate);
-        auto const    size = file.tellg();
-        if (size < 0 || static_cast<std::uint64_t>(size) > maximum_payload - read_bytes_) {
-            throw std::runtime_error("PBRT dependency is missing or exceeds the 1 GiB source limit: " + path_text(relative));
-        }
-        Bytes data(static_cast<std::size_t>(size));
-        if (file.seekg(0).fail() || file.read(reinterpret_cast<char*>(data.data()), static_cast<std::streamsize>(data.size())).fail() ||
-            file.peek() != std::char_traits<char>::eof() || file.bad()) {
-            throw std::runtime_error("Could not read PBRT dependency: " + path_text(relative));
-        }
+        platform::MappedFile const data(actual);
         if (observed_.insert(relative).second) {
-            read_bytes_ += data.size();
             if (observer_)
-                observer_(relative, data);
+                observer_(relative, data.bytes());
         }
         return data;
     }
@@ -465,7 +455,7 @@ private:
     std::vector<Point>                                                 curve_controls_;
     std::vector<CurveSample>                                           curve_samples_;
     std::size_t                                                        curve_bytes_ = 0, curve_count_ = 0, curve_mesh_count_ = 0;
-    std::size_t                                                        read_bytes_ = 0, geometry_vertices_ = 0, baked_pixels_ = 0;
+    std::size_t                                                        geometry_vertices_ = 0, baked_pixels_ = 0;
     unsigned                                                           film_width_ = 1280, film_height_ = 720;
     bool                                                               world_ = false;
 };
@@ -507,7 +497,7 @@ pbrt_spectrum::Distribution Reader::spectrum(Parameter const& parameter, std::st
             throw std::invalid_argument("PBRT: unknown named spectrum or missing spectral file '" + source + "'.");
         }
         auto const data = bytes(file);
-        Lexer      lexer(data, file);
+        Lexer      lexer(data.bytes(), file);
         while (!lexer.done()) {
             auto const wavelength = lexer.take();
             if (lexer.done())
@@ -713,7 +703,7 @@ Texture Reader::image_texture(Path const& path, bool linear, Mapping mapping) {
     if (auto const found = images_.find(key); found != images_.end()) {
         image = found->second;
     } else {
-        Bytes data;
+        platform::MappedFile data;
         try {
             data = bytes(path, true);
         } catch (MissingTextureDependency const& error) {
@@ -722,8 +712,8 @@ Texture Reader::image_texture(Path const& path, bool linear, Mapping mapping) {
             diagnostic(std::string(error.what()) + ". Imported without the texture; repair its native material or relink the source.");
             return {};
         }
-        static_cast<void>(platform::decode_texture_image(data, 1));
-        image = std::make_shared<ImageAsset const>(ImageAsset{std::move(data)});
+        static_cast<void>(platform::decode_texture_image(data.bytes(), 1));
+        image = std::make_shared<ImageAsset const>(ImageAsset::imported(data.bytes()));
         images_.emplace(key, image);
         result_.images.push_back({image, path_text(path.stem()), "path:" + path_text(path) + (linear ? ":linear" : ":srgb"),
                                   linear ? TextureColorSpace::Linear : TextureColorSpace::SRgb});
@@ -762,8 +752,8 @@ Texture Reader::bake_texture(std::string const& name, std::string const& key, st
         }
         auto [entry, inserted] = cache.try_emplace(binding.image.get());
         if (inserted) {
-            auto pixels = platform::is_hdr_image(binding.image->encoded) ? platform::decode_hdr_image(binding.image->encoded, false)
-                                                                         : platform::decode_texture_unorm(binding.image->encoded);
+            auto pixels = platform::is_hdr_image(binding.image->bytes()) ? platform::decode_hdr_image(binding.image->bytes(), false)
+                                                                         : platform::decode_texture_unorm(binding.image->bytes());
             bool alpha = false;
             for (std::size_t c = 3; c < pixels.pixels.size(); c += 4)
                 alpha |= pixels.pixels[c] != 1;
@@ -837,7 +827,7 @@ Texture Reader::bake_texture(std::string const& name, std::string const& key, st
                 output.pixels[i] = output.pixels[i + 1U] = output.pixels[i + 2U] = value;
             }
         Texture result{.binding = first->binding, .mapping = first->mapping, .scalar = true};
-        result.binding.image = std::make_shared<ImageAsset const>(ImageAsset{platform::encode_pfm(output)});
+        result.binding.image = std::make_shared<ImageAsset const>(ImageAsset::imported(platform::encode_pfm(output)));
         result.binding.color_space = TextureColorSpace::Linear;
         result_.images.push_back({result.binding.image, name, key, TextureColorSpace::Linear});
         diagnostic(
@@ -865,7 +855,7 @@ Texture Reader::bake_texture(std::string const& name, std::string const& key, st
                    .binding = first != inputs.end() ? first->binding : TextureBinding{},
                    .mapping = first != inputs.end() ? first->mapping : Mapping{},
                    .scalar = scalar};
-    result.binding.image = std::make_shared<ImageAsset const>(ImageAsset{platform::encode_texture_png(output)});
+    result.binding.image = std::make_shared<ImageAsset const>(ImageAsset::imported(platform::encode_texture_png(output)));
     result.binding.color_space = TextureColorSpace::Linear;
     result_.images.push_back({result.binding.image, name, key, TextureColorSpace::Linear});
     diagnostic(
@@ -1489,7 +1479,7 @@ void Reader::finish_curve_batch() {
 
 MeshAsset Reader::mesh(std::string const& type, Parameters const& p) {
     if (type == "plymesh")
-        return decode_ply(bytes(relative(string(p, "filename"))));
+        return decode_ply(bytes(relative(string(p, "filename"))).bytes());
     MeshAsset result;
     if (type == "trianglemesh" || type == "bilinearmesh") {
         auto const* positions = find(p, "P");
@@ -1785,7 +1775,7 @@ void Reader::light(std::string const& type, Parameters const& p) {
         } else {
             auto const file = relative(filename);
             auto       data = bytes(file, true);
-            image = platform::decode_hdr_image(data);
+            image = platform::decode_hdr_image(data.bytes());
             bool negative = false;
             for (std::size_t offset = 0; offset < image.pixels.size(); offset += 4)
                 for (unsigned c = 0; c < 3; ++c) {
@@ -1903,7 +1893,7 @@ void Reader::parse(Path const& file) {
     if (file.extension() == ".gz")
         throw std::invalid_argument("PBRT: decompress .pbrt.gz sources before import.");
     auto const  data = bytes(file);
-    Lexer       lexer(data, file);
+    Lexer       lexer(data.bytes(), file);
     auto const  occurrence = ++curve_file_occurrences_[file];
     auto const  file_key = path_text(file);
     std::size_t curve_line = 0, curve_on_line = 0;

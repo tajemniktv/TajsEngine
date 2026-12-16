@@ -205,8 +205,8 @@ AssetId store(AssetDatabase& database, ImportRun& run, std::string key, std::str
 
 AssetId import_image(AssetDatabase& database, ImportRun& run, std::string key, std::string name, Texture2DAsset texture,
                      bool const refresh) {
-    if (platform::is_dds_image(texture.image->encoded)) {
-        auto const info = platform::dds_image_info(texture.image->encoded);
+    if (platform::is_dds_image(texture.image->bytes())) {
+        auto const info = platform::dds_image_info(texture.image->bytes());
         if (info.block_compressed && info.channels == 2 && info.extent.width % 4U == 0 && info.extent.height % 4U == 0) {
             texture.color_space = TextureColorSpace::Linear;
             texture.compression = TextureCompression::BC5;
@@ -223,26 +223,12 @@ AssetId import_image(AssetDatabase& database, ImportRun& run, std::string key, s
         }
     }
     if (texture.extent.width == 0U) {
-        auto const [width, height] = platform::texture_image_dimensions(texture.image->encoded);
+        auto const [width, height] = platform::texture_image_dimensions(texture.image->bytes());
         texture.extent = {.width = width, .height = height};
     }
     return store(database, run, std::move(key), std::move(name), L"Textures", std::move(texture), refresh);
 }
 
-std::vector<std::uint8_t> read_texture_bytes(std::filesystem::path const& source) {
-    constexpr std::uint64_t maximum = 256ULL * 1024U * 1024U;
-    std::ifstream           file(source, std::ios::binary | std::ios::ate);
-    auto const              length = file.tellg();
-    if (length <= 0 || static_cast<std::uint64_t>(length) > maximum) {
-        throw std::runtime_error("Texture source must be readable and within the 256 MiB import limit.");
-    }
-    std::vector<std::uint8_t> bytes(static_cast<std::size_t>(length));
-    if (file.seekg(0).fail() || file.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(bytes.size())).fail() ||
-        file.peek() != std::char_traits<char>::eof() || file.bad()) {
-        throw std::runtime_error("Could not read the entire texture source.");
-    }
-    return bytes;
-}
 } // namespace
 
 namespace {
@@ -384,9 +370,10 @@ std::vector<AssetId> import_model_environments(AssetDatabase& staged, ModelSourc
     for (auto const& environment : model.environments) {
         if (!environment.image)
             throw std::invalid_argument("An imported environment needs an HDR image payload.");
-        static_cast<void>(platform::decode_hdr_image(environment.image->encoded));
+        static_cast<void>(platform::decode_hdr_image(environment.image->bytes()));
         imported.push_back(store(staged, run, "environment:" + environment.key, environment.name, L"Environments",
-                                 EnvironmentTextureAsset{.encoded = environment.image->encoded, .image_based = environment.image_based},
+                                 EnvironmentTextureAsset{.encoded = {environment.image->bytes().begin(), environment.image->bytes().end()},
+                                                         .image_based = environment.image_based},
                                  run.refresh));
     }
     return imported;
@@ -540,17 +527,17 @@ AssetId import_gltf_scene(AssetDatabase& database, fs::path const& input, GltfAs
 }
 
 namespace {
-AssetPayload decode_texture_source(std::vector<std::uint8_t> bytes, AssetKind const kind) {
+AssetPayload decode_texture_source(std::span<std::uint8_t const> bytes, AssetKind const kind) {
     if (kind == AssetKind::EnvironmentTexture) {
         static_cast<void>(platform::decode_hdr_image(bytes));
-        return EnvironmentTextureAsset{std::move(bytes)};
+        return EnvironmentTextureAsset{{bytes.begin(), bytes.end()}};
     }
     if (kind != AssetKind::Texture2D) {
         throw std::invalid_argument("Expected a texture asset kind.");
     }
     static_cast<void>(platform::decode_texture_image(bytes, 1U));
     auto const [width, height] = platform::texture_image_dimensions(bytes);
-    return Texture2DAsset{.image = std::make_shared<ImageAsset const>(ImageAsset{std::move(bytes)}),
+    return Texture2DAsset{.image = std::make_shared<ImageAsset const>(ImageAsset::imported(bytes)),
                           .extent = {.width = width, .height = height}};
 }
 
@@ -563,21 +550,6 @@ AssetId import_image_source(AssetDatabase& database, AssetPayload payload, Impor
         throw std::invalid_argument("Expected a texture payload.");
     }
     return store(database, run, "environment", std::move(name), L"Environments", std::move(payload), run.refresh);
-}
-
-std::vector<std::uint8_t> read_source_snapshot_file(fs::path const& path) {
-    constexpr std::uint64_t maximum = 1ULL << 30;
-    std::ifstream           file(path, std::ios::binary | std::ios::ate);
-    auto const              length = file.tellg();
-    if (length < 0 || static_cast<std::uint64_t>(length) > maximum) {
-        throw std::runtime_error("Managed source file is missing or exceeds the importer limit: " + path_text(path));
-    }
-    std::vector<std::uint8_t> bytes(static_cast<std::size_t>(length));
-    if (file.seekg(0).fail() || file.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(bytes.size())).fail() ||
-        file.peek() != std::char_traits<char>::eof() || file.bad()) {
-        throw std::runtime_error("Managed source changed while copying: " + path_text(path));
-    }
-    return bytes;
 }
 
 void ensure_plain_directory(fs::path const& directory) {
@@ -634,20 +606,20 @@ void copy_managed_source(NativeImportSource const& source, fs::path const& proje
         }
         if (auto const status = GetFileAttributesW(target.c_str()); status != INVALID_FILE_ATTRIBUTES) {
             if ((status & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != 0U ||
-                hash_asset_bytes(read_source_snapshot_file(target)) != file.fingerprint) {
+                hash_asset_bytes(platform::MappedFile(target).bytes()) != file.fingerprint) {
                 throw std::runtime_error("Existing managed source snapshot has different data: " + path_text(target));
             }
             continue;
         }
-        auto const generated = std::ranges::find(source.generated_files, file.path, &ImportGeneratedFile::path);
-        auto const original = file.source.empty() ? source.path.parent_path() / file.path : file.source;
-        auto const bytes = generated != source.generated_files.end() ? generated->bytes : read_source_snapshot_file(original);
+        auto const                 generated = std::ranges::find(source.generated_files, file.path, &ImportGeneratedFile::path);
+        auto const                 original = file.source.empty() ? source.path.parent_path() / file.path : file.source;
+        platform::MappedFile const input =
+            generated == source.generated_files.end() ? platform::MappedFile(original) : platform::MappedFile{};
+        auto const bytes = generated == source.generated_files.end() ? input.bytes() : std::span<std::uint8_t const>(generated->bytes);
         if (hash_asset_bytes(bytes) != file.fingerprint) {
             throw std::runtime_error("Source changed while importing: " + path_text(original));
         }
-        platform::write_atomic_file(target, [&](std::ostream& output) {
-            static_cast<void>(output.write(reinterpret_cast<char const*>(bytes.data()), static_cast<std::streamsize>(bytes.size())));
-        });
+        platform::write_atomic_file(target, [&](std::ostream& output) { platform::write_blocks(output, bytes); });
     }
 }
 
@@ -681,7 +653,7 @@ std::unordered_set<std::string> source_objects(GltfAsset const& gltf) {
 } // namespace
 
 AssetPayload read_texture_source(fs::path const& source, AssetKind const kind) {
-    return decode_texture_source(read_texture_bytes(source), kind);
+    return decode_texture_source(platform::MappedFile(source).bytes(), kind);
 }
 
 AssetId import_texture_asset(AssetDatabase& database, fs::path const& input, AssetPayload payload, bool const reimport) {
@@ -771,9 +743,10 @@ NativeImportSource read_native_import(fs::path const& input, AssetKind kind, boo
         } else if (kind == AssetKind::StaticMesh) {
             kind = AssetKind::Texture2D;
         }
-        auto bytes = read_texture_bytes(source.path);
+        platform::MappedFile const input_file(source.path);
+        auto const                 bytes = input_file.bytes();
         observe(source.path.filename(), bytes);
-        source.payload = decode_texture_source(std::move(bytes), kind);
+        source.payload = decode_texture_source(bytes, kind);
     }
     // Preserve legacy strict fingerprints; recovery policy is part of a recovered snapshot identity.
     std::string manifest = options.allow_missing_textures ? "allow_missing_textures 1\n" : "";

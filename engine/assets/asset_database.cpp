@@ -282,7 +282,7 @@ void check_payload(AssetPayload const& payload) {
                 }
                 check_material(asset.overrides, asset.overridden);
             } else if constexpr (std::is_same_v<T, Texture2DAsset>) {
-                if (!asset.image || asset.image->encoded.empty() || asset.color_space > TextureColorSpace::Linear ||
+                if (!asset.image || asset.image->bytes().empty() || asset.color_space > TextureColorSpace::Linear ||
                     asset.compression > TextureCompression::BC7 || (asset.extent.width == 0U) != (asset.extent.height == 0U) ||
                     asset.extent.width > 16'384U || asset.extent.height > 16'384U) {
                     throw std::invalid_argument("A texture needs an image and valid import options.");

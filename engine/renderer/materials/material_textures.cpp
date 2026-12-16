@@ -131,7 +131,7 @@ struct Request {
 };
 
 RenderTextureKey texture_key(assets::TextureBinding const& binding, TextureColorSpace const fallback) {
-    if (binding.image && platform::is_hdr_image(binding.image->encoded)) {
+    if (binding.image && platform::is_hdr_image(binding.image->bytes())) {
         if (binding.compression != assets::TextureCompression::None) {
             throw std::invalid_argument("HDR material textures use uncompressed float storage; choose None for compression.");
         }
@@ -334,11 +334,11 @@ MaterialTextures::Publication MaterialTextures::prepare(std::span<SceneInstance 
     uploads.reserve(pending.size());
     for (auto const& upload : pending) {
         auto const& key = upload.request.key;
-        if (platform::is_hdr_image(upload.request.image->encoded)) {
-            products.push_back(assets::build_hdr_texture_product(platform::decode_hdr_image(upload.request.image->encoded), key.mipmaps));
+        if (platform::is_hdr_image(upload.request.image->bytes())) {
+            products.push_back(assets::build_hdr_texture_product(platform::decode_hdr_image(upload.request.image->bytes()), key.mipmaps));
         } else
             products.push_back(assets::build_texture_product(
-                assets::decoded_texture(upload.request.image->encoded, 0U, cache),
+                assets::decoded_texture(upload.request.image->bytes(), 0U, cache),
                 {.color_space = key.color_space, .compression = key.compression, .generate_mips = key.mipmaps}, cache));
         auto const& product = products.back();
         auto        transfer = texture_product_upload(product, L"Scene material texture");
@@ -352,7 +352,7 @@ MaterialTextures::Publication MaterialTextures::prepare(std::span<SceneInstance 
             transfer.mips = levels;
             transfer.bytes = transfer.bytes.subspan(offset);
         }
-        publication.traffic.source_bytes += upload.request.image->encoded.size();
+        publication.traffic.source_bytes += upload.request.image->bytes().size();
         publication.traffic.product_bytes += product.bytes.size();
         publication.traffic.uploaded_bytes += transfer.bytes.size();
         uploads.push_back(transfer);

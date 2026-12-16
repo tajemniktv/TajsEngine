@@ -1,4 +1,5 @@
 #include "engine/assets/obj.h"
+#include "engine/platform/import_scratch.h"
 #include "engine/platform/image.h"
 #include "engine/platform/dds_image.h"
 
@@ -21,7 +22,6 @@
 
 namespace tajs::assets {
 namespace {
-using Bytes = std::vector<std::uint8_t>;
 using Path = std::filesystem::path;
 using DirectX::XMFLOAT2;
 using DirectX::XMFLOAT3;
@@ -138,7 +138,7 @@ Path local_path(std::string name) {
     return result.lexically_normal();
 }
 
-template <class Fn> void lines(Bytes const& bytes, Path const& file, Fn&& visit) {
+template <class Fn> void lines(std::span<std::uint8_t const> bytes, Path const& file, Fn&& visit) {
     std::string_view text(reinterpret_cast<char const*>(bytes.data()), bytes.size());
     if (text.find('\0') != std::string_view::npos) {
         throw std::invalid_argument("An OBJ/MTL text file contains a NUL byte: " + utf8(file));
@@ -222,14 +222,21 @@ struct Corner {
 struct Face {
     std::vector<Corner>                       corners;
     std::vector<std::array<std::uint32_t, 3>> triangles;
-    std::string                               material;
-    std::uint32_t                             smoothing = 0;
-    std::size_t                               identity = 0;
     Vec3                                      normal;
 };
+struct Triangle {
+    std::array<Corner, 3> corners;
+    std::uint32_t         smoothing;
+    std::size_t           identity;
+    Vec3                  normal;
+};
+struct Batch {
+    std::string                       name;
+    platform::ScratchVector<Triangle> triangles;
+};
 struct Part {
-    std::string       name;
-    std::vector<Face> faces;
+    std::string        name;
+    std::vector<Batch> batches;
 };
 
 std::uint32_t index(std::string_view token, std::size_t count) {
@@ -263,7 +270,7 @@ Corner corner(std::string_view token, std::size_t positions, std::size_t uvs, st
     return result;
 }
 
-void triangulate(Face& face, std::span<Vec3 const> positions) {
+void triangulate(Face& face, std::span<Vec3 const> positions, std::size_t& projected_polygons) {
     auto const count = face.corners.size();
     Vec3       min = positions[face.corners.front().position], max = min;
     // Newell's normal keeps a planar n-gon's flat normal independent of triangulation.
@@ -285,12 +292,42 @@ void triangulate(Face& face, std::span<Vec3 const> positions) {
                                                                                                                 : 2;
     std::vector<Vec2> projected;
     projected.reserve(count);
+    bool nonplanar = false;
     for (auto const& item : face.corners) {
         auto const p = positions[item.position] - positions[face.corners.front().position];
         if (std::abs(dot(p, normal)) > extent * 1e-5) {
-            throw std::invalid_argument("A nonplanar OBJ polygon must be triangulated by its authoring tool.");
+            nonplanar = true;
         }
         projected.push_back(axis == 0 ? Vec2{p.y, p.z} : axis == 1 ? Vec2{p.z, p.x} : Vec2{p.x, p.y});
+    }
+    if (nonplanar) {
+        // Rounded authoring coordinates can warp a polygon. Explicit corner
+        // normals avoid inventing a flat face normal across the diagonal.
+        if (std::ranges::any_of(face.corners, [](Corner const& c) { return c.normal == missing_index; })) {
+            throw std::invalid_argument("A nonplanar OBJ polygon must be triangulated by its authoring tool.");
+        }
+        ++projected_polygons;
+        if (count == 4) {
+            // A warped quad can overlap itself only in projection. Choose
+            // the diagonal with the smallest angle between its two triangles.
+            auto const point = [&](unsigned i) { return positions[face.corners[i % 4].position]; };
+            auto const triangle_normal = [&](unsigned i) { return cross(point(i + 1) - point(i), point(i + 2) - point(i)); };
+            double     best = -2;
+            for (unsigned i = 0; i < 2; ++i) {
+                auto const a = triangle_normal(i), b = triangle_normal(i + 2);
+                if (length(a) <= epsilon || length(b) <= epsilon) {
+                    continue;
+                }
+                auto const alignment = dot(normalized(a), normalized(b));
+                if (alignment > best) {
+                    best = alignment;
+                    face.triangles = {{i, i + 1, i + 2}, {i, i + 2, (i + 3) % 4}};
+                }
+            }
+            if (!face.triangles.empty()) {
+                return;
+            }
+        }
     }
     double signed_area = 0;
     for (std::size_t i = 0; i < count; ++i) {
@@ -474,7 +511,23 @@ public:
 
     ModelSource read(bool include_unused_images) {
         auto const source = bytes(file_.filename());
-        lines(source, file_.filename(), [&](std::string_view command, std::string_view value, std::size_t) { obj_line(command, value); });
+        lines(source.bytes(), file_.filename(),
+              [&](std::string_view command, std::string_view value, std::size_t) { obj_line(command, value); });
+        if (projected_polygons_) {
+            diagnostic("Triangulated " + std::to_string(projected_polygons_) +
+                       " nonplanar OBJ polygons using their authored corner normals.");
+        }
+        if (collapsed_) {
+            diagnostic("Skipped " + std::to_string(collapsed_) + " OBJ triangles that collapse at native float precision.");
+        }
+        if (zero_area_ || collapsed_) {
+            if (parts_.empty()) {
+                throw std::invalid_argument("All OBJ faces have zero area.");
+            }
+            if (zero_area_) {
+                diagnostic("Skipped " + std::to_string(zero_area_) + " zero-area OBJ faces.");
+            }
+        }
         if (parts_.empty()) {
             throw std::invalid_argument("The OBJ file contains no polygon faces.");
         }
@@ -495,24 +548,10 @@ public:
     }
 
 private:
-    Bytes bytes(Path const& relative) {
-        std::ifstream input(file_.parent_path() / relative, std::ios::binary | std::ios::ate);
-        if (!input) {
-            throw std::runtime_error("Could not open an OBJ/MTL source dependency: " + utf8(relative));
-        }
-        auto const size = input.tellg();
-        if (size < 0 || static_cast<std::uint64_t>(size) > max_payload_bytes ||
-            static_cast<std::uint64_t>(size) > max_payload_bytes - read_bytes_) {
-            throw std::invalid_argument("The OBJ source group exceeds the 1 GiB importer payload limit.");
-        }
-        Bytes data(static_cast<std::size_t>(size));
-        if (input.seekg(0).fail() || input.read(reinterpret_cast<char*>(data.data()), static_cast<std::streamsize>(data.size())).fail() ||
-            input.peek() != std::char_traits<char>::eof() || input.bad()) {
-            throw std::runtime_error("Could not read an OBJ/MTL source dependency: " + utf8(relative));
-        }
-        read_bytes_ += data.size();
+    platform::MappedFile bytes(Path const& relative) {
+        platform::MappedFile const data(file_.parent_path() / relative);
         if (observer_) {
-            observer_(relative, data);
+            observer_(relative, data.bytes());
         }
         return data;
     }
@@ -539,22 +578,36 @@ private:
         return false;
     }
 
+    Image& decoded(Image& image) {
+        if (!image.pixels) {
+            auto const extent = platform::texture_image_dimensions(image.source->bytes());
+            auto const size = std::size_t(extent.width) * extent.height * 4;
+            if (size > max_payload_bytes - decoded_image_bytes_) {
+                throw std::invalid_argument("OBJ material exceeds the 1 GiB decoded-image staging limit.");
+            }
+            image.pixels = platform::decode_texture_image(image.source->bytes());
+            decoded_image_bytes_ += size;
+            active_images_.push_back(&image);
+        }
+        return image;
+    }
+    void release_pixels() {
+        for (auto* image : active_images_) {
+            image->pixels = {};
+        }
+        active_images_.clear();
+        decoded_image_bytes_ = 0;
+    }
+    std::vector<Image*> active_images_;
+
     Image& image(Path const& path) {
         auto const found = images_.find(path);
         if (found != images_.end()) {
-            return found->second;
+            return decoded(found->second);
         }
-        auto       source = std::make_shared<ImageAsset const>(ImageAsset{bytes(path)});
-        auto const extent = platform::texture_image_dimensions(source->encoded);
-        auto const decoded_size = std::size_t(extent.width) * extent.height * 4;
-        if (decoded_size > max_payload_bytes - decoded_image_bytes_) {
-            throw std::invalid_argument("OBJ textures exceed the 1 GiB decoded-image staging limit.");
-        }
-        // Decode once to reject corrupt/truncated images before creating any native asset.
-        auto pixels = platform::decode_texture_image(source->encoded);
-        decoded_image_bytes_ += decoded_size;
+        auto source = std::make_shared<ImageAsset const>(ImageAsset::imported(bytes(path).bytes()));
         result_.images.push_back({.image = source, .name = utf8(path.stem()), .key = "path:" + utf8(path)});
-        return images_.emplace(path, Image{std::move(source), std::move(pixels)}).first->second;
+        return decoded(images_.emplace(path, Image{std::move(source), {}}).first->second);
     }
 
     TextureBinding binding(Material& material, Map const& map, std::shared_ptr<ImageAsset const> source) {
@@ -576,8 +629,7 @@ private:
         if (pixels.pixels.size() > max_payload_bytes - decoded_image_bytes_) {
             throw std::invalid_argument("OBJ source and derived textures exceed the 1 GiB decoded-image staging limit.");
         }
-        auto source = std::make_shared<ImageAsset const>(ImageAsset{platform::encode_texture_png(pixels)});
-        decoded_image_bytes_ += pixels.pixels.size();
+        auto source = std::make_shared<ImageAsset const>(ImageAsset::imported(platform::encode_texture_png(pixels)));
         result_.images.push_back({.image = source,
                                   .name = material.name + " " + std::string(role),
                                   .key = "derived:" + material.name + ":" + std::string(role)});
@@ -612,30 +664,90 @@ private:
             }
         } else if (command == "f") {
             auto const tokens = words(value);
-            if (tokens.size() < 3 || tokens.size() > max_face_vertices || tokens.size() - 2 > (max_vertices - triangle_vertices_) / 3) {
+            if (tokens.size() < 3 || tokens.size() > max_face_vertices ||
+                tokens.size() - 2 > (max_payload_bytes / sizeof(std::uint32_t) - triangle_vertices_) / 3) {
                 throw std::invalid_argument("An OBJ polygon requires 3–4096 corners and the model must fit the importer geometry limit.");
             }
-            Face face{.corners = {},
-                      .triangles = {},
-                      .material = material_name_,
-                      .smoothing = smoothing_,
-                      .identity = face_count_++,
-                      .normal = {}};
+            Face face{};
             face.corners.reserve(tokens.size());
             for (auto const token : tokens) {
                 face.corners.push_back(corner(token, positions_.size(), uvs_.size(), normals_.size()));
             }
-            triangulate(face, positions_);
+            if (face.corners.size() == 3) {
+                auto const a = positions_[face.corners[0].position];
+                auto const b = positions_[face.corners[1].position];
+                auto const c = positions_[face.corners[2].position];
+                face.normal = cross(b - a, c - a);
+                if (length(face.normal) == 0) {
+                    ++zero_area_;
+                    return;
+                }
+                face.triangles.push_back({0, 1, 2});
+            } else {
+                // A collapsed polygon may still have distinct UVs or indices.
+                // Keep self-intersecting polygons with actual area errors fatal.
+                auto const origin = positions_[face.corners.front().position];
+                Vec3       edge{};
+                bool       collinear = true;
+                for (auto const& item : face.corners) {
+                    auto const offset = positions_[item.position] - origin;
+                    if (length(edge) == 0) {
+                        edge = offset;
+                    } else if (length(cross(edge, offset)) > 0) {
+                        collinear = false;
+                        break;
+                    }
+                }
+                if (collinear) {
+                    ++zero_area_;
+                    return;
+                }
+                triangulate(face, positions_, projected_polygons_);
+            }
+            // Detect collapse in the actual native representation before
+            // creating part/material slots or contributing smooth normals.
+            auto const native = [&](std::uint32_t corner_index) {
+                return unpacked(packed(positions_[face.corners[corner_index].position]));
+            };
+            collapsed_ += std::erase_if(face.triangles, [&](auto const& triangle) {
+                auto const a = native(triangle[0]);
+                return length(cross(native(triangle[1]) - a, native(triangle[2]) - a)) == 0;
+            });
+            if (face.triangles.empty()) {
+                return;
+            }
             triangle_vertices_ += face.triangles.size() * 3;
             if (!active_part_) {
                 std::string name = object_name_;
                 if (!group_name_.empty() && group_name_ != name) {
                     name += (name.empty() ? "" : " / ") + group_name_;
                 }
-                parts_.push_back({.name = name.empty() ? utf8(file_.stem()) : std::move(name), .faces = {}});
+                parts_.push_back({.name = name.empty() ? utf8(file_.stem()) : std::move(name), .batches = {}});
                 active_part_ = parts_.size() - 1;
             }
-            parts_[*active_part_].faces.push_back(std::move(face));
+            // Accumulate smooth normals once per polygon corner before flattening.
+            if (smoothing_) {
+                for (auto const& item : face.corners) {
+                    if (item.normal == missing_index) {
+                        auto& normal = smooth_[{item.position, smoothing_}];
+                        normal = normal + face.normal;
+                    }
+                }
+            }
+            auto& batches = parts_[*active_part_].batches;
+            auto  batch = std::ranges::find(batches, material_name_, &Batch::name);
+            if (batch == batches.end()) {
+                batches.push_back({material_name_, {}});
+                batch = std::prev(batches.end());
+            }
+            for (auto const& triangle : face.triangles) {
+                // Reflect Z and reverse winding as in the glTF staging path.
+                batch->triangles.push_back({{face.corners[triangle[0]], face.corners[triangle[2]], face.corners[triangle[1]]},
+                                            smoothing_,
+                                            face_count_,
+                                            face.normal});
+            }
+            ++face_count_;
         } else if (command == "o" || command == "g") {
             (command == "o" ? object_name_ : group_name_) = value;
             if (command == "o") {
@@ -686,7 +798,7 @@ private:
         }
         auto const                 source = bytes(path);
         std::optional<std::size_t> current;
-        lines(source, path, [&](std::string_view command, std::string_view value, std::size_t) {
+        lines(source.bytes(), path, [&](std::string_view command, std::string_view value, std::size_t) {
             if (command == "newmtl") {
                 if (value.empty() || material_indices_.contains(std::string(value))) {
                     throw std::invalid_argument("MTL material names must be nonempty and unique across the source group.");
@@ -915,7 +1027,7 @@ private:
                     throw std::invalid_argument("MTL normal maps do not support scalar channel adjustments.");
                 }
                 // OBJ's bottom-left UV convention is converted to top-left. Preserve the source +V normal-map direction.
-                auto const& source = image(definition.path).source->encoded;
+                auto const& source = image(definition.path).source->bytes();
                 bool const  two_channels = platform::is_dds_image(source) && platform::dds_image_info(source).channels == 2;
                 for (std::size_t offset = 0; offset < pixels.pixels.size(); offset += 4) {
                     pixels.pixels[offset + 1] = 255 - pixels.pixels[offset + 1];
@@ -998,37 +1110,21 @@ private:
     }
 
     void build_geometry() {
-        std::unordered_map<SmoothKey, Vec3, SmoothHash> smooth;
-        std::unordered_map<std::string, std::size_t>    name_counts;
+        std::unordered_map<std::string, std::size_t> name_counts;
         for (auto const& part : parts_) {
             ++name_counts[part.name];
-            for (auto const& face : part.faces) {
-                if (face.smoothing != 0) {
-                    for (auto const& item : face.corners) {
-                        if (item.normal == missing_index) {
-                            auto& normal = smooth[{item.position, face.smoothing}];
-                            normal = normal + face.normal;
-                        }
-                    }
-                }
-            }
         }
         std::unordered_map<std::string, std::shared_ptr<SurfaceMaterial const>> surfaces;
         Material                                                                fallback;
         fallback.name = "Default material";
         for (std::size_t part_index = 0; part_index < parts_.size(); ++part_index) {
-            auto const&              part = parts_[part_index];
-            std::vector<std::string> slots;
-            for (auto const& face : part.faces) {
-                if (std::ranges::find(slots, face.material) == slots.end()) {
-                    slots.push_back(face.material);
-                }
-            }
+            auto            part = std::move(parts_[part_index]);
             ModelMeshSource source{.name = part.name,
                                    .key = name_counts[part.name] == 1 ? "name:" + part.name : "index:" + std::to_string(part_index),
                                    .primitives = {}};
-            for (std::size_t slot = 0; slot < slots.size(); ++slot) {
-                auto const& name = slots[slot];
+            for (std::size_t slot = 0; slot < part.batches.size(); ++slot) {
+                auto        batch = std::move(part.batches[slot]);
+                auto const& name = batch.name;
                 auto        found = material_indices_.find(name);
                 if (!name.empty() && found == material_indices_.end()) {
                     throw std::invalid_argument("OBJ usemtl references an undefined material: " + name);
@@ -1037,6 +1133,7 @@ private:
                 auto [surface, fresh] = surfaces.try_emplace(name);
                 if (fresh) {
                     prepare_material(material);
+                    release_pixels();
                     surface->second = std::make_shared<SurfaceMaterial const>(material.surface);
                 }
                 auto mesh = std::make_shared<MeshAsset>();
@@ -1046,58 +1143,57 @@ private:
                 mesh->tangent_texcoord = material.surface.normal_texture.image ? material.surface.normal_texture.texcoord : 0;
                 bool                                                     all_uvs = true;
                 std::unordered_map<VertexKey, std::uint32_t, VertexHash> vertices;
-                for (auto const& face : part.faces) {
-                    if (face.material != name) {
-                        continue;
+                mesh->indices.reserve(batch.triangles.size() * 3);
+                for (auto const& face : batch.triangles) {
+                    auto const&               corners = face.corners;
+                    std::array<MeshVertex, 3> values{};
+                    for (std::size_t i = 0; i < 3; ++i) {
+                        auto const& item = corners[i];
+                        auto const  n = item.normal != missing_index ? normals_[item.normal]
+                                        : face.smoothing != 0        ? normalized(smooth_.at({item.position, face.smoothing}))
+                                                                     : normalized(face.normal);
+                        values[i].position = packed(reflected(positions_[item.position]));
+                        values[i].normal = packed(reflected(n));
+                        values[i].uv = uv(item, material.transforms.empty() ? UvTransform{} : material.transforms[0]);
+                        values[i].uv1 = uv(item, material.transforms.size() == 2 ? material.transforms[1] : UvTransform{});
+                        all_uvs = all_uvs && item.uv != missing_index;
                     }
-                    for (auto const& triangle : face.triangles) {
-                        // Reflect Z and reverse winding, exactly as the glTF staging path does.
-                        std::array<Corner, 3>     corners{face.corners[triangle[0]], face.corners[triangle[2]], face.corners[triangle[1]]};
-                        std::array<MeshVertex, 3> values{};
-                        for (std::size_t i = 0; i < 3; ++i) {
-                            auto const& item = corners[i];
-                            auto const  n = item.normal != missing_index ? normals_[item.normal]
-                                            : face.smoothing != 0        ? normalized(smooth.at({item.position, face.smoothing}))
-                                                                         : normalized(face.normal);
-                            values[i].position = packed(reflected(positions_[item.position]));
-                            values[i].normal = packed(reflected(n));
-                            values[i].uv = uv(item, material.transforms.empty() ? UvTransform{} : material.transforms[0]);
-                            values[i].uv1 = uv(item, material.transforms.size() == 2 ? material.transforms[1] : UvTransform{});
-                            all_uvs = all_uvs && item.uv != missing_index;
-                        }
-                        auto const a = mesh->tangent_texcoord == 0 ? values[0].uv : values[0].uv1;
-                        auto const b = mesh->tangent_texcoord == 0 ? values[1].uv : values[1].uv1;
-                        auto const c = mesh->tangent_texcoord == 0 ? values[2].uv : values[2].uv1;
-                        auto const du1 = double(b.x) - a.x, dv1 = double(b.y) - a.y, du2 = double(c.x) - a.x, dv2 = double(c.y) - a.y;
-                        auto const determinant = du1 * dv2 - dv1 * du2;
-                        auto const e1 = unpacked(values[1].position) - unpacked(values[0].position);
-                        auto const e2 = unpacked(values[2].position) - unpacked(values[0].position);
-                        if (!(length(cross(e1, e2)) > 0)) {
-                            throw std::invalid_argument("An OBJ triangle collapses at native float vertex precision.");
-                        }
-                        for (std::size_t i = 0; i < 3; ++i) {
-                            auto const&     item = corners[i];
-                            VertexKey const key{item.position,
-                                                item.uv,
-                                                item.normal,
-                                                item.normal == missing_index ? face.smoothing : 0,
-                                                item.normal == missing_index && face.smoothing == 0 ? face.identity : 0,
-                                                determinant < 0};
-                            auto const [entry, inserted] = vertices.try_emplace(key, static_cast<std::uint32_t>(mesh->vertices.size()));
-                            if (inserted) {
-                                mesh->vertices.push_back(values[i]);
+                    auto const a = mesh->tangent_texcoord == 0 ? values[0].uv : values[0].uv1;
+                    auto const b = mesh->tangent_texcoord == 0 ? values[1].uv : values[1].uv1;
+                    auto const c = mesh->tangent_texcoord == 0 ? values[2].uv : values[2].uv1;
+                    auto const du1 = double(b.x) - a.x, dv1 = double(b.y) - a.y, du2 = double(c.x) - a.x, dv2 = double(c.y) - a.y;
+                    auto const determinant = du1 * dv2 - dv1 * du2;
+                    for (std::size_t i = 0; i < 3; ++i) {
+                        auto const&     item = corners[i];
+                        VertexKey const key{item.position,
+                                            item.uv,
+                                            item.normal,
+                                            item.normal == missing_index ? face.smoothing : 0,
+                                            item.normal == missing_index && face.smoothing == 0 ? face.identity : 0,
+                                            determinant < 0};
+                        auto const [entry, inserted] = vertices.try_emplace(key, static_cast<std::uint32_t>(mesh->vertices.size()));
+                        if (inserted) {
+                            if (mesh->vertices.size() >= max_vertices - geometry_vertices_) {
+                                throw std::invalid_argument("OBJ vertex stream exceeds the import limit.");
                             }
-                            auto const vertex = entry->second;
-                            mesh->indices.push_back(vertex);
+                            mesh->vertices.push_back(values[i]);
                         }
+                        auto const vertex = entry->second;
+                        mesh->indices.push_back(vertex);
                     }
                 }
+                decltype(batch.triangles){}.swap(batch.triangles);
                 if (!all_uvs && !material.transforms.empty()) {
                     throw std::invalid_argument("A textured OBJ material is used by a face corner without texture coordinates: " +
                                                 material.name);
                 }
                 mesh->texcoord_mask = all_uvs ? static_cast<std::uint8_t>(material.transforms.size() == 2 ? 3 : 1) : 0;
+                decltype(vertices){}.swap(vertices);
                 generate_tangents(*mesh);
+                if (mesh->vertices.size() > max_vertices - geometry_vertices_) {
+                    throw std::invalid_argument("OBJ tangent splitting exceeds the vertex limit.");
+                }
+                geometry_vertices_ += mesh->vertices.size();
                 mesh->min = mesh->max = mesh->vertices.front().position;
                 for (std::size_t i = 0; i < mesh->vertices.size(); ++i) {
                     auto&      vertex = mesh->vertices[i];
@@ -1110,20 +1206,23 @@ private:
                 result_.meshes.push_back(std::move(mesh));
                 result_.material_sources.push_back(
                     {.name = material.name, .key = name.empty() ? "default" : "name:" + name, .surface = surface->second});
-                result_.instances.push_back(
-                    {.name = slots.size() == 1 ? part.name : part.name + " / " + material.name, .mesh = primitive, .transform = identity});
+                result_.instances.push_back({.name = part.batches.size() == 1 ? part.name : part.name + " / " + material.name,
+                                             .mesh = primitive,
+                                             .transform = identity});
             }
             result_.mesh_sources.push_back(std::move(source));
             result_.nodes.push_back({.name = part.name, .parent = {}, .mesh = part_index, .transform = identity});
         }
     }
 
-    Path                                         file_;
-    ModelSourceFile const&                       observer_;
-    ModelSource                                  result_;
-    std::size_t                                  read_bytes_ = 0, decoded_image_bytes_ = 0, triangle_vertices_ = 0, face_count_ = 0;
-    std::vector<Vec3>                            positions_, normals_;
-    std::vector<Vec2>                            uvs_;
+    std::unordered_map<SmoothKey, Vec3, SmoothHash> smooth_;
+    std::size_t                                     zero_area_ = 0, collapsed_ = 0, projected_polygons_ = 0;
+    Path                                            file_;
+    ModelSourceFile const&                          observer_;
+    ModelSource                                     result_;
+    std::size_t                                  decoded_image_bytes_ = 0, triangle_vertices_ = 0, geometry_vertices_ = 0, face_count_ = 0;
+    platform::ScratchVector<Vec3>                positions_, normals_;
+    platform::ScratchVector<Vec2>                uvs_;
     std::vector<Part>                            parts_;
     std::optional<std::size_t>                   active_part_;
     std::string                                  object_name_, group_name_, material_name_;

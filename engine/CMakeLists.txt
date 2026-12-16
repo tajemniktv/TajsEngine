@@ -131,6 +131,7 @@ add_library(tajs_engine STATIC
         graphics/shaders/fsr_api.cpp
         graphics/synchronization/fence.cpp
         platform/atomic_file.cpp
+        platform/mapped_file.cpp
         platform/clipboard.cpp
         platform/hdr_image.cpp
         platform/heightmap_image.cpp

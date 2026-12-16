@@ -664,3 +664,27 @@ TEST(AssetsGltfImport, Contracts) {
     write(directory / L"unsupported.gltf", unsupported);
     check_rejected(directory / L"unsupported.gltf", "Required glTF extension is unsupported");
 }
+
+TEST(AssetsGltfImport, FileBackedImagesSurviveSourceReplacement) {
+    tajs::test::TestDirectory temp;
+    auto const                directory = std::filesystem::path(temp.path());
+    std::filesystem::create_directories(directory);
+    auto const image = directory / "image.png";
+    auto const scene = directory / "scene.gltf";
+    auto const geometry = geometry_bytes();
+    write(directory / "geometry.bin", geometry);
+    auto const json = make_json(R"({"uri":"image.png"})", R"({"uri":"geometry.bin","byteLength":96})");
+    write(scene, json);
+    Bytes original(png.begin(), png.end());
+    original.resize((4U << 20) + 73U, 0x5a);
+    write(image, original);
+    auto const  asset = tajs::assets::load_gltf(scene);
+    auto const& stored = asset.images.at(0).image;
+    ASSERT_TRUE(stored);
+    EXPECT_TRUE(stored->encoded.empty());
+    write(image, png);
+    std::filesystem::remove(scene);
+    std::filesystem::remove(directory / "geometry.bin");
+    EXPECT_TRUE(std::ranges::equal(stored->bytes(), original));
+    EXPECT_EQ(tajs::assets::hash_asset_bytes(stored->bytes()), "16e6873da3dc4d84e02e8b3c919fd29d23b5274743315f442be44f2b72a133a9");
+}

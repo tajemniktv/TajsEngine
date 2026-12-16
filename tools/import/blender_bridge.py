@@ -199,6 +199,12 @@ def collect_dependencies(args, manifest, report):
                 image.filepath = path
                 image.reload()
                 unique_diagnostic(report, f"Resolved missing Blender image '{plain_path(actual)}' from '{path}'.")
+        # Blender's exporter groups images by their literal path. Resolve the
+        # first import just like a managed reimport, including shared images.
+        if not manifest and actual.is_file():
+            path = plain_path(actual.resolve())
+            image.filepath = path
+            image.reload()
         if not add(path, "image", key):
             missing.add(image)
     # Fonts and simulation caches affect evaluated geometry. Include them in the
@@ -390,14 +396,14 @@ def evaluated_scene(args, manifest, report):
     return source_scene, destination
 
 
-def clip_seconds(data, chunks, clip):
+def clip_seconds(data, source, binary_offset, binary_size, clip):
     animations = data.get("animations", [])
-    if len(animations) != 1 or not animations[0].get("channels") or len(chunks) != 2 or chunks[1][0] != 0x004E4942:
+    if len(animations) != 1 or not animations[0].get("channels") or not binary_size:
         raise ValueError("Blender exporter did not preserve the evaluated scene clip.")
     animation = animations[0]
     if any(channel["target"]["path"] not in {"translation", "rotation", "scale"} for channel in animation["channels"]):
         raise ValueError("Unexpected non-transform data in evaluated Blender animation.")
-    binary = bytearray(chunks[1][1])
+    grids = bytearray()
     for index in sorted({sampler["input"] for sampler in animation["samplers"]}):
         accessor = data["accessors"][index]
         view = data["bufferViews"][accessor["bufferView"]]
@@ -405,37 +411,53 @@ def clip_seconds(data, chunks, clip):
                 view.get("byteStride", 4) != 4 or view["buffer"] != 0):
             raise ValueError("Unexpected Blender animation time encoding.")
         offset = view.get("byteOffset", 0) + accessor.get("byteOffset", 0)
-        frames = struct.unpack_from(f"<{accessor['count']}f", binary, offset)
+        count = accessor["count"]
+        if (count < 1 or count > clip["end"] - clip["start"] + 1 or offset < 0 or offset % 4 or
+                offset + count * 4 > binary_size or accessor.get("byteOffset", 0) + count * 4 > view["byteLength"]):
+            raise ValueError("Invalid Blender animation time range.")
+        source.seek(binary_offset + offset)
+        frames = struct.unpack(f"<{count}f", source.read(count * 4))
         if frames[0] != 0 or frames[-1] != clip["end"] - clip["start"]:
             raise ValueError("Blender exporter changed the evaluated clip range.")
         seconds = [frame / clip["fps"] for frame in frames]
         # A GLB exporter can share a byte range between accessors. Keep
         # original animation outputs untouched when replacing the time grid.
         accessor.update(bufferView=len(data["bufferViews"]), byteOffset=0, min=[seconds[0]], max=[seconds[-1]])
-        data["bufferViews"].append({"buffer": 0, "byteOffset": len(binary), "byteLength": len(seconds) * 4})
-        binary.extend(struct.pack(f"<{len(seconds)}f", *seconds))
-    data["buffers"][0]["byteLength"] = len(binary)
-    chunks[1] = (chunks[1][0], bytes(binary))
+        data["bufferViews"].append({"buffer": 0, "byteOffset": binary_size + len(grids), "byteLength": len(seconds) * 4})
+        grids.extend(struct.pack(f"<{len(seconds)}f", *seconds))
+    data["buffers"][0]["byteLength"] = binary_size + len(grids)
+    return grids
 
 
 def stabilize_glb(path, report):
     """Remove temporary Blender copy suffixes and retain authored visibility."""
-    source = path.read_bytes()
-    magic, version, length = struct.unpack_from("<III", source)
-    if magic != 0x46546C67 or version != 2 or length != len(source):
+    temporary = path.with_suffix(".rewrite")
+    try:
+        with path.open("rb") as source, temporary.open("xb") as target:
+            rewrite_glb(source, target, report)
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def rewrite_glb(source, target, report):
+    magic, version, length, size, kind = struct.unpack("<5I", source.read(20))
+    if magic != 0x46546C67 or version != 2 or length != os.fstat(source.fileno()).st_size:
         raise ValueError("Blender exporter produced an invalid GLB header.")
-    chunks = []
-    cursor = 12
-    while cursor < len(source):
-        size, kind = struct.unpack_from("<II", source, cursor)
-        cursor += 8
-        chunks.append((kind, source[cursor:cursor + size]))
-        cursor += size
-    if not chunks or chunks[0][0] != 0x4E4F534A:
-        raise ValueError("Blender exporter omitted the GLB JSON chunk.")
-    data = json.loads(chunks[0][1])
+    if kind != 0x4E4F534A or size % 4 or size > min(length - 20, 256 << 20):
+        raise ValueError("Invalid or oversized Blender GLB JSON chunk.")
+    data = json.loads(source.read(size))
+    binary_size = 0
+    binary_offset = source.tell()
+    has_binary = binary_offset != length
+    if has_binary:
+        binary_size, kind = struct.unpack("<II", source.read(8))
+        binary_offset = source.tell()
+        if kind != 0x004E4942 or binary_size % 4 or binary_offset + binary_size != length:
+            raise ValueError("Invalid Blender GLB binary chunk.")
+    grids = b""
     if "clip" in report:
-        clip_seconds(data, chunks, report["clip"])
+        grids = clip_seconds(data, source, binary_offset, binary_size, report["clip"])
         data["animations"][0]["name"] = report["scene"]
     hidden = False
     for category in ("nodes", "meshes"):
@@ -450,9 +472,22 @@ def stabilize_glb(path, report):
         data.setdefault("extensionsUsed", []).append("KHR_node_visibility")
     encoded = json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     encoded += b" " * ((-len(encoded)) % 4)
-    chunks[0] = (0x4E4F534A, encoded)
-    body = b"".join(struct.pack("<II", len(payload), kind) + payload for kind, payload in chunks)
-    path.write_bytes(struct.pack("<III", magic, version, len(body) + 12) + body)
+    total = 20 + len(encoded) + (8 if has_binary else 0) + binary_size + len(grids)
+    if total > 0xFFFFFFFF:
+        raise ValueError("Evaluated Blender scene exceeds the GLB 32-bit file size limit.")
+    target.write(struct.pack("<5I", magic, version, total, len(encoded), 0x4E4F534A))
+    target.write(encoded)
+    if has_binary:
+        target.write(struct.pack("<II", binary_size + len(grids), 0x004E4942))
+        source.seek(binary_offset)
+        remaining = binary_size
+        while remaining:
+            block = source.read(min(remaining, 4 << 20))
+            if not block:
+                raise ValueError("Truncated Blender GLB binary chunk.")
+            target.write(block)
+            remaining -= len(block)
+        target.write(grids)
 
 
 def write_hdr(path, width, height, pixels):

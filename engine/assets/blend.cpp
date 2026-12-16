@@ -60,7 +60,7 @@ Bytes read(fs::path const& file, std::size_t maximum = maximum_payload) {
 void write(fs::path const& file, std::span<std::uint8_t const> bytes) {
     fs::create_directories(file.parent_path());
     std::ofstream output(file, std::ios::binary | std::ios::trunc);
-    output.write(reinterpret_cast<char const*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+    platform::write_blocks(output, bytes);
     output.close();
     if (!output)
         throw std::runtime_error("Could not stage Blender source: " + path_text(file));
@@ -188,8 +188,9 @@ fs::path find_blender_executable() {
 ModelSource load_blend(fs::path const& input, ModelSourceFile const& observe, bool, ModelImportOptions options,
                        BlendSourceDependency const& dependency, ModelSourceFile const& generated) {
     TAJS_PROFILE_SCOPE_CATEGORY("Asset.Import.Blender", tajs::diagnostics::Category::Asset);
-    auto const source = fs::weakly_canonical(fs::absolute(input));
-    auto const original = read(source);
+    auto const                 source = fs::weakly_canonical(fs::absolute(input));
+    platform::MappedFile const document(source);
+    auto const                 original = document.bytes();
     if (original.size() < 12)
         throw std::invalid_argument("Blender source is too short to contain a .blend document.");
     TemporaryDirectory           temporary;
@@ -211,11 +212,6 @@ ModelSource load_blend(fs::path const& input, ModelSourceFile const& observe, bo
         // in our private short directory; persistent provenance stays original.
         evaluation_source = temporary.path() / L"source" / L"source.blend";
         evaluation_manifest = manifest_path(evaluation_source);
-        std::size_t consumed = original.size();
-        if (manifest_bytes.size() > maximum_payload - consumed) {
-            throw std::invalid_argument("Managed Blender source exceeds the one-gibibyte import budget.");
-        }
-        consumed += manifest_bytes.size();
         for (auto const& entry : metadata.at("dependencies")) {
             auto const snapshot = snapshot_path(entry.at("snapshot"));
             if (snapshot == evaluation_source.filename() || snapshot == evaluation_manifest.filename()) {
@@ -224,8 +220,8 @@ ModelSource load_blend(fs::path const& input, ModelSourceFile const& observe, bo
             staged_dependencies.emplace(snapshot, source.parent_path() / snapshot);
         }
         for (auto const& [snapshot, original_path] : staged_dependencies) {
-            auto const bytes = read(original_path, maximum_payload - consumed);
-            consumed += bytes.size();
+            platform::MappedFile const file(original_path);
+            auto const                 bytes = file.bytes();
             write(evaluation_source.parent_path() / snapshot, bytes);
         }
         write(evaluation_source, original);
@@ -279,8 +275,8 @@ ModelSource load_blend(fs::path const& input, ModelSourceFile const& observe, bo
         if (!matches(manifest, manifest_bytes))
             throw std::runtime_error("Managed Blender source manifest changed during scene evaluation; retry the import.");
         for (auto const& [snapshot, original_path] : staged_dependencies) {
-            auto const staged = read(evaluation_source.parent_path() / snapshot);
-            if (!matches(original_path, staged)) {
+            platform::MappedFile const staged(evaluation_source.parent_path() / snapshot);
+            if (!matches(original_path, staged.bytes())) {
                 throw std::runtime_error("Managed Blender dependency changed during scene evaluation; retry the import: " +
                                          path_text(original_path));
             }
@@ -293,7 +289,6 @@ ModelSource load_blend(fs::path const& input, ModelSourceFile const& observe, bo
         result.diagnostics.push_back(message.get<std::string>());
     if (observe)
         observe(source.filename(), original);
-    std::size_t                  consumed = original.size();
     std::map<fs::path, fs::path> targets;
     for (auto const& entry : report.at("dependencies")) {
         auto const snapshot = snapshot_path(entry.at("snapshot"));
@@ -318,12 +313,12 @@ ModelSource load_blend(fs::path const& input, ModelSourceFile const& observe, bo
                 throw std::invalid_argument("Blender dependencies collide in the managed source snapshot.");
             continue;
         }
-        auto const bytes = read(actual, maximum_payload - consumed);
+        platform::MappedFile const file(actual);
+        auto const                 bytes = file.bytes();
         if (staged_dependencies.contains(snapshot) && !matches(evaluation_source.parent_path() / snapshot, bytes)) {
             throw std::runtime_error("Managed Blender dependency changed while the evaluated scene was importing; retry the import: " +
                                      path_text(actual));
         }
-        consumed += bytes.size();
         if (dependency)
             dependency(snapshot, actual, bytes);
         else if (observe)
@@ -357,8 +352,7 @@ ModelSource load_blend(fs::path const& input, ModelSourceFile const& observe, bo
                                 .transform = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1},
                                 .environment = index});
     }
-    if (read(source) != original)
-        throw std::runtime_error("Blender source changed while the evaluated scene was importing; retry the import.");
+    // The document handle denies writes and replacement throughout evaluation.
     if (!manifest_bytes.empty() && !matches(manifest, manifest_bytes)) {
         throw std::runtime_error("Managed Blender source manifest changed while the evaluated scene was importing; retry the import.");
     }

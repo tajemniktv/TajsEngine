@@ -1,18 +1,33 @@
 #pragma once
 
+#include "engine/platform/mapped_file.h"
 #include <DirectXMath.h>
 
 #include <cstdint>
 #include <array>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <vector>
 
 namespace tajs::assets {
 struct DensityField;
 class AbsorptionSpectrum;
 struct ImageAsset {
+    // Writers can construct small images inline. Readers use bytes() for both
+    // owned and immutable file-backed payloads.
     std::vector<std::uint8_t> encoded;
+    platform::MappedFile      backing{};
+    std::span<std::uint8_t const> bytes() const { return encoded.empty() ? backing.bytes() : std::span<std::uint8_t const>(encoded); }
+    static ImageAsset imported(std::span<std::uint8_t const> data) {
+        if (data.size() > UINT32_MAX) {
+            throw std::length_error("Image exceeds the native catalog's 32-bit object size.");
+        }
+        if (data.size() >= 256U * 1024U) {
+            return {.encoded = {}, .backing = platform::MappedFile::snapshot(data)};
+        }
+        return {{data.begin(), data.end()}};
+    }
 };
 
 enum class TextureAddress { Repeat, Clamp, Mirror };

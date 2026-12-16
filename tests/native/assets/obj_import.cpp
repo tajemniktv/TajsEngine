@@ -191,6 +191,10 @@ void malformed(Path const& directory) {
     rejected(directory, std::string(points) + "f 1/1 2/1 3/1\n", "outside");
     rejected(directory, std::string(points) + "f 1// 2 3\n", "v//vn");
     rejected(directory, std::string(points) + "f 1 1 3\n", "zero area");
+    write(directory / "mixed.obj", std::string(points) + "f 1 1 3\nf 1 1 2 2\nf 1 2 3\n");
+    auto const mixed = assets::load_obj(directory / "mixed.obj");
+    require(mixed.meshes.size() == 1 && mixed.meshes.front()->indices.size() == 3 && !mixed.diagnostics.empty(),
+            "Skip zero-area triangles with a diagnostic while preserving the valid faces.");
     rejected(directory, "v nan 0 0\n", "finite");
     rejected(directory, "v 1e100 0 0\n", "representable");
     rejected(directory, "v 1 2 3 0.5\n", "rational");
@@ -201,6 +205,9 @@ void malformed(Path const& directory) {
     rejected(directory, "mtllib C:/not-a-relative-file.mtl\n", "local relative");
     rejected(directory, "v 0 0 0\nv 2 2 0\nv 0 2 0\nv 2 0 0\nf 1 2 3 4\n", "self-intersects");
     rejected(directory, "v 0 0 0\nv 1 0 0\nv 1 1 1\nv 0 1 0\nf 1 2 3 4\n", "nonplanar");
+    write(directory / "rounded.obj", "v 0 0 0\nv 1 0 0\nv 1 1 0.0001\nv 0 1 0\nvn 0 0 1\nf 1//1 2//1 3//1 4//1\n");
+    auto const rounded = assets::load_obj(directory / "rounded.obj");
+    require(rounded.meshes.front()->indices.size() == 6 && !rounded.diagnostics.empty(), "Preserve rounded quads with explicit normals.");
     rejected(directory, std::string(points) + "l 1 2\n", "lines, points");
     rejected(directory, std::string(points) + "mystery 1\nf 1 2 3\n", "Unsupported OBJ");
     rejected(directory, std::string(points) + "s -1\nf 1 2 3\n", "smoothing group");

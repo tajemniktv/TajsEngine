@@ -185,12 +185,26 @@ std::string digest(std::span<std::uint8_t const> bytes) {
     };
     static Algorithm const        sha256;
     std::array<std::uint8_t, 32U> hash{};
-    if (bytes.size() > (std::numeric_limits<ULONG>::max)()) {
-        throw std::length_error("Native asset bulk exceeds the supported size.");
+    struct Hash {
+        BCRYPT_HASH_HANDLE handle{};
+        ~Hash() {
+            if (handle) {
+                BCryptDestroyHash(handle);
+            }
+        }
+    } state;
+    if (!sha256.handle || BCryptCreateHash(sha256.handle, &state.handle, nullptr, 0, nullptr, 0, 0) < 0) {
+        throw std::runtime_error("Could not initialize native asset hash.");
     }
-    if (sha256.handle == nullptr || BCryptHash(sha256.handle, nullptr, 0U, const_cast<PUCHAR>(bytes.data()),
-                                               static_cast<ULONG>(bytes.size()), hash.data(), static_cast<ULONG>(hash.size())) < 0) {
-        throw std::runtime_error("Could not hash native asset bulk.");
+    while (!bytes.empty()) {
+        auto const size = static_cast<ULONG>(std::min<std::size_t>(bytes.size(), 4U << 20));
+        if (BCryptHashData(state.handle, const_cast<PUCHAR>(bytes.data()), size, 0) < 0) {
+            throw std::runtime_error("Could not hash native asset block.");
+        }
+        bytes = bytes.subspan(size);
+    }
+    if (BCryptFinishHash(state.handle, hash.data(), static_cast<ULONG>(hash.size()), 0) < 0) {
+        throw std::runtime_error("Could not finalize native asset hash.");
     }
     std::string result;
     result.reserve(hash.size() * 2U);
@@ -987,12 +1001,12 @@ Json write_payload(AssetPayload const& payload, project::ObjectAccess const& pro
                 if (!asset.image) {
                     throw std::runtime_error("A native texture needs an image.");
                 }
-                auto const extent = platform::texture_image_dimensions(asset.image->encoded);
+                auto const extent = platform::texture_image_dimensions(asset.image->bytes());
                 return {{"color_space", color_spaces.at(static_cast<std::size_t>(asset.color_space))},
                         {"compression", compressions.at(static_cast<std::size_t>(asset.compression))},
                         {"extent", Json::array({extent.width, extent.height})},
                         {"generate_mips", asset.generate_mips},
-                        {"image", publish_bulk(project_root, asset.image->encoded)}};
+                        {"image", publish_bulk(project_root, asset.image->bytes())}};
             } else if constexpr (std::is_same_v<T, EnvironmentTextureAsset>) {
                 return write_environment(asset, project_root);
             } else if constexpr (std::is_same_v<T, SceneAsset>) {

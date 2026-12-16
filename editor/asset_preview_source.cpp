@@ -68,7 +68,7 @@ template <class Sample> platform::RgbaImage fit(unsigned width, unsigned height,
 }
 
 platform::RgbaImage preview_texture(assets::Texture2DAsset const& texture, unsigned extent, bool square) {
-    auto const image = assets::decoded_texture(texture.image->encoded, extent);
+    auto const image = assets::decoded_texture(texture.image->bytes(), extent);
     bool const linear_color =
         texture.color_space == assets::TextureColorSpace::Linear && texture.compression != assets::TextureCompression::BC5;
     return fit(image.width, image.height, extent, square, [&](std::size_t offset, unsigned x, unsigned y) {

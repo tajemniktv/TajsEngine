@@ -980,7 +980,7 @@ AssetEditResult apply_asset_edit(assets::AssetDatabase& database, AssetEdit cons
                     throw std::invalid_argument("Expected none, bc1, bc3, bc5, or bc7.");
                 }
                 if (texture.compression != None) {
-                    if (auto const [width, height] = platform::texture_image_dimensions(texture.image->encoded);
+                    if (auto const [width, height] = platform::texture_image_dimensions(texture.image->bytes());
                         width % 4U != 0U || height % 4U != 0U) {
                         throw std::invalid_argument("Block compression needs width and height divisible by four.");
                     }

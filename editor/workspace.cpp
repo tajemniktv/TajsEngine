@@ -606,7 +606,7 @@ void Workspace::State::build_terrain_toolbar(Item& root, SceneDocumentViewState&
                                                   throw std::invalid_argument("Choose a texture with image data.");
                                               }
                                               level.terrain_brush.mask = std::make_shared<core::RgbaImage>(
-                                                  assets::decoded_texture(texture->image->encoded, 1024U));
+                                                  assets::decoded_texture(texture->image->bytes(), 1024U));
                                               level.terrain_brush_texture = id;
                                           } catch (std::exception const& error) {
                                               status = wide(error.what());

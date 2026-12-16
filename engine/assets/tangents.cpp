@@ -1,4 +1,5 @@
 #include "engine/assets/mesh_asset.h"
+#include "engine/platform/import_scratch.h"
 #include <mikktspace.h>
 #include <numeric>
 #include <stdexcept>
@@ -6,8 +7,8 @@
 namespace tajs::assets {
 namespace {
 struct Corners {
-    MeshAsset const&               mesh;
-    std::vector<DirectX::XMFLOAT4> frames;
+    MeshAsset const&                           mesh;
+    platform::ScratchVector<DirectX::XMFLOAT4> frames;
     static Corners& data(SMikkTSpaceContext const* ctx) { return *static_cast<Corners*>(ctx->m_pUserData); }
     static MeshVertex const& vertex(SMikkTSpaceContext const* ctx, int face, int corner) {
         auto const& m = data(ctx).mesh;
@@ -29,7 +30,7 @@ void generate_tangents(MeshAsset& mesh) {
     for (auto index : mesh.indices)
         if (index >= mesh.vertices.size())
             throw std::invalid_argument("Invalid tangent index");
-    Corners              input{mesh, std::vector<XMFLOAT4>(mesh.indices.size())};
+    Corners              input{mesh, platform::ScratchVector<XMFLOAT4>(mesh.indices.size())};
     SMikkTSpaceInterface api{};
     api.m_getNumFaces = [](auto ctx) { return static_cast<int>(Corners::data(ctx).frames.size() / 3); };
     api.m_getNumVerticesOfFace = [](auto, int) { return 3; };

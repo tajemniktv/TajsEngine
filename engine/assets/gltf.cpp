@@ -1,4 +1,5 @@
 #include "engine/core/diagnostics/diagnostics.h"
+#include "engine/platform/import_scratch.h"
 #include "engine/assets/gltf.h"
 #include "engine/assets/gltf_codecs.h"
 #include "engine/assets/material_edit.h"
@@ -42,23 +43,6 @@ constexpr std::size_t max_indices = max_payload_bytes / sizeof(std::uint32_t);
 std::string utf8_path(std::filesystem::path const& path) {
     auto const value = path.u8string();
     return {reinterpret_cast<char const*>(value.data()), value.size()};
-}
-
-Bytes read_bytes(std::filesystem::path const& path, std::size_t const limit) {
-    std::ifstream input(path, std::ios::binary | std::ios::ate);
-    if (input.fail()) {
-        throw std::runtime_error("Could not open glTF source or a referenced local file: " + utf8_path(path));
-    }
-    auto const size = input.tellg();
-    if (size < 0 || static_cast<std::uint64_t>(size) > limit) {
-        throw std::runtime_error("A glTF file exceeds the importer payload limit.");
-    }
-    Bytes bytes(static_cast<std::size_t>(size));
-    if (input.seekg(0).fail() || input.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(bytes.size())).fail() ||
-        input.peek() != std::char_traits<char>::eof() || input.bad()) {
-        throw std::runtime_error("Could not read glTF source or a referenced local file.");
-    }
-    return bytes;
 }
 
 int hex_digit(char const digit) {
@@ -207,30 +191,45 @@ public:
     explicit SourcePayload(std::filesystem::path directory, GltfSourceFile const& observe, ModelImportOptions options)
         : directory_(std::move(directory)), observe_(observe), options_(options) {}
 
-    Bytes read(char const* value, bool image_dependency = false) {
+    std::span<std::uint8_t const> buffer(char const* value) {
         auto const uri = decoded_json_string(value);
         if (uri.starts_with("data:")) {
-            auto bytes = decode_data_uri(uri, remaining_);
-            remaining_ -= bytes.size();
-            return bytes;
+            inline_buffers_.push_back(decode_data_uri(uri, max_payload_bytes));
+            return inline_buffers_.back();
         }
-        auto const path = relative_uri_path(uri);
-        if (image_dependency && !std::filesystem::is_regular_file(directory_ / path)) {
-            throw MissingTextureDependency("glTF image dependency is missing: " + utf8_path(path));
-        }
-        auto bytes = read_bytes(directory_ / path, remaining_);
-        if (observe_) {
-            auto const name = path.lexically_normal();
-            observe_(name, bytes);
-            static_cast<void>(observed_.insert(name));
-        }
-        remaining_ -= bytes.size();
-        return bytes;
+        mappings_.push_back(external(uri, false));
+        return mappings_.back().bytes();
     }
 
-    std::optional<Bytes> read_image(char const* value) {
+    platform::MappedFile external(std::string const& uri, bool image) {
+        auto const path = relative_uri_path(uri);
+        if (image && !std::filesystem::is_regular_file(directory_ / path)) {
+            throw MissingTextureDependency("glTF image dependency is missing: " + utf8_path(path));
+        }
+        platform::MappedFile file(directory_ / path);
+        if (observe_) {
+            auto const name = path.lexically_normal();
+            observe_(name, file.bytes());
+            observed_.insert(name);
+        }
+        return file;
+    }
+
+    ImageAsset image_data(char const* value) {
+        auto const uri = decoded_json_string(value);
+        if (uri.starts_with("data:")) {
+            return ImageAsset::imported(decode_data_uri(uri, max_payload_bytes));
+        }
+        return ImageAsset::imported(external(uri, true).bytes());
+    }
+
+    std::optional<ImageAsset> read_image(char const* value, bool unused = false) {
         try {
-            return read(value, true);
+            if (unused) {
+                static_cast<void>(external(decoded_json_string(value), true));
+                return std::nullopt;
+            }
+            return image_data(value);
         } catch (MissingTextureDependency const& error) {
             if (!options_.allow_missing_textures) {
                 throw;
@@ -246,21 +245,13 @@ public:
 
     std::vector<std::string> const& diagnostics() const { return diagnostics_; }
 
-    Bytes copy(std::uint8_t const* data, std::size_t const size) {
-        if (size > remaining_) {
-            throw std::runtime_error("Embedded glTF images exceed the importer payload limit.");
-        }
-        remaining_ -= size;
-        return {data, data + size};
-    }
-
     void include_external(char const* value) {
         auto const uri = decoded_json_string(value);
         if (!observe_ || uri.empty() || uri.starts_with("data:")) {
             return;
         }
         if (auto const path = relative_uri_path(uri).lexically_normal(); !observed_.contains(path)) {
-            static_cast<void>(read_image(value));
+            static_cast<void>(read_image(value, true));
         }
     }
 
@@ -268,24 +259,24 @@ private:
     std::filesystem::path                     directory_;
     GltfSourceFile const&                     observe_;
     std::unordered_set<std::filesystem::path> observed_;
-    std::size_t                               remaining_ = max_payload_bytes;
+    std::vector<platform::MappedFile>         mappings_;
+    std::vector<Bytes>                        inline_buffers_;
     ModelImportOptions                        options_;
     std::vector<std::string>                  diagnostics_;
 };
 
-void load_buffers(cgltf_data& data, SourcePayload& payload, std::vector<Bytes>& buffers) {
-    buffers.resize(data.buffers_count);
+void load_buffers(cgltf_data& data, SourcePayload& payload) {
     for (std::size_t index = 0U; index < data.buffers_count; ++index) {
         auto& buffer = data.buffers[index];
         if (buffer.size == 0U) {
             throw std::runtime_error("A glTF buffer has zero length.");
         }
         if (buffer.uri != nullptr) {
-            buffers[index] = payload.read(buffer.uri);
-            if (buffers[index].size() < buffer.size) {
+            auto const bytes = payload.buffer(buffer.uri);
+            if (bytes.size() < buffer.size) {
                 throw std::runtime_error("A glTF buffer is shorter than declared.");
             }
-            buffer.data = buffers[index].data();
+            buffer.data = const_cast<std::uint8_t*>(bytes.data());
         } else if (gltf_compression_fallback(buffer)) {
             // Meshopt's virtual fallback buffer is populated per buffer view by the decoder.
             buffer.data = nullptr;
@@ -374,13 +365,14 @@ std::vector<std::uint32_t> read_indices(cgltf_accessor const& accessor) {
     return indices;
 }
 
-std::vector<float> read_attribute(cgltf_accessor const& accessor, cgltf_type type, std::size_t count) {
+template <class Values = platform::ScratchVector<float>>
+Values read_attribute(cgltf_accessor const& accessor, cgltf_type type, std::size_t count) {
     if (accessor.type != type || accessor.count != count) {
         throw std::runtime_error("A glTF vertex attribute has an unexpected type or count.");
     }
-    auto const         components = cgltf_num_components(type);
-    std::vector<float> values(count * components);
-    auto               base = accessor;
+    auto const components = cgltf_num_components(type);
+    Values     values(count * components);
+    auto       base = accessor;
     base.is_sparse = 0;
     if (cgltf_accessor_unpack_floats(&base, values.data(), values.size()) != values.size()) {
         throw std::runtime_error("Could not decode a glTF vertex attribute.");
@@ -691,20 +683,23 @@ private:
                     missing_images_[index] = true;
                     return {};
                 }
-                value->encoded = std::move(*encoded);
+                *value = std::move(*encoded);
             } else if (source.uri == nullptr && source.buffer_view != nullptr && source.buffer_view->size != 0U) {
-                value->encoded = payload_.copy(cgltf_buffer_view_data(source.buffer_view), source.buffer_view->size);
+                if (source.buffer_view->size > max_payload_bytes) {
+                    throw std::runtime_error("Embedded glTF image exceeds the per-image limit.");
+                }
+                *value = ImageAsset::imported({cgltf_buffer_view_data(source.buffer_view), source.buffer_view->size});
             } else {
                 throw std::runtime_error("A glTF image needs a URI or an embedded buffer view.");
             }
             constexpr std::array<std::uint8_t, 8U> png{0x89U, 0x50U, 0x4eU, 0x47U, 0x0dU, 0x0aU, 0x1aU, 0x0aU};
             constexpr std::array<std::uint8_t, 3U> jpeg{0xffU, 0xd8U, 0xffU};
             auto const                             is_png =
-                value->encoded.size() >= png.size() && std::ranges::equal(png, value->encoded | std::views::take(png.size()));
+                value->bytes().size() >= png.size() && std::ranges::equal(png, value->bytes() | std::views::take(png.size()));
             auto const is_jpeg =
-                value->encoded.size() >= jpeg.size() && std::ranges::equal(jpeg, value->encoded | std::views::take(jpeg.size()));
-            auto const is_ktx2 = platform::is_ktx2_image(value->encoded);
-            auto const is_webp = platform::is_webp_image(value->encoded);
+                value->bytes().size() >= jpeg.size() && std::ranges::equal(jpeg, value->bytes() | std::views::take(jpeg.size()));
+            auto const is_ktx2 = platform::is_ktx2_image(value->bytes());
+            auto const is_webp = platform::is_webp_image(value->bytes());
             if (std::string_view const mime = source.mime_type != nullptr ? source.mime_type : "";
                 (!is_png && !is_jpeg && !is_ktx2 && !is_webp) ||
                 (!mime.empty() && !((is_png && mime == "image/png") || (is_jpeg && mime == "image/jpeg") ||
@@ -845,7 +840,7 @@ void read_deformation(cgltf_primitive const& primitive, MeshAsset& mesh, bool co
             throw std::runtime_error("glTF skin influences exceed the geometry budget.");
         }
         struct Set {
-            std::vector<float> joints, weights;
+            platform::ScratchVector<float> joints, weights;
         };
         std::vector<Set> sets;
         for (auto const index : joint_sets) {
@@ -1240,12 +1235,14 @@ void read_image_based_environment(cgltf_data const& data, SourcePayload& payload
             if (indices[face] >= data.images_count) {
                 throw std::runtime_error("An environment cube face references a missing image.");
             }
-            auto const& image = data.images[indices[face]];
-            Bytes       encoded;
+            auto const&                   image = data.images[indices[face]];
+            ImageAsset                    face_image;
+            std::span<std::uint8_t const> encoded;
             if (image.uri && !image.buffer_view) {
-                encoded = payload.read(image.uri);
+                face_image = payload.image_data(image.uri);
+                encoded = face_image.bytes();
             } else if (!image.uri && image.buffer_view && image.buffer_view->size != 0) {
-                encoded = payload.copy(cgltf_buffer_view_data(image.buffer_view), image.buffer_view->size);
+                encoded = {cgltf_buffer_view_data(image.buffer_view), image.buffer_view->size};
             } else {
                 throw std::runtime_error("An environment image needs a URI or an embedded buffer view.");
             }
@@ -1382,8 +1379,8 @@ std::vector<XMFLOAT4X4> read_instance_transforms(cgltf_node const& node) {
         attributes.front().data->count > max_vertices) {
         throw std::runtime_error("EXT_mesh_gpu_instancing needs a mesh and a nonempty instance attribute stream.");
     }
-    auto const         count = attributes.front().data->count;
-    std::vector<float> translations, rotations, scales;
+    auto const                     count = attributes.front().data->count;
+    platform::ScratchVector<float> translations, rotations, scales;
     for (auto const& attribute : attributes) {
         if (attribute.data == nullptr || attribute.data->count != count) {
             throw std::runtime_error("EXT_mesh_gpu_instancing attributes have inconsistent counts.");
@@ -1506,7 +1503,7 @@ std::shared_ptr<AnimationSetAsset> read_animation_source(cgltf_data const& data)
             skin.joints.push_back(static_cast<std::uint32_t>(cgltf_node_index(&data, joint)));
         }
         skin.inverse_bind_matrices.resize(source.joints_count);
-        std::vector<float> matrices;
+        platform::ScratchVector<float> matrices;
         if (source.inverse_bind_matrices) {
             if (source.inverse_bind_matrices->component_type != cgltf_component_type_r_32f) {
                 throw std::runtime_error("glTF inverse bind matrices require FLOAT components.");
@@ -1541,8 +1538,8 @@ std::shared_ptr<AnimationSetAsset> read_animation_source(cgltf_data const& data)
             if (sampler.input->component_type != cgltf_component_type_r_32f || sampler.input->normalized != 0) {
                 throw std::runtime_error("glTF animation key times require unnormalized FLOAT values.");
             }
-            track.times = read_attribute(*sampler.input, cgltf_type_scalar, sampler.input->count);
-            track.values = read_attribute(*sampler.output, sampler.output->type, sampler.output->count);
+            track.times = read_attribute<std::vector<float>>(*sampler.input, cgltf_type_scalar, sampler.input->count);
+            track.values = read_attribute<std::vector<float>>(*sampler.output, sampler.output->type, sampler.output->count);
             std::string pointer;
             for (auto const& extension : std::span(channel.extensions, channel.extensions_count)) {
                 if (decoded_json_string(extension.name) == "KHR_animation_pointer") {
@@ -1920,16 +1917,17 @@ GltfAsset read_scene(cgltf_data const& data, MaterialReader& materials, SourcePa
 GltfAsset load_gltf(std::filesystem::path const& path, GltfSourceFile const& observe, bool include_unused_external_images,
                     ModelImportOptions import_options) try {
     TAJS_PROFILE_SCOPE_CATEGORY("Asset.Import.glTF", tajs::diagnostics::Category::Asset);
-    auto const bytes = read_bytes(path, max_payload_bytes);
+    platform::MappedFile const document(path);
+    auto const                 bytes = document.bytes();
     if (observe) {
         observe(path.filename(), bytes);
     }
+    SourcePayload           payload(path.parent_path(), observe, import_options);
     constexpr cgltf_options options{};
     cgltf_data*             parsed = nullptr;
     if (auto const result = cgltf_parse(&options, bytes.data(), bytes.size(), &parsed); result != cgltf_result_success) {
         throw std::runtime_error(parse_error(result));
     }
-    std::vector<Bytes>                                       buffers;
     std::unique_ptr<cgltf_data, decltype(&cgltf_free)> const data(parsed, &cgltf_free);
     if (decoded_json_string(data->asset.version) != "2.0" ||
         (data->asset.min_version != nullptr && decoded_json_string(data->asset.min_version) != "2.0")) {
@@ -1986,8 +1984,7 @@ GltfAsset load_gltf(std::filesystem::path const& path, GltfSourceFile const& obs
         })) {
         core::log(core::LogLevel::Warning, "assets", "glTF IOR zero uses reflection-only compatibility mode for specular transmission.");
     }
-    SourcePayload payload(path.parent_path(), observe, import_options);
-    load_buffers(*data, payload, buffers);
+    load_buffers(*data, payload);
     decode_gltf_buffer_views(*data, max_payload_bytes);
     check_accessors(*data);
     if (auto const result = cgltf_validate(data.get()); result != cgltf_result_success) {

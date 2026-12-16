@@ -24,7 +24,7 @@ struct HeightMap {
 
 HeightMap decode_height(TextureBinding const& binding) {
     HeightMap   result;
-    auto const& bytes = binding.image->encoded;
+    auto const& bytes = binding.image->bytes();
     auto const  extract = [&](auto const& image, auto convert) {
         result.width = image.width;
         result.height = image.height;

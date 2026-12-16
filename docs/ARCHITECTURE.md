@@ -217,6 +217,32 @@ live references, commits the new index, then retires unreferenced packs.
 External versioning or sparse hydration can use immutable object identities
 and a consistent catalog snapshot. Neither Lore nor Git participates in a save.
 
+### Import memory and source lifetimes
+
+The model readers and standalone texture importer use read-only Windows file
+mappings. Source observation hashes the mapped ranges in blocks. Managed
+snapshots verify the digest and write blocks through the atomic file writer.
+The source handle prevents edits during each read. A changed file between
+observation and copying fails verification.
+
+Large encoded images use independent delete-on-close files in the system
+temporary directory. Read `ImageAsset::bytes()` for either storage form.
+The last shared owner releases the file, so an imported draft can outlive
+both its source and Blender's staging directory. FBX and OBJ release decoded
+images after each material. Large parser arrays, glTF attribute scratch
+and tangent frames can also use file-backed storage.
+
+Plan for free space on the temporary drive as well as the project drive.
+Mapped pages contribute to the working set. Geometry, animation, individual
+decodes and the Blender process can still require substantial memory.
+Per-resource limits, including native object sizes, still apply.
+
+OBJ batches triangles by material and preserves polygon smoothing across
+batches. It reports skipped zero-area faces and triangles that collapse at
+native precision. Entirely collapsed models fail. Nonplanar polygons require
+authored corner normals. Warped quads use the diagonal that minimizes the
+angle between the two triangles.
+
 ### Blender interchange
 
 The [Blender bridge](../tools/import/blender_bridge.py) evaluates geometry
@@ -227,6 +253,10 @@ uses the source frame rate including its fractional base. It samples 2–600
 frames and at most 65,536 object poses. Larger ranges and unsupported
 transforms fall back to the snapshot with diagnostics. Skin deformation,
 shape keys, generated instances and animated shader values stay static.
+
+The bridge rewrites GLB metadata and appends corrected clip times while
+copying the binary chunk in blocks. The exporter and rewritten file coexist
+until replacement. GLB total length is a 32-bit field.
 
 For static interchange with Blender, use
 `TajsEngine --open FILE.tscene --export-glb NEW_FILE.glb` or open a

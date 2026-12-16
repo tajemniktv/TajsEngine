@@ -75,7 +75,7 @@ struct Glb {
                                                                                      : 0;
         auto const [image, added] = images.try_emplace({binding.image.get(), conversion}, images.size());
         if (added) {
-            auto pixels = platform::decode_texture_image(binding.image->encoded);
+            auto pixels = platform::decode_texture_image(binding.image->bytes());
             if (conversion) {
                 for (std::size_t i = 0; i < pixels.pixels.size(); ++i) {
                     if (i % 4 == 3) {

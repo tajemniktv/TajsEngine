@@ -52,7 +52,7 @@ public:
         if (opacity > 0.0F && binding.image) {
             auto found = images_.find(binding.image.get());
             if (found == images_.end()) {
-                found = images_.emplace(binding.image.get(), platform::decode_texture_image(binding.image->encoded)).first;
+                found = images_.emplace(binding.image.get(), platform::decode_texture_image(binding.image->bytes())).first;
             }
             opacity *= sample_alpha(found->second, binding, uv);
         }

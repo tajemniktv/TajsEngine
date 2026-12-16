@@ -1820,7 +1820,7 @@ void Workspace::State::build_asset_inspector(Item& root, Box b, DocumentTab cons
                 cache.image_dimensions = std::format(L"{} \u00d7 {}", cache.image_width, cache.image_height);
             } else if (image->image) {
                 try {
-                    auto const dimensions = platform::texture_image_dimensions(image->image->encoded);
+                    auto const dimensions = platform::texture_image_dimensions(image->image->bytes());
                     cache.image_width = dimensions.width;
                     cache.image_height = dimensions.height;
                     cache.image_dimensions = std::format(L"{} \u00d7 {}", dimensions.width, dimensions.height);
@@ -1831,7 +1831,7 @@ void Workspace::State::build_asset_inspector(Item& root, Box b, DocumentTab cons
         }
         readout("asset_inspector.image_dimensions", L"Resolution", cache.image_dimensions);
         readout("asset_inspector.texture_size", L"Encoded size",
-                image->image ? std::to_wstring(image->image->encoded.size()) + L" bytes" : L"No image");
+                image->image ? std::to_wstring(image->image->bytes().size()) + L" bytes" : L"No image");
         auto const texture_setting = [&](std::string const& key, std::wstring label_text, auto names, auto values, unsigned setting,
                                          AssetAction action) {
             label(list, key + ".label", {.x = 4.0F, .y = y, .width = w * .40f - 8.0F, .height = 25.0F}, std::move(label_text));
