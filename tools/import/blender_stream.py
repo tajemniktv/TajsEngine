@@ -170,6 +170,20 @@ class SceneStream:
                 layers = sorted(mesh.uv_layers, key=lambda layer: not layer.active_render)[:2]
                 uv = [column(layer.data, "uv", 2) for layer in layers]
                 names = tuple(layer.name for layer in layers)
+                # Geometry Nodes can leave texture coordinates as named point
+                # vectors instead of face-corner UV layers. Expand point data
+                # through the loop indices, preserving seams on corner data.
+                if not layers:
+                    for attr in mesh.attributes:
+                        if not attr.name.lower().startswith("uv") or attr.domain not in {"POINT", "CORNER"}:
+                            continue
+                        if attr.data_type not in {"FLOAT_VECTOR", "FLOAT2"}:
+                            continue
+                        coords = column(attr.data, "vector", 3 if attr.data_type == "FLOAT_VECTOR" else 2)[:, :2]
+                        uv.append(coords[vertices[:, 0]] if attr.domain == "POINT" else coords)
+                        names += (attr.name,)
+                        if len(uv) == 2:
+                            break
                 for slot in np.unique(slots):
                     subset = triangles[slots == slot]
                     mat = bindings[slot] if 0 <= slot < len(bindings) else None
@@ -201,8 +215,13 @@ class SceneStream:
         if kind == "AREA":
             record.update(width=data.size, height=data.size_y if data.shape in {"RECTANGLE", "ELLIPSE"} else data.size,
                           ellipse=data.shape in {"DISK", "ELLIPSE"})
-            if getattr(data, "spread", math.pi) < math.pi - 1e-5:
-                self.report["diagnostics"].append(f"Area light '{obj.name}' uses a cosine emission profile. Its spread was not imported.")
+            half = min(getattr(data, "spread", math.pi), math.pi) * .5
+            if half < math.radians(.5):
+                half = math.radians(.5)
+                self.report["diagnostics"].append(f"Area light '{obj.name}' uses the minimum supported spread of 1 degree.")
+            # Integrate cos(theta) - sin(theta) / tan(half) over the emission cone.
+            # The engine stores peak candela, while Blender supplies total power.
+            record.update(outer=half, intensity=record["intensity"] / (1 - half / math.tan(half)))
         if kind == "SPOT":
             outer = min(data.spot_size / 2, math.pi / 2)
             record.update(inner=outer * (1 - max(data.spot_blend, 1e-5)), outer=outer)

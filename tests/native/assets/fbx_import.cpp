@@ -294,13 +294,38 @@ void malformed(Path const& directory, std::string const& original) {
     rejected(directory, broken, "Could not parse FBX");
     broken = original;
     replace(broken, "\"\", \"UVMap\"", "\"\", \"MissingUV\"");
-    rejected(directory, broken, "UV set missing");
+    auto const aliased = load(directory, broken);
+    require(material(aliased, "Painted").base_color_texture.image && aliased.meshes[0]->texcoord_mask == 1 &&
+                std::ranges::any_of(aliased.diagnostics, [](auto const& message) { return message.contains("only UV set"); }),
+            "FBX missing named UV references must retain the sole usable mapping and report the substitution.");
+    auto const begin = broken.find("        LayerElementUV: 0 {");
+    broken.erase(begin, broken.find("        LayerElementMaterial: 0 {", begin) - begin);
+    replace(broken, "            LayerElement: { Type: \"LayerElementUV\" TypedIndex: 0 }\n", "");
+    auto const unmapped = load(directory, broken);
+    require(!material(unmapped, "Painted").base_color_texture.image && unmapped.meshes[0]->texcoord_mask == 0 &&
+                std::ranges::any_of(unmapped.diagnostics, [](auto const& message) { return message.contains("Omitted affected texture"); }),
+            "FBX geometry without UVs must keep material factors and omit unusable texture bindings.");
     broken = original;
     replace_all(broken, "Textures/Colors.tga", "Textures/Absent.tga");
     rejected(directory, broken, "dependency is missing");
     broken = original;
     replace(broken, "0,0,0,100,0,0,100,100,0,0,100,0", "0,0,0,0,0,0,100,100,0,0,100,0");
-    rejected(directory, broken, "collapses");
+    auto const partial = load(directory, broken);
+    frames(partial);
+    require(partial.meshes.size() == 1 && partial.meshes[0]->indices.size() == 3 && partial.instances.size() == 2 &&
+                partial.material_sources[0].name == "Clay" &&
+                std::ranges::any_of(partial.diagnostics, [](auto const& message) { return message.contains("Skipped 1 degenerate FBX"); }),
+            "A collapsed material section must preserve the other section and both instances, with one diagnostic.");
+    replace(broken, "0,0,0,0,0,0,100,100,0,0,100,0", "0,0,0,0,0,0,0,0,0,0,100,0");
+    rejected(directory, broken, "no polygon meshes");
+    broken = original;
+    replace(broken, "a: 0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1", "a: 0,0,0,0,0,0,0,0,0,1,0,0,1,0,0,1,0,0");
+    replace(broken, "a: 0,0,1,0,1,1,0,1", "a: 0,0,0,0,0,0,0,0");
+    auto const repaired = load(directory, broken);
+    frames(repaired);
+    require(repaired.meshes[0]->vertices[0].normal.z == -1 &&
+                std::ranges::any_of(repaired.diagnostics, [](auto const& message) { return message.contains("Replaced 3 invalid FBX"); }),
+            "Invalid FBX corner normals must use reflected face normals and report repairs.");
     broken = original;
     replace(broken, "            P: \"Lcl Translation\", \"Lcl Translation\", \"\", \"A\", 100,0,0",
             "            P: \"Lcl Scaling\", \"Lcl Scaling\", \"\", \"A\", 0,1,1");

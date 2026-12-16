@@ -526,7 +526,7 @@ bool apply_property_edit(EntityWorld& document, PropertyEdit const& edit) {
                 target = &staged.properties.height_m;
             } else if (edit.property == "light.inner_angle" && staged.kind == LightKind::Spot) {
                 target = &staged.properties.inner_degrees;
-            } else if (edit.property == "light.outer_angle" && staged.kind == LightKind::Spot) {
+            } else if (edit.property == "light.outer_angle" && (staged.kind == LightKind::Spot || staged.kind == LightKind::Area)) {
                 target = &staged.properties.outer_degrees;
             }
             if (target == nullptr) {

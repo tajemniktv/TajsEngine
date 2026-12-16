@@ -1,5 +1,8 @@
 #include "engine/assets/blend_stream.h"
 #include "engine/assets/gltf.h"
+#include "engine/assets/density_grid.h"
+#include <array>
+#include <unordered_map>
 #include "engine/platform/mapped_file.h"
 
 #include <nlohmann/json.hpp>
@@ -88,6 +91,39 @@ void decode_lights(Json& index, Json const& lights) {
     }
 }
 
+std::shared_ptr<SurfaceMaterial const> volume_boundary(Json const& data) {
+    auto const          lower = data.at("lower").get<std::array<float, 3>>();
+    auto const          upper = data.at("upper").get<std::array<float, 3>>();
+    auto const          color = data.at("color").get<std::array<float, 3>>();
+    auto const          g = data.at("anisotropy").get<float>();
+    DirectX::XMFLOAT4X4 transform{};
+    transform._44 = 1;
+    for (unsigned i = 0; i < 3; ++i) {
+        if (!(upper[i] > lower[i]) || !(color[i] >= 0 && color[i] <= 1)) {
+            throw std::invalid_argument("Invalid Blender volume bounds or scattering color.");
+        }
+        transform.m[i][i] = 1.F / (upper[i] - lower[i]);
+        transform.m[3][i] = -lower[i] * transform.m[i][i];
+    }
+    if (!(std::abs(g) < 1) || data.at("density").size() != 32 * 32 * 32) {
+        throw std::invalid_argument("Invalid Blender volume phase or grid size.");
+    }
+    auto grid = std::make_shared<DensityGrid const>(DensityGrid::Extent{32, 32, 32}, data.at("density").get<std::vector<float>>());
+    auto field = std::make_shared<DensityField const>(DensityField{std::move(grid), transform});
+    validate_density_field(*field);
+    auto surface = std::make_shared<SurfaceMaterial>();
+    surface->null_interface = true;
+    surface->medium_interface = true;
+    surface->base_color = {1, 1, 1};
+    surface->transmission = 1;
+    surface->specular_factor = 0;
+    surface->medium_inside_density = std::move(field);
+    surface->medium_inside_scattering = {color[0], color[1], color[2]};
+    // A standalone Volume Scatter node contributes no absorption.
+    surface->medium_inside_anisotropy = g;
+    return surface;
+}
+
 std::string scene_document(Json index, Json const& lights) {
     decode_streams(index);
     index["asset"] = {{"version", "2.0"}};
@@ -122,7 +158,15 @@ ModelSource load_blend_stream(fs::path const& path, ModelImportOptions options) 
     if (index.at("format") != "tajs.blender.stream" || index.at("version") != 1) {
         throw std::invalid_argument("Unsupported Blender scene stream.");
     }
-    auto const lights = std::move(index.at("lights"));
+    auto const                                                              lights = std::move(index.at("lights"));
+    std::unordered_map<std::size_t, std::shared_ptr<SurfaceMaterial const>> volumes;
+    for (std::size_t i = 0; i < index["materials"].size(); ++i) {
+        auto& material = index["materials"][i];
+        if (auto volume = material.find("tajsVolume"); volume != material.end()) {
+            volumes.emplace(i, volume_boundary(*volume));
+            material.erase(volume);
+        }
+    }
     auto const document = scene_document(std::move(index), lights);
     auto       result =
         decode_model_document(path, {reinterpret_cast<std::uint8_t const*>(document.data()), document.size()}, {}, false, options);
@@ -138,8 +182,16 @@ ModelSource load_blend_stream(fs::path const& path, ModelImportOptions options) 
             light.width_m = source.at("width").get<float>();
             light.height_m = source.at("height").get<float>();
             light.ellipse = source.at("ellipse").get<bool>();
+            light.outer_cone_radians = source.at("outer").get<float>();
             if (!std::isfinite(light.width_m) || !std::isfinite(light.height_m) || light.width_m <= 0 || light.height_m <= 0) {
                 throw std::invalid_argument("Invalid Blender area light dimensions.");
+            }
+        }
+    }
+    for (auto& material : result.material_sources) {
+        if (material.source_index) {
+            if (auto const it = volumes.find(*material.source_index); it != volumes.end()) {
+                material.surface = it->second;
             }
         }
     }

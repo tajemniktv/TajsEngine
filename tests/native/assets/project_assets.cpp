@@ -400,6 +400,50 @@ void check_managed_import_and_relink(const std::filesystem::path& directory) {
 
 } // namespace
 
+TEST(AssetsReimportMaterialAuthoring, BlenderProjectionRefreshKeepsAuthoredEdits) {
+    tajs::test::TestDirectory temp;
+    auto const                directory = std::filesystem::absolute(temp.path()).lexically_normal();
+    std::filesystem::create_directories(directory);
+    auto const source = directory / "projection.gltf";
+    platform::write_png(directory / "parent.png", 1, 1, {240, 240, 240, 255});
+    write_mesh(source, Fixture::Original);
+    assets::AssetDatabase database;
+    auto                  model = assets::load_gltf(source);
+    model.format = assets::ModelFormat::Blend;
+    auto const project = [&](unsigned channel) {
+        auto surface = std::make_shared<assets::SurfaceMaterial>(*model.material_sources[0].surface);
+        surface->base_color_texture.texcoord = channel;
+        surface->normal_texture = surface->base_color_texture;
+        model.material_sources[0].surface = surface;
+        auto geometry = std::make_shared<assets::MeshAsset>(*model.meshes[0]);
+        geometry->tangent_texcoord = channel;
+        model.meshes[0] = geometry;
+    };
+    project(0);
+    auto const ids = assets::import_model_assets(database, source, model, false);
+    auto const id = database.find(ids[0])->get<assets::StaticMeshAsset>()->slots.front().material;
+    auto       original = database.resolve_authored_material(id).textures.front();
+    database.set_material_parameter(id, "roughness", "0.35");
+    original.address_u = assets::TextureAddress::Mirror;
+    database.set_material_texture(id, "base_color_texture", original);
+    project(1);
+    assets::import_model_assets(database, source, model, true);
+    database.validate();
+    auto const updated = database.resolve_authored_material(id);
+    database.validate_authored_material_geometry(*model.meshes[0], updated);
+    original.texcoord = 1;
+    EXPECT_EQ(updated.textures.front(), original);
+    EXPECT_FLOAT_EQ(updated.surface.roughness, .35F);
+    auto const file = directory / "replacement.png";
+    platform::write_png(file, 1, 1, {255, 0, 0, 255});
+    original.texture = assets::import_texture_asset(database, file, assets::read_texture_source(file, assets::AssetKind::Texture2D));
+    database.set_material_texture(id, "base_color_texture", original);
+    project(0);
+    assets::import_model_assets(database, source, model, true);
+    database.validate();
+    EXPECT_EQ(database.resolve_authored_material(id).textures.front(), original);
+}
+
 TEST(AssetsReimportMaterialAuthoring, Contracts) {
     tajs::test::TestDirectory temp;
     const auto                directory = std::filesystem::absolute(temp.path()).lexically_normal();

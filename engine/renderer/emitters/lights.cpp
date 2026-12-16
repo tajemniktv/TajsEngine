@@ -41,6 +41,8 @@ std::vector<AnalyticLight> build_lights(scene::RenderWorldSnapshot const& world)
                 aperture = lights.size() - 1;
             }
             ++lights[aperture].area_samples;
+            // Area rows use the otherwise unused inner cone field for cot(half spread).
+            light.inner_cosine = source.outer_degrees >= 90.F ? 0.F : 1.F / std::tan(XMConvertToRadians(source.outer_degrees));
         }
         if (light.kind == 2U) {
             light.outer_cosine = std::cos(XMConvertToRadians(source.outer_degrees));

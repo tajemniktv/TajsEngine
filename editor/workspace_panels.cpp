@@ -1407,6 +1407,7 @@ void Workspace::State::build_details(Item& root, Box b) {
                          {{"rectangle", L"Rectangle"}, {"ellipse", L"Ellipse"}});
             light_row(Field::AreaWidth, L"Width");
             light_row(Field::AreaHeight, L"Height");
+            light_row(Field::SpotOuter, L"Half-spread (\u00b0)");
         }
         if (local_light) {
             light_row(Field::LightRange, L"Range");

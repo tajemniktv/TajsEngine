@@ -254,24 +254,31 @@ def audit_materials(report):
 
 def bake_transforms(scene, stream, copies, report):
     """Sample evaluated parent-relative transforms, including constraints and NLA."""
-    if not any(obj.animation_data or obj.constraints or obj.rigid_body for obj in copies):
+    # Ordinary children inherit parent motion through the exported hierarchy.
+    # Special parenting (bones, vertices, curve paths) can change local transforms too.
+    samples = {
+        obj: [] for obj in copies
+        if obj.animation_data or obj.constraints or obj.rigid_body
+        or (obj.parent and (obj.parent_type != "OBJECT" or obj.parent.type == "CURVE" or obj.parent not in copies))
+    }
+    if not samples:
         return
     start, end = scene.frame_start, scene.frame_end
     count = end - start + 1
-    if not 2 <= count <= 600 or count * len(copies) > 65536:
-        unique_diagnostic(report, "Using saved-frame transforms. Blender clips require 2–600 frames and at most 65,536 object samples.")
+    if not 2 <= count <= 4096 or count * len(samples) > 65536:
+        unique_diagnostic(report, "Using saved-frame transforms. Blender clips require 2–4,096 frames and at most 65,536 candidate transform samples.")
         return
     if any(obj.modifiers for obj in copies):
         unique_diagnostic(report, "Modifier geometry is baked at the saved frame. Animated modifier output is not sampled.")
     if any(obj.instance_type != "NONE" for obj in copies):
         unique_diagnostic(report, "Generated instances retain their saved-frame transforms.")
-    samples = {obj: [] for obj in copies}
+    required = set(samples) | {obj.parent for obj in samples if obj.parent in copies}
     saved = scene.frame_current
     try:
         for frame in range(start, end + 1):
             scene.frame_set(frame)
             graph = bpy.context.evaluated_depsgraph_get()
-            transforms = {obj: converted(obj, obj.evaluated_get(graph).matrix_world) for obj in copies}
+            transforms = {obj: converted(obj, obj.evaluated_get(graph).matrix_world) for obj in required}
             for obj in list(samples):
                 matrix = transforms[obj]
                 try:

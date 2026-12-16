@@ -25,7 +25,11 @@ TEST(SceneCelestialLighting, AreaLightApertureAndPersistence) {
     scene::apply_property_edit(level, {lamp, "light.height", "2 m"});
     scene::apply_property_edit(level, {lamp, "light.intensity", "90"});
     EXPECT_THROW(scene::apply_property_edit(level, {lamp, "light.height", "0"}), std::invalid_argument);
+    EXPECT_THROW(scene::apply_property_edit(level, {lamp, "light.outer_angle", "91"}), std::invalid_argument);
     for (bool ellipse : {false, true}) {
+        if (ellipse) {
+            scene::apply_property_edit(level, {lamp, "light.outer_angle", "45"});
+        }
         scene::apply_property_edit(level, {lamp, "light.shape", ellipse ? "ellipse" : "rectangle"});
         auto const encoded = test::scene_bytes(assets::new_asset_id(), "Area", level);
         auto const restored = test::scene_from_bytes(encoded);
@@ -40,6 +44,7 @@ TEST(SceneCelestialLighting, AreaLightApertureAndPersistence) {
             }
             auto const& row = rows.at(i);
             EXPECT_EQ(row.kind, 3U);
+            EXPECT_NEAR(row.inner_cosine, ellipse ? 1.F : 0.F, .0001F);
             EXPECT_EQ(row.shadows, 1U);
             EXPECT_NEAR(row.position.y, 3.F, .0001F);
             EXPECT_NEAR(row.direction.y, -1.F, .0001F);

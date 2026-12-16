@@ -357,6 +357,10 @@ TEST(RendererLocalLightingGpu, AreaLightVisibility) {
     for (auto& sample : open.lights) {
         sample.properties.shadows = false;
     }
+    auto narrow = open;
+    for (auto& sample : narrow.lights) {
+        sample.properties.outer_degrees = 30.F;
+    }
     auto dark = lit;
     dark.lights.clear();
 
@@ -377,7 +381,10 @@ TEST(RendererLocalLightingGpu, AreaLightVisibility) {
         auto const shadowed = draw(lit);
         EXPECT_GT(shadowed, baseline * 1.01);
         EXPECT_EQ(viewer.frame_plan().trace_local_shadows, technique == renderer::Technique::RayTraced);
-        EXPECT_GT(draw(open), shadowed * 1.001);
+        auto const unshadowed = draw(open);
+        EXPECT_GT(unshadowed, shadowed * 1.001);
+        // Keep peak candela fixed while reducing the angular footprint.
+        EXPECT_LT(draw(narrow), unshadowed * .99);
     }
 }
 

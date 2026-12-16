@@ -87,6 +87,90 @@ def test_shading(folder):
     assert translated["alphaMode"] == "MASK"
     assert translated["pbrMetallicRoughness"]["baseColorFactor"][3] == 0
 
+    cube = scene.objects["Cube"]
+    cube.data.materials.clear()
+    cube.data.materials.append(material)
+    dark = tree.nodes.new("ShaderNodeEmission")
+    dark.inputs["Strength"].default_value = 0
+    half = tree.nodes.new("ShaderNodeValue")
+    half.outputs[0].default_value = .5
+    tree.links.new(half.outputs[0], blocker.inputs[0])
+    tree.links.new(dark.outputs[0], blocker.inputs[2])
+    color = tree.nodes.new("ShaderNodeRGB")
+    color.outputs[0].default_value = (.5, .2, .1, 1)
+    tree.links.new(color.outputs[0], shader.inputs["Base Color"])
+    tree.links.new(color.outputs[0], shader.inputs["Emission Color"])
+    shader.inputs["Emission Strength"].default_value = 8
+    tree.links.new(position.outputs["Normal"], shader.inputs["Normal"])
+    evaluated = cube.evaluated_get(bpy.context.evaluated_depsgraph_get())
+    baked = shading.material(evaluated.material_slots[0].material, ("UVMap",))
+    assert "normalTexture" in baked
+    assert any("on 'Cube' UVs" in note for note in report["diagnostics"])
+    peak = baked["extensions"]["KHR_materials_emissive_strength"]["emissiveStrength"]
+    np.testing.assert_allclose(peak, 2, atol=.01)
+    base = baked["pbrMetallicRoughness"]["baseColorTexture"]
+    path = folder / shading.images[shading.textures[base["index"]]["source"]]["uri"]
+    result = bpy.data.images.load(str(path))
+    expected = 1.055 * np.array([.25, .1, .05]) ** (1 / 2.4) - .055
+    result.colorspace_settings.name = "Non-Color"
+    np.testing.assert_allclose(pixels(result)[:, :, :3].max(axis=(0, 1)), expected, atol=.005)
+    result.colorspace_settings.name = "sRGB"
+
+    # Packed data can have a stale file name or no accessible disk source.
+    result.pack()
+    result.filepath = "//missing.jpg"
+    brick.projection = "FLAT"
+    brick.image = result
+    tree.links.remove(brick.inputs["Vector"].links[0])
+    tree.links.new(brick.outputs[0], shader.inputs["Base Color"])
+    tree.links.new(shader.outputs[0], tree.nodes["Material Output"].inputs["Surface"])
+    raw = shading.material(material, ("UVMap",))["pbrMetallicRoughness"]["baseColorTexture"]
+    copy = folder / shading.images[shading.textures[raw["index"]]["source"]]["uri"]
+    assert copy.suffix == ".png" and copy.read_bytes() == path.read_bytes()
+
+    # A glossy branch behind a transparent mix should not become an opaque wall.
+    glossy = tree.nodes.new("ShaderNodeBsdfAnisotropic")
+    glossy.inputs["Roughness"].default_value = .02
+    tree.links.remove(blocker.inputs[0].links[0])
+    blocker.inputs[0].default_value = .02
+    tree.links.new(transparent.outputs[0], blocker.inputs[1])
+    tree.links.new(glossy.outputs[0], blocker.inputs[2])
+    tree.links.new(blocker.outputs[0], tree.nodes["Material Output"].inputs["Surface"])
+    glass = shading.material(material, ("UVMap",))
+    assert glass["alphaMode"] == "BLEND"
+    assert np.isclose(glass["pbrMetallicRoughness"]["baseColorFactor"][3], .02)
+
+    leaf = tree.nodes.new("ShaderNodeBsdfTranslucent")
+    add = tree.nodes.new("ShaderNodeAddShader")
+    tree.links.new(shader.outputs[0], add.inputs[0])
+    tree.links.new(leaf.outputs[0], add.inputs[1])
+    tree.links.new(add.outputs[0], blocker.inputs[2])
+    material.use_backface_culling = True
+    foliage = shading.material(material, ("UVMap",))
+    assert foliage["doubleSided"] and foliage["alphaMode"] == "BLEND"
+    assert "baseColorTexture" in foliage["pbrMetallicRoughness"]
+
+    # Only the active nested shader contributes, despite the old Principled
+    # node and texture links still existing outside the group.
+    group = bpy.data.node_groups.new("Floor", "ShaderNodeTree")
+    group.interface.new_socket(name="Surface", in_out="OUTPUT", socket_type="NodeSocketShader")
+    terminal = group.nodes.new("NodeGroupOutput")
+    floor = group.nodes.new("ShaderNodeBsdfPrincipled")
+    floor.inputs["Base Color"].default_value = (.25, .1, .05, 1)
+    floor.inputs["Roughness"].default_value = .625
+    group.links.new(floor.outputs[0], terminal.inputs["Surface"])
+    node = tree.nodes.new("ShaderNodeGroup")
+    node.node_tree = group
+    tree.links.new(node.outputs["Surface"], tree.nodes["Material Output"].inputs["Surface"])
+    pbr = shading.material(material, ("UVMap",))["pbrMetallicRoughness"]
+    for key, peak in (("baseColorTexture", expected), ("metallicRoughnessTexture", [1, .625, 1])):
+        item = shading.images[shading.textures[pbr[key]["index"]]["source"]]
+        result = bpy.data.images.load(str(folder / item["uri"]))
+        result.colorspace_settings.name = "Non-Color"
+        # Cycles diffuse color excludes the small Fresnel reflection component.
+        np.testing.assert_allclose(pixels(result)[:, :, :3].max(axis=(0, 1)), peak, atol=.01)
+        bpy.data.images.remove(result)
+
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as directory:

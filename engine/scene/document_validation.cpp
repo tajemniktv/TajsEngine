@@ -62,7 +62,14 @@ void validate_graph_assets(EntityWorld const& graph, AssetDatabase const& databa
             if (fresh) {
                 material->second = database.resolve_authored_material(material_id);
             }
-            database.validate_authored_material_geometry(*primitive.mesh, material->second);
+            try {
+                database.validate_authored_material_geometry(*primitive.mesh, material->second);
+            } catch (std::runtime_error const& error) {
+                auto const* mesh = local ? nullptr : database.find(component.mesh);
+                auto const* asset = database.find(material_id);
+                throw std::runtime_error("Mesh '" + (mesh ? mesh->name : std::string("local")) + "', material '" +
+                                         (asset ? asset->name : asset_id_string(material_id)) + "'. " + error.what());
+            }
         }
     };
     // Check ordinary registered references without loading unrelated asset payloads.

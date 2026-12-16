@@ -57,6 +57,7 @@ Component component_defaults(ComponentDescriptor const& descriptor, assets::Asse
         }
         if (kind == LightKind::Area) {
             properties.range = 0;
+            properties.outer_degrees = 90;
         }
         return LightComponent{kind, properties};
     } else if constexpr (std::is_same_v<Component, CameraComponent>) {

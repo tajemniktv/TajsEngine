@@ -460,6 +460,7 @@ add_dependencies(TajsPlayer TajsEngineAssets TajsGraphicsRuntime TajsFsrRuntime)
 set(blender_import_tools
     "${PROJECT_SOURCE_DIR}/tools/import/blender_bridge.py"
     "${PROJECT_SOURCE_DIR}/tools/import/blender_stream.py"
+    "${PROJECT_SOURCE_DIR}/tools/import/blender_volume.py"
     "${PROJECT_SOURCE_DIR}/tools/import/blender_shading.py")
 add_custom_target(TajsImportTools
     COMMAND "${CMAKE_COMMAND}" -E make_directory "$<TARGET_FILE_DIR:TajsEngine>/tools/import"

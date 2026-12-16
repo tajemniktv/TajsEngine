@@ -249,8 +249,10 @@ The [Blender bridge](../tools/import/blender_bridge.py) evaluates geometry
 at the saved frame. It can also sample parent-relative object transforms
 over the active scene range, including constraints, into one native clip.
 Frame zero in the clip corresponds to the first scene frame. The bridge
-uses the source frame rate including its fractional base. It samples 2–600
-frames and at most 65,536 object poses. Larger ranges and unsupported
+uses the source frame rate including its fractional base. It samples 2–4,096
+frames and at most 65,536 poses across objects with animation data,
+constraints, rigid bodies or special parenting. Ordinary static children
+inherit parent motion through the hierarchy. Larger ranges and unsupported
 transforms fall back to the snapshot with diagnostics. Skin deformation,
 shape keys, generated instances and animated shader values stay static.
 
@@ -260,13 +262,22 @@ and adapts the descriptors to the shared model decoder. Blender's glTF
 exporter is bypassed. The index is limited to 256 MiB. Blender still
 evaluates the scene and extracts whole mesh arrays before batching faces.
 
-Supported material inputs map directly to native channels. Other graphs
-can be baked on a reference UV plane or approximated with diagnostics.
+Supported material inputs map directly to native channels. The bridge
+uses projected coordinates for supported world-space box textures and
+can bake shader inputs on a representative mesh or a reference UV plane.
+A shared bake cannot reproduce every instance, ray or procedural change.
 The World becomes an environment image, evaluated as a panorama when
-needed. Geometry-dependent shaders, volume scattering and ray-dependent
-closures can differ from Blender. Rectangular and elliptical area lights
-use sampled apertures. Shadow maps have finite coverage and sampling
-resolution, so grazing shadows can require ray visibility.
+needed. For direct Volume Scatter boundaries the bridge samples a 32³
+local-space density grid and a single scattering color for reference
+path transport. It uses the first object's undeformed boundary at the
+saved frame. Area lights use sampled apertures with a minimum 1° full
+spread. Grazing shadows can require ray visibility.
+
+On Blender reimport an unchanged source can refresh revision-one
+materials from an older importer. Edited materials keep their native
+values and texture assignments. When the source texture still matches,
+its UV channel follows regenerated mesh coordinates and tangents.
+Replacing a changed hierarchy remains a separate decision.
 
 For static interchange with Blender, use
 `TajsEngine --open FILE.tscene --export-glb NEW_FILE.glb` or open a
@@ -283,7 +294,12 @@ further authoring.
 glTF preserves authored tangent frames. For missing frames, glTF, OBJ and
 FBX use [MikkTSpace](../engine/assets/tangents.cpp) with the selected UV
 channel. A split duplicates the matching skin and morph entries. Untextured
-geometry uses an orthogonal basis. DirectXMath storage types define vertex
+geometry uses an orthogonal basis. FBX import reports collapsed faces
+it drops and invalid corner normals it replaces with face normals. A missing
+named UV set falls back to the only available set. If the mapping remains
+ambiguous, the importer omits the affected bindings on that mesh.
+
+DirectXMath storage types define vertex
 and matrix layouts. Slang compiles row-major matrices with precise floating
 point and Shader Model 6.8. Keep capability checks for wave operations,
 native 16-bit arithmetic and direct heap indexing.

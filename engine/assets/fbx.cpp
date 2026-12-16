@@ -1,6 +1,7 @@
 #include "engine/core/diagnostics/diagnostics.h"
 #include "engine/assets/fbx.h"
 #include "engine/assets/fbx_animation.h"
+#include "engine/assets/material_edit.h"
 #include "engine/platform/image.h"
 #include "engine/platform/import_scratch.h"
 #include "engine/platform/dds_image.h"
@@ -231,6 +232,15 @@ public:
             diagnostic("FBX parser: " + text(warning.description));
         }
         build_nodes();
+        if (skipped_triangles_) {
+            diagnostic("Skipped " + std::to_string(skipped_triangles_) + " degenerate FBX triangles at native float precision.");
+        }
+        if (repaired_normals_) {
+            diagnostic("Replaced " + std::to_string(repaired_normals_) + " invalid FBX corner normals with face normals.");
+        }
+        if (repaired_tangents_) {
+            diagnostic("Generated orthogonal fallback tangents for " + std::to_string(repaired_tangents_) + " FBX vertices.");
+        }
         animation.finish();
         if (result_.mesh_sources.empty() && result_.cameras.empty() && result_.lights.empty()) {
             throw std::invalid_argument("The FBX contains no polygon meshes, cameras, or supported lights.");
@@ -773,16 +783,21 @@ private:
         return materials_.emplace(source, std::move(result)).first->second;
     }
 
-    ufbx_vertex_vec2 const* uv_set(ufbx_mesh const& mesh, UvMapping const& mapping) const {
+    ufbx_vertex_vec2 const* uv_set(ufbx_mesh const& mesh, UvMapping const& mapping) {
         if (mapping.set.empty() || mapping.set == "default") {
             return mesh.vertex_uv.exists ? &mesh.vertex_uv : nullptr;
         }
         for (auto const& set : mesh.uv_sets) {
-            if (text(set.name) == mapping.set) {
+            if (set.vertex_uv.exists && text(set.name) == mapping.set) {
                 return &set.vertex_uv;
             }
         }
-        throw std::invalid_argument("An FBX texture references a UV set missing from its mesh: " + mapping.set);
+        if (mesh.uv_sets.count == 1 && mesh.vertex_uv.exists) {
+            diagnostic("FBX UV set '" + mapping.set + "' is missing. Used the mesh's only UV set '" + text(mesh.uv_sets.data[0].name) +
+                       "'.");
+            return &mesh.vertex_uv;
+        }
+        return nullptr;
     }
 
     XMFLOAT2 uv(ufbx_vertex_vec2 const* attribute, UvMapping const& mapping, std::uint32_t index) const {
@@ -813,8 +828,8 @@ private:
         }
     };
 
-    std::shared_ptr<MeshAsset const> primitive(ufbx_node const& node, ufbx_mesh const& mesh, ufbx_mesh_part const& part,
-                                               Material const& material, std::string const& name, std::size_t slot, bool unique_name) {
+    std::shared_ptr<MeshAsset const> primitive(ufbx_node const& node, ufbx_mesh const& mesh, ufbx_mesh_part const& part, Material& material,
+                                               std::string const& name, std::size_t slot, bool unique_name) {
         if (part.num_triangles > (max_indices) / 3 || mesh.max_face_triangles > max_face_vertices - 2) {
             throw std::invalid_argument("FBX geometry exceeds the importer index or polygon size limit.");
         }
@@ -825,17 +840,29 @@ private:
         result->source_mesh_name = name;
         result->source_primitive_index = slot;
         result->source_name_unique = unique_name;
-        auto const& surface = *material.surface;
-        result->tangent_texcoord = surface.normal_texture.image        ? surface.normal_texture.texcoord
-                                   : surface.coat_normal_texture.image ? surface.coat_normal_texture.texcoord
-                                                                       : 0;
         auto const  first_mapping = material.mappings.empty() ? UvMapping{} : material.mappings[0];
         auto const  second_mapping = material.mappings.size() > 1 ? material.mappings[1] : UvMapping{};
         auto const* first_uv = uv_set(mesh, first_mapping);
         auto const* second_uv = material.mappings.size() > 1 ? uv_set(mesh, second_mapping) : nullptr;
         if (!material.mappings.empty() && (!first_uv || (material.mappings.size() > 1 && !second_uv))) {
-            throw std::invalid_argument("An FBX textured material is used by geometry without its required UV coordinates.");
+            // Keep the shared source material intact for meshes with the requested UV sets.
+            auto variant = std::make_shared<SurfaceMaterial>(*material.surface);
+            for (std::size_t index = 0; index < material_texture_count; ++index) {
+                auto const  property = static_cast<MaterialProperty>(static_cast<unsigned>(MaterialProperty::BaseColorTexture) + index);
+                auto const& binding = material_texture(*variant, property);
+                if (binding.image && !(binding.texcoord == 0 ? first_uv : second_uv)) {
+                    material_detail::set_texture_binding(*variant, property, {});
+                }
+            }
+            diagnostic("FBX mesh '" + name + "' lacks unambiguous UV coordinates. Omitted affected texture bindings for '" + material.name +
+                       "'.");
+            material.key += first_uv ? "/missing-uv1" : second_uv ? "/missing-uv0" : "/missing-uvs";
+            material.surface = std::move(variant);
         }
+        auto const& surface = *material.surface;
+        result->tangent_texcoord = surface.normal_texture.image        ? surface.normal_texture.texcoord
+                                   : surface.coat_normal_texture.image ? surface.coat_normal_texture.texcoord
+                                                                       : 0;
         result->texcoord_mask = static_cast<std::uint8_t>((first_uv ? 1 : 0) | (second_uv ? 2 : 0));
         // Keep only indices in the lookup. The output already owns the full
         // vertex and control point. Mirrored UV islands use the high bit.
@@ -860,9 +887,7 @@ private:
                 for (std::size_t i = 0; i < 3; ++i) {
                     auto const index = corners[i];
                     auto const point = ufbx_get_vertex_vec3(&mesh.vertex_position, index);
-                    auto const normal = ufbx_get_vertex_vec3(&mesh.vertex_normal, index);
                     vertices[i].position = position(point);
-                    vertices[i].normal = position(normalize(normal));
                     vertices[i].uv = uv(first_uv, first_mapping, index);
                     vertices[i].uv1 = uv(second_uv, second_mapping, index);
                     if (mesh.vertex_color.exists) {
@@ -877,10 +902,22 @@ private:
                 auto const determinant = du1 * dv2 - dv1 * du2;
                 auto const e1 = subtract(unpack(vertices[1].position), unpack(vertices[0].position));
                 auto const e2 = subtract(unpack(vertices[2].position), unpack(vertices[0].position));
-                if (!(length(cross(e1, e2)) > 0)) {
-                    throw std::invalid_argument("An FBX triangle collapses at native float precision.");
+                auto const face_normal = cross(e1, e2);
+                if (!(length(face_normal) > 0)) {
+                    ++skipped_triangles_;
+                    continue;
                 }
                 for (std::size_t corner = 0; corner < vertices.size(); ++corner) {
+                    auto const normal = ufbx_get_vertex_vec3(&mesh.vertex_normal, corners[corner]);
+                    auto const magnitude = length(normal);
+                    if (magnitude > 0 && std::isfinite(magnitude)) {
+                        vertices[corner].normal = position(scale(normal, 1 / magnitude));
+                    } else {
+                        // The cross product already uses the reflected positions and native winding.
+                        auto const n = normalize(face_normal);
+                        vertices[corner].normal = {finite(n.x), finite(n.y), finite(n.z)};
+                        ++repaired_normals_;
+                    }
                     auto const&     vertex = vertices[corner];
                     auto const      point = mesh.vertex_indices.data[corners[corner]];
                     VertexKey const key{std::bit_cast<VertexKey::Values>(vertex), determinant < 0, deformed ? point : 0};
@@ -907,7 +944,7 @@ private:
             }
         }
         if (result->vertices.empty()) {
-            throw std::invalid_argument("An FBX material primitive contains no triangles.");
+            return {};
         }
         decltype(lookup){}.swap(lookup);
         result->min = result->max = result->vertices[0].position;
@@ -919,6 +956,16 @@ private:
         }
         animation_->deformers(*result, node, control_points);
         generate_tangents(*result);
+        // MikkTSpace can leave an unassigned frame for a collapsed UV island.
+        for (auto& vertex : result->vertices) {
+            if (vertex.tangent.w == 0) {
+                auto const n = unpack(vertex.normal);
+                auto const axis = std::abs(n.x) < 0.9 ? ufbx_vec3{{{1, 0, 0}}} : ufbx_vec3{{{0, 1, 0}}};
+                auto const t = normalize(cross(axis, n));
+                vertex.tangent = {finite(t.x), finite(t.y), finite(t.z), 1};
+                ++repaired_tangents_;
+            }
+        }
         staging_.stage(*result);
         if (result->vertices.size() > max_vertices) {
             throw std::invalid_argument("FBX tangent splitting exceeds the vertex limit.");
@@ -926,7 +973,7 @@ private:
         return result;
     }
 
-    std::size_t mesh(ufbx_node const& node) {
+    std::optional<std::size_t> mesh(ufbx_node const& node) {
         auto const& geometry = *node.mesh;
         auto const  name = clean_name(geometry.name, clean_name(node.name, "Mesh " + std::to_string(geometry.typed_id + 1)));
         auto        key = mesh_keys_.at(node.typed_id);
@@ -955,12 +1002,19 @@ private:
             if (part.num_triangles == 0) {
                 continue;
             }
-            auto const& item = *materials[slot];
-            auto        shape = primitive(node, geometry, part, item, name, slot, key.starts_with("name:"));
+            auto item = *materials[slot];
+            auto shape = primitive(node, geometry, part, item, name, slot, key.starts_with("name:"));
+            ++slot;
+            if (!shape) {
+                continue;
+            }
             source.primitives.push_back(result_.meshes.size());
             result_.meshes.push_back(std::move(shape));
             result_.material_sources.push_back({.name = item.name, .key = item.key, .surface = item.surface});
-            ++slot;
+        }
+        if (source.primitives.empty()) {
+            meshes_.emplace(std::move(key), std::nullopt);
+            return std::nullopt;
         }
         auto const index = result_.mesh_sources.size();
         result_.mesh_sources.push_back(std::move(source));
@@ -1056,17 +1110,18 @@ private:
                     mesh_node = result_.nodes.size() - 1;
                 }
                 animation_->bind_mesh(result_.nodes[mesh_node], node, node.has_geometry_transform);
-                auto const asset = mesh(node);
-                result_.nodes[mesh_node].mesh = asset;
-                auto const  world = transform(node.geometry_to_world);
-                auto const& source = result_.mesh_sources[asset];
-                for (auto primitive : source.primitives) {
-                    if (!visible)
-                        continue;
-                    result_.instances.push_back(
-                        {.name = source.primitives.size() == 1 ? name : name + " / " + result_.material_sources[primitive].name,
-                         .mesh = primitive,
-                         .transform = world});
+                if (auto const asset = mesh(node)) {
+                    result_.nodes[mesh_node].mesh = asset;
+                    auto const  world = transform(node.geometry_to_world);
+                    auto const& source = result_.mesh_sources[*asset];
+                    for (auto primitive : source.primitives) {
+                        if (!visible)
+                            continue;
+                        result_.instances.push_back(
+                            {.name = source.primitives.size() == 1 ? name : name + " / " + result_.material_sources[primitive].name,
+                             .mesh = primitive,
+                             .transform = world});
+                    }
                 }
             } else if (node.attrib && node.attrib_type != UFBX_ELEMENT_EMPTY && node.attrib_type != UFBX_ELEMENT_BONE &&
                        node.attrib_type != UFBX_ELEMENT_LIGHT && node.attrib_type != UFBX_ELEMENT_CAMERA &&
@@ -1080,18 +1135,20 @@ private:
         }
     }
 
-    Path                                               path_;
-    ModelSourceFile const&                             observer_;
-    GeometryStaging                                    staging_;
-    ModelSource                                        result_;
-    ufbx_scene const*                                  scene_ = nullptr;
-    FbxAnimationImport*                                animation_ = nullptr;
-    std::size_t                                        decoded_image_bytes_ = 0;
-    std::unordered_set<Path>                           observed_;
-    std::unordered_map<std::string, Image>             images_;
-    std::unordered_map<ufbx_material const*, Material> materials_;
-    std::unordered_map<std::string, std::size_t>       mesh_names_, material_names_, meshes_;
-    std::unordered_map<std::uint32_t, std::string>     mesh_keys_;
+    Path                                                        path_;
+    ModelSourceFile const&                                      observer_;
+    GeometryStaging                                             staging_;
+    ModelSource                                                 result_;
+    ufbx_scene const*                                           scene_ = nullptr;
+    FbxAnimationImport*                                         animation_ = nullptr;
+    std::size_t                                                 decoded_image_bytes_ = 0;
+    std::unordered_set<Path>                                    observed_;
+    std::unordered_map<std::string, Image>                      images_;
+    std::unordered_map<ufbx_material const*, Material>          materials_;
+    std::unordered_map<std::string, std::size_t>                mesh_names_, material_names_;
+    std::unordered_map<std::string, std::optional<std::size_t>> meshes_;
+    std::size_t                                                 skipped_triangles_ = 0, repaired_normals_ = 0, repaired_tangents_ = 0;
+    std::unordered_map<std::uint32_t, std::string>              mesh_keys_;
 };
 } // namespace
 

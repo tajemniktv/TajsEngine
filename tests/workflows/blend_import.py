@@ -83,6 +83,32 @@ for primitive in (cube_node, sphere_node):
     group.links.new(primitive.outputs["Mesh"], instances.inputs["Geometry"])
 group.links.new(instances.outputs["Instances"], output.inputs["Geometry"])
 scatter.modifiers.new("Scatter", "NODES").node_group = group
+# Generated geometry may keep its UVs as a point attribute.
+leaf = bpy.data.meshes.new("Leaf")
+leaf.from_pydata([(0, 0, 0), (1, 0, 0), (0, 1, 0)], [], [(0, 1, 2)])
+coords = leaf.attributes.new("UV_map_01", "FLOAT_VECTOR", "POINT")
+for i, v in enumerate(leaf.vertices):
+    coords.data[i].vector = v.co
+leaf_mat = material.copy()
+leaf_mat.name = "LeafPaint"
+attr = leaf_mat.node_tree.nodes.new("ShaderNodeAttribute")
+attr.attribute_name = coords.name
+tex = next(n for n in leaf_mat.node_tree.nodes if n.type == "TEX_IMAGE")
+leaf_mat.node_tree.links.new(attr.outputs["Vector"], tex.inputs["Vector"])
+leaf.materials.append(leaf_mat)
+bpy.context.scene.collection.objects.link(bpy.data.objects.new("Leaf", leaf))
+bpy.ops.mesh.primitive_cube_add(size=4)
+fog = bpy.context.object
+fog_material = bpy.data.materials.new("FogBoundary")
+fog_material.use_nodes = True
+fog.data.materials.append(fog_material)
+tree = fog_material.node_tree
+terminal = tree.nodes["Material Output"]
+tree.links.remove(terminal.inputs["Surface"].links[0])
+volume = tree.nodes.new("ShaderNodeVolumeScatter")
+volume.inputs["Density"].default_value = .25
+volume.inputs["Anisotropy"].default_value = .3
+tree.links.new(volume.outputs[0], terminal.inputs["Volume"])
 light = bpy.data.objects.new("KeyLight", bpy.data.lights.new("KeyLight", "POINT"))
 light.data.energy = 100
 light.location = (2, -2, 4)
@@ -91,6 +117,7 @@ panel = bpy.data.objects.new("Panel", bpy.data.lights.new("Panel", "AREA"))
 panel.data.shape = "ELLIPSE"
 panel.data.size, panel.data.size_y = 3, 1.5
 panel.data.use_shadow = False
+panel.data.spread = 1.57079632679
 bpy.context.scene.collection.objects.link(panel)
 camera = bpy.data.objects.new("Camera", bpy.data.cameras.new("Camera"))
 camera.location = (0,-6,3)
@@ -101,7 +128,10 @@ world.use_nodes = True
 world.node_tree.nodes.get("Background").inputs["Color"].default_value = (0.2,0.3,0.4,1)
 bpy.context.scene.world = world
 scene = bpy.context.scene
-scene.frame_start, scene.frame_end = 11, 15
+scene.frame_start, scene.frame_end = 11, 611
+# More than 65,536 object-frames, but only three animated local transforms.
+for i in range(110):
+    scene.collection.objects.link(bpy.data.objects.new(f"Static{i}", None))
 scene.render.fps = 24
 scene.render.fps_base = 1.001
 motion = bpy.data.objects.new("MotionRoot", None)
@@ -110,7 +140,7 @@ cube.parent = motion
 follower = bpy.data.objects.new("Follower", None)
 scene.collection.objects.link(follower)
 follower.constraints.new("COPY_LOCATION").target = motion
-for frame, offset in ((11, 0), (15, 2)):
+for frame, offset in ((11, 0), (611, 2)):
     motion.location.x = offset
     motion.keyframe_insert(data_path="location", frame=frame)
     cube.scale.y = 1 + offset * .5
@@ -154,12 +184,12 @@ def animation_set(records):
     nodes = animation["nodes"]
     assert len(animation["clips"]) == 1
     clip = animation["clips"][0]
-    assert math.isclose(clip["duration_seconds"], 4 * 1.001 / 24, abs_tol=1e-6)
+    assert math.isclose(clip["duration_seconds"], 600 * 1.001 / 24, abs_tol=3e-6)
     tracks = {(nodes[track["index"]]["name"], track["property"]): track for track in clip["tracks"]}
     moving = tracks["MotionRoot", "translation"]
     copied = tracks["Follower", "translation"]
-    assert len(moving["times"]) == 5 and moving["times"][0] == 0
-    assert all(math.isclose(a, i * 1.001 / 24, abs_tol=1e-6) for i, a in enumerate(moving["times"]))
+    assert len(moving["times"]) == 601 and moving["times"][0] == 0
+    assert all(math.isclose(a, i * 1.001 / 24, abs_tol=3e-6) for i, a in enumerate(moving["times"]))
     assert all(math.isclose(a, b, abs_tol=1e-5) for a, b in zip(moving["values"], copied["values"], strict=True))
     assert math.isclose(moving["values"][-3], 2, abs_tol=1e-5)
     scale = tracks["EvaluatedCube", "scale"]
@@ -196,6 +226,11 @@ def main():
     compositions = [record for record in imported if record["source"]["object"] == "prefab"]
     assert len(compositions) == 1 and any(record["source"]["object"].startswith("environment:") for record in imported), imported
     composition = compositions[0]
+    leaf = next(d["payload"] for d in imported if d["name"] == "LeafPaint" and "parameters" in d["payload"])
+    assert leaf["parameters"]["base_color_texture"]["texture"]
+    fog = next(d["payload"] for d in imported if d["name"] == "FogBoundary" and "parameters" in d["payload"])
+    assert "inside_density" in fog and fog["parameters"]["null_interface"]
+    assert math.isclose(fog["parameters"]["medium_inside_anisotropy"], .3, abs_tol=1e-5)
     entities = composition["payload"]["graph"]["entities"]
     generated = [e for e in entities if e["name"].startswith("Scatter Instance")]
     assert len(generated) == 2, generated
@@ -203,6 +238,7 @@ def main():
     panel = next(e for e in entities if e["name"] == "Panel")["components"]["light"]
     assert panel["kind"] == "area" and panel["ellipse"] and not panel["shadows"], panel
     assert (panel["width_m"], panel["height_m"]) == (3, 1.5), panel
+    assert abs(panel["outer_degrees"] - 45) < .001, panel
     manifest_files = list(project.parent.rglob("Workshop.blend.tajs-source.json"))
     assert len(manifest_files) == 1, manifest_files
     manifest = json.loads(manifest_files[0].read_bytes())

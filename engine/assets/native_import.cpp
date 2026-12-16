@@ -232,26 +232,14 @@ AssetId import_image(AssetDatabase& database, ImportRun& run, std::string key, s
 } // namespace
 
 namespace {
-std::vector<AssetId> import_gltf_meshes(AssetDatabase& staged, GltfAsset const& gltf, ImportRun& run) {
+std::vector<AssetId> import_gltf_meshes(AssetDatabase& staged, GltfAsset const& gltf, ImportRun& run, AssetDatabase const& original) {
     std::unordered_map<ImageAsset const*, AssetId> images;
     for (auto const& image : gltf.images) {
         auto const id = import_image(staged, run, "texture:" + image.key, image.name,
                                      Texture2DAsset{.image = image.image, .color_space = image.color_space}, run.refresh);
         static_cast<void>(images.emplace(image.image.get(), id));
     }
-    auto const default_material = [&](std::size_t const index) {
-        auto const& identity = gltf.material_sources.at(index);
-        auto const  key = "material:" + identity.key;
-        if (auto const* record = staged.find(run.source, key)) {
-            if (!run.refresh || run.preserve_existing(record->import_provenance, key)) {
-                return record->id;
-            }
-            auto const id = record->id;
-            if (run.provenance) {
-                staged.set_import_source(id, run.source, *run.provenance);
-            }
-            return id;
-        }
+    auto const imported_material = [&](ModelMaterialSource const& identity) {
         if (identity.surface == nullptr) {
             throw std::invalid_argument("The imported primitive is missing its material data.");
         }
@@ -268,7 +256,74 @@ std::vector<AssetId> import_gltf_meshes(AssetDatabase& staged, GltfAsset const& 
                 material_detail::set_texture_binding(material.surface, property, {});
             }
         }
-        return store(staged, run, key, identity.name, L"Materials", std::move(material), false);
+        return material;
+    };
+    // Blender may generate a different UV set when a projection becomes
+    // supported. Existing slots bypass default_material(), so reconcile shared
+    // bindings once before any refreshed mesh is checked against its material.
+    if (run.refresh && gltf.format == ModelFormat::Blend) {
+        std::unordered_set<std::string> seen;
+        for (auto const& identity : gltf.material_sources) {
+            if (!identity.surface || !seen.insert(identity.key).second) {
+                continue;
+            }
+            auto const  key = "material:" + identity.key;
+            auto const* record = staged.find(run.source, key);
+            if (!record || run.preserve_existing(record->import_provenance, key)) {
+                continue;
+            }
+            auto const* previous = record->get<MaterialAsset>();
+            if (!previous) {
+                continue;
+            }
+            // Revision one still contains the original import. When the same
+            // source is evaluated by a newer bridge, refresh all newly supported
+            // parameters, including masks, emission strength and volume grids.
+            // A source relocation may already have advanced the staged revision.
+            auto const* before = original.find(record->id);
+            auto const& old = record->import_provenance;
+            if (before && before->revision == 1 && old && run.provenance && old->importer_version < run.provenance->importer_version &&
+                old->fingerprint == run.provenance->fingerprint) {
+                auto const id = record->id;
+                staged.replace(id, imported_material(identity));
+                staged.set_import_source(id, run.source, *run.provenance);
+                continue;
+            }
+            auto material = *previous;
+            bool changed = false;
+            for (std::size_t slot = 0; slot < material.textures.size(); ++slot) {
+                auto&       saved = material.textures[slot];
+                auto const  property = static_cast<MaterialProperty>(static_cast<unsigned>(MaterialProperty::BaseColorTexture) + slot);
+                auto const& incoming = material_texture(*identity.surface, property);
+                // Preserve cleared slots, replacements, sampler edits and factors.
+                if (incoming.image && saved.texture == images.at(incoming.image.get()) && saved.texcoord != incoming.texcoord) {
+                    saved.texcoord = incoming.texcoord;
+                    changed = true;
+                }
+            }
+            if (changed) {
+                auto const id = record->id;
+                staged.replace(id, std::move(material));
+                if (run.provenance) {
+                    staged.set_import_source(id, run.source, *run.provenance);
+                }
+            }
+        }
+    }
+    auto const default_material = [&](std::size_t const index) {
+        auto const& identity = gltf.material_sources.at(index);
+        auto const  key = "material:" + identity.key;
+        if (auto const* record = staged.find(run.source, key)) {
+            if (!run.refresh || run.preserve_existing(record->import_provenance, key)) {
+                return record->id;
+            }
+            auto const id = record->id;
+            if (run.provenance) {
+                staged.set_import_source(id, run.source, *run.provenance);
+            }
+            return id;
+        }
+        return store(staged, run, key, identity.name, L"Materials", imported_material(identity), false);
     };
 
     std::vector<AssetId> imported(gltf.mesh_sources.size());
@@ -490,7 +545,7 @@ std::vector<AssetId> import_model_assets(AssetDatabase& database, fs::path const
                                          SharedCollision collision) {
     auto      staged = database;
     ImportRun run{.source = fs::weakly_canonical(fs::absolute(input)), .refresh = reimport, .mesh_import_collision = collision};
-    auto      imported = import_gltf_meshes(staged, gltf, run);
+    auto      imported = import_gltf_meshes(staged, gltf, run, database);
     static_cast<void>(import_model_environments(staged, gltf, run));
     static_cast<void>(import_model_animation(staged, gltf, run));
     staged.validate();
@@ -503,7 +558,7 @@ AssetId import_model_scene(AssetDatabase& database, fs::path const& input, Model
     TAJS_PROFILE_SCOPE_CATEGORY("Asset.Import.Publish", tajs::diagnostics::Category::Asset);
     auto       staged = database;
     ImportRun  run{.source = fs::weakly_canonical(fs::absolute(input)), .refresh = reimport, .mesh_import_collision = collision};
-    auto const meshes = import_gltf_meshes(staged, gltf, run);
+    auto const meshes = import_gltf_meshes(staged, gltf, run, database);
     auto const environments = import_model_environments(staged, gltf, run);
     auto const animation = import_model_animation(staged, gltf, run);
     auto       incoming = build_model_scene(input, gltf, meshes, environments, animation);
@@ -866,6 +921,7 @@ NativeImportResult apply_native_import(AssetDatabase& database, NativeImportSour
     ImportRun run{.source = effective,
                   .provenance = ImportProvenance{.group = group,
                                                  .importer = importer,
+                                                 .importer_version = gltf && gltf->format == ModelFormat::Blend ? 2U : 1U,
                                                  .fingerprint = source.fingerprint,
                                                  .original_source = original,
                                                  .mode = mode,
@@ -909,7 +965,7 @@ NativeImportResult apply_native_import(AssetDatabase& database, NativeImportSour
         }
     }
     if (gltf != nullptr) {
-        auto const meshes = import_gltf_meshes(staged, *gltf, run);
+        auto const meshes = import_gltf_meshes(staged, *gltf, run, database);
         auto const environments = import_model_environments(staged, *gltf, run);
         auto const animation = import_model_animation(staged, *gltf, run);
         auto       incoming = build_model_scene(source.path, *gltf, meshes, environments, animation);

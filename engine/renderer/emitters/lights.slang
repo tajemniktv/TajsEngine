@@ -123,7 +123,10 @@ public bool analytic_light_incident(AnalyticLight light, float3 world, out float
     if (light.kind == 3u)
     {
         // One-sided Lambertian surface element, weighted by aperture area.
-        profile = saturate(dot(-direction_to_emitter, light.direction));
+        const float cosine = saturate(dot(-direction_to_emitter, light.direction));
+        // Cycles attenuates linearly in tan(theta). Fold in the Lambertian
+        // cosine before dividing to keep grazing directions well-defined.
+        profile = max(0.0, cosine - light.inner_cosine * sqrt(saturate(1.0 - cosine * cosine)));
     }
     else if (light.kind == 2u)
     {

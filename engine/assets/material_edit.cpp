@@ -3,6 +3,7 @@
 #include "engine/core/units.h"
 
 #include <cmath>
+#include <format>
 #include <stdexcept>
 #include <type_traits>
 #include <utility>
@@ -270,9 +271,13 @@ void validate_texture_mapping(MeshAsset const& mesh, MaterialProperty const prop
          property == MaterialProperty::BumpTexture)) {
         return;
     }
-    if (texcoord > 1U || (mesh.texcoord_mask & (1U << texcoord)) == 0U ||
-        (property == MaterialProperty::NormalTexture && texcoord != mesh.tangent_texcoord)) {
-        throw std::runtime_error("This mesh has no compatible UV or tangent channel for the selected texture.");
+    if (texcoord > 1U || (mesh.texcoord_mask & (1U << texcoord)) == 0U) {
+        throw std::runtime_error(
+            std::format("{} requires UV{}, which this mesh does not contain.", material_property_metadata(property).name, texcoord));
+    }
+    if (property == MaterialProperty::NormalTexture && texcoord != mesh.tangent_texcoord) {
+        throw std::runtime_error(
+            std::format("Normal map uses UV{} but mesh tangents were generated for UV{}.", texcoord, mesh.tangent_texcoord));
     }
     if (address_u > TextureAddress::Mirror || address_v > TextureAddress::Mirror) {
         throw std::runtime_error("A texture address mode must be repeat, clamp, or mirror.");
