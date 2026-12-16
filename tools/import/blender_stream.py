@@ -11,6 +11,8 @@ import bpy
 import numpy as np
 from mathutils import Matrix
 
+from blender_shading import box_scale
+
 BASIS = Matrix(((1, 0, 0, 0), (0, 0, 1, 0), (0, -1, 0, 0), (0, 0, 0, 1)))
 GEOMETRY = {"MESH", "CURVE", "SURFACE", "FONT", "META"}
 CHUNK_SIZE = 64 << 20
@@ -44,6 +46,24 @@ def y_up(points):
     return values
 
 
+def box_uv(positions, vertices, triangles, world, scale):
+    # Select one projection per triangle so smooth normals never interpolate
+    # across unrelated axes. Work in Blender world coordinates before Y-up.
+    matrix = np.asarray(world, dtype=np.float32)
+    points = positions @ matrix[:3, :3].T + matrix[:3, 3]
+    faces = points[vertices[triangles, 0]]
+    normals = np.cross(faces[:, 1] - faces[:, 0], faces[:, 2] - faces[:, 0])
+    axis = np.argmax(np.abs(normals), axis=1)
+    sign = normals[np.arange(len(axis)), axis] < 0
+    coords = np.empty((len(vertices), 2), dtype=np.float32)
+    for dim, (u, v) in enumerate(((1, 2), (0, 2), (0, 1))):
+        mask = axis == dim
+        loops = triangles[mask]
+        coords[loops, 0] = faces[mask, :, u] * np.where(sign[mask, None] ^ (dim == 1), -scale, scale)
+        coords[loops, 1] = faces[mask, :, v] * scale
+    return coords
+
+
 class SceneStream:
     def __init__(self, path, report):
         self.path, self.report = path, report
@@ -51,6 +71,7 @@ class SceneStream:
         self.meshes, self.cameras, self.lights = [], [], []
         self.roots, self.materials, self.animations = [], {}, []
         self.geometry = {}
+        self.projections = {}
         self.file = None
         self.last_update = 0
 
@@ -107,7 +128,7 @@ class SceneStream:
             result["material"] = self.material(mat, names)
         return result
 
-    def mesh(self, obj, evaluated, graph):
+    def mesh(self, obj, evaluated, graph, world):
         deforming = obj.type != "MESH" or obj.modifiers or getattr(obj.data, "shape_keys", None)
         bindings = tuple(slot.material for slot in evaluated.material_slots)
         # Geometry Nodes can supply many distinct evaluated meshes under
@@ -115,6 +136,11 @@ class SceneStream:
         # can return just the empty instancer, losing the generated geometry.
         borrowed = evaluated.type == "MESH"
         key = (evaluated.data.as_pointer() if borrowed else obj, bindings)
+        for mat in bindings:
+            if mat not in self.projections:
+                self.projections[mat] = box_scale(mat)
+        if any(self.projections[mat] for mat in bindings):
+            key += (tuple(value for row in world for value in row),)
         if key in self.geometry:
             return self.geometry[key]
         mesh = evaluated.data if borrowed else evaluated.to_mesh(preserve_all_data_layers=True, depsgraph=graph)
@@ -147,8 +173,13 @@ class SceneStream:
                 for slot in np.unique(slots):
                     subset = triangles[slots == slot]
                     mat = bindings[slot] if 0 <= slot < len(bindings) else None
+                    maps, labels = uv, names
+                    scale = self.projections.get(mat)
+                    if scale and len(uv) < 2:
+                        maps = uv + [box_uv(positions, vertices, subset, world, scale)]
+                        labels = names + (None,)
                     for begin in range(0, len(subset), TRIANGLE_BATCH):
-                        primitives.append(self.primitive(positions, vertices, normals, uv, subset[begin:begin + TRIANGLE_BATCH], mat, names))
+                        primitives.append(self.primitive(positions, vertices, normals, maps, subset[begin:begin + TRIANGLE_BATCH], mat, labels))
             if not primitives:
                 return None
             self.geometry[key] = len(self.meshes)
@@ -213,7 +244,7 @@ class SceneStream:
             if obj.hide_render:
                 node["extensions"] = {"KHR_node_visibility": {"visible": False}}
             if obj.type in GEOMETRY:
-                mesh = self.mesh(obj, evaluated, graph)
+                mesh = self.mesh(obj, evaluated, graph, evaluated.matrix_world)
                 if mesh is not None:
                     node["mesh"] = mesh
             elif obj.type == "LIGHT":
@@ -231,7 +262,7 @@ class SceneStream:
                 continue
             obj = instance.object.original
             self.progress(f"generated instance '{obj.name}'")
-            mesh = self.mesh(obj, instance.object, graph)
+            mesh = self.mesh(obj, instance.object, graph, instance.matrix_world)
             if mesh is None:
                 continue
             self.roots.append(len(self.objects))

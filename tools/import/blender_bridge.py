@@ -383,7 +383,6 @@ def main():
                               "dependencies": [{key: value for key, value in item.items() if key != "source"}
                                                for item in report["dependencies"]]}
         report["success"] = True
-        unique_diagnostic(report, f"Blender scene '{report['scene']}' imported as evaluated native assets at frame {report['frame']}; saved native assets do not require Blender.")
         return 0
     except Exception as error:
         detail = str(error).strip().splitlines()

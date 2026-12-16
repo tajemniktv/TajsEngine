@@ -26,6 +26,74 @@ def output(tree, kind):
     return next((n for n in tree.nodes if n.type == kind and n.is_active_output), None)
 
 
+def position_scale(vector, group=None):
+    """Recognize Position * uniform scalar, optionally inside a mapping group."""
+    if not vector:
+        return None
+    node = vector.node
+    if node.type == "GROUP" and group is None and node.node_tree:
+        terminal = output(node.node_tree, "GROUP_OUTPUT")
+        if terminal and vector.name in terminal.inputs:
+            return position_scale(source(terminal.inputs[vector.name]), node)
+    if node.type == "MAPPING" and node.vector_type == "POINT":
+        # Translation is evaluated in the tile. Rotation or non-unit scaling
+        # would change its period.
+        rotation, scale = node.inputs[2:4]
+        if not rotation.is_linked and not scale.is_linked and not any(rotation.default_value) and all(
+                v == 1 for v in scale.default_value):
+            vector = source(node.inputs[0])
+            node = vector.node if vector else None
+    if not node:
+        return None
+    if node.type == "NEW_GEOMETRY" and vector.name == "Position":
+        return 1.0
+    if node.type != "VECT_MATH" or node.operation != "MULTIPLY":
+        return None
+    a, b = node.inputs[:2]
+    if not (source(a) and source(a).node.type == "NEW_GEOMETRY" and source(a).name == "Position"):
+        a, b = b, a
+        if not (source(a) and source(a).node.type == "NEW_GEOMETRY" and source(a).name == "Position"):
+            return None
+    values = []
+    if not b.is_linked:
+        values = list(b.default_value)
+    elif source(b) and source(b).node.type == "COMBXYZ":
+        for component in source(b).node.inputs[:3]:
+            link = source(component)
+            if link and link.node.type == "GROUP_INPUT" and group:
+                component = group.inputs[link.name]
+                link = source(component)
+            if link and link.node.type != "VALUE":
+                return None
+            values.append((link or component).default_value)
+    if values and min(values) == max(values) and 1e-4 <= values[0] <= 1e4:
+        return values[0]
+    return None
+
+
+def uses_box(socket):
+    pending, visited = [socket], set()
+    while pending:
+        link = pending.pop()
+        if not link or link.node in visited:
+            continue
+        node = link.node
+        visited.add(node)
+        if node.type == "TEX_IMAGE" and node.projection == "BOX":
+            return True
+        pending.extend(source(i) for i in node.inputs if i.is_linked)
+    return False
+
+
+def box_scale(material):
+    if not material or not material.node_tree:
+        return None
+    scales = [position_scale(source(n.inputs["Vector"])) for n in material.node_tree.nodes
+              if n.type == "TEX_IMAGE" and n.image and n.projection == "BOX" and n.extension == "REPEAT"]
+    # Preserve the dominant tile period for layered materials.
+    return max(filter(None, scales), key=scales.count, default=None)
+
+
 def pixels(image):
     width, height = image.size
     if not width or not height or width * height > 64 * 1024 * 1024:
@@ -81,7 +149,7 @@ class Shading:
         if message not in self.report["diagnostics"]:
             self.report["diagnostics"].append(message)
 
-    def render(self, world=None, material=None):
+    def render(self, world=None, material=None, tile_scale=None):
         # A separate scene excludes source geometry, lights, compositor and render settings.
         if self.stage is None:
             stage = self.stage = bpy.data.scenes.new("TajsEngine Shader Evaluation")
@@ -117,9 +185,13 @@ class Shading:
             stage.render.resolution_x, stage.render.resolution_y = 2048, 1024
         else:
             camera.data.type = "ORTHO"
-            camera.data.ortho_scale = 2
+            period = 1 / tile_scale if tile_scale else 2
+            center = period / 2 if tile_scale else 0
+            self.plane.scale = (period / 2, period / 2, 1)
+            self.plane.location = (center, center, 0)
+            camera.data.ortho_scale = period
             camera.rotation_euler = (0, 0, 0)
-            camera.location = (0, 0, 1)
+            camera.location = (center, center, 1)
             self.plane.data.materials.append(material)
             stage.render.resolution_x = stage.render.resolution_y = 1024
         path = self.directory / "shader-evaluation.exr"
@@ -165,7 +237,7 @@ class Shading:
         self.report["environment"] = dict(file=path.name, name=world.name, strength=strength,
                                           transform=[float(i % 5 == 0) for i in range(16)])
 
-    def bake(self, socket):
+    def bake(self, socket, tile_scale=None):
         # Render only the selected shader input. Shader evaluation stays in
         # Blender, including nested groups, color management and procedural math.
         copy = self.mat.copy()
@@ -177,8 +249,11 @@ class Shading:
             emission = tree.nodes.new("ShaderNodeEmission")
             tree.links.new(original, emission.inputs["Color"])
             tree.links.new(emission.outputs[0], terminal.inputs["Surface"])
-            self.note(f"Baked '{self.mat.name}' in UV space at 1024². Geometry, view and instance inputs use a reference plane.")
-            return self.render(material=copy)
+            if tile_scale:
+                self.note("World-space box textures use projected face coordinates. Layer masks and blended edges are approximated.")
+            else:
+                self.note(f"Baked '{self.mat.name}' in UV space at 1024². Geometry, view and instance inputs use a reference plane.")
+            return self.render(material=copy, tile_scale=tile_scale)
         finally:
             bpy.data.materials.remove(copy)
 
@@ -272,7 +347,10 @@ class Shading:
                         v[0].buffers_free()
                     self.note(f"Material '{self.mat.name}' uses oversized packed inputs. Evaluated {label} at 1024².")
                     break
-            arrays = [(self.data(s) if shared else self.bake(s)) if s else None for s in channels]
+            tile = self.box_scale if not shared and self.box_scale and any(map(uses_box, channels)) else None
+            arrays = [(self.data(s) if shared else self.bake(s, tile)) if s else None for s in channels]
+            if tile:
+                info = {"texCoord": self.uv_names.index(None)}
             width = max(v.shape[1] for v in arrays if v is not None)
             height = max(v.shape[0] for v in arrays if v is not None)
             rgba = np.ones((height, width, 4), dtype=np.float32)
@@ -319,6 +397,7 @@ class Shading:
 
     def material(self, mat, uv_names=()):
         self.mat, self.uv_names = mat, uv_names
+        self.box_scale = box_scale(mat) if None in uv_names else None
         pbr = dict(baseColorFactor=list(mat.diffuse_color), roughnessFactor=mat.roughness, metallicFactor=mat.metallic)
         result = dict(name=mat.name, doubleSided=not mat.use_backface_culling, pbrMetallicRoughness=pbr)
         tree = mat.node_tree

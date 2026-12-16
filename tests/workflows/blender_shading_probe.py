@@ -52,6 +52,30 @@ def test_shading(folder):
     assert shader.inputs["Roughness"].links[0].from_node == node
     assert "metallicRoughnessTexture" not in shading.material(material, ())["pbrMetallicRoughness"]
 
+    # A translated vertical wall needs horizontal distance and world height,
+    # even when the authored UVs for other channels span just a tiny strip.
+    from blender_stream import box_uv
+    from blender_shading import box_scale
+    from mathutils import Matrix
+    position = tree.nodes.new("ShaderNodeNewGeometry")
+    multiply = tree.nodes.new("ShaderNodeVectorMath")
+    multiply.operation = "MULTIPLY"
+    multiply.inputs[1].default_value = (.3, .3, .3)
+    tree.links.new(position.outputs["Position"], multiply.inputs[0])
+    brick = tree.nodes.new("ShaderNodeTexImage")
+    brick.projection = "BOX"
+    brick.image = bpy.data.images.new("Brick", 8, 8)
+    tree.links.new(multiply.outputs[0], brick.inputs["Vector"])
+    tree.links.new(brick.outputs[0], shader.inputs["Base Color"])
+    uv = box_uv(np.array([[0, 0, 0], [1, 0, 0], [0, 0, 2]], dtype=np.float32),
+                np.arange(3)[:, None], np.array([[0, 1, 2]]),
+                Matrix.Translation((0, -12, 3)), box_scale(material))
+    np.testing.assert_allclose(uv[:, 1], [.9, .9, 1.5], atol=1e-6)
+    assert np.isclose(abs(uv[1, 0] - uv[0, 0]), .3)
+    packed = shading.material(material, ("UVMap", None))["pbrMetallicRoughness"]
+    assert packed["baseColorTexture"]["texCoord"] == 1
+    assert packed["metallicRoughnessTexture"].get("texCoord", 0) == 0
+
     blocker = tree.nodes.new("ShaderNodeMixShader")
     transparent = tree.nodes.new("ShaderNodeBsdfTransparent")
     paths = tree.nodes.new("ShaderNodeLightPath")
