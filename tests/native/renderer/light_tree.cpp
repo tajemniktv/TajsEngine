@@ -186,7 +186,7 @@ void randomized_queries_match_exhaustive_lighting() {
                                                      : 1U,
                           .shadows = index % 2U,
                           .shadow_slice = index * 6U,
-                          .padding = index});
+                          .area_samples = index});
     }
     auto const original = lights;
     auto const nodes = build_light_tree(lights);

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "engine/assets/mesh_storage.h"
 #include <DirectXMath.h>
 
 #include <cstddef>
@@ -53,8 +54,8 @@ constexpr unsigned vertices_per_primitive(MeshTopology topology) {
 }
 
 struct MeshAsset {
-    std::vector<MeshVertex>        vertices;
-    std::vector<std::uint32_t>     indices;
+    MeshStream<MeshVertex>         vertices;
+    MeshStream<std::uint32_t>      indices;
     DirectX::XMFLOAT3              min{}, max{};
     std::string                    source_mesh_name;
     std::size_t                    source_primitive_index = 0;
@@ -74,6 +75,15 @@ struct MeshAsset {
     MeshTopology                   topology = MeshTopology::Triangles;
     // Point/line lighting follows the source's authored normal/tangent streams.
     MeshShading shading = MeshShading::Surface;
+};
+
+class GeometryStaging {
+public:
+    void stage(MeshAsset& mesh);
+
+private:
+    std::shared_ptr<std::pmr::memory_resource> block_;
+    std::size_t                                remaining_ = 0, inline_remaining_ = 4U << 20;
 };
 
 void generate_tangents(MeshAsset& mesh);

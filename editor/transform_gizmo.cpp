@@ -631,6 +631,26 @@ void draw_component_guides(scene::SceneDocument const& document, scene::EntityId
             auto const forward = XMVector3Normalize(world.r[2]);
             auto const end = position + forward * extent;
             line(position, end, color);
+            if (light->kind == scene::LightKind::Area) {
+                auto const horizontal = world.r[0] * (light->properties.width_m * .5F);
+                auto const vertical = world.r[1] * (light->properties.height_m * .5F);
+                if (light->properties.ellipse) {
+                    auto previous = position + horizontal;
+                    for (unsigned i = 1; i <= 48; ++i) {
+                        auto const angle = XM_2PI * float(i) / 48.F;
+                        auto const point = position + horizontal * std::cos(angle) + vertical * std::sin(angle);
+                        line(previous, point, color);
+                        previous = point;
+                    }
+                } else {
+                    std::array const corners{position - horizontal - vertical, position - horizontal + vertical,
+                                             position + horizontal + vertical, position + horizontal - vertical};
+                    for (unsigned i = 0; i < 4; ++i) {
+                        line(corners[i], corners[(i + 1) % 4], color);
+                    }
+                }
+                return;
+            }
             auto const radius =
                 light->kind == scene::LightKind::Spot ? extent * std::tan(XMConvertToRadians(light->properties.outer_degrees)) : .25F;
             for (unsigned axis = 0U; axis < 2U; ++axis) {

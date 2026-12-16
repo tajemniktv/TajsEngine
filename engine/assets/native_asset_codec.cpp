@@ -6,6 +6,7 @@
 #include "engine/platform/native_file_transaction.h"
 
 #include "engine/platform/image.h"
+#include "engine/platform/import_scratch.h"
 #include "engine/assets/material_edit.h"
 #include "engine/assets/animation_codec.h"
 #include "engine/entity_graph/native_graph_json.h"
@@ -575,14 +576,26 @@ Json write_mesh(StaticMeshAsset const& asset, project::ObjectAccess const& proje
             }
             sections.push_back(std::move(section));
         }
-        std::ostringstream output(std::ios::binary);
-        bool const         compressed = std::ranges::any_of(
-            asset.primitives, [](auto const& primitive) { return primitive.mesh && primitive.mesh->vertices.size() >= 256; });
-        payload["section_offsets"] = write_indexed_geometry(output, asset, compressed);
-        auto const geometry = output.view();
+        bool          compressed = false;
+        std::uint64_t raw_size = 0;
+        for (auto const& primitive : asset.primitives) {
+            if (primitive.mesh) {
+                compressed |= primitive.mesh->vertices.size() >= 256;
+                raw_size += primitive.mesh->vertices.size() * sizeof(MeshVertex) + primitive.mesh->indices.size() * sizeof(std::uint32_t);
+            }
+        }
+        auto const encode = [&](std::ostream& output) { payload["section_offsets"] = write_indexed_geometry(output, asset, compressed); };
+        auto const publish = [&](std::span<std::uint8_t const> bytes) { payload["geometry"] = publish_bulk(project_root, bytes); };
+        if (project_root.write && raw_size >= (4U << 20)) {
+            platform::spool_import_product(encode, publish);
+        } else {
+            std::ostringstream output(std::ios::binary);
+            encode(output);
+            auto const geometry = output.view();
+            publish({reinterpret_cast<std::uint8_t const*>(geometry.data()), geometry.size()});
+        }
         payload["sections"] = std::move(sections);
         payload["geometry_version"] = compressed ? mesh_bulk_version : 3U;
-        payload["geometry"] = publish_bulk(project_root, {reinterpret_cast<std::uint8_t const*>(geometry.data()), geometry.size()});
     }
     if (asset.weld_vertices) {
         payload["geometry_settings"] = {{"weld_vertices", true}};

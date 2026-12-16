@@ -14,4 +14,7 @@ using GltfAsset = ModelSource;
 using GltfSourceFile = ModelSourceFile;
 GltfAsset load_gltf(std::filesystem::path const& path, GltfSourceFile const& observe = {}, bool include_unused_external_images = false,
                     ModelImportOptions options = {});
+// Shared decoder for validated scene metadata with external attribute streams.
+GltfAsset decode_model_document(std::filesystem::path const& path, std::span<std::uint8_t const> bytes, GltfSourceFile const& observe,
+                                bool include_unused_external_images, ModelImportOptions import_options);
 } // namespace tajs::assets

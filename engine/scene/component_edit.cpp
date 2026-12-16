@@ -55,6 +55,9 @@ Component component_defaults(ComponentDescriptor const& descriptor, assets::Asse
         if (kind == LightKind::Directional) {
             properties.intensity = default_directional_intensity;
         }
+        if (kind == LightKind::Area) {
+            properties.range = 0;
+        }
         return LightComponent{kind, properties};
     } else if constexpr (std::is_same_v<Component, CameraComponent>) {
         return CameraComponent{.inherit_clipping = true};

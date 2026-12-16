@@ -457,13 +457,17 @@ add_custom_target(TajsEngineAssets
 add_dependencies(TajsEngine TajsEngineAssets)
 add_dependencies(TajsPlayer TajsEngineAssets TajsGraphicsRuntime TajsFsrRuntime)
 
+set(blender_import_tools
+    "${PROJECT_SOURCE_DIR}/tools/import/blender_bridge.py"
+    "${PROJECT_SOURCE_DIR}/tools/import/blender_stream.py"
+    "${PROJECT_SOURCE_DIR}/tools/import/blender_shading.py")
 add_custom_target(TajsImportTools
     COMMAND "${CMAKE_COMMAND}" -E make_directory "$<TARGET_FILE_DIR:TajsEngine>/tools/import"
     COMMAND "${CMAKE_COMMAND}" -E copy_if_different
-        "${PROJECT_SOURCE_DIR}/tools/import/blender_bridge.py" "$<TARGET_FILE_DIR:TajsEngine>/tools/import/blender_bridge.py"
+        ${blender_import_tools} "$<TARGET_FILE_DIR:TajsEngine>/tools/import"
     VERBATIM)
 add_dependencies(TajsEngine TajsImportTools)
-install(FILES tools/import/blender_bridge.py DESTINATION tools/import)
+install(FILES ${blender_import_tools} DESTINATION tools/import)
 
 install(TARGETS TajsEngine TajsPlayer RUNTIME DESTINATION .)
 

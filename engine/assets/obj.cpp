@@ -664,8 +664,7 @@ private:
             }
         } else if (command == "f") {
             auto const tokens = words(value);
-            if (tokens.size() < 3 || tokens.size() > max_face_vertices ||
-                tokens.size() - 2 > (max_payload_bytes / sizeof(std::uint32_t) - triangle_vertices_) / 3) {
+            if (tokens.size() < 3 || tokens.size() > max_face_vertices) {
                 throw std::invalid_argument("An OBJ polygon requires 3–4096 corners and the model must fit the importer geometry limit.");
             }
             Face face{};
@@ -716,7 +715,6 @@ private:
             if (face.triangles.empty()) {
                 return;
             }
-            triangle_vertices_ += face.triangles.size() * 3;
             if (!active_part_) {
                 std::string name = object_name_;
                 if (!group_name_.empty() && group_name_ != name) {
@@ -739,6 +737,9 @@ private:
             if (batch == batches.end()) {
                 batches.push_back({material_name_, {}});
                 batch = std::prev(batches.end());
+            }
+            if (face.triangles.size() + batch->triangles.size() > max_payload_bytes / sizeof(std::uint32_t) / 3) {
+                throw std::length_error("OBJ primitive exceeds the native index limit.");
             }
             for (auto const& triangle : face.triangles) {
                 // Reflect Z and reverse winding as in the glTF staging path.
@@ -1173,7 +1174,7 @@ private:
                                             determinant < 0};
                         auto const [entry, inserted] = vertices.try_emplace(key, static_cast<std::uint32_t>(mesh->vertices.size()));
                         if (inserted) {
-                            if (mesh->vertices.size() >= max_vertices - geometry_vertices_) {
+                            if (mesh->vertices.size() >= max_vertices) {
                                 throw std::invalid_argument("OBJ vertex stream exceeds the import limit.");
                             }
                             mesh->vertices.push_back(values[i]);
@@ -1190,10 +1191,9 @@ private:
                 mesh->texcoord_mask = all_uvs ? static_cast<std::uint8_t>(material.transforms.size() == 2 ? 3 : 1) : 0;
                 decltype(vertices){}.swap(vertices);
                 generate_tangents(*mesh);
-                if (mesh->vertices.size() > max_vertices - geometry_vertices_) {
+                if (mesh->vertices.size() > max_vertices) {
                     throw std::invalid_argument("OBJ tangent splitting exceeds the vertex limit.");
                 }
-                geometry_vertices_ += mesh->vertices.size();
                 mesh->min = mesh->max = mesh->vertices.front().position;
                 for (std::size_t i = 0; i < mesh->vertices.size(); ++i) {
                     auto&      vertex = mesh->vertices[i];
@@ -1203,6 +1203,7 @@ private:
                 }
                 auto const primitive = result_.meshes.size();
                 source.primitives.push_back(primitive);
+                staging_.stage(*mesh);
                 result_.meshes.push_back(std::move(mesh));
                 result_.material_sources.push_back(
                     {.name = material.name, .key = name.empty() ? "default" : "name:" + name, .surface = surface->second});
@@ -1219,19 +1220,20 @@ private:
     std::size_t                                     zero_area_ = 0, collapsed_ = 0, projected_polygons_ = 0;
     Path                                            file_;
     ModelSourceFile const&                          observer_;
+    GeometryStaging                                 staging_;
     ModelSource                                     result_;
-    std::size_t                                  decoded_image_bytes_ = 0, triangle_vertices_ = 0, geometry_vertices_ = 0, face_count_ = 0;
-    platform::ScratchVector<Vec3>                positions_, normals_;
-    platform::ScratchVector<Vec2>                uvs_;
-    std::vector<Part>                            parts_;
-    std::optional<std::size_t>                   active_part_;
-    std::string                                  object_name_, group_name_, material_name_;
-    std::uint32_t                                smoothing_ = 0;
-    std::unordered_set<Path>                     libraries_;
-    std::vector<Material>                        materials_;
-    std::unordered_map<std::string, std::size_t> material_indices_;
-    std::unordered_map<Path, Image>              images_;
-    std::unordered_set<Path>                     missing_images_;
+    std::size_t                                     decoded_image_bytes_ = 0, face_count_ = 0;
+    platform::ScratchVector<Vec3>                   positions_, normals_;
+    platform::ScratchVector<Vec2>                   uvs_;
+    std::vector<Part>                               parts_;
+    std::optional<std::size_t>                      active_part_;
+    std::string                                     object_name_, group_name_, material_name_;
+    std::uint32_t                                   smoothing_ = 0;
+    std::unordered_set<Path>                        libraries_;
+    std::vector<Material>                           materials_;
+    std::unordered_map<std::string, std::size_t>    material_indices_;
+    std::unordered_map<Path, Image>                 images_;
+    std::unordered_set<Path>                        missing_images_;
 };
 } // namespace
 

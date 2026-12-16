@@ -499,6 +499,10 @@ void validate_light(LightKind const kind, LightProperties const& light) {
     if (!std::isfinite(light.intensity) || light.intensity < 0.0F || !std::isfinite(light.range) || light.range < 0.0F) {
         throw std::runtime_error("Light intensity must be nonnegative and range must be positive.");
     }
+    if (kind == LightKind::Area &&
+        (!std::isfinite(light.width_m) || !std::isfinite(light.height_m) || light.width_m <= 0 || light.height_m <= 0)) {
+        throw std::invalid_argument("Area light dimensions must be finite and positive.");
+    }
     if (kind == LightKind::Spot &&
         !(light.inner_degrees >= 0.0F && light.inner_degrees < light.outer_degrees && light.outer_degrees <= 90.0F)) {
         throw std::runtime_error("Spotlight angles must satisfy 0 <= inner < outer <= 90 degrees.");

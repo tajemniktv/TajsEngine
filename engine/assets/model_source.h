@@ -66,7 +66,7 @@ struct ModelCameraSource {
 };
 
 struct ModelLightSource {
-    enum class Kind { Point, Spot, Directional };
+    enum class Kind { Point, Spot, Directional, Area };
 
     std::string          name, key;
     Kind                 kind = Kind::Point;
@@ -76,6 +76,8 @@ struct ModelLightSource {
     float                inner_cone_radians = 0;
     float                outer_cone_radians = 0.785398163F;
     bool                 shadows = true;
+    float                width_m = 1, height_m = 1;
+    bool                 ellipse = false;
 };
 
 struct ModelEnvironmentSource {

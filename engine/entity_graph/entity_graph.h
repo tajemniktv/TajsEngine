@@ -134,6 +134,9 @@ struct LightProperties {
     float             inner_degrees = 18;
     float             outer_degrees = 32;
     bool              shadows = true;
+    float             width_m = 1;
+    float             height_m = 1;
+    bool              ellipse = false;
 };
 
 struct SkyClock {
@@ -214,9 +217,11 @@ struct TerrainComponent {
 class EntityWorld;
 StaticMeshComponent const* geometry_component(EntityWorld const& graph, EntityId entity);
 
-enum class LightKind { Point, Spot, Directional };
+enum class LightKind { Point, Spot, Directional, Area };
 
-constexpr bool is_local_light(LightKind const kind) { return kind == LightKind::Point || kind == LightKind::Spot; }
+constexpr bool is_local_light(LightKind const kind) {
+    return kind == LightKind::Point || kind == LightKind::Spot || kind == LightKind::Area;
+}
 
 struct LightComponent {
     LightKind       kind = LightKind::Point;
@@ -226,7 +231,8 @@ struct LightComponent {
         auto const& b = other.properties;
         return kind == other.kind && a.color.x == b.color.x && a.color.y == b.color.y && a.color.z == b.color.z &&
                a.intensity == b.intensity && a.range == b.range && a.inner_degrees == b.inner_degrees &&
-               a.outer_degrees == b.outer_degrees && a.shadows == b.shadows;
+               a.outer_degrees == b.outer_degrees && a.shadows == b.shadows && a.width_m == b.width_m && a.height_m == b.height_m &&
+               a.ellipse == b.ellipse;
     }
 };
 

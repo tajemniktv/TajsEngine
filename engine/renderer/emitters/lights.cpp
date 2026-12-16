@@ -20,6 +20,7 @@ XMFLOAT3 photometric_rgb(XMFLOAT3 const& color, float const magnitude) {
 std::vector<AnalyticLight> build_lights(scene::RenderWorldSnapshot const& world) {
     std::vector<AnalyticLight> lights;
     lights.reserve(world.lights.size());
+    std::size_t aperture = 0;
     for (auto const& evaluated : world.lights) {
         auto const& source = evaluated.properties;
         auto&       light = lights.emplace_back();
@@ -27,9 +28,19 @@ std::vector<AnalyticLight> build_lights(scene::RenderWorldSnapshot const& world)
         light.range = evaluated.kind == scene::LightKind::Directional ? 0.0F : source.range;
         light.radiance = photometric_rgb(source.color, source.intensity);
         light.shadows = source.shadows ? 1U : 0U;
-        light.kind = evaluated.kind == scene::LightKind::Directional ? 0U : evaluated.kind == scene::LightKind::Spot ? 2U : 1U;
-        if (light.kind == 0U || light.kind == 2U) {
+        light.kind = evaluated.kind == scene::LightKind::Directional ? 0U
+                     : evaluated.kind == scene::LightKind::Spot      ? 2U
+                     : evaluated.kind == scene::LightKind::Area      ? 3U
+                                                                     : 1U;
+        if (light.kind != 1U) {
             light.direction = source.direction;
+        }
+        if (light.kind == 3U) {
+            // The first row carries the number of contiguous samples of this aperture.
+            if (world.lights[aperture].entity != evaluated.entity || lights[aperture].kind != 3U) {
+                aperture = lights.size() - 1;
+            }
+            ++lights[aperture].area_samples;
         }
         if (light.kind == 2U) {
             light.outer_cosine = std::cos(XMConvertToRadians(source.outer_degrees));

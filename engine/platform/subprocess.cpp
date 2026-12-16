@@ -55,7 +55,8 @@ std::wstring quote(std::wstring const& argument) {
 } // namespace
 
 ProcessResult run_process(std::filesystem::path const& executable, std::span<std::wstring const> arguments,
-                          std::filesystem::path const& working_directory, std::chrono::milliseconds timeout) {
+                          std::filesystem::path const& working_directory, std::chrono::milliseconds timeout,
+                          std::chrono::milliseconds idle_timeout) {
     TAJS_PROFILE_SCOPE_CATEGORY("Process.Run", tajs::diagnostics::Category::Asset);
     if (!executable.is_absolute() || !std::filesystem::is_regular_file(executable) || timeout.count() <= 0) {
         throw std::invalid_argument("A subprocess needs an existing absolute executable and a positive timeout.");
@@ -104,6 +105,7 @@ ProcessResult run_process(std::filesystem::path const& executable, std::span<std
         failed("Could not resume subprocess");
     ProcessResult         result;
     auto const            start = std::chrono::steady_clock::now();
+    auto                  last_output = start;
     constexpr std::size_t maximum_log = 8ULL * 1024 * 1024;
     auto const            drain = [&] {
         std::array<char, 16384> buffer{};
@@ -122,6 +124,7 @@ ProcessResult run_process(std::filesystem::path const& executable, std::span<std
                     return;
                 failed("Could not read subprocess output");
             }
+            last_output = std::chrono::steady_clock::now();
             result.output.append(buffer.data(), count);
             if (result.output.size() > maximum_log) {
                 result.output.erase(0, result.output.size() - maximum_log);
@@ -139,7 +142,8 @@ ProcessResult run_process(std::filesystem::path const& executable, std::span<std
             break;
         if (status == WAIT_FAILED)
             failed("Could not wait for subprocess");
-        if (std::chrono::steady_clock::now() - start >= timeout) {
+        auto const now = std::chrono::steady_clock::now();
+        if (now - start >= timeout || (idle_timeout.count() > 0 && now - last_output >= idle_timeout)) {
             result.timed_out = true;
             if (!TerminateJobObject(job.get(), 124))
                 failed("Could not stop timed out subprocess");

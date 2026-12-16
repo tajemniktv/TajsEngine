@@ -16,6 +16,7 @@ using graphics::Device;
 
 constexpr unsigned point_light = 1U;
 constexpr unsigned spot_light = 2U;
+constexpr unsigned area_sample = 3U;
 constexpr auto     readable = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
 constexpr auto     writable = D3D12_RESOURCE_STATE_DEPTH_WRITE;
 
@@ -43,7 +44,8 @@ bool can_project(AnalyticLight const& light) {
     }
     auto const direction_length = XMVectorGetX(XMVector3LengthSq(XMLoadFloat3(&light.direction)));
     return std::isfinite(direction_length) && direction_length > 1e-8F &&
-           (light.kind == 0U || (light.kind == spot_light && light.outer_cosine >= -1e-6F && light.outer_cosine < 1.0F));
+           (light.kind == 0U || light.kind == area_sample ||
+            (light.kind == spot_light && light.outer_cosine >= -1e-6F && light.outer_cosine < 1.0F));
 }
 
 XMMATRIX shadow_projection(float const cotangent, float const near_plane, float const far_plane) {
@@ -91,8 +93,10 @@ void append_matrices(std::vector<XMFLOAT4X4>& matrices, AnalyticLight const& lig
         auto const direction = XMVector3Normalize(XMLoadFloat3(&light.direction));
         auto const up =
             std::abs(XMVectorGetY(direction)) > 0.95F ? XMVectorSet(0.0F, 0.0F, 1.0F, 0.0F) : XMVectorSet(0.0F, 1.0F, 0.0F, 0.0F);
-        auto const  view = XMMatrixLookToLH(center, direction, up);
-        float const cosine = light.outer_cosine;
+        auto const view = XMMatrixLookToLH(center, direction, up);
+        // A single 160-degree projection per aperture sample covers at least
+        // 97% of a Lambertian emitter's flux. Grazing angles can use ray fallback.
+        float const cosine = light.kind == area_sample ? .17364818F : light.outer_cosine;
         float const sine = std::sqrt((1.0F - cosine) * (1.0F + cosine));
         auto const  projection = shadow_projection(cosine / sine, near_plane, light.range);
         XMStoreFloat4x4(&matrices.emplace_back(), view * projection);
@@ -167,12 +171,50 @@ std::vector<XMFLOAT4X4> plan_local_shadow_matrices(std::span<AnalyticLight> ligh
     std::vector<XMFLOAT4X4> matrices;
     layer_budget = std::min(layer_budget, LocalShadowMaps::max_layers);
     matrices.reserve(std::min<std::size_t>(lights.size() * 6U, layer_budget));
+    // Reserve conventional lights first, then divide remaining layers between
+    // apertures. Emit in original row order for the shadow cache's owner table.
+    std::size_t apertures = 0;
     for (auto& light : lights) {
         light.shadow_slice = no_local_shadow_slice;
-        if (auto const needed = cube_shadow(light) ? point_directions.size() : 1U;
-            matrices.size() + needed <= layer_budget && can_project(light) && (light.kind != 0U || bounds != nullptr)) {
-            light.shadow_slice = static_cast<std::uint32_t>(matrices.size());
-            append_matrices(matrices, light, bounds);
+        if (!can_project(light) || (light.kind == 0U && !bounds)) {
+            continue;
+        }
+        if (light.kind == area_sample) {
+            apertures += light.area_samples != 0;
+        } else if (unsigned const needed = cube_shadow(light) ? 6U : 1U; needed <= layer_budget) {
+            layer_budget -= needed;
+            light.shadow_slice = 0U;
+        }
+    }
+    for (std::size_t i = 0; i < lights.size(); ++i) {
+        auto& light = lights[i];
+        if (light.kind != area_sample) {
+            if (light.shadow_slice != no_local_shadow_slice) {
+                light.shadow_slice = static_cast<std::uint32_t>(matrices.size());
+                append_matrices(matrices, light, bounds);
+            }
+            continue;
+        }
+        if (!light.area_samples || !can_project(light)) {
+            continue;
+        }
+        auto const samples = lights.subspan(i, std::min<std::size_t>(light.area_samples, lights.size() - i));
+        auto const maps = std::min(samples.size(), (layer_budget + apertures - 1U) / apertures);
+        --apertures;
+        layer_budget -= static_cast<unsigned>(maps);
+        // Share a centroid projection under pressure. Direct lighting and ray
+        // shadows still evaluate each original sample, even with no map space.
+        for (std::size_t k = 0; k < maps; ++k) {
+            auto const first = k * samples.size() / maps;
+            auto const group = samples.subspan(first, (k + 1U) * samples.size() / maps - first);
+            auto       center = XMVectorZero();
+            for (auto& sample : group) {
+                sample.shadow_slice = static_cast<std::uint32_t>(matrices.size());
+                center += XMLoadFloat3(&sample.position);
+            }
+            auto projection = light;
+            XMStoreFloat3(&projection.position, center / static_cast<float>(group.size()));
+            append_matrices(matrices, projection, bounds);
         }
     }
     return matrices;

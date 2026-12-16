@@ -98,7 +98,7 @@ MeshVertex interpolate(MeshVertex const& a, MeshVertex const& b) {
 }
 
 void subdivide(MeshAsset& mesh) {
-    std::vector<unsigned> indices;
+    MeshStream<unsigned> indices;
     indices.reserve(mesh.indices.size() * 4);
     std::unordered_map<std::uint64_t, unsigned> edges;
     auto const                                  split = [&](unsigned a, unsigned b) {

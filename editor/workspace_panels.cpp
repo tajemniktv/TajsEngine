@@ -92,9 +92,9 @@ constexpr std::array render_categories{
 static_assert(render_categories.size() == static_cast<std::size_t>(RenderGroup::Quality) + 1U);
 
 constexpr float      modified_filter_width = 114.F;
-constexpr std::array field_names{L"Name",       L"X",          L"Y",       L"Z",           L"Red",         L"Green",
-                                 L"Blue",       L"Intensity",  L"Range",   L"Inner angle", L"Outer angle", L"Rotation X",
-                                 L"Rotation Y", L"Rotation Z", L"Scale X", L"Scale Y",     L"Scale Z"};
+constexpr std::array field_names{L"Name",      L"X",       L"Y",           L"Z",           L"Red",        L"Green",      L"Blue",
+                                 L"Intensity", L"Range",   L"Inner angle", L"Outer angle", L"Rotation X", L"Rotation Y", L"Rotation Z",
+                                 L"Scale X",   L"Scale Y", L"Scale Z",     L"Width",       L"Height"};
 constexpr std::array<std::string_view, static_cast<unsigned>(Field::Count)> field_properties{"name",
                                                                                              scene::local_position_properties[0ULL],
                                                                                              scene::local_position_properties[1ULL],
@@ -111,7 +111,9 @@ constexpr std::array<std::string_view, static_cast<unsigned>(Field::Count)> fiel
                                                                                              scene::local_rotation_properties[2ULL],
                                                                                              scene::local_scale_properties[0ULL],
                                                                                              scene::local_scale_properties[1ULL],
-                                                                                             scene::local_scale_properties[2ULL]};
+                                                                                             scene::local_scale_properties[2ULL],
+                                                                                             "light.width",
+                                                                                             "light.height"};
 
 std::wstring color_code(DirectX::XMFLOAT3 color) {
     auto const convert = [](float linear) {
@@ -926,6 +928,8 @@ void Workspace::set_inspector(scene::EntityWorld const& document, int const sele
         put(Field::LightIntensity, n(light->intensity));
         put(Field::SpotInner, n(light->inner_degrees));
         put(Field::SpotOuter, n(light->outer_degrees));
+        put(Field::AreaWidth, n(light->width_m));
+        put(Field::AreaHeight, n(light->height_m));
     }
     s.request();
 }
@@ -1034,8 +1038,12 @@ void Workspace::State::build_details(Item& root, Box b) {
         bool const rotation = id >= Field::RotationX && id <= Field::RotationZ;
         bool const scale = id >= Field::ScaleX && id <= Field::ScaleZ;
         auto const widget_id = key("details.field", index);
-        if (id == Field::LightRange) {
-            distance_field(list, widget_id, bounds, std::move(title), light->range, std::move(commit));
+        if (id == Field::LightRange || id == Field::AreaWidth || id == Field::AreaHeight) {
+            distance_field(list, widget_id, bounds, std::move(title),
+                           id == Field::AreaWidth    ? light->width_m
+                           : id == Field::AreaHeight ? light->height_m
+                                                     : light->range,
+                           std::move(commit));
             return;
         }
         if (!position && !rotation && !scale) {
@@ -1394,6 +1402,12 @@ void Workspace::State::build_details(Item& root, Box b) {
         };
         three_fields({Field::LightRed, Field::LightGreen, Field::LightBlue}, L"Color");
         light_row(Field::LightIntensity, directional ? L"Intensity (lx)" : L"Intensity (cd)");
+        if (kind == scene::LightKind::Area) {
+            choice_field("light.shape", L"Shape", light->ellipse ? "ellipse" : "rectangle",
+                         {{"rectangle", L"Rectangle"}, {"ellipse", L"Ellipse"}});
+            light_row(Field::AreaWidth, L"Width");
+            light_row(Field::AreaHeight, L"Height");
+        }
         if (local_light) {
             light_row(Field::LightRange, L"Range");
         }

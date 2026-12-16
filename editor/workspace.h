@@ -85,6 +85,8 @@ enum class Field : unsigned {
     ScaleX,
     ScaleY,
     ScaleZ,
+    AreaWidth,
+    AreaHeight,
     Count
 };
 

@@ -1,4 +1,5 @@
 #include "tests/support/primary_cases.h"
+#include "engine/scene/authoring.h"
 #include "tests/support/graphics.h"
 #include "tests/support/render_fixture.h"
 #include "engine/renderer/frame/frame_layout.h"
@@ -340,6 +341,44 @@ void run(const std::filesystem::path& assets, graphics::ValidationMode validate)
 TEST(RendererLocalLightingGpu, Contracts) {
     auto const validate = tajs::test::validation();
     run(tajs::test::shader_assets(), validate);
+}
+
+TEST(RendererLocalLightingGpu, AreaLightVisibility) {
+    using namespace tajs;
+    auto       level = scene::open_scene(test::lab_level("Cornell.tscene"));
+    auto const room = scene::extract_render_world(level.document, level.assets);
+    auto const point = std::ranges::find(room.lights, scene::LightKind::Point, &scene::EvaluatedLight::kind);
+    ASSERT_NE(point, room.lights.end());
+    auto const lamp = scene::create_entity(level.document, level.assets, scene::EntityTemplate::AreaLight, point->position);
+    auto       lit = scene::extract_render_world(level.document, level.assets);
+    std::erase_if(lit.lights, [&](auto const& light) { return light.entity != lamp; });
+    ASSERT_EQ(lit.lights.size(), 9U);
+    auto open = lit;
+    for (auto& sample : open.lights) {
+        sample.properties.shadows = false;
+    }
+    auto dark = lit;
+    dark.lights.clear();
+
+    graphics::Device   device(test::validation());
+    renderer::Renderer viewer(device, test::shader_assets());
+    viewer.resize(160, 120);
+    auto frame = renderer::frame_options(level.render_settings);
+    frame.ambient_occlusion = false;
+    for (auto technique : {renderer::Technique::Hard, renderer::Technique::RayTraced}) {
+        SCOPED_TRACE(static_cast<int>(technique));
+        frame.technique = technique;
+        auto const draw = [&](scene::RenderWorldSnapshot const& world) {
+            test::publish(viewer, world, technique == renderer::Technique::RayTraced);
+            viewer.draw(world.camera, frame);
+            return linear_sum(viewer.capture_linear());
+        };
+        auto const baseline = draw(dark);
+        auto const shadowed = draw(lit);
+        EXPECT_GT(shadowed, baseline * 1.01);
+        EXPECT_EQ(viewer.frame_plan().trace_local_shadows, technique == renderer::Technique::RayTraced);
+        EXPECT_GT(draw(open), shadowed * 1.001);
+    }
 }
 
 TEST(RendererLocalLightingGpu, MaskMatchesInlineAcrossLightRows) {

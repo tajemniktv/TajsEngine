@@ -1467,7 +1467,7 @@ template <class T> void write_stream(AssetWriter& out, std::span<T const> values
     out.raw(data.data(), size);
 }
 
-template <class T> void read_stream(AssetReader& in, std::vector<T>& values, size_t expected = 0) {
+template <class T, class A> void read_stream(AssetReader& in, std::vector<T, A>& values, size_t expected = 0) {
     auto const count = in.integer<uint32_t>();
     if (expected && expected != count)
         throw std::runtime_error("Invalid mesh chunk count.");
@@ -1495,7 +1495,7 @@ template <class T> void read_stream(AssetReader& in, std::vector<T>& values, siz
 // V5 divides meshoptimizer streams at fixed decoded element boundaries.
 // Each chunk is self-contained and only one compressed chunk is resident.
 template <class T> constexpr size_t chunk_elements = 65536 / sizeof(T);
-template <class T> void write_chunks(AssetWriter& out, std::vector<T> const& values, size_t vertices, bool split) {
+template <class T, class A> void write_chunks(AssetWriter& out, std::vector<T, A> const& values, size_t vertices, bool split) {
     std::span<T const> remaining(values);
     if (!split)
         return write_stream(out, remaining, vertices);
@@ -1506,7 +1506,7 @@ template <class T> void write_chunks(AssetWriter& out, std::vector<T> const& val
         remaining = remaining.subspan(chunk.size());
     }
 }
-template <class T> void read_chunks(AssetReader& in, std::vector<T>& values, bool split) {
+template <class T, class A> void read_chunks(AssetReader& in, std::vector<T, A>& values, bool split) {
     if (!split)
         return read_stream(in, values);
     auto const total = in.integer<uint32_t>();

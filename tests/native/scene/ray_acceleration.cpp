@@ -482,7 +482,7 @@ void check_refit(RayBuildMethod method) {
         ASSERT_NE(counterpart, rebuilt->triangles().end());
         EXPECT_EQ(std::memcmp(&triangle, &*counterpart, sizeof(triangle)), 0);
     }
-    fixture.vertices = pose.vertices;
+    fixture.vertices.assign(pose.vertices.begin(), pose.vertices.end());
     auto const       transform = store(XMMatrixScaling(-1, 2, .5F));
     auto const       other = make_mesh(5);
     auto const       stationary = build_ray_blas(other.vertices, other.indices, {}, method);

@@ -14,11 +14,10 @@ constexpr std::size_t block_size = 4U << 20;
     throw std::filesystem::filesystem_error("Import file access failed", path,
                                             std::error_code(static_cast<int>(code), std::system_category()));
 }
-}
-struct MappedFile::Storage {
+struct NativeMapping {
     HANDLE                        file = INVALID_HANDLE_VALUE;
     std::span<std::uint8_t const> view;
-    ~Storage() {
+    ~NativeMapping() {
         if (!view.empty()) {
             UnmapViewOfFile(view.data());
         }
@@ -47,6 +46,8 @@ struct MappedFile::Storage {
         view = {static_cast<std::uint8_t const*>(address), static_cast<std::size_t>(size.QuadPart)};
     }
 };
+} // namespace
+struct MappedFile::Storage : NativeMapping {};
 MappedFile::MappedFile(std::filesystem::path const& path) : storage_(std::make_shared<Storage>()) {
     storage_->file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (storage_->file == INVALID_HANDLE_VALUE) {
@@ -78,7 +79,59 @@ HANDLE temporary_file(std::filesystem::path& path) {
     }
     return file;
 }
+
+// AssetWriter only appends and queries tellp() at section boundaries.
+class ProductStream final : public std::streambuf {
+public:
+    explicit ProductStream(HANDLE file) : file_(file), buffer_(256U << 10) { reset(); }
+
+private:
+    void reset() { setp(buffer_.data(), buffer_.data() + buffer_.size()); }
+    int sync() override {
+        auto  count = static_cast<DWORD>(pptr() - pbase());
+        DWORD written{};
+        if (count && (!WriteFile(file_, pbase(), count, &written, nullptr) || written != count)) {
+            return -1;
+        }
+        offset_ += count;
+        reset();
+        return 0;
+    }
+    int_type overflow(int_type value) override {
+        if (sync() != 0) {
+            return traits_type::eof();
+        }
+        if (!traits_type::eq_int_type(value, traits_type::eof())) {
+            *pptr() = traits_type::to_char_type(value);
+            pbump(1);
+        }
+        return traits_type::not_eof(value);
+    }
+    pos_type seekoff(off_type delta, std::ios_base::seekdir origin, std::ios_base::openmode) override {
+        if (delta || origin != std::ios_base::cur) {
+            return pos_type(-1);
+        }
+        return pos_type(offset_ + (pptr() - pbase()));
+    }
+    HANDLE            file_;
+    std::vector<char> buffer_;
+    off_type          offset_ = 0;
+};
 } // namespace
+
+void spool_import_product(std::function<void(std::ostream&)> const&                 encode,
+                          std::function<void(std::span<std::uint8_t const>)> const& consume) {
+    NativeMapping         file;
+    std::filesystem::path path;
+    file.file = temporary_file(path);
+    ProductStream buffer(file.file);
+    std::ostream  output(&buffer);
+    output.exceptions(std::ios::badbit | std::ios::failbit);
+    encode(output);
+    output.flush();
+    file.map(path);
+    consume(file.view);
+}
 
 MappedFile MappedFile::snapshot(std::span<std::uint8_t const> bytes) {
     // Imported images can outlive the source and must never lock the user's file.

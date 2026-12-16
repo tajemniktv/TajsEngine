@@ -11,7 +11,7 @@ public struct AnalyticLight
     public uint kind;
     public uint shadows;
     public uint shadow_slice;
-    public uint padding;
+    public uint area_samples;
 };
 
 public StructuredBuffer<AnalyticLight> scene_lights : register(t116);
@@ -120,7 +120,12 @@ public bool analytic_light_incident(AnalyticLight light, float3 world, out float
     distance = sqrt(distance_squared);
     direction_to_emitter = separation / distance;
     float profile = 1.0;
-    if (light.kind == 2u)
+    if (light.kind == 3u)
+    {
+        // One-sided Lambertian surface element, weighted by aperture area.
+        profile = saturate(dot(-direction_to_emitter, light.direction));
+    }
+    else if (light.kind == 2u)
     {
         const float cosine = dot(-direction_to_emitter, light.direction);
         const float cone = saturate((cosine - light.outer_cosine) / max(1e-6,

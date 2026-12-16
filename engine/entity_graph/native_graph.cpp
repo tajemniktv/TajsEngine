@@ -260,24 +260,43 @@ CameraComponent read_component(std::type_identity<CameraComponent>, Json const& 
 
 Json write_component(LightComponent const& light, project::ObjectAccess const&) {
     auto const& properties = light.properties;
-    auto const  kind = light.kind == LightKind::Directional ? "directional" : light.kind == LightKind::Spot ? "spot" : "point";
-    return {{"kind", kind},
-            {"color", write_point(properties.color)},
-            {"intensity", properties.intensity},
-            {"range_m", properties.range},
-            {"inner_degrees", properties.inner_degrees},
-            {"outer_degrees", properties.outer_degrees},
-            {"shadows", properties.shadows}};
+    auto const  kind = light.kind == LightKind::Directional ? "directional"
+                       : light.kind == LightKind::Spot      ? "spot"
+                       : light.kind == LightKind::Area      ? "area"
+                                                            : "point";
+    Json        result{{"kind", kind},
+                       {"color", write_point(properties.color)},
+                       {"intensity", properties.intensity},
+                       {"range_m", properties.range},
+                       {"inner_degrees", properties.inner_degrees},
+                       {"outer_degrees", properties.outer_degrees},
+                       {"shadows", properties.shadows}};
+    if (light.kind == LightKind::Area) {
+        result["width_m"] = properties.width_m;
+        result["height_m"] = properties.height_m;
+        result["ellipse"] = properties.ellipse;
+    }
+    return result;
 }
 
 LightComponent read_component(std::type_identity<LightComponent>, Json const& value, project::ObjectAccess const&) {
-    require_fields(value, {"kind", "color", "intensity", "range_m", "inner_degrees", "outer_degrees", "shadows"});
+    if (value.at("kind") == "area") {
+        require_fields(value, {"kind", "color", "intensity", "range_m", "inner_degrees", "outer_degrees", "shadows", "width_m", "height_m",
+                               "ellipse"});
+    } else {
+        require_fields(value, {"kind", "color", "intensity", "range_m", "inner_degrees", "outer_degrees", "shadows"});
+    }
     auto const     kind = value.at("kind").get<std::string>();
     LightComponent light;
     if (kind == "directional") {
         light.kind = LightKind::Directional;
     } else if (kind == "spot") {
         light.kind = LightKind::Spot;
+    } else if (kind == "area") {
+        light.kind = LightKind::Area;
+        read_field(value, "width_m", light.properties.width_m);
+        read_field(value, "height_m", light.properties.height_m);
+        read_field(value, "ellipse", light.properties.ellipse);
     } else if (kind != "point") {
         throw std::invalid_argument("Unknown light kind.");
     }

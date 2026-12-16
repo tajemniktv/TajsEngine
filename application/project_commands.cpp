@@ -104,6 +104,9 @@ void write_property_list(std::ostream& out) {
            "light.range\tnumber\tm\tfalse\n"
            "light.inner_angle\tnumber\tdegrees\tfalse\n"
            "light.outer_angle\tnumber\tdegrees\tfalse\n"
+           "light.width\tnumber\tm\tfalse\n"
+           "light.height\tnumber\tm\tfalse\n"
+           "light.shape\tstring\trectangle|ellipse\tfalse\n"
            "light.casts_shadows\tboolean\t-\tfalse\n";
     for (auto const& material : assets::material_properties) {
         out << "material." << material.name << '\t' << kinds[static_cast<unsigned>(material.kind)] << '\t'
@@ -256,7 +259,7 @@ void write_entities_list(std::filesystem::path const& source) {
         component(parts.animation_player.has_value(), "animation-player");
         component(parts.animation_node.has_value(), "animation-node");
         if (parts.light) {
-            constexpr std::array light_names{"point-light", "spot-light", "directional-light"};
+            constexpr std::array light_names{"point-light", "spot-light", "directional-light", "area-light"};
             component(true, light_names.at(static_cast<unsigned>(parts.light->kind)));
         }
         component(parts.camera.has_value(), "camera");

@@ -30,7 +30,6 @@ using Matrix = DirectX::XMFLOAT4X4;
 constexpr float       pi = std::numbers::pi_v<float>;
 constexpr std::size_t maximum_payload = 1ULL << 30;
 constexpr std::size_t maximum_vertices = maximum_payload / sizeof(MeshVertex);
-constexpr std::size_t maximum_curve_bytes = 4ULL << 30;
 constexpr std::size_t maximum_curve_batch_vertices = 1U << 20;
 constexpr std::size_t curves_per_batch = 2048;
 
@@ -436,6 +435,7 @@ private:
 
     Path                                                               path_;
     ModelSourceFile const&                                             observer_;
+    GeometryStaging                                                    staging_;
     ModelSource                                                        result_;
     State                                                              state_;
     std::vector<State>                                                 states_;
@@ -455,7 +455,7 @@ private:
     std::vector<Point>                                                 curve_controls_;
     std::vector<CurveSample>                                           curve_samples_;
     std::size_t                                                        curve_bytes_ = 0, curve_count_ = 0, curve_mesh_count_ = 0;
-    std::size_t                                                        geometry_vertices_ = 0, baked_pixels_ = 0;
+    std::size_t                                                        baked_pixels_ = 0;
     unsigned                                                           film_width_ = 1280, film_height_ = 720;
     bool                                                               world_ = false;
 };
@@ -1195,13 +1195,13 @@ void Reader::finish_mesh(MeshAsset& mesh, std::optional<Mapping> const&, bool re
     if (mesh.vertices.empty() || mesh.indices.empty() || mesh.indices.size() % 3 != 0) {
         throw std::invalid_argument("PBRT: a shape needs complete nonempty triangles.");
     }
-    if (mesh.vertices.size() > maximum_vertices - geometry_vertices_)
+    if (mesh.vertices.size() > maximum_vertices)
         throw std::invalid_argument("PBRT geometry exceeds the native import budget.");
     bool const flat = std::ranges::any_of(mesh.vertices, [](auto const& v) { return dot(v.normal, v.normal) == 0; });
     if (flat) {
-        if (mesh.indices.size() > maximum_vertices - geometry_vertices_)
+        if (mesh.indices.size() > maximum_vertices)
             throw std::invalid_argument("PBRT flat geometry exceeds the import budget.");
-        std::vector<MeshVertex> expanded;
+        MeshStream<MeshVertex> expanded;
         expanded.reserve(mesh.indices.size());
         for (std::size_t i = 0; i < mesh.indices.size(); i += 3) {
             auto const a = mesh.vertices.at(mesh.indices[i]), b = mesh.vertices.at(mesh.indices[i + 1]),
@@ -1220,7 +1220,6 @@ void Reader::finish_mesh(MeshAsset& mesh, std::optional<Mapping> const&, bool re
         }
         mesh.vertices = std::move(expanded);
     }
-    geometry_vertices_ += mesh.vertices.size();
     std::vector<Point> tangents(mesh.vertices.size()), bitangents(mesh.vertices.size());
     for (auto& vertex : mesh.vertices)
         vertex.uv.y = 1 - vertex.uv.y;
@@ -1395,7 +1394,7 @@ void Reader::append_curve(MeshAsset& mesh, CurveProfile const& profile) {
     auto const vertices = samples * stride;
     auto const indices = ((samples - 1) * 2 - (profile.width0 == 0) - (profile.width1 == 0)) * 3 * profile.sides;
     auto const bytes = vertices * sizeof(MeshVertex) + indices * sizeof(std::uint32_t);
-    if (vertices > maximum_curve_batch_vertices || bytes > maximum_curve_bytes - curve_bytes_) {
+    if (vertices > maximum_curve_batch_vertices) {
         throw std::invalid_argument("PBRT: tessellated curve geometry exceeds the native import budget.");
     }
     curve_bytes_ += bytes;
@@ -1471,8 +1470,7 @@ void Reader::append_curve(MeshAsset& mesh, CurveProfile const& profile) {
 void Reader::finish_curve_batch() {
     if (curve_batch_) {
         auto& geometry = *curve_batch_->mesh;
-        geometry.vertices.shrink_to_fit();
-        geometry.indices.shrink_to_fit();
+        staging_.stage(geometry);
         curve_batch_.reset();
     }
 }
@@ -1512,7 +1510,7 @@ MeshAsset Reader::mesh(std::string const& type, Parameters const& p) {
             std::size_t const arity = type == "bilinearmesh" ? 4 : 3;
             if (indices->type != "integer" || indices->values.size() % arity)
                 throw std::invalid_argument("PBRT shape indices have the wrong type or arity.");
-            std::vector<std::uint32_t> source;
+            MeshStream<std::uint32_t> source;
             source.reserve(indices->values.size());
             for (auto const& token : indices->values) {
                 std::uint32_t index = 0;
@@ -1712,6 +1710,9 @@ void Reader::shape(std::string const& type, Parameters const& p, std::string con
     geometry->source_mesh_name = name;
     geometry->source_name_unique = false;
     std::size_t const primitive = result_.meshes.size(), source = result_.mesh_sources.size();
+    if (!curve_batch_) {
+        staging_.stage(*geometry);
+    }
     result_.meshes.push_back(std::move(geometry));
     result_.material_sources.push_back({material->name, std::move(material_key), std::move(surface)});
     result_.mesh_sources.push_back({name, key, {primitive}});

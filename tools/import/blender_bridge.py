@@ -1,26 +1,28 @@
 """Import-time Blender evaluator. Never writes the source .blend or user settings.
 
 The engine invokes this script with --factory-startup --disable-autoexec. It
-exports a temporary GLB and a dependency manifest; native assets are the durable
+writes temporary geometry streams and a dependency manifest; native assets are the durable
 result. Geometry comes from the saved frame. A bounded scene range can
 add one sampled object-transform clip to that snapshot.
 """
 from __future__ import annotations
 
 import argparse
-from array import array
 from collections import Counter
 import hashlib
 import json
 import math
 import os
 from pathlib import Path
-import struct
 import sys
 import traceback
 
 import bpy
 from mathutils import Matrix
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from blender_shading import Shading
+from blender_stream import SceneStream, converted
 
 
 def filesystem_path(path):
@@ -199,8 +201,7 @@ def collect_dependencies(args, manifest, report):
                 image.filepath = path
                 image.reload()
                 unique_diagnostic(report, f"Resolved missing Blender image '{plain_path(actual)}' from '{path}'.")
-        # Blender's exporter groups images by their literal path. Resolve the
-        # first import just like a managed reimport, including shared images.
+        # Use identical absolute image lookups for initial and managed reads.
         if not manifest and actual.is_file():
             path = plain_path(actual.resolve())
             image.filepath = path
@@ -208,7 +209,7 @@ def collect_dependencies(args, manifest, report):
         if not add(path, "image", key):
             missing.add(image)
     # Fonts and simulation caches affect evaluated geometry. Include them in the
-    # source fingerprint even though they are absent from the intermediate GLB.
+    # source fingerprint even though they are absent from the scene index.
     represented = {canonical(entry["source"]) for entry in dependencies}
     evaluation = {canonical(args.source.parent / entry["snapshot"]): entry
                   for entry in manifest.get("dependencies", []) if entry["kind"] == "evaluation"}
@@ -244,15 +245,6 @@ def collect_dependencies(args, manifest, report):
 
 
 def audit_materials(report):
-    supported = {"OUTPUT_MATERIAL", "BSDF_PRINCIPLED", "TEX_IMAGE", "NORMAL_MAP", "MAPPING", "TEX_COORD", "UV_MAP",
-                 "RGB", "VALUE", "SEPRGB", "COMBRGB", "SEPARATE_COLOR", "COMBINE_COLOR", "MATH", "MIX_RGB",
-                 "REROUTE", "FRAME", "GROUP", "VERTEX_COLOR", "ATTRIBUTE"}
-    for material in bpy.data.materials:
-        if not material.use_nodes:
-            continue
-        unsupported = sorted({node.type for node in material.node_tree.nodes if node.type not in supported})
-        if unsupported:
-            unique_diagnostic(report, f"Blender material '{material.name}' contains nodes outside the glTF material model ({', '.join(unsupported)}); native PBR uses the exporter's supported sockets. Bake procedural shading to image maps for matching appearance.")
     if bpy.data.armatures or bpy.data.shape_keys:
         unique_diagnostic(report, "Blender skinning and shape keys use saved-frame geometry. Bone poses and animated vertex deformation are not imported.")
     if any(getattr(data, "animation_data", None) for group in (bpy.data.materials, bpy.data.cameras, bpy.data.lights, bpy.data.worlds)
@@ -260,7 +252,7 @@ def audit_materials(report):
         unique_diagnostic(report, "Animated material, camera, light and environment parameters use saved-frame values.")
 
 
-def bake_transforms(scene, destination, copies, report):
+def bake_transforms(scene, stream, copies, report):
     """Sample evaluated parent-relative transforms, including constraints and NLA."""
     if not any(obj.animation_data or obj.constraints or obj.rigid_body for obj in copies):
         return
@@ -279,7 +271,7 @@ def bake_transforms(scene, destination, copies, report):
         for frame in range(start, end + 1):
             scene.frame_set(frame)
             graph = bpy.context.evaluated_depsgraph_get()
-            transforms = {obj: obj.evaluated_get(graph).matrix_world.copy() for obj in copies}
+            transforms = {obj: converted(obj, obj.evaluated_get(graph).matrix_world) for obj in copies}
             for obj in list(samples):
                 matrix = transforms[obj]
                 try:
@@ -300,194 +292,19 @@ def bake_transforms(scene, destination, copies, report):
                 poses.append((location, rotation, scale))
     finally:
         scene.frame_set(saved)
-    animated = 0
+    tracks = []
     for obj, poses in samples.items():
         if not any(abs(a - b) > 1e-6 for pose in poses[1:] for initial, current in zip(poses[0], pose)
                    for a, b in zip(initial, current)):
             continue
-        copied = copies[obj]
-        copied.rotation_mode = "QUATERNION"
-        copied.matrix_parent_inverse = Matrix.Identity(4)
-        for index, (location, rotation, scale) in enumerate(poses):
-            copied.location, copied.rotation_quaternion, copied.scale = location, rotation, scale
-            for prop in ("location", "rotation_quaternion", "scale"):
-                if not copied.keyframe_insert(data_path=prop, frame=index):
-                    raise ValueError(f"Unable to bake {obj.name} {prop} at frame {start + index}.")
-        animated += 1
-    if not animated:
-        unique_diagnostic(report, "No changing object transforms in the Blender scene range. Other animation uses the saved frame.")
-        return
-    destination.frame_start, destination.frame_end = 0, count - 1
-    # Export whole frame indices. glTF add-on versions differ in how they
-    # apply fractional fps_base. Convert to seconds exactly once below.
-    destination.render.fps = 1
-    destination.render.fps_base = 1
-    destination.frame_set(0)
-    report["clip"] = {"start": start, "end": end, "objects": animated,
-                      "fps": scene.render.fps / scene.render.fps_base}
-    unique_diagnostic(report, f"Sampled {animated} Blender object transforms at frames {start}–{end}. Geometry, material, visibility, camera and light parameters use the saved frame.")
-
-
-def evaluated_scene(args, manifest, report):
-    source_scene = bpy.context.scene
-    source_scene.frame_set(source_scene.frame_current)
-    graph = bpy.context.evaluated_depsgraph_get()
-    graph.update()
-    destination = bpy.data.scenes.new("TajsEngine Import Evaluation")
-    copies = {}
-    mesh_cache = {}
-    conversion_types = {"MESH", "CURVE", "SURFACE", "FONT", "META"}
-
-    def geometry(original, evaluated):
-        deforming = bool(original.modifiers) or bool(getattr(original.data, "shape_keys", None))
-        key = original.as_pointer() if deforming else original.data.as_pointer()
-        if key not in mesh_cache:
-            mesh = bpy.data.meshes.new_from_object(evaluated, preserve_all_data_layers=True, depsgraph=graph)
-            mesh.name = original.data.name if original.data else original.name + " Mesh"
-            mesh["tajs_source_name"] = original.data.name + (" / " + original.name if deforming else "")
-            mesh_cache[key] = mesh
-        return mesh_cache[key]
-
-    for original in source_scene.objects:
-        evaluated = original.evaluated_get(graph)
-        if original.type in conversion_types:
-            data = geometry(original, evaluated)
-            copied = bpy.data.objects.new(original.name, data)
-        elif original.type in {"CAMERA", "LIGHT"}:
-            if original.type == "LIGHT" and original.data.type == "AREA":
-                unique_diagnostic(report, f"Blender area light '{original.name}' is not exported by glTF; recreate it as an emissive mesh in the source or native scene.")
-                copied = bpy.data.objects.new(original.name, None)
-            else:
-                copied = bpy.data.objects.new(original.name, evaluated.data.copy())
-        else:
-            copied = bpy.data.objects.new(original.name, None)
-            if original.type not in {"EMPTY", "ARMATURE"}:
-                unique_diagnostic(report, f"Blender object '{original.name}' ({original.type}) retains its transform; its specialized data has no native import representation.")
-        # Originals can be linked read-only IDs. Recover authoring names from
-        # extras in the intermediate GLB instead of renaming the source IDs.
-        library = Path(library_original(original.library, args, manifest)).stem if original.library else ""
-        copied["tajs_source_name"] = (library + " / " if library else "") + original.name
-        copied.matrix_world = evaluated.matrix_world.copy()
-        copied["tajs_source_visible"] = not original.hide_render
-        destination.collection.objects.link(copied)
-        copies[original] = copied
-    for original, copied in copies.items():
-        if original.parent in copies:
-            world = copied.matrix_world.copy()
-            copied.parent = copies[original.parent]
-            copied.matrix_world = world
-    for instance in graph.object_instances:
-        if not instance.is_instance or not instance.object or instance.object.type not in conversion_types:
-            continue
-        original = instance.object.original
-        data = geometry(original, instance.object)
-        instance_id = ".".join(str(value) for value in instance.persistent_id if value != 2147483647)
-        name = original.name + " Instance " + instance_id
-        copied = bpy.data.objects.new(name, data)
-        copied["tajs_source_name"] = name
-        copied.matrix_world = instance.matrix_world.copy()
-        destination.collection.objects.link(copied)
-        copied["tajs_source_visible"] = not original.hide_render
-    if source_scene.camera in copies:
-        destination.camera = copies[source_scene.camera]
-    report["scene"] = source_scene.name
-    report["frame"] = source_scene.frame_current
-    bake_transforms(source_scene, destination, copies, report)
-    return source_scene, destination
-
-
-def clip_seconds(data, source, binary_offset, binary_size, clip):
-    animations = data.get("animations", [])
-    if len(animations) != 1 or not animations[0].get("channels") or not binary_size:
-        raise ValueError("Blender exporter did not preserve the evaluated scene clip.")
-    animation = animations[0]
-    if any(channel["target"]["path"] not in {"translation", "rotation", "scale"} for channel in animation["channels"]):
-        raise ValueError("Unexpected non-transform data in evaluated Blender animation.")
-    grids = bytearray()
-    for index in sorted({sampler["input"] for sampler in animation["samplers"]}):
-        accessor = data["accessors"][index]
-        view = data["bufferViews"][accessor["bufferView"]]
-        if (accessor["type"] != "SCALAR" or accessor["componentType"] != 5126 or
-                view.get("byteStride", 4) != 4 or view["buffer"] != 0):
-            raise ValueError("Unexpected Blender animation time encoding.")
-        offset = view.get("byteOffset", 0) + accessor.get("byteOffset", 0)
-        count = accessor["count"]
-        if (count < 1 or count > clip["end"] - clip["start"] + 1 or offset < 0 or offset % 4 or
-                offset + count * 4 > binary_size or accessor.get("byteOffset", 0) + count * 4 > view["byteLength"]):
-            raise ValueError("Invalid Blender animation time range.")
-        source.seek(binary_offset + offset)
-        frames = struct.unpack(f"<{count}f", source.read(count * 4))
-        if frames[0] != 0 or frames[-1] != clip["end"] - clip["start"]:
-            raise ValueError("Blender exporter changed the evaluated clip range.")
-        seconds = [frame / clip["fps"] for frame in frames]
-        # A GLB exporter can share a byte range between accessors. Keep
-        # original animation outputs untouched when replacing the time grid.
-        accessor.update(bufferView=len(data["bufferViews"]), byteOffset=0, min=[seconds[0]], max=[seconds[-1]])
-        data["bufferViews"].append({"buffer": 0, "byteOffset": binary_size + len(grids), "byteLength": len(seconds) * 4})
-        grids.extend(struct.pack(f"<{len(seconds)}f", *seconds))
-    data["buffers"][0]["byteLength"] = binary_size + len(grids)
-    return grids
-
-
-def stabilize_glb(path, report):
-    """Remove temporary Blender copy suffixes and retain authored visibility."""
-    temporary = path.with_suffix(".rewrite")
-    try:
-        with path.open("rb") as source, temporary.open("xb") as target:
-            rewrite_glb(source, target, report)
-        temporary.replace(path)
-    finally:
-        temporary.unlink(missing_ok=True)
-
-
-def rewrite_glb(source, target, report):
-    magic, version, length, size, kind = struct.unpack("<5I", source.read(20))
-    if magic != 0x46546C67 or version != 2 or length != os.fstat(source.fileno()).st_size:
-        raise ValueError("Blender exporter produced an invalid GLB header.")
-    if kind != 0x4E4F534A or size % 4 or size > min(length - 20, 256 << 20):
-        raise ValueError("Invalid or oversized Blender GLB JSON chunk.")
-    data = json.loads(source.read(size))
-    binary_size = 0
-    binary_offset = source.tell()
-    has_binary = binary_offset != length
-    if has_binary:
-        binary_size, kind = struct.unpack("<II", source.read(8))
-        binary_offset = source.tell()
-        if kind != 0x004E4942 or binary_size % 4 or binary_offset + binary_size != length:
-            raise ValueError("Invalid Blender GLB binary chunk.")
-    grids = b""
-    if "clip" in report:
-        grids = clip_seconds(data, source, binary_offset, binary_size, report["clip"])
-        data["animations"][0]["name"] = report["scene"]
-    hidden = False
-    for category in ("nodes", "meshes"):
-        for item in data.get(category, []):
-            extras = item.get("extras", {})
-            if "tajs_source_name" in extras:
-                item["name"] = extras.pop("tajs_source_name")
-            if category == "nodes" and not extras.pop("tajs_source_visible", True):
-                item.setdefault("extensions", {})["KHR_node_visibility"] = {"visible": False}
-                hidden = True
-    if hidden:
-        data.setdefault("extensionsUsed", []).append("KHR_node_visibility")
-    encoded = json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-    encoded += b" " * ((-len(encoded)) % 4)
-    total = 20 + len(encoded) + (8 if has_binary else 0) + binary_size + len(grids)
-    if total > 0xFFFFFFFF:
-        raise ValueError("Evaluated Blender scene exceeds the GLB 32-bit file size limit.")
-    target.write(struct.pack("<5I", magic, version, total, len(encoded), 0x4E4F534A))
-    target.write(encoded)
-    if has_binary:
-        target.write(struct.pack("<II", binary_size + len(grids), 0x004E4942))
-        source.seek(binary_offset)
-        remaining = binary_size
-        while remaining:
-            block = source.read(min(remaining, 4 << 20))
-            if not block:
-                raise ValueError("Truncated Blender GLB binary chunk.")
-            target.write(block)
-            remaining -= len(block)
-        target.write(grids)
+        index = copies[obj]
+        if "matrix" not in stream.objects[index]:
+            tracks.append((index, poses))
+    if tracks:
+        fps = scene.render.fps / scene.render.fps_base
+        stream.animate(scene, tracks, fps)
+        report["clip"] = {"start": start, "end": end, "objects": len(tracks), "fps": fps}
+        unique_diagnostic(report, f"Sampled {len(tracks)} Blender object transforms at frames {start}–{end}. Other properties use the saved frame.")
 
 
 def write_hdr(path, width, height, pixels):
@@ -497,7 +314,7 @@ def write_hdr(path, width, height, pixels):
         for y in reversed(range(height)):
             row = []
             for x in range(width):
-                # Blender uses u=.5-atan2(Y,X)/(2*pi), with Z up. The GLB
+                # Blender uses u=.5-atan2(Y,X)/(2*pi), with Z up. The stream
                 # conversion maps Blender (X,Y,Z) to native (X,Z,Y). Native
                 # environment u=.5+atan2(X,-Z)/(2*pi), hence u_blender=.25-u.
                 sample_x = width * .25 - x - 1
@@ -529,43 +346,6 @@ def write_hdr(path, width, height, pixels):
                     file.write(bytes(value))
 
 
-def world_environment(scene, output, report):
-    world = scene.world
-    if not world or not world.use_nodes:
-        return
-    nodes = world.node_tree.nodes
-    active_outputs = [node for node in nodes if node.type == "OUTPUT_WORLD" and node.is_active_output]
-    if len(active_outputs) != 1 or not active_outputs[0].inputs["Surface"].is_linked:
-        return
-    background = active_outputs[0].inputs["Surface"].links[0].from_node
-    if background.type != "BACKGROUND" or background.inputs["Strength"].is_linked:
-        unique_diagnostic(report, "Blender World uses a shader graph outside the native environment model; no environment was imported.")
-        return
-    strength = float(background.inputs["Strength"].default_value)
-    color = background.inputs["Color"]
-    rotation = Matrix.Identity(4)
-    if color.is_linked:
-        node = color.links[0].from_node
-        if node.type != "TEX_ENVIRONMENT" or not node.image or node.projection != "EQUIRECTANGULAR":
-            unique_diagnostic(report, "Blender World color is not a direct equirectangular environment image; bake it before import.")
-            return
-        if node.inputs["Vector"].is_linked:
-            unique_diagnostic(report, "Blender World vector mapping is not imported; rotate the native environment after import.")
-        image = node.image
-        width, height = image.size
-        if not width or not height or width * height > 32 * 1024 * 1024:
-            raise ValueError("Blender environment image is empty or exceeds 32 megapixels.")
-        pixels = array("f", [0]) * (width * height * 4)
-        image.pixels.foreach_get(pixels)
-    else:
-        width, height = 1, 1
-        pixels = list(color.default_value)
-    filename = output.with_name("environment.hdr")
-    write_hdr(filename, width, height, pixels)
-    report["environment"] = {"file": filename.name, "name": world.name, "strength": strength,
-                             "transform": [float(value) for row in rotation for value in row]}
-
-
 def main():
     args = arguments()
     report = {"version": 1, "diagnostics": [], "missing_images": [], "dependencies": []}
@@ -584,33 +364,20 @@ def main():
             report["error"] = "Blender source has missing image dependencies."
             return 2
         audit_materials(report)
-        source, evaluated = evaluated_scene(args, manifest, report)
-        world_environment(source, args.output, report)
-        bpy.context.window.scene = evaluated
-        # The exporter appends POSIX separators internally, which Windows does
-        # not normalize under an extended prefix. C++ supplies a private short
-        # output path; retain extended spelling only for our filesystem IO.
-        settings = dict(filepath=plain_path(args.output), export_format="GLB", check_existing=False,
-                        use_active_scene=True, use_selection=False, export_apply=False,
-                        export_animations=False, export_skins=False, export_morph=False,
-                        export_cameras=True, export_lights=True, export_extras=True,
-                        export_texcoords=True, export_normals=True, export_tangents=True,
-                        export_materials="EXPORT", export_image_format="AUTO",
-                        export_yup=True, export_import_convert_lighting_mode="SPEC")
-        available = {prop.identifier for prop in bpy.ops.export_scene.gltf.get_rna_type().properties}
-        required = {"export_format", "use_active_scene", "export_cameras", "export_lights", "export_extras"}
-        if "clip" in report:
-            required.update({"export_animations", "export_animation_mode", "export_frame_range", "export_force_sampling"})
-            settings.update(export_animations=True, export_animation_mode="SCENE", export_anim_scene_split_object=False, export_frame_range=True,
-                            export_force_sampling=True, export_frame_step=1, export_optimize_animation_size=True,
-                            export_optimize_animation_keep_anim_object=False)
-        if not required.issubset(available):
-            raise RuntimeError("Installed Blender glTF exporter lacks required scene capabilities.")
-        status = bpy.ops.export_scene.gltf(**{key: value for key, value in settings.items() if key in available})
-        if "FINISHED" not in status or not args.output.is_file():
-            raise RuntimeError("Blender glTF exporter did not produce a scene.")
-        stabilize_glb(args.output, report)
-        report["manifest"] = {"format": "tajs.blend.source", "version": 1, "bridge_version": 1,
+        scene = bpy.context.scene
+        report.update(scene=scene.name, frame=scene.frame_current)
+        stream = SceneStream(args.output, report)
+        try:
+            def library_name(obj):
+                return Path(library_original(obj.library, args, manifest)).stem + " / " if obj.library else ""
+
+            ids = stream.collect(scene, library_name)
+            report["stage"] = "object transform animation"
+            bake_transforms(scene, stream, ids, report)
+            stream.finish(Shading(scene, args.output, report, write_hdr))
+        finally:
+            stream.close()
+        report["manifest"] = {"format": "tajs.blend.source", "version": 1, "bridge_version": 2,
                               "blender_version": bpy.app.version_string,
                               "original_source": manifest.get("original_source", plain_path(args.source.resolve())),
                               "dependencies": [{key: value for key, value in item.items() if key != "source"}
@@ -619,7 +386,9 @@ def main():
         unique_diagnostic(report, f"Blender scene '{report['scene']}' imported as evaluated native assets at frame {report['frame']}; saved native assets do not require Blender.")
         return 0
     except Exception as error:
-        report["error"] = str(error)
+        detail = str(error).strip().splitlines()
+        reason = " ".join(detail[-2:]) if detail else "No additional detail"
+        report["error"] = f"{report.get('stage', 'source evaluation')} — {type(error).__name__}: {reason}"
         report["traceback"] = traceback.format_exc()
         return 1
     finally:

@@ -5,6 +5,8 @@
 #include "engine/scene/components.h"
 #include "engine/scene/document.h"
 #include "engine/scene/render_world.h"
+#include "engine/renderer/emitters/lights.h"
+#include "engine/renderer/shadows/local_shadow_maps.h"
 
 #include <algorithm>
 #include <chrono>
@@ -14,6 +16,60 @@
 namespace {
 using namespace tajs;
 using test::require;
+
+TEST(SceneCelestialLighting, AreaLightApertureAndPersistence) {
+    assets::AssetDatabase database;
+    auto                  level = scene::create_default_scene({});
+    auto const            lamp = scene::create_entity(level, database, scene::EntityTemplate::AreaLight, {0, 3, 0});
+    scene::apply_property_edit(level, {lamp, "light.width", "400 cm"});
+    scene::apply_property_edit(level, {lamp, "light.height", "2 m"});
+    scene::apply_property_edit(level, {lamp, "light.intensity", "90"});
+    EXPECT_THROW(scene::apply_property_edit(level, {lamp, "light.height", "0"}), std::invalid_argument);
+    for (bool ellipse : {false, true}) {
+        scene::apply_property_edit(level, {lamp, "light.shape", ellipse ? "ellipse" : "rectangle"});
+        auto const encoded = test::scene_bytes(assets::new_asset_id(), "Area", level);
+        auto const restored = test::scene_from_bytes(encoded);
+        auto const world = scene::extract_render_world(restored, database);
+        auto       rows = renderer::build_lights(world);
+        float      sum = 0;
+        unsigned   count = 0;
+        float      xx = 0, zz = 0;
+        for (std::size_t i = 0; i < world.lights.size(); ++i) {
+            if (world.lights[i].entity != lamp) {
+                continue;
+            }
+            auto const& row = rows.at(i);
+            EXPECT_EQ(row.kind, 3U);
+            EXPECT_EQ(row.shadows, 1U);
+            EXPECT_NEAR(row.position.y, 3.F, .0001F);
+            EXPECT_NEAR(row.direction.y, -1.F, .0001F);
+            sum += row.radiance.x;
+            xx += row.position.x * row.position.x * row.radiance.x;
+            zz += row.position.z * row.position.z * row.radiance.x;
+            ++count;
+        }
+        EXPECT_EQ(count, ellipse ? 8U : 9U);
+        EXPECT_NEAR(sum, 90.F, .001F);
+        EXPECT_NEAR(xx, ellipse ? 90.F : 120.F, .001F);
+        EXPECT_NEAR(zz, ellipse ? 22.5F : 30.F, .001F);
+
+        std::erase_if(rows, [](auto const& light) { return light.kind != 3U; });
+        auto& point = rows.emplace_back();
+        point.kind = 1U;
+        point.shadows = 1U;
+        EXPECT_EQ(renderer::plan_local_shadow_matrices(rows, 64, nullptr).size(), count + 6U);
+        EXPECT_EQ(point.shadow_slice, count);
+        EXPECT_EQ(renderer::plan_local_shadow_matrices(rows, 7, nullptr).size(), 7U);
+        EXPECT_EQ(point.shadow_slice, 1U);
+        for (unsigned i = 0; i < count; ++i) {
+            EXPECT_EQ(rows[i].shadow_slice, 0U);
+        }
+        EXPECT_EQ(renderer::plan_local_shadow_matrices(rows, 6, nullptr).size(), 6U);
+        EXPECT_EQ(point.shadow_slice, 0U);
+        EXPECT_EQ(rows.front().shadow_slice, renderer::no_local_shadow_slice);
+        EXPECT_EQ(rows.front().shadows, 1U);
+    }
+}
 
 void verify_celestial_lights(scene::RenderWorldSnapshot const& world) {
     ASSERT_TRUE(world.environment.celestial);

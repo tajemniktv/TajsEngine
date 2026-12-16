@@ -13,7 +13,7 @@ struct AnalyticLight {
     std::uint32_t     kind = 0;
     std::uint32_t     shadows = 0;
     std::uint32_t     shadow_slice = 0;
-    std::uint32_t     padding = 0;
+    std::uint32_t     area_samples = 0;
 };
 
 DirectX::XMFLOAT3 photometric_rgb(DirectX::XMFLOAT3 const& color, float magnitude);

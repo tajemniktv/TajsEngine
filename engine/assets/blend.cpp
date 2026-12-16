@@ -1,6 +1,6 @@
 #include "engine/core/diagnostics/diagnostics.h"
 #include "engine/assets/blend.h"
-#include "engine/assets/gltf.h"
+#include "engine/assets/blend_stream.h"
 #include "engine/core/asset_id.h"
 #include "engine/platform/hdr_image.h"
 #include "engine/platform/subprocess.h"
@@ -182,7 +182,7 @@ fs::path find_blender_executable() {
         return fs::absolute(located);
     }
     throw std::runtime_error(
-        "Importing .blend sources requires an installed Blender with its glTF exporter. Install Blender or set TAJS_BLENDER_EXECUTABLE to blender.exe. Saved native assets do not require Blender.");
+        "Importing .blend sources requires an installed Blender with Python and NumPy. Install Blender or set TAJS_BLENDER_EXECUTABLE to blender.exe. Saved native assets do not require Blender.");
 }
 
 ModelSource load_blend(fs::path const& input, ModelSourceFile const& observe, bool, ModelImportOptions options,
@@ -194,7 +194,7 @@ ModelSource load_blend(fs::path const& input, ModelSourceFile const& observe, bo
     if (original.size() < 12)
         throw std::invalid_argument("Blender source is too short to contain a .blend document.");
     TemporaryDirectory           temporary;
-    auto const                   output = temporary.path() / L"scene.glb", report_path = temporary.path() / L"report.json";
+    auto const                   output = temporary.path() / L"scene.tajsblend", report_path = temporary.path() / L"report.json";
     auto const                   manifest = manifest_path(source);
     fs::path                     evaluation_source = source, evaluation_manifest = manifest;
     Bytes                        manifest_bytes;
@@ -249,17 +249,17 @@ ModelSource load_blend(fs::path const& input, ModelSourceFile const& observe, bo
     }
     if (options.allow_missing_textures)
         arguments.push_back(L"--allow-missing-textures");
-    auto const process = platform::run_process(executable, arguments, temporary.path(), std::chrono::minutes(5));
+    auto const process = platform::run_process(executable, arguments, temporary.path(), std::chrono::hours(2), std::chrono::minutes(5));
     if (process.timed_out)
-        throw std::runtime_error(
-            "Blender scene evaluation exceeded five minutes. Simplify/bake the source modifiers or export an evaluated GLB.");
+        throw std::runtime_error("Blender import timed out (five minutes without output or two hours overall). Last activity: " +
+                                 process.output.substr(process.output.size() > 800 ? process.output.size() - 800 : 0));
     Json report;
     if (fs::is_regular_file(report_path)) {
         auto const data = read(report_path, 16ULL * 1024 * 1024);
         report = Json::parse(data);
     }
     if (!report.is_object() || report.value("version", 0) != 1) {
-        auto const tail = process.output.substr(process.output.size() > 4000 ? process.output.size() - 4000 : 0);
+        auto const tail = process.output.substr(process.output.size() > 3000 ? process.output.size() - 3000 : 0);
         throw std::runtime_error("Blender import bridge did not return a valid report (exit " + std::to_string(process.exit_code) + "). " +
                                  tail);
     }
@@ -269,8 +269,11 @@ ModelSource load_blend(fs::path const& input, ModelSourceFile const& observe, bo
             missing += "\n" + item.get<std::string>();
         throw MissingTextureDependency(missing);
     }
-    if (process.exit_code != 0 || !report.value("success", false))
-        throw std::runtime_error("Blender import failed: " + report.value("error", "the background exporter failed"));
+    if (process.exit_code != 0 || !report.value("success", false)) {
+        auto const summary = report.value("error", "Blender evaluation failed");
+        auto const trace = report.value("traceback", "");
+        throw std::runtime_error("Blender import failed: " + summary + (trace.empty() ? "" : "\n" + trace));
+    }
     if (!manifest_bytes.empty()) {
         if (!matches(manifest, manifest_bytes))
             throw std::runtime_error("Managed Blender source manifest changed during scene evaluation; retry the import.");
@@ -282,9 +285,7 @@ ModelSource load_blend(fs::path const& input, ModelSourceFile const& observe, bo
             }
         }
     }
-    auto result = load_gltf(output, {}, false, options);
-    result.format = ModelFormat::Blend;
-    result.import_options = options;
+    auto result = load_blend_stream(output, options);
     for (auto const& message : report.at("diagnostics"))
         result.diagnostics.push_back(message.get<std::string>());
     if (observe)

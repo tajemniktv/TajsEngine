@@ -346,6 +346,44 @@ void extract_light(RenderWorldSnapshot& world, EntityId entity, LightComponent c
                    std::size_t const index) {
     auto const               kind = component.kind;
     EvaluatedLightProperties light{component.properties};
+    if (kind == LightKind::Area) {
+        // Integrate over the aperture before light selection. Each node has a
+        // physical position for specular response, visibility and shadow maps.
+        // Weights sum to one so intensity remains the on-axis candela.
+        auto const transform = transforms.world(index);
+        auto const center = transform.r[3];
+        auto const right = transform.r[0] * (.5F * light.width_m);
+        auto const up = transform.r[1] * (.5F * light.height_m);
+        if (XMVectorGetX(XMVector3LengthSq(XMVector3Cross(right, up))) == 0) {
+            return;
+        }
+        XMStoreFloat3(&light.direction, direction_orientation(transform).r[2]);
+        auto const sample = [&](float x, float y, float weight) {
+            XMFLOAT3 position;
+            XMStoreFloat3(&position, center + right * x + up * y);
+            light.intensity = component.properties.intensity * weight;
+            world.lights.push_back({.entity = entity, .kind = kind, .position = position, .properties = light});
+        };
+        if (light.ellipse) {
+            // Two-point Gauss rule in squared radius with staggered azimuths.
+            for (unsigned ring = 0; ring < 2; ++ring) {
+                float const radius = std::sqrt(.5F + (ring ? 1.F : -1.F) * std::sqrt(1.F / 12.F));
+                for (unsigned i = 0; i < 4; ++i) {
+                    float const angle = (2.F * i + ring) * std::numbers::pi_v<float> / 4.F;
+                    sample(radius * std::cos(angle), radius * std::sin(angle), .125F);
+                }
+            }
+        } else {
+            // Tensor product of the three-point Gauss-Legendre rule.
+            float const node = std::sqrt(.6F);
+            for (int i = -1; i <= 1; ++i) {
+                for (int j = -1; j <= 1; ++j) {
+                    sample(float(i) * node, float(j) * node, (i ? 5.F : 8.F) * (j ? 5.F : 8.F) / 324.F);
+                }
+            }
+        }
+        return;
+    }
     if (kind == LightKind::Spot || kind == LightKind::Directional) {
         auto const direction = direction_orientation(transforms.world(index)).r[2];
         XMStoreFloat3(&light.direction, XMVector3Normalize(direction) * (kind == LightKind::Directional ? -1.0F : 1.0F));
@@ -476,7 +514,7 @@ void extract_graph(RenderWorldSnapshot& world, EntityWorld const& document, Enti
         std::ranges::sort(world.sections, {}, section_order);
     }
     if (!std::ranges::is_sorted(world.lights, {}, light_order)) {
-        std::ranges::sort(world.lights, {}, light_order);
+        std::ranges::stable_sort(world.lights, {}, light_order);
     }
     for (auto const id : document.entities()) {
         validate_entity_asset_types(document, id, database);

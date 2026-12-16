@@ -2,6 +2,8 @@
 #include <sstream>
 #include "tests/support/environment.h"
 #include "engine/assets/mesh_pages.h"
+#include "engine/assets/mesh_stream.h"
+#include "engine/platform/import_scratch.h"
 
 #include <algorithm>
 #include <array>
@@ -185,4 +187,49 @@ TEST(AssetsMeshDetail, MirroredUvsSplitDeformationAndCompressedStreamsRoundTrip)
     EXPECT_EQ(faces(*result.front(), result.front()->indices), faces(*mesh, mesh->indices));
     std::istringstream truncated(bytes.substr(0, bytes.size() / 2));
     EXPECT_THROW(read_static_mesh_bulk(truncated, bytes.size() / 2, 4), std::runtime_error);
+}
+
+TEST(AssetsMeshDetail, StagedGeometrySurvivesReaderAndPublishesExactSectionOffsets) {
+    using namespace tajs::assets;
+    auto first = std::make_shared<MeshAsset>();
+    auto second = std::make_shared<MeshAsset>();
+    {
+        GeometryStaging staging;
+        first->vertices.resize(65536);
+        for (unsigned i = 0; i < first->vertices.size(); ++i) {
+            auto& v = first->vertices[i];
+            v.position = {float(i), float(i % 7), 0};
+            v.normal = {0, 0, 1};
+            v.tangent = {1, 0, 0, 1};
+        }
+        first->max = {65535, 6, 0};
+        first->indices = {0, 1, 7};
+        *second = *first;
+        second->vertices.resize(8);
+        second->max = {7, 6, 0};
+        staging.stage(*first);
+        staging.stage(*second);
+        ASSERT_TRUE(first->vertices.get_allocator().storage);
+        EXPECT_EQ(first->vertices.get_allocator().storage, second->indices.get_allocator().storage);
+    }
+    auto editable = *second;
+    EXPECT_FALSE(editable.vertices.get_allocator().storage);
+    editable.vertices.front().position.x = 3;
+    EXPECT_EQ(second->vertices.front().position.x, 0);
+    StaticMeshAsset asset;
+    asset.primitives.push_back({.mesh = first});
+    asset.primitives.push_back({.mesh = second});
+    std::ostringstream expected(std::ios::binary);
+    auto const         offsets = write_indexed_geometry(expected, asset, false);
+    bool               published = false;
+    tajs::platform::spool_import_product(
+        [&](std::ostream& out) { EXPECT_EQ(write_indexed_geometry(out, asset, false), offsets); },
+        [&](std::span<std::uint8_t const> bytes) {
+            published = true;
+            EXPECT_EQ(bytes.size(), offsets.back());
+            EXPECT_TRUE((std::string_view(reinterpret_cast<char const*>(bytes.data()), bytes.size()) == expected.view()));
+        });
+    EXPECT_TRUE(published);
+    EXPECT_THROW(tajs::platform::spool_import_product([](std::ostream&) { throw std::runtime_error("cancelled"); }, [](auto) { FAIL(); }),
+                 std::runtime_error);
 }

@@ -1,5 +1,6 @@
 #include "tests/support/environment.h"
 #include "engine/assets/gltf.h"
+#include "engine/assets/blend_stream.h"
 #include "engine/assets/native_asset_codec.h"
 #include "tests/fixtures/gltf_codec_fixtures.h"
 
@@ -687,4 +688,12 @@ TEST(AssetsGltfImport, FileBackedImagesSurviveSourceReplacement) {
     std::filesystem::remove(directory / "geometry.bin");
     EXPECT_TRUE(std::ranges::equal(stored->bytes(), original));
     EXPECT_EQ(tajs::assets::hash_asset_bytes(stored->bytes()), "16e6873da3dc4d84e02e8b3c919fd29d23b5274743315f442be44f2b72a133a9");
+}
+
+TEST(AssetsGltfImport, BlenderStreamRejectsAttributePastChunkEnd) {
+    tajs::test::TestDirectory temp;
+    auto const                path = std::filesystem::path(temp.path()) / "scene.tajsblend";
+    std::filesystem::create_directories(path.parent_path());
+    write(path, R"({"format":"tajs.blender.stream","version":1,"lights":[],"chunks":[12],"streams":[[0,4,1,3,false]]})");
+    EXPECT_THROW(tajs::assets::load_blend_stream(path), std::invalid_argument);
 }

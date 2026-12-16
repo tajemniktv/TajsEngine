@@ -502,7 +502,12 @@ bool apply_property_edit(EntityWorld& document, PropertyEdit const& edit) {
     if (auto const* light = document.try_get<LightComponent>(edit.entity); light && edit.property.starts_with("light.")) {
         auto       staged = *light;
         auto const channel = std::ranges::find(light_color_properties, edit.property);
-        if (edit.property == "light.casts_shadows") {
+        if (edit.property == "light.shape" && staged.kind == LightKind::Area) {
+            if (value != "rectangle" && value != "ellipse") {
+                throw std::invalid_argument("Expected rectangle or ellipse.");
+            }
+            staged.properties.ellipse = value == "ellipse";
+        } else if (edit.property == "light.casts_shadows") {
             if (value != "true" && value != "false") {
                 throw std::invalid_argument("Expected true or false.");
             }
@@ -515,6 +520,10 @@ bool apply_property_edit(EntityWorld& document, PropertyEdit const& edit) {
                 target = &staged.properties.intensity;
             } else if (edit.property == "light.range" && staged.kind != LightKind::Directional) {
                 target = &staged.properties.range;
+            } else if (edit.property == "light.width" && staged.kind == LightKind::Area) {
+                target = &staged.properties.width_m;
+            } else if (edit.property == "light.height" && staged.kind == LightKind::Area) {
+                target = &staged.properties.height_m;
             } else if (edit.property == "light.inner_angle" && staged.kind == LightKind::Spot) {
                 target = &staged.properties.inner_degrees;
             } else if (edit.property == "light.outer_angle" && staged.kind == LightKind::Spot) {
@@ -523,7 +532,9 @@ bool apply_property_edit(EntityWorld& document, PropertyEdit const& edit) {
             if (target == nullptr) {
                 throw std::invalid_argument("This light does not expose that property.");
             }
-            float const next = edit.property == "light.range" ? parse_distance_meters(value) : parse_finite_number(value);
+            float const next = (edit.property == "light.range" || edit.property == "light.width" || edit.property == "light.height")
+                                   ? parse_distance_meters(value)
+                                   : parse_finite_number(value);
             if (*target == next) {
                 return false;
             }
@@ -574,7 +585,7 @@ EntityId create_entity(EntityWorld& document, assets::AssetDatabase& database, E
         attach_component(entity.components, *component, mesh);
         if (kind == EntityTemplate::Column) {
             DirectX::XMStoreFloat4x4(&entity.local_basis, DirectX::XMMatrixScaling(.5F, 1.8F, .5F));
-        } else if (kind == EntityTemplate::SpotLight || kind == EntityTemplate::DirectionalLight) {
+        } else if (kind == EntityTemplate::AreaLight || kind == EntityTemplate::SpotLight || kind == EntityTemplate::DirectionalLight) {
             DirectX::XMStoreFloat4x4(&entity.local_basis, forward_rotation(DirectX::XMVectorSet(0.0F, -1.0F, 0.0F, 0.0F)));
         }
     }

@@ -64,7 +64,7 @@ public float raster_local_visibility(AnalyticLight light, float3 world, float3 n
     deferred = false;
     covered = false;
     missing = false;
-    if (light.shadow_slice == 0xffffffffu || light.kind > 2u)
+    if (light.shadow_slice == 0xffffffffu || light.kind > 3u)
     {
         return 1.0;
     }

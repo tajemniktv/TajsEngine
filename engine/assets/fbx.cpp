@@ -815,7 +815,7 @@ private:
 
     std::shared_ptr<MeshAsset const> primitive(ufbx_node const& node, ufbx_mesh const& mesh, ufbx_mesh_part const& part,
                                                Material const& material, std::string const& name, std::size_t slot, bool unique_name) {
-        if (part.num_triangles > (max_indices - geometry_indices_) / 3 || mesh.max_face_triangles > max_face_vertices - 2) {
+        if (part.num_triangles > (max_indices) / 3 || mesh.max_face_triangles > max_face_vertices - 2) {
             throw std::invalid_argument("FBX geometry exceeds the importer index or polygon size limit.");
         }
         if (part.num_empty_faces || part.num_line_faces || part.num_point_faces) {
@@ -893,7 +893,7 @@ private:
                     });
                     auto       index = static_cast<std::uint32_t>(result->vertices.size());
                     if (found == last) {
-                        if (index >= max_vertices - geometry_vertices_) {
+                        if (index >= max_vertices) {
                             throw std::invalid_argument("FBX vertex stream exceeds the import limit.");
                         }
                         lookup.emplace(hash, index | (key.mirrored ? mirror_bit : 0U));
@@ -919,11 +919,10 @@ private:
         }
         animation_->deformers(*result, node, control_points);
         generate_tangents(*result);
-        if (result->vertices.size() > max_vertices - geometry_vertices_) {
+        staging_.stage(*result);
+        if (result->vertices.size() > max_vertices) {
             throw std::invalid_argument("FBX tangent splitting exceeds the vertex limit.");
         }
-        geometry_vertices_ += result->vertices.size();
-        geometry_indices_ += result->indices.size();
         return result;
     }
 
@@ -1083,10 +1082,11 @@ private:
 
     Path                                               path_;
     ModelSourceFile const&                             observer_;
+    GeometryStaging                                    staging_;
     ModelSource                                        result_;
     ufbx_scene const*                                  scene_ = nullptr;
     FbxAnimationImport*                                animation_ = nullptr;
-    std::size_t                                        decoded_image_bytes_ = 0, geometry_vertices_ = 0, geometry_indices_ = 0;
+    std::size_t                                        decoded_image_bytes_ = 0;
     std::unordered_set<Path>                           observed_;
     std::unordered_map<std::string, Image>             images_;
     std::unordered_map<ufbx_material const*, Material> materials_;

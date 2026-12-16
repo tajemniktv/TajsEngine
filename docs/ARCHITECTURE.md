@@ -254,9 +254,19 @@ frames and at most 65,536 object poses. Larger ranges and unsupported
 transforms fall back to the snapshot with diagnostics. Skin deformation,
 shape keys, generated instances and animated shader values stay static.
 
-The bridge rewrites GLB metadata and appends corrected clip times while
-copying the binary chunk in blocks. The exporter and rewritten file coexist
-until replacement. GLB total length is a 32-bit field.
+The bridge writes a versioned scene index, external images and geometry
+chunks of at most 64 MiB. The native reader validates attribute ranges
+and adapts the descriptors to the shared model decoder. Blender's glTF
+exporter is bypassed. The index is limited to 256 MiB. Blender still
+evaluates the scene and extracts whole mesh arrays before batching faces.
+
+Supported material inputs map directly to native channels. Other graphs
+can be baked on a reference UV plane or approximated with diagnostics.
+The World becomes an environment image, evaluated as a panorama when
+needed. Geometry-dependent shaders, volume scattering and ray-dependent
+closures can differ from Blender. Rectangular and elliptical area lights
+use sampled apertures. Shadow maps have finite coverage and sampling
+resolution, so grazing shadows can require ray visibility.
 
 For static interchange with Blender, use
 `TajsEngine --open FILE.tscene --export-glb NEW_FILE.glb` or open a
@@ -372,7 +382,14 @@ Each batch has a source key based on the relative file, include occurrence,
 first directive line and ordinal on that line. Reimport treats these as
 positional matches when the source changes. The native mesh preserves
 tessellated geometry. The managed source retains the original control points.
-Curve vertex and index data are limited to 4 GiB per import.
+Curve batches share the geometry staging path used by other mesh importers.
+Each decoded primitive has a 1 GiB limit for each vertex and index stream.
+After the first 4 MiB of inline geometry, completed streams share mapped
+temporary blocks of at least 8 MiB. Imported assets retain these blocks until
+their last owner releases them. Editable copies use ordinary memory. Large
+mesh products encode sequentially into a temporary file for chunked catalog
+publication under the existing transaction. Working set, one primitive being
+built, scene metadata and animation data can still grow with scene complexity.
 
 ### What is shared
 

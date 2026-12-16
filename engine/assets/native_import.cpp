@@ -446,6 +446,7 @@ SceneAsset build_model_scene(fs::path const& input, GltfAsset const& gltf, std::
         if (node.light) {
             auto const& light = gltf.lights.at(*node.light);
             auto const  kind = light.kind == ModelLightSource::Kind::Directional ? scene::LightKind::Directional
+                               : light.kind == ModelLightSource::Kind::Area      ? scene::LightKind::Area
                                : light.kind == ModelLightSource::Kind::Spot      ? scene::LightKind::Spot
                                                                                  : scene::LightKind::Point;
             entity.components.light = scene::LightComponent{kind,
@@ -454,7 +455,10 @@ SceneAsset build_model_scene(fs::path const& input, GltfAsset const& gltf, std::
                                                              .range = light.range_m.value_or(0.F),
                                                              .inner_degrees = DirectX::XMConvertToDegrees(light.inner_cone_radians),
                                                              .outer_degrees = DirectX::XMConvertToDegrees(light.outer_cone_radians),
-                                                             .shadows = light.shadows}};
+                                                             .shadows = light.shadows,
+                                                             .width_m = light.width_m,
+                                                             .height_m = light.height_m,
+                                                             .ellipse = light.ellipse}};
         }
         entity.components.visibility = scene::VisibilityComponent{node.visible};
         if (node.animation_node) {

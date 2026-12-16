@@ -74,6 +74,11 @@ light = bpy.data.objects.new("KeyLight", bpy.data.lights.new("KeyLight", "POINT"
 light.data.energy = 100
 light.location = (2, -2, 4)
 bpy.context.scene.collection.objects.link(light)
+panel = bpy.data.objects.new("Panel", bpy.data.lights.new("Panel", "AREA"))
+panel.data.shape = "ELLIPSE"
+panel.data.size, panel.data.size_y = 3, 1.5
+panel.data.use_shadow = False
+bpy.context.scene.collection.objects.link(panel)
 camera = bpy.data.objects.new("Camera", bpy.data.cameras.new("Camera"))
 camera.location = (0,-6,3)
 bpy.context.scene.collection.objects.link(camera)
@@ -178,6 +183,10 @@ def main():
     compositions = [record for record in imported if record["source"]["object"] == "prefab"]
     assert len(compositions) == 1 and any(record["source"]["object"].startswith("environment:") for record in imported), imported
     composition = compositions[0]
+    entities = composition["payload"]["graph"]["entities"]
+    panel = next(e for e in entities if e["name"] == "Panel")["components"]["light"]
+    assert panel["kind"] == "area" and panel["ellipse"] and not panel["shadows"], panel
+    assert (panel["width_m"], panel["height_m"]) == (3, 1.5), panel
     manifest_files = list(project.parent.rglob("Workshop.blend.tajs-source.json"))
     assert len(manifest_files) == 1, manifest_files
     manifest = json.loads(manifest_files[0].read_bytes())

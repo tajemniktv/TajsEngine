@@ -1,9 +1,18 @@
 #pragma once
 #include <cstddef>
 #include <new>
+#include <functional>
+#include <cstdint>
+#include <span>
+#include <iosfwd>
 #include <limits>
 #include <vector>
 namespace tajs::platform {
+// Grow large sequential products in a temporary file. The consumer sees a
+// read-only mapping valid only during the callback.
+void spool_import_product(std::function<void(std::ostream&)> const&                 encode,
+                          std::function<void(std::span<std::uint8_t const>)> const& consume);
+
 // For parser callbacks that supply exact allocation sizes on release.
 // Large blocks use delete-on-close files. Allocation failure returns nullptr.
 void* allocate_import_scratch(std::size_t size) noexcept;

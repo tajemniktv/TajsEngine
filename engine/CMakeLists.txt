@@ -62,6 +62,7 @@ set_target_properties(tajs_foundations PROPERTIES CXX_CLANG_TIDY "" CXX_SCAN_FOR
 add_library(tajs_engine STATIC
         scene/recast_navigation.cpp
         assets/tangents.cpp
+        assets/geometry_staging.cpp
         core/tasks.cpp
         audio/spatial_audio.cpp
         audio/xaudio2_output.cpp
@@ -74,6 +75,7 @@ add_library(tajs_engine STATIC
         assets/derived_data.cpp
         assets/derived_data_preferences.cpp
         assets/blend.cpp
+        assets/blend_stream.cpp
         assets/gltf.cpp
         assets/gltf_codecs.cpp
         assets/image_based_environment.cpp

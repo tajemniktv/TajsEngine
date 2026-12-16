@@ -339,9 +339,9 @@ cgltf_accessor view_accessor(cgltf_buffer_view* view, cgltf_type type, cgltf_com
     return result;
 }
 
-std::vector<std::uint32_t> read_indices(cgltf_accessor const& accessor) {
-    std::vector<std::uint32_t> indices(accessor.count);
-    auto                       base = accessor;
+MeshStream<std::uint32_t> read_indices(cgltf_accessor const& accessor) {
+    MeshStream<std::uint32_t> indices(accessor.count);
+    auto                      base = accessor;
     base.is_sparse = 0;
     if (base.buffer_view != nullptr &&
         cgltf_accessor_unpack_indices(&base, indices.data(), sizeof(std::uint32_t), indices.size()) != indices.size()) {
@@ -790,7 +790,7 @@ void generate_flat_normals(MeshAsset& mesh) {
     if (mesh.indices.size() > max_vertices) {
         throw std::runtime_error("Flat normals would exceed the glTF vertex limit.");
     }
-    std::vector<MeshVertex> flat;
+    MeshStream<MeshVertex> flat;
     flat.reserve(mesh.indices.size());
     for (std::size_t index = 0U; index < mesh.indices.size(); index += 3U) {
         auto       a = mesh.vertices[mesh.indices[index]];
@@ -1712,8 +1712,7 @@ GltfAsset read_scene(cgltf_data const& data, MaterialReader& materials, SourcePa
         return entry->second;
     };
     std::vector<std::uint8_t> visited(data.nodes_count);
-    std::size_t               vertices = 0U;
-    std::size_t               indices = 0U;
+    GeometryStaging           staging;
     while (!pending.empty()) {
         auto const [node, parent, parent_node] = pending.back();
         pending.pop_back();
@@ -1809,12 +1808,8 @@ GltfAsset read_scene(cgltf_data const& data, MaterialReader& materials, SourcePa
                     primitive->source_primitive_index = index;
                     primitive->source_name_unique = !mesh_name.empty() && name_counts.at(mesh_name) == 1U &&
                                                     std::ranges::none_of(mesh_name, [](unsigned char const value) { return value < 32U; });
+                    staging.stage(*primitive);
                     mesh = std::move(primitive);
-                    if (mesh->vertices.size() > max_vertices - vertices || mesh->indices.size() > max_indices - indices) {
-                        throw std::runtime_error("The glTF scene exceeds the importer geometry limit.");
-                    }
-                    vertices += mesh->vertices.size();
-                    indices += mesh->indices.size();
                 }
                 if (node->skin && (result.meshes[mesh_index]->skin_vertices.empty() ||
                                    std::ranges::any_of(result.meshes[mesh_index]->skin_influences, [&](MeshSkinInfluence const& influence) {
@@ -1922,6 +1917,16 @@ GltfAsset load_gltf(std::filesystem::path const& path, GltfSourceFile const& obs
     if (observe) {
         observe(path.filename(), bytes);
     }
+    auto result = decode_model_document(path, bytes, observe, include_unused_external_images, import_options);
+    core::log_path(core::LogLevel::Info, "assets", "Loaded glTF asset", path);
+    return result;
+} catch (std::exception const& error) {
+    core::log_path(core::LogLevel::Error, "assets", "Could not load glTF asset", path, error.what());
+    throw;
+}
+
+GltfAsset decode_model_document(std::filesystem::path const& path, std::span<std::uint8_t const> bytes, GltfSourceFile const& observe,
+                                bool include_unused_external_images, ModelImportOptions import_options) {
     SourcePayload           payload(path.parent_path(), observe, import_options);
     constexpr cgltf_options options{};
     cgltf_data*             parsed = nullptr;
@@ -1999,10 +2004,6 @@ GltfAsset load_gltf(std::filesystem::path const& path, GltfSourceFile const& obs
     }
     asset.import_options = import_options;
     asset.diagnostics.insert(asset.diagnostics.end(), payload.diagnostics().begin(), payload.diagnostics().end());
-    core::log_path(core::LogLevel::Info, "assets", "Loaded glTF asset", path);
     return asset;
-} catch (std::exception const& error) {
-    core::log_path(core::LogLevel::Error, "assets", "Could not load glTF asset", path, error.what());
-    throw;
 }
 } // namespace tajs::assets
