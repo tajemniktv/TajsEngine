@@ -83,6 +83,23 @@ execute("create-and-history", [
     perform(f"outliner.entity.{child}"),
     assert_value("details.field.0", "Point Light"),
     *menu_command(101),
+    perform(f"outliner.entity.{parent}", "add-to-selection"),
+    f"click\toutliner.entity.{child}\tright",
+    "assert\toutliner.context.delete\tlabel\tDelete 2 entities",
+    perform("outliner.context.delete"),
+    f"assert-missing\toutliner.entity.{parent}",
+    f"assert-missing\toutliner.entity.{child}",
+    *menu_command(109),
+    f"assert\toutliner.entity.{parent}\tlabel\tFixture parent",
+    f"assert\toutliner.entity.{child}\tlabel\tPoint Light",
+    perform(f"outliner.entity.{parent}", "select"),
+    perform(f"outliner.entity.{parent}", "focus"),
+    "key\tDown\tshift",
+    f"click\toutliner.entity.{parent}\tright",
+    perform("outliner.context.duplicate"),
+    f"assert\toutliner.entity.{child + 2}\tlabel\tPoint Light",
+    f"assert-missing\toutliner.entity.{child + 3}",
+    *menu_command(109),
     "snapshot\tNative parent and child restored by redo",
 ])
 authored = read(level)
@@ -134,3 +151,49 @@ assert entities[root_light]["components"]["light"]["kind"] == "point", entities[
 assert entities[child]["parent"] == parent and entities[child]["position"] == [0, 0, 0], entities[child]
 assert set(fixture_io.paths(project.parent, "*.tasset")) == assets_before, "A root light must remain a native entity"
 print("PASS reopen: saved ECS hierarchy and components survived reopening; blank Add ignored the selected parent.", flush=True)
+
+
+files = [project.parent / "Content" / f"selection-{i}.txt" for i in range(3)]
+files[0].parent.mkdir(exist_ok=True)
+for path in files:
+    path.write_text("fixture", encoding="utf-8")
+destination = files[0].parent / "Moved"
+destination.mkdir()
+first, second, third = [f"content.path.{path.as_posix()}" for path in files]
+execute("content-selection", [
+    perform("command.126"),
+    perform("content.asset_search", "set-value", "selection-"),
+    perform(first, "focus"),
+    "key\tA\tctrl",
+    f"click\t{second}\tright",
+    "assert\tbrowser.delete\tlabel\tDelete 3 items…",
+    "key\tEscape",
+    perform(first, "select"),
+    perform(second, "add-to-selection"),
+    f"click\t{first}\tright",
+    "assert\tbrowser.delete\tlabel\tDelete 2 items…",
+    "key\tEscape",
+    f"click\t{third}\tright",
+    "assert\tbrowser.rename\tenabled\ttrue",
+    "key\tEscape",
+    perform(first, "select"),
+    perform(second, "add-to-selection"),
+    perform("content.actions"),
+    perform("browser.move"),
+    perform("modal.asset_value", "set-value", str(destination)),
+    perform("modal.apply"),
+])
+assert [path.exists() for path in files] == [False, False, True]
+moved = [destination / path.name for path in files[:2]]
+assert all(path.exists() for path in moved)
+execute("content-delete", [
+    perform("command.126"),
+    perform("content.asset_search", "set-value", "selection-"),
+    perform(f"content.path.{moved[0].as_posix()}", "select"),
+    perform(f"content.path.{moved[1].as_posix()}", "add-to-selection"),
+    f"click\tcontent.path.{moved[1].as_posix()}\tright",
+    perform("browser.delete"),
+    perform("modal.confirm"),
+])
+assert not any(path.exists() for path in moved) and files[2].exists()
+print("PASS content: selected files moved and deleted together, leaving the unselected file intact.", flush=True)

@@ -17,12 +17,13 @@ namespace tajs::editor {
 enum class DockPanel;
 enum class DockSide;
 struct Event {
-    Action          action;
-    int             index = 0;
-    std::wstring    value{};
-    scene::EntityId entity = 0;
-    scene::EntityId target_entity = 0;
-    ViewId          view = 0;
+    Action                       action;
+    int                          index = 0;
+    std::wstring                 value{};
+    scene::EntityId              entity = 0;
+    scene::EntityId              target_entity = 0;
+    ViewId                       view = 0;
+    std::vector<scene::EntityId> entities{};
 };
 
 enum class AssetAction {

@@ -129,6 +129,10 @@ struct Workspace::State {
         bool            layer_active = true;
     };
 
+    ui::Selection<scene::EntityId> outliner_selection;
+    ViewId                         selection_view = 0;
+    void select_row(OutlinerRow const& row, ui::SelectionChange operation);
+
     struct SceneInstanceContext {
         assets::AssetId source;
         scene::EntityId instance = 0;

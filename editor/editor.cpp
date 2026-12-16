@@ -2689,7 +2689,7 @@ private:
         level_runtime().viewport.invalidate_overlay();
     }
 
-    void duplicate_graph_entity(DocumentView const& view, scene::EntityId entity) {
+    void duplicate_graph_entity(DocumentView const& view, scene::EntityId entity, std::span<scene::EntityId const> group) {
         finish_open_gestures();
         auto const& projection = graph_projection(view);
         if (projection.source_edit) {
@@ -2707,7 +2707,19 @@ private:
         scene::SessionChange changed;
         if (view.document.kind == DocumentKind::Scene) {
             auto authored = *projection.level;
-            duplicated = scene::duplicate_entity(authored, entity);
+            if (group.empty()) {
+                duplicated = scene::duplicate_entity(authored, entity);
+            } else {
+                for (auto id : group) {
+                    auto parent = authored.get<scene::ParentComponent>(id).entity;
+                    while (parent && !std::ranges::contains(group, parent)) {
+                        parent = authored.get<scene::ParentComponent>(parent).entity;
+                    }
+                    if (!parent) {
+                        duplicated = scene::duplicate_entity(authored, id);
+                    }
+                }
+            }
             changed = project_.session().commit({.scene = view.document.id, .document = std::move(authored)});
         }
         view.level_state->selected_entity = duplicated;
@@ -2737,7 +2749,7 @@ private:
                 break;
             case Action::DuplicateObject:
                 if (index != no_selection) {
-                    duplicate_graph_entity(*view, entity);
+                    duplicate_graph_entity(*view, entity, event.entities);
                 }
                 break;
             case Action::RenameObject:
@@ -2783,10 +2795,19 @@ private:
                     }
                     edit_graph(*view, [&](auto& draft, GraphAssets& assets) -> std::optional<scene::EntityId> {
                         if (event.action == Action::DeleteObject) {
-                            if (auto const* mesh = scene::geometry_component(draft, entity); mesh && mesh->terrain_region) {
-                                scene::unlink_terrain_region(draft, assets.write(), entity);
+                            auto const remove = [&](scene::EntityId id) {
+                                if (auto const* mesh = scene::geometry_component(draft, id); mesh && mesh->terrain_region) {
+                                    scene::unlink_terrain_region(draft, assets.write(), id);
+                                }
+                                scene::remove_entity(draft, id);
+                            };
+                            if (event.entities.empty()) {
+                                remove(entity);
+                            } else {
+                                for (auto id : event.entities) {
+                                    remove(id);
+                                }
                             }
-                            scene::remove_entity(draft, entity);
                             return graph_entity_index(draft, state.selected_entity) == no_selection ? scene::EntityId{}
                                                                                                     : state.selected_entity;
                         }
@@ -2805,6 +2826,16 @@ private:
                     hidden.clear();
                 } else if (index == no_selection) {
                     return;
+                } else if (!event.entities.empty()) {
+                    auto const mask = hidden_graph_entities(*graph, hidden);
+                    bool const show = !mask.empty() && mask[static_cast<std::size_t>(index)] != 0U;
+                    for (auto id : event.entities) {
+                        if (show) {
+                            hidden.erase(id);
+                        } else {
+                            hidden.insert(id);
+                        }
+                    }
                 } else if (!hidden.erase(entity)) {
                     auto const visibility = hidden_graph_entities(*graph, hidden);
                     if (!visibility.empty() && visibility[static_cast<std::size_t>(index)] != 0U) {

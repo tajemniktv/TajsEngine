@@ -347,6 +347,16 @@ bool Workspace::State::command_available(Action action, bool explicit_entity) co
 }
 
 void Workspace::State::send(Event event) {
+    if (event.action == Action::DeleteObject || event.action == Action::DuplicateObject) {
+        auto const ids = outliner_selection.items();
+        if (selection_view == active_view && ids.size() > 1 &&
+            outliner_selection.contains(event.entity ? event.entity : level_view().selected_entity)) {
+            if (!source_edit_name.empty() || !std::ranges::all_of(ids, [this](auto id) { return structure_editable(id); })) {
+                return;
+            }
+            event.entities.assign(ids.begin(), ids.end());
+        }
+    }
     // Pending text may become the next history entry when the command is queued.
     bool const history = event.action == Action::Undo || event.action == Action::Redo;
     if (!history && !command_available(event.action, event.entity != 0)) {

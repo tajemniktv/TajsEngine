@@ -3,6 +3,7 @@
 #include "engine/assets/engine_content.h"
 #include "engine/ui/controls/interactions.h"
 
+#include "editor/editor_shortcuts.h"
 #include "editor/scene_tools.h"
 
 #include <algorithm>
@@ -177,7 +178,7 @@ void Workspace::State::build_native_assets(Item& root, Box b) {
             request();
         },
         true, true);
-    content_action_available = content.single_selection() && !content.selected_indices()->empty();
+    content_action_available = !content.selected_indices()->empty();
     style_button(button(
                      dock, "content.add", {add_x, toolbar_y, add_width, 25.F}, L"Add content",
                      [this] {
@@ -191,7 +192,7 @@ void Workspace::State::build_native_assets(Item& root, Box b) {
         dock, "content.actions", {actions_x, toolbar_y, actions_width, 25.F}, L"Actions",
         [this] { send({.action = Action::ContentActions}); }, content_action_available);
     style_button(actions, Icon::None);
-    tooltips[actions.id] = shortcut_hint(Action::ContentActions, L"Actions for the selected item");
+    tooltips[actions.id] = shortcut_hint(Action::ContentActions, L"Actions for selected items");
     style_button(button(dock, "content.options", {.x = options_x, .y = toolbar_y, .width = options_width, .height = 25.F},
                         L"Content options",
                         [this, grid] {
@@ -210,14 +211,12 @@ void Workspace::State::build_native_assets(Item& root, Box b) {
 
 void Workspace::show_content_actions() {
     auto&       state = *state_;
-    auto const  selected = state.content.single_selection();
     auto const* anchor = state.tree.find("content.actions");
-    if (selected && anchor && anchor->enabled) {
-        auto const  snapshot = state.content.view(state.native_assets());
-        auto const& entries = snapshot->entries;
-        auto const  found = std::ranges::find_if(entries, [&](ContentEntry const& entry) { return entry.selection() == *selected; });
-        if (found != entries.end()) {
-            state.open_content_item_actions(*found, anchor->bounds);
+    if (anchor && anchor->enabled) {
+        auto const snapshot = state.content.view(state.native_assets());
+        auto const indices = state.content.selected_indices();
+        if (!indices->empty()) {
+            state.open_content_item_actions(snapshot->entries[indices->front()], anchor->bounds);
         }
     }
 }
@@ -402,6 +401,70 @@ void Workspace::State::open_content_entry(ContentEntry const& entry) {
 }
 
 void Workspace::State::open_content_item_actions(ContentEntry const& entry, Box anchor) {
+    auto const snapshot = content.view(native_assets());
+    auto const indices = content.selected_indices();
+    if (indices->size() > 1 && content.selected(entry.selection())) {
+        std::vector<ContentEntry> group;
+        bool                      writable = !content.browsing_engine() && content.mount_for(content.folder());
+        bool                      startup = false;
+        for (auto index : *indices) {
+            auto const& item = snapshot->entries[index];
+            group.push_back(item);
+            writable = writable && item.kind != ContentEntryKind::Unavailable;
+            startup |= item.kind == ContentEntryKind::Scene && item.id == content.startup();
+        }
+        auto const count = group.size();
+        open_menu("menu.browser", anchor,
+                  {{.id = "browser.move",
+                    .label = std::format(L"Move {} items to folder…", count),
+                    .choose =
+                        [this, group] {
+                            ask_asset_text(L"Move selected items to folder", content.folder().wstring(), [this, group](std::wstring value) {
+                                if (value.empty()) {
+                                    return;
+                                }
+                                for (auto const& item : group) {
+                                    auto const action = item.kind == ContentEntryKind::Asset   ? AssetAction::Move
+                                                        : item.kind == ContentEntryKind::Scene ? AssetAction::RelocateScene
+                                                                                               : AssetAction::BrowseMove;
+                                    send_asset({.action = action,
+                                                .asset = item.id,
+                                                .property = "folder",
+                                                .path = item.path,
+                                                .destination = fs::path(value)});
+                                }
+                            });
+                        },
+                    .enabled = writable},
+                   {.id = "browser.delete",
+                    .label = std::format(L"Delete {} items…", count),
+                    .choose =
+                        [this, group] {
+                            auto& prompt = begin_modal();
+                            prompt.title = L"Delete project content";
+                            prompt.message = std::format(L"Delete {} selected items from the project?", group.size());
+                            prompt.confirm_button = L"Delete";
+                            prompt.respond = [this, group](unsigned choice) {
+                                if (choice != 0U) {
+                                    return;
+                                }
+                                for (auto const& item : group) {
+                                    auto const action = item.kind == ContentEntryKind::Asset   ? AssetAction::Delete
+                                                        : item.kind == ContentEntryKind::Scene ? AssetAction::DeleteScene
+                                                                                               : AssetAction::BrowseDelete;
+                                    send_asset({.action = action, .asset = item.id, .path = item.path});
+                                }
+                            };
+                            request();
+                        },
+                    .enabled = writable && !startup,
+                    .tooltip = startup ? L"Change the startup Scene before deleting this selection." : L""},
+                   {.id = "browser.clear_selection", .label = L"Clear selection", .choose = [this] {
+                        content.reset_selection();
+                        request();
+                    }}});
+        return;
+    }
     if (entry.kind == ContentEntryKind::Unavailable) {
         open_content_entry(entry);
         return;
@@ -599,7 +662,14 @@ void Workspace::State::build_content_entries(Item& dock, Box bounds, Box view, b
         scroll(dock, list_id, view, content.browsing_engine() ? L"Engine Content (read-only)" : L"Project content", assets_y, height);
     list.role = grid ? Role::Grid : Role::List;
     list.semantics.selection = ui::SelectionSemantics{.selected = {}, .multiple = true};
-    list.on_input = [this, scroll_input = std::move(list.on_input)](Item& widget, InputEvent const& event) {
+    list.on_input = [this, snapshot, scroll_input = std::move(list.on_input)](Item& widget, InputEvent const& event) {
+        if (event.type == InputType::KeyDown && event.control && !event.alt && !event.shift && event.key == 'A' &&
+            !resolve_shortcut(event, ShortcutScope::Content, keybindings) && !snapshot->order.empty()) {
+            content.select(snapshot->order.front(), snapshot->order, ui::SelectionChange::Replace);
+            content.select(snapshot->order.back(), snapshot->order, ui::SelectionChange::Extend);
+            request();
+            return InputReply::Handled;
+        }
         if (!content.browsing_engine() && event.type == InputType::PointerDown && event.button == PointerButton::Right) {
             open_content_create({.x = event.position.x, .y = event.position.y});
             return InputReply::Handled;
@@ -674,7 +744,9 @@ void Workspace::State::build_content_entries(Item& dock, Box bounds, Box view, b
         ui::bind_context(
             tile,
             [this, entry, select](Rect anchor) {
-                select(false, false);
+                if (!content.selected(entry.selection())) {
+                    select(false, false);
+                }
                 open_content_item_actions(entry, anchor);
             },
             L"Right-click or press Shift+F10 for item actions.");

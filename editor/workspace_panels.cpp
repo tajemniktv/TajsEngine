@@ -327,6 +327,22 @@ void Workspace::State::build_camera_toolbar(Item& root, Box bounds) {
     }
 }
 
+void Workspace::State::select_row(OutlinerRow const& row, ui::SelectionChange operation) {
+    graph_input_focus = GraphInputFocus::Outliner;
+    std::vector<scene::EntityId> order;
+    if (operation == ui::SelectionChange::Extend) {
+        for (auto index : visible_objects) {
+            order.push_back(outliner[index].entity);
+        }
+    }
+    outliner_selection.change(row.entity, order, operation);
+    auto const ids = outliner_selection.items();
+    auto const primary = ids.empty() ? scene::EntityId{} : outliner_selection.contains(row.entity) ? row.entity : ids.back();
+    auto const it = std::ranges::find(outliner, primary, &OutlinerRow::entity);
+    send({.action = Action::SelectObject, .index = it == outliner.end() ? no_selection : it->object, .entity = primary});
+    request();
+}
+
 void Workspace::State::build_outliner(Item& root, Box b) {
     auto& dock = region(root, "dock.outliner", Role::Panel, b, L"Outliner");
     auto& heading = label(dock, "outliner.title", {.x = 10.0F, .y = 5.0F, .width = b.width - 51.0F, .height = 29.0F},
@@ -408,8 +424,15 @@ void Workspace::State::build_outliner(Item& root, Box b) {
         caption(out, {.x = b.x + 24.0F, .y = b.y, .width = 51.0F, .height = b.height}, self.label);
     };
     auto const shown = visible_objects.size();
-    auto       count = std::format(L"{} entities", outliner.size());
-    label(dock, "outliner.count", {.x = 74.0F, .y = 72.0F, .width = b.width - 86.0F, .height = 27.0F}, std::move(count), muted);
+    auto const active = std::ranges::find(outliner, selection, &OutlinerRow::object);
+    if (selection_view != active_view || selection == no_selection || active == outliner.end() ||
+        !outliner_selection.contains(active->entity)) {
+        selection_view = active_view;
+        outliner_selection.clear();
+        if (selection != no_selection && active != outliner.end()) {
+            outliner_selection.change(active->entity, {}, ui::SelectionChange::Replace);
+        }
+    }
     constexpr float                 row_height = outliner_row_height;
     Box const                       view{.x = 6.0F, .y = 102.0F, .width = b.width - 17.0F, .height = std::max(0.0F, b.height - 145.0F)};
     auto const                      count_rows = level_view().expand_objects ? shown : 0ULL;
@@ -425,12 +448,22 @@ void Workspace::State::build_outliner(Item& root, Box b) {
         model_items.push_back({row_id(row), row.name, parent == parents.end() ? std::nullopt : std::optional(parent->second)});
         parents.emplace(row.entity, index);
     }
+    outliner_selection.reconcile([&parents](auto id) { return parents.contains(id); });
+    auto const size = outliner_selection.items().size();
+    auto       count = size > 1 ? std::format(L"{} selected", size) : std::format(L"{} entities", outliner.size());
+    label(dock, "outliner.count", {.x = 74.0F, .y = 72.0F, .width = b.width - 86.0F, .height = 27.0F}, std::move(count), muted);
     outliner_model.update(std::move(model_items), 1U, row_height, view.height, level_view().outliner_y);
     float const content = outliner_model.extent();
     auto&       list = scroll(dock, "outliner.entities", view, L"Entity hierarchy", level_view().outliner_y, content);
     list.role = Role::Tree;
     auto scroll_input = list.on_input;
     list.on_input = [this, handler = std::move(scroll_input)](Item& self, InputEvent const& event) {
+        if (event.type == InputType::KeyDown && event.control && !event.alt && !event.shift && event.key == 'A' &&
+            !resolve_shortcut(event, ShortcutScope::Outliner, keybindings) && !outliner_model.items().empty()) {
+            outliner_selection.change(outliner[visible_objects.front()].entity, {}, ui::SelectionChange::Replace);
+            select_row(outliner[visible_objects.back()], ui::SelectionChange::Extend);
+            return InputReply::Handled;
+        }
         if (event.type == InputType::PointerDown && event.button == PointerButton::Right) {
             open_menu("menu.outliner", {.x = event.position.x, .y = event.position.y},
                       {{.id = "outliner.context.add", .label = L"Add entity\u2026", .children = entity_creation_items()}});
@@ -442,22 +475,18 @@ void Workspace::State::build_outliner(Item& root, Box b) {
         label(list, "outliner.empty", {.x = 18.0F, .y = 0.0F, .width = view.width - 26.0F, .height = row_height}, L"No matching objects",
               muted);
     }
-    list.semantics.selection.emplace();
-    for (std::size_t index = 0; index < count_rows; ++index) {
-        auto const& row = outliner[visible_objects[index]];
-        if (selection == row.object) {
-            list.semantics.selection->selected.push_back(row_id(row));
-            break;
-        }
+    list.semantics.selection.emplace().multiple = true;
+    for (auto id : outliner_selection.items()) {
+        list.semantics.selection->selected.push_back(row_id(outliner[visible_objects[parents.at(id)]]));
     }
     ui::bind_collection_navigation(
         list, tree, outliner_model,
-        [this](std::size_t index, InputEvent const&) {
+        [this](std::size_t index, InputEvent const& event) {
             auto const& row = outliner[visible_objects[index]];
             level_view().outliner_y = outliner_model.reveal(index, level_view().outliner_y);
             pending_focus = outliner_model.items()[index].id;
             graph_input_focus = GraphInputFocus::Outliner;
-            send({.action = Action::SelectObject, .index = row.object, .entity = row.entity});
+            select_row(row, event.shift ? ui::SelectionChange::Extend : ui::SelectionChange::Replace);
             request();
         },
         true);
@@ -467,8 +496,13 @@ void Workspace::State::build_outliner(Item& root, Box b) {
         [this, id = list.id](std::size_t index) {
             auto const&   row = outliner[visible_objects[index]];
             ui::Semantics capabilities{};
-            capabilities.item = ui::ItemSemantics{id, selection == row.object};
-            auto actions = std::vector{ui::Action::Activate, ui::Action::Focus, ui::Action::Select, ui::Action::ScrollIntoView};
+            capabilities.item = ui::ItemSemantics{id, outliner_selection.contains(row.entity)};
+            auto actions = std::vector{ui::Action::Activate,
+                                       ui::Action::Focus,
+                                       ui::Action::Select,
+                                       ui::Action::AddToSelection,
+                                       ui::Action::RemoveFromSelection,
+                                       ui::Action::ScrollIntoView};
             if (row.expandable) {
                 capabilities.expansion =
                     level_view().collapsed_entities.contains(row.entity) ? ui::ExpansionState::Collapsed : ui::ExpansionState::Expanded;
@@ -493,8 +527,11 @@ void Workspace::State::build_outliner(Item& root, Box b) {
                     pending_focus = outliner_model.items()[index].id;
                 }
                 request();
-            } else if (action == ui::Action::Select || action == ui::Action::Activate) {
-                send({.action = Action::SelectObject, .index = row.object, .entity = row.entity});
+            } else if (action == ui::Action::AddToSelection || action == ui::Action::RemoveFromSelection || action == ui::Action::Select ||
+                       action == ui::Action::Activate) {
+                select_row(row, action == ui::Action::AddToSelection        ? ui::SelectionChange::Add
+                                : action == ui::Action::RemoveFromSelection ? ui::SelectionChange::Remove
+                                                                            : ui::SelectionChange::Replace);
             } else if (row.expandable && (action == ui::Action::Expand || action == ui::Action::Collapse)) {
                 if (action == ui::Action::Expand) {
                     level_view().collapsed_entities.erase(row.entity);
@@ -516,7 +553,7 @@ void Workspace::State::build_outliner(Item& root, Box b) {
             graph_input_focus = GraphInputFocus::Outliner;
             send({.action = action, .index = index, .entity = id});
         };
-        bool const current = selection == row.object;
+        bool const current = outliner_selection.contains(row.entity);
         auto const widget_id = row_id(row);
         auto&      widget = button(
             list, widget_id, {.x = inset, .y = y, .width = view.width - inset, .height = row_height - 2.0F}, row.name,
@@ -524,21 +561,30 @@ void Workspace::State::build_outliner(Item& root, Box b) {
             !row.layer_active ? L"Inactive data layer"
             : row.hidden      ? L"Hidden in viewport"
                               : L"Visible in viewport");
+        ui::bind_clickable(widget, [this, row](InputEvent const& event) {
+            select_row(row, event.shift     ? ui::SelectionChange::Extend
+                            : event.control ? ui::SelectionChange::Toggle
+                                            : ui::SelectionChange::Replace);
+        });
         widget.tab_stop = false;
         ui::bind_selection_item(
             widget, list.id, current,
-            [select](ui::Action) {
-                select(Action::SelectObject);
+            [this, row](ui::Action action) {
+                select_row(row, action == ui::Action::AddToSelection        ? ui::SelectionChange::Add
+                                : action == ui::Action::RemoveFromSelection ? ui::SelectionChange::Remove
+                                                                            : ui::SelectionChange::Replace);
                 return true;
             },
-            false);
+            true);
         auto handler = widget.on_input;
         widget.on_input = [this, select, row, handler = std::move(handler)](Item& self, InputEvent const& event) {
             if (!popup_menu.open() && !modal && event.type == InputType::KeyDown) {
                 auto const action = resolve_shortcut(event, ShortcutScope::Outliner, keybindings);
                 if (action == Action::DuplicateObject) {
                     if (!event.repeat && structure_editable(row.entity)) {
-                        select(Action::SelectObject);
+                        if (!outliner_selection.contains(row.entity)) {
+                            select_row(row, ui::SelectionChange::Replace);
+                        }
                         select(Action::DuplicateObject);
                     }
                     return InputReply::Handled;
@@ -550,7 +596,9 @@ void Workspace::State::build_outliner(Item& root, Box b) {
                 }
                 if (action == Action::DeleteObject && !event.repeat) {
                     if (structure_editable(row.entity)) {
-                        select(Action::SelectObject);
+                        if (!outliner_selection.contains(row.entity)) {
+                            select_row(row, ui::SelectionChange::Replace);
+                        }
                         select(Action::DeleteObject);
                     }
                     return InputReply::Handled;
@@ -566,6 +614,33 @@ void Workspace::State::build_outliner(Item& root, Box b) {
             widget,
             [this, row, select](Rect anchor) {
                 graph_input_focus = GraphInputFocus::Outliner;
+                if (!outliner_selection.contains(row.entity)) {
+                    select_row(row, ui::SelectionChange::Replace);
+                }
+                auto const ids = outliner_selection.items();
+                if (ids.size() > 1) {
+                    bool const editable =
+                        source_edit_name.empty() && std::ranges::all_of(ids, [this](auto id) { return structure_editable(id); });
+                    auto const hint = editable ? L"" : L"Select only editable local entities.";
+                    open_menu("menu.outliner", anchor,
+                              {{.id = "outliner.context.duplicate",
+                                .label = std::format(L"Duplicate {} entities", ids.size()),
+                                .choose = [select] { select(Action::DuplicateObject); },
+                                .enabled = editable,
+                                .tooltip = hint},
+                               {.id = "outliner.context.visibility",
+                                .label = std::format(L"{} {} entities", row.hidden ? L"Show" : L"Hide", ids.size()),
+                                .choose =
+                                    [this, row, group = std::vector<scene::EntityId>(ids.begin(), ids.end())] {
+                                        send({.action = Action::ToggleObjectVisibility, .entity = row.entity, .entities = group});
+                                    }},
+                               {.id = "outliner.context.delete",
+                                .label = std::format(L"Delete {} entities", ids.size()),
+                                .choose = [select] { select(Action::DeleteObject); },
+                                .enabled = editable,
+                                .tooltip = hint}});
+                    return;
+                }
                 std::vector<MenuItem> items;
                 auto const            linked = scene_instance_context.find(row.entity);
                 if (linked != scene_instance_context.end() && source_edit_name.empty()) {
