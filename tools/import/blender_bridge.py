@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 from array import array
+from collections import Counter
 import hashlib
 import json
 import math
@@ -187,16 +188,37 @@ def collect_dependencies(args, manifest, report):
         if not image.filepath:
             continue
         key = block_key(image, args, manifest)
-        if not add(bpy.path.abspath(image.filepath, library=image.library), "image", key):
+        path = bpy.path.abspath(image.filepath, library=image.library)
+        actual = filesystem_path(path)
+        if not actual.is_file() and actual.parent.name.casefold() == "textures":
+            # Some distributed scenes flatten multiple resource folders into
+            # one textures directory. Only repair the in-memory Blender copy.
+            candidate = args.source.parent / "textures" / actual.name
+            if candidate.is_file():
+                path = plain_path(candidate)
+                image.filepath = path
+                image.reload()
+                unique_diagnostic(report, f"Resolved missing Blender image '{plain_path(actual)}' from '{path}'.")
+        if not add(path, "image", key):
             missing.add(image)
     # Fonts and simulation caches affect evaluated geometry. Include them in the
     # source fingerprint even though they are absent from the intermediate GLB.
     represented = {canonical(entry["source"]) for entry in dependencies}
     evaluation = {canonical(args.source.parent / entry["snapshot"]): entry
                   for entry in manifest.get("dependencies", []) if entry["kind"] == "evaluation"}
+    # blend_paths also lists append provenance. Subtract only those occurrences
+    # so a real dependency sharing a weak reference's path still gets checked.
+    provenance = Counter(canonical(bpy.path.abspath(ref.filepath))
+                         for block in bpy.data.user_map()
+                         if (ref := getattr(block, "library_weak_reference", None)))
+    represented.update(map(canonical, report["missing_images"]))
     for path in bpy.utils.blend_paths(absolute=True, packed=False, local=False):
         actual = filesystem_path(path)
-        if canonical(actual) in represented or any(str(actual) == value for value in report["missing_images"]):
+        locator = canonical(actual)
+        if provenance[locator]:
+            provenance[locator] -= 1
+            continue
+        if locator in represented:
             continue
         if actual.is_file():
             previous_entry = evaluation.get(canonical(actual))
@@ -514,7 +536,12 @@ def main():
     report = {"version": 1, "diagnostics": [], "missing_images": [], "dependencies": []}
     try:
         manifest = read_manifest(args)
-        bpy.ops.wm.open_mainfile(filepath=str(args.source.resolve()), load_ui=False, use_scripts=False)
+        # Blender can traverse above the drive root when resolving deeply relative paths under a Windows extended prefix.
+        source_path = args.source.resolve()
+        filename = plain_path(source_path)
+        if os.name == "nt" and len(filename) >= 260:
+            filename = str(source_path)
+        bpy.ops.wm.open_mainfile(filepath=filename, load_ui=False, use_scripts=False)
         remap_libraries(args, manifest)
         remap_images(args, manifest)
         remap_evaluation_files(args, manifest)

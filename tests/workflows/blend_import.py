@@ -33,7 +33,8 @@ sound.filepath = "//Tone.wav"
 sound.use_fake_user = True
 image = bpy.data.images.new("Paint", width=4, height=4)
 image.pixels[:] = [0.5, 0.125, 0.025, 1.0] * 16
-image.filepath_raw = str(root / "AbsolutePaint.png")
+(root / "Resources" / "textures").mkdir(parents=True)
+image.filepath_raw = str(root / "Resources" / "textures" / "AbsolutePaint.png")
 image.file_format = "PNG"
 image.save()
 material = bpy.data.materials.new("Paint")
@@ -99,7 +100,17 @@ for frame, offset in ((11, 0), (15, 2)):
     cube.rotation_euler.z = offset * .5
     cube.keyframe_insert(data_path="rotation_euler", frame=frame)
 scene.frame_set(13)
+origin = root / "Appended.blend"
+paint = bpy.data.materials.new("AppendedPaint")
+bpy.data.libraries.write(str(origin), {paint})
+bpy.data.materials.remove(paint)
+with bpy.data.libraries.load(str(origin), link=False) as (_, target):
+    target.materials = ["AppendedPaint"]
+target.materials[0].use_fake_user = True
+assert target.materials[0].library_weak_reference
 bpy.ops.wm.save_as_mainfile(filepath=str(root / "Workshop.blend"))
+origin.unlink()
+(root / "Resources" / "textures").rename(root / "textures")
 '''
 
 
@@ -171,6 +182,8 @@ def main():
     assert len(manifest_files) == 1, manifest_files
     manifest = json.loads(manifest_files[0].read_bytes())
     assert {item["kind"] for item in manifest["dependencies"]} >= {"image", "library", "evaluation"}, manifest
+    assert any(Path(item["original"]) == source / "textures" / "AbsolutePaint.png"
+               for item in manifest["dependencies"] if item["kind"] == "image"), manifest
     for item in manifest["dependencies"]:
         assert (manifest_files[0].parent / item["snapshot"]).is_file(), item
     assert any(len(str(manifest_files[0].parent / item["snapshot"])) > 260 for item in manifest["dependencies"])
