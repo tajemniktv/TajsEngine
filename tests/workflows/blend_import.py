@@ -70,6 +70,19 @@ bpy.data.objects.remove(obj)
 with bpy.data.libraries.load(str(library), link=True) as (source, target):
     target.objects = ["LinkedTriangle"]
 bpy.context.scene.collection.objects.link(target.objects[0])
+# One empty instancer, two distinct evaluated meshes.
+scatter = bpy.data.objects.new("Scatter", bpy.data.meshes.new("Scatter"))
+bpy.context.scene.collection.objects.link(scatter)
+group = bpy.data.node_groups.new("Scatter", "GeometryNodeTree")
+group.interface.new_socket(name="Geometry", in_out="OUTPUT", socket_type="NodeSocketGeometry")
+output = group.nodes.new("NodeGroupOutput")
+instances = group.nodes.new("GeometryNodeGeometryToInstance")
+cube_node = group.nodes.new("GeometryNodeMeshCube")
+sphere_node = group.nodes.new("GeometryNodeMeshIcoSphere")
+for primitive in (cube_node, sphere_node):
+    group.links.new(primitive.outputs["Mesh"], instances.inputs["Geometry"])
+group.links.new(instances.outputs["Instances"], output.inputs["Geometry"])
+scatter.modifiers.new("Scatter", "NODES").node_group = group
 light = bpy.data.objects.new("KeyLight", bpy.data.lights.new("KeyLight", "POINT"))
 light.data.energy = 100
 light.location = (2, -2, 4)
@@ -184,6 +197,9 @@ def main():
     assert len(compositions) == 1 and any(record["source"]["object"].startswith("environment:") for record in imported), imported
     composition = compositions[0]
     entities = composition["payload"]["graph"]["entities"]
+    generated = [e for e in entities if e["name"].startswith("Scatter Instance")]
+    assert len(generated) == 2, generated
+    assert len({e["components"]["static_mesh"]["mesh"] for e in generated}) == 2, generated
     panel = next(e for e in entities if e["name"] == "Panel")["components"]["light"]
     assert panel["kind"] == "area" and panel["ellipse"] and not panel["shadows"], panel
     assert (panel["width_m"], panel["height_m"]) == (3, 1.5), panel

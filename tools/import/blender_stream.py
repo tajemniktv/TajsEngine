@@ -110,14 +110,19 @@ class SceneStream:
     def mesh(self, obj, evaluated, graph):
         deforming = obj.type != "MESH" or obj.modifiers or getattr(obj.data, "shape_keys", None)
         bindings = tuple(slot.material for slot in evaluated.material_slots)
-        key = (obj if deforming else obj.data, bindings)
+        # Geometry Nodes can supply many distinct evaluated meshes under
+        # one original object. Re-evaluating that object for each instance
+        # can return just the empty instancer, losing the generated geometry.
+        borrowed = evaluated.type == "MESH"
+        key = (evaluated.data.as_pointer() if borrowed else obj, bindings)
         if key in self.geometry:
             return self.geometry[key]
-        mesh = evaluated.to_mesh(preserve_all_data_layers=True, depsgraph=graph)
+        mesh = evaluated.data if borrowed else evaluated.to_mesh(preserve_all_data_layers=True, depsgraph=graph)
         try:
             if mesh is None or not mesh.vertices:
+                self.geometry[key] = None
                 return None
-            name = obj.data.name + (" / " + obj.name if deforming else "")
+            name = (mesh.name if borrowed else obj.data.name) + (" / " + obj.name if deforming else "")
             positions = column(mesh.vertices, "co", 3)
             primitives = []
             if not mesh.polygons:
@@ -150,7 +155,8 @@ class SceneStream:
             self.meshes.append(dict(name=name, primitives=primitives))
             return self.geometry[key]
         finally:
-            evaluated.to_mesh_clear()
+            if not borrowed:
+                evaluated.to_mesh_clear()
 
     def light(self, obj):
         data = obj.data
