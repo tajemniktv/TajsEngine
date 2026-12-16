@@ -1,5 +1,7 @@
 #pragma once
 
+#include "editor/diagnostics/shader_stats.h"
+#include "editor/diagnostics/viewport_profile.h"
 #include "engine/core/diagnostics/session.h"
 #include "engine/graphics/d3d12/device.h"
 #include "engine/graphics/diagnostics/vendor_telemetry.h"
@@ -24,7 +26,7 @@
 #include <vector>
 
 namespace tajs::editor {
-enum class DiagnosticsPage { Overview, Timeline, Cpu, Gpu, Presentation, Startup, Memory, Shaders, Messages, Captures, Device };
+enum class DiagnosticsPage { Overview, Timeline, Cpu, Gpu, Presentation, Startup, Memory, Shaders, Messages, Captures, Device, Hardware };
 enum class DiagnosticsAction { Record, Stop, Export, ExportStartup, NextFrame, ArmSpike, RefreshCaptures, Compare, OpenCaptureFolder };
 
 struct DiagnosticsCapture {
@@ -33,12 +35,17 @@ struct DiagnosticsCapture {
     bool                  incomplete = false;
 };
 
+class ViewportGpa;
 struct DiagnosticsView {
-    std::set<std::string> collapsed_groups;
-    DiagnosticsPage       page = DiagnosticsPage::Overview;
-    float                 scroll_y = 0;
-    bool                  follow_viewport = false;
-    std::uint64_t         viewport_id = 0;
+    unsigned                     timeline_zoom = 1, timeline_window = 0;
+    ShaderStatsCache             shader_stats;
+    std::shared_ptr<ViewportGpa> gpa;
+    ViewportProfile              profile;
+    std::set<std::string>        collapsed_groups;
+    DiagnosticsPage              page = DiagnosticsPage::Overview;
+    float                        scroll_y = 0;
+    bool                         follow_viewport = false;
+    std::uint64_t                viewport_id = 0;
     void follow_scene(std::uint64_t id) {
         viewport_id = id;
         if (follow_viewport && !frozen && view_filter != id) {

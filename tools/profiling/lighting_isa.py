@@ -9,10 +9,12 @@ import collections
 import csv
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import shutil
 import subprocess
+import tempfile
 
 import msgpack
 
@@ -87,9 +89,29 @@ def analyze(folder):
                     ("buffer_", "image_", "s_buffer_", "s_load_", "scratch_", "global_", "flat_", "tbuffer_"))})
 
 
+def publish_editor(results):
+    # Keep raw RGA artifacts and machine-local command lines out of the editor.
+    folder = Path(os.environ["LOCALAPPDATA"]) / "TajemnikTV/TajsEngine/Profiles"
+    folder.mkdir(parents=True, exist_ok=True)
+    target = folder / "lighting-gfx1010.json"
+    shaders = {name + "-bindless.dxil": {k: v for k, v in metrics.items()
+                                        if k not in ("command", "memory_opcodes")}
+               for name, metrics in results.items()}
+    with tempfile.NamedTemporaryFile(dir=folder, delete=False) as pending:
+        path = Path(pending.name)
+    try:
+        path.write_text(json.dumps(dict(schema=1, target="gfx1010", shaders=shaders), indent=2), encoding="utf-8")
+        path.replace(target)
+    finally:
+        path.unlink(missing_ok=True)
+    print(f"Restart the editor to load {target}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--publish-editor", action="store_true",
+                        help="Replace the per-user offline shader statistics after all selected shaders succeed")
     parser.add_argument("--assets", type=Path, default=Path("cmake-build-clang-development/assets"))
     parser.add_argument("--dxc", type=Path, default=shutil.which("dxc"))
     shaders = ("Shade-no-local-rays", "ShadeVisibility-no-local-rays", "ShadeVisibilityCompact",
@@ -112,6 +134,7 @@ def main():
         material = name == "ResolveOpaqueMaterial"
         vertex = args.assets.resolve() / ("ViewVertex.dxil" if forward else "PreviewVertex.dxil")
         pixel = args.assets.resolve() / (name + "-bindless.dxil")
+        identity = digest(vertex), digest(pixel)
         inputs = subprocess.check_output([dxc, "-dumpbin", vertex], text=True) if forward else ""
         (folder / "state.gpso").write_text(pipeline(inputs, not material))
         (folder / "rs.hlsl").write_text(signature(material or name == "ShadeResolvedMaterial"))
@@ -122,10 +145,14 @@ def main():
         with (folder / "rga.log").open("w") as log:
             subprocess.run(command, cwd=folder, stdout=log, stderr=subprocess.STDOUT, check=True, timeout=180)
         metrics = analyze(folder)
-        results[name] = dict(metrics, command=list(map(str, command)), vertex_sha256=digest(vertex),
-                             pixel_sha256=digest(pixel), rga_sha256=digest(Path(rga)), dxc_sha256=digest(dxc))
+        if (digest(vertex), digest(pixel)) != identity:
+            raise RuntimeError(f"Shader changed during analysis of {name}")
+        results[name] = dict(metrics, command=list(map(str, command)), vertex_sha256=identity[0],
+                             pixel_sha256=identity[1], rga_sha256=digest(Path(rga)), dxc_sha256=digest(dxc))
         print(name, {k: v for k, v in metrics.items() if k != "memory_opcodes"}, flush=True)
         (root / "rga.json").write_text(json.dumps(results, indent=2) + "\n")
+    if args.publish_editor:
+        publish_editor(results)
 
 
 if __name__ == "__main__":

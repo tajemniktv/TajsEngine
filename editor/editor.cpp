@@ -4,6 +4,7 @@
 
 #include "editor/editor_windows.h"
 #include "editor/diagnostics/diagnostics.h"
+#include "editor/diagnostics/viewport_gpa.h"
 #include "engine/core/diagnostics/diagnostics.h"
 #include "editor/editor_action_queue.h"
 #include "editor/editor_project.h"
@@ -164,6 +165,7 @@ public:
         if (!preference_issue.empty()) {
             main_window().workspace.set_status(std::move(preference_issue));
         }
+        diagnostics_.view()->gpa = gpa_;
         configure_diagnostics();
         diagnostics::instant("Editor initialized", diagnostics::Category::Startup);
     }
@@ -180,6 +182,7 @@ public:
         } catch (...) {
             // Device removal can leave the graphics queue unavailable during shutdown.
         }
+        gpa_->close();
     }
 
     void run(std::filesystem::path const& script_path, StartupProgress const& startup) {
@@ -1191,6 +1194,12 @@ private:
                 wake.deadline = now;
             return false;
         }
+        // RGP captures the next Present in this process. Briefly defer a
+        // detached diagnostics repaint so the selected scene presents first.
+        if (!work.render && !work.refresh_overlay && diagnostics_.view()->profile.triggering() && host.workspace.diagnostics_visible()) {
+            wake.deadline = std::min(wake.deadline, now + std::chrono::milliseconds(16));
+            return false;
+        }
         if (!host.dirty && !work.render && !work.refresh_overlay)
             return false;
         if (now < host.next_frame) {
@@ -1382,6 +1391,7 @@ private:
             auto* commands = graphics_.try_begin_frame();
             if (!commands)
                 return;
+            bool sampled = false;
             try {
                 std::vector<ui::ImageBinding> images;
                 host.scene_renderer_id = host.scene_image_id = 0;
@@ -1389,7 +1399,12 @@ private:
                 // scene fence. Pin the view for every use, including reuse.
                 if (level.target)
                     graphics_.observe_recording([keep = level.target](auto const&) mutable { keep.reset(); });
+                auto const view = host.diagnostic_context.view_id;
+                if (work.render && gpa_->requested(view))
+                    sampled = gpa_->begin(view, graphics_.recording_snapshot().recording_id, graphics_.native(), *commands);
                 level.record(work);
+                if (sampled)
+                    gpa_->end_sample();
                 std::optional<FrameGenerationPresentation> generation;
                 if (level.target && level.target->renderer) {
                     auto& gpu = *level.target->renderer;
@@ -1415,6 +1430,8 @@ private:
                 thumbnails_.append(graphics_, *commands, *draw, tokens, images);
                 host.present(graphics_, compositor_, *draw, *commands, extent, images, vsync, work.render, start,
                              generation ? &*generation : nullptr);
+                if (sampled)
+                    gpa_->submitted(graphics_.last_submission_snapshot());
                 host.retry_present = false;
                 if (work.render || work.refresh_overlay)
                     level.target->submission = host.submission;
@@ -1423,6 +1440,8 @@ private:
                     main_rendered_ = work.render;
                 }
             } catch (...) {
+                if (sampled)
+                    gpa_->cancel();
                 if (graphics_.is_recording())
                     graphics_.cancel_recording();
                 throw;
@@ -5398,7 +5417,10 @@ private:
         }
     }
 
-    std::filesystem::path            shader_assets_;
+    std::filesystem::path shader_assets_;
+    // GPA global initialization precedes queue creation. The owner outlives
+    // the device, with its native context closed after the recording drain.
+    std::shared_ptr<ViewportGpa>     gpa_ = std::make_shared<ViewportGpa>();
     graphics::Device                 graphics_;
     EditorWindows                    windows_;
     platform::SystemUtilization      utilization_;

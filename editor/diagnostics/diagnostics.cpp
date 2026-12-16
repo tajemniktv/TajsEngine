@@ -253,6 +253,7 @@ EditorDiagnostics::EditorDiagnostics(graphics::Device& device, std::filesystem::
     view_->command = [this](DiagnosticsAction requested) { action(requested); };
     auto const adapter = device.native().GetAdapterLuid();
     auto const identity = native_adapter_identity(adapter);
+    view_->shader_stats = load_shader_stats(shaders_, identity.at("device"));
     view_->device = {{"Adapter LUID", std::format("{:08x}:{:08x}", static_cast<unsigned>(adapter.HighPart), adapter.LowPart)},
                      {"Native device", identity.at("device")},
                      {"Native driver", identity.at("driver")},
@@ -336,6 +337,7 @@ void EditorDiagnostics::register_view(std::uint64_t view, std::string source) { 
 void EditorDiagnostics::consume(std::shared_ptr<renderer::CompletedRenderFrame const> frame) {
     if (!frame)
         return;
+    view_->profile.observe(frame);
     view_->render_frames.push_back(std::move(frame));
     while (view_->render_frames.size() > std::min<std::size_t>(project_settings_.diagnostics.frame_capacity, 1024)) {
         view_->render_frames.pop_front();
@@ -477,6 +479,7 @@ bool EditorDiagnostics::poll(platform::SystemLoad system, bool visible) {
         return false;
     }
     next_poll_ = now + ticks(200);
+    view_->profile.poll(view_->gpa);
     TAJS_PROFILE_SCOPE_CATEGORY("Diagnostics snapshot", diagnostics::Category::Capture);
     if (now >= next_telemetry_) {
         view_->system = project_settings_.diagnostics.system_load ? system : platform::SystemLoad{};

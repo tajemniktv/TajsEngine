@@ -21,7 +21,8 @@ def chunks(data):
     magic, version, _, offset, size = struct.unpack_from("<8sIIQQ", data)
     if magic != b"AMD_RDF " or version != 3 or offset + size > len(data):
         raise ValueError("Expected AMD RDF v3")
-    versions = {b"QueueEvent": 1, b"SpmSession": 2, b"DerivedSpmCtr": 1}
+    versions = {b"QueueEvent": 1, b"SpmSession": 2, b"DerivedSpmCtr": 1,
+                b"AsicInfo": 3, b"TraceProcessInfo": 1}
     for key, codec, revision, h, hs, d, ds, _ in struct.iter_unpack("<16sII5Q", data[offset:offset + size]):
         key = key.rstrip(b"\0")
         if key in versions:
@@ -30,15 +31,24 @@ def chunks(data):
             yield key, data[h:h + hs], data[d:d + ds]
 
 
-def summarize(path, frame):
+def session(path):
+    frequency = pid = None
     submissions = []
     times = ()
     counters = {}
     for key, header, payload in chunks(path.read_bytes()):
-        if key == b"QueueEvent":
+        if key == b"AsicInfo":
+            if frequency is not None:
+                raise ValueError("Multiple adapters cannot be matched to the viewport")
+            frequency, = struct.unpack_from("<Q", payload, 24)
+        elif key == b"TraceProcessInfo":
+            if pid is not None:
+                raise ValueError("Multiple processes cannot be matched to the viewport")
+            pid, = struct.unpack_from("<I", payload)
+        elif key == b"QueueEvent":
             _, _, kind, number, _, _, _, start, end = struct.unpack("<9Q", payload)
-            if kind & 0xFFFFFFFF == 0 and number == frame and end > start:
-                submissions.append((end - start, start, end))
+            if kind & 0xFFFFFFFF == 0 and end > start:
+                submissions.append((number, start, end))
         elif key == b"SpmSession":
             if times:
                 raise ValueError("Expected one SPM session")
@@ -54,7 +64,31 @@ def summarize(path, frame):
             counters[index] = (name, payload[:name_at])
     if not times or any(a >= b for a, b in zip(times, times[1:])) or not submissions:
         raise ValueError("Missing timestamps or frame submission")
-    _, start, end = max(submissions)
+    return pid, frequency, submissions, times, counters
+
+
+def summarize(path, frame):
+    _, _, submissions, times, counters = session(path)
+    matches = [s for s in submissions if s[0] == frame]
+    if not matches:
+        raise ValueError("Missing frame submission")
+    return interval(times, counters, *max(matches, key=lambda s: s[2] - s[1]))
+
+
+def viewport_submissions(path, expected_pid):
+    """Keep only submissions fully sampled by RGP. Match raw GPU ticks in the editor."""
+    pid, frequency, submissions, times, counters = session(path)
+    if not frequency or not pid or pid != expected_pid:
+        raise ValueError("Wrong profiling process or missing GPU clock")
+    windows = [interval(times, counters, frame, start, end)
+               for frame, start, end in submissions
+               if times[0] < start < end < times[-1] and bisect_left(times, start) < bisect_right(times, end)]
+    if not windows:
+        raise ValueError("No complete submission covered by counter samples")
+    return dict(frequency=frequency, submissions=windows)
+
+
+def interval(times, counters, frame, start, end):
     lo, hi = bisect_left(times, start), bisect_right(times, end)
     if not 0 < lo < hi < len(times):
         raise ValueError("SPM session must cover the selected submission")

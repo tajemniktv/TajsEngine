@@ -216,11 +216,18 @@ With `$exe` set to the Development executable above, isolate the failing layer.
   scene-linear errors separately. For offline Navi 10 shader statistics use
   `python tools/profiling/lighting_isa.py --out .codex/temp/lighting-isa`
   with a fresh output directory, RGA and DXC on PATH and Python msgpack
-  installed. The register ceiling is an upper bound. Capture counters
+  installed. Add `--publish-editor` to replace the per-user offline analysis
+  in `%LOCALAPPDATA%/TajemnikTV/TajsEngine/Profiles/lighting-gfx1010.json`.
+  Point `--assets` at the staged assets of the build under test. Restart the
+  editor and expand Lighting or Material Resolve in Diagnostics → GPU.
+  The editor checks the Navi 10 adapter and both DXIL hashes. Only the
+  analyzed bindless lighting variants have estimates. The register ceiling
+  is an upper bound on occupancy. Capture counters
   separately from ordinary timings. For a presented RGP Cache trace,
   `python tools/profiling/rgp_cache.py profile.rgp --frame 32` summarizes
   device samples during the longest submission on that frame. See the
   script for capture options and supported trace format.
+
   For post-draw normals and motion readback on other outputs, set
   `FrameOptions::capture_guides` before drawing.
 
@@ -354,6 +361,15 @@ before attributing a stall. In exported capture analysis, `queue_evidence`
 links verified scene intervals to matching GPU submission envelopes and
 UI work when available. Calibration age includes CPU work before submission.
 
+With **GPU stage queries** enabled, select a completed frame on
+**Diagnostics → Timeline**. Zoom and move earlier or later to compare
+recording, the CPU submission bracket, Present and GPU passes against
+the same recording start. Fit restores the whole interval. The overlay
+requires matching queue calibration. Submit includes instrumentation
+after calibration. A negative delay means GPU execution may have started
+before submission returned. Gaps between viewport lists may contain
+other work. Process-wide waits do not establish that the GPU was idle.
+
 The view filter follows the scene viewport by default. Choose a specific
 view to pin it, **All views** to inspect other documents, or **Follow scene
 viewport** to resume tracking. A session records the selected view and host
@@ -375,6 +391,49 @@ geometry submissions. The parent covers disjoint intervals within the
 selected frame. History aggregates those intervals per frame before
 computing percentiles. Scene time includes gaps between measured stages.
 Do not add the command-list envelope or scene total to the stage times.
+
+On **Diagnostics → Hardware**, choose **Use frame as B** to keep a
+completed viewport frame, then **Pin B as A** and select a second frame.
+Use **Use frame as B** again to compare stage timings and shader details.
+Hardware captures replace B directly. Pinned samples survive history
+eviction for the lifetime of the editor. Deltas require the same provider,
+project generation, view, GPU and resolution. Check camera, scene and
+settings changes before interpreting single-frame differences.
+
+For AMD hardware captures, put RadeonDeveloperPanelCLI on PATH and close
+other Radeon Developer Panel sessions. Start one editor under the launcher
+so the profiler connects during D3D12 initialization. Use a new output
+directory each time and leave the launcher running until the editor exits.
+
+```powershell
+python tools/profiling/viewport_capture.py --out .codex/temp/viewport-1 -- $exe --editor --open .\cmake-build-clang-development\tests\rendering\Lab.tproject
+```
+
+With GPU stage queries enabled and the viewport rendering continuously,
+choose **Profile viewport** on the Hardware page. Each request saves a raw
+`.rgp` trace and a cache summary. The reader supports the uncompressed
+RDF v3 Cache group from RDP 3.5.1. Counts cover device samples in the
+submission containing the viewport and may include other work. A detached
+Diagnostics repaint can be deferred by up to 400 ms while targeting the
+next Present. Captures without a unique viewport timestamp match are
+rejected. Inspect
+`rdp.log` if capture fails. Capture can change GPU clocks and timing, so
+measure ordinary performance in a separate session.
+
+Single-pass GPUPerfAPI capture is opt-in. Use a build configured with
+`TAJS_GPA_SDK_ROOT`. The RX 5000 driver timeout risk also applies in the
+editor. Only after separately qualifying the installed driver, set
+`TAJS_VIEWPORT_GPA_DRIVER_QUALIFIED` to its dotted package version and
+`TAJS_VIEWPORT_GPA_DLL` to the absolute path of the trusted DX12 GPA
+library before editor launch. This version is a user attestation. Leave
+both unset during normal use and external RGP captures. Choose a discrete
+counter and profile an active scene viewport. The sample covers the next
+level recording, excluding editor composition and presentation. A settled
+viewport needs a redraw. Streaming-only counters and counters requiring
+replay are unavailable in this mode. Compute active-lane percentage can
+also reflect a partially filled wave. Local bandwidth is estimated from
+bytes and viewport GPU time. Neither GPU busy time nor the compiler's
+register limit measures achieved CU occupancy.
 
 Bindings count geometry buffer sets. Indirect calls can emit zero or more
 draws. Candidate capacity is an upper bound. Enable **GPU draw counts**

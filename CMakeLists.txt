@@ -111,6 +111,10 @@ add_executable(TajsEngine
     editor/workspace_panels.cpp
     editor/diagnostics/diagnostics.cpp
     editor/diagnostics/retained_history.cpp
+    editor/diagnostics/shader_stats.cpp
+    editor/diagnostics/viewport_timeline.cpp
+    editor/diagnostics/viewport_profile.cpp
+    editor/diagnostics/viewport_gpa.cpp
     editor/diagnostics/diagnostics_panel.cpp
 )
 target_link_libraries(TajsEngine PRIVATE Tajs::Capture tajs_runtime_host)

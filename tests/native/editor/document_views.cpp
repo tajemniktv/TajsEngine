@@ -8,8 +8,12 @@
 #include "editor/level_viewport.h"
 #include "editor/diagnostics/diagnostics.h"
 #include "editor/diagnostics/retained_history.h"
+#include "editor/diagnostics/shader_stats.h"
+#include "engine/core/document_json.h"
+#include "engine/platform/diagnostics/artifact_identity.h"
 #include "engine/scene/document.h"
 
+#include <fstream>
 #include <iostream>
 #include <stdexcept>
 
@@ -317,6 +321,56 @@ TEST(EditorDocumentViews, FrozenGpuHistoryRetainsViewSelectionAfterEviction) {
     view.freeze(false);
     EXPECT_EQ(view.selected_frame(), newest);
     EXPECT_TRUE(view.frozen_frames.empty());
+}
+
+TEST(EditorDocumentViews, OfflineShaderStatistics) {
+    using namespace tajs;
+    using renderer::Stage;
+    test::TestDirectory dir;
+    auto const          report = dir.path() / "lighting.json";
+    auto const          vertex = dir.path() / "PreviewVertex.dxil";
+    std::ofstream(vertex) << "vertex";
+    renderer::CompletedRenderFrame frame;
+    frame.shader_variant = "ShadeResolvedMaterial-bindless.dxil";
+    auto const material = std::string("ResolveOpaqueMaterial-bindless.dxil");
+    frame.plan.passes[static_cast<unsigned>(Stage::Lighting)].execute = true;
+    document_json::Json stats{{"schema", 1}, {"target", "gfx1010"}};
+    for (auto const& variant : {frame.shader_variant, material}) {
+        std::ofstream(dir.path() / variant) << variant;
+        stats["shaders"][variant] = {{"pixel_sha256", platform::diagnostics::file_sha256(dir.path() / variant)},
+                                     {"vertex_sha256", platform::diagnostics::file_sha256(vertex)},
+                                     {"vgpr", variant == material ? 99 : 128},
+                                     {"sgpr", 102},
+                                     {"wave", 64},
+                                     {"vgpr_wave_ceiling", variant == material ? 5 : 4},
+                                     {"scratch_enabled", false},
+                                     {"vgpr_spills", 0},
+                                     {"sgpr_spills", 0},
+                                     {"isa_bytes", 40460},
+                                     {"rga_sha256", std::string(64, 'a')}};
+    }
+    std::ofstream(report) << stats.dump();
+    auto       load = [&] { return editor::load_shader_stats(dir.path(), "RX;vendor=1002;device=731f;subsystem=0", report); };
+    auto const cache = load();
+    ASSERT_TRUE(cache.unavailable.empty());
+    ASSERT_EQ(cache.variants.size(), 2U);
+    auto const lighting = editor::shader_stat_rows(cache, frame, Stage::Lighting);
+    ASSERT_EQ(lighting.size(), 4U);
+    EXPECT_TRUE(lighting[1].second.contains(L"128 VGPR"));
+    EXPECT_TRUE(editor::shader_stat_rows(cache, frame, Stage::MaterialResolve).empty());
+    frame.plan.passes[static_cast<unsigned>(Stage::MaterialResolve)].execute = true;
+    auto const resolve = editor::shader_stat_rows(cache, frame, Stage::MaterialResolve);
+    ASSERT_EQ(resolve.size(), 4U);
+    EXPECT_TRUE(resolve[1].second.contains(L"99 VGPR"));
+    EXPECT_FALSE(editor::load_shader_stats(dir.path(), "RX;vendor=1002;device=ffff;subsystem=0", report).unavailable.empty());
+    std::ofstream(dir.path() / material) << "changed";
+    auto const stale = load();
+    EXPECT_EQ(editor::shader_stat_rows(stale, frame, Stage::MaterialResolve).size(), 1U);
+    EXPECT_EQ(editor::shader_stat_rows(stale, frame, Stage::Lighting), lighting);
+    std::ofstream(vertex) << "changed";
+    EXPECT_EQ(editor::shader_stat_rows(load(), frame, Stage::Lighting).size(), 1U);
+    std::ofstream(report) << "{";
+    EXPECT_FALSE(load().unavailable.empty());
 }
 
 TEST(EditorDocumentViews, Contracts) {
