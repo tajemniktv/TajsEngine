@@ -161,10 +161,17 @@ void ShadowSystem::begin_frame(bool paged_local_shadows, bool uses_local_maps) {
             local_shadows_.prepare();
             local_shadows_.write_srv(srvs_.cpu(local_depth_srv));
         }
-        if (!paged_local_shadows) {
+        if (!paged_local_shadows && !animated_) {
             dirty_pages_.clear();
         } else if (dirty_pages_.size() != count) {
             dirty_pages_.assign(count, local_ready_ ? 0 : LocalShadowMaps::all_pages);
+        }
+        // Even without paging, animation can leave entire cube faces and
+        // spot projections untouched. Refresh affected slices in full.
+        if (!paged_local_shadows && animated_) {
+            for (auto& mask : dirty_pages_)
+                if (mask)
+                    mask = LocalShadowMaps::all_pages;
         }
     }
     local_page_stats_ = {.resident_pages = local_shadows_.layers() * LocalShadowMaps::pages_per_slice,
@@ -173,7 +180,7 @@ void ShadowSystem::begin_frame(bool paged_local_shadows, bool uses_local_maps) {
 
 void ShadowSystem::publish(scene::Bounds const& bounds, XMFLOAT3 const direction, float const clip_near, bool const casters_changed,
                            bool const local_views_changed, std::span<scene::Bounds const> changed_casters,
-                           std::span<AnalyticLight const> lights, std::span<scene::EvaluatedLight const> sources) {
+                           std::span<AnalyticLight const> lights, std::span<scene::EvaluatedLight const> sources, bool animated) {
     auto const  minimum = XMLoadFloat3(&bounds.min);
     auto const  maximum = XMLoadFloat3(&bounds.max);
     auto const  center = (minimum + maximum) * 0.5F;
@@ -221,14 +228,21 @@ void ShadowSystem::publish(scene::Bounds const& bounds, XMFLOAT3 const direction
         }
         end = first;
     }
-    if (remapped || local_views_changed || (casters_changed && (changed_casters.empty() || !tracks_local_pages()))) {
+    auto const matrices = local_shadows_.matrices();
+    bool const compare_projections =
+        animated && animated_ && animated_projections_.size() == matrices.size() && dirty_pages_.size() == matrices.size();
+    if (remapped || (local_views_changed && !compare_projections) ||
+        (casters_changed && (changed_casters.empty() || !tracks_local_pages()))) {
         // A changed projection, remapped atlas or unbounded edit invalidates all slices.
         local_ready_ = false;
         dirty_pages_.clear();
-    } else if (casters_changed) {
-        auto const matrices = local_shadows_.matrices();
+    } else if (casters_changed || local_views_changed) {
         for (std::size_t index = 0; index < dirty_pages_.size(); ++index) {
             auto& mask = dirty_pages_[index];
+            if (local_views_changed && !std::ranges::equal(std::as_bytes(matrices.subspan(index, 1)),
+                                                           std::as_bytes(std::span(animated_projections_).subspan(index, 1)))) {
+                mask = LocalShadowMaps::all_pages;
+            }
             for (auto const& caster : changed_casters) {
                 mask |= LocalShadowMaps::caster_pages(matrices[index], caster);
                 if (mask == LocalShadowMaps::all_pages) {
@@ -238,6 +252,9 @@ void ShadowSystem::publish(scene::Bounds const& bounds, XMFLOAT3 const direction
             local_ready_ = local_ready_ && mask == 0;
         }
     }
+    if (animated && (!animated_ || local_views_changed || remapped))
+        animated_projections_.assign(matrices.begin(), matrices.end());
+    animated_ = animated;
     light_view_projection_ = light_view_projection;
     bounds_ = bounds;
     XMStoreFloat4(&direction_to_light_, light);

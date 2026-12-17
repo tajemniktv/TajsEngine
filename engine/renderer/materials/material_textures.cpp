@@ -3,6 +3,8 @@
 #include "engine/renderer/materials/texture_product_upload.h"
 
 #include "engine/assets/texture_product.h"
+#include "engine/core/tasks.h"
+#include "engine/core/diagnostics/diagnostics.h"
 #include "engine/graphics/d3d12/device.h"
 #include "engine/graphics/descriptors/descriptor_heap.h"
 #include "engine/graphics/memory/static_upload.h"
@@ -11,6 +13,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <format>
 #include <limits>
@@ -337,17 +340,33 @@ MaterialTextures::Publication MaterialTextures::prepare(std::span<SceneInstance 
     std::vector<graphics::SampledTextureUpload> uploads;
     std::vector<std::vector<core::TextureMip>>  suffixes;
     suffixes.reserve(pending.size());
-    products.reserve(pending.size());
+    products.resize(pending.size());
     uploads.reserve(pending.size());
+    {
+        TAJS_PROFILE_SCOPE_CATEGORY("Renderer.TextureProducts", diagnostics::Category::Asset);
+        // Keep decoder scratch bounded. Each worker owns a product slot and
+        // all descriptor assignment and GPU publication stay in source order.
+        std::atomic_size_t next{};
+        auto const         lanes = std::min<std::size_t>(pending.size(), 4);
+        core::parallel_invoke(static_cast<unsigned>(lanes), [&] {
+            for (;;) {
+                auto const index = next.fetch_add(1, std::memory_order_relaxed);
+                if (index >= pending.size())
+                    return;
+                auto const& request = pending[index].request;
+                auto const& key = request.key;
+                auto const  bytes = request.image->bytes();
+                if (platform::is_hdr_image(bytes))
+                    products[index] = assets::build_hdr_texture_product(platform::decode_hdr_image(bytes), key.mipmaps);
+                else
+                    products[index] = assets::build_texture_product(
+                        assets::decoded_texture(bytes, 0U, cache),
+                        {.color_space = key.color_space, .compression = key.compression, .generate_mips = key.mipmaps}, cache);
+            }
+        });
+    }
     for (auto const& upload : pending) {
-        auto const& key = upload.request.key;
-        if (platform::is_hdr_image(upload.request.image->bytes())) {
-            products.push_back(assets::build_hdr_texture_product(platform::decode_hdr_image(upload.request.image->bytes()), key.mipmaps));
-        } else
-            products.push_back(assets::build_texture_product(
-                assets::decoded_texture(upload.request.image->bytes(), 0U, cache),
-                {.color_space = key.color_space, .compression = key.compression, .generate_mips = key.mipmaps}, cache));
-        auto const& product = products.back();
+        auto const& product = products[uploads.size()];
         auto        transfer = texture_product_upload(product, L"Scene material texture");
         if (upload.stream) {
             auto const first = coarse_material_mip(product);

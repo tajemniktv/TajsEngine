@@ -9,6 +9,31 @@
 
 namespace {
 using namespace tajs;
+TEST(SceneWorldChanges, StableLayoutCandidatesPreserveMotionAndShadowFootprints) {
+    using namespace scene;
+    std::vector<EvaluatedStaticMeshSection> original(200);
+    original[12].id = 17;
+    original[181].id = 31;
+    auto next = original;
+    next[12].transform._41 = 4.F;
+    next[12].bounds.min.x = next[12].bounds.max.x = 4.F;
+    next[181].material.alpha_cutoff = .5F;
+    std::array const indices{12U, 95U, 181U};
+    auto const       changes = compare_world_sections(original, next, std::span(indices));
+    auto const       full = compare_world_sections(original, next);
+    ASSERT_EQ(changes.count, 4U);
+    ASSERT_EQ(changes.count, full.count);
+    EXPECT_TRUE(changes.geometry && changes.casters);
+    EXPECT_FALSE(changes.membership || changes.unknown_bounds);
+    for (std::size_t i = 0; i < changes.count; ++i) {
+        EXPECT_EQ(changes.footprints[i].entity, full.footprints[i].entity);
+        EXPECT_EQ(changes.footprints[i].previous, full.footprints[i].previous);
+        EXPECT_EQ(changes.footprints[i].bounds.min.x, full.footprints[i].bounds.min.x);
+    }
+    next.pop_back();
+    EXPECT_TRUE(compare_world_sections(original, next, std::span(indices)).membership);
+}
+
 TEST(SceneWorldChanges, ReceiverExpansionPreservesOnlyUnchangedOrderedCasters) {
     using namespace scene;
     std::vector<EvaluatedStaticMeshSection> original(2);

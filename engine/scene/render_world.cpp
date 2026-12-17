@@ -11,7 +11,11 @@
 #include "engine/scene/cloth.h"
 #include "engine/scene/particles.h"
 
+#include "engine/core/tasks.h"
+
 #include <algorithm>
+#include <atomic>
+#include <unordered_set>
 #include <cmath>
 #include <mutex>
 #include <numbers>
@@ -438,6 +442,31 @@ void extract_graph(RenderWorldSnapshot& world, EntityWorld const& document, Enti
                    std::span<ClothPose const> cloth = {}, ParticleExtraction particles = ParticleExtraction::Sections) {
     world.sections.reserve(document.registry().count<StaticMeshComponent>() + document.registry().count<TerrainComponent>());
     world.lights.reserve(document.registry().count<LightComponent>() + 2U);
+    // Decode independent deferred meshes before ordered material resolution.
+    // Keep ECS traversal and publication on the owning thread.
+    if (document.registry().count<StaticMeshComponent>() >= 256) {
+        TAJS_PROFILE_SCOPE_CATEGORY("Scene.Extract.MeshPayloads", diagnostics::Category::Asset);
+        std::unordered_set<assets::AssetRecord const*> seen;
+        std::vector<assets::AssetRecord const*>        meshes;
+        document.each<StaticMeshComponent>([&](EntityId entity, StaticMeshComponent const& component) {
+            auto const* record = database.find(component.mesh);
+            if (record && record->is_deferred() && !seen.contains(record) && entity_visible(document, entity)) {
+                seen.insert(record);
+                meshes.push_back(record);
+            }
+        });
+        if (meshes.size() >= 4) {
+            std::atomic_size_t next{};
+            core::parallel_invoke(static_cast<unsigned>(std::min<std::size_t>(6, meshes.size())), [&] {
+                for (;;) {
+                    auto const index = next.fetch_add(1, std::memory_order_relaxed);
+                    if (index >= meshes.size())
+                        break;
+                    static_cast<void>(meshes[index]->payload_data());
+                }
+            });
+        }
+    }
     ResolvedMaterials                                                                        materials;
     std::unordered_map<assets::AssetId, std::vector<ResolvedPrimitive>, assets::AssetIdHash> shared_meshes;
     auto const extract = [&](EntityId entity, StaticMeshComponent const& component, assets::StaticMeshAsset const* local) {
@@ -651,7 +680,7 @@ bool update_animation_world(RenderWorldSnapshot& world, AnimationExtraction& cac
         if (pose.light)
             document.set<LightComponent>(pose.entity, *pose.light);
     }
-    animation.evaluate(document, database);
+    animation.evaluate(document, database, cache.layout);
     EntityTransforms    transforms(document, TransformValidation::FiniteAffine);
     RenderWorldSnapshot delta;
     auto const&         rows = cache.layout->dynamic_sections;
@@ -758,7 +787,7 @@ RenderWorldSnapshot extract_render_world(SceneDocument const& authored, assets::
                 next->bind.push_back(std::move(pose));
             });
         }
-        animation->evaluate(*resolved, database);
+        animation->evaluate(*resolved, database, next ? next->layout : nullptr);
     } else if (animation) {
         animation->reset();
         animation = nullptr;

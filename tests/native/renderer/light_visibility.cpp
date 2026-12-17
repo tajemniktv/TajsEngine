@@ -1363,6 +1363,27 @@ TEST(RendererLightVisibilityHardware, LocalShadowPageCache) {
     EXPECT_LT(paged.local_shadow_pages().updated_pages, resident);
     EXPECT_LE(paged.local_shadow_pages().draw_regions, slices);
     world.sections.resize(first);
+    // Replay an animated caster against a full redraw. Paging stays off,
+    // so only whole untouched slices may be reused, even as a light moves.
+    auto layout = std::make_shared<scene::AnimationLayout>();
+    layout->dynamic_sections.push_back(first - 1);
+    auto const compare_animation = [&] {
+        draw(full, false);
+        auto animated = world;
+        animated.animation_layout = layout;
+        test::publish(paged, std::move(animated), false);
+        paged.draw(world.camera, frame);
+        require_same_radiance(paged.capture_linear(), full.capture_linear(), "Animated local slice reuse versus full redraw");
+    };
+    compare_animation();
+    test::set_translation(world.sections.back(), {.5F, .65F, 1.F});
+    compare_animation();
+    EXPECT_GT(paged.local_shadow_pages().updated_pages, 0U);
+    EXPECT_LT(paged.local_shadow_pages().updated_pages, resident);
+    EXPECT_EQ(paged.local_shadow_pages().updated_pages, paged.local_shadow_pages().draw_regions * LocalShadowMaps::pages_per_slice);
+    world.lights.front().position.z += .5F;
+    compare_animation();
+    EXPECT_EQ(paged.local_shadow_pages().updated_pages, LocalShadowMaps::pages_per_slice);
     world.sections.pop_back();
     compare();
 }

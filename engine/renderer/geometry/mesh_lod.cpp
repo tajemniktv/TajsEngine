@@ -8,6 +8,9 @@
 #include "engine/graphics/d3d12/device.h"
 #include "engine/graphics/memory/admission.h"
 
+#include "engine/core/tasks.h"
+#include "engine/core/diagnostics/diagnostics.h"
+#include <atomic>
 #include <algorithm>
 #include <bit>
 #include <cmath>
@@ -324,6 +327,7 @@ bool exact_sources_fit(scene::RenderWorldSnapshot const& world, FrameOptions con
 MeshLodSelection MeshLodCache::select(scene::RenderWorldSnapshot const& world, scene::Camera const& camera, unsigned width, unsigned height,
                                       FrameOptions const& options, std::span<MeshChoice const> previous, float turn_radians,
                                       bool interactive, bool ray_scene) {
+    TAJS_PROFILE_SCOPE_CATEGORY("Renderer.SelectGeometry", diagnostics::Category::Scene);
     MeshLodSelection result;
     if (!needs_mesh_lods(options)) {
         instance_sources_.clear();
@@ -367,6 +371,15 @@ MeshLodSelection MeshLodCache::select(scene::RenderWorldSnapshot const& world, s
             choice.source_caster = choice.pages && world.sections[i].casts_shadows;
         }
     }
+    // Deduplicate work on the owner thread. Builders touch only immutable
+    // sources and separate cache entries. Keep selection and budgets ordered.
+    struct Cook {
+        Entry*                                   destination;
+        std::shared_ptr<assets::MeshAsset const> source;
+    };
+    std::vector<Cook>        cooks;
+    std::vector<std::size_t> candidates;
+    candidates.reserve(world.sections.size());
     scene::EvaluatedStaticMeshSection proxy;
     for (std::size_t index = 0; index < world.sections.size(); ++index) {
         auto const& section = world.sections[index];
@@ -386,13 +399,30 @@ MeshLodSelection MeshLodCache::select(scene::RenderWorldSnapshot const& world, s
             continue;
         }
         auto& entry = entries_[section.mesh.get()];
+        candidates.push_back(index);
+        if (!entry.seen && !entry.generated && !status.paging.fully_resident && (fixed || options.static_mesh_lod_error_pixels > 0))
+            cooks.push_back({&entry, section.mesh});
         entry.seen = true;
-        if (!entry.generated && !status.paging.fully_resident && (fixed || options.static_mesh_lod_error_pixels > 0)) {
-            entry.lods = assets::build_static_mesh_lods(section.mesh);
-            entry.generated = true;
-        } else if (entry.lods.levels.empty()) {
+    }
+    if (!cooks.empty()) {
+        TAJS_PROFILE_SCOPE_CATEGORY("Renderer.BuildMeshLods", diagnostics::Category::Scene);
+        std::atomic_size_t next{};
+        core::parallel_invoke(static_cast<unsigned>(std::min<std::size_t>(6, cooks.size())), [&] {
+            for (;;) {
+                auto i = next.fetch_add(1, std::memory_order_relaxed);
+                if (i >= cooks.size())
+                    return;
+                auto const& cook = cooks[i];
+                cook.destination->lods = assets::build_static_mesh_lods(cook.source);
+                cook.destination->generated = true;
+            }
+        });
+    }
+    for (auto index : candidates) {
+        auto const& section = world.sections[index];
+        auto&       entry = entries_.at(section.mesh.get());
+        if (entry.lods.levels.empty())
             entry.lods.levels.push_back({section.mesh, 0.F});
-        }
         auto const& levels = entry.lods.levels;
         auto&       choice = result.choices[index];
         choice.source = section.mesh.get();

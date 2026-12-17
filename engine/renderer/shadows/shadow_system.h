@@ -70,7 +70,7 @@ public:
     void begin_frame(bool paged_local_shadows, bool uses_local_maps);
     void publish(scene::Bounds const& bounds, DirectX::XMFLOAT3 direction, float clip_near, bool casters_changed, bool local_views_changed,
                  std::span<scene::Bounds const> changed_casters, std::span<AnalyticLight const> lights,
-                 std::span<scene::EvaluatedLight const> sources);
+                 std::span<scene::EvaluatedLight const> sources, bool animated);
     void prepare_view(scene::Camera const& camera, float aspect, RenderScene const& scene, bool detail, unsigned budget, bool local);
     DirectionalPageStats const& directional_page_stats() const { return cascades_.page_stats(); }
     // A dense draw index identifies a dirty light projection, independently
@@ -104,6 +104,8 @@ private:
     DirectX::XMFLOAT4                      direction_to_light_{};
     bool                                   directional_ready_ = false;
     bool                                   local_ready_ = false;
+    bool                                   animated_ = false;
+    std::vector<DirectX::XMFLOAT4X4>       animated_projections_;
     std::vector<std::uint64_t>             dirty_pages_;
     LocalShadowPageStats                   local_page_stats_;
     std::vector<LocalShadowOwner>          local_owners_;

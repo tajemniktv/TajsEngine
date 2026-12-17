@@ -48,6 +48,7 @@ def main():
     parser.add_argument("--scene", type=Path, default=Path("projects/Lab/Content/Levels/Lab.tscene"))
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--playing-only", action="store_true")
+    parser.add_argument("--trace", action="store_true", help="Export the editor diagnostics session")
     parser.add_argument("--steps", type=int, default=60)
     parser.add_argument("--warmup", type=int, default=20)
     parser.add_argument("--timeout", type=float, default=420)
@@ -60,6 +61,7 @@ def main():
     phases = ["playing"] if args.playing_only else ["playing", "paused"]
     commands = [] if args.playing_only else ["wait-state\tanimation_players\tgt\t0", "wait-state\tanimations_playing\teq\t0", "click\tviewport.simulate"]
     commands.append("wait-state\tanimations_playing\tgt\t0")
+    commands.insert(0, "wait-state\tscene_frames\tgt\t0")
     for phase in phases:
         if phase == "paused":
             commands.extend(["click\tviewport.simulate", "wait-state\tanimations_playing\teq\t0"])
@@ -69,7 +71,11 @@ def main():
     script.write_text("\n".join(commands) + "\n", encoding="utf-8")
     rows = []
     cmd = [args.exe.resolve(strict=True), "--open", args.scene.resolve(), "--ui-script", script]
+    if args.trace:
+        cmd.extend(["--diagnostics-session", out / "trace"])
+    first_frame_ms = None
     env = dict(os.environ, LOCALAPPDATA=str(out / "Profile"))
+    start = time.perf_counter_ns() / 1e6
     with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env) as process:
         watchdog = threading.Timer(args.timeout, process.kill)
         watchdog.start()
@@ -80,6 +86,8 @@ def main():
                     log.write(line)
                     if line.startswith(b'{"op":'):
                         row = json.loads(line)
+                        if first_frame_ms is None and row["scene_frames"] > 0:
+                            first_frame_ms = stamp - start
                         if row["op"] in ("camera-step", "remember"):
                             rows.append(dict(row, received_ms=stamp))
             if process.wait():
@@ -92,6 +100,7 @@ def main():
         raise ValueError("Missing camera steps")
     result = {phase: summarize(rows[i * count + args.warmup:(i + 1) * count], phase == "playing")
               for i, phase in enumerate(phases)}
+    result["first_scene_report_ms"] = first_frame_ms
     report = json.dumps(result, indent=2)
     (out / "summary.json").write_text(report, encoding="utf-8")
     print(report)

@@ -250,6 +250,48 @@ TEST(SceneAnimation, ManualPreviewPreservesAuthoredAutoplay) {
     EXPECT_TRUE(simulation.animation_playback().front().playing);
 }
 
+TEST(SceneAnimation, IndependentPlayersKeepDistinctClocksWhenSampledTogether) {
+    AssetDatabase database;
+    auto const    animation = database.create("Animation", rig());
+    auto const    mesh =
+        database.create("Mesh", StaticMeshAsset{.primitives = {{.mesh = triangle()}}, .slots = {{.name = "Default", .material = {}}}});
+    SceneDocument             authored;
+    std::array<Placement, 12> placed{};
+    for (std::size_t i = 0; i < placed.size(); ++i)
+        placed[i] = place_rig(authored, animation, mesh, static_cast<float>(i));
+    AnimationSystem                      system;
+    std::shared_ptr<AnimationExtraction> cache;
+    auto world = extract_render_world(authored, database, &system, nullptr, {}, {}, {}, ParticleExtraction::Sections, &cache);
+    ASSERT_TRUE(cache);
+    for (auto offset : {0.F, .25F, .5F}) {
+        for (std::size_t i = 0; i < placed.size(); ++i)
+            system.seek(placed[i].root, offset + static_cast<float>(i) * .125F);
+        ASSERT_TRUE(update_animation_world(world, *cache, database, system, nullptr, {}));
+        for (std::size_t i = 0; i < placed.size(); ++i) {
+            float const x = static_cast<float>(i);
+            near(world_vertex(section(world, placed[i].mesh)), {x + 2.5F * (offset + x * .125F), 0, 0}, "Player sampled another clock.");
+        }
+    }
+}
+
+TEST(SceneAnimation, DeformationRangesPreserveBoundsAndPropagateInvalidJoints) {
+    auto                  mesh = triangle();
+    constexpr std::size_t count = 32771;
+    mesh->vertices.resize(count, mesh->vertices.front());
+    mesh->skin_vertices.resize(count, {0, 1});
+    mesh->morph_targets.front().positions.resize(count, {1, 0, 0});
+    mesh->vertices.back().position = {-12, 9, 2};
+    mesh->vertices[count / 2].position = {42, -3, 1};
+    std::array joints{store(XMMatrixTranslation(2, 3, 4))};
+    auto const world = deform_mesh(*mesh, std::array{.5F}, joints);
+    near(world.min, {-9.5F, 0, 4}, "Minimum must include every range.");
+    near(world.max, {44.5F, 12, 6}, "Maximum must include every range.");
+    near(world.vertices.back().position, {-9.5F, 12, 6}, "Uneven final range was not deformed.");
+    mesh->skin_vertices.back() = {3, 1};
+    mesh->skin_influences.push_back({1, 1});
+    EXPECT_THROW(static_cast<void>(deform_mesh(*mesh, std::array{.5F}, joints)), std::invalid_argument);
+}
+
 TEST(SceneAnimation, CachedPoseMatchesFullExtractionAndPreservesStaticRows) {
     AssetDatabase database;
     auto const    animation = database.create("Animation", rig());

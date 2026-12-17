@@ -24,6 +24,7 @@
 #include <unordered_set>
 #include <bit>
 #include <cmath>
+#include <cstring>
 #include <limits>
 #include <stdexcept>
 #include <unordered_map>
@@ -761,7 +762,8 @@ void RenderScene::upload_meshes(std::span<SceneInstance const* const> sources, M
     // at least one default-heap allocation unit.
     auto const candidate = [&](assets::MeshAsset const& mesh) { return eligible(mesh) && mesh.vertices.size() >= 4096; };
     struct Group {
-        std::size_t first, end, upload;
+        std::size_t            first, end, upload;
+        ComPtr<ID3D12Resource> retained_indices;
     };
     std::vector<Group>                        groups;
     std::vector<graphics::StaticBufferUpload> requests;
@@ -809,8 +811,23 @@ void RenderScene::upload_meshes(std::span<SceneInstance const* const> sources, M
             buffers[0].additional = std::span(vertices).subspan(begin);
             buffers[1].additional = std::span(indices).subspan(begin);
         }
-        groups.push_back({first, end, requests.size()});
-        requests.insert(requests.end(), buffers.begin(), buffers.end());
+        // The previous pose can still be in use by another view. Retain its
+        // immutable topology while publishing independent current and motion streams.
+        ComPtr<ID3D12Resource> retained;
+        if (source.deformation_active && source.previous_pose_valid && !coverage(sources[first])) {
+            auto prior = source.previous_pose_source.lock();
+            if (prior && prior->deformation_active && prior->indices == source.indices) {
+                auto mesh = resources_.find_mesh(*prior);
+                if (mesh && !mesh->pooled && !mesh->detail_page && !mesh->coverage_view.SizeInBytes &&
+                    mesh->index_view.BufferLocation == mesh->indices->GetGPUVirtualAddress() &&
+                    mesh->index_view.SizeInBytes == buffers[1].bytes.size())
+                    retained = mesh->indices;
+            }
+        }
+        groups.push_back({first, end, requests.size(), retained});
+        requests.push_back(buffers[0]);
+        if (!retained)
+            requests.push_back(buffers[1]);
         if (source.deformation_active && source.previous_pose_valid) {
             if (source.previous_positions.size() != source.vertices.size() ||
                 !std::ranges::all_of(source.previous_positions, [](auto const& position) {
@@ -831,9 +848,11 @@ void RenderScene::upload_meshes(std::span<SceneInstance const* const> sources, M
         for (auto row = group.first; row < group.end; ++row) {
             auto const& source = sources[row]->mesh;
             auto const  offset = group.upload;
-            auto const  previous =
-                source->deformation_active && source->previous_pose_valid ? buffers[offset + 2U] : ComPtr<ID3D12Resource>{};
-            auto mesh = resources_.remember_mesh(source, buffers[offset], buffers[offset + 1U], previous);
+            auto const  previous = source->deformation_active && source->previous_pose_valid
+                                       ? buffers[offset + (group.retained_indices ? 1U : 2U)]
+                                       : ComPtr<ID3D12Resource>{};
+            auto const& index_buffer = group.retained_indices ? group.retained_indices : buffers[offset + 1U];
+            auto        mesh = resources_.remember_mesh(source, buffers[offset], index_buffer, previous);
             if (requests[offset].pack) {
                 mesh->vertex_view.StrideInBytes = vertex_prefix;
                 mesh->vertex_view.SizeInBytes -= vertex_tail;
@@ -1200,7 +1219,7 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
                 stable_rows = reuse = false;
                 break;
             }
-            if (row.animation_source_row && row.mesh == old.mesh && row.shadow_only == old.shadow_only &&
+            if (row.animation_source_row && row.surface_key() == old.surface_key() && same_mesh(row, old) &&
                 row.camera_only == old.camera_only && row.casts_shadows == old.casts_shadows)
                 continue;
             MaterialTextures::validate_bindings(std::span(&row, 1));
@@ -1271,7 +1290,15 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     // Replacing a resource for the same source can change its suballocation
     // without changing the authored geometry or invalidating temporal data.
     bool const bindings_changed = new_meshes != meshes_;
-    bool const roles_changed = !std::ranges::equal(instances_, sections, {}, &SceneInstance::shadow_only, &SceneInstance::shadow_only);
+    // The layout check above includes page, role and mesh substitutions.
+    // All remaining comparisons can skip immutable source rows.
+    auto const rows_equal = [&](auto const& before, auto const& after, auto same) {
+        if (!stable_rows)
+            return std::ranges::equal(before, after, same);
+        return std::ranges::all_of(refreshed, [&](unsigned i) { return same(before[i], after[i]); });
+    };
+    bool const roles_changed =
+        !rows_equal(instances_, sections, [](auto const& a, auto const& b) { return a.shadow_only == b.shadow_only; });
     // Compare the sources actually used for reconstruction. Reordering
     // placements or replacing a layer-only mesh cannot invalidate opaque data.
     bool const visibility_sources_changed = visibility_geometry_ && [&] {
@@ -1288,7 +1315,10 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     }();
     stats.mesh_uploads = static_cast<unsigned>(new_mesh_sources.size());
     stats.meshes_in_use = static_cast<unsigned>(new_meshes.size());
-    auto changes = scene::compare_world_sections(instances_, sections);
+    std::optional<std::span<unsigned const>> candidates;
+    if (stable_rows)
+        candidates.emplace(refreshed);
+    auto changes = scene::compare_world_sections(instances_, sections, candidates);
     if (particle_change) {
         changes.geometry = changes.mesh_or_pose = changes.unknown_bounds = true;
         changes.casters |= (particles_ && particles_->source->prototype.casts_shadows) ||
@@ -1299,14 +1329,9 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     // so recover its exact footprints without growing the retained journal.
     std::vector<scene::Bounds> overflow_casters;
     if (changes.casters && changes.unknown_bounds && !particle_change && !instances_.empty() && shadows.tracks_local_pages() &&
-        !local_views_changed) {
+        (!local_views_changed || world.animation_layout)) {
         // Paging may expand or collapse one authored section. Compare
         // identities rather than invalidating every subsequent shifted row.
-        std::unordered_multimap<SurfaceKey, SceneInstance const*, SurfaceKeyHash> previous;
-        for (auto const& row : instances_) {
-            if (row.casts_shadows)
-                previous.emplace(row.surface_key(), &row);
-        }
         auto const include = [&](SceneInstance const* before, SceneInstance const* after) {
             auto const part = scene::compare_world_sections(std::span(before, before ? 1U : 0U), std::span(after, after ? 1U : 0U));
             if (part.unknown_bounds)
@@ -1317,27 +1342,42 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
             }
             return true;
         };
-        bool const known = std::ranges::all_of(sections, [&](auto const& row) {
-            if (!row.casts_shadows)
-                return true;
-            auto const match = previous.find(row.surface_key());
-            if (match == previous.end())
-                return include(nullptr, &row);
-            auto const* old = match->second;
-            previous.erase(match);
-            return include(old, &row);
-        });
-        if (!known || !std::ranges::all_of(previous, [&](auto const& item) { return include(item.second, nullptr); }))
-            overflow_casters.clear();
+        if (stable_rows) {
+            for (auto i : refreshed) {
+                if (!include(&instances_[i], &sections[i])) {
+                    overflow_casters.clear();
+                    break;
+                }
+            }
+        } else {
+            std::unordered_multimap<SurfaceKey, SceneInstance const*, SurfaceKeyHash> previous;
+            for (auto const& row : instances_) {
+                if (row.casts_shadows)
+                    previous.emplace(row.surface_key(), &row);
+            }
+            bool const known = std::ranges::all_of(sections, [&](auto const& row) {
+                if (!row.casts_shadows)
+                    return true;
+                auto const match = previous.find(row.surface_key());
+                if (match == previous.end())
+                    return include(nullptr, &row);
+                auto const* old = match->second;
+                previous.erase(match);
+                return include(old, &row);
+            });
+            if (!known || !std::ranges::all_of(previous, [&](auto const& item) { return include(item.second, nullptr); }))
+                overflow_casters.clear();
+        }
     }
     bool const geometry_changed = changes.geometry;
-    bool const layer_flags_changed = !std::ranges::equal(instances_, sections, {}, view_layer, view_layer);
+    bool const layer_flags_changed =
+        !rows_equal(instances_, sections, [](auto const& a, auto const& b) { return view_layer(a) == view_layer(b); });
     bool const caster_flags_changed =
-        !std::ranges::equal(instances_, sections, {}, &SceneInstance::casts_shadows, &SceneInstance::casts_shadows);
+        !rows_equal(instances_, sections, [](auto const& a, auto const& b) { return a.casts_shadows == b.casts_shadows; });
     // Residency and projected error policy can change without replacing vertex/index storage.
-    bool const selection_changed =
-        !std::ranges::equal(instances_, sections, {}, &SceneInstance::mesh_clusters, &SceneInstance::mesh_clusters) ||
-        !std::ranges::equal(instances_, sections, {}, position_coverage, position_coverage);
+    bool const selection_changed = !rows_equal(instances_, sections, [](auto const& a, auto const& b) {
+        return a.mesh_clusters == b.mesh_clusters && position_coverage(a) == position_coverage(b);
+    });
     bool const batches_changed =
         roles_changed || geometry_changed || layer_flags_changed || caster_flags_changed || bindings_changed || selection_changed;
     std::vector<CullingBatch> batches, shadow_batches;
@@ -1405,16 +1445,18 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
         }
     }
     auto const advanced_bytes = std::as_bytes(std::span(new_advanced));
-    bool const advanced_changed = !std::ranges::equal(advanced_bytes, std::as_bytes(std::span(advanced_materials_)));
-    bool const surfaces_changed = !std::ranges::equal(instances_, sections, same_surface);
-    bool const medium_changed = !std::ranges::equal(instances_, sections, [](auto const& a, auto const& b) {
+    bool const advanced_changed = !rows_equal(advanced_materials_, new_advanced, [](auto const& a, auto const& b) {
+        return std::memcmp(&a, &b, sizeof(GpuAdvancedMaterial)) == 0;
+    });
+    bool const surfaces_changed = !rows_equal(instances_, sections, same_surface);
+    bool const medium_changed = !rows_equal(instances_, sections, [](auto const& a, auto const& b) {
         return a.material.medium_inside_density == b.material.medium_inside_density &&
                a.material.medium_inside_spectrum == b.material.medium_inside_spectrum &&
                a.material.medium_outside_spectrum == b.material.medium_outside_spectrum &&
                a.material.medium_outside_density == b.material.medium_outside_density;
     });
-    bool const materials_changed = medium_changed || advanced_changed || !std::ranges::equal(instance_data_, new_data, same_gpu_material) ||
-                                   material_textures_.changed(textures);
+    bool const materials_changed = medium_changed || advanced_changed || !rows_equal(instance_data_, new_data, same_gpu_material) ||
+                                   (!reuse && material_textures_.changed(textures));
     bool const temporal_changed = surfaces_changed || materials_changed || lights_changed || environment_changed || caster_flags_changed;
 
     changes.materials = materials_changed;
@@ -1435,18 +1477,15 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     std::vector<InstanceUpdate> updates;
     std::vector<InstanceData>   dirty_data;
     if (!replace_instances && !generated) {
-        std::size_t first = 0U;
-        while (first < instance_data_.size()) {
-            if (same_instance_data(instance_data_[first], new_data[first])) {
-                ++first;
+        auto const count = stable_rows ? refreshed.size() : instance_data_.size();
+        for (std::size_t i = 0; i < count; ++i) {
+            auto const row = stable_rows ? refreshed[i] : i;
+            if (same_instance_data(instance_data_[row], new_data[row]))
                 continue;
-            }
-            std::size_t end = first;
-            do {
-                dirty_data.push_back(new_data[end++]);
-            } while (end < instance_data_.size() && !same_instance_data(instance_data_[end], new_data[end]));
-            updates.push_back({.first = first, .count = end - first});
-            first = end;
+            dirty_data.push_back(new_data[row]);
+            if (updates.empty() || updates.back().first + updates.back().count != row)
+                updates.push_back({row, 0});
+            ++updates.back().count;
         }
     }
     auto const instance_bytes = replace_instances && !generated ? std::as_bytes(std::span(new_data)) : std::as_bytes(std::span(dirty_data));
@@ -1457,8 +1496,28 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
                            .name = L"Scene instances",
                            .subsystem = graphics::MemorySubsystem::Scene});
     }
+    // Keep an unchanged-size material SRV resident. Stage only changed rows,
+    // alongside the transform ranges in the same direct queue submission.
+    bool const                       patch_advanced = advanced_changed && !replace_instances && !generated && advanced_material_buffer_ &&
+                                                      advanced_materials_.size() == new_advanced.size();
+    std::vector<InstanceUpdate>      material_updates;
+    std::vector<GpuAdvancedMaterial> dirty_materials;
+    if (patch_advanced) {
+        auto const count = stable_rows ? refreshed.size() : new_advanced.size();
+        for (std::size_t row = 0; row < count; ++row) {
+            auto const i = stable_rows ? refreshed[row] : row;
+            if (std::memcmp(&new_advanced[i], &advanced_materials_[i], sizeof(GpuAdvancedMaterial)) == 0)
+                continue;
+            if (material_updates.empty() || material_updates.back().first + material_updates.back().count != i)
+                material_updates.push_back({i, 0});
+            ++material_updates.back().count;
+            dirty_materials.push_back(new_advanced[i]);
+        }
+    }
+    auto const material_bytes = std::as_bytes(std::span(dirty_materials));
+    bool const replace_advanced = advanced_changed && !patch_advanced;
     auto const advanced_buffer_index = uploads.size();
-    if (advanced_changed && !advanced_bytes.empty()) {
+    if (replace_advanced && !advanced_bytes.empty()) {
         uploads.push_back({.bytes = advanced_bytes,
                            .final_state = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
                            .name = L"Advanced material source rows",
@@ -1529,7 +1588,7 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     if (replace_instances && instance_buffer_ != nullptr) {
         retiring.push_back(instance_buffer_.Get());
     }
-    if (advanced_changed && advanced_material_buffer_ != nullptr) {
+    if (replace_advanced && advanced_material_buffer_ != nullptr) {
         retiring.push_back(advanced_material_buffer_.Get());
     }
     if (environment_source_changed && environment_texture_ != nullptr) {
@@ -1595,27 +1654,38 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
         invalidate_visibility(std::ranges::any_of(sections, [](auto const& row) { return row.mesh_page != 0; }));
     }
 
-    if (!updates.empty()) {
-        auto                  dirty_upload = graphics_.stage_upload(instance_bytes.size());
+    if (!updates.empty() || !material_updates.empty()) {
+        auto const            total_bytes = instance_bytes.size() + material_bytes.size();
+        auto                  dirty_upload = graphics_.stage_upload(total_bytes);
         constexpr D3D12_RANGE no_read{.Begin = 0U, .End = 0U};
         void*                 mapped = nullptr;
         graphics::check(dirty_upload->Map(0U, &no_read, &mapped), "Map instance upload arena");
-        static_cast<void>(std::ranges::copy(instance_bytes, static_cast<std::byte*>(mapped)));
-        D3D12_RANGE const written{.Begin = 0U, .End = instance_bytes.size()};
+        auto destination = std::ranges::copy(instance_bytes, static_cast<std::byte*>(mapped)).out;
+        static_cast<void>(std::ranges::copy(material_bytes, destination));
+        D3D12_RANGE const written{.Begin = 0U, .End = total_bytes};
         dirty_upload->Unmap(0U, &written);
-        ID3D12Resource* references[] = {dirty_upload.Get(), instance_buffer_.Get()};
+        std::vector<ID3D12Resource*> references{dirty_upload.Get()};
+        if (!updates.empty())
+            references.push_back(instance_buffer_.Get());
+        if (!material_updates.empty())
+            references.push_back(advanced_material_buffer_.Get());
         graphics_.retain_upload_targets(references);
-        auto&          list = graphics_.begin();
-        constexpr auto vertex_state = D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
-        constexpr auto copy_state = D3D12_RESOURCE_STATE_COPY_DEST;
-        Device::transition(list, *instance_buffer_.Get(), vertex_state, copy_state);
+        auto&       list = graphics_.begin();
         std::size_t source_offset = 0U;
-        for (auto const [first, count] : updates) {
-            auto const length = count * sizeof(InstanceData);
-            list.CopyBufferRegion(instance_buffer_.Get(), first * sizeof(InstanceData), dirty_upload.Get(), source_offset, length);
-            source_offset += length;
-        }
-        Device::transition(list, *instance_buffer_.Get(), copy_state, vertex_state);
+        auto patch = [&](ID3D12Resource* target, D3D12_RESOURCE_STATES state, std::span<InstanceUpdate const> ranges, std::size_t stride) {
+            if (ranges.empty())
+                return;
+            Device::transition(list, *target, state, D3D12_RESOURCE_STATE_COPY_DEST);
+            for (auto const [first, count] : ranges) {
+                auto const length = count * stride;
+                list.CopyBufferRegion(target, first * stride, dirty_upload.Get(), source_offset, length);
+                source_offset += length;
+            }
+            Device::transition(list, *target, D3D12_RESOURCE_STATE_COPY_DEST, state);
+        };
+        patch(instance_buffer_.Get(), D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, updates,
+              sizeof(InstanceData));
+        patch(advanced_material_buffer_.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, material_updates, sizeof(GpuAdvancedMaterial));
         graphics_.submit(false);
     }
     if (replace_instances) {
@@ -1625,7 +1695,7 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
         structured_view(graphics_.native(), instance_buffer_.Get(), std::max(1U, static_cast<unsigned>(sections.size())),
                         graphics::d3d_uint<sizeof(InstanceData)>(), srvs_.cpu(visibility_instances_srv));
     }
-    if (advanced_changed) {
+    if (replace_advanced) {
         advanced_material_buffer_ = advanced_bytes.empty() ? ComPtr<ID3D12Resource>{} : std::move(buffers[advanced_buffer_index]);
         structured_view(graphics_.native(), advanced_material_buffer_.Get(), std::max(1U, static_cast<unsigned>(sections.size())),
                         graphics::d3d_uint<sizeof(GpuAdvancedMaterial)>(), srvs_.cpu(advanced_materials_srv));
@@ -1769,7 +1839,8 @@ void RenderScene::publish_changes(scene::WorldChanges& changes, ShadowSystem& sh
     changes_.publish(changes);
     auto const casters = changes_.since(previous, scene::ChangeConsumer::ShadowCasters);
     shadows.publish(world_bounds_, lights_.front().direction, near_distance, casters.full || casters.count, reset_atlas,
-                    casters.full ? std::span<scene::Bounds const>(overflow_casters) : casters.bounds(), lights_, source_lights_);
+                    casters.full ? std::span<scene::Bounds const>(overflow_casters) : casters.bounds(), lights_, source_lights_,
+                    animation_layout_ != nullptr);
 }
 
 ParticleInstanceStatus RenderScene::particle_instances() const {

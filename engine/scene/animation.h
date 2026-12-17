@@ -9,6 +9,7 @@
 #include <vector>
 
 namespace tajs::scene {
+struct AnimationLayout;
 struct AnimationTransition {
     std::uint32_t from_clip = 0;
     float         duration_seconds = 0;
@@ -41,7 +42,8 @@ public:
     AnimationSystem(AnimationSystem const&) = delete;
     AnimationSystem& operator=(AnimationSystem const&) = delete;
 
-    void evaluate(EntityWorld& graph, assets::AssetDatabase const& database);
+    // Only supply a layout for the same resolved topology and source catalog.
+    void evaluate(EntityWorld& graph, assets::AssetDatabase const& database, std::shared_ptr<AnimationLayout const> const& layout = {});
     [[nodiscard]] bool player_owned(EntityId entity) const;
     bool advance(float seconds);
     [[nodiscard]] bool playing() const;

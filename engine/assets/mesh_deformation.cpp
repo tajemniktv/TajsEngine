@@ -1,6 +1,9 @@
 #include "engine/assets/mesh_asset.h"
 
+#include "engine/core/tasks.h"
+
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <limits>
 #include <stdexcept>
@@ -138,87 +141,119 @@ MeshAsset deform_mesh(MeshAsset const& source, std::span<float const> const morp
             result.previous_positions.push_back(vertex.position);
         }
     }
-    for (std::size_t target = 0; target < morph_weights.size(); ++target) {
-        auto const weight = morph_weights[target];
-        if (!std::isfinite(weight)) {
-            throw std::invalid_argument("Morph weights must be finite.");
-        }
-        if (weight == 0) {
-            continue;
-        }
-        auto const& delta = source.morph_targets[target];
-        for (std::size_t index = 0; index < result.vertices.size(); ++index) {
-            auto& vertex = result.vertices[index];
-            if (!delta.positions.empty()) {
-                XMStoreFloat3(&vertex.position, XMLoadFloat3(&vertex.position) + XMLoadFloat3(&delta.positions[index]) * weight);
+    // Each lane owns a contiguous range through morph, skin and normalization.
+    // Reducing in range order keeps results independent of worker completion order.
+    struct RangeBounds {
+        XMFLOAT3 minimum, maximum;
+    };
+    auto const deform = [&](std::size_t first, std::size_t last, RangeBounds& bounds) {
+        for (std::size_t target = 0; target < morph_weights.size(); ++target) {
+            auto const weight = morph_weights[target];
+            if (!std::isfinite(weight)) {
+                throw std::invalid_argument("Morph weights must be finite.");
             }
-            if (!delta.normals.empty()) {
-                XMStoreFloat3(&vertex.normal, XMLoadFloat3(&vertex.normal) + XMLoadFloat3(&delta.normals[index]) * weight);
+            if (weight == 0) {
+                continue;
             }
-            if (!delta.tangents.empty()) {
-                float const sign = vertex.tangent.w;
-                XMStoreFloat4(&vertex.tangent, XMLoadFloat4(&vertex.tangent) + XMLoadFloat3(&delta.tangents[index]) * weight);
-                vertex.tangent.w = sign;
-            }
-        }
-    }
-    auto minimum = XMVectorReplicate(std::numeric_limits<float>::infinity());
-    auto maximum = XMVectorReplicate(-std::numeric_limits<float>::infinity());
-    for (std::size_t index = 0; index < result.vertices.size(); ++index) {
-        auto& vertex = result.vertices[index];
-        auto  position = XMLoadFloat3(&vertex.position);
-        auto  normal = XMLoadFloat3(&vertex.normal);
-        auto  tangent = XMLoadFloat4(&vertex.tangent);
-        if (!joint_matrices.empty() || output_transform) {
-            auto matrix = XMMatrixIdentity();
-            if (!joint_matrices.empty()) {
-                matrix = XMMATRIX(XMVectorZero(), XMVectorZero(), XMVectorZero(), XMVectorZero());
-                auto const range = source.skin_vertices[index];
-                for (std::size_t offset = 0; offset < range.count; ++offset) {
-                    auto const influence = source.skin_influences.at(range.first + offset);
-                    if (influence.joint >= joint_matrices.size()) {
-                        throw std::invalid_argument("A vertex references a nonexistent skin joint.");
-                    }
-                    auto const weighted = XMLoadFloat4x4(&joint_matrices[influence.joint]);
-                    for (unsigned row = 0; row < 4U; ++row) {
-                        matrix.r[row] += weighted.r[row] * influence.weight;
-                    }
+            auto const& delta = source.morph_targets[target];
+            for (std::size_t index = first; index < last; ++index) {
+                auto& vertex = result.vertices[index];
+                if (!delta.positions.empty()) {
+                    XMStoreFloat3(&vertex.position, XMLoadFloat3(&vertex.position) + XMLoadFloat3(&delta.positions[index]) * weight);
+                }
+                if (!delta.normals.empty()) {
+                    XMStoreFloat3(&vertex.normal, XMLoadFloat3(&vertex.normal) + XMLoadFloat3(&delta.normals[index]) * weight);
+                }
+                if (!delta.tangents.empty()) {
+                    float const sign = vertex.tangent.w;
+                    XMStoreFloat4(&vertex.tangent, XMLoadFloat4(&vertex.tangent) + XMLoadFloat3(&delta.tangents[index]) * weight);
+                    vertex.tangent.w = sign;
                 }
             }
-            if (output_transform) {
-                matrix *= XMLoadFloat4x4(output_transform);
+        }
+        auto minimum = XMVectorReplicate(std::numeric_limits<float>::infinity());
+        auto maximum = XMVectorReplicate(-std::numeric_limits<float>::infinity());
+        for (std::size_t index = first; index < last; ++index) {
+            auto& vertex = result.vertices[index];
+            auto  position = XMLoadFloat3(&vertex.position);
+            auto  normal = XMLoadFloat3(&vertex.normal);
+            auto  tangent = XMLoadFloat4(&vertex.tangent);
+            if (!joint_matrices.empty() || output_transform) {
+                auto matrix = XMMatrixIdentity();
+                if (!joint_matrices.empty()) {
+                    matrix = XMMATRIX(XMVectorZero(), XMVectorZero(), XMVectorZero(), XMVectorZero());
+                    auto const range = source.skin_vertices[index];
+                    for (std::size_t offset = 0; offset < range.count; ++offset) {
+                        auto const influence = source.skin_influences.at(range.first + offset);
+                        if (influence.joint >= joint_matrices.size()) {
+                            throw std::invalid_argument("A vertex references a nonexistent skin joint.");
+                        }
+                        auto const weighted = XMLoadFloat4x4(&joint_matrices[influence.joint]);
+                        for (unsigned row = 0; row < 4U; ++row) {
+                            matrix.r[row] += weighted.r[row] * influence.weight;
+                        }
+                    }
+                }
+                if (output_transform) {
+                    matrix *= XMLoadFloat4x4(output_transform);
+                }
+                position = XMVector3TransformCoord(position, matrix);
+                auto const determinant = XMVectorGetX(XMMatrixDeterminant(matrix));
+                // Cofactors remain defined for a rank-two affine transform, where
+                // the surviving triangles still have a normal but no inverse exists.
+                // Removing the determinant's magnitude preserves inverse-transpose
+                // direction without dividing by a tiny or zero scale.
+                XMMATRIX const cofactors{XMVector3Cross(matrix.r[1], matrix.r[2]), XMVector3Cross(matrix.r[2], matrix.r[0]),
+                                         XMVector3Cross(matrix.r[0], matrix.r[1]), XMVectorSet(0, 0, 0, 1)};
+                auto const     sign = determinant < 0 ? -1.0F : 1.0F;
+                normal = XMVector3TransformNormal(normal, cofactors) * sign;
+                tangent = XMVector3TransformNormal(tangent, matrix);
+                vertex.tangent.w *= sign;
             }
-            position = XMVector3TransformCoord(position, matrix);
-            auto const determinant = XMVectorGetX(XMMatrixDeterminant(matrix));
-            // Cofactors remain defined for a rank-two affine transform, where
-            // the surviving triangles still have a normal but no inverse exists.
-            // Removing the determinant's magnitude preserves inverse-transpose
-            // direction without dividing by a tiny or zero scale.
-            XMMATRIX const cofactors{XMVector3Cross(matrix.r[1], matrix.r[2]), XMVector3Cross(matrix.r[2], matrix.r[0]),
-                                     XMVector3Cross(matrix.r[0], matrix.r[1]), XMVectorSet(0, 0, 0, 1)};
-            auto const     sign = determinant < 0 ? -1.0F : 1.0F;
-            normal = XMVector3TransformNormal(normal, cofactors) * sign;
-            tangent = XMVector3TransformNormal(tangent, matrix);
-            vertex.tangent.w *= sign;
+            normal = normalize_or(normal, XMVectorSet(0, 1, 0, 0));
+            auto const fallback = normalize_or(
+                XMVector3Cross(std::abs(XMVectorGetY(normal)) < .9F ? XMVectorSet(0, 1, 0, 0) : XMVectorSet(1, 0, 0, 0), normal),
+                XMVectorSet(1, 0, 0, 0));
+            tangent = normalize_or(tangent - normal * XMVector3Dot(normal, tangent), fallback);
+            float const sign = vertex.tangent.w;
+            XMStoreFloat3(&vertex.position, position);
+            XMStoreFloat3(&vertex.normal, normal);
+            XMStoreFloat4(&vertex.tangent, tangent);
+            vertex.tangent.w = sign;
+            if (!finite(vertex.position) || !finite(vertex.normal)) {
+                throw std::invalid_argument("Mesh deformation produced nonfinite geometry.");
+            }
+            minimum = XMVectorMin(minimum, position);
+            maximum = XMVectorMax(maximum, position);
         }
-        normal = normalize_or(normal, XMVectorSet(0, 1, 0, 0));
-        auto const fallback =
-            normalize_or(XMVector3Cross(std::abs(XMVectorGetY(normal)) < .9F ? XMVectorSet(0, 1, 0, 0) : XMVectorSet(1, 0, 0, 0), normal),
-                         XMVectorSet(1, 0, 0, 0));
-        tangent = normalize_or(tangent - normal * XMVector3Dot(normal, tangent), fallback);
-        float const sign = vertex.tangent.w;
-        XMStoreFloat3(&vertex.position, position);
-        XMStoreFloat3(&vertex.normal, normal);
-        XMStoreFloat4(&vertex.tangent, tangent);
-        vertex.tangent.w = sign;
-        if (!finite(vertex.position) || !finite(vertex.normal)) {
-            throw std::invalid_argument("Mesh deformation produced nonfinite geometry.");
+
+        XMStoreFloat3(&bounds.minimum, minimum);
+        XMStoreFloat3(&bounds.maximum, maximum);
+    };
+    auto const            size = result.vertices.size();
+    constexpr std::size_t grain = 4096;
+    auto const            count = std::min<std::size_t>(core::worker_count(), std::max<std::size_t>(1, size / grain));
+    if (count == 1) {
+        RangeBounds bounds;
+        deform(0, size, bounds);
+        result.min = bounds.minimum;
+        result.max = bounds.maximum;
+    } else {
+        std::vector<RangeBounds> bounds(count);
+        std::atomic_size_t       next{};
+        core::parallel_invoke(static_cast<unsigned>(count), [&] {
+            auto const slot = next.fetch_add(1, std::memory_order_relaxed);
+            deform(slot * size / count, (slot + 1) * size / count, bounds[slot]);
+        });
+        auto minimum = XMLoadFloat3(&bounds.front().minimum);
+        auto maximum = XMLoadFloat3(&bounds.front().maximum);
+        for (std::size_t i = 1; i < count; ++i) {
+            minimum = XMVectorMin(minimum, XMLoadFloat3(&bounds[i].minimum));
+            maximum = XMVectorMax(maximum, XMLoadFloat3(&bounds[i].maximum));
         }
-        minimum = XMVectorMin(minimum, position);
-        maximum = XMVectorMax(maximum, position);
+        XMStoreFloat3(&result.min, minimum);
+        XMStoreFloat3(&result.max, maximum);
     }
-    XMStoreFloat3(&result.min, minimum);
-    XMStoreFloat3(&result.max, maximum);
     if (source.recompute_deformed_normals && source.topology == MeshTopology::Triangles) {
         regenerate_frames(result);
     }

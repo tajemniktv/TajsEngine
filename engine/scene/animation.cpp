@@ -1,10 +1,12 @@
 #include "engine/core/diagnostics/diagnostics.h"
 #include "engine/scene/animation.h"
+#include "engine/core/tasks.h"
 
 #include "engine/assets/material_animation.h"
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstring>
 #include <limits>
@@ -151,7 +153,12 @@ struct AnimationSystem::Impl {
         }
     }
 
-    void sync_players(EntityWorld const& graph, assets::AssetDatabase const& database) {
+    std::weak_ptr<AnimationLayout const> bound_layout;
+
+    void sync_players(EntityWorld const& graph, assets::AssetDatabase const& database,
+                      std::shared_ptr<AnimationLayout const> const& layout) {
+        bool reuse = layout && layout == bound_layout.lock();
+        bound_layout.reset();
         std::unordered_set<EntityId> seen;
         graph.each<AnimationPlayerComponent>([&](EntityId entity, AnimationPlayerComponent const& authored) {
             auto const* record = database.find(authored.source);
@@ -171,6 +178,7 @@ struct AnimationSystem::Impl {
                 selected_key = player.source->clips[player.clip].key;
             }
             if (source_changed) {
+                reuse = false;
                 assets::validate_animation_set(*source);
                 player.source = {record->payload_data(), source};
                 player.nodes.resize(source->nodes.size());
@@ -198,7 +206,7 @@ struct AnimationSystem::Impl {
             clamp_time(player);
             player.world_ready = false;
             player.materials.clear();
-            std::ranges::fill(player.entities, 0U);
+
             for (std::size_t index = 0; index < source->nodes.size(); ++index) {
                 auto const& rest = source->nodes[index];
                 auto&       pose = player.nodes[index];
@@ -212,6 +220,12 @@ struct AnimationSystem::Impl {
             }
         });
         std::erase_if(players, [&](auto const& pair) { return !seen.contains(pair.first); });
+        if (reuse) {
+            bound_layout = layout;
+            return;
+        }
+        for (auto& entry : players)
+            std::ranges::fill(entry.second.entities, 0U);
         owners.clear();
         bindings.clear();
         std::vector<EntityId> chain;
@@ -254,6 +268,7 @@ struct AnimationSystem::Impl {
                 throw std::invalid_argument("Authored morph weights must match the source node's target count.");
             }
         });
+        bound_layout = layout;
         std::erase_if(meshes, [&](auto const& pair) { return !graph.contains(pair.first); });
     }
 
@@ -273,128 +288,159 @@ struct AnimationSystem::Impl {
         }
     }
 
-    void evaluate(EntityWorld& graph, assets::AssetDatabase const& database) {
-        sync_players(graph, database);
-        std::vector<float>                            sampled;
-        std::unordered_map<EntityId, CameraComponent> cameras;
-        std::unordered_map<EntityId, AnimatedLight>   lights;
-        for (auto& [root, player] : players) {
-            auto const sample_clip = [&](std::uint32_t index_to_sample, double time, std::vector<NodePose>& nodes, bool dominant) {
-                auto const& clip = player.source->clips.at(index_to_sample);
-                for (auto const& track : clip.tracks) {
-                    // Property pointers can be discrete or constrained as a group
-                    // (e.g. camera planes). Switch those with the dominant clip.
-                    if (!dominant && track.target != AnimationTarget::Node) {
-                        continue;
-                    }
-                    sampled.resize(track.components);
-                    assets::sample_animation_track(track, static_cast<float>(time), sampled);
-                    if (track.target == AnimationTarget::Node) {
-                        auto& node = nodes.at(track.index);
-                        if (track.property == "translation") {
-                            node.translation = {sampled[0], sampled[1], sampled[2]};
-                            node.animated_transform = true;
-                        } else if (track.property == "rotation") {
-                            node.rotation = {sampled[0], sampled[1], sampled[2], sampled[3]};
-                            node.animated_transform = true;
-                        } else if (track.property == "scale") {
-                            node.scale = {sampled[0], sampled[1], sampled[2]};
-                            node.animated_transform = true;
-                        } else if (track.property == "weights") {
-                            node.weights = sampled;
-                        } else if (track.property == "visibility") {
-                            node.visible = sampled[0] != 0;
-                        } else {
-                            throw std::invalid_argument("Unsupported node animation property: " + track.property);
-                        }
-                    } else if (track.target == AnimationTarget::Material) {
-                        auto const id = player.source->materials.at(track.index);
-                        if (id) {
-                            auto [entry, fresh] = player.materials.try_emplace(id);
-                            if (fresh) {
-                                entry->second = database.resolve_material(id);
-                            }
-                            assets::apply_gltf_material_property(entry->second, track.property, sampled);
-                        }
+    struct Evaluation {
+        Player*                                       player;
+        std::unordered_map<EntityId, CameraComponent> cameras{};
+        std::unordered_map<EntityId, AnimatedLight>   lights{};
+    };
+
+    static void sample_player(Evaluation& job, EntityWorld const& graph, assets::AssetDatabase const& database) {
+        auto&              player = *job.player;
+        auto&              cameras = job.cameras;
+        auto&              lights = job.lights;
+        std::vector<float> sampled;
+        auto const         sample_clip = [&](std::uint32_t index_to_sample, double time, std::vector<NodePose>& nodes, bool dominant) {
+            auto const& clip = player.source->clips.at(index_to_sample);
+            for (auto const& track : clip.tracks) {
+                // Property pointers can be discrete or constrained as a group
+                // (e.g. camera planes). Switch those with the dominant clip.
+                if (!dominant && track.target != AnimationTarget::Node) {
+                    continue;
+                }
+                sampled.resize(track.components);
+                assets::sample_animation_track(track, static_cast<float>(time), sampled);
+                if (track.target == AnimationTarget::Node) {
+                    auto& node = nodes.at(track.index);
+                    if (track.property == "translation") {
+                        node.translation = {sampled[0], sampled[1], sampled[2]};
+                        node.animated_transform = true;
+                    } else if (track.property == "rotation") {
+                        node.rotation = {sampled[0], sampled[1], sampled[2], sampled[3]};
+                        node.animated_transform = true;
+                    } else if (track.property == "scale") {
+                        node.scale = {sampled[0], sampled[1], sampled[2]};
+                        node.animated_transform = true;
+                    } else if (track.property == "weights") {
+                        node.weights = sampled;
+                    } else if (track.property == "visibility") {
+                        node.visible = sampled[0] != 0;
                     } else {
-                        for (std::size_t index = 0; index < player.nodes.size(); ++index) {
-                            auto const entity = player.entities[index];
-                            if (entity == 0) {
-                                continue;
+                        throw std::invalid_argument("Unsupported node animation property: " + track.property);
+                    }
+                } else if (track.target == AnimationTarget::Material) {
+                    auto const id = player.source->materials.at(track.index);
+                    if (id) {
+                        auto [entry, fresh] = player.materials.try_emplace(id);
+                        if (fresh) {
+                            entry->second = database.resolve_material(id);
+                        }
+                        assets::apply_gltf_material_property(entry->second, track.property, sampled);
+                    }
+                } else {
+                    for (std::size_t index = 0; index < player.nodes.size(); ++index) {
+                        auto const entity = player.entities[index];
+                        if (entity == 0) {
+                            continue;
+                        }
+                        auto const& source_node = player.source->nodes[index];
+                        if (track.target == AnimationTarget::Camera && source_node.camera == track.index) {
+                            if (auto const* camera = graph.try_get<CameraComponent>(entity)) {
+                                auto [entry, fresh] = cameras.try_emplace(entity, *camera);
+                                static_cast<void>(fresh);
+                                apply_camera(entry->second, track.property, sampled);
                             }
-                            auto const& source_node = player.source->nodes[index];
-                            if (track.target == AnimationTarget::Camera && source_node.camera == track.index) {
-                                if (auto const* camera = graph.try_get<CameraComponent>(entity)) {
-                                    auto [entry, fresh] = cameras.try_emplace(entity, *camera);
-                                    static_cast<void>(fresh);
-                                    apply_camera(entry->second, track.property, sampled);
+                        } else if (track.target == AnimationTarget::Light && source_node.light == track.index) {
+                            if (auto const* light = graph.try_get<LightComponent>(entity)) {
+                                auto [entry, fresh] = lights.try_emplace(entity);
+                                if (fresh) {
+                                    entry->second.component = *light;
+                                    float const luminance = rec709_luminance(light->properties.color);
+                                    entry->second.raw_intensity =
+                                        luminance > 0 ? light->properties.intensity / luminance : source_node.light_intensity;
                                 }
-                            } else if (track.target == AnimationTarget::Light && source_node.light == track.index) {
-                                if (auto const* light = graph.try_get<LightComponent>(entity)) {
-                                    auto [entry, fresh] = lights.try_emplace(entity);
-                                    if (fresh) {
-                                        entry->second.component = *light;
-                                        float const luminance = rec709_luminance(light->properties.color);
-                                        entry->second.raw_intensity =
-                                            luminance > 0 ? light->properties.intensity / luminance : source_node.light_intensity;
-                                    }
-                                    apply_light(entry->second, track.property, sampled);
-                                }
+                                apply_light(entry->second, track.property, sampled);
                             }
                         }
                     }
                 }
-            };
-            if (player.fade) {
-                // Both clips start at rest so unmatched channels fade to or from
-                // the source rig's defaults instead of the previous frame.
-                auto& fade = *player.fade;
-                fade.nodes = player.nodes;
-                auto const weight = fade.weight();
-                sample_clip(fade.clip, fade.time, fade.nodes, weight < .5F);
-                sample_clip(player.clip, player.time, player.nodes, weight >= .5F);
-                for (std::size_t i = 0; i < player.nodes.size(); ++i) {
-                    blend_pose(fade.nodes[i], player.nodes[i], weight);
-                }
-            } else if (!player.source->clips.empty()) {
-                sample_clip(player.clip, player.time, player.nodes, true);
             }
+        };
+        if (player.fade) {
+            // Both clips start at rest so unmatched channels fade to or from
+            // the source rig's defaults instead of the previous frame.
+            auto& fade = *player.fade;
+            fade.nodes = player.nodes;
+            auto const weight = fade.weight();
+            sample_clip(fade.clip, fade.time, fade.nodes, weight < .5F);
+            sample_clip(player.clip, player.time, player.nodes, weight >= .5F);
+            for (std::size_t i = 0; i < player.nodes.size(); ++i) {
+                blend_pose(fade.nodes[i], player.nodes[i], weight);
+            }
+        } else if (!player.source->clips.empty()) {
+            sample_clip(player.clip, player.time, player.nodes, true);
+        }
+        for (std::size_t index = 0; index < player.nodes.size(); ++index) {
+            auto&      pose = player.nodes[index];
+            auto       local = pose.animated_transform ? XMMatrixAffineTransformation(XMLoadFloat3(&pose.scale), XMVectorZero(),
+                                                                                      XMQuaternionNormalize(XMLoadFloat4(&pose.rotation)),
+                                                                                      XMLoadFloat3(&pose.translation))
+                                                       : XMLoadFloat4x4(&pose.local);
+            auto const entity = player.entities[index];
+            if (entity != 0) {
+                auto const authored = matrix(graph.get<TransformComponent>(entity));
+                if (pose.animated_transform) {
+                    auto const rest = XMLoadFloat4x4(&player.source->nodes[index].local_transform);
+                    if (XMVectorGetX(XMMatrixDeterminant(rest)) == 0) {
+                        throw std::invalid_argument("An animated transform's rest matrix must be invertible.");
+                    }
+                    // Keep authored instance/source edits as a local offset from
+                    // the imported rest pose; animation never overwrites the asset.
+                    local = local * XMMatrixInverse(nullptr, rest) * authored;
+                } else {
+                    local = authored;
+                }
+            }
+            XMStoreFloat4x4(&pose.local, local);
+        }
+    }
+
+    void evaluate(EntityWorld& graph, assets::AssetDatabase const& database, std::shared_ptr<AnimationLayout const> const& layout) {
+        sync_players(graph, database, layout);
+        std::vector<Evaluation> jobs;
+        jobs.reserve(players.size());
+        for (auto& entry : players)
+            jobs.push_back({&entry.second});
+
+        // Sampling reads only the bind pose. Commit after joining, on the ECS owner thread.
+        if (jobs.size() >= 4) {
+            std::atomic_size_t next{};
+            core::parallel_invoke(static_cast<unsigned>(jobs.size()),
+                                  [&] { sample_player(jobs[next.fetch_add(1, std::memory_order_relaxed)], graph, database); });
+        } else {
+            for (auto& job : jobs)
+                sample_player(job, graph, database);
+        }
+        for (auto& job : jobs) {
+            auto const& player = *job.player;
             for (std::size_t index = 0; index < player.nodes.size(); ++index) {
-                auto& pose = player.nodes[index];
-                auto  local = pose.animated_transform ? XMMatrixAffineTransformation(XMLoadFloat3(&pose.scale), XMVectorZero(),
-                                                                                     XMQuaternionNormalize(XMLoadFloat4(&pose.rotation)),
-                                                                                     XMLoadFloat3(&pose.translation))
-                                                      : XMLoadFloat4x4(&pose.local);
                 auto const entity = player.entities[index];
-                if (entity != 0) {
-                    auto const authored = matrix(graph.get<TransformComponent>(entity));
-                    if (pose.animated_transform) {
-                        auto const rest = XMLoadFloat4x4(&player.source->nodes[index].local_transform);
-                        if (XMVectorGetX(XMMatrixDeterminant(rest)) == 0) {
-                            throw std::invalid_argument("An animated transform's rest matrix must be invertible.");
-                        }
-                        // Keep authored instance/source edits as a local offset from
-                        // the imported rest pose; animation never overwrites the asset.
-                        local = local * XMMatrixInverse(nullptr, rest) * authored;
-                        graph.set<TransformComponent>(entity, transform_component(local));
-                    } else {
-                        local = authored;
-                    }
-                    if (pose.visible) {
-                        graph.set<VisibilityComponent>(entity, {*pose.visible});
-                    }
-                }
-                XMStoreFloat4x4(&pose.local, local);
+                if (!entity)
+                    continue;
+                auto const& pose = player.nodes[index];
+                if (pose.animated_transform)
+                    graph.set<TransformComponent>(entity, transform_component(XMLoadFloat4x4(&pose.local)));
+                if (pose.visible)
+                    graph.set<VisibilityComponent>(entity, {*pose.visible});
             }
-        }
-        for (auto const& [entity, camera] : cameras) {
-            validate_camera_clip(camera);
-            graph.set<CameraComponent>(entity, camera);
-        }
-        for (auto& [entity, light] : lights) {
-            light.component.properties.intensity = light.raw_intensity * rec709_luminance(light.component.properties.color);
-            validate_light(light.component.kind, light.component.properties);
-            graph.set<LightComponent>(entity, light.component);
+            for (auto const& [entity, camera] : job.cameras) {
+                validate_camera_clip(camera);
+                graph.set<CameraComponent>(entity, camera);
+            }
+            for (auto& [entity, light] : job.lights) {
+                light.component.properties.intensity = light.raw_intensity * rec709_luminance(light.component.properties.color);
+                validate_light(light.component.kind, light.component.properties);
+                graph.set<LightComponent>(entity, light.component);
+            }
         }
     }
 
@@ -440,9 +486,10 @@ AnimationSystem::~AnimationSystem() = default;
 AnimationSystem::AnimationSystem(AnimationSystem&&) noexcept = default;
 AnimationSystem& AnimationSystem::operator=(AnimationSystem&&) noexcept = default;
 
-void AnimationSystem::evaluate(EntityWorld& graph, assets::AssetDatabase const& database) {
+void AnimationSystem::evaluate(EntityWorld& graph, assets::AssetDatabase const& database,
+                               std::shared_ptr<AnimationLayout const> const& layout) {
     TAJS_PROFILE_SCOPE_CATEGORY("Scene.Animation.Evaluate", tajs::diagnostics::Category::Scene);
-    impl_->evaluate(graph, database);
+    impl_->evaluate(graph, database, layout);
 }
 
 bool AnimationSystem::player_owned(EntityId entity) const {

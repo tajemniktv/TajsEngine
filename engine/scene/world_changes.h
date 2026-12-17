@@ -4,6 +4,8 @@
 
 #include <array>
 #include <memory>
+#include <optional>
+#include <span>
 
 namespace tajs::scene {
 // A cursor is a value, never a reference into the ring. A new incarnation of
@@ -38,8 +40,11 @@ struct WorldChanges {
     void include_shadow_reach(bool directional, float range);
 };
 
+// For a stable layout, candidate rows are ordered and include every possible
+// change. An empty list means no edits. A size change always checks all rows.
 [[nodiscard]] WorldChanges compare_world_sections(std::span<EvaluatedStaticMeshSection const> previous,
-                                                  std::span<EvaluatedStaticMeshSection const> current);
+                                                  std::span<EvaluatedStaticMeshSection const> current,
+                                                  std::optional<std::span<unsigned const>>    candidates = std::nullopt);
 
 struct WorldInvalidation {
     WorldRevision                              through;

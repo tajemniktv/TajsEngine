@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <ranges>
+#include <stdexcept>
 
 namespace tajs::scene {
 namespace {
@@ -38,7 +39,8 @@ void append(WorldChanges& changes, Section const& section, bool previous, bool c
 }
 } // namespace
 
-WorldChanges compare_world_sections(std::span<Section const> previous, std::span<Section const> current) {
+WorldChanges compare_world_sections(std::span<Section const> previous, std::span<Section const> current,
+                                    std::optional<std::span<unsigned const>> candidates) {
     static_assert(sizeof(DirectX::XMFLOAT4X4) == 16U * sizeof(float));
     static_assert(sizeof(Bounds) == 6U * sizeof(float));
     auto const equal = [](auto const& a, auto const& b) {
@@ -47,7 +49,13 @@ WorldChanges compare_world_sections(std::span<Section const> previous, std::span
     WorldChanges changes;
     // Do not match by row alone. Reordered or reused rows invalidate both
     // occupants, including duplicates emitted by foliage and particles.
-    for (std::size_t row = 0; row < std::max(previous.size(), current.size()); ++row) {
+    if (previous.size() != current.size())
+        candidates.reset();
+    auto const count = candidates ? candidates->size() : std::max(previous.size(), current.size());
+    for (std::size_t i = 0; i < count; ++i) {
+        std::size_t const row = candidates ? (*candidates)[i] : i;
+        if (row >= std::max(previous.size(), current.size()))
+            throw std::out_of_range("Invalid world change candidate row.");
         auto const* a = row < previous.size() ? &previous[row] : nullptr;
         auto const* b = row < current.size() ? &current[row] : nullptr;
         bool const  replaced = !a || !b || a->surface_key() != b->surface_key();

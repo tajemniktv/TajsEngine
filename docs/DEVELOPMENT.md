@@ -118,6 +118,7 @@ an animated Scene with looping playback. The default uses the local Lab grid.
 python tools/profiling/animation_viewport.py --exe $exe --out .codex/temp/animation
 ```
 
+Add `--trace` to collect native timings. The first scene report includes launch and script polling time.
 Pass `--scene` for another Scene or `--playing-only` for a baseline on builds
 that start animation playback automatically. Keep window size, display and renderer
 settings fixed. Each phase discards 20 camera steps and measures 60 by default.

@@ -454,13 +454,17 @@ void LevelViewport::Request::prepare(SIZE size, ViewportWork& work, renderer::Re
     target->retry_frame = true;
     if (retry)
         gpu.retry_pipelines();
-    if (world)
+    // Select pages for the real viewport on the first publication. A zero
+    // extent disables streaming and cooks a temporary full set of CPU LODs.
+    gpu.resize(static_cast<unsigned>(size.cx), static_cast<unsigned>(size.cy));
+    if (world) {
+        world->camera = camera;
         gpu.set_interactive_world(std::move(*world), frame);
+    }
     if (reset)
         gpu.reset_surface_history();
     if (moved)
         gpu.camera_moved();
-    gpu.resize(static_cast<unsigned>(size.cx), static_cast<unsigned>(size.cy));
     gpu.prepare(camera, frame);
     auto const status = gpu.poll_pipelines(camera, frame);
     target->pipelines = status.state;

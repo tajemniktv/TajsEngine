@@ -120,6 +120,18 @@ void product_cache(const RgbaImage& image, const std::filesystem::path& director
 }
 
 void disposable_products(const std::filesystem::path& directory) {
+    const DerivedDataOptions large{.directory = directory / L"packed"};
+    clear_derived_data(large);
+    const DerivedDataKey packed{.product = "packed", .input = {}, .settings = {}};
+    unsigned             calls = 0;
+    auto                 generate = [&] {
+        ++calls;
+        return std::vector<std::uint8_t>(131072, 43);
+    };
+    auto const original = derived_bytes(packed, large, generate);
+    expect(derived_data_usage(large) < original.size() && derived_bytes(packed, large, generate) == original && calls == 1,
+           "Large repetitive products should round-trip in compressed form.");
+    clear_derived_data(large);
     const DerivedDataOptions cache{.directory = directory / L"budget", .budget_bytes = 128};
     clear_derived_data(cache);
     const std::array<std::uint8_t, 1> source{42};

@@ -198,10 +198,17 @@ void verify_motion(graphics::Device& device, std::filesystem::path const& shader
 
     // Two publications between rendered frames must not use the later pose's
     // immediate predecessor as if this view had actually rendered it.
+    auto const initial_streams = resources->find_mesh(*first);
+    ASSERT_TRUE(initial_streams);
     auto second = pose(rest, first, .35F, .2F);
     world.sections.front().mesh = second;
     for (std::size_t i = 0U; i < views.size(); ++i) {
         auto const update = publish(*views[i]);
+        auto const next_streams = resources->find_mesh(*second);
+        ASSERT_TRUE(next_streams);
+        EXPECT_EQ(initial_streams->indices.Get(), next_streams->indices.Get());
+        EXPECT_NE(initial_streams->vertices.Get(), next_streams->vertices.Get());
+        EXPECT_NE(initial_streams->previous_vertices.Get(), next_streams->previous_vertices.Get());
         EXPECT_EQ(update.ray_gpu_refit_meshes, gpu_binary && i == 0U ? (split ? 1U : 2U) : 0U);
         EXPECT_EQ(update.ray_deformed_atlas_uploaded, split && i == 0U);
         EXPECT_EQ(update.ray_static_atlas_uploaded, !split && i == 0U);

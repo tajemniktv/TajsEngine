@@ -5,6 +5,7 @@
 
 #include <windows.h>
 #include <bcrypt.h>
+#include <lz4.h>
 
 #include <algorithm>
 #include <array>
@@ -29,6 +30,7 @@ using Bytes = std::span<std::uint8_t const>;
 using Digest = std::array<std::uint8_t, 32U>;
 
 constexpr std::array<char, 8U> magic{'T', 'A', 'J', 'S', 'D', 'D', 'C', '2'};
+constexpr std::array<char, 8U> compressed_magic{'T', 'A', 'J', 'S', 'L', 'Z', '4', '1'};
 constexpr std::uint64_t        header_size = magic.size() + Digest{}.size();
 constexpr auto                 stream_limit = static_cast<std::uint64_t>((std::numeric_limits<std::streamsize>::max)());
 constexpr std::uint64_t        per_image_budget = 64ULL * 1024U * 1024U;
@@ -281,37 +283,43 @@ private:
 };
 
 struct CacheEntry {
-    std::filesystem::path           path;
-    std::filesystem::file_time_type access;
-    std::uint64_t                   bytes;
+    std::filesystem::path path;
+    std::uint64_t         access;
+    std::uint64_t         bytes;
 };
 
 std::optional<std::vector<CacheEntry>> cache_entries(std::filesystem::path const& directory) {
     if (directory.empty()) {
         return std::nullopt;
     }
-    std::error_code         error;
+    // Directory enumeration already supplies sizes, timestamps and attributes.
+    // Avoid reopening every product for each admission. remove_product rechecks
+    // the actual file immediately before eviction.
+    WIN32_FIND_DATAW data{};
+    auto const       pattern = directory / L"*";
+    struct Search {
+        HANDLE handle;
+        ~Search() {
+            if (handle != INVALID_HANDLE_VALUE)
+                FindClose(handle);
+        }
+    } search{FindFirstFileExW(pattern.c_str(), FindExInfoBasic, &data, FindExSearchNameMatch, nullptr, FIND_FIRST_EX_LARGE_FETCH)};
     std::vector<CacheEntry> entries;
-    for (auto item = std::filesystem::directory_iterator(directory, error);
-         error.value() == 0 && item != std::filesystem::directory_iterator{}; item.increment(error)) {
-        auto const& path = item->path();
-        if (!managed_product(path.filename().native()) || !regular_cache_file(path)) {
-            continue;
-        }
-        std::error_code file_error;
-        auto const      size = item->file_size(file_error);
-        if (file_error == std::errc::no_such_file_or_directory) {
-            continue;
-        }
-        if (file_error) {
-            return std::nullopt;
-        }
-        auto const access = item->last_write_time(file_error);
-        entries.push_back({.path = path, .access = file_error ? std::filesystem::file_time_type::min() : access, .bytes = size});
-    }
-    if (error && error != std::errc::no_such_file_or_directory) {
+    if (search.handle == INVALID_HANDLE_VALUE) {
+        auto const error = GetLastError();
+        if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND)
+            return entries;
         return std::nullopt;
     }
+    do {
+        if ((data.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) || !managed_product(data.cFileName))
+            continue;
+        auto const& time = data.ftLastWriteTime;
+        entries.push_back({directory / data.cFileName, (std::uint64_t{time.dwHighDateTime} << 32U) | time.dwLowDateTime,
+                           (std::uint64_t{data.nFileSizeHigh} << 32U) | data.nFileSizeLow});
+    } while (FindNextFileW(search.handle, &data));
+    if (GetLastError() != ERROR_NO_MORE_FILES)
+        return std::nullopt;
     return entries;
 }
 
@@ -458,19 +466,36 @@ std::optional<std::vector<std::uint8_t>> read_product(ProductLocation const& loc
     }
     std::array<char, magic.size()> signature{};
     Digest                         expected{};
-    if (input.read(signature.data(), static_cast<std::streamsize>(signature.size())).fail() || signature != magic ||
+    if (input.read(signature.data(), static_cast<std::streamsize>(signature.size())).fail() ||
+        (signature != magic && signature != compressed_magic) ||
         input.read(reinterpret_cast<char*>(expected.data()), static_cast<std::streamsize>(expected.size())).fail() ||
         (!product_header.empty() &&
          input.read(reinterpret_cast<char*>(product_header.data()), static_cast<std::streamsize>(product_header.size())).fail())) {
         return std::nullopt;
     }
     try {
-        data.resize(static_cast<std::size_t>(size));
+        if (signature == compressed_magic) {
+            std::array<std::uint8_t, 4> length{};
+            if (size <= length.size() || size > per_image_budget || input.read(reinterpret_cast<char*>(length.data()), 4).fail())
+                return std::nullopt;
+            auto const decoded = read_uint32(length);
+            if (decoded <= size || decoded > per_image_budget || decoded > maximum_data_bytes || decoded > location.budget - minimum)
+                return std::nullopt;
+            std::vector<char> packed(static_cast<std::size_t>(size) - length.size());
+            data.resize(decoded);
+            if (input.read(packed.data(), static_cast<std::streamsize>(packed.size())).fail() ||
+                LZ4_decompress_safe(packed.data(), reinterpret_cast<char*>(data.data()), static_cast<int>(packed.size()),
+                                    static_cast<int>(decoded)) != static_cast<int>(decoded))
+                return std::nullopt;
+        } else {
+            data.resize(static_cast<std::size_t>(size));
+            if (!data.empty() && input.read(reinterpret_cast<char*>(data.data()), static_cast<std::streamsize>(size)).fail())
+                return std::nullopt;
+        }
     } catch (std::bad_alloc const&) {
         return std::nullopt;
     }
-    if ((!data.empty() && input.read(reinterpret_cast<char*>(data.data()), static_cast<std::streamsize>(size)).fail()) ||
-        input.peek() != std::char_traits<char>::eof() || input.bad() || hash_product(location.key, product_header, data) != expected) {
+    if (input.peek() != std::char_traits<char>::eof() || input.bad() || hash_product(location.key, product_header, data) != expected) {
         return std::nullopt;
     }
     input.close();
@@ -488,12 +513,33 @@ void store_product(ProductLocation const& location, Bytes product_header, Bytes 
     if (data.size() > limit - overhead) {
         return;
     }
-    auto const bytes = overhead + data.size();
+
     auto const fingerprint = hash_product(location.key, product_header, data);
     if (!fingerprint.has_value()) {
         return;
     }
-    auto const path = location.directory / product_name(location.key);
+    // Bound scratch and decompression, and keep incompressible products raw.
+    std::vector<std::uint8_t> packed;
+    if (data.size() >= 65536 && data.size() <= per_image_budget) {
+        auto const length = little_endian(static_cast<std::uint32_t>(data.size()));
+        try {
+            packed.resize(data.size() - data.size() / 10);
+            auto const count =
+                LZ4_compress_default(reinterpret_cast<char const*>(data.data()), reinterpret_cast<char*>(packed.data() + length.size()),
+                                     static_cast<int>(data.size()), static_cast<int>(packed.size() - length.size()));
+            if (count > 0) {
+                std::ranges::copy(length, packed.begin());
+                packed.resize(length.size() + static_cast<std::size_t>(count));
+                data = packed;
+            } else
+                packed.clear();
+        } catch (std::bad_alloc const&) {
+            return;
+        }
+    }
+    auto const& signature = packed.empty() ? magic : compressed_magic;
+    auto const  bytes = overhead + data.size();
+    auto const  path = location.directory / product_name(location.key);
     try {
         if (safe_directory(location.directory).empty()) {
             return;
@@ -502,6 +548,10 @@ void store_product(ProductLocation const& location, Bytes product_header, Bytes 
         if (safe_directory(location.directory).empty()) {
             return;
         }
+        // Parallel cooks within this process must not lose their cache writes
+        // to the nonblocking cross-process directory lock.
+        static std::mutex   writer;
+        std::scoped_lock    local(writer);
         DirectoryLock const lock(location.directory);
         if (!lock.acquired() || !make_space(location.directory, path, location.budget - bytes)) {
             return;
@@ -510,18 +560,21 @@ void store_product(ProductLocation const& location, Bytes product_header, Bytes 
             flags != INVALID_FILE_ATTRIBUTES && (flags & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) != 0U) {
             return;
         }
-        platform::write_atomic_file(path, [&](std::ostream& output) {
-            static_cast<void>(output.write(magic.data(), static_cast<std::streamsize>(magic.size())));
-            static_cast<void>(
-                output.write(reinterpret_cast<char const*>(fingerprint->data()), static_cast<std::streamsize>(fingerprint->size())));
-            if (!product_header.empty()) {
-                static_cast<void>(output.write(reinterpret_cast<char const*>(product_header.data()),
-                                               static_cast<std::streamsize>(product_header.size())));
-            }
-            if (!data.empty()) {
-                static_cast<void>(output.write(reinterpret_cast<char const*>(data.data()), static_cast<std::streamsize>(data.size())));
-            }
-        });
+        platform::write_atomic_file(
+            path,
+            [&](std::ostream& output) {
+                static_cast<void>(output.write(signature.data(), static_cast<std::streamsize>(signature.size())));
+                static_cast<void>(
+                    output.write(reinterpret_cast<char const*>(fingerprint->data()), static_cast<std::streamsize>(fingerprint->size())));
+                if (!product_header.empty()) {
+                    static_cast<void>(output.write(reinterpret_cast<char const*>(product_header.data()),
+                                                   static_cast<std::streamsize>(product_header.size())));
+                }
+                if (!data.empty()) {
+                    static_cast<void>(output.write(reinterpret_cast<char const*>(data.data()), static_cast<std::streamsize>(data.size())));
+                }
+            },
+            platform::FilePublication::ReplaceCache);
     } catch (std::runtime_error const&) {
         // A failed cache publication does not prevent building or consuming the product.
     }

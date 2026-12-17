@@ -38,7 +38,9 @@ void write_atomic_file(std::filesystem::path const& path, std::function<void(std
             throw std::runtime_error("Could not finish writing the selected file.");
         }
         for (unsigned attempt = 1U;; ++attempt) {
-            DWORD const flags = MOVEFILE_WRITE_THROUGH | (publication == FilePublication::Replace ? MOVEFILE_REPLACE_EXISTING : 0U);
+            DWORD const flags = publication == FilePublication::ReplaceCache
+                                    ? MOVEFILE_REPLACE_EXISTING
+                                    : MOVEFILE_WRITE_THROUGH | (publication == FilePublication::Replace ? MOVEFILE_REPLACE_EXISTING : 0U);
             if (MoveFileExW(temporary.c_str(), path.c_str(), flags) != FALSE) {
                 return;
             }
