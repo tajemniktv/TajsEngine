@@ -1142,10 +1142,12 @@ Repeated opaque placements are grouped in first-seen mesh order before
 publication. When placement counts exceed the page row limit but unique
 geometry fits, the renderer can retain the original index range and one
 coarse forest cut per mesh. Each placement chooses a range at draw time.
-Each directional map, cascade and page may choose the resident coarse
-range when its transformed error fits half a texel of that projection.
-Camera thresholds never select the shadow range. Local projections and
-overflow use the exact source. Adjacent instances selecting the same range
+Each shadow projection may choose the resident coarse range when its
+transformed error fits half a texel. Point faces and spot maps use nearest
+clip depth and retain exact casters crossing the near plane. Camera thresholds
+and dirty rectangles never select the shadow range. Direct fallback and
+overflow use the exact source. A partial local redraw switching between
+indirect and direct submission replaces the whole affected slice. Adjacent instances selecting the same range
 can share an indexed draw without changing the order of coverage tests.
 The page budget limits extra indices. Unfunded sources stay exact. Camera motion can reuse this
 publication across positions while projection or source edits invalidate it.

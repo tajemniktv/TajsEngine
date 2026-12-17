@@ -1152,6 +1152,7 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
                                  plan.effective.technique == Technique::NearRaysFarMaps && scene_.has_ray_geometry());
     auto const dirty = static_cast<unsigned>(shadow_views.size());
     auto const indirect = plan.executes(Stage::ShadowCulling) ? scene_.prepare_shadow_culling(dirty) : 0U;
+    shadows_.resolve_local_cuts(indirect);
     if (dirty && !indirect && plan.executes(Stage::ShadowCulling)) {
         constrain(frame_availability.shadow_culling_supported);
     }

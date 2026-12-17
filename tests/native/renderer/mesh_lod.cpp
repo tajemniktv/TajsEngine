@@ -643,12 +643,14 @@ TEST(RendererMeshLod, DirectionalErrorUsesActualTexelFootprint) {
     DirectX::XMFLOAT4X4 matrix{};
     DirectX::XMStoreFloat4x4(&matrix, DirectX::XMMatrixOrthographicLH(64.F, 32.F, .1F, 200.F));
     for (float error : {.5F, 1.F, 2.F}) {
-        auto const view = renderer::directional_volume(matrix, 1024, error);
-        EXPECT_FLOAT_EQ(view.shadow_tolerance_m, error * 32.F / 1024.F);
+        auto const view = renderer::shadow_volume(matrix, 1024, error);
+        EXPECT_FLOAT_EQ(view.shadow_tolerance.w, error * 32.F / 1024.F);
     }
-    EXPECT_EQ(renderer::directional_volume(matrix, 0).shadow_tolerance_m, 0.F);
+    EXPECT_EQ(renderer::shadow_volume(matrix, 0).shadow_tolerance.w, 0.F);
     DirectX::XMStoreFloat4x4(&matrix, DirectX::XMMatrixPerspectiveFovLH(1.F, 1.F, .1F, 200.F));
-    EXPECT_EQ(renderer::directional_volume(matrix, 1024).shadow_tolerance_m, 0.F);
+    auto const cone = renderer::shadow_volume(matrix, 1024);
+    EXPECT_FLOAT_EQ(cone.shadow_tolerance.w, 0.F);
+    EXPECT_NEAR(cone.shadow_tolerance.z, 1.F / (1024.F * std::hypot(matrix._11, 1.F, 1.F)), 1e-8F);
 }
 
 TEST(RendererMeshLodGpu, CameraAndDirectionalShadowSelectIndependentRanges) {
@@ -690,6 +692,58 @@ TEST(RendererMeshLodGpu, CameraAndDirectionalShadowSelectIndependentRanges) {
         viewer.draw(world.camera, frame);
         EXPECT_EQ(viewer.capture_culling_counts(), (std::vector<unsigned>{0, 1}));
         EXPECT_LT(viewer.frame_plan().dirty_shadow_views, shadows.size());
+
+        world.lights.clear();
+        auto& light = world.lights.emplace_back();
+        light.entity = 40;
+        light.kind = scene::LightKind::Point;
+        light.position = {0, 0, -6};
+        light.properties.intensity = 350;
+        light.properties.shadows = true;
+        light.properties.range = 0;
+        frame.paged_local_shadows = true;
+        test::publish(viewer, world, false);
+        viewer.draw(world.camera, frame);
+        auto const faces = viewer.capture_shadow_culling_counts();
+        ASSERT_GE(faces.size(), 6U);
+        EXPECT_EQ(std::ranges::count(std::span(faces).last(6), std::vector<unsigned>{0, 1}), 1);
+        world.camera.position.z = -6.F;
+        viewer.draw(world.camera, frame);
+        EXPECT_FALSE(viewer.frame_plan().executes(Stage::LocalShadows));
+        light.kind = scene::LightKind::Spot;
+        light.properties.direction = {0, 0, 1};
+        light.properties.range = 18;
+        light.properties.inner_degrees = 22;
+        light.properties.outer_degrees = 36;
+        test::publish(viewer, world, false);
+        viewer.draw(world.camera, frame);
+        auto const spot = viewer.capture_shadow_culling_counts();
+        ASSERT_FALSE(spot.empty());
+        EXPECT_EQ(spot.back(), (std::vector<unsigned>{0, 1}));
+        // A scissored refresh must preserve the existing slice's cut.
+        // Switching to exact direct fallback (and back) replaces it all.
+        for (auto [x, indirect] : {std::pair{.01F, true}, std::pair{.02F, false}, std::pair{.03F, true}}) {
+            test::set_translation(row, {x, 0, 0});
+            frame.gpu_shadow_culling = indirect;
+            test::publish(viewer, world, false);
+            viewer.draw(world.camera, frame);
+            auto const pages = viewer.local_shadow_pages().updated_pages;
+            EXPECT_GT(pages, 0U);
+            if (x == .01F) {
+                EXPECT_LT(pages, LocalShadowMaps::pages_per_slice);
+                auto const partial = viewer.capture_shadow_culling_counts();
+                ASSERT_FALSE(partial.empty());
+                EXPECT_EQ(partial.back(), (std::vector<unsigned>{0, 1}));
+            } else {
+                EXPECT_EQ(pages, LocalShadowMaps::pages_per_slice);
+            }
+        }
+        light.position.z = -.1F;
+        test::publish(viewer, world, false);
+        viewer.draw(world.camera, frame);
+        auto const close_spot = viewer.capture_shadow_culling_counts();
+        ASSERT_FALSE(close_spot.empty());
+        EXPECT_EQ(close_spot.back(), (std::vector<unsigned>{1, 0}));
 
         // Cover both mask words, a partial group, a hole, and a switch
         // inside a run. Every visible instance must keep its original ID.

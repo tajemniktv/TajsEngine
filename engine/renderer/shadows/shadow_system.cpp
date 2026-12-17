@@ -46,11 +46,13 @@ std::optional<D3D12_RECT> local_page_region(std::uint64_t mask) {
 }
 
 CullingVolume local_volume(XMFLOAT4X4 const& matrix, std::optional<D3D12_RECT> const& region) {
+    auto volume = shadow_volume(matrix, LocalShadowMaps::extent);
     if (!region)
-        return culling_volume(matrix);
+        return volume;
     auto const&    box = *region;
     constexpr auto ndc = [](LONG pixel) { return static_cast<float>(pixel) * (2.F / LocalShadowMaps::extent) - 1.F; };
-    return culling_volume(matrix, ndc(box.left - 1), ndc(box.right + 1), -ndc(box.bottom + 1), -ndc(box.top - 1));
+    volume.planes = culling_volume(matrix, ndc(box.left - 1), ndc(box.right + 1), -ndc(box.bottom + 1), -ndc(box.top - 1)).planes;
+    return volume;
 }
 } // namespace
 
@@ -270,7 +272,7 @@ std::span<CullingVolume const> ShadowSystem::prepare_updates(bool directional, b
     local_updates_.clear();
     if (directional) {
         if (!directional_ready_)
-            volumes_.push_back(directional_volume(light_view_projection_, shadow_size));
+            volumes_.push_back(shadow_volume(light_view_projection_, shadow_size));
         cascades_.append_dirty_views(volumes_);
     }
     auto const owners = local ? std::span<LocalShadowOwner const>(local_owners_) : std::span<LocalShadowOwner const>{};
@@ -299,6 +301,23 @@ std::span<CullingVolume const> ShadowSystem::prepare_updates(bool directional, b
     return volumes_;
 }
 
+void ShadowSystem::resolve_local_cuts(unsigned indirect_views) {
+    if (local_updates_.empty())
+        return;
+    auto const matrices = local_shadows_.matrices();
+    indirect_slices_.resize(matrices.size());
+    for (auto& update : local_updates_) {
+        update.indirect = update.view < indirect_views;
+        // A direct fallback uses exact geometry. A scissored redraw cannot
+        // change the cut for the rest of the cached slice. Expand both
+        // the clear and the culling volume before recording either pass.
+        if (update.region && indirect_slices_[update.slice] != update.indirect) {
+            update.region.reset();
+            volumes_[update.view] = local_volume(matrices[update.slice], std::nullopt);
+        }
+    }
+}
+
 void ShadowSystem::finish_frame(bool const directional, bool const local) {
     directional_ready_ = directional_ready_ || directional;
     if (directional) {
@@ -306,6 +325,8 @@ void ShadowSystem::finish_frame(bool const directional, bool const local) {
     }
     if (local) {
         local_ready_ = !local_page_stats_.deferred_views;
+        for (auto const& update : local_updates_)
+            indirect_slices_[update.slice] = update.indirect;
         if (tracks_local_pages()) {
             for (auto const& update : local_updates_) {
                 dirty_pages_[update.slice] = 0;

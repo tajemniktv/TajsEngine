@@ -74,6 +74,7 @@ public:
     DirectionalPageStats const& directional_page_stats() const { return cascades_.page_stats(); }
     // A dense draw index identifies a dirty light projection, independently
     // of its atlas slice or the number of scissor rectangles it will draw.
+    void resolve_local_cuts(unsigned indirect_views);
     std::span<CullingVolume const> prepare_updates(bool directional, bool local, unsigned budget = 0, bool deferred_view_rays = false);
     void finish_frame(bool directional, bool local);
     void record_directional(ID3D12GraphicsCommandList& list, RenderScene const& scene, ID3D12PipelineState& pipeline,
@@ -85,7 +86,9 @@ private:
         unsigned                  slice;
         unsigned                  view;
         std::optional<D3D12_RECT> region;
+        bool                      indirect = false;
     };
+    std::vector<bool>                      indirect_slices_;
     std::vector<CullingVolume>             volumes_;
     std::vector<LocalUpdate>               local_updates_;
     graphics::Device&                      graphics_;

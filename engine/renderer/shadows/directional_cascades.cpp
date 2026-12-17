@@ -386,13 +386,13 @@ void DirectionalCascades::append_dirty_views(std::vector<CullingVolume>& volumes
     for (unsigned index = 0; index < plan_.size(); ++index) {
         if (!valid_[index]) {
             view_indices_[index] = static_cast<unsigned>(volumes.size());
-            volumes.push_back(directional_volume(plan_[index].view_projection, directional_cascade_extent));
+            volumes.push_back(shadow_volume(plan_[index].view_projection, directional_cascade_extent));
         }
     }
     for (unsigned index = 0; index < pages_.active.size(); ++index) {
         if (pages_.redraw[index]) {
             page_views_[index] = static_cast<unsigned>(volumes.size());
-            volumes.push_back(directional_volume(pages_.active[index].view_projection, directional_page_extent));
+            volumes.push_back(shadow_volume(pages_.active[index].view_projection, directional_page_extent));
         }
     }
 }

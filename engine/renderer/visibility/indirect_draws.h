@@ -65,10 +65,11 @@ struct IdentityDraw {
 
 struct CullingVolume {
     std::array<DirectX::XMFLOAT4, 6U> planes;
-    float                             shadow_tolerance_m = 0.F;
+    // Dot with a world position to get the projection's allowed error in metres.
+    DirectX::XMFLOAT4 shadow_tolerance{};
 };
 
-CullingVolume directional_volume(DirectX::XMFLOAT4X4 const& matrix, unsigned extent, float error_texels = .5F);
+CullingVolume shadow_volume(DirectX::XMFLOAT4X4 const& matrix, unsigned extent, float error_texels = .5F);
 CullingVolume culling_volume(DirectX::XMFLOAT4X4 const& matrix, float left = -1.F, float right = 1.F, float bottom = -1.F, float top = 1.F);
 
 // Each view has command and rejection counts per block, followed by space

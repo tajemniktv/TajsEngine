@@ -35,7 +35,7 @@ struct Block
 struct Volume
 {
     float4 planes[6];
-    float shadow_tolerance_m;
+    float4 shadow_tolerance;
 };
 
 cbuffer Cull : register(b0)
@@ -219,7 +219,11 @@ bool refines(Command cmd, uint instance, uint view)
     const Bounds box = bounds[cmd.first + instance];
     if (shadow_views != 0u)
     {
-        const float tolerance = light_volumes[view].shadow_tolerance_m;
+        const float4 limit = light_volumes[view].shadow_tolerance;
+        const float3 corner = lerp(box.maximum, box.minimum, step(float3(0.0), limit.xyz));
+        const float tolerance = dot(limit, float4(corner, 1.0));
+        if (any(limit.xyz != 0.0) && dot(light_volumes[view].planes[4], float4(corner, 1.0)) <= 0.0)
+            return true;
         return !(box.shadow_error_m > 0.0 && box.shadow_error_m <= tolerance);
     }
     const float4 w = (planes[0] + planes[1]) * 0.5;

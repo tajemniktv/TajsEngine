@@ -19,7 +19,7 @@ constexpr unsigned draw_stride(bool identity) { return identity ? sizeof(Identit
 static_assert(sizeof(CullingBounds) == 32U && offsetof(CullingBounds, casts_shadows) == 24U);
 static_assert(sizeof(CullingBlock) == 20U && offsetof(CullingBlock, first_argument) == 16U);
 static_assert(sizeof(CullingCommand) == 36U && offsetof(CullingCommand, first_index) == 16U);
-static_assert(sizeof(CullingVolume) == 100U);
+static_assert(sizeof(CullingVolume) == 112U);
 
 template <typename T> T read(std::span<std::byte const> data, std::size_t offset) {
     T value;
@@ -38,15 +38,19 @@ CullingVolume culling_volume(DirectX::XMFLOAT4X4 const& m, float left, float rig
                        XMFLOAT4{m._13, m._23, m._33, m._43}, XMFLOAT4{m._14 - m._13, m._24 - m._23, m._34 - m._33, m._44 - m._43}}};
 }
 
-CullingVolume directional_volume(DirectX::XMFLOAT4X4 const& m, unsigned extent, float error_texels) {
+CullingVolume shadow_volume(DirectX::XMFLOAT4X4 const& m, unsigned extent, float error_texels) {
     auto volume = culling_volume(m);
-    // Directional maps use an orthographic projection and orthogonal light axes.
-    // A missing or perspective projection always selects the exact caster.
-    if (!extent || !(error_texels > 0) || !std::isfinite(error_texels) || m._14 || m._24 || m._34 || m._44 != 1.F)
+    if (!extent || !(error_texels > 0) || !std::isfinite(error_texels))
         return volume;
+    // Orthogonal light axes. Include radial displacement at the full
+    // projection corner for point faces and spot cones. A scissor never
+    // changes this bound, even if a single atlas page is refreshed.
     float const scale = std::max(std::hypot(m._11, m._21, m._31), std::hypot(m._12, m._22, m._32));
-    if (scale > 0.F && std::isfinite(scale))
-        volume.shadow_tolerance_m = 2.F * error_texels / (float(extent) * scale);
+    float const depth = std::hypot(m._14, m._24, m._34);
+    if (scale > 0.F && std::isfinite(scale) && std::isfinite(depth)) {
+        float const factor = 2.F * error_texels / (float(extent) * std::hypot(scale, depth, depth));
+        volume.shadow_tolerance = {factor * m._14, factor * m._24, factor * m._34, factor * m._44};
+    }
     return volume;
 }
 
