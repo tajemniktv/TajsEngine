@@ -5,7 +5,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools" / "benchmarks"))
-from motion import distribution, geometry_pose, pose, spikes, summarize
+from motion import distribution, endpoint_error, geometry_pose, pose, spikes, summarize
 
 
 class MotionBenchmarkTests(unittest.TestCase):
@@ -23,6 +23,20 @@ class MotionBenchmarkTests(unittest.TestCase):
                            "shadow": {"executed": i != 1, "milliseconds": 0.5 if i != 1 else None}},
                 "providers": {"visibility": {"effective": "hard_shadows"}},
             })
+
+    def test_sparse_hdr_error_uses_viewport_coordinates_and_pixel_sums(self):
+        source = [0.] * (51 * 2 * 3)
+        candidate = [1., 0., 0.] * 102
+        candidate[3:6] = [3., 4., 0.]
+        candidate[-3:] = [0., 0., 4.5]
+        result = endpoint_error(source, candidate, "51x2")
+        self.assertEqual(result["changed_pixels"], 102)
+        self.assertEqual(result["worst_pixel"], dict(x=1, y=1, reference=[0., 0., 0.], candidate=[3., 4., 0.]))
+        self.assertAlmostEqual(result["top_100_squared_error_fraction"], 143.25 / 145.25)
+        exact = endpoint_error(source, source, "51x2")
+        self.assertIsNone(exact["worst_pixel"])
+        self.assertIsNone(exact["top_100_squared_error_fraction"])
+        self.assertEqual(exact["changed_pixels"], 0)
 
     def test_excludes_warmup_and_cached_passes(self):
         summary = summarize(self.captures, self.poses, 1, "hard")

@@ -4,6 +4,7 @@ import argparse
 from contextlib import nullcontext
 from datetime import datetime, timezone
 import hashlib
+import heapq
 import json
 import math
 from pathlib import Path
@@ -75,6 +76,38 @@ def distribution(values):
     return {"count": len(values), "p50": statistics.median(values),
             "p95": ordered[math.ceil(0.95 * len(values)) - 1],
             "p99": ordered[math.ceil(0.99 * len(values)) - 1], "max": ordered[-1]}
+
+
+def endpoint_error(reference, candidate, size):
+    """Distinguish isolated high-radiance differences from broad geometry changes."""
+    width, height = map(int, size.split("x"))
+    if len(reference) != width * height * 3:
+        raise ValueError("Reference RGB dimensions disagree with the capture")
+    metrics = rgb_error(reference, candidate)
+    largest = []
+    total = changed = 0
+    for i in range(0, len(reference), 3):
+        dr = candidate[i] - reference[i]
+        dg = candidate[i + 1] - reference[i + 1]
+        db = candidate[i + 2] - reference[i + 2]
+        squared = dr * dr + dg * dg + db * db
+        if not squared:
+            continue
+        changed += 1
+        total += squared
+        if len(largest) < 100:
+            heapq.heappush(largest, (squared, i))
+        elif squared > largest[0][0]:
+            heapq.heapreplace(largest, (squared, i))
+    worst = None
+    if largest:
+        _, offset = max(largest)
+        row, x = divmod(offset // 3, width)
+        # Native PFM rows start at the bottom. Report viewport coordinates.
+        worst = dict(x=x, y=height - row - 1, reference=list(reference[offset:offset + 3]),
+                     candidate=list(candidate[offset:offset + 3]))
+    return dict(metrics, changed_pixels=changed, worst_pixel=worst,
+                top_100_squared_error_fraction=min(1., math.fsum(v for v, _ in largest) / total) if total else None)
 
 
 def summarize(captures, poses, warmups, technique):
@@ -233,7 +266,7 @@ def measure_route(args, directory, name, project, relative_scene):
         reference = Path(baseline["final_capture"]["artifacts"]["linear"])
         if sha256(reference) != baseline["linear_sha256"]:
             raise ValueError(f"Baseline image changed: {reference}")
-        summary["endpoint_difference"] = rgb_error(read_pfm(reference, args.size), pixels)
+        summary["endpoint_difference"] = endpoint_error(read_pfm(reference, args.size), pixels, args.size)
     return summary
 
 
