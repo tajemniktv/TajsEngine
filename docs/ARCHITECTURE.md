@@ -1211,6 +1211,12 @@ Small meshes stay exact in that case. Camera translation and rotation then
 change GPU selection without CPU republication. A change to the lens,
 extent, budget, scene or shadow policy still rechecks the publication.
 A funded page contains its alternative levels in one immutable allocation.
+The first page carries the upper ranges spanning sibling pages in both
+its pinned and detailed forms. Page demand uses local bounds. Each upper
+command has its own subtree bounds and references the same placement
+across the page batches. The renderer admits cross-page links only when
+the whole set of commands fits. Otherwise the pages remain independent.
+Direct draws exclude the upper ranges so a fallback cannot draw both cuts.
 The GPU compares projected error against the camera for each instance and
 draws a group only when its parent needs refinement and the group does not.
 Mapped shadows use one fixed authored caster per paged or LOD-varying casting section.

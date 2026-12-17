@@ -690,7 +690,23 @@ TEST(RendererGeometryComparisonGpu, StreamedHierarchyReplacesOnlyFundedPage) {
     frame.mesh_page_budget_kib = 1;
     auto const evicted = select();
     EXPECT_TRUE(evicted.uploads.empty());
-    EXPECT_EQ(*evicted.choices.front().pages, initial);
+    // Pinned geometry is immutable. The ancestor carrier needs new
+    // command thresholds after the lens error change, even on eviction.
+    auto verify_pinned = [&](auto const& selection, float scale) {
+        EXPECT_TRUE(selection.uploads.empty());
+        auto const& fallback = *selection.choices.front().pages;
+        ASSERT_EQ(fallback.size(), initial.size());
+        for (std::size_t i = 0; i < fallback.size(); ++i) {
+            ASSERT_EQ(fallback[i]->resource, initial[i]->resource);
+            ASSERT_EQ(fallback[i]->mesh, initial[i]->mesh);
+            if (initial[i]->clusters && initial[i]->clusters->ancestor_count) {
+                EXPECT_FLOAT_EQ(fallback[i]->clusters->clusters.back().refine_below_w,
+                                scale * initial[i]->clusters->clusters.back().refine_below_w);
+            } else
+                EXPECT_EQ(fallback[i], initial[i]);
+        }
+    };
+    ASSERT_NO_FATAL_FAILURE(verify_pinned(evicted, .5F));
     EXPECT_TRUE(detailed[promoted_index]->resource);
 
     // Restore the original cut while both prior publications remain alive.
@@ -709,7 +725,7 @@ TEST(RendererGeometryComparisonGpu, StreamedHierarchyReplacesOnlyFundedPage) {
     EXPECT_EQ(restored.status.paging.staging_bytes, 0U);
     EXPECT_TRUE(restored.uploads.empty());
     frame.mesh_page_budget_kib = 1;
-    EXPECT_EQ(*select().choices.front().pages, initial);
+    ASSERT_NO_FATAL_FAILURE(verify_pinned(select(), 1.F));
 
     // All placements share one refinement threshold. A large offscreen
     // sibling must not leave the visible placement with an unfunded GPU cut.
@@ -1043,6 +1059,94 @@ TEST(RendererGeometryComparisonGpu, LiveReliefHierarchyCut) {
                 EXPECT_GT(parents, 0U);
             std::cout << "error=" << error << " budget=" << budget << " groups=" << cut.size() << " detail parents=" << parents
                       << " triangles=" << mesh->indices.size() / 3 << '\n';
+        }
+    }
+
+    // Force the cut above the page frontier. With all eight page roots
+    // available the upper replacement must be identical at either budget.
+    ASSERT_GT(std::ranges::count(owner, ~0U), 0);
+    frame.static_mesh_lod_error_pixels = 128.F;
+    auto const top = assets::select_geometry_cut(geometry, {0, 0, 0, 1}, focal, frame.static_mesh_lod_error_pixels);
+    auto       coarse = std::make_shared<assets::MeshAsset>(*geometry.mesh);
+    coarse->indices.clear();
+    for (auto i : top) {
+        ASSERT_EQ(owner[i], ~0U);
+        auto const& g = groups[i];
+        auto        indices = std::span(geometry.mesh->indices).subspan(g.first_index, g.index_count);
+        coarse->indices.insert(coarse->indices.end(), indices.begin(), indices.end());
+    }
+    auto cpu = world;
+    cpu.sections.front().mesh = coarse;
+    reference.set_capture_world(cpu, {&control, 1});
+    reference.draw(camera, control);
+    auto const            expected = reference.capture_linear(Output::Depth);
+    std::vector<unsigned> heights(groups.size()), pinned_heights(groups.size());
+    for (unsigned i = 0; i < groups.size(); ++i) {
+        auto parent = groups[i].parent;
+        if (parent == ~0U)
+            continue;
+        heights[parent] = std::max(heights[parent], heights[i] + 1);
+        if (owner[parent] == ~0U)
+            pinned_heights[parent] = std::max(pinned_heights[parent], pinned_heights[i] + 1);
+    }
+    ASSERT_EQ(top.size(), 1U);
+    for (unsigned budget : {32768U, 1U, 32768U}) {
+        SCOPED_TRACE(budget);
+        frame.mesh_page_budget_kib = budget;
+        viewer.draw(camera, frame);
+        ASSERT_TRUE(viewer.frame_plan().effective.gpu_geometry);
+        ASSERT_EQ(viewer.mesh_lods().paging.resident, budget == 1 ? 0U : 8U);
+        unsigned draws = 0, indices = 0;
+        for (auto const& d : viewer.capture_culling_decisions().rows) {
+            if (!d.submitted)
+                continue;
+            EXPECT_EQ(d.source_row, 0U);
+            ++draws;
+            indices += d.index_count;
+        }
+        EXPECT_EQ(draws, top.size());
+        EXPECT_EQ(indices, coarse->indices.size());
+        EXPECT_EQ(viewer.capture_linear(Output::Depth).pixels, expected.pixels);
+        auto const preview = viewer.capture_linear(Output::ClusterHeight);
+        auto const height = (budget == 1 ? pinned_heights : heights)[top.front()];
+        ASSERT_GT(height, 0U);
+        for (std::size_t i = 2; i < preview.pixels.size(); i += 4)
+            ASSERT_EQ(preview.pixels[i], float(height));
+        std::cout << "upper cut budget=" << budget << " draws=" << draws << " triangles=" << indices / 3 << '\n';
+    }
+
+    // Equal meshes batch by page. Check two independently transformed
+    // placements while the camera crosses the boundary between them.
+    auto repeat = [](auto& scene) {
+        auto copy = scene.sections.front();
+        copy.id = 2;
+        test::set_translation(copy, {16, 0, 0});
+        copy.bounds = test::bounds(copy);
+        scene.bounds.max.x = copy.bounds.max.x;
+        scene.sections.push_back(copy);
+    };
+    repeat(world);
+    repeat(cpu);
+    reference.set_capture_world(cpu, {&control, 1});
+    viewer.set_interactive_world(world, frame);
+    viewer.draw(camera, frame);
+    ASSERT_NO_FATAL_FAILURE(settle_pages(viewer, camera, frame));
+    for (float x : {4.F, 8.F, 12.F}) {
+        camera.position.x = x;
+        for (unsigned budget : {1U, 32768U}) {
+            frame.mesh_page_budget_kib = budget;
+            viewer.camera_moved();
+            reference.camera_moved();
+            viewer.draw(camera, frame);
+            reference.draw(camera, control);
+            ASSERT_TRUE(viewer.frame_plan().effective.gpu_geometry);
+            EXPECT_EQ(viewer.capture_linear(Output::Depth).pixels, reference.capture_linear(Output::Depth).pixels);
+            auto const hits = viewer.capture_source_hits();
+            ASSERT_EQ(hits.size(), w * h);
+            for (unsigned i = 0; i < hits.size(); ++i) {
+                ASSERT_EQ(hits[i].entity, i % w < w - unsigned(x * 32) ? 1U : 2U);
+                ASSERT_EQ(hits[i].triangle, ~0U);
+            }
         }
     }
 }

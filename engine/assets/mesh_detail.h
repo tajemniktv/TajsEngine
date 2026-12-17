@@ -33,6 +33,11 @@ struct ClusteredMesh {
     std::vector<MeshCluster>         clusters;
     // Same corner order and bit-identical positions, only for opaque coverage.
     std::shared_ptr<std::vector<unsigned> const> position_indices{};
+    // A placement's first page carries the coarser commands for its complete
+    // forest. Local roots reference that suffix by index, regardless of LOD.
+    unsigned page_parent = ~0U;
+    unsigned forest_pages = 0;
+    unsigned ancestor_count = 0;
 };
 
 // Indexed replacement forest, leaves first. Siblings form a contiguous

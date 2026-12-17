@@ -168,6 +168,17 @@ TEST(RendererMeshLod, PartitionPreservesCrossPageForest) {
     auto const result = assets::partition_virtual_geometry(source, cooked, 32);
     ASSERT_GT(result.pages.size(), 1U);
     ASSERT_GT(result.ancestors.size(), 1U);
+    auto const& first = result.pages.front();
+    for (auto level : {std::uint8_t{0}, first.fallback_level()}) {
+        auto mesh = assets::compact_mesh_page(result, 0, level);
+        EXPECT_EQ(assets::mesh_geometry_bytes(*mesh), first.bytes(level));
+        for (auto const& vertex : mesh->vertices) {
+            auto const p = vertex.position;
+            ASSERT_TRUE(p.x >= mesh->min.x && p.x <= mesh->max.x && p.y >= mesh->min.y && p.y <= mesh->max.y && p.z >= mesh->min.z &&
+                        p.z <= mesh->max.z);
+        }
+    }
+
     // Identify each original group by its complete oriented triangle stream.
     // Check the edge to its parent independently of either local numbering.
     using Indices = std::vector<unsigned>;

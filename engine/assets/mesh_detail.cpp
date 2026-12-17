@@ -592,6 +592,23 @@ MeshPageHierarchy partition_virtual_geometry(std::shared_ptr<MeshAsset const> co
             }
         }
     }
+    // Only one physical row per placement owns the upper ranges. Keep page
+    // demand bounds local. Indirect commands use each ancestor's own bounds.
+    if (!result.ancestors.empty()) {
+        auto& first = pages.at(0);
+        first.ancestor_indices = static_cast<unsigned>(result.ancestor_indices.size());
+        auto extra = [&](std::span<unsigned const> local_indices, unsigned marker) {
+            for (auto v : local_indices)
+                seen.at(v) = marker;
+            unsigned count = 0;
+            for (auto v : result.ancestor_indices)
+                count += std::exchange(seen.at(v), marker) != marker;
+            return count;
+        };
+        first.fine_extra_vertices = extra(std::span(result.fine_indices).first(first.bounds.index_count), ~1U);
+        if (first.fallback_level())
+            first.pinned_extra_vertices = extra(first.reductions.back().indices, ~2U);
+    }
     return result;
 }
 
@@ -677,10 +694,14 @@ std::shared_ptr<MeshAsset const> compact_mesh_page(MeshPageHierarchy const& hier
     auto const  indices = level ? std::span(page.reductions.at(level - 1).indices)
                                 : std::span(hierarchy.fine_indices).subspan(page.bounds.first_index, page.bounds.index_count);
     auto        mesh = derived_mesh(*hierarchy.source);
-    mesh->min = page.bounds.min;
-    mesh->max = page.bounds.max;
-    auto const count = level ? page.reductions.at(level - 1).vertex_count : page.bounds.vertex_count;
-    mesh->indices.reserve(indices.size());
+    // Page demand stays local. The physical mesh also encloses any
+    // replacement ranges spanning its siblings.
+    mesh->min = page.ancestor_indices ? hierarchy.source->min : page.bounds.min;
+    mesh->max = page.ancestor_indices ? hierarchy.source->max : page.bounds.max;
+    auto const count = level ? page.reductions.at(level - 1).vertex_count + page.pinned_extra_vertices
+                             : page.bounds.vertex_count + page.fine_extra_vertices;
+    auto const total = indices.size() + page.ancestor_indices;
+    mesh->indices.reserve(total);
     mesh->vertices.reserve(count);
     // One scratch allocation proportional to this page. Index by source
     // vertex ID, preserving first use, duplicate positions and UV seams.
@@ -688,11 +709,11 @@ std::shared_ptr<MeshAsset const> compact_mesh_page(MeshPageHierarchy const& hier
         unsigned source = ~0U;
         unsigned local = 0;
     };
-    if (count > indices.size())
+    if (count > total)
         throw std::invalid_argument("Mesh page vertex count exceeds its index count.");
     auto const        capacity = std::bit_ceil(std::max<std::size_t>(2, 2ULL * count));
     std::vector<Slot> remap(capacity);
-    for (auto index : indices) {
+    auto              append = [&](unsigned index) {
         if (index >= hierarchy.source->vertices.size())
             throw std::invalid_argument("Mesh page vertex index exceeds its source.");
         // Multiplicative hashing uses high bits so regular grid strides
@@ -708,7 +729,12 @@ std::shared_ptr<MeshAsset const> compact_mesh_page(MeshPageHierarchy const& hier
             mesh->vertices.push_back(hierarchy.source->vertices[index]);
         }
         mesh->indices.push_back(entry.local);
-    }
+    };
+    for (auto index : indices)
+        append(index);
+    if (page.ancestor_indices)
+        for (auto index : hierarchy.ancestor_indices)
+            append(index);
     if (mesh->vertices.size() != count)
         throw std::invalid_argument("Mesh page vertex count differs from its payload.");
     return mesh;

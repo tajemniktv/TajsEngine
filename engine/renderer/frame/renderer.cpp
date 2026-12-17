@@ -63,6 +63,38 @@ struct ClusterPreview {
             }
             table[i] = it->second;
         }
+        // Sibling pages are separate instance runs. Seed each upper parent
+        // from the resident page roots before propagating heights upward.
+        for (std::size_t i = 0; i < rows.size(); ++i) {
+            auto const* carrier = rows[i].mesh_clusters.get();
+            if (!carrier || !carrier->forest_pages)
+                continue;
+            auto next = i + 1;
+            while (next < rows.size() && rows[next].mesh_clusters.get() == carrier)
+                ++next;
+            auto const placements = next - i;
+            auto const first = table[i][0] + table[i][1] - carrier->ancestor_count;
+            if (carrier->forest_pages > (rows.size() - i) / placements)
+                throw std::logic_error("Incomplete cluster preview forest.");
+            for (unsigned p = 0; p < carrier->forest_pages; ++p) {
+                auto const  row = i + p * placements;
+                auto const& page = *rows[row].mesh_clusters;
+                if (page.page_parent == ~0U)
+                    continue;
+                auto& height = table.at(first + page.page_parent)[1];
+                for (unsigned j = 0; j < table[row][1] - page.ancestor_count; ++j)
+                    if (page.clusters[j].parent == ~0U)
+                        height = std::max(height, table[table[row][0] + j][1] + 1U);
+            }
+            for (unsigned j = table[i][1] - carrier->ancestor_count; j < table[i][1]; ++j) {
+                auto const parent = carrier->clusters[j].parent;
+                if (parent == ~0U)
+                    continue;
+                auto& height = table[table[i][0] + parent][1];
+                height = std::max(height, table[table[i][0] + j][1] + 1U);
+            }
+            i += placements * carrier->forest_pages - 1;
+        }
     }
 
     Entry lookup(unsigned row, unsigned primitive) const {

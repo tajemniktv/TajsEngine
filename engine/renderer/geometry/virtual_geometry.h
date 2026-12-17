@@ -12,6 +12,8 @@ namespace tajs::renderer {
 // including any coarse terminals forced by missing fine data.
 inline unsigned terminal_indices(assets::ClusteredMesh const* mesh, unsigned full_count) {
     if (mesh) {
+        if (mesh->ancestor_count)
+            full_count = std::min(full_count, mesh->clusters.at(mesh->clusters.size() - mesh->ancestor_count).first_index);
         for (auto const& group : mesh->clusters)
             if (group.parent != ~0U)
                 full_count = std::min(full_count, mesh->clusters.at(group.parent).first_index);

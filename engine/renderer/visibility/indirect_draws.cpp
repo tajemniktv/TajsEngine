@@ -72,6 +72,10 @@ IndirectDrawLayout IndirectDrawLayout::prepare(std::span<CullingBatch> batches, 
         batch.submission_span = 1;
         unsigned first_index = 0;
         for (auto& range : std::span(result.commands).subspan(command, batch.command_count)) {
+            // Parent commands can live in another page. The shader uses the
+            // child's placement offset when fetching the parent bounds.
+            if (range.parent != ~0U && (range.parent >= result.commands.size() || result.commands[range.parent].count != range.count))
+                throw std::invalid_argument("Invalid replacement parent placement range.");
             if (range.first != row || range.source_first != source || range.count != batch.count || range.count > bounds_count - row ||
                 !range.index_count || range.first_index != first_index || range.index_count > batch.index_count - first_index) {
                 throw std::invalid_argument("Invalid mesh range in a visibility batch.");
@@ -210,7 +214,7 @@ std::vector<unsigned> IndirectDrawLayout::counts(std::span<std::byte const> data
                 next = offset + 1;
                 continue;
             }
-            bool const pair = block.command_count == 2 && ranges.front().parent == block.first_command + 1;
+            bool const pair = block.command_count == 2 && ranges.front().parent == block.first_command + 1 && ranges.back().parent == ~0U;
             auto const local = draw.StartIndexLocation - ranges.front().index_base;
             if (identity && read<unsigned>(data, address) != local / 3U)
                 throw std::runtime_error("Indirect visibility draw lost its first primitive.");

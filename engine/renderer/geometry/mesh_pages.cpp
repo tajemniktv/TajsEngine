@@ -66,13 +66,35 @@ std::shared_ptr<MeshPageDraw> cook_page(assets::MeshPageHierarchy const& hierarc
     draw->mesh = assets::compact_mesh_page(hierarchy, group, level);
     std::vector<unsigned> order;
     auto const&           groups = hierarchy.pages[group].groups;
-    if (!groups.empty() && !level) {
-        auto const&             b = hierarchy.pages[group].bounds;
-        auto const              faces = std::span(hierarchy.source_triangles).subspan(b.first_index / 3, b.index_count / 3);
-        assets::VirtualGeometry page{draw->mesh, groups, {faces.begin(), faces.end()}};
-        auto                    selection = resident_geometry(page, scale, 1.F);
-        draw->clusters = std::make_shared<assets::ClusteredMesh const>(std::move(selection.draws));
-        draw->source_triangles = std::make_shared<std::vector<unsigned> const>(std::move(selection.source_triangles));
+    if (!groups.empty()) {
+        auto const&           local = hierarchy.pages[group];
+        assets::ClusteredMesh commands;
+        if (level) {
+            // The pinned reduction is exactly the page root. Its children are absent.
+            commands.mesh = draw->mesh;
+            auto const& root = groups.back();
+            commands.clusters.push_back({root.min, root.max, 0, root.index_count});
+        } else {
+            auto const&             b = hierarchy.pages[group].bounds;
+            auto const              faces = std::span(hierarchy.source_triangles).subspan(b.first_index / 3, b.index_count / 3);
+            assets::VirtualGeometry page{draw->mesh, groups, {faces.begin(), faces.end()}};
+            auto                    selection = resident_geometry(page, scale, 1.F);
+            commands = std::move(selection.draws);
+            selection.source_triangles.resize(draw->mesh->indices.size() / 3, ~0U);
+            draw->source_triangles = std::make_shared<std::vector<unsigned> const>(std::move(selection.source_triangles));
+        }
+        commands.page_parent = local.parent;
+        if (local.ancestor_indices) {
+            commands.forest_pages = static_cast<unsigned>(hierarchy.pages.size());
+            commands.ancestor_count = static_cast<unsigned>(hierarchy.ancestors.size());
+            auto const base = static_cast<unsigned>(commands.clusters.size());
+            auto const first = static_cast<unsigned>(draw->mesh->indices.size() - local.ancestor_indices);
+            for (auto const& a : hierarchy.ancestors) {
+                auto const parent = a.parent == ~0U ? ~0U : base + a.parent;
+                commands.clusters.push_back({a.min, a.max, first + a.first_index, a.index_count, 0, parent, a.error_m * scale});
+            }
+        }
+        draw->clusters = std::make_shared<assets::ClusteredMesh const>(std::move(commands));
         return draw;
     }
     if (clustered && assets::static_mesh_candidate(*draw->mesh)) {
@@ -241,7 +263,7 @@ void MeshPageCache::publish(Entry& entry, RenderResources& resources, bool clust
         }
         if (current) {
             committed += bytes;
-            if (reproject && !level && current->clusters) {
+            if (reproject && current->clusters && (!level || current->clusters->ancestor_count)) {
                 // In-flight draws keep the old thresholds. Only the command
                 // metadata depends on the lens, transform and pixel target.
                 auto        draw = std::make_shared<MeshPageDraw>(*current);
@@ -249,8 +271,11 @@ void MeshPageCache::publish(Entry& entry, RenderResources& resources, bool clust
                 auto const& groups = hierarchy.pages.at(group).groups;
                 for (std::size_t i = 0; i < metadata->clusters.size(); ++i) {
                     auto& cluster = metadata->clusters[i];
-                    if (cluster.refine_below_w > 0.F)
-                        cluster.refine_below_w = groups.at(i).error_m * entry.projection_scale;
+                    if (cluster.refine_below_w > 0.F) {
+                        auto const  first = metadata->clusters.size() - metadata->ancestor_count;
+                        auto const& g = i < first ? groups.at(i) : hierarchy.ancestors.at(i - first);
+                        cluster.refine_below_w = g.error_m * entry.projection_scale;
+                    }
                 }
                 draw->clusters = std::move(metadata);
                 return draw;

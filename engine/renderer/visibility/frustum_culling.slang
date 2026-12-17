@@ -299,7 +299,8 @@ void CullInstances(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
         {
             const Block block = blocks[index];
             const Command command = commands[block.first_command];
-            const bool pass = visible(bounds[command.first], group.y);
+            // A single pinned range can still have a parent in another page.
+            const bool pass = selected_group(command, 0u, group.y) && visible(bounds[command.first], group.y);
             if (pass)
             {
                 emit_draw(base, block.first_argument, command.index_count, 1u, command, command.source_first);
@@ -341,7 +342,7 @@ void CullInstances(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
         {
             const uint row = chunk + lane;
             const Command cmd = commands[block.first_command + min(row, block.row_count - 1u)];
-            const bool pass = row < block.row_count && visible(bounds[cmd.first], group.y);
+            const bool pass = row < block.row_count && selected_group(cmd, 0u, group.y) && visible(bounds[cmd.first], group.y);
             const uint2 bits = group_mask(pass, lane);
             compare_prediction(block, work, chunk, block.row_count, bits, lane);
             if (pass)
@@ -358,7 +359,11 @@ void CullInstances(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
     // A leaf and its sole replacement are mutually exclusive. Process one
     // placement per lane and merge adjacent winners of the same range.
     // Keep alternating winners and holes in original source order.
-    if (block.command_count == 2u && commands[block.first_command].parent == block.first_command + 1u)
+    bool pair = false;
+    if (block.command_count == 2u)
+        pair = commands[block.first_command].parent == block.first_command + 1u &&
+               commands[block.first_command + 1u].parent == 0xffffffffu;
+    if (pair)
     {
         const Command exact = commands[block.first_command];
         const Command coarse = commands[block.first_command + 1u];

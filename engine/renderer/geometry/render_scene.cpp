@@ -110,12 +110,40 @@ void visibility_commands(std::span<SceneInstance const> sections, std::span<Cull
     std::size_t           extra_rows = std::min(row_limit - sections.size(), 16U * 1024U * 1024U / extra_bytes);
     bounds.reserve(sections.size());
     commands.reserve(batches.size());
+    unsigned ancestor_base = 0, forest_end = 0;
     for (auto& batch : batches) {
         batch.first_command = static_cast<unsigned>(commands.size());
         auto const  rows = sections.subspan(batch.first, batch.count);
         auto const& clustered = rows.front().mesh_clusters;
         auto const  count = clustered ? clustered->clusters.size() : 0U;
-        if (count < 2 || count - 1 > extra_rows / batch.count) {
+        // An upper cut is atomic across all page rows of one placement.
+        // Preflight the complete command cost before attaching any parent.
+        // On denial the first row drops its suffix and pages stay independent.
+        bool deny = false;
+        if (clustered && clustered->forest_pages) {
+            auto const n = clustered->forest_pages;
+            // publish_mesh_choices groups equal page meshes into runs, keeping
+            // placement order identical across sibling batches.
+            auto const siblings = batches.subspan(static_cast<std::size_t>(&batch - batches.data()));
+            if (n > siblings.size() || !clustered->ancestor_count || clustered->ancestor_count >= count)
+                throw std::invalid_argument("Incomplete page forest.");
+            std::size_t extra = 0;
+            for (unsigned i = 0; i < n; ++i) {
+                auto const& run = siblings[i];
+                auto const& page = sections[run.first];
+                if (run.count != batch.count || page.mesh_page != i + 1 || !page.mesh_clusters || page.mesh_clusters->clusters.empty() ||
+                    (page.mesh_clusters->page_parent != ~0U && page.mesh_clusters->page_parent >= clustered->ancestor_count))
+                    throw std::invalid_argument("Incompatible page forest runs.");
+                extra += page.mesh_clusters->clusters.size() - 1;
+            }
+            deny = extra > extra_rows / batch.count;
+            if (!deny) {
+                ancestor_base = batch.first_command + static_cast<unsigned>(count) - clustered->ancestor_count;
+                forest_end = batch.first + n * batch.count;
+            }
+        }
+        bool const linked = batch.first < forest_end;
+        if (deny || (!linked && count < 2) || count - 1 > extra_rows / batch.count) {
             // The terminal prefix is a complete cut even when the per-view
             // command budget cannot admit every replacement candidate.
             batch.index_count = terminal_indices(clustered.get(), batch.index_count);
@@ -139,6 +167,9 @@ void visibility_commands(std::span<SceneInstance const> sections, std::span<Cull
                 if (cluster.parent >= count || batch.first_command + cluster.parent < commands.size())
                     throw std::invalid_argument("Invalid replacement group parent.");
                 commands.back().parent = batch.first_command + cluster.parent;
+            } else if (linked && clustered->page_parent != ~0U &&
+                       commands.size() - batch.first_command <= count - clustered->ancestor_count) {
+                commands.back().parent = ancestor_base + clustered->page_parent;
             }
             commands.back().refine_below_w = cluster.refine_below_w;
             local_box.min = cluster.min;

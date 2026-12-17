@@ -15,6 +15,8 @@ struct MeshPage {
     // addresses MeshPageHierarchy::ancestors.
     std::vector<GeometryGroup> groups;
     unsigned                   parent = ~0U;
+    // Extra payload on the first page, after sharing vertices with each cut.
+    unsigned ancestor_indices = 0, fine_extra_vertices = 0, pinned_extra_vertices = 0;
     // Level zero is the exact partition. Each reduction is derived directly
     // from it and shares its locked boundary. The last level is always pinned.
     std::vector<MeshPageReduction> reductions;
@@ -23,10 +25,12 @@ struct MeshPage {
     [[nodiscard]] float error(unsigned level) const { return level ? reductions.at(level - 1).error_m : 0.F; }
     [[nodiscard]] std::size_t bytes(unsigned level) const {
         if (!level) {
-            return bounds.vertex_count * sizeof(MeshVertex) + bounds.index_count * sizeof(unsigned);
+            return (bounds.vertex_count + fine_extra_vertices) * sizeof(MeshVertex) +
+                   (bounds.index_count + ancestor_indices) * sizeof(unsigned);
         }
         auto const& reduced = reductions.at(level - 1);
-        return reduced.vertex_count * sizeof(MeshVertex) + reduced.indices.size() * sizeof(unsigned);
+        return (reduced.vertex_count + pinned_extra_vertices) * sizeof(MeshVertex) +
+               (reduced.indices.size() + ancestor_indices) * sizeof(unsigned);
     }
 };
 
