@@ -69,6 +69,7 @@ public:
     bool take_key(unsigned key);
     bool take_redraw();
     [[nodiscard]] bool down(int key) const;
+    [[nodiscard]] bool mouse_look_active() const { return looking_; }
     POINT take_mouse_delta();
     std::vector<PointerEvent> take_pointer_events();
     [[nodiscard]] SIZE viewport_size() const;

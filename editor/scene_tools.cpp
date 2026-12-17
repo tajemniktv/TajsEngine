@@ -399,6 +399,22 @@ scene::EntityId pick_surfaces(scene::RenderWorldSnapshot const& world, scene::Ca
 }
 } // namespace
 
+void orbit_camera(scene::Camera& camera, XMFLOAT3 pivot, float yaw, float pitch) {
+    // Preserve the pivot's view-space coordinates even for off-centre picks.
+    auto const center = XMLoadFloat3(&pivot);
+    auto const offset = XMVector3TransformNormal(XMLoadFloat3(&camera.position) - center, camera.view());
+    camera.turn(yaw, pitch);
+    XMStoreFloat3(&camera.position, center + XMVector3TransformNormal(offset, XMMatrixTranspose(camera.view())));
+}
+
+float scroll_camera(scene::Camera& camera, float speed, float vertical, float horizontal, bool adjust_speed) {
+    auto const steps = vertical + horizontal;
+    if (adjust_speed)
+        return std::clamp(speed * std::exp2(steps * .25F), .001F, 10000.F);
+    camera.move(speed * .125F * steps, 0, 0);
+    return speed;
+}
+
 scene::EntityId pick_object(scene::RenderWorldSnapshot const& world, scene::Camera const& camera, float x, float y, float width,
                             float height, std::optional<unsigned>* primitive, XMFLOAT3* position,
                             scene::EvaluatedStaticMeshSection const* edit_surface, bool select_foliage) {

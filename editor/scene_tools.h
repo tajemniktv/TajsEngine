@@ -28,6 +28,9 @@ std::vector<std::uint8_t> hidden_graph_entities(scene::EntityWorld const& graph,
 ViewportScene viewport_scene(scene::SceneDocument const& authored, std::unordered_set<scene::EntityId> const& hidden,
                              scene::EntityId preview_camera = 0);
 
+void orbit_camera(scene::Camera& camera, DirectX::XMFLOAT3 pivot, float yaw, float pitch);
+float scroll_camera(scene::Camera& camera, float speed, float vertical, float horizontal, bool adjust_speed);
+
 scene::EntityId pick_object(scene::RenderWorldSnapshot const& world, scene::Camera const& camera, float x, float y, float width,
                             float height, std::optional<unsigned>* primitive = nullptr, DirectX::XMFLOAT3* position = nullptr,
                             scene::EvaluatedStaticMeshSection const* edit_surface = nullptr, bool select_foliage = true);

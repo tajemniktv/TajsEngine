@@ -445,6 +445,11 @@ private:
     };
 
     struct LevelRuntime {
+        struct Orbit {
+            ui::Point last;
+            XMFLOAT3  pivot;
+        };
+        std::optional<Orbit>                                  orbit;
         LevelViewport                                         viewport;
         std::uint64_t                                         cadence_epoch = 0;
         LevelTransformGesture                                 gesture;
@@ -751,9 +756,11 @@ private:
 
     void bind_commands(Workspace& workspace, HostId host) {
         workspace.set_capture_pending(static_cast<bool>(viewport_capture_));
-        workspace.set_terrain_input([this, host](ui::InputEvent const& event, ui::Rect bounds) {
+        workspace.set_viewport_input([this, host](ui::InputEvent const& event, ui::Rect bounds) {
             HostScope const scope(context_host_, host);
-            return terrain_pointer(event, bounds);
+            if (!active_level_id())
+                return ui::InputReply::Ignored;
+            return viewport_pointer(event, bounds);
         });
         workspace.set_asset_document_input([this, host](ui::InputEvent const& event) {
             auto const found = document_previews_.find(views_.active(host));
@@ -5214,6 +5221,54 @@ private:
                           }
                       }},
                       false);
+    }
+
+    ui::InputReply viewport_pointer(ui::InputEvent const& event, ui::Rect bounds) {
+        using enum ui::InputReply;
+        using enum ui::InputType;
+        auto&      runtime = level_runtime();
+        auto&      orbit = runtime.orbit;
+        bool const middle = event.button == ui::PointerButton::Middle;
+        if (event.type == PointerCancel || (middle && event.type == PointerUp)) {
+            if (orbit) {
+                orbit.reset();
+                return Release;
+            }
+        }
+        if (!actions_.transition() && !level_view().preview_camera && !runtime.walking && runtime.viewport.available() &&
+            !runtime.viewport.failed() && !runtime.gesture && !runtime.terrain_gesture &&
+            runtime.viewport.frame().output != Output::ShadowMap) {
+            auto camera = level_view().camera;
+            if (event.type == Wheel) {
+                bool const speed = context_window().mouse_look_active();
+                auto const next = scroll_camera(camera, preferences_.camera_speed_mps, event.wheel, event.wheel_horizontal, speed);
+                if (speed) {
+                    preferences_.camera_speed_mps = next;
+                    context_workspace().set_status(std::format(L"Camera speed {:.4g} m/s", next));
+                } else
+                    set_viewport_camera(camera, false);
+                return Handled;
+            }
+            if (orbit && event.type == PointerMove) {
+                auto const last = std::exchange(orbit->last, event.position);
+                orbit_camera(camera, orbit->pivot, (event.position.x - last.x) * .0035F, (last.y - event.position.y) * .0035F);
+                set_viewport_camera(camera, false);
+                return Handled;
+            }
+            if (middle && event.type == PointerDown && !context_window().mouse_look_active()) {
+                XMFLOAT3 pivot{};
+                if (auto const& box = runtime.selection_bounds; box)
+                    XMStoreFloat3(&pivot, (XMLoadFloat3(&box->min) + XMLoadFloat3(&box->max)) * .5F);
+                else if (!pick_object(runtime.viewport.world(), camera, event.position.x - bounds.x, event.position.y - bounds.y,
+                                      bounds.width, bounds.height, nullptr, &pivot))
+                    XMStoreFloat3(&pivot, XMLoadFloat3(&camera.position) + camera.forward() * preferences_.camera_speed_mps);
+                orbit = LevelRuntime::Orbit{event.position, pivot};
+                return Capture;
+            }
+        }
+        if (!level_view().terrain_sculpt)
+            return Ignored;
+        return terrain_pointer(event, bounds);
     }
 
     ui::InputReply terrain_pointer(ui::InputEvent const& event, ui::Rect bounds) {

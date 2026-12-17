@@ -381,7 +381,7 @@ struct Workspace::State {
         ui::Point previous;
         bool      moved = false;
     };
-    std::function<ui::InputReply(ui::InputEvent const&, ui::Rect)> terrain_input;
+    std::function<ui::InputReply(ui::InputEvent const&, ui::Rect)> viewport_input;
 
     std::optional<AssetPreviewDrag>                           asset_preview_drag;
     std::function<AssetPreviewStatus(assets::AssetId)>        preview_lookup;

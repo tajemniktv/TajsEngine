@@ -198,7 +198,7 @@ public:
     static constexpr ui::TextureId asset_document_texture = 2;
     void set_live_asset_preview(LiveAssetPreview preview);
     void set_asset_document_input(std::function<bool(ui::InputEvent const&)> input);
-    void set_terrain_input(std::function<ui::InputReply(ui::InputEvent const&, ui::Rect)> input);
+    void set_viewport_input(std::function<ui::InputReply(ui::InputEvent const&, ui::Rect)> input);
     void set_navigation(scene::NavigationSettings const* settings, std::wstring status, bool preview, bool busy);
     ui::Rect asset_document_preview_rect();
     void resize(float width_dip, float height_dip);

@@ -280,3 +280,28 @@ TEST(EditorViewportPicking, VisibleTerrainOwnerAndCapturedTarget) {
 }
 
 TEST(EditorViewportPicking, ReflectedGizmo) { reflected_gizmo(); }
+
+TEST(EditorViewportPicking, CameraNavigation) {
+    using namespace tajs;
+    using namespace DirectX;
+    scene::Camera camera;
+    camera.position = {0, 0, -6};
+    camera.yaw = camera.pitch = 0;
+    auto speed = editor::scroll_camera(camera, 4, 4, 0, true);
+    EXPECT_FLOAT_EQ(speed, 8);
+    EXPECT_FLOAT_EQ(camera.position.z, -6);
+    EXPECT_FLOAT_EQ(editor::scroll_camera(camera, speed, 0, -4, true), 4);
+    editor::scroll_camera(camera, speed, 1, 0, false);
+    EXPECT_FLOAT_EQ(camera.position.z, -5);
+    editor::scroll_camera(camera, speed, 0, -1, false);
+    EXPECT_FLOAT_EQ(camera.position.z, -6);
+    editor::scroll_camera(camera, speed, 0, .5F, false);
+    editor::scroll_camera(camera, speed, -.5F, 0, false);
+    EXPECT_FLOAT_EQ(camera.position.z, -6);
+    XMFLOAT3 const pivot{2, 1, 0};
+    auto const     initial = XMVector3TransformCoord(XMLoadFloat3(&pivot), camera.view());
+    editor::orbit_camera(camera, pivot, .6F, .25F);
+    EXPECT_NE(camera.position.x, 0);
+    auto const rotated = XMVector3TransformCoord(XMLoadFloat3(&pivot), camera.view());
+    EXPECT_LT(XMVectorGetX(XMVector3Length(XMVectorSubtract(rotated, initial))), 1e-4F);
+}

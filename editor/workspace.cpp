@@ -920,12 +920,12 @@ void Workspace::State::build_viewport(Item& root) {
     auto const  level = tab ? tab->level_state : nullptr;
     bool const  sculpt = level && level->terrain_sculpt;
     auto        image = node("viewport.image", Role::Image, v, L"Live scene viewport");
-    if (sculpt) {
-        image.on_input = [this](Item& item, InputEvent const& event) {
-            if (event.type == InputType::PointerDown && event.button == PointerButton::Left) {
+    if (level) {
+        image.on_input = [this, sculpt](Item& item, InputEvent const& event) {
+            if (sculpt && event.type == InputType::PointerDown && event.button == PointerButton::Left) {
                 flush_edit();
             }
-            auto const reply = terrain_input ? terrain_input(event, item.bounds) : InputReply::Ignored;
+            auto const reply = viewport_input ? viewport_input(event, item.bounds) : InputReply::Ignored;
             if (event.type == InputType::PointerDown && event.control && reply == InputReply::Handled) {
                 request();
             }
@@ -1142,8 +1142,8 @@ void Workspace::State::build_viewport(Item& root) {
                             auto const choose = [this, level](bool terrain, bool navigation) {
                                 level->terrain_sculpt = terrain;
                                 level->navigation_tools = navigation;
-                                if (terrain_input) {
-                                    terrain_input({.type = InputType::PointerLeave}, {});
+                                if (viewport_input) {
+                                    viewport_input({.type = InputType::PointerLeave}, {});
                                 }
                                 request();
                             };
@@ -1815,6 +1815,9 @@ void Workspace::State::update_terrain_hover_modifiers(InputEvent const& event) {
 bool Workspace::input(InputEvent const& event) {
     auto& s = *state_;
     s.arrange_workspace();
+    // Mouse look hides the cursor, which can pass over viewport overlays.
+    if (event.type == InputType::Wheel && s.window.mouse_look_active() && viewport_input_allowed() && s.viewport_input)
+        return s.viewport_input(event, viewport_rect()) != InputReply::Ignored;
     if (event.type == InputType::KeyDown && event.key == VK_ESCAPE && s.tree.captured()) {
         return s.tree.dispatch(event);
     }
@@ -1915,8 +1918,8 @@ void Workspace::poll() {
 
 void Workspace::set_command_sink(WorkspaceCommandSink sink) { state_->command_sink = std::move(sink); }
 
-void Workspace::set_terrain_input(std::function<ui::InputReply(ui::InputEvent const&, ui::Rect)> input) {
-    state_->terrain_input = std::move(input);
+void Workspace::set_viewport_input(std::function<ui::InputReply(ui::InputEvent const&, ui::Rect)> input) {
+    state_->viewport_input = std::move(input);
 }
 
 void Workspace::command(Event event) {

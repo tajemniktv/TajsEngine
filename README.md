@@ -34,7 +34,9 @@ Copy the project first if you plan to save changes.
 ```
 
 1. Select an object in the Outliner and press **F** to frame it.
-2. Hold the right mouse button to look around. Move with **WASD** and **Q/E**.
+2. Hold the right mouse button to look around and scroll while holding it to adjust fly speed.
+   Move with **WASD** and **Q/E**. Scroll up or right to dolly forward, down or left to dolly back.
+   Middle-drag to orbit the selection or, with nothing selected, the surface under the pointer.
 3. Edit the transform in Details or drag a viewport handle. Distances default to
    meters. You can also enter values such as `12 mm` or `1.5 km`.
 4. Open Content with **Ctrl+Space** to browse assets. Open a material to edit it.

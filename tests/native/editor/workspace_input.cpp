@@ -30,7 +30,7 @@ TEST(EditorInputDesktop, SculptHoverReceivesModifierChangesWithoutPointerMotion)
         1);
     workspace.resize(1280.F, 720.F);
     std::vector<ui::InputEvent> moves;
-    workspace.set_terrain_input([&](ui::InputEvent const& event, ui::Rect) {
+    workspace.set_viewport_input([&](ui::InputEvent const& event, ui::Rect) {
         if (event.type == ui::InputType::PointerMove) {
             moves.push_back(event);
         }
@@ -779,4 +779,43 @@ TEST(EditorInputDesktop, CompactSettingsKeepTheLastRenderAndDiagnosticsFieldsRea
         EXPECT_EQ(workspace.diagnostics_visible(), panel == editor::DockPanel::Diagnostics);
         EXPECT_EQ(workspace.layout_preferences(), layout);
     }
+}
+
+TEST(EditorInputDesktop, ViewportRoutesBothWheelsAndMiddleDrag) {
+    using namespace tajs;
+    platform::Window  window(nullptr);
+    editor::Workspace workspace(window);
+    auto              level = std::make_shared<editor::SceneDocumentViewState>();
+    workspace.set_document_tabs({{.view = 1,
+                                  .document = {scene::DocumentKind::Scene, assets::new_asset_id()},
+                                  .title = L"Scene",
+                                  .dirty = false,
+                                  .level_state = level}},
+                                1);
+    workspace.resize(1280.F, 720.F);
+    auto const      r = workspace.viewport_rect();
+    ui::Point const point{r.x + r.width * .5F, r.y + r.height * .5F};
+    float           steps = 0;
+    bool            dragged = false;
+    workspace.set_viewport_input([&](ui::InputEvent const& event, ui::Rect) {
+        using enum ui::InputType;
+        if (event.type == Wheel)
+            steps += event.wheel + event.wheel_horizontal;
+        if (event.type == PointerDown && event.button == ui::PointerButton::Middle)
+            return ui::InputReply::Capture;
+        if (event.type == PointerMove && event.position.x == 1)
+            dragged = true;
+        if (event.type == PointerUp)
+            return ui::InputReply::Release;
+        return ui::InputReply::Handled;
+    });
+    workspace.input({.type = ui::InputType::Wheel, .position = point, .wheel = 1});
+    workspace.input({.type = ui::InputType::Wheel, .position = point, .wheel_horizontal = .5F});
+    EXPECT_FLOAT_EQ(steps, 1.5F);
+    workspace.input({.type = ui::InputType::PointerDown, .position = point, .button = ui::PointerButton::Middle});
+    ASSERT_TRUE(workspace.input_captured());
+    workspace.input({.type = ui::InputType::PointerMove, .position = {1, 1}});
+    EXPECT_TRUE(dragged);
+    workspace.input({.type = ui::InputType::PointerUp, .position = {1, 1}, .button = ui::PointerButton::Middle});
+    EXPECT_FALSE(workspace.input_captured());
 }
