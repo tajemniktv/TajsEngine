@@ -1335,6 +1335,52 @@ TEST(RendererVisibilityPipelineGpu, PageResidencyPreviewMatchesPublishedBacking)
     }
 }
 
+TEST(RendererVisibilityPipelineGpu, SparseAnimationMatchesFullMaterialPublication) {
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    Renderer         view(device, test::shader_assets()), control(device, test::shader_assets());
+    view.resize(256, 256);
+    control.resize(256, 256);
+    auto world = scene::geometry_fixture("geo-grid", 256);
+    world.animation_layout = std::make_shared<scene::AnimationLayout const>(scene::AnimationLayout{{17, 18, 238}});
+    auto frame = geometry_fixture_options(Output::Roughness);
+    frame.gpu_geometry = frame.mesh_cluster_culling = frame.gpu_frustum_culling = true;
+    for (auto i : world.animation_layout->dynamic_sections) {
+        world.sections[i].material.specular_glossiness = true;
+        world.sections[i].material.glossiness = .25F;
+    }
+    view.set_interactive_world(world, frame);
+    view.draw(world.camera, frame);
+    auto const initial = view.capture_linear(frame.output);
+    for (unsigned pose = 0; pose < 4; ++pose) {
+        for (auto i : world.animation_layout->dynamic_sections) {
+            auto& row = world.sections[i];
+            row.transform._43 = pose % 2 ? .15F : 0.F;
+            row.bounds = test::bounds(row);
+            row.material.glossiness = pose % 2 ? .75F : .25F;
+        }
+        auto const stats = view.set_interactive_world(world, frame);
+        EXPECT_EQ(stats.instance_bytes, pose ? 3U * sizeof(InstanceData) : 0U);
+        EXPECT_EQ(stats.mesh_uploads, 0U);
+        EXPECT_EQ(stats.texture_uploads, 0U);
+        view.draw(world.camera, frame);
+        auto full = world;
+        full.animation_layout.reset();
+        control.set_capture_world(std::move(full), {&frame, 1});
+        control.draw(world.camera, frame);
+        auto const actual = view.capture_linear(frame.output);
+        EXPECT_EQ(actual.pixels, control.capture_linear(frame.output).pixels);
+        EXPECT_EQ(view.capture_source_hits(), control.capture_source_hits());
+        EXPECT_EQ(actual.pixels == initial.pixels, pose % 2 == 0);
+        auto const ids = view.capture_surface_ids();
+        for (auto i : world.animation_layout->dynamic_sections) {
+            auto const it = std::ranges::find(ids.pixels, world.sections[i].id);
+            ASSERT_NE(it, ids.pixels.end());
+            EXPECT_NEAR(actual.pixels[4 * (it - ids.pixels.begin())], pose % 2 ? .25F : .75F, .001F);
+        }
+    }
+}
+
 TEST(RendererVisibilityPipelineGpu, PagedMaterialAndTopologyEdits) {
     using namespace renderer;
     graphics::Device device(test::validation());

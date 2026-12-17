@@ -257,11 +257,12 @@ void run(bool present) {
         SCOPED_TRACE(i);
         if (window)
             require(window->poll(), "The benchmark window closed.");
-        bool const measured = i >= first;
-        auto const index = changing && i >= 2 ? (measured ? i - first : i - 2U) % period : 0U;
-        auto const prior = device.last_submission();
-        auto const cut = diagnostics::recorder().publication_cut();
-        auto const begin = now();
+        bool const                 measured = i >= first;
+        auto const                 index = changing && i >= 2 ? (measured ? i - first : i - 2U) % period : 0U;
+        auto const                 prior = device.last_submission();
+        auto const                 cut = diagnostics::recorder().publication_cut();
+        renderer::SceneUploadStats publication{};
+        auto const                 begin = now();
         if (fixture) {
             if (changing && i >= 2) {
                 pose(*fixture, index);
@@ -272,13 +273,14 @@ void run(bool present) {
                     fixture->world.camera.position.x = travel[(index % period) / 2];
                     fixture->world.camera.yaw = 0;
                 }
-                if (request.name != "shadow-moving" && !scene::animated_geometry_fixture(fixture->name))
+                if (request.name != "shadow-moving" && fixture->name != "geo-grid-motion" &&
+                    !scene::animated_geometry_fixture(fixture->name))
                     viewer->camera_moved();
             }
             if (!i && request.geometry != "fixture" && (request.name == "streaming" || relief_route))
                 viewer->set_capture_world(fixture->world, std::span(&fixture->frame, 1));
             else if (!i || (changing && i >= 2 && request.name != "streaming" && !relief_route))
-                viewer->set_interactive_world(fixture->world, fixture->frame);
+                publication = viewer->set_interactive_world(fixture->world, fixture->frame);
             viewer->prepare(fixture->world.camera, fixture->frame);
         }
         auto const prepared = now();
@@ -352,6 +354,14 @@ void run(bool present) {
             auto& decisions = report["settings"];
             if (i == 0 || report["frames"].back().at("settings_id") != frame->render_settings_identity) {
                 decisions.push_back(settings(*frame));
+            }
+            if (fixture->name == "geo-grid-motion") {
+                row["counters"]["grid_instance_bytes"] = publication.instance_bytes;
+                if (measured) {
+                    require(publication.instance_bytes == 3 * sizeof(renderer::InstanceData),
+                            "Sparse grid must upload exactly three rows.");
+                    require(!publication.mesh_uploads && !publication.texture_uploads, "Unexpected static grid resource upload.");
+                }
             }
             row["counters"]["authored_sections"] = fixture->world.sections.size();
             row["counters"]["detail_page_patch"] = unsigned(pages.preparation.page_patch);

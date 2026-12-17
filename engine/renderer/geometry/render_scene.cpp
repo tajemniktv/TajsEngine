@@ -1491,12 +1491,22 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     stats.texture_uploads = reuse ? 0U : textures.uploads;
     std::vector<InstanceData>        new_data;
     std::vector<GpuAdvancedMaterial> new_advanced;
+    // Stage edits separately until all fallible publication work succeeds.
+    // Ray preparation reads a contiguous instance table. Material patches
+    // have no such consumer and can stay compact for either path.
+    bool const compact_data = stable_rows && !ray_queries;
+    bool const compact_advanced = stable_rows && advanced_material_buffer_;
     if (stable_rows) {
-        new_data = instance_data_;
-        new_advanced = advanced_materials_;
-        for (auto const i : refreshed) {
-            new_data[i] = gpu_instance(sections[i], textures, i);
-            new_advanced[i] = gpu_advanced_material(sections[i], textures);
+        if (!compact_data)
+            new_data = instance_data_;
+        if (!compact_advanced)
+            new_advanced = advanced_materials_;
+        new_data.resize(compact_data ? refreshed.size() : sections.size());
+        new_advanced.resize(compact_advanced ? refreshed.size() : sections.size());
+        for (std::size_t n = 0; n < refreshed.size(); ++n) {
+            auto const i = refreshed[n];
+            new_data[compact_data ? n : i] = gpu_instance(sections[i], textures, i);
+            new_advanced[compact_advanced ? n : i] = gpu_advanced_material(sections[i], textures);
         }
     } else if (generated) {
         new_data.assign(sections.size(), generated->prototype);
@@ -1510,7 +1520,15 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
         }
     }
     auto const advanced_bytes = std::as_bytes(std::span(new_advanced));
-    bool const advanced_changed = !rows_equal(advanced_materials_, new_advanced, [](auto const& a, auto const& b) {
+    auto const staged_equal = [&](auto const& before, auto const& staged, bool compact, auto same) {
+        if (!compact)
+            return rows_equal(before, staged, same);
+        for (std::size_t n = 0; n < refreshed.size(); ++n)
+            if (!same(before[refreshed[n]], staged[n]))
+                return false;
+        return true;
+    };
+    bool const advanced_changed = !staged_equal(advanced_materials_, new_advanced, compact_advanced, [](auto const& a, auto const& b) {
         return std::memcmp(&a, &b, sizeof(GpuAdvancedMaterial)) == 0;
     });
     bool const surfaces_changed = !rows_equal(instances_, sections, same_surface);
@@ -1520,7 +1538,8 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
                a.material.medium_outside_spectrum == b.material.medium_outside_spectrum &&
                a.material.medium_outside_density == b.material.medium_outside_density;
     });
-    bool const materials_changed = medium_changed || advanced_changed || !rows_equal(instance_data_, new_data, same_gpu_material) ||
+    bool const materials_changed = medium_changed || advanced_changed ||
+                                   !staged_equal(instance_data_, new_data, compact_data, same_gpu_material) ||
                                    (!reuse && material_textures_.changed(textures));
     bool const temporal_changed = surfaces_changed || materials_changed || lights_changed || environment_changed || caster_flags_changed;
 
@@ -1544,10 +1563,11 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     if (!replace_instances && !generated) {
         auto const count = stable_rows ? refreshed.size() : instance_data_.size();
         for (std::size_t i = 0; i < count; ++i) {
-            auto const row = stable_rows ? refreshed[i] : i;
-            if (same_instance_data(instance_data_[row], new_data[row]))
+            auto const  row = stable_rows ? refreshed[i] : i;
+            auto const& staged = new_data[compact_data ? i : row];
+            if (same_instance_data(instance_data_[row], staged))
                 continue;
-            dirty_data.push_back(new_data[row]);
+            dirty_data.push_back(staged);
             if (updates.empty() || updates.back().first + updates.back().count != row)
                 updates.push_back({row, 0});
             ++updates.back().count;
@@ -1563,20 +1583,21 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     }
     // Keep an unchanged-size material SRV resident. Stage only changed rows,
     // alongside the transform ranges in the same direct queue submission.
-    bool const                       patch_advanced = advanced_changed && !replace_instances && !generated && advanced_material_buffer_ &&
-                                                      advanced_materials_.size() == new_advanced.size();
+    bool const patch_advanced =
+        advanced_changed && !replace_instances && !generated && advanced_material_buffer_ && advanced_materials_.size() == sections.size();
     std::vector<InstanceUpdate>      material_updates;
     std::vector<GpuAdvancedMaterial> dirty_materials;
     if (patch_advanced) {
         auto const count = stable_rows ? refreshed.size() : new_advanced.size();
         for (std::size_t row = 0; row < count; ++row) {
-            auto const i = stable_rows ? refreshed[row] : row;
-            if (std::memcmp(&new_advanced[i], &advanced_materials_[i], sizeof(GpuAdvancedMaterial)) == 0)
+            auto const  i = stable_rows ? refreshed[row] : row;
+            auto const& staged = new_advanced[compact_advanced ? row : i];
+            if (std::memcmp(&staged, &advanced_materials_[i], sizeof(GpuAdvancedMaterial)) == 0)
                 continue;
             if (material_updates.empty() || material_updates.back().first + material_updates.back().count != i)
                 material_updates.push_back({i, 0});
             ++material_updates.back().count;
-            dirty_materials.push_back(new_advanced[i]);
+            dirty_materials.push_back(staged);
         }
     }
     auto const material_bytes = std::as_bytes(std::span(dirty_materials));
@@ -1885,8 +1906,16 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
         particle_surfaces_ = std::move(surfaces);
     particles_ = std::move(generated);
     particle_status_ = particle_status;
-    instance_data_ = std::move(new_data);
-    advanced_materials_ = std::move(new_advanced);
+    auto const commit_rows = [&](auto& resident, auto& staged, bool compact) {
+        if (!compact) {
+            resident = std::move(staged);
+            return;
+        }
+        for (std::size_t n = 0; n < refreshed.size(); ++n)
+            resident[refreshed[n]] = staged[n];
+    };
+    commit_rows(instance_data_, new_data, compact_data);
+    commit_rows(advanced_materials_, new_advanced, compact_advanced);
     if (ray_publication) {
         rays_.publish(std::move(*ray_publication), std::span(buffers).subspan(ray_buffer_start));
     }

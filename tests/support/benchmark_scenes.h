@@ -260,6 +260,15 @@ inline void pose(Fixture& fixture, unsigned index) {
     }
     auto& world = fixture.world;
     index %= period;
+    if (fixture.name == "geo-grid-motion") {
+        constexpr std::array<float, period> offsets{0, .05F, .1F, .15F, .1F, .05F, 0, -.05F, -.1F, -.15F, -.1F, -.05F};
+        for (auto i : world.animation_layout->dynamic_sections) {
+            auto& row = world.sections.at(i);
+            row.transform._43 = offsets[index];
+            row.bounds = test::bounds(row);
+        }
+        return;
+    }
     if (scene::animated_geometry_fixture(fixture.name)) {
         scene::pose_geometry_fixture(world, (index * scene::geometry_pose_period + period / 2) / period);
         return;
@@ -292,6 +301,8 @@ inline void pose(Fixture& fixture, unsigned index) {
 inline std::string_view geometry_name(std::string_view name) {
     if (name.ends_with("-z"))
         name.remove_suffix(2);
+    if (name == "geo-grid-motion")
+        return "geo-grid-motion";
     if (name == "geo-relief-route" || name == "geo-relief-route-shared" || name == "geo-relief-route-distinct")
         return "geo-relief";
     auto const found = std::ranges::find(scene::geometry_fixture_names, name);
@@ -301,7 +312,13 @@ inline std::string_view geometry_name(std::string_view name) {
 inline Fixture make_fixture(std::string_view name) {
     if (auto const geometry = geometry_name(name); !geometry.empty()) {
         auto const output = name.ends_with("-z") ? renderer::Output::Depth : renderer::Output::SurfaceId;
-        auto       world = scene::geometry_fixture(geometry);
+        bool const grid_motion = geometry == "geo-grid-motion";
+        auto       world = grid_motion ? scene::geometry_fixture("geo-grid", 4096) : scene::geometry_fixture(geometry);
+        if (grid_motion) {
+            world.animation_layout = std::make_shared<scene::AnimationLayout const>(scene::AnimationLayout{{1040, 1041, 3056}});
+            world.bounds.min.z -= .15F;
+            world.bounds.max.z += .15F;
+        }
         // Keep the entire relief route visible and the static rows outside
         // every frustum. Only mesh sharing differs between the two controls.
         if (name.starts_with("geo-relief-route-") && name != "geo-relief-route-z") {
@@ -322,7 +339,7 @@ inline Fixture make_fixture(std::string_view name) {
         return {.world = std::move(world),
                 .frame = renderer::geometry_fixture_options(output),
                 .name = geometry,
-                .changing = name.starts_with("geo-relief-route") || scene::animated_geometry_fixture(geometry)};
+                .changing = grid_motion || name.starts_with("geo-relief-route") || scene::animated_geometry_fixture(geometry)};
     }
     auto const found = std::ranges::find(names, name);
     require(found != names.end(), "Unknown renderer benchmark fixture.");

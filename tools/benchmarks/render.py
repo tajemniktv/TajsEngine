@@ -33,12 +33,12 @@ CONTROLS = {
     "cornell": None, "material": None, "energy": None, "penumbra": None,
     "studio": None, "courtyard": None, "indoor": None, "outdoor": None, "dynamic": "indoor", "streaming": "outdoor",
 }
-GEOMETRY = ("geo-cube", "geo-sphere", "geo-grid", "geo-corridor", "geo-overlap", "geo-mirrored", "geo-masked", "geo-cutout", "geo-seam", "geo-rigid", "geo-morph", "geo-skin", "geo-deform", "geo-relief", "geo-relief-route", "geo-relief-route-shared", "geo-relief-route-distinct")
+GEOMETRY = ("geo-cube", "geo-sphere", "geo-grid", "geo-grid-motion", "geo-corridor", "geo-overlap", "geo-mirrored", "geo-masked", "geo-cutout", "geo-seam", "geo-rigid", "geo-morph", "geo-skin", "geo-deform", "geo-relief", "geo-relief-route", "geo-relief-route-shared", "geo-relief-route-distinct")
 for geometry in GEOMETRY:
     CONTROLS[geometry + "-z"] = None
     CONTROLS[geometry] = geometry + "-z"
 REFERENCE = {"cornell": (128, 128), "material": (160, 80), "penumbra": (160, 80), "energy": (160, 90)}
-ANIMATED = {base + suffix for base in ("geo-rigid", "geo-morph", "geo-skin", "geo-deform") for suffix in ("", "-z")}
+ANIMATED = {base + suffix for base in ("geo-rigid", "geo-morph", "geo-skin", "geo-deform", "geo-grid-motion") for suffix in ("", "-z")}
 CHANGING = ANIMATED | {n for n in CONTROLS if n.startswith("geo-relief-route")} | { "dynamic", "streaming", "shadow-moving"}
 SHADER_TRIALS = {
     "Add direct specular": ("directional-diffuse", "directional"),
