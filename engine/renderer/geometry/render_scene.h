@@ -92,7 +92,8 @@ public:
               bool nontriangles_only = false, GeometryDrawCounts* recorded_draws = nullptr) const;
     // Draw rows retain source correspondence and are valid until the next publication.
     [[nodiscard]] std::vector<ViewLayerDraw> view_layers(DirectX::XMMATRIX const& camera_view, DirectX::XMMATRIX const* clip) const;
-    void draw_view_layer(ID3D12GraphicsCommandList& list, unsigned row, PrimitivePipelines const& pipelines) const;
+    void draw_view_layer(ID3D12GraphicsCommandList& list, unsigned row, PrimitivePipelines const& pipelines,
+                         DirectX::XMMATRIX const* clip = nullptr) const;
     void draw_shadows(ID3D12GraphicsCommandList& list, unsigned view) const;
     [[nodiscard]] unsigned prepare_shadow_culling(unsigned requested) { return culling_.prepare_shadows(requested); }
     void cull_shadows(ID3D12GraphicsCommandList& list, std::span<CullingVolume const> views, FrameOptions const& options) {
@@ -192,9 +193,12 @@ private:
     bool                                            has_density_fields_ = false;
     bool                                            has_absorption_spectra_ = false;
     using MeshMap = std::unordered_map<assets::MeshAsset const*, std::shared_ptr<RenderMesh>>;
-    MeshMap                                             meshes_;
-    mutable std::array<std::optional<std::uint64_t>, 2> visibility_bytes_{};
-    mutable std::array<bool, 2>                         direct_streams_{};
+    MeshMap meshes_;
+    struct LayerRanges;
+    LayerRanges const* ordered_ranges(std::shared_ptr<assets::MeshAsset const> const& source) const;
+    mutable std::unordered_map<assets::MeshAsset const*, std::shared_ptr<LayerRanges>> layer_ranges_;
+    mutable std::array<std::optional<std::uint64_t>, 2>                                visibility_bytes_{};
+    mutable std::array<bool, 2>                                                        direct_streams_{};
     [[nodiscard]] std::shared_ptr<RenderVisibilityGeometry const>
     bind_geometry_streams(std::span<std::shared_ptr<assets::MeshAsset const> const> sources, VisibilityUpload& upload);
     bool     visibility_layers_ = false;

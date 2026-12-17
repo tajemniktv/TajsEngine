@@ -2472,7 +2472,8 @@ void Renderer::draw_view_layers(ID3D12GraphicsCommandList& list, FrameOptions co
         }
         {
             auto const detail = gpu_detail(list, "Layer shading");
-            scene_.draw_view_layer(list, layer.row, pipelines_.geometry(layer_pipeline));
+            scene_.draw_view_layer(list, layer.row, pipelines_.geometry(layer_pipeline),
+                                   options.gpu_frustum_culling && layer.kind == ViewLayerKind::Blend ? &clip : nullptr);
         }
     }
     Device::transition(list, *targets_.composited_radiance_.Get(), writable, sampled);

@@ -6,6 +6,8 @@
 #include "engine/assets/mesh_detail.h"
 #include "engine/assets/terrain.h"
 #include "engine/core/log.h"
+#include "engine/core/tasks.h"
+#include <atomic>
 
 #include "engine/graphics/d3d12/device.h"
 #include "engine/graphics/memory/admission.h"
@@ -1611,6 +1613,7 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
         shadow_batches_ = std::move(shadow_batches);
     }
     nontriangles_ = nontriangles;
+    std::erase_if(layer_ranges_, [&](auto const& item) { return !new_meshes.contains(item.first); });
     view_layers_ = std::move(view_layers);
     refractive_layers_ = refractive_layers;
     blended_refractive_layers_ = blended_refractive_layers;
@@ -1863,7 +1866,51 @@ std::vector<ViewLayerDraw> RenderScene::view_layers(XMMATRIX const& camera_view,
     return layers;
 }
 
-void RenderScene::draw_view_layer(ID3D12GraphicsCommandList& list, unsigned const row, PrimitivePipelines const& pipelines) const {
+struct RenderScene::LayerRanges {
+    static constexpr unsigned  stride = 3U * 2048U;
+    std::vector<scene::Bounds> boxes;
+    std::atomic<bool>          ready{false};
+};
+
+RenderScene::LayerRanges const* RenderScene::ordered_ranges(std::shared_ptr<assets::MeshAsset const> const& source) const {
+    constexpr auto stride = LayerRanges::stride;
+    if (source->indices.size() < 4U * stride || source->deformation_active || source->topology != assets::MeshTopology::Triangles)
+        return nullptr;
+    auto& ticket = layer_ranges_[source.get()];
+    if (ticket)
+        return ticket->ready.load(std::memory_order_acquire) ? ticket.get() : nullptr;
+
+    // Draw the full section until all immutable local bounds are published.
+    // Queue pressure retries on demand. Abandoned jobs retain no scene or device.
+    auto next = std::make_shared<LayerRanges>();
+    next->boxes.resize((source->indices.size() + stride - 1) / stride);
+    if (core::try_schedule(core::Priority::Background, [weak = std::weak_ptr(next), input = std::weak_ptr(source)]() noexcept {
+            auto output = weak.lock();
+            auto mesh = input.lock();
+            if (!output || !mesh)
+                return;
+            auto const count = mesh->indices.size();
+            size_t     first = 0;
+            for (auto& box : output->boxes) {
+                auto const end = std::min(first + LayerRanges::stride, count);
+                auto       lo = XMLoadFloat3(&mesh->vertices[mesh->indices[first]].position), hi = lo;
+                for (auto j = first + 1; j < end; ++j) {
+                    auto const v = XMLoadFloat3(&mesh->vertices[mesh->indices[j]].position);
+                    lo = XMVectorMin(lo, v);
+                    hi = XMVectorMax(hi, v);
+                }
+                XMStoreFloat3(&box.min, lo);
+                XMStoreFloat3(&box.max, hi);
+                first = end;
+            }
+            output->ready.store(true, std::memory_order_release);
+        }))
+        ticket = std::move(next);
+    return nullptr;
+}
+
+void RenderScene::draw_view_layer(ID3D12GraphicsCommandList& list, unsigned const row, PrimitivePipelines const& pipelines,
+                                  XMMATRIX const* clip) const {
     auto const&                    instance = instances_.at(row);
     auto const&                    mesh = meshes_.at(instance.mesh.get());
     D3D12_VERTEX_BUFFER_VIEW const instance_view{.BufferLocation = instance_buffer_->GetGPUVirtualAddress(),
@@ -1874,10 +1921,35 @@ void RenderScene::draw_view_layer(ID3D12GraphicsCommandList& list, unsigned cons
     list.IASetIndexBuffer(&mesh->index_view);
     list.SetPipelineState(pipelines[static_cast<unsigned>(instance.mesh->topology)]);
     list.IASetPrimitiveTopology(primitive_topology(instance.mesh->topology));
-    ++submissions_.batches;
     ++submissions_.bindings;
-    ++submissions_.direct;
-    list.DrawIndexedInstanced(static_cast<UINT>(instance.mesh->indices.size()), 1U, mesh->first_index, mesh->base_vertex, row);
+    auto const draw = [&](unsigned first, unsigned end) {
+        ++submissions_.batches;
+        ++submissions_.direct;
+        list.DrawIndexedInstanced(end - first, 1U, mesh->first_index + first, mesh->base_vertex, row);
+    };
+    auto const& source = *instance.mesh;
+    auto const  count = static_cast<unsigned>(source.indices.size());
+    auto const* ranges = clip ? ordered_ranges(instance.mesh) : nullptr;
+    if (ranges) {
+        // Preserve the sorted section order and every surviving triangle's
+        // source order. Spatially reordering blends changes compositing.
+        constexpr auto stride = LayerRanges::stride;
+        auto const     transform = XMLoadFloat4x4(&instance.transform) * *clip;
+        unsigned       start = 0, cursor = 0;
+        for (auto const& box : ranges->boxes) {
+            unsigned const end = cursor + std::min(stride, count - cursor);
+            if (!in_view(box, transform)) {
+                if (start < cursor)
+                    draw(start, cursor);
+                start = end;
+            }
+            cursor = end;
+        }
+        if (start < count)
+            draw(start, count);
+    } else {
+        draw(0, count);
+    }
     list.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 }
 

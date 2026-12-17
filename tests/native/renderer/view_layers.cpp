@@ -3,6 +3,8 @@
 #include "tests/support/render_fixture.h"
 
 #include <array>
+#include <chrono>
+#include <thread>
 #include <cmath>
 #include <iostream>
 #include <stdexcept>
@@ -401,6 +403,53 @@ TEST(RendererViewLayersGpu, LayerQueriesRequireInstrumentation) {
         }
         require_color(viewer, {.5F, 0, .5F}, "Counter collection changed layer composition.");
     }
+    device.wait_idle();
+}
+
+TEST(RendererViewLayersGpu, OrderedRangesPreservePartialTailAndPicking) {
+    graphics::Device   device(test::validation());
+    renderer::Renderer viewer(device, test::shader_assets());
+    viewer.resize(width, height);
+    auto world = test::world();
+    world.camera.position = {0, 0, -6};
+    auto const visible = quad();
+    auto       mesh = std::make_shared<assets::MeshAsset>(*visible);
+    for (auto vertex : visible->vertices) {
+        vertex.position.x += 100.F;
+        mesh->vertices.push_back(vertex);
+    }
+    mesh->max.x += 100.F;
+    // Two visible quads straddle a long offscreen run. The second quad is
+    // the entire final partial range and must composite over the first.
+    for (unsigned i = 1; i < 4096; ++i)
+        for (auto index : visible->indices)
+            mesh->indices.push_back(index + 4);
+    mesh->indices.insert(mesh->indices.end(), visible->indices.begin(), visible->indices.end());
+    auto& row = world.sections.emplace_back(layer(77, mesh, 0, {1, 0, 0}, .5F, true));
+    test::set_translation(row, {-.25F, 0, 0});
+    row.bounds = test::bounds(row);
+    test::publish(viewer, world, false);
+    renderer::FrameOptions frame;
+    frame.gpu_frustum_culling = false;
+    viewer.draw(world.camera, frame);
+    auto const reference = viewer.capture_linear();
+    auto const ids = viewer.capture_surface_ids();
+    ASSERT_EQ(ids.pixels[center], 77U);
+    frame.gpu_frustum_culling = true;
+    auto draws = [&] {
+        return viewer.latest_completed_frame()->workload.submissions[static_cast<unsigned>(renderer::Stage::ViewLayers)].direct;
+    };
+    viewer.draw(world.camera, frame);
+    EXPECT_EQ(draws(), 1U);
+    EXPECT_TRUE(viewer.capture_linear().pixels == reference.pixels);
+    auto const deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (draws() == 1U && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::yield();
+        viewer.draw(world.camera, frame);
+    }
+    EXPECT_EQ(draws(), 2U);
+    EXPECT_TRUE(viewer.capture_linear().pixels == reference.pixels);
+    EXPECT_TRUE(viewer.capture_surface_ids().pixels == ids.pixels);
     device.wait_idle();
 }
 
