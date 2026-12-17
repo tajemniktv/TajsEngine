@@ -580,6 +580,52 @@ TEST(RendererGeometryComparisonGpu, StreamedHierarchyViewport) {
     device.wait_idle();
 }
 
+TEST(RendererGeometryComparisonGpu, ReferenceReplacesCoarsePagesWithAuthoredTriangles) {
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    Renderer         viewport(device, test::shader_assets()), fresh(device, test::shader_assets());
+    viewport.resize(80, 48);
+    fresh.resize(80, 48);
+    auto world = textured_grid();
+    world.sections.front().primitive = 17;
+    FrameOptions frame;
+    frame.gpu_geometry = frame.mesh_cluster_culling = frame.gpu_frustum_culling = true;
+    frame.opaque_shading = scene::OpaqueShading::VisibilityBuffer;
+    frame.technique = Technique::Off;
+    frame.static_mesh_lod_error_pixels = .001F;
+    frame.mesh_page_budget_kib = 1;
+    viewport.set_interactive_world(world, frame);
+    viewport.draw(world.camera, frame);
+    settle_pages(viewport, world.camera, frame);
+    ASSERT_GT(viewport.mesh_lods().paging.over_budget, 0U);
+    ASSERT_GT(viewport.mesh_lods().coarsened_sections, 0U);
+    auto reference = frame;
+    reference.output = Output::PathReference;
+    viewport.set_interactive_world(world, reference);
+    FrameOptions clean;
+    clean.output = Output::PathReference;
+    fresh.set_capture_world(world, {&clean, 1});
+    for (unsigned i = 1; i <= 2; ++i) {
+        viewport.draw(world.camera, reference);
+        fresh.draw(world.camera, clean);
+        ASSERT_FALSE(viewport.frame_plan().effective.gpu_geometry);
+        EXPECT_EQ(viewport.mesh_lods().paging.pages, 0U);
+        EXPECT_EQ(viewport.mesh_lods().paging.pending_sources, 0U);
+        EXPECT_EQ(viewport.path_samples(), i);
+        EXPECT_EQ(viewport.capture_linear(reference.output).pixels, fresh.capture_linear(clean.output).pixels);
+    }
+    auto const hit = viewport.trace_shadow_segment({.04F, .03F, -1.F}, {.04F, .03F, 1.F});
+    ASSERT_EQ(hit.status, ShadowSegmentStatus::Blocked);
+    EXPECT_EQ(hit.entity, 12U);
+    EXPECT_EQ(hit.primitive, 17U);
+    EXPECT_EQ(hit.source_triangle, 2U * (64 * 128 + 64));
+    viewport.set_interactive_world(world, frame);
+    viewport.draw(world.camera, frame);
+    settle_pages(viewport, world.camera, frame);
+    EXPECT_TRUE(viewport.frame_plan().effective.gpu_geometry);
+    EXPECT_GT(viewport.mesh_lods().paging.over_budget, 0U);
+}
+
 TEST(RendererGeometryComparisonGpu, RepeatedOpaqueMeshesShareCommandsAndPreserveRows) {
     using namespace renderer;
     graphics::Device device(test::validation());
