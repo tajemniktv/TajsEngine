@@ -9,6 +9,7 @@
 
 namespace tajs::renderer {
 struct MeshPreparation {
+    bool   page_patch = false;
     double select_ms = 0;
     double assemble_ms = 0;
     double publish_ms = 0;

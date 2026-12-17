@@ -262,6 +262,13 @@ MeshLodSelection MeshLodCache::select(scene::RenderWorldSnapshot const& world, s
         }
         ++status.eligible_sections;
         status.source_triangles += section.mesh->indices.size() / 3;
+        // Below the page threshold a camera-dependent CPU reduction would
+        // change the row layout of an otherwise stable GPU publication.
+        if (resources_ && options.gpu_geometry && section.mesh->indices.size() < 3U * 1024U) {
+            result.choices[index] = {section.mesh.get(), section.id, section.primitive, 0, section.mesh, {}};
+            status.rendered_triangles += section.mesh->indices.size() / 3;
+            continue;
+        }
         auto& entry = entries_[section.mesh.get()];
         entry.seen = true;
         if (!entry.generated && !status.paging.fully_resident && options.static_mesh_lod_error_pixels > 0) {

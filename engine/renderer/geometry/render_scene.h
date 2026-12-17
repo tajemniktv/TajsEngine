@@ -16,6 +16,7 @@
 namespace tajs::renderer {
 class ShadowSystem;
 struct VisibilityUpload;
+struct MeshChoice;
 
 struct ScenePublication {
     SceneUploadStats stats;
@@ -61,6 +62,8 @@ public:
         return ray_geometry_mode_ == scene::RayGeometryMode::SplitDeformations && !split_ray_geometry_ ? scene::RayGeometryMode::Refit
                                                                                                        : ray_geometry_mode_;
     }
+    // Only substitutions within a stable camera-page layout. Structural edits use publish().
+    std::optional<ScenePublication> replace_pages(std::span<MeshChoice const> previous, std::span<MeshChoice const> current);
     ScenePublication publish(scene::RenderWorldSnapshot world, bool ray_queries, ShadowSystem& shadows, bool defer_rays = false,
                              bool stream_materials = false);
     [[nodiscard]] MaterialMipStats const& material_mips() const { return material_textures_.mip_stats(); }
@@ -187,6 +190,9 @@ private:
     bool                                            has_absorption_spectra_ = false;
     using MeshMap = std::unordered_map<assets::MeshAsset const*, std::shared_ptr<RenderMesh>>;
     MeshMap meshes_;
+    void invalidate_visibility(bool retain);
+    FrustumCulling::Publication prepare_batches(std::span<SceneInstance const> sections, MeshMap const& meshes, ID3D12Resource* generated,
+                                                std::vector<CullingBatch>& batches, std::vector<CullingBatch>& shadows);
     void upload_meshes(std::span<SceneInstance const* const> sources, MeshMap& meshes);
     bool prepare_ray_meshes(MeshMap const& meshes, bool defer_rays, SceneUploadStats& stats);
     std::vector<RayInstanceInput> ray_placements(std::span<SceneInstance const> sections, MeshMap const& meshes, SceneUploadStats& stats);

@@ -756,6 +756,10 @@ SceneUploadStats Renderer::publish_world(scene::RenderWorldSnapshot world, bool 
         fsr_.invalidate(true);
         probes_.invalidate();
     }
+    return accept_publication(publication);
+}
+
+SceneUploadStats Renderer::accept_publication(ScenePublication const& publication) {
     if (publication.radiance_changed || publication.temporal_changed) {
         history_.scene_changed(publication.temporal_changed);
         fsr_.invalidate(publication.temporal_changed);
@@ -827,14 +831,26 @@ void Renderer::prepare(Camera const& camera, FrameOptions const& requested) {
         auto&      timings = meshes.status.preparation;
         timings.select_ms = diagnostics::milliseconds(selection_begin, selection_end);
         if (selection.levels != terrain_levels_ || meshes.choices != mesh_selection_.choices) {
-            auto world = *lod_source_;
-            world.camera = camera;
-            apply_terrain_lods(world, selection.levels);
-            publish_mesh_choices(world, meshes, detail.gpu_geometry);
-            auto const assembled = diagnostics::now();
-            timings.assemble_ms = diagnostics::milliseconds(selection_end, assembled);
-            static_cast<void>(publish_world(std::move(world), lod_ray_queries_, defer_rays_ && publication.defer_rays, mip_budget != 0U));
-            timings.publish_ms = diagnostics::milliseconds(assembled, diagnostics::now());
+            std::optional<ScenePublication> patch;
+            if (detail.gpu_geometry && selection.levels == terrain_levels_ && !meshes.status.paging.pending_sources &&
+                !mesh_selection_.status.paging.pending_sources && !lod_source_->particle_batch) {
+                patch = scene_.replace_pages(mesh_selection_.choices, meshes.choices);
+            }
+            if (patch) {
+                accept_publication(*patch);
+                timings.page_patch = true;
+                timings.publish_ms = diagnostics::milliseconds(selection_end, diagnostics::now());
+            } else {
+                auto world = *lod_source_;
+                world.camera = camera;
+                apply_terrain_lods(world, selection.levels);
+                publish_mesh_choices(world, meshes, detail.gpu_geometry);
+                auto const assembled = diagnostics::now();
+                timings.assemble_ms = diagnostics::milliseconds(selection_end, assembled);
+                static_cast<void>(
+                    publish_world(std::move(world), lod_ray_queries_, defer_rays_ && publication.defer_rays, mip_budget != 0U));
+                timings.publish_ms = diagnostics::milliseconds(assembled, diagnostics::now());
+            }
             terrain_levels_ = std::move(selection.levels);
         }
         // A Scene can publish the selected pages before draw preparation.

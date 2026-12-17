@@ -580,6 +580,44 @@ TEST(RendererGeometryComparisonGpu, StreamedHierarchyViewport) {
     device.wait_idle();
 }
 
+TEST(RendererGeometryComparisonGpu, CameraPagePatchMatchesFreshPublication) {
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    Renderer         viewer(device, test::shader_assets()), fresh(device, test::shader_assets());
+    viewer.resize(width, height);
+    fresh.resize(width, height);
+    auto world = textured_grid();
+    world.camera.position.z = -24.F;
+    world.sections.front().casts_shadows = false;
+    FrameOptions frame;
+    frame.gpu_geometry = frame.mesh_cluster_culling = frame.gpu_frustum_culling = true;
+    frame.opaque_shading = scene::OpaqueShading::VisibilityBuffer;
+    frame.technique = Technique::Off;
+    frame.capture_guides = true;
+    frame.static_mesh_lod_error_pixels = .001F;
+    frame.mesh_page_budget_kib = 1;
+    viewer.set_capture_world(world, std::span(&frame, 1));
+    viewer.draw(world.camera, frame);
+    for (unsigned budget : {16384U, 1U, 16384U}) {
+        auto const revision = viewer.world_revision();
+        frame.mesh_page_budget_kib = budget;
+        viewer.draw(world.camera, frame);
+        ASSERT_TRUE(viewer.mesh_lods().preparation.page_patch);
+        EXPECT_EQ(viewer.mesh_lods().preparation.assemble_ms, 0.);
+        EXPECT_GT(viewer.world_revision().revision, revision.revision);
+        auto const casters = viewer.world_changes().since(revision, scene::ChangeConsumer::ShadowCasters);
+        EXPECT_FALSE(casters.full);
+        EXPECT_EQ(casters.count, 0U);
+        fresh.set_capture_world(world, std::span(&frame, 1));
+        fresh.draw(world.camera, frame);
+        EXPECT_EQ(viewer.capture_surface_ids().pixels, fresh.capture_surface_ids().pixels);
+        EXPECT_EQ(viewer.capture_linear().pixels, fresh.capture_linear().pixels);
+    }
+    viewer.draw(world.camera, frame);
+    EXPECT_FALSE(viewer.mesh_lods().preparation.page_patch);
+    device.wait_idle();
+}
+
 TEST(RendererGeometryComparisonGpu, ReferenceReplacesCoarsePagesWithAuthoredTriangles) {
     using namespace renderer;
     graphics::Device device(test::validation());

@@ -1117,8 +1117,9 @@ allocations so eviction never requires copying the pinned ranges.
 **TajsGeometry GPU detail** is an opt-in indexed visibility-buffer path.
 It requires paging, cluster and frustum culling and a raster view without
 software ray consumers. The CPU admits complete subtrees with pinned roots.
-A fragmented forest averaging fewer than 1,024 source triangles per page
-keeps its original indexed mesh. This avoids expanding a small source into
+Outside the dense instance path, sources below 1,024 triangles and forests
+averaging fewer than 1,024 source triangles per page keep their original
+indexed meshes. This avoids expanding a small source into
 many draw rows and keeps eligibility independent of camera motion.
 For patches with opposing triangle orientations, the longest input edge
 sets a lower bound on replacement error. This protects narrow silhouettes
@@ -1137,6 +1138,10 @@ would rebuild the entire placement table a second time.
 At admission, visible placements exceeding the pixel target take priority
 over speculative turn requests. Each page uses the maximum current error
 across placements separately from the expanded window used for prefetch.
+A camera-only page substitution with stable rows can reuse the published
+materials, lighting and source casters. It replaces the affected row bindings,
+rebuilds the indirect command layout, and retires the old allocations behind
+the queue fence. A structural change or a changed caster needs full publication.
 Interactive views with unfunded turn requests watch the pinned draws for
 those pages. A completed camera culling count can trigger readmission
 inside the turn window. The CPU rechecks current projected error and

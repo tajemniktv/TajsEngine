@@ -818,6 +818,164 @@ bool RenderScene::complete_ray_builds(bool wait, SceneUploadStats& stats) {
     return true;
 }
 
+void RenderScene::invalidate_visibility(bool retain) {
+    // The retiring fence retains the allocation. Reuse its ranges only
+    // on this direct queue and only if no other view owns the generation.
+    if (retain)
+        previous_visibility_ = std::move(visibility_geometry_);
+    else
+        visibility_geometry_.reset();
+    D3D12_SHADER_RESOURCE_VIEW_DESC const view{
+        .Format = DXGI_FORMAT_R32_TYPELESS,
+        .ViewDimension = D3D12_SRV_DIMENSION_BUFFER,
+        .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+        .Buffer = {.FirstElement = 0U, .NumElements = 1U, .StructureByteStride = 0U, .Flags = D3D12_BUFFER_SRV_FLAG_RAW}};
+    graphics_.native().CreateShaderResourceView(nullptr, &view, srvs_.cpu(visibility_geometry_srv));
+}
+
+FrustumCulling::Publication RenderScene::prepare_batches(std::span<SceneInstance const> sections, MeshMap const& meshes,
+                                                         ID3D12Resource* generated, std::vector<CullingBatch>& batches,
+                                                         std::vector<CullingBatch>& shadow_batches) {
+    std::vector<CullingBounds>  culling_bounds;
+    std::vector<CullingCommand> commands;
+    std::size_t                 first = 0U;
+    while (first < sections.size()) {
+        std::size_t end = first + 1U;
+        auto const& instance = sections[first];
+        while (end < sections.size() && same_mesh(instance, sections[end]) && view_layer(instance) == view_layer(sections[end])) {
+            ++end;
+        }
+        auto const& mesh = meshes.at(instance.mesh.get());
+        batches.push_back({.first = static_cast<unsigned>(first),
+                           .count = static_cast<unsigned>(end - first),
+                           .index_count = static_cast<unsigned>(instance.mesh->indices.size()),
+                           .first_index = mesh->first_index,
+                           .base_vertex = mesh->base_vertex,
+                           .pool = mesh->pooled && !view_layer(instance) ? mesh->vertex_view.BufferLocation : 0U});
+        first = end;
+    }
+    visibility_commands(sections, batches, culling_bounds, commands);
+    auto publication = culling_.prepare(culling_bounds, batches, std::move(commands), sections.size(), generated);
+    // Direct and shadow fallbacks use only terminal groups.
+    // Residency may make a coarse group terminal.
+    // Shadow batches must inherit the same exact range.
+    for (auto& batch : batches)
+        if (batch.command_count > 1)
+            batch.index_count = terminal_indices(sections[batch.first].mesh_clusters.get(), batch.index_count);
+    shadow_batches = caster_batches(batches, sections);
+
+    return publication;
+}
+
+std::optional<ScenePublication> RenderScene::replace_pages(std::span<MeshChoice const> previous, std::span<MeshChoice const> current) {
+    if (previous.size() != current.size() || particles_ || path_data_ || mesh_light_count_ || ray_build_pending_ ||
+        rays_.prepared_acceleration())
+        return std::nullopt;
+
+    // Page sets are immutable. Repeated instances share the same old and new
+    // mesh addresses. Require a one-to-one substitution to preserve row order.
+    std::unordered_map<assets::MeshAsset const*, MeshPageDraw const*> replacements;
+    std::size_t                                                       expected = 0;
+    for (std::size_t i = 0; i < previous.size(); ++i) {
+        auto const& a = previous[i];
+        auto const& b = current[i];
+        if (a == b)
+            continue;
+        if (!a.pages || !b.pages || a.source != b.source || a.id != b.id || a.primitive != b.primitive ||
+            a.source_caster != b.source_caster || a.pages->size() != b.pages->size())
+            return std::nullopt;
+        for (std::size_t j = 0; j < a.pages->size(); ++j) {
+            auto const& old = a.pages->at(j);
+            auto const& next = b.pages->at(j);
+            if (old == next)
+                continue;
+            if (!next->resource || meshes_.contains(next->mesh.get()) || old->mesh->shading != next->mesh->shading ||
+                replacements.try_emplace(old->mesh.get(), next.get()).first->second != next.get())
+                return std::nullopt;
+            ++expected;
+        }
+    }
+    if (!expected)
+        return std::nullopt;
+    resources_.prune();
+    auto                         meshes = meshes_;
+    std::vector<ID3D12Resource*> retiring;
+    for (auto [source, next] : replacements) {
+        auto const it = meshes.find(source);
+        if (it == meshes.end() || it->second->pooled || it->second->indices != it->second->vertices ||
+            !meshes.emplace(next->mesh.get(), next->resource).second)
+            return std::nullopt;
+        retiring.push_back(meshes.at(source)->vertices.Get());
+        meshes.erase(source);
+    }
+
+    // Stage only changed rows. No material, transform, texture, light or
+    // caster data can change during this camera-only prepare.
+    std::vector<std::pair<SceneInstance*, SceneInstance>> edits;
+    edits.reserve(expected);
+    scene::WorldChanges changes;
+    for (auto& row : instances_) {
+        auto it = replacements.find(row.mesh.get());
+        if (it == replacements.end())
+            continue;
+        if (!row.mesh_page || row.shadow_only || row.casts_shadows || view_layer(row))
+            return std::nullopt;
+        auto&       next = edits.emplace_back(&row, row).second;
+        auto const& page = *it->second;
+        next.mesh = page.mesh;
+        next.mesh_clusters = page.clusters;
+        next.static_mesh_lod = page.level;
+        next.source_triangles = page.source_triangles;
+        next.bounds = scene::mesh_bounds(*next.mesh, DirectX::XMLoadFloat4x4(&next.transform));
+        auto const delta = scene::compare_world_sections(std::span(&row, 1), std::span(&next, 1));
+        if (delta.membership || delta.casters)
+            return std::nullopt;
+        changes.geometry |= delta.geometry;
+        changes.mesh_or_pose |= delta.mesh_or_pose;
+        if (delta.unknown_bounds || changes.count + delta.count > changes.capacity) {
+            changes.unknown_bounds = true;
+            changes.count = 0;
+        }
+        if (!changes.unknown_bounds) {
+            std::copy_n(delta.footprints.begin(), delta.count, changes.footprints.begin() + changes.count);
+            changes.count += delta.count;
+        }
+    }
+    if (edits.size() != expected)
+        return std::nullopt;
+    std::vector<CullingBatch>                  batches, shadows;
+    std::optional<FrustumCulling::Publication> prepared;
+    static_assert(std::is_nothrow_swappable_v<SceneInstance>);
+    auto exchange = [&] {
+        for (auto& [row, next] : edits)
+            std::swap(*row, next);
+    };
+    exchange();
+    try {
+        prepared = prepare_batches(instances_, meshes, nullptr, batches, shadows);
+        auto const buffers = culling_.retired_resources(*prepared);
+        retiring.insert(retiring.end(), buffers.begin(), buffers.end());
+        if (visibility_geometry_)
+            retiring.push_back(visibility_geometry_->buffer.Get());
+        graphics_.defer_release(retiring);
+    } catch (...) {
+        exchange();
+        throw;
+    }
+    if (visibility_geometry_)
+        invalidate_visibility(true);
+    culling_.publish(std::move(*prepared));
+    meshes_ = std::move(meshes);
+    batches_ = std::move(batches);
+    shadow_batches_ = std::move(shadows);
+    for (auto& [row, old] : edits)
+        previous_surfaces_.erase(row->surface_key());
+    ++surface_revision_;
+    changes_.publish(changes);
+    return ScenePublication{
+        .stats = {.meshes_in_use = static_cast<unsigned>(meshes_.size())}, .radiance_changed = true, .temporal_changed = true};
+}
+
 ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray_queries, ShadowSystem& shadows, bool defer_rays,
                                       bool stream_materials) {
     resources_.prune();
@@ -984,29 +1142,7 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
         !std::ranges::equal(instances_, sections, {}, position_coverage, position_coverage);
     bool const batches_changed =
         roles_changed || geometry_changed || layer_flags_changed || caster_flags_changed || bindings_changed || selection_changed;
-    std::vector<CullingBounds>  culling_bounds;
-    std::vector<CullingCommand> commands;
-    std::vector<CullingBatch>   batches;
-    if (batches_changed) {
-        std::size_t first = 0U;
-        while (first < sections.size()) {
-            std::size_t end = first + 1U;
-            auto const& instance = sections[first];
-            while (end < sections.size() && same_mesh(instance, sections[end]) && view_layer(instance) == view_layer(sections[end])) {
-                ++end;
-            }
-            auto const& mesh = new_meshes.at(instance.mesh.get());
-            batches.push_back({.first = static_cast<unsigned>(first),
-                               .count = static_cast<unsigned>(end - first),
-                               .index_count = static_cast<unsigned>(instance.mesh->indices.size()),
-                               .first_index = mesh->first_index,
-                               .base_vertex = mesh->base_vertex,
-                               .pool = mesh->pooled && !view_layer(instance) ? mesh->vertex_view.BufferLocation : 0U});
-            first = end;
-        }
-        visibility_commands(sections, batches, culling_bounds, commands);
-    }
-    std::vector<CullingBatch> shadow_batches;
+    std::vector<CullingBatch> batches, shadow_batches;
     std::vector<unsigned>     view_layers;
     bool                      refractive_layers = false;
     bool                      blended_refractive_layers = false;
@@ -1165,15 +1301,7 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     }
     std::optional<FrustumCulling::Publication> culling_publication;
     if (batches_changed) {
-        culling_publication =
-            culling_.prepare(culling_bounds, batches, std::move(commands), sections.size(), generated ? generated->bounds.Get() : nullptr);
-        // Direct and shadow fallbacks use only terminal groups.
-        // Residency may make a coarse group terminal.
-        // Shadow batches must inherit the same exact range.
-        for (auto& batch : batches)
-            if (batch.command_count > 1)
-                batch.index_count = terminal_indices(sections[batch.first].mesh_clusters.get(), batch.index_count);
-        shadow_batches = caster_batches(batches, sections);
+        culling_publication = prepare_batches(sections, new_meshes, generated ? generated->bounds.Get() : nullptr, batches, shadow_batches);
     }
     std::optional<decltype(previous_surfaces_)> still_present;
     if (surfaces_changed && !previous_surfaces_.empty()) {
@@ -1261,18 +1389,7 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     if (previous_visibility_ && !std::ranges::any_of(sections, [](auto const& row) { return row.mesh_page != 0; }))
         previous_visibility_.reset();
     if (visibility_sources_changed) {
-        // The retiring fence retains the allocation. Reuse its ranges only
-        // on this direct queue and only if no other view owns the generation.
-        if (std::ranges::any_of(sections, [](auto const& row) { return row.mesh_page != 0; }))
-            previous_visibility_ = std::move(visibility_geometry_);
-        else
-            visibility_geometry_.reset();
-        D3D12_SHADER_RESOURCE_VIEW_DESC const view{
-            .Format = DXGI_FORMAT_R32_TYPELESS,
-            .ViewDimension = D3D12_SRV_DIMENSION_BUFFER,
-            .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
-            .Buffer = {.FirstElement = 0U, .NumElements = 1U, .StructureByteStride = 0U, .Flags = D3D12_BUFFER_SRV_FLAG_RAW}};
-        graphics_.native().CreateShaderResourceView(nullptr, &view, srvs_.cpu(visibility_geometry_srv));
+        invalidate_visibility(std::ranges::any_of(sections, [](auto const& row) { return row.mesh_page != 0; }));
     }
 
     if (!updates.empty()) {

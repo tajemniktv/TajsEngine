@@ -852,6 +852,30 @@ TEST(RendererMeshLodGpu, CameraAndDirectionalShadowSelectIndependentRanges) {
     }
 }
 
+TEST(RendererMeshLodGpu, SmallSourcesStayExactAcrossGpuPageChanges) {
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    RenderResources  resources(device);
+    MeshLodCache     cache(&resources);
+    auto             world = test::world();
+    auto&            row = world.sections.emplace_back(test::section(1));
+    row.mesh = grid(16);
+    row.bounds = test::bounds(row);
+    FrameOptions frame;
+    frame.mesh_page_budget_kib = 1024;
+    frame.static_mesh_lod_error_pixels = 5.F;
+    frame.gpu_geometry = frame.gpu_frustum_culling = frame.mesh_cluster_culling = true;
+    frame.opaque_shading = scene::OpaqueShading::VisibilityBuffer;
+    for (float distance : {1.F, 400.F}) {
+        world.camera.position.z = -distance;
+        auto const selection = cache.select(world, world.camera, 640, 480, frame);
+        EXPECT_EQ(selection.choices.front().mesh, row.mesh);
+        EXPECT_FALSE(selection.choices.front().clusters);
+        EXPECT_EQ(selection.status.rendered_triangles, row.mesh->indices.size() / 3);
+        EXPECT_EQ(selection.status.derived_bytes, 0U);
+    }
+}
+
 TEST(RendererMeshLodGpu, DisconnectedTrianglesKeepExactSourceAcrossDistances) {
     using namespace renderer;
     graphics::Device device(test::validation());
