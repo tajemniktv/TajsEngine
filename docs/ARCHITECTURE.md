@@ -1107,7 +1107,11 @@ attribute seams and reuses original vertices. The display-pixel estimate
 accounts for placement, projection and depth variation. It is an error
 metric, not a guaranteed distance bound. Coarsening uses hysteresis.
 Whole-mesh selection retains full detail at near-plane crossings.
-Rasterization, shadows and software rays share the selected mesh.
+Conventional whole-mesh LOD shares the selected mesh across rasterization,
+shadows and software rays. TajsGeometry can retain separate source rows
+for offscreen consumers. A scene with no eligible static detail and no
+pending page cooks reuses its mesh selection across camera poses. Terrain
+selection and GPU visibility still evaluate the current view.
 
 An optional **Detail page budget** selects [indexed pages](../engine/renderer/geometry/mesh_pages.cpp)
 for eligible sections of at least 1,024 triangles. Each group has a pinned

@@ -808,6 +808,13 @@ SceneUploadStats Renderer::set_interactive_world(scene::RenderWorldSnapshot worl
 }
 
 namespace {
+bool pose_independent(MeshLodStatus const& status) {
+    // When every placement routes to source geometry there is no CPU
+    // detail decision for a new pose. Terrain and pending cooks still
+    // invalidate independently, as do lens and settings changes.
+    return status.resident_instances || status.paging.fully_resident || (!status.eligible_sections && !status.paging.pending_sources);
+}
+
 MeshLodWindow selection_window(Camera const& camera, unsigned width, unsigned height, FrameOptions const& detail,
                                MeshLodSelection const& selection) {
     return {camera,
@@ -818,7 +825,7 @@ MeshLodWindow selection_window(Camera const& camera, unsigned width, unsigned he
             uses_mesh_clusters(detail),
             detail.gpu_geometry,
             maps_shadows(detail.technique),
-            selection.status.resident_instances || selection.status.paging.fully_resident,
+            pose_independent(selection.status),
             detail.path_mesh_error_m};
 }
 } // namespace
@@ -1036,7 +1043,7 @@ void Renderer::prepare(Camera const& camera, FrameOptions const& requested) {
         if ((interactive_world_ || detail.gpu_geometry) && !mesh_window_ && needs_mesh_lods(detail)) {
             mesh_window_ = selection_window(camera, targets_.display_width_, targets_.display_height_, detail, mesh_selection_);
         } else if (mesh_window_) {
-            mesh_window_->view_independent = mesh_selection_.status.resident_instances || mesh_selection_.status.paging.fully_resident;
+            mesh_window_->view_independent = pose_independent(mesh_selection_.status);
         }
         if (selection.status.chunks == 0 && !needs_mesh_lods(detail)) {
             lod_source_.reset();

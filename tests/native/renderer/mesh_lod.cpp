@@ -1239,6 +1239,36 @@ TEST(RendererMeshLodGpu, ExactInteractiveForestUsesStableSourceStreams) {
     device.wait_idle();
 }
 
+TEST(RendererMeshLodGpu, SourceOnlyCameraMotion) {
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    Renderer         viewer(device, test::shader_assets());
+    viewer.resize(384, 216);
+    auto world = scene::geometry_fixture("geo-grid", 8192);
+    auto frame = geometry_fixture_options(Output::SurfaceId);
+    frame.gpu_geometry = frame.mesh_cluster_culling = frame.gpu_frustum_culling = true;
+    frame.static_mesh_lod_error_pixels = 1.F;
+    frame.mesh_page_budget_kib = 32768;
+    viewer.set_capture_world(world, {&frame, 1});
+    viewer.draw(world.camera, frame);
+    ASSERT_EQ(viewer.mesh_lods().eligible_sections, 0U);
+    auto const initial = viewer.capture_visibility();
+    auto       moved = world.camera;
+    moved.yaw += 1.F;
+    moved.position.x += 3.F;
+    viewer.draw(moved, frame);
+    EXPECT_EQ(viewer.mesh_lods().paging.preparation.select_ms, 0.);
+    auto const actual = viewer.capture_visibility();
+    EXPECT_NE(actual.identities, initial.identities);
+    frame.static_mesh_lod_error_pixels = 2.F;
+    viewer.draw(moved, frame);
+    EXPECT_GT(viewer.mesh_lods().paging.preparation.select_ms, 0.);
+    auto const rebuilt = viewer.capture_visibility();
+    EXPECT_EQ(actual.identities, rebuilt.identities);
+    EXPECT_EQ(actual.depth, rebuilt.depth);
+    device.wait_idle();
+}
+
 TEST(RendererMeshLodGpu, ResidentThresholdPublication) {
     using namespace renderer;
     graphics::Device device(test::validation());
