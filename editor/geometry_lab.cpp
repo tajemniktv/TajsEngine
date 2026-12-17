@@ -49,7 +49,9 @@ void inspect_geometry_fixtures(platform::Window& owner, std::filesystem::path co
     auto                   last = steady_clock::now();
     std::wstring           title;
     bool                   request_grid = false, frozen = false;
-    SIZE                   frozen_size{};
+    SIZE                   frozen_size{}, drawn_size{};
+    bool                   redraw = true, overlay_dirty = false;
+    auto const show_pose = [&] { window.title(L"Paused pose " + std::to_wstring(pose) + L"  |  N Step   Space Resume  |  " + title); };
     window.show();
     window.focus_scene();
     while (window.poll(true) && !closed && window.handle() && !window.take_key(VK_ESCAPE)) {
@@ -67,6 +69,7 @@ void inspect_geometry_fixtures(platform::Window& owner, std::filesystem::path co
         if (window.take_key('C')) {
             if (frozen) {
                 frozen = false;
+                overlay_dirty = true;
                 window.title(title);
             } else
                 request_grid = true;
@@ -85,14 +88,21 @@ void inspect_geometry_fixtures(platform::Window& owner, std::filesystem::path co
             selected = (selected + 1U) % names.size();
             publish = reset = true;
         }
-        if (window.take_key('B'))
+        if (window.take_key('B')) {
             bounds = !bounds;
+            overlay_dirty = true;
+        }
         if (window.take_key('M')) {
             output = Output::MotionVectors;
             publish = true;
         }
-        if (window.take_key(VK_SPACE))
-            paused = !paused;
+        auto const animated = scene::animated_geometry_fixture(names[selected]);
+        auto const toggle = window.take_key(VK_SPACE);
+        auto const step = window.take_key('N');
+        if (!animated || reset)
+            paused = false;
+        else if (step || toggle)
+            paused = step || !paused;
         if (window.take_key('V')) {
             output = output == Output::Depth ? Output::SurfaceId : Output::Depth;
             publish = true;
@@ -126,12 +136,11 @@ void inspect_geometry_fixtures(platform::Window& owner, std::filesystem::path co
                 L"Geometry fixtures  |  " + std::wstring(name.begin(), name.end()) + L"  |  " +
                 std::wstring(renderer::outputs[static_cast<unsigned>(output)].name) +
                 (gpu ? L"  |  TajsGeometry requested" : L"  |  Source") +
-                L"  |  Tab Next   V Depth/ID   Shift+1–9 Geometry   G GPU   C Culling   M Motion   B Bounds   Space Pause   RMB Look   WASD QE Move   R Reset   Esc Close";
+                L"  |  Tab Next   V Depth/ID   Shift+1–9 Geometry   G GPU   C Culling   M Motion   B Bounds   Space Pause   N Step   RMB Look   WASD QE Move   R Reset   Esc Close";
             window.title(title);
-            viewer.set_interactive_world(world, options);
-            publish = false;
         }
         if (window.take_key('R') || reset) {
+            redraw = true;
             camera = initial;
             viewer.camera_moved();
             reset = false;
@@ -141,23 +150,40 @@ void inspect_geometry_fixtures(platform::Window& owner, std::filesystem::path co
         auto const speed = dt * (window.down(VK_SHIFT) ? 8.F : 1.F);
         auto const forward = axis('W', 'S'), right = axis('D', 'A'), up = axis('E', 'Q');
         if (mouse.x || mouse.y || forward != 0.F || right != 0.F || up != 0.F) {
+            redraw = true;
             camera.turn(float(mouse.x) * .0035F, -float(mouse.y) * .0035F);
             camera.move(forward * speed, right * speed, up * speed);
             viewer.camera_moved();
         }
-        if (scene::animated_geometry_fixture(names[selected]) && advance && !paused) {
+        if (animated && advance && (!paused || step)) {
             pose = (pose + 1) % scene::geometry_pose_period;
             scene::pose_geometry_fixture(world, pose);
-            viewer.set_interactive_world(world, options);
-            advance = false;
+            publish = true;
         }
-        viewer.prepare(camera, options);
-        auto const preparation = viewer.poll_pipelines(camera, options);
-        if (preparation.state == renderer::PipelinePreparation::State::Failed)
-            throw std::runtime_error(std::string(preparation.detail));
-        if (preparation.state == renderer::PipelinePreparation::State::Pending) {
-            timer.wait_until(now + milliseconds(8));
+        if (publish) {
+            viewer.set_interactive_world(world, options);
+            advance = publish = false;
+            redraw = true;
+        }
+        // Keep the last motion field intact while paused. Re-rendering an
+        // unchanged pose would replace it with a stationary history pair.
+        bool const hold = paused && !redraw && drawn_size.cx == size.cx && drawn_size.cy == size.cy;
+        if (hold && !overlay_dirty && !request_grid) {
+            if (toggle)
+                show_pose();
+            timer.wait_until(now + milliseconds(16));
             continue;
+        }
+        if (!hold) {
+            redraw = true;
+            viewer.prepare(camera, options);
+            auto const preparation = viewer.poll_pipelines(camera, options);
+            if (preparation.state == renderer::PipelinePreparation::State::Failed)
+                throw std::runtime_error(std::string(preparation.detail));
+            if (preparation.state == renderer::PipelinePreparation::State::Pending) {
+                timer.wait_until(now + milliseconds(8));
+                continue;
+            }
         }
         auto present = [&] {
             auto const preview = viewer.preview_texture();
@@ -168,9 +194,18 @@ void inspect_geometry_fixtures(platform::Window& owner, std::filesystem::path co
         };
         static_cast<void>(device.begin());
         try {
-            viewer.record(camera, options, bounds ? &world.bounds : nullptr);
+            if (hold)
+                viewer.record_preview_overlay(bounds ? &world.bounds : nullptr);
+            else
+                viewer.record(camera, options, bounds ? &world.bounds : nullptr);
             present();
+            drawn_size = size;
+            overlay_dirty = redraw = false;
             advance = true;
+            if (paused)
+                show_pose();
+            else if (toggle)
+                window.title(title);
             // Decode once on explicit request. Recompose only the overlay,
             // then hold this exact frame until C or a resize resumes it.
             if (std::exchange(request_grid, false)) {
