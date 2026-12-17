@@ -272,7 +272,7 @@ void run(bool present) {
                     fixture->world.camera.position.x = travel[(index % period) / 2];
                     fixture->world.camera.yaw = 0;
                 }
-                if (request.name != "shadow-moving")
+                if (request.name != "shadow-moving" && !scene::animated_geometry_fixture(fixture->name))
                     viewer->camera_moved();
             }
             if (!i && request.geometry != "fixture" && (request.name == "streaming" || relief_route))

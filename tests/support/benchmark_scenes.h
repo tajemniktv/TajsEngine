@@ -260,6 +260,10 @@ inline void pose(Fixture& fixture, unsigned index) {
     }
     auto& world = fixture.world;
     index %= period;
+    if (scene::animated_geometry_fixture(fixture.name)) {
+        scene::pose_geometry_fixture(world, (index * scene::geometry_pose_period + period / 2) / period);
+        return;
+    }
     if (fixture.name == "geo-relief") {
         // Cross subtree boundaries in both directions. Hold each pose for
         // a second frame to separate transition work from retained detail.
@@ -300,7 +304,7 @@ inline Fixture make_fixture(std::string_view name) {
         return {.world = scene::geometry_fixture(geometry),
                 .frame = renderer::geometry_fixture_options(output),
                 .name = geometry,
-                .changing = name.starts_with("geo-relief-route")};
+                .changing = name.starts_with("geo-relief-route") || scene::animated_geometry_fixture(geometry)};
     }
     auto const found = std::ranges::find(names, name);
     require(found != names.end(), "Unknown renderer benchmark fixture.");

@@ -391,70 +391,77 @@ TEST(RendererMotionSurfaceGpu, IsolatedViewHistories) {
 TEST(RendererMotionSurfaceGpu, MorphSkinAndBounds) {
     using namespace renderer;
     graphics::Device device(test::validation());
-    for (auto method : {scene::OpaqueShading::ForwardControl, scene::OpaqueShading::VisibilityBuffer}) {
-        SCOPED_TRACE(static_cast<int>(method));
-        Renderer view(device, test::shader_assets());
-        view.resize(width, height);
-        auto world = scene::geometry_fixture("geo-deform");
-        auto frame = geometry_fixture_options(Output::MotionVectors);
-        frame.opaque_shading = method;
-        auto const depth = (2.F - world.camera.near_distance_m) / (world.camera.far_distance_m - world.camera.near_distance_m);
-        float      previous = 0;
-        for (auto const& [step, amplitude] :
-             std::array{std::pair{0U, 0.F}, std::pair{16U, 1.F}, std::pair{32U, 0.F}, std::pair{48U, -1.F}, std::pair{64U, 0.F}}) {
-            SCOPED_TRACE(step);
-            if (step)
-                scene::pose_geometry_fixture(world, step);
-            view.set_interactive_world(world, frame);
-            view.draw(world.camera, frame);
-            ASSERT_EQ(view.frame_plan().effective.opaque_shading, method);
-            ASSERT_FALSE(view.frame_plan().executes(Stage::Lighting));
-            auto const motion = view.capture_linear(Output::MotionVectors);
-            auto const z = view.capture_linear(Output::Depth);
-            for (unsigned y = 0; y < height; ++y)
-                for (unsigned x = 0; x < width; ++x) {
-                    float const local_y = 1.5F - (float(y) + .5F) / 32.F;
-                    float const displacement = .5F + .25F * local_y;
-                    float const local_x = (float(x) + .5F) / 32.F - 2.F - amplitude * displacement;
-                    bool const  covered = std::abs(local_x) < 1.F && std::abs(local_y) < 1.F;
-                    auto const  index = y * width + x;
-                    ASSERT_NEAR(z.pixels[index * 4], covered ? depth : 1.F, .00001F);
-                    if (step && covered)
-                        check_motion(sample(motion, index), (previous - amplitude) * displacement / 4.F, 0, depth);
-                    else
-                        ASSERT_EQ(sample(motion, index)[3], 0.F);
-                }
-            previous = amplitude;
-            auto const plain = view.capture();
-            view.draw(world.camera, frame);
-            auto const still = view.capture();
-            auto const stationary = view.capture_linear(Output::MotionVectors);
-            view.draw(world.camera, frame, FrameExecution::Wait, &world.bounds);
-            auto const outlined = view.capture();
-            ASSERT_EQ(still.size(), outlined.size());
-            // The orthographic 4x3 projection is 32 pixels per meter. Each
-            // line may rasterize on either side of an exact pixel boundary.
-            float const             left = 32.F + 32.F * amplitude * (amplitude < 0 ? .75F : .25F);
-            float const             right = 96.F + 32.F * amplitude * (amplitude < 0 ? .25F : .75F);
-            std::array<unsigned, 4> sides{};
-            for (unsigned y = 0; y < height; ++y)
-                for (unsigned x = 0; x < width; ++x) {
-                    unsigned const i = 4 * (y * width + x);
-                    if (still[i] == outlined[i] && still[i + 1] == outlined[i + 1] && still[i + 2] == outlined[i + 2])
-                        continue;
-                    float const px = float(x) + .5F, py = float(y) + .5F;
-                    ASSERT_TRUE(px >= left - 1.F && px <= right + 1.F && py >= 15.F && py <= 81.F);
-                    std::array const edge{std::abs(px - left) <= 1.F, std::abs(px - right) <= 1.F, std::abs(py - 16.F) <= 1.F,
-                                          std::abs(py - 80.F) <= 1.F};
-                    ASSERT_NE(std::ranges::find(edge, true), edge.end());
-                    for (unsigned j = 0; j < 4; ++j)
-                        sides[j] += edge[j];
-                }
-            for (auto count : sides)
-                EXPECT_GE(count, 62U);
-            EXPECT_EQ(stationary.pixels, view.capture_linear(Output::MotionVectors).pixels);
-            if (step)
-                EXPECT_NE(plain, still);
+    for (auto name : std::array<std::string_view, 4>{"geo-rigid", "geo-morph", "geo-skin", "geo-deform"}) {
+        SCOPED_TRACE(std::string(name));
+        // Rigid and single-joint controls share their projected movement but
+        // use independent transform and vertex-history paths.
+        float const lower = name == "geo-morph" ? 0.F : .25F;
+        float const upper = name == "geo-morph" ? .5F : name == "geo-deform" ? .75F : .25F;
+        for (auto method : {scene::OpaqueShading::ForwardControl, scene::OpaqueShading::VisibilityBuffer}) {
+            SCOPED_TRACE(static_cast<int>(method));
+            Renderer view(device, test::shader_assets());
+            view.resize(width, height);
+            auto world = scene::geometry_fixture(name);
+            auto frame = geometry_fixture_options(Output::MotionVectors);
+            frame.opaque_shading = method;
+            auto const depth = (2.F - world.camera.near_distance_m) / (world.camera.far_distance_m - world.camera.near_distance_m);
+            float      previous = 0;
+            for (auto const& [step, amplitude] :
+                 std::array{std::pair{0U, 0.F}, std::pair{16U, 1.F}, std::pair{32U, 0.F}, std::pair{48U, -1.F}, std::pair{64U, 0.F}}) {
+                SCOPED_TRACE(step);
+                if (step)
+                    scene::pose_geometry_fixture(world, step);
+                view.set_interactive_world(world, frame);
+                view.draw(world.camera, frame);
+                ASSERT_EQ(view.frame_plan().effective.opaque_shading, method);
+                ASSERT_FALSE(view.frame_plan().executes(Stage::Lighting));
+                auto const motion = view.capture_linear(Output::MotionVectors);
+                auto const z = view.capture_linear(Output::Depth);
+                for (unsigned y = 0; y < height; ++y)
+                    for (unsigned x = 0; x < width; ++x) {
+                        float const local_y = 1.5F - (float(y) + .5F) / 32.F;
+                        float const displacement = lower + (upper - lower) * (.5F + .5F * local_y);
+                        float const local_x = (float(x) + .5F) / 32.F - 2.F - amplitude * displacement;
+                        bool const  covered = std::abs(local_x) < 1.F && std::abs(local_y) < 1.F;
+                        auto const  index = y * width + x;
+                        ASSERT_NEAR(z.pixels[index * 4], covered ? depth : 1.F, .00001F);
+                        if (step && covered)
+                            check_motion(sample(motion, index), (previous - amplitude) * displacement / 4.F, 0, depth);
+                        else
+                            ASSERT_EQ(sample(motion, index)[3], 0.F);
+                    }
+                previous = amplitude;
+                auto const plain = view.capture();
+                view.draw(world.camera, frame);
+                auto const still = view.capture();
+                auto const stationary = view.capture_linear(Output::MotionVectors);
+                view.draw(world.camera, frame, FrameExecution::Wait, &world.bounds);
+                auto const outlined = view.capture();
+                ASSERT_EQ(still.size(), outlined.size());
+                // The orthographic 4x3 projection is 32 pixels per meter. Each
+                // line may rasterize on either side of an exact pixel boundary.
+                float const             left = 32.F + 32.F * amplitude * (amplitude < 0 ? upper : lower);
+                float const             right = 96.F + 32.F * amplitude * (amplitude < 0 ? lower : upper);
+                std::array<unsigned, 4> sides{};
+                for (unsigned y = 0; y < height; ++y)
+                    for (unsigned x = 0; x < width; ++x) {
+                        unsigned const i = 4 * (y * width + x);
+                        if (still[i] == outlined[i] && still[i + 1] == outlined[i + 1] && still[i + 2] == outlined[i + 2])
+                            continue;
+                        float const px = float(x) + .5F, py = float(y) + .5F;
+                        ASSERT_TRUE(px >= left - 1.F && px <= right + 1.F && py >= 15.F && py <= 81.F);
+                        std::array const edge{std::abs(px - left) <= 1.F, std::abs(px - right) <= 1.F, std::abs(py - 16.F) <= 1.F,
+                                              std::abs(py - 80.F) <= 1.F};
+                        ASSERT_NE(std::ranges::find(edge, true), edge.end());
+                        for (unsigned j = 0; j < 4; ++j)
+                            sides[j] += edge[j];
+                    }
+                for (auto count : sides)
+                    EXPECT_GE(count, 62U);
+                EXPECT_EQ(stationary.pixels, view.capture_linear(Output::MotionVectors).pixels);
+                if (step)
+                    EXPECT_NE(plain, still);
+            }
         }
     }
 }

@@ -145,7 +145,7 @@ void inspect_geometry_fixtures(platform::Window& owner, std::filesystem::path co
             camera.move(forward * speed, right * speed, up * speed);
             viewer.camera_moved();
         }
-        if (names[selected] == "geo-deform" && advance && !paused) {
+        if (scene::animated_geometry_fixture(names[selected]) && advance && !paused) {
             pose = (pose + 1) % scene::geometry_pose_period;
             scene::pose_geometry_fixture(world, pose);
             viewer.set_interactive_world(world, options);

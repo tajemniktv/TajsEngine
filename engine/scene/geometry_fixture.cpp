@@ -78,23 +78,33 @@ std::shared_ptr<assets::MeshAsset const> striped_sheet(bool vertex_alpha) {
 
 // A rigid joint translates the sheet. A morph displaces just its top
 // edge, giving an exactly linear motion field at every raster sample.
-std::shared_ptr<assets::MeshAsset const> posed_sheet(unsigned step, std::shared_ptr<assets::MeshAsset const> const& previous) {
-    static auto const bind = [] {
-        auto source = *striped_sheet(false);
+assets::MeshAsset bind_sheet(std::string_view name) {
+    auto source = *striped_sheet(false);
+    source.source_mesh_name = name;
+    if (name == "geo-skin" || name == "geo-deform") {
         source.skin_vertices.assign(source.vertices.size(), {0, 1});
         source.skin_influences = {{0, 1.F}};
+    }
+    if (name == "geo-morph" || name == "geo-deform") {
         auto& target = source.morph_targets.emplace_back();
         target.name = "Shear";
         for (auto const& vertex : source.vertices)
             target.positions.push_back({.5F * vertex.uv.y, 0, 0});
-        assets::validate_mesh_deformation(source);
-        return source;
-    }();
-    float const         phase = float(step % geometry_pose_period) * 4.F / geometry_pose_period;
-    float const         amplitude = phase < 1.F ? phase : phase < 3.F ? 2.F - phase : phase - 4.F;
+    }
+    assets::validate_mesh_deformation(source);
+    return source;
+}
+
+std::shared_ptr<assets::MeshAsset const> posed_sheet(std::string_view name, float amplitude,
+                                                     std::shared_ptr<assets::MeshAsset const> const& previous) {
+    if (name == "geo-rigid")
+        return std::make_shared<assets::MeshAsset const>(bind_sheet(name));
+    static auto const   skin = bind_sheet("geo-skin"), morph = bind_sheet("geo-morph"), combined = bind_sheet("geo-deform");
+    auto const&         bind = name == "geo-morph" ? morph : name == "geo-skin" ? skin : combined;
     DirectX::XMFLOAT4X4 joint;
     DirectX::XMStoreFloat4x4(&joint, DirectX::XMMatrixTranslation(.25F * amplitude, 0, 0));
-    auto mesh = std::make_shared<assets::MeshAsset>(assets::deform_mesh(bind, std::array{amplitude}, std::array{joint}, previous.get()));
+    auto mesh = std::make_shared<assets::MeshAsset>(assets::deform_mesh(
+        bind, std::span(&amplitude, bind.morph_targets.size()), std::span(&joint, bind.skin_vertices.empty() ? 0U : 1U), previous.get()));
     mesh->previous_pose_source = previous;
     return mesh;
 }
@@ -137,10 +147,10 @@ RenderWorldSnapshot geometry_fixture(std::string_view name, unsigned count) {
     world.camera.vertical_fov_degrees = 50;
     world.sections.reserve(corridor ? count * 4U : count);
     auto const kind = name == "geo-sphere" ? assets::PrimitiveKind::Sphere : assets::PrimitiveKind::Box;
-    bool const deform = name == "geo-deform";
+    bool const deform = animated_geometry_fixture(name);
     bool const sheet = name == "geo-masked" || name == "geo-cutout";
     bool const height_field = name == "geo-relief" || name == "geo-seam";
-    auto const mesh = deform         ? posed_sheet(0, {})
+    auto const mesh = deform         ? posed_sheet(name, 0, {})
                       : height_field ? relief(name == "geo-seam")
                       : sheet        ? striped_sheet(name == "geo-masked")
                                      : assets::primitive_mesh(kind);
@@ -203,10 +213,16 @@ RenderWorldSnapshot geometry_fixture(std::string_view name, unsigned count) {
 }
 
 void pose_geometry_fixture(RenderWorldSnapshot& world, unsigned step) {
-    if (world.sections.size() != 1 || !world.sections.front().mesh || !world.sections.front().mesh->deformation_active)
-        throw std::invalid_argument("Pose steps require the geo-deform fixture");
-    auto& row = world.sections.front();
-    row.mesh = posed_sheet(step, row.mesh);
+    if (world.sections.size() != 1 || !world.sections.front().mesh ||
+        !animated_geometry_fixture(world.sections.front().mesh->source_mesh_name))
+        throw std::invalid_argument("Pose steps require an animated geometry fixture");
+    auto&       row = world.sections.front();
+    float const phase = float(step % geometry_pose_period) * 4.F / geometry_pose_period;
+    float const amplitude = phase < 1.F ? phase : phase < 3.F ? 2.F - phase : phase - 4.F;
+    if (row.mesh->source_mesh_name == "geo-rigid")
+        row.transform._41 = .25F * amplitude;
+    else
+        row.mesh = posed_sheet(row.mesh->source_mesh_name, amplitude, row.mesh);
     world.bounds = row.bounds = mesh_bounds(*row.mesh, DirectX::XMLoadFloat4x4(&row.transform));
 }
 } // namespace tajs::scene

@@ -33,12 +33,13 @@ CONTROLS = {
     "cornell": None, "material": None, "energy": None, "penumbra": None,
     "studio": None, "courtyard": None, "indoor": None, "outdoor": None, "dynamic": "indoor", "streaming": "outdoor",
 }
-GEOMETRY = ("geo-cube", "geo-sphere", "geo-grid", "geo-corridor", "geo-overlap", "geo-mirrored", "geo-masked", "geo-cutout", "geo-seam", "geo-deform", "geo-relief", "geo-relief-route")
+GEOMETRY = ("geo-cube", "geo-sphere", "geo-grid", "geo-corridor", "geo-overlap", "geo-mirrored", "geo-masked", "geo-cutout", "geo-seam", "geo-rigid", "geo-morph", "geo-skin", "geo-deform", "geo-relief", "geo-relief-route")
 for geometry in GEOMETRY:
     CONTROLS[geometry + "-z"] = None
     CONTROLS[geometry] = geometry + "-z"
 REFERENCE = {"cornell": (128, 128), "material": (160, 80), "penumbra": (160, 80), "energy": (160, 90)}
-CHANGING = {"geo-relief-route", "geo-relief-route-z", "dynamic", "streaming", "shadow-moving"}
+ANIMATED = {base + suffix for base in ("geo-rigid", "geo-morph", "geo-skin", "geo-deform") for suffix in ("", "-z")}
+CHANGING = ANIMATED | {"geo-relief-route", "geo-relief-route-z", "dynamic", "streaming", "shadow-moving"}
 SHADER_TRIALS = {
     "Add direct specular": ("directional-diffuse", "directional"),
     "Add direct diffuse": ("directional-specular", "directional"),
@@ -280,6 +281,10 @@ def measure(args, output, config, assets):
                     result["images"].setdefault(capture.stem, {"file": str(capture.relative_to(output)), "sha256": sha256(capture)})
             if diagnostic and name in CHANGING and len(result["images"]) != PERIOD:
                 raise ValueError(f"{name}: incomplete linear route")
+            if diagnostic and name in ANIMATED:
+                hashes = [sha256(image.with_name(f"pose-{pose}.pfm")) for pose in (0, 3, 6, 9)]
+                if hashes[0] != hashes[2] or len(set(hashes)) != 3:
+                    raise ValueError(f"{name}: expected two opposite displacements and a return to bind pose")
             if diagnostic and name.startswith("geo-relief-route"):
                 for pose in range(0, PERIOD, 2):
                     first = image.with_name(f"pose-{pose}.pfm")
