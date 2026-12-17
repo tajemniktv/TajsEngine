@@ -839,7 +839,7 @@ FramePlan plan_passes(FrameOptions requested, FrameAvailability const& published
     bool const culling = surfaces && !plan.effective.software_primary() && availability.has_instances && requested.gpu_frustum_culling;
     plan.effective.gpu_frustum_culling = culling;
     if (culling && !integrating && plan.effective.gpu_occlusion_culling && plan.effective.visibility_buffer() &&
-        !availability.has_nontriangles && !availability.has_view_layers) {
+        !availability.has_view_layers) {
         plan.effective.depth_prediction = requested.depth_prediction;
     } else if (requested.depth_prediction != DepthPrediction::Off) {
         plan.depth_prediction_fallback = FrameFallback::DepthPredictionUnsupported;
@@ -1439,7 +1439,7 @@ std::wstring_view fallback_label(FrameFallback const fallback_reason) {
         case FrameFallback::MeshClustersUnavailable:
             return L"Mesh clusters require raster primary visibility and GPU camera culling.";
         case FrameFallback::DepthPredictionUnsupported:
-            return L"Depth prediction requires a triangle-only visibility buffer with both camera culling passes and no view layers.";
+            return L"Depth prediction requires a visibility buffer with both camera culling passes and no view layers.";
         case FrameFallback::DepthHistoryUnavailable:
             return L"Depth prediction needs compatible completed depth history.";
         case FrameFallback::LightTrialUnavailable:

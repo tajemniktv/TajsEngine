@@ -144,6 +144,21 @@ void verify(graphics::Device& device, std::filesystem::path const& shaders) {
                         "Normal-less point/line shading must add authored emission to vertex-modulated base color.");
             }
     }
+    auto predicted = options[1];
+    predicted.gpu_frustum_culling = true;
+    predicted.gpu_occlusion_culling = true;
+    predicted.depth_prediction = renderer::DepthPrediction::Enabled;
+    visibility.draw(world.camera, predicted);
+    auto camera = world.camera;
+    camera.position.x += .25F;
+    visibility.draw(camera, predicted);
+    require(visibility.frame_plan().effective.depth_prediction == renderer::DepthPrediction::Enabled,
+            "Mixed topology must exercise depth prediction with completed history.");
+    direct.draw(camera, options[0]);
+    require(visibility.capture_surface_ids().pixels == direct.capture_surface_ids().pixels,
+            "Recovered triangle depth must preserve point and line coverage after a camera move.");
+    for (auto index : {0, 1})
+        views[index]->draw(world.camera, options[index]);
     world.sections[0].transform._41 = .2F;
     world.sections[2].transform._41 = .2F;
     for (std::size_t mode = 0; mode < views.size(); ++mode) {
@@ -193,6 +208,8 @@ TEST(RendererPrimitiveTopologyGpu, ReusePreparedViewsAndAddTopologiesOnDemand) {
     world.sections.back().mesh = geometry(assets::MeshTopology::Triangles);
     renderer::FrameOptions options;
     options.gpu_frustum_culling = false;
+    // Triangle-only VisBuffer needs a consumer to prepare the depth pyramid before lines arrive.
+    options.capture_occlusion_counts = true;
     options.gpu_shadow_culling = options.gpu_occlusion_culling = options.eye_adaptation = true;
 
     renderer::Renderer editor(device, shaders, resources);
