@@ -23,8 +23,15 @@ float geometry_transform_scale(DirectX::FXMMATRIX transform) {
 
 float geometry_focal_pixels(scene::Camera const& camera, unsigned width, unsigned height) {
     using namespace DirectX;
-    auto const projection = camera.projection(float(width) / float(height));
-    return .5F * std::max(float(width) * std::abs(XMVectorGetX(projection.r[0])), float(height) * std::abs(XMVectorGetY(projection.r[1])));
+    auto const  projection = camera.projection(float(width) / float(height));
+    float const focal =
+        .5F * std::max(float(width) * std::abs(XMVectorGetX(projection.r[0])), float(height) * std::abs(XMVectorGetY(projection.r[1])));
+    // A depth displacement also moves a visible point radially. The
+    // projection Jacobian's spectral norm is bounded by hypot(focal,
+    // pixel radius) / nearest W. The viewport corner bounds that radius.
+    if (camera.projection_kind == scene::CameraProjection::Orthographic)
+        return focal;
+    return std::hypot(focal, .5F * std::hypot(float(width), float(height)));
 }
 
 bool needs_mesh_lods(FrameOptions const& options) {

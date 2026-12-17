@@ -49,6 +49,18 @@ std::shared_ptr<assets::MeshAsset const> grid(unsigned n = 32) {
     return mesh;
 }
 
+TEST(RendererMeshLod, ProjectionBoundsRadialMotionAtViewportCorner) {
+    auto camera = test::world().camera;
+    camera.projection_kind = scene::CameraProjection::Perspective;
+    camera.vertical_fov_degrees = 90.F;
+    // At a corner of this square view, a unit axial displacement
+    // alone can move both screen axes by 500 pixels at unit depth.
+    EXPECT_NEAR(renderer::geometry_focal_pixels(camera, 1000, 1000), std::sqrt(3.F) * 500.F, .01F);
+    camera.projection_kind = scene::CameraProjection::Orthographic;
+    camera.orthographic_width_m = camera.orthographic_height_m = 2.F;
+    EXPECT_NEAR(renderer::geometry_focal_pixels(camera, 1000, 1000), 500.F, .01F);
+}
+
 TEST(RendererMeshLod, WholeMeshFallbackKeepsOneCasterAcrossLodChanges) {
     auto world = test::world();
     world.lights.front().properties.shadows = true;

@@ -230,7 +230,7 @@ TEST(RendererGeometryComparisonGpu, ResidentHierarchyMatchesCpuCuts) {
     auto const geometry = assets::cook_virtual_geometry(row.mesh);
     ASSERT_GT(geometry.groups.back().error_m, 0.F);
     auto const             projection = world.camera.projection(float(width) / height);
-    auto const             focal = XMVectorGetY(projection.r[1]) * height * .5F;
+    auto const             focal = renderer::geometry_focal_pixels(world.camera, width, height);
     renderer::FrameOptions options;
     options.opaque_shading = scene::OpaqueShading::VisibilityBuffer;
     options.capture_guides = true;
@@ -376,6 +376,25 @@ TEST(RendererGeometryComparisonGpu, StreamedHierarchyReplacesOnlyFundedPage) {
     EXPECT_TRUE(evicted.uploads.empty());
     EXPECT_EQ(*evicted.choices.front().pages, initial);
     EXPECT_TRUE(detailed[promoted_index]->resource);
+
+    // All placements share one refinement threshold. A large offscreen
+    // sibling must not leave the visible placement with an unfunded GPU cut.
+    frame.mesh_page_budget_kib = 16384;
+    frame.static_mesh_lod_error_pixels = 100.F;
+    auto const single_placement = select();
+    auto       large = world.sections.front();
+    large.id = 99;
+    test::set_scale(large, {10000.F, 10000.F, 10000.F});
+    test::set_translation(large, {1000000.F, 0, 0});
+    large.bounds = test::bounds(large);
+    world.sections.push_back(large);
+    auto const shared = select();
+    EXPECT_GT(shared.status.paging.requested, single_placement.status.paging.requested);
+    EXPECT_EQ(shared.status.paging.resident, shared.status.paging.requested);
+    std::ranges::reverse(world.sections);
+    auto const reversed = select();
+    EXPECT_EQ(reversed.status.paging.requested, shared.status.paging.requested);
+    EXPECT_TRUE(reversed.uploads.empty());
     device.wait_idle();
 }
 
