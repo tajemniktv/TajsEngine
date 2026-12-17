@@ -14,8 +14,10 @@ void CopyCameraDepth(uint3 id : SV_DispatchThreadID)
     {
         return;
     }
-    // Standard Z: 1 is far/background. Padding must not create false occluders.
-    float depth = 1.0;
+    // Queries clamp to the real viewport before selecting a mip. Padding
+    // contributes no samples to the maximum, even for partial edge cells.
+    // Real background and invalid camera depths must still prevent rejection.
+    float depth = 0.0;
     if (all(id.xy < source_size))
     {
         const float camera_depth = source_depth.Load(int3(id.xy, 0));

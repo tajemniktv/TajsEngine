@@ -2056,7 +2056,27 @@ void RenderScene::draw_ordered_depth(ID3D12GraphicsCommandList& list, bool recov
     // Split only at a submission boundary. A pooled leader can issue
     // multiple adjacent rows, and its followers must never be resubmitted.
     // With strict LESS all ties belong to the earliest surviving primitive.
-    auto const  batches = std::span(batches_);
+    auto const batches = std::span(batches_);
+    // A single instanced mesh may occupy many ordered ExecuteIndirect
+    // blocks. Split at a block boundary without rebuilding the draw table.
+    // Whole-mesh commands have one row per instance. Cluster commands can
+    // straddle blocks and use a different block capacity.
+    if (batches.size() == 1 && batches.front().command_count == 1 && batches.front().block_count > 1) {
+        auto       part = batches.front();
+        auto const prefix = part.block_count / 2;
+        auto const rows = prefix * IndirectDrawLayout::block_rows;
+        if (recovery) {
+            part.first_block += prefix;
+            part.block_count -= prefix;
+            part.first += rows;
+            part.count -= rows;
+        } else {
+            part.block_count = prefix;
+            part.count = rows;
+        }
+        draw_batches(list, {&part, 1}, {.indirect = true}, true);
+        return;
+    }
     std::size_t split = 0;
     while (split < (batches.size() + 1) / 2)
         split += batches[split].submission_span;

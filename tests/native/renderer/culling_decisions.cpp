@@ -30,6 +30,73 @@ TEST(RendererFramePlan, CullingDecisionGrid) {
               (std::vector<std::uint8_t>{64, 64, 64, 255, 255, 128, 0, 255, 48, 96, 255, 255, 0, 225, 225, 255, 0, 0, 0, 0, 0, 0, 0, 0}));
 }
 
+TEST(RendererVisibilityPipelineGpu, OrderedInstancedBlockRecovery) {
+    graphics::Device device(test::validation());
+    Renderer         view(device, test::shader_assets());
+    view.resize(384, 216);
+    constexpr auto rows = IndirectDrawLayout::block_rows;
+    auto           world = scene::geometry_fixture("geo-grid", rows + 257U);
+    auto           frame = geometry_fixture_options(Output::SurfaceId);
+    frame.gpu_frustum_culling = false;
+    view.set_capture_world(world, {&frame, 1});
+    view.draw(world.camera, frame);
+    auto const truth = view.capture_visibility();
+    frame.gpu_frustum_culling = frame.gpu_occlusion_culling = true;
+    frame.depth_prediction = DepthPrediction::OrderedPrefix;
+    view.draw(world.camera, frame);
+    auto const completed = view.latest_completed_frame();
+    ASSERT_TRUE(completed);
+    ASSERT_EQ(completed->plan.effective.depth_prediction, DepthPrediction::OrderedPrefix);
+    auto const& draws = completed->workload.submissions;
+    auto const& initial = draws[static_cast<unsigned>(Stage::DepthPrepass)];
+    auto const& recovery = draws[static_cast<unsigned>(Stage::OcclusionCulling)];
+    EXPECT_EQ(initial.indirect, 1U);
+    EXPECT_EQ(recovery.indirect, 1U);
+    EXPECT_EQ(initial.candidates, rows);
+    EXPECT_EQ(recovery.candidates, 257U);
+    auto const actual = view.capture_visibility();
+    EXPECT_EQ(actual.depth, truth.depth);
+    EXPECT_EQ(actual.identities, truth.identities);
+
+    // Cover the entire suffix with the first box except for one equal-depth
+    // duplicate. That duplicate must pass conservative Hi-Z and lose LESS.
+    world = scene::geometry_fixture("geo-overlap", rows + 257U);
+    auto& wall = world.sections.front();
+    wall.transform._11 = wall.transform._22 = 8.F;
+    wall.bounds = scene::mesh_bounds(*wall.mesh, DirectX::XMLoadFloat4x4(&wall.transform));
+    world.bounds.min = wall.bounds.min;
+    world.bounds.max.x = wall.bounds.max.x;
+    world.bounds.max.y = wall.bounds.max.y;
+    world.sections.back().transform = wall.transform;
+    world.sections.back().bounds = wall.bounds;
+    view.set_capture_world(world, {&frame, 1});
+    view.draw(world.camera, frame);
+    auto const decisions = view.capture_culling_decisions();
+    ASSERT_EQ(decisions.rows.size(), world.sections.size());
+    EXPECT_TRUE(decisions.rows.back().submitted);
+    EXPECT_EQ(std::ranges::count_if(decisions.rows.begin() + rows, decisions.rows.end(), &CullingDecision::submitted), 1);
+    auto const winners = view.capture_surface_ids();
+    EXPECT_EQ(std::ranges::count(winners.pixels, wall.id), winners.pixels.size());
+
+    // Expose one real scanline next to the padded part of the pyramid.
+    // The last box sits behind the wall and must now survive recovery.
+    wall.transform._42 = 3.F + world.camera.orthographic_height_m / 216.F;
+    wall.bounds = scene::mesh_bounds(*wall.mesh, DirectX::XMLoadFloat4x4(&wall.transform));
+    world.bounds.max.y = wall.bounds.max.y;
+    auto& rear = world.sections.back();
+    rear.transform._43 = float(world.sections.size() - 1);
+    rear.bounds = scene::mesh_bounds(*rear.mesh, DirectX::XMLoadFloat4x4(&rear.transform));
+    view.set_capture_world(world, {&frame, 1});
+    view.draw(world.camera, frame);
+    EXPECT_TRUE(view.capture_culling_decisions().rows.back().submitted);
+    auto const exposed = view.capture_surface_ids();
+    EXPECT_EQ(std::ranges::count(exposed.pixels, rear.id), 384);
+    frame.depth_prediction = DepthPrediction::Off;
+    frame.gpu_frustum_culling = frame.gpu_occlusion_culling = false;
+    view.draw(world.camera, frame);
+    EXPECT_EQ(exposed.pixels, view.capture_surface_ids().pixels);
+}
+
 TEST(RendererVisibilityPipelineGpu, CullingDecisionGrid) {
     graphics::Device device(test::validation());
     Renderer         view(device, test::shader_assets());
