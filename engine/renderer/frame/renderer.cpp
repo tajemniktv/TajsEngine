@@ -847,7 +847,8 @@ void Renderer::prepare(Camera const& camera, FrameOptions const& requested) {
                                          detail.mesh_page_budget_kib,
                                          uses_mesh_clusters(detail),
                                          detail.gpu_geometry,
-                                         maps_shadows(detail.technique)};
+                                         maps_shadows(detail.technique),
+                                         mesh_selection_.status.resident_instances};
         }
         if (selection.status.chunks == 0 && !needs_mesh_lods(detail)) {
             lod_source_.reset();

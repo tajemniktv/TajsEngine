@@ -28,9 +28,9 @@ using namespace DirectX;
 
 // Each immutable page has one VB + IB allocation. The backing guard
 // accounts for D3D allocation granularity independently of the payload cap.
-constexpr std::size_t row_limit = 4096;
-constexpr std::size_t backing_limit = 128U * 1024U * 1024U;
-constexpr auto        page_group = graphics::MemorySubsystem::MeshPages;
+constexpr auto row_limit = mesh_page_row_limit;
+constexpr auto backing_limit = mesh_page_backing_limit;
+constexpr auto page_group = graphics::MemorySubsystem::MeshPages;
 
 std::size_t draw_bytes(MeshPageDraw const& draw) {
     return assets::mesh_geometry_bytes(*draw.mesh) + (draw.clusters ? draw.clusters->clusters.size() * sizeof(assets::MeshCluster) : 0U) +
@@ -344,6 +344,7 @@ void MeshPageCache::select(scene::RenderWorldSnapshot const& world, scene::Camer
     std::size_t const budget = std::size_t{options.mesh_page_budget_kib} * 1024;
     double const      threshold = options.static_mesh_lod_error_pixels > 0 ? options.static_mesh_lod_error_pixels : 1.;
     stats.target_error_pixels = threshold;
+    auto const focal = options.gpu_geometry ? geometry_focal_pixels(camera, width, height) : 0.F;
     for (auto& pair : entries_) {
         pair.second.seen = false;
     }
@@ -381,17 +382,8 @@ void MeshPageCache::select(scene::RenderWorldSnapshot const& world, scene::Camer
         ++entry.instances;
         proxy.transform = section.transform;
         auto const transform = XMLoadFloat4x4(&section.transform);
-        if (gpu) {
-            auto const  projection = camera.projection(float(width) / float(height));
-            float const focal = .5F * std::max(float(width) * std::abs(XMVectorGetX(projection.r[0])),
-                                               float(height) * std::abs(XMVectorGetY(projection.r[1])));
-            // Frobenius norm bounds the scale even with shear. Shared
-            // instances use the most demanding transform, but evaluate
-            // their own nearest depth on GPU.
-            auto const norm = XMVector3Dot(transform.r[0], transform.r[0]) + XMVector3Dot(transform.r[1], transform.r[1]) +
-                              XMVector3Dot(transform.r[2], transform.r[2]);
-            entry.projection_scale = std::max(entry.projection_scale, focal * std::sqrt(XMVectorGetX(norm)) / float(threshold));
-        }
+        if (gpu)
+            entry.projection_scale = std::max(entry.projection_scale, focal * geometry_transform_scale(transform) / float(threshold));
         for (std::size_t i = 0; i < pages.size(); ++i) {
             auto const& page = pages[i];
             if (page.reductions.empty()) {

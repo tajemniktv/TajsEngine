@@ -1128,6 +1128,14 @@ triangle estimate counts that cut, while GPU counts describe selection.
 Lens and error changes can replace selection metadata without replacing
 unchanged vertex or index buffers. Path Reference bypasses this hierarchy.
 
+Repeated opaque placements are grouped in first-seen mesh order before
+publication. When placement counts exceed the page row limit but unique
+geometry fits, the renderer can retain the original index range and one
+coarse forest cut per mesh. Each placement chooses a range at draw time.
+The source range owns shadows and overflow. The page budget limits extra
+indices. Unfunded sources stay exact. Camera motion can reuse this
+publication across positions while projection or source edits invalidate it.
+
 Interactive mesh selection and GPU detail in all hosts can cover a range of camera rotations at one
 position. Expanded bounds and projected error account for that range, so
 a small turn can retain the same geometry for visibility and shadows. This

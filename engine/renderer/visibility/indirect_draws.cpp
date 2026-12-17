@@ -76,7 +76,9 @@ IndirectDrawLayout IndirectDrawLayout::prepare(std::span<CullingBatch> batches, 
             // Keep replacement tests parallel even for a single dense instance.
             bool const hierarchy = std::ranges::any_of(std::span(result.commands).subspan(command, batch.command_count),
                                                        [](auto const& c) { return c.parent != ~0U; });
-            auto const limit = hierarchy ? 64U : block_rows;
+            // A two-range instance cut has constant depth. Pack placements
+            // into a single indirect block instead of one call per 32 copies.
+            auto const limit = hierarchy && batch.command_count > 2 ? 64U : block_rows;
             for (unsigned first = 0; first < rows; first += limit) {
                 result.blocks.push_back({batch.first_command, batch.command_count, first, std::min(limit, rows - first), base + first});
             }

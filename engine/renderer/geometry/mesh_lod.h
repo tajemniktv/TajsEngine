@@ -9,6 +9,8 @@
 
 namespace tajs::renderer {
 struct MeshLodStatus {
+    bool           resident_instances = false;
+    std::size_t    replacement_bytes = 0;
     MeshPageStatus paging;
     std::size_t    eligible_sections = 0;
     std::size_t    coarsened_sections = 0;
@@ -41,6 +43,11 @@ struct MeshLodSelection {
     bool                             retry_admission = false;
 };
 
+inline constexpr std::size_t mesh_page_row_limit = 4096;
+inline constexpr std::size_t mesh_page_backing_limit = 128U * 1024U * 1024U;
+
+float geometry_transform_scale(DirectX::FXMMATRIX transform);
+float geometry_focal_pixels(scene::Camera const& camera, unsigned width, unsigned height);
 bool needs_mesh_lods(FrameOptions const& options);
 bool mesh_lod_candidate(scene::EvaluatedStaticMeshSection const& section);
 void apply_mesh_lods(scene::RenderWorldSnapshot& world, std::span<MeshChoice const> choices);
@@ -56,6 +63,7 @@ struct MeshLodWindow {
     bool                   clusters;
     bool                   gpu_geometry = false;
     bool                   mapped_shadows = false;
+    bool                   resident_instances = false;
 
     bool covers(scene::Camera const& next, unsigned w, unsigned h, FrameOptions const& options) const;
 };
@@ -68,6 +76,14 @@ public:
                             FrameOptions const& options, std::span<MeshChoice const> previous = {}, float turn_radians = 0.F);
 
 private:
+    struct InstanceSource {
+        std::shared_ptr<assets::MeshAsset const>     source;
+        std::shared_ptr<assets::ClusteredMesh const> draws;
+        float                                        error = 0;
+    };
+    bool select_instances(scene::RenderWorldSnapshot const& world, scene::Camera const& camera, unsigned width, unsigned height,
+                          FrameOptions const& options, MeshLodSelection& result);
+    std::unordered_map<assets::MeshAsset const*, InstanceSource> instance_sources_;
     struct Entry {
         assets::StaticMeshLods                                    lods;
         std::vector<std::shared_ptr<assets::ClusteredMesh const>> clusters;

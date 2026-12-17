@@ -2,12 +2,31 @@
 
 #include "engine/renderer/geometry/terrain_lod.h"
 #include "engine/scene/document.h"
+#include "engine/assets/virtual_geometry_product.h"
+#include "engine/renderer/geometry/render_resources.h"
+#include "engine/graphics/d3d12/device.h"
+#include "engine/graphics/memory/admission.h"
 
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
 
 namespace tajs::renderer {
+float geometry_transform_scale(DirectX::FXMMATRIX transform) {
+    using namespace DirectX;
+    // The Frobenius norm also bounds sheared transforms. Shared sources
+    // use the largest placement scale and per-instance nearest depth.
+    auto const norm = XMVector3Dot(transform.r[0], transform.r[0]) + XMVector3Dot(transform.r[1], transform.r[1]) +
+                      XMVector3Dot(transform.r[2], transform.r[2]);
+    return std::sqrt(XMVectorGetX(norm));
+}
+
+float geometry_focal_pixels(scene::Camera const& camera, unsigned width, unsigned height) {
+    using namespace DirectX;
+    auto const projection = camera.projection(float(width) / float(height));
+    return .5F * std::max(float(width) * std::abs(XMVectorGetX(projection.r[0])), float(height) * std::abs(XMVectorGetY(projection.r[1])));
+}
+
 bool needs_mesh_lods(FrameOptions const& options) {
     return options.output != Output::PathReference &&
            (options.static_mesh_lod_error_pixels > 0 || uses_mesh_clusters(options) || options.mesh_page_budget_kib > 0);
@@ -17,13 +36,15 @@ bool MeshLodWindow::covers(scene::Camera const& next, unsigned w, unsigned h, Fr
     // The sum of Euler deltas bounds the total rotation angle.
     return gpu_geometry == options.gpu_geometry && (!gpu_geometry || mapped_shadows == maps_shadows(options.technique)) && width == w &&
            height == h && needs_mesh_lods(options) && options.static_mesh_lod_error_pixels == error_pixels &&
-           options.mesh_page_budget_kib == budget_kib && uses_mesh_clusters(options) == clusters && camera.position.x == next.position.x &&
-           camera.position.y == next.position.y && camera.position.z == next.position.z && camera.near_distance_m == next.near_distance_m &&
-           camera.far_distance_m == next.far_distance_m && camera.projection_kind == next.projection_kind &&
-           camera.vertical_fov_degrees == next.vertical_fov_degrees && camera.aspect_ratio == next.aspect_ratio &&
-           camera.orthographic_width_m == next.orthographic_width_m && camera.orthographic_height_m == next.orthographic_height_m &&
-           camera.reflected_y == next.reflected_y &&
-           std::abs(camera.yaw - next.yaw) + std::abs(camera.pitch - next.pitch) + std::abs(camera.roll - next.roll) <= turn_radians;
+           options.mesh_page_budget_kib == budget_kib && uses_mesh_clusters(options) == clusters &&
+           (resident_instances ||
+            (camera.position.x == next.position.x && camera.position.y == next.position.y && camera.position.z == next.position.z)) &&
+           camera.near_distance_m == next.near_distance_m && camera.far_distance_m == next.far_distance_m &&
+           camera.projection_kind == next.projection_kind && camera.vertical_fov_degrees == next.vertical_fov_degrees &&
+           camera.aspect_ratio == next.aspect_ratio && camera.orthographic_width_m == next.orthographic_width_m &&
+           camera.orthographic_height_m == next.orthographic_height_m && camera.reflected_y == next.reflected_y &&
+           (resident_instances ||
+            std::abs(camera.yaw - next.yaw) + std::abs(camera.pitch - next.pitch) + std::abs(camera.roll - next.roll) <= turn_radians);
 }
 
 bool mesh_lod_candidate(scene::EvaluatedStaticMeshSection const& section) {
@@ -32,10 +53,121 @@ bool mesh_lod_candidate(scene::EvaluatedStaticMeshSection const& section) {
            section.material.transmission <= 0 && assets::static_mesh_candidate(*section.mesh);
 }
 
+// Repeated placements can exhaust the page-row budget even when their
+// unique geometry fits easily. Collapse the forest into two complete cuts
+// per source. Only alternative indices count against the detail budget.
+// Overflow in the indirect layout always retains the exact prefix.
+bool MeshLodCache::select_instances(scene::RenderWorldSnapshot const& world, scene::Camera const& camera, unsigned width, unsigned height,
+                                    FrameOptions const& options, MeshLodSelection& result) {
+    if (!resources_ || !options.gpu_geometry || !options.mesh_page_budget_kib || !width || !height ||
+        world.sections.size() <= mesh_page_row_limit || !resources_->device().optional_resources_enabled())
+        return false;
+    struct Placement {
+        std::shared_ptr<assets::MeshAsset const> source;
+        unsigned                                 count = 0;
+        float                                    scale = 0;
+    };
+    std::unordered_map<assets::MeshAsset const*, std::size_t> lookup;
+    std::vector<Placement>                                    order;
+    std::size_t                                               base = 0, eligible = 0;
+    using namespace DirectX;
+    for (auto const& row : world.sections) {
+        if (!mesh_lod_candidate(row))
+            continue;
+        auto [it, fresh] = lookup.try_emplace(row.mesh.get(), order.size());
+        if (fresh) {
+            base += assets::mesh_geometry_bytes(*row.mesh);
+            if (base > mesh_page_backing_limit)
+                return false;
+            order.push_back({row.mesh});
+        }
+        auto& placement = order[it->second];
+        placement.scale = std::max(placement.scale, geometry_transform_scale(XMLoadFloat4x4(&row.transform)));
+        ++placement.count;
+        ++eligible;
+    }
+    if (eligible <= mesh_page_row_limit || eligible < order.size() * 4)
+        return false;
+    auto&       device = resources_->device();
+    std::size_t remaining = std::min<std::size_t>(options.mesh_page_budget_kib * 1024ULL, base);
+    auto const admission = graphics::plan_admission(device.video_memory_budget(), device.optional_growth_limit(), {2 * (base + remaining)});
+    if (!admission.growth)
+        return false;
+    std::stable_sort(order.begin(), order.end(), [](auto const& a, auto const& b) { return a.count > b.count; });
+    float const focal = geometry_focal_pixels(camera, width, height);
+    float const target = options.static_mesh_lod_error_pixels > 0 ? options.static_mesh_lod_error_pixels : 1.F;
+    auto const  cache = assets::derived_data_options();
+    auto&       status = result.status;
+    status.resident_instances = true;
+    std::erase_if(instance_sources_, [&](auto const& item) { return !lookup.contains(item.first); });
+    for (auto const& item : order) {
+        auto const& source = item.source;
+        auto&       entry = instance_sources_[source.get()];
+        if (!entry.source) {
+            entry.source = source;
+            auto const  cooked = assets::virtual_geometry_product(source, cache);
+            std::size_t count = 0;
+            for (auto const& group : cooked.groups) {
+                if (group.parent == ~0U) {
+                    count += group.index_count;
+                    entry.error = std::max(entry.error, group.error_m);
+                }
+            }
+            if (count && count < source->indices.size() && count + source->indices.size() <= UINT32_MAX) {
+                auto mesh = std::make_shared<assets::MeshAsset>(*source);
+                mesh->indices.reserve(source->indices.size() + count);
+                for (auto const& group : cooked.groups) {
+                    if (group.parent != ~0U)
+                        continue;
+                    auto indices = std::span(cooked.mesh->indices).subspan(group.first_index, group.index_count);
+                    mesh->indices.insert(mesh->indices.end(), indices.begin(), indices.end());
+                }
+                auto const exact = static_cast<unsigned>(source->indices.size());
+                auto       draws = std::make_shared<assets::ClusteredMesh>();
+                draws->mesh = std::move(mesh);
+                draws->clusters = {{source->min, source->max, 0, exact, 0, 1},
+                                   {source->min, source->max, exact, static_cast<unsigned>(count)}};
+                entry.draws = std::move(draws);
+            }
+        }
+        if (!entry.draws)
+            continue;
+        status.derived_bytes += assets::mesh_geometry_bytes(*entry.draws->mesh);
+        auto const bytes = entry.draws->clusters.back().index_count * sizeof(unsigned);
+        if (bytes > remaining) {
+            lookup.at(source.get()) = SIZE_MAX;
+            continue;
+        }
+        remaining -= bytes;
+        status.replacement_bytes += bytes;
+        float const threshold = std::max(std::numeric_limits<float>::epsilon(), entry.error * item.scale * focal / target);
+        if (entry.draws->clusters.back().refine_below_w != threshold) {
+            auto updated = std::make_shared<assets::ClusteredMesh>(*entry.draws);
+            updated->clusters.back().refine_below_w = threshold;
+            entry.draws = std::move(updated);
+        }
+    }
+    for (std::size_t i = 0; i < world.sections.size(); ++i) {
+        auto const& row = world.sections[i];
+        if (!mesh_lod_candidate(row))
+            continue;
+        ++status.eligible_sections;
+        status.source_triangles += row.mesh->indices.size() / 3;
+        auto const& entry = instance_sources_.at(row.mesh.get());
+        if (entry.draws && lookup.at(row.mesh.get()) != SIZE_MAX) {
+            result.choices[i] = {row.mesh.get(), row.id, row.primitive, 0, entry.draws->mesh, entry.draws};
+            status.cluster_instances += 2;
+        }
+    }
+    status.rendered_triangles = status.source_triangles;
+    return true;
+}
+
 MeshLodSelection MeshLodCache::select(scene::RenderWorldSnapshot const& world, scene::Camera const& camera, unsigned width, unsigned height,
                                       FrameOptions const& options, std::span<MeshChoice const> previous, float turn_radians) {
     MeshLodSelection result;
     if (!needs_mesh_lods(options)) {
+        instance_sources_.clear();
         entries_.clear();
         pages_ = {};
         return result;
@@ -45,6 +177,12 @@ MeshLodSelection MeshLodCache::select(scene::RenderWorldSnapshot const& world, s
     }
     auto& status = result.status;
     result.choices.resize(world.sections.size());
+    if (select_instances(world, camera, width, height, options, result)) {
+        entries_.clear();
+        pages_ = {};
+        return result;
+    }
+    instance_sources_.clear();
     pages_.select(world, camera, width, height, options, result, resources_, turn_radians);
     bool const fixed_casters = options.gpu_geometry && maps_shadows(options.technique) &&
                                std::ranges::any_of(world.lights, [](auto const& light) { return light.properties.shadows; });

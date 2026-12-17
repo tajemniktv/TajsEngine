@@ -219,7 +219,13 @@ bool refines(Command cmd, uint instance)
     const Bounds box = bounds[cmd.first + instance];
     const float4 w = (planes[0] + planes[1]) * 0.5;
     const float3 nearest = lerp(box.maximum, box.minimum, step(float3(0.0), w.xyz));
-    return dot(w, float4(nearest, 1.0)) < cmd.refine_below_w;
+    // Camera clip Z is the D3D near half-space, including orthographic
+    // projections where W is constant. Keep the finest available surface
+    // wherever a group intersects the near plane.
+    const float4 near_plane = planes[4];
+    const float3 closest = lerp(box.maximum, box.minimum, step(float3(0.0), near_plane.xyz));
+    return dot(near_plane, float4(closest, 1.0)) <= 0.0 ||
+            dot(w, float4(nearest, 1.0)) < cmd.refine_below_w;
 }
 
 bool selected_group(Command cmd, uint instance)

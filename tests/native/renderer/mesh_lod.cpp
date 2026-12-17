@@ -542,6 +542,61 @@ TEST(RendererMeshLod, BoundedSharedDetailPages) {
     require(cache.select(world, world.camera, 640, 480, options).choices.empty(), "Reference bypasses the residency budget.");
 }
 
+TEST(RendererMeshLodGpu, RepeatedSourceSelectsNearAndFarCutsWithoutRepublication) {
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    auto             resources = std::make_shared<RenderResources>(device);
+    MeshLodCache     cache(resources.get());
+    auto             world = test::world();
+    world.camera.position = {};
+    auto const mesh = grid();
+    auto       row = test::section(1);
+    row.mesh = mesh;
+    for (unsigned i = 0; i < 4097; ++i) {
+        row.id = i + 1;
+        test::set_translation(row, {100000, 0, 20});
+        row.bounds = test::bounds(row);
+        world.sections.push_back(row);
+    }
+    FrameOptions frame;
+    frame.mesh_page_budget_kib = 1024;
+    frame.static_mesh_lod_error_pixels = 1.F;
+    frame.gpu_geometry = frame.gpu_frustum_culling = frame.mesh_cluster_culling = true;
+    frame.capture_occlusion_counts = true;
+    frame.opaque_shading = scene::OpaqueShading::VisibilityBuffer;
+    frame.technique = Technique::Off;
+    frame.ambient_occlusion = false;
+    auto selection = cache.select(world, world.camera, 640, 480, frame);
+    ASSERT_TRUE(selection.status.resident_instances);
+    ASSERT_GT(selection.status.replacement_bytes, 0U);
+    EXPECT_LE(selection.status.replacement_bytes, 1024U * frame.mesh_page_budget_kib);
+    auto const& draws = selection.choices.front().clusters;
+    ASSERT_TRUE(draws);
+    ASSERT_EQ(draws, selection.choices.back().clusters);
+    ASSERT_EQ(draws->clusters.size(), 2U);
+    auto const threshold = draws->clusters.back().refine_below_w;
+    ASSERT_GT(threshold, 1.F);
+    world.camera.far_distance_m = threshold * 5.F;
+    for (unsigned i : {0U, 1U}) {
+        auto& visible = world.sections[i];
+        test::set_translation(visible, {0, 0, (i ? 2.F : .5F) * threshold});
+        visible.bounds = test::bounds(visible);
+    }
+    Renderer viewer(device, test::shader_assets(), resources);
+    viewer.resize(640, 480);
+    viewer.set_interactive_world(world, frame);
+    viewer.draw(world.camera, frame);
+    EXPECT_EQ(viewer.capture_culling_counts(), (std::vector<unsigned>{1U, 1U}));
+    world.camera.position.z -= threshold;
+    viewer.draw(world.camera, frame);
+    EXPECT_EQ(viewer.capture_culling_counts(), (std::vector<unsigned>{0U, 2U}));
+    EXPECT_EQ(viewer.mesh_lods().paging.visibility.header_bytes, 0U);
+    world.camera.near_distance_m = 3.F * threshold + .1F;
+    viewer.draw(world.camera, frame);
+    EXPECT_EQ(viewer.capture_culling_counts(), (std::vector<unsigned>{1U, 0U}));
+    device.wait_idle();
+}
+
 TEST(RendererMeshLodGpu, DistinctSourcesShareOnePageSubmission) {
     using namespace renderer;
     graphics::Device device(test::validation());
