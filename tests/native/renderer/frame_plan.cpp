@@ -61,11 +61,12 @@ TEST(RendererFramePlan, VertexAttributesUseRasterWithoutLighting) {
 TEST(RendererFramePlan, RawVisibilityViewsRequireTriangleIds) {
     FrameAvailability world{};
     world.has_instances = true;
-    for (auto output : {Output::VisibilityRow, Output::PrimitiveId, Output::FaceOrientation}) {
+    for (auto output : {Output::VisibilityRow, Output::PrimitiveId, Output::FaceOrientation, Output::PageResidency}) {
         auto       frame = geometry_fixture_options(output);
         auto const plan = make_frame_plan(frame, world);
         ASSERT_TRUE(plan.available());
-        EXPECT_EQ(plan.pass(Stage::Preview).reads, Product::PrimitiveVisibility);
+        EXPECT_EQ(plan.pass(Stage::Preview).reads,
+                  output == Output::PageResidency ? Product::PrimitiveVisibility | Product::RasterScene : Product::PrimitiveVisibility);
         EXPECT_FALSE(plan.executes(Stage::Surface) || plan.executes(Stage::Lighting) || plan.executes(Stage::Materials));
         verify_dependencies(plan);
         auto check = [](FramePlan const& unavailable) {

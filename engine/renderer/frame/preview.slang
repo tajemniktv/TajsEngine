@@ -1,4 +1,5 @@
 import frame.frame_data;
+import frame.surface_history;
 import postprocess.display;
 
 cbuffer Preview : register(b1)
@@ -12,6 +13,7 @@ cbuffer Preview : register(b1)
 };
 
 StructuredBuffer<uint2> exposure_state : register(t1);
+StructuredBuffer<SurfaceInstance> preview_instances : register(t138);
 Texture2D<uint2> triangle_ids : register(t135);
 Texture2D<uint2> surface_ids : register(t124);
 
@@ -46,11 +48,20 @@ float4 identity_color(uint key)
 
 float4 PreviewPixel(PreviewVertexOutput input) : SV_Target
 {
-    if (preview_mode >= 9u && preview_mode <= 11u)
+    if (preview_mode >= 9u && preview_mode <= 12u)
     {
         const uint2 hit = triangle_ids.Load(int3(int2(input.position.xy), 0));
         if (hit.x == 0u)
             return float4(0, 0, 0, 1);
+        if (preview_mode == 12u)
+        {
+            const uint backing = (preview_instances[hit.x - 1u].has_previous >> 2u) & 3u;
+            if (backing == 2u)
+                return float4(0, 0.75, 1, 1);
+            if (backing == 1u)
+                return float4(1, 0.5, 0, 1);
+            return float4(0.5, 0.5, 0.5, 1);
+        }
         if (preview_mode == 11u)
             return (hit.y & 0x80000000u) != 0u ? float4(0, 1, 0, 1) : float4(1, 0.5, 0, 1);
         return identity_color(hit.x ^ (preview_mode == 10u ? hash_id(1u + (hit.y & 0x7fffffffu)) : 0u));

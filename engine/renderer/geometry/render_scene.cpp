@@ -1899,7 +1899,8 @@ D3D12_GPU_VIRTUAL_ADDRESS RenderScene::surface_instances(unsigned const frame_sl
         bool const  previous_pose = has_previous && previous->second.mesh != instance.mesh;
         records[i] = {.previous_transform = has_previous ? previous->second.transform : instance.transform,
                       .entity_id = {static_cast<std::uint32_t>(instance.id), static_cast<std::uint32_t>(instance.id >> 32)},
-                      .has_previous = has_previous ? (previous_pose ? 3U : 1U) : 0U,
+                      .has_previous =
+                          (has_previous ? (previous_pose ? 3U : 1U) : 0U) | (static_cast<unsigned>(instance.page_residency) << 2U),
                       .geometry_offset = visibility_geometry_ && visibility_geometry_->atlas->contains(*instance.mesh)
                                              ? visibility_geometry_->atlas->offset(*instance.mesh)
                                              : 0U};

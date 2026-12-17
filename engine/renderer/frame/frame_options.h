@@ -46,13 +46,15 @@ enum class Output {
     Tangent,
     VisibilityRow,
     PrimitiveId,
-    FaceOrientation
+    FaceOrientation,
+    PageResidency
 };
 inline constexpr std::array attribute_outputs{Output::Uv0, Output::VertexNormal, Output::Tangent};
-inline constexpr std::array geometry_shortcuts{Output::Uv0,           Output::VertexNormal, Output::Tangent,
-                                               Output::VisibilityRow, Output::PrimitiveId,  Output::FaceOrientation};
+inline constexpr std::array geometry_shortcuts{Output::Uv0,         Output::VertexNormal,    Output::Tangent,      Output::VisibilityRow,
+                                               Output::PrimitiveId, Output::FaceOrientation, Output::PageResidency};
 constexpr bool visibility_output(Output value) {
-    return value == Output::VisibilityRow || value == Output::PrimitiveId || value == Output::FaceOrientation;
+    return value == Output::VisibilityRow || value == Output::PrimitiveId || value == Output::FaceOrientation ||
+           value == Output::PageResidency;
 }
 constexpr bool attribute_output(Output value) { return value == Output::Uv0 || value == Output::VertexNormal || value == Output::Tangent; }
 
@@ -465,11 +467,16 @@ inline constexpr std::array outputs{
                .file_stem = L"face-orientation",
                .name = L"Face orientation",
                .preview_mode = 11,
+               .stage = Stage::DepthPrepass},
+    PassOutput{.label = L"Geometry page residency",
+               .file_stem = L"page-residency",
+               .name = L"Page residency",
+               .preview_mode = 12,
                .stage = Stage::DepthPrepass}};
 
 inline constexpr std::array viewport_outputs{
-    Output::Lighting,      Output::Depth,         Output::Normals,        Output::ShadowMap, Output::Visibility,   Output::Occlusion,
-    Output::Reflections,   Output::BaseColor,     Output::Roughness,      Output::Metallic,  Output::Emission,     Output::ProbeDiffuse,
-    Output::PathReference, Output::MotionVectors, Output::SurfaceId,      Output::Uv0,       Output::VertexNormal, Output::Tangent,
-    Output::VisibilityRow, Output::PrimitiveId,   Output::FaceOrientation};
+    Output::Lighting,      Output::Depth,         Output::Normals,         Output::ShadowMap,    Output::Visibility,   Output::Occlusion,
+    Output::Reflections,   Output::BaseColor,     Output::Roughness,       Output::Metallic,     Output::Emission,     Output::ProbeDiffuse,
+    Output::PathReference, Output::MotionVectors, Output::SurfaceId,       Output::Uv0,          Output::VertexNormal, Output::Tangent,
+    Output::VisibilityRow, Output::PrimitiveId,   Output::FaceOrientation, Output::PageResidency};
 } // namespace tajs::renderer

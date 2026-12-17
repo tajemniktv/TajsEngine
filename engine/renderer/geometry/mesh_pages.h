@@ -39,6 +39,7 @@ struct MeshPageDraw {
     std::size_t                                  committed_bytes = 0;
     std::size_t                                  reserved_tiles = 0;
     std::uint8_t                                 level = 0;
+    bool                                         pinned = false;
 };
 using MeshPageSet = std::vector<std::shared_ptr<MeshPageDraw const>>;
 struct MeshPageUploadRange {

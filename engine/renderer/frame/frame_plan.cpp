@@ -388,6 +388,7 @@ void describe_output(FramePlan& plan) {
             break;
         case Output::VisibilityRow:
         case Output::PrimitiveId:
+        case Output::PageResidency:
         case Output::FaceOrientation:
             plan.output_product = Product::PrimitiveVisibility;
             plan.output_producer =
@@ -1040,6 +1041,8 @@ FramePlan plan_passes(FrameOptions requested, FrameAvailability const& published
         schedule_atmosphere(plan);
     }
     auto preview_inputs = plan.output_product;
+    if (output == Output::PageResidency)
+        preview_inputs = preview_inputs | Product::RasterScene;
     if (plan.effective.eye_adaptation) {
         schedule(plan, Stage::EyeAdaptation, plan.output_product, Product::ExposureState);
         preview_inputs = preview_inputs | Product::ExposureState;

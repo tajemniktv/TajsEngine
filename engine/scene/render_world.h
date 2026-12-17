@@ -23,6 +23,9 @@ struct EvaluatedSurfaceKey {
     bool operator==(EvaluatedSurfaceKey const&) const = default;
 };
 
+// Actual backing of a published camera row, independent of the requested LOD.
+enum class PageResidency : unsigned char { Unpaged = 0, Pinned = 1, Detail = 2 };
+
 struct EvaluatedStaticMeshSection {
     std::shared_ptr<assets::MeshAsset const>            mesh;
     DirectX::XMFLOAT4X4                                 transform;
@@ -40,6 +43,7 @@ struct EvaluatedStaticMeshSection {
     // Derived renderer rows retain their authored primitive. Page zero
     // denotes an ordinary section. Only exact rows have a source face map.
     unsigned                                     mesh_page = 0;
+    PageResidency                                page_residency = PageResidency::Unpaged;
     std::shared_ptr<std::vector<unsigned> const> source_triangles{};
 
     // A fixed source caster can accompany camera-selected pages. It has

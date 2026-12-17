@@ -67,7 +67,7 @@ void inspect_geometry_fixtures(platform::Window& owner, std::filesystem::path co
             publish = true;
         }
         for (unsigned i = 0; i < renderer::geometry_shortcuts.size(); ++i) {
-            if (window.take_key('1' + i) && window.down(VK_SHIFT)) {
+            if (window.take_key('1' + i, true)) {
                 output = renderer::geometry_shortcuts[i];
                 publish = true;
             }
@@ -90,7 +90,7 @@ void inspect_geometry_fixtures(platform::Window& owner, std::filesystem::path co
             window.title(L"Geometry fixtures  |  " + std::wstring(name.begin(), name.end()) + L"  |  " +
                          std::wstring(renderer::outputs[static_cast<unsigned>(output)].name) +
                          (gpu ? L"  |  TajsGeometry requested" : L"  |  Source") +
-                         L"  |  Tab Next   V Depth/ID   Shift+1–6 Geometry   G Geometry   RMB Look   WASD QE Move   R Reset   Esc Close");
+                         L"  |  Tab Next   V Depth/ID   Shift+1–7 Geometry   G Geometry   RMB Look   WASD QE Move   R Reset   Esc Close");
             viewer.set_interactive_world(std::move(world), options);
             publish = false;
         }

@@ -552,6 +552,7 @@ void apply_mesh_lods(scene::RenderWorldSnapshot& world, std::span<MeshChoice con
                 row.static_mesh_lod = page->level;
                 row.mesh_clusters = page->clusters;
                 row.mesh_page = ++index_in_mesh;
+                row.page_residency = page->pinned ? scene::PageResidency::Pinned : scene::PageResidency::Detail;
                 row.source_triangles = page->source_triangles;
                 row.bounds = scene::mesh_bounds(*row.mesh, DirectX::XMLoadFloat4x4(&row.transform));
             }

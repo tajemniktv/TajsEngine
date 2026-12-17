@@ -2752,6 +2752,16 @@ platform::LinearImage Renderer::capture_linear(Output const output) {
                     throw std::runtime_error("Visibility row outside current publication.");
                 if (id[0] && (!rows[id[0] - 1].mesh || primitive >= rows[id[0] - 1].mesh->indices.size() / 3))
                     throw std::runtime_error("Primitive outside published mesh.");
+                if (output == Output::PageResidency) {
+                    // R = backing, G = one-based page, B = published mesh LOD.
+                    // Alpha separates unpaged geometry from the background.
+                    auto const* row = id[0] ? &rows[id[0] - 1] : nullptr;
+                    rgb[0] = row ? static_cast<float>(row->page_residency) : 0.F;
+                    rgb[1] = row && row->page_residency != scene::PageResidency::Unpaged ? static_cast<float>(row->mesh_page) : 0.F;
+                    rgb[2] = row ? static_cast<float>(row->static_mesh_lod) : 0.F;
+                    rgb[3] = row ? 1.F : 0.F;
+                    continue;
+                }
                 // Numeric visibility views preserve the complete hit. Surface ID
                 // alone maps the publication row back to its stable entity.
                 auto const entity = visibility_output(output) ? id[0] : id[0] ? rows[id[0] - 1].id : 0;

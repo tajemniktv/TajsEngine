@@ -820,6 +820,48 @@ TEST(EditorInputDesktop, ViewportRoutesBothWheelsAndMiddleDrag) {
     EXPECT_FALSE(workspace.input_captured());
 }
 
+TEST(EditorInputDesktop, GeometryKeysKeepPressModifiers) {
+    using namespace tajs;
+    platform::Window window(nullptr);
+    window.focus_scene();
+    struct ThreadKeyboard {
+        BYTE keys[256]{};
+        bool valid = GetKeyboardState(keys) != FALSE;
+        ~ThreadKeyboard() {
+            if (valid)
+                SetKeyboardState(keys);
+        }
+    } original;
+    ASSERT_TRUE(original.valid);
+    BYTE       keys[256]{};
+    auto const press = [&](unsigned key, LPARAM repeat = 0) {
+        ASSERT_TRUE(SetKeyboardState(keys));
+        SendMessageW(window.handle(), WM_KEYDOWN, key, repeat);
+    };
+    for (unsigned i = 0; i < renderer::geometry_shortcuts.size(); ++i) {
+        auto const key = '1' + i;
+        keys[VK_SHIFT] = 0x80;
+        press(key);
+        keys[VK_SHIFT] = 0;
+        ASSERT_TRUE(SetKeyboardState(keys));
+        EXPECT_FALSE(window.take_key(key));
+        EXPECT_TRUE(window.take_key(key, true));
+        EXPECT_FALSE(window.take_key(key, true));
+        press(key);
+        EXPECT_TRUE(window.take_key(key));
+        keys[VK_SHIFT] = 0x80;
+        press(key, 1LL << 30);
+        EXPECT_FALSE(window.take_key(key, true));
+        keys[VK_CONTROL] = 0x80;
+        press(key);
+        EXPECT_FALSE(window.take_key(key, true));
+        keys[VK_CONTROL] = 0;
+        press(key);
+        window.suspend_scene_input();
+        EXPECT_FALSE(window.take_key(key, true));
+    }
+}
+
 TEST(EditorInputDesktop, GeometryViewShortcuts) {
     using namespace tajs;
     platform::Window                      window(nullptr);
@@ -833,7 +875,7 @@ TEST(EditorInputDesktop, GeometryViewShortcuts) {
                                   .level_state = std::make_shared<editor::SceneDocumentViewState>()}},
                                 1);
     for (bool shift : {false, true}) {
-        for (unsigned i = 0; i < (shift ? 6U : 9U); ++i) {
+        for (unsigned i = 0; i < (shift ? 7U : 9U); ++i) {
             commands.clear();
             workspace.show_view_picker();
             workspace.input({.type = ui::InputType::KeyDown, .key = '1' + i, .shift = shift});

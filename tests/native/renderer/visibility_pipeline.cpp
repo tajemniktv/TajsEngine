@@ -1245,6 +1245,68 @@ TEST(RendererVisibilityPipelineGpu, VisibilityRowsShareEntity) {
     EXPECT_EQ(std::ranges::count(seen, true), pages.resident);
 }
 
+TEST(RendererVisibilityPipelineGpu, PageResidencyPreviewMatchesPublishedBacking) {
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    Renderer         view(device, test::shader_assets());
+    view.resize(512, 256);
+    auto world = scene::geometry_fixture("geo-seam");
+    world.camera.projection_kind = scene::CameraProjection::Orthographic;
+    world.camera.orthographic_width_m = 16;
+    world.camera.orthographic_height_m = 8;
+    for (unsigned budget : {0U, 256U, 32768U, 256U, 0U}) {
+        SCOPED_TRACE(budget);
+        auto frame = geometry_fixture_options(Output::PageResidency);
+        frame.gpu_geometry = frame.mesh_cluster_culling = budget != 0;
+        frame.static_mesh_lod_error_pixels = budget ? .00001F : 0.F;
+        frame.mesh_page_budget_kib = budget;
+        view.set_capture_world(world, {&frame, 1});
+        for (unsigned repeat = 0; repeat < 2; ++repeat) {
+            view.draw(world.camera, frame);
+            ASSERT_TRUE(view.frame_plan().available());
+            ASSERT_FALSE(view.frame_plan().executes(Stage::Surface) || view.frame_plan().executes(Stage::Lighting) ||
+                         view.frame_plan().executes(Stage::Materials));
+            auto const& pages = view.mesh_lods().paging;
+            ASSERT_EQ(pages.visibility.payload_bytes, 0U);
+            ASSERT_EQ(pages.visibility.header_bytes, 0U);
+            if (budget == 256) {
+                ASSERT_GT(pages.resident, 0U);
+                ASSERT_LT(pages.resident, pages.pages);
+            } else if (budget) {
+                ASSERT_GT(pages.resident, 1U);
+                ASSERT_EQ(pages.resident, pages.pages);
+            }
+            auto const hit = view.capture_linear(Output::PageResidency);
+            auto const rgb = view.capture();
+            ASSERT_EQ(hit.pixels.size(), 512U * 256U * 4U);
+            ASSERT_EQ(rgb.size(), hit.pixels.size());
+            std::vector<int> backing(pages.pages + 1, -1);
+            for (std::size_t i = 0; i < rgb.size(); i += 4) {
+                auto const state = static_cast<int>(hit.pixels[i]);
+                auto const page = static_cast<unsigned>(hit.pixels[i + 1]);
+                ASSERT_EQ(hit.pixels[i + 3], 1.F);
+                ASSERT_LT(page, backing.size());
+                ASSERT_EQ(page == 0, budget == 0);
+                if (backing[page] != -1)
+                    ASSERT_EQ(backing[page], state);
+                backing[page] = state;
+                if (!budget)
+                    ASSERT_EQ(state, 0);
+                else
+                    ASSERT_TRUE(state == 1 || state == 2);
+                // Compare exact preview channels to the CPU publication for each winning row.
+                constexpr unsigned palette[][3] = {{128, 128, 128}, {255, 128, 0}, {0, 191, 255}};
+                for (unsigned c = 0; c < 3; ++c)
+                    ASSERT_NEAR(float(rgb[i + c]), float(palette[state][c]), 1.F);
+            }
+            if (budget) {
+                EXPECT_EQ(std::ranges::count(backing, 2), pages.resident);
+                EXPECT_EQ(std::ranges::count(backing, 1), pages.pages - pages.resident);
+            }
+        }
+    }
+}
+
 TEST(RendererVisibilityPipelineGpu, MovingChartSeam) {
     using namespace renderer;
     graphics::Device     device(test::validation());

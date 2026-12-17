@@ -10,6 +10,7 @@ public struct SurfaceInstance
     public uint2 entity_id;
     // Bit 0: this view has corresponding history. Bit 1: use the exact previous
     // deformation stream. Paused poses keep bit 1 clear and use current vertices.
+    // Bits 2-3 carry PageResidency for the current published row.
     public uint has_previous;
     public uint geometry_offset;
 };

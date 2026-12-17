@@ -373,7 +373,10 @@ bool Window::poll(bool const preserve_quit) const {
     return true;
 }
 
-bool Window::take_key(unsigned key) { return key < pressed_.size() && std::exchange(pressed_[key], false); }
+bool Window::take_key(unsigned key, bool shifted) {
+    auto& keys = pressed_[shifted];
+    return key < keys.size() && std::exchange(keys[key], false);
+}
 
 bool Window::take_redraw() { return std::exchange(redraw_, false); }
 
@@ -861,7 +864,7 @@ void Window::suspend_scene_input() {
     if (looking_ || dragging_) {
         cancel_pointer_interaction();
     }
-    pressed_.fill(false);
+    pressed_ = {};
     pointer_events_.clear();
     mouse_delta_ = {};
 }
@@ -998,9 +1001,9 @@ std::optional<LRESULT> Window::input_message(UINT const message, WPARAM const wp
                                     wparam == VK_RIGHT || wparam == VK_UP || wparam == VK_DOWN))) {
                 return std::nullopt;
             }
-            if (!route(KeyDown) && scene_focused_ && !shift && !control && !alt && wparam < pressed_.size() &&
-                (lparam & (1LL << 30)) == 0) {
-                pressed_[wparam] = true;
+            if (!route(KeyDown) && scene_focused_ && !control && !alt && wparam < pressed_[shift].size() && (lparam & (1LL << 30)) == 0) {
+                // Preserve modifiers from keydown even if released before polling.
+                pressed_[shift][wparam] = true;
             }
             return 0;
         case WM_SYSKEYDOWN:
@@ -1154,6 +1157,7 @@ std::optional<LRESULT> Window::input_message(UINT const message, WPARAM const wp
             }
             return 0;
         case WM_KILLFOCUS:
+            pressed_ = {};
             ime_composing_ = false;
             lead_surrogate_ = L'\0';
             cancel_window_move();

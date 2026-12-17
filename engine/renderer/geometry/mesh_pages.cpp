@@ -125,6 +125,7 @@ std::shared_ptr<MeshPageDraw> cook_page(assets::MeshPageHierarchy const& hierarc
                                         std::vector<assets::GeometryGroup> const* groups, float scale) {
     auto draw = std::make_shared<MeshPageDraw>();
     draw->level = level;
+    draw->pinned = level == hierarchy.pages[group].fallback_level();
     draw->mesh = assets::compact_mesh_page(hierarchy, group, level);
     std::vector<unsigned> order;
     if (groups && !level) {

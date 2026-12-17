@@ -66,7 +66,7 @@ public:
     void suspend_scene_input();
     void set_shortcuts(std::span<ACCEL> shortcuts);
     [[nodiscard]] bool poll(bool preserve_quit = false) const;
-    bool take_key(unsigned key);
+    bool take_key(unsigned key, bool shifted = false);
     bool take_redraw();
     [[nodiscard]] bool down(int key) const;
     [[nodiscard]] bool mouse_look_active() const { return looking_; }
@@ -101,23 +101,23 @@ private:
     void cancel_window_move();
     std::optional<LRESULT> input_message(UINT message, WPARAM wparam, LPARAM lparam);
 
-    HWND                      window_ = nullptr;
-    CaptionQuery              caption_;
-    Handler                   handler_;
-    UiHandler                 ui_input_;
-    PointTest                 scene_hit_;
-    CaretQuery                caret_;
-    MoveCompleted             move_completed_;
-    MovePreview               move_preview_;
-    std::function<void()>     bounds_completed_;
-    RECT                      move_start_{};
-    bool                      moving_window_ = false;
-    FileDrop                  file_drop_;
-    RECT                      scene_region_{};
-    HACCEL                    shortcuts_ = nullptr;
-    std::array<bool, 256>     pressed_{};
-    std::vector<PointerEvent> pointer_events_;
-    POINT                     mouse_{}, mouse_delta_{};
+    HWND                                 window_ = nullptr;
+    CaptionQuery                         caption_;
+    Handler                              handler_;
+    UiHandler                            ui_input_;
+    PointTest                            scene_hit_;
+    CaretQuery                           caret_;
+    MoveCompleted                        move_completed_;
+    MovePreview                          move_preview_;
+    std::function<void()>                bounds_completed_;
+    RECT                                 move_start_{};
+    bool                                 moving_window_ = false;
+    FileDrop                             file_drop_;
+    RECT                                 scene_region_{};
+    HACCEL                               shortcuts_ = nullptr;
+    std::array<std::array<bool, 256>, 2> pressed_{};
+    std::vector<PointerEvent>            pointer_events_;
+    POINT                                mouse_{}, mouse_delta_{};
 
     struct AbsoluteMouseSample {
         HANDLE device;
