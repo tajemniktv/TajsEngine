@@ -586,16 +586,35 @@ std::shared_ptr<MeshAsset const> compact_mesh_page(MeshPageHierarchy const& hier
     auto const count = level ? page.reductions.at(level - 1).vertex_count : page.bounds.vertex_count;
     mesh->indices.reserve(indices.size());
     mesh->vertices.reserve(count);
-    // A dense remap here would scan the entire source for every streamed page.
-    std::unordered_map<unsigned, unsigned> remap;
-    remap.reserve(count);
+    // One scratch allocation proportional to this page. Index by source
+    // vertex ID, preserving first use, duplicate positions and UV seams.
+    struct Slot {
+        unsigned source = ~0U;
+        unsigned local = 0;
+    };
+    if (count > indices.size())
+        throw std::invalid_argument("Mesh page vertex count exceeds its index count.");
+    auto const        capacity = std::bit_ceil(std::max<std::size_t>(2, 2ULL * count));
+    std::vector<Slot> remap(capacity);
     for (auto index : indices) {
-        auto const [entry, added] = remap.try_emplace(index, static_cast<unsigned>(mesh->vertices.size()));
-        if (added) {
-            mesh->vertices.push_back(hierarchy.source->vertices.at(index));
+        if (index >= hierarchy.source->vertices.size())
+            throw std::invalid_argument("Mesh page vertex index exceeds its source.");
+        // Multiplicative hashing uses high bits so regular grid strides
+        // cannot all collide in the low bits of a power-of-two table.
+        auto slot = (std::uint64_t(index) * 0x9e3779b97f4a7c15ULL) >> std::countl_zero(std::uint64_t(capacity - 1));
+        while (remap[slot].source != ~0U && remap[slot].source != index)
+            slot = (slot + 1) & (capacity - 1);
+        auto& entry = remap[slot];
+        if (entry.source == ~0U) {
+            if (mesh->vertices.size() == count)
+                throw std::invalid_argument("Mesh page exceeds its declared vertex count.");
+            entry = {index, static_cast<unsigned>(mesh->vertices.size())};
+            mesh->vertices.push_back(hierarchy.source->vertices[index]);
         }
-        mesh->indices.push_back(entry->second);
+        mesh->indices.push_back(entry.local);
     }
+    if (mesh->vertices.size() != count)
+        throw std::invalid_argument("Mesh page vertex count differs from its payload.");
     return mesh;
 }
 

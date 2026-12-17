@@ -161,6 +161,32 @@ TEST(AssetsMeshDetail, InterleavedGridsStaySpatiallySeparateInClustersAndPages) 
 }
 } // namespace
 
+TEST(AssetsMeshDetail, StreamedRemapPreservesFirstUseAndRejectsBadCounts) {
+    using namespace tajs::assets;
+    auto mesh = std::make_shared<MeshAsset>();
+    mesh->vertices.resize(513);
+    mesh->vertices[512].uv.x = 1.F;
+    mesh->vertices[256].uv.y = 1.F;
+    MeshPageHierarchy hierarchy;
+    hierarchy.source = mesh;
+    hierarchy.fine_indices = {512, 0, 256, 256, 0, 512};
+    auto& page = hierarchy.pages.emplace_back();
+    page.bounds.index_count = 6;
+    page.bounds.vertex_count = 3;
+    auto const packed = compact_mesh_page(hierarchy, 0, 0);
+    EXPECT_EQ(packed->indices, (std::vector<unsigned>{0, 1, 2, 2, 1, 0}));
+    ASSERT_EQ(packed->vertices.size(), 3U);
+    EXPECT_EQ(packed->vertices[0].uv.x, 1.F);
+    EXPECT_EQ(packed->vertices[2].uv.y, 1.F);
+    for (unsigned count : {0U, 1U, 2U, 4U, 7U}) {
+        page.bounds.vertex_count = count;
+        EXPECT_THROW(compact_mesh_page(hierarchy, 0, 0), std::invalid_argument);
+    }
+    page.bounds.vertex_count = 3;
+    hierarchy.fine_indices.front() = ~0U;
+    EXPECT_THROW(compact_mesh_page(hierarchy, 0, 0), std::invalid_argument);
+}
+
 TEST(AssetsMeshDetail, MirroredUvsSplitDeformationAndCompressedStreamsRoundTrip) {
     using namespace tajs::assets;
     auto mesh = std::make_shared<MeshAsset>();
