@@ -33,12 +33,12 @@ CONTROLS = {
     "cornell": None, "material": None, "energy": None, "penumbra": None,
     "studio": None, "courtyard": None, "indoor": None, "outdoor": None, "dynamic": "indoor", "streaming": "outdoor",
 }
-GEOMETRY = ("geo-cube", "geo-sphere", "geo-grid", "geo-corridor", "geo-overlap", "geo-mirrored", "geo-relief")
+GEOMETRY = ("geo-cube", "geo-sphere", "geo-grid", "geo-corridor", "geo-overlap", "geo-mirrored", "geo-relief", "geo-relief-route")
 for geometry in GEOMETRY:
     CONTROLS[geometry + "-z"] = None
     CONTROLS[geometry] = geometry + "-z"
 REFERENCE = {"cornell": (128, 128), "material": (160, 80), "penumbra": (160, 80), "energy": (160, 90)}
-CHANGING = {"dynamic", "streaming", "shadow-moving"}
+CHANGING = {"geo-relief-route", "geo-relief-route-z", "dynamic", "streaming", "shadow-moving"}
 SHADER_TRIALS = {
     "Add direct specular": ("directional-diffuse", "directional"),
     "Add direct diffuse": ("directional-specular", "directional"),
@@ -93,6 +93,18 @@ def validate(data, config, diagnostic):
     if [r["phase"] for r in rows] != phases:
         raise ValueError(f"{name}: incomplete or misclassified frame sequence")
     size = [config["width"], config["height"]]
+    if name.startswith("geo-relief-route"):
+        gpu_pages = config["geometry_policy"] == "gpu"
+        measured = [row for row in rows if row["phase"] == "changing"]
+        for start in range(0, len(measured), PERIOD):
+            cycle = measured[start:start + PERIOD]
+            if [r["camera"][0] for r in cycle] != [-6, -6, -3, -3, 0, 0, 6, 6, 3, 3, 0, 0]:
+                raise ValueError(f"{name}: relief camera route changed")
+            uploads = [r["counters"]["detail_page_staging_bytes"] for r in cycle]
+            if any(uploads[1::2]) or any(uploads) != gpu_pages:
+                raise ValueError(f"{name}: unexpected transition or stationary upload pattern {uploads}")
+            if gpu_pages and any(not r["counters"]["detail_pages_resident"] for r in cycle):
+                raise ValueError(f"{name}: missing resident detail during motion")
     previous = 0
     for i, row in enumerate(rows):
         if row["render_size"] != size or row["output_size"] != size:
@@ -249,6 +261,12 @@ def measure(args, output, config, assets):
                     result["images"].setdefault(capture.stem, {"file": str(capture.relative_to(output)), "sha256": sha256(capture)})
             if diagnostic and name in CHANGING and len(result["images"]) != PERIOD:
                 raise ValueError(f"{name}: incomplete linear route")
+            if diagnostic and name.startswith("geo-relief-route"):
+                for pose in range(0, PERIOD, 2):
+                    first = image.with_name(f"pose-{pose}.pfm")
+                    second = image if pose + 1 == PERIOD - 1 else image.with_name(f"pose-{pose + 1}.pfm")
+                    if sha256(first) != sha256(second):
+                        raise ValueError(f"{name}: coverage or geometry changed while holding pose {pose}")
     result["identity"] = dict(expected, request=config, asset_sha256=digest(assets))
     result["setup_ms"] = {key: distribution([sample[key] for sample in setup]) for key in setup[0]}
     result["summary"] = summarize(runs)

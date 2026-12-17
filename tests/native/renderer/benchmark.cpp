@@ -154,6 +154,7 @@ void run(bool present) {
     std::optional<Fixture>              fixture;
     std::optional<renderer::Renderer>   viewer;
     std::optional<DiagnosticPrimitives> statistics;
+    bool const                          relief_route = request.name.starts_with("geo-relief-route");
     if (request.name != "clear") {
         fixture.emplace(make_fixture(request.name));
         if (request.geometry != "fixture") {
@@ -169,6 +170,10 @@ void run(bool present) {
             if (request.name == "streaming") {
                 fixture->world.sections.front().mesh = route::panel(128);
                 frame.mesh_page_budget_kib = 256;
+            }
+            if (relief_route) {
+                frame.mesh_page_budget_kib = 256;
+                frame.static_mesh_lod_error_pixels = .5F;
             }
             if (!frame.gpu_geometry) {
                 frame.mesh_page_budget_kib = 0;
@@ -227,9 +232,9 @@ void run(bool present) {
                 if (request.name != "shadow-moving")
                     viewer->camera_moved();
             }
-            if (!i && request.geometry != "fixture" && request.name == "streaming")
+            if (!i && request.geometry != "fixture" && (request.name == "streaming" || relief_route))
                 viewer->set_capture_world(fixture->world, std::span(&fixture->frame, 1));
-            else if (!i || (changing && i >= 2 && request.name != "streaming"))
+            else if (!i || (changing && i >= 2 && request.name != "streaming" && !relief_route))
                 viewer->set_interactive_world(fixture->world, fixture->frame);
             viewer->prepare(fixture->world.camera, fixture->frame);
         }
@@ -303,6 +308,13 @@ void run(bool present) {
             row["counters"]["detail_page_loads"] = pages.loads;
             row["counters"]["detail_page_staging_bytes"] = pages.staging_bytes;
             row["counters"]["detail_pages_resident"] = pages.resident;
+            row["counters"]["detail_resident_bytes"] = pages.resident_bytes;
+            row["counters"]["detail_fallback_bytes"] = pages.fallback_bytes;
+            row["counters"]["detail_committed_bytes"] = pages.committed_bytes;
+            row["counters"]["detail_peak_bytes"] = pages.peak_bytes;
+            row["counters"]["detail_over_budget"] = pages.over_budget;
+            if (relief_route && request.geometry == "gpu")
+                require(pages.resident_bytes <= 256U * 1024U, "Relief detail exceeded its residency budget.");
             row["counters"]["authored_lights"] = fixture->world.lights.size();
             row["counters"]["authored_triangles"] =
                 std::accumulate(fixture->world.sections.begin(), fixture->world.sections.end(), std::size_t{},

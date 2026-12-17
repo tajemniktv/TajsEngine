@@ -260,6 +260,13 @@ inline void pose(Fixture& fixture, unsigned index) {
     }
     auto& world = fixture.world;
     index %= period;
+    if (fixture.name == "geo-relief") {
+        // Cross subtree boundaries in both directions. Hold each pose for
+        // a second frame to separate transition work from retained detail.
+        constexpr std::array<float, 6> travel{-6.F, -3.F, 0.F, 6.F, 3.F, 0.F};
+        world.camera.position.x = travel[index / 2];
+        return;
+    }
     if (fixture.name == "shadow-moving") {
         constexpr std::array<float, period> offsets{0, .1F, .2F, .3F, .2F, .1F, 0, -.1F, -.2F, -.3F, -.2F, -.1F};
         test::set_translation(world.sections.at(1), {-.45F + offsets[index], -.2F, -.6F});
@@ -281,6 +288,8 @@ inline void pose(Fixture& fixture, unsigned index) {
 inline std::string_view geometry_name(std::string_view name) {
     if (name.ends_with("-z"))
         name.remove_suffix(2);
+    if (name == "geo-relief-route")
+        return "geo-relief";
     auto const found = std::ranges::find(scene::geometry_fixture_names, name);
     return found == scene::geometry_fixture_names.end() ? std::string_view{} : *found;
 }
@@ -288,7 +297,10 @@ inline std::string_view geometry_name(std::string_view name) {
 inline Fixture make_fixture(std::string_view name) {
     if (auto const geometry = geometry_name(name); !geometry.empty()) {
         auto const output = name.ends_with("-z") ? renderer::Output::Depth : renderer::Output::SurfaceId;
-        return {.world = scene::geometry_fixture(geometry), .frame = renderer::geometry_fixture_options(output), .name = geometry};
+        return {.world = scene::geometry_fixture(geometry),
+                .frame = renderer::geometry_fixture_options(output),
+                .name = geometry,
+                .changing = name.starts_with("geo-relief-route")};
     }
     auto const found = std::ranges::find(names, name);
     require(found != names.end(), "Unknown renderer benchmark fixture.");
