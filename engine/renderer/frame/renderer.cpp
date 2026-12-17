@@ -1292,7 +1292,7 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
         XMFLOAT4X4 stable_view_projection{};
         XMStoreFloat4x4(&stable_view_projection, camera_view * projection);
         history_.begin_path(stable_view_projection, camera, options, plan.path_uses_surface());
-        phase = history_.schedule_path(options, diagnostic_state_->path_timing, execution);
+        phase = history_.schedule_path(options, diagnostic_state_->path_timing, execution, scene_.light_count());
         plan.set_reference_cached(phase.samples == 0U, phase.count > 1U);
     }
     bool const temporal = plan.executes(Stage::Reconstruction);

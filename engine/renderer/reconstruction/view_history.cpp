@@ -136,8 +136,9 @@ void ViewHistory::begin_path(XMFLOAT4X4 const& view_projection, scene::Camera co
     }
 }
 
-PathPhase ViewHistory::schedule_path(FrameOptions const& options, PathPhaseTiming timing, FrameExecution execution) {
-    auto const phase = path_.next(width_, height_, options, timing, execution);
+PathPhase ViewHistory::schedule_path(FrameOptions const& options, PathPhaseTiming timing, FrameExecution execution,
+                                     std::size_t light_count) {
+    auto const phase = path_.next(width_, height_, options, timing, execution, light_count);
     if (phase.count > 1U &&
         (!path_phase_target_ || path_phase_target_->GetDesc().Width < phase.width || path_phase_target_->GetDesc().Height < phase.height)) {
         auto& device = graphics_.native();

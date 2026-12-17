@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 
 namespace tajs::renderer {
@@ -43,7 +44,7 @@ public:
     }
 
     [[nodiscard]] PathPhase next(unsigned width, unsigned height, FrameOptions const& options, PathPhaseTiming timing = {},
-                                 FrameExecution execution = FrameExecution::Queued) {
+                                 FrameExecution execution = FrameExecution::Queued, std::size_t light_count = 1) {
         bool const adaptive = options.path_phase_target_ms > 0;
         if (adaptive != adaptive_) {
             // A fixed capture must never inherit an interactive phase grid.
@@ -72,10 +73,17 @@ public:
             // visited. A new measurement only affects the next complete grid.
             if (adaptive)
                 adjust_budget(options.path_phase_target_ms, timing);
-            auto pixels = budget_ / (batch_ * options.reference_bounces);
+            // Reference enumerates every analytic light at each eligible vertex.
+            // Account for shadow rays before submitting even the first phase.
+            if (options.output == Output::PathReference)
+                budget_ = static_cast<unsigned>(bounce_slots / std::clamp<std::size_t>(light_count, 1, bounce_slots));
+            else if (!adaptive)
+                budget_ = bounce_slots;
+            auto pixels = std::max(1U, budget_ / (batch_ * options.reference_bounces));
             // A camera cut resets credit. Bound the very first interactive
             // preview spatially so repeated cuts cannot bypass a subpixel rate.
-            if (execution != FrameExecution::Wait && options.path_transport && options.output == Output::Lighting &&
+            if (execution != FrameExecution::Wait &&
+                (options.output == Output::PathReference || (options.path_transport && options.output == Output::Lighting)) &&
                 options.reference_samples_per_frame < 1.F) {
                 auto const target = std::ceil(double(width) * height * options.reference_samples_per_frame);
                 pixels = std::min(pixels, std::max(1U, static_cast<unsigned>(target)));

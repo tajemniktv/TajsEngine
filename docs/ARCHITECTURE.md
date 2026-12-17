@@ -2030,12 +2030,12 @@ random streams and primary surfaces stay at the full view resolution.
 The first phase fills a coarse preview. Later phases replace only the
 pixels they trace. Accumulation, proposal history and linear capture advance
 only after a complete batch. A camera or scene change discards partial work.
-Interactive hosts submit one phase per update. For interactive path lighting
+Interactive hosts submit one phase per update. For interactive path lighting and Path Reference
 below one sample per pixel, each phase also fits the requested fraction of
 the view rounded up to whole pixels, even after camera cuts. Square grids
 can undershoot the target. At 160×90, one eighth uses nine phases with at
-most 1,620 pixel samples each. Path Reference keeps its full-batch cadence
-subject to the usual work ceiling. A positive phase target in
+most 1,620 pixel samples each. Path Reference divides the bounce budget by the analytic light count
+because its direct lighting evaluates every light. Each phase still traces at least one pixel. A positive phase target in
 milliseconds lets Final path lighting adapt the next batch from the newest
 completed measurement for that view and history generation. The scheduler
 keeps the active grid fixed and adjusts the next batch within bounded

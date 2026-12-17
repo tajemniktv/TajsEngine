@@ -343,7 +343,9 @@ TEST(RendererPathReconstructionGpu, InteractivePhaseTargets) {
     EXPECT_EQ(reference->path_sample_begin, 0U);
     EXPECT_EQ(reference->path_timing_frame, 0U);
     EXPECT_EQ(reference->path_timing_generation, 0U);
-    EXPECT_EQ(reference->path_bounce_budget, PathSchedule::bounce_slots);
+    ASSERT_GT(reference->workload.lights, 1U);
+    EXPECT_EQ(reference->path_bounce_budget, PathSchedule::bounce_slots / reference->workload.lights);
+    EXPECT_GT(reference->path_phase_count, 1U);
     frame.output = Output::Lighting;
     auto const resumed = submit(moved);
     ASSERT_TRUE(resumed);
@@ -363,9 +365,15 @@ TEST(RendererPathReconstructionGpu, InteractivePhaseTargets) {
         auto const fixed = view.capture_linear(frame.output);
         frame.path_phase_target_ms = .25F;
         view.reset_surface_history();
-        for (unsigned i = 0; i < frame.reference_samples; ++i)
+        // A fixed reference batch may span several exhaustive-light phases.
+        auto const phases = submit(world.camera)->path_phase_count;
+        ASSERT_GT(phases, 0U);
+        ASSERT_LE(phases, 25U);
+        for (unsigned i = 1; i < frame.reference_samples * phases; ++i)
             view.draw(world.camera, frame, FrameExecution::Queued);
-        EXPECT_EQ(view.path_samples(), frame.reference_samples);
+        ASSERT_EQ(view.path_samples(), frame.reference_samples);
+        device.wait_idle();
+        view.collect_diagnostics();
         EXPECT_EQ(view.frame_plan().effective.path_phase_target_ms, 0.F);
         EXPECT_TRUE(view.capture_linear(frame.output).pixels == fixed.pixels);
         frame.output = Output::Lighting;

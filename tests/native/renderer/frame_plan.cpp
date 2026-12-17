@@ -2347,7 +2347,28 @@ TEST(RendererFramePlan, FractionalInteractiveRateBoundsEveryCameraCut) {
     EXPECT_EQ(schedule.samples(), 1U);
     schedule.reset();
     options.output = Output::PathReference;
-    EXPECT_EQ(schedule.next(160, 90, options).pixel_samples(), 14400U);
+    EXPECT_EQ(schedule.next(160, 90, options).pixel_samples(), 1620U);
+    schedule.reset();
+    EXPECT_EQ(schedule.next(160, 90, options, {}, FrameExecution::Wait).pixel_samples(), 14400U);
+}
+
+TEST(RendererFramePlan, ReferenceBoundsExhaustiveLightWorkFromFirstPhase) {
+    FrameOptions options;
+    options.output = Output::PathReference;
+    options.reference_bounces = 4;
+    options.reference_samples_per_frame = .01F;
+    PathSchedule  schedule;
+    std::uint64_t total = 0;
+    for (unsigned i = 0; i < 2000 && !schedule.samples(); ++i) {
+        auto const phase = schedule.next(1106, 604, options, {}, FrameExecution::Queued, 32);
+        ASSERT_EQ(phase.index, i);
+        ASSERT_GT(phase.pixel_samples(), 0U);
+        ASSERT_LE(phase.pixel_samples() * 4 * 32, PathSchedule::bounce_slots);
+        total += phase.pixel_samples();
+        schedule.finish(phase);
+    }
+    EXPECT_EQ(total, 1106U * 604U);
+    EXPECT_EQ(schedule.samples(), 1U);
 }
 
 TEST(RendererFramePlan, FractionalCreditAndTargetChangeDuringRefinement) {
