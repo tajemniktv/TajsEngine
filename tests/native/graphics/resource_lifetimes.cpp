@@ -523,6 +523,70 @@ TEST(GraphicsResourceLifetimesGpu, SceneMemoryCycles) {
     }
 }
 
+TEST(GraphicsResourceLifetimesGpu, ReservedGeometryPageRemap) {
+    using namespace tajs::graphics;
+    Device device(tajs::test::validation());
+    if (device.capabilities().tiled_resources < D3D12_TILED_RESOURCES_TIER_1)
+        GTEST_SKIP() << "Reserved geometry buffers require tiled resources";
+    constexpr UINT64                       tile = D3D12_TILED_RESOURCE_TILE_SIZE_IN_BYTES;
+    auto                                   desc = buffer_description(4 * tile, D3D12_RESOURCE_FLAG_NONE);
+    Microsoft::WRL::ComPtr<ID3D12Resource> buffer;
+    ASSERT_TRUE(SUCCEEDED(device.native().CreateReservedResource(&desc, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&buffer))));
+    D3D12_HEAP_DESC heap_desc{};
+    heap_desc.SizeInBytes = 2 * tile;
+    heap_desc.Properties.Type = D3D12_HEAP_TYPE_DEFAULT;
+    heap_desc.Properties.CreationNodeMask = heap_desc.Properties.VisibleNodeMask = 1;
+    heap_desc.Flags = D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS;
+    Microsoft::WRL::ComPtr<ID3D12Heap> backing;
+    ASSERT_TRUE(SUCCEEDED(device.native().CreateHeap(&heap_desc, IID_PPV_ARGS(&backing))));
+    auto const                    address = buffer->GetGPUVirtualAddress();
+    std::array<unsigned, 3> const markers{0x12345678, 0xdeadbeef, 0x76543210};
+    auto                          upload = device.upload(std::as_bytes(std::span(markers)));
+    auto         readback = create_buffer(device.native(), 4 * sizeof(unsigned), D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST);
+    CommandQueue queue(device.native());
+    auto         map = [&](UINT page, UINT slot, bool resident) {
+        D3D12_TILED_RESOURCE_COORDINATE const start{page, 0, 0, 0};
+        auto const                            flag = resident ? D3D12_TILE_RANGE_FLAG_NONE : D3D12_TILE_RANGE_FLAG_NULL;
+        UINT const                            one = 1;
+        queue.native().UpdateTileMappings(buffer.Get(), 1, &start, nullptr, resident ? backing.Get() : nullptr, 1, &flag, &slot, &one,
+                                          D3D12_TILE_MAPPING_FLAG_NONE);
+    };
+    // Page zero stays pinned. Queue ordering protects the first draw's
+    // payload while the same physical tile is recycled for a new page.
+    map(0, 0, true);
+    for (UINT pass = 0; pass < 2; ++pass) {
+        if (pass)
+            map(1, 0, false);
+        UINT const page = pass ? 3 : 1;
+        map(page, 1, true);
+        auto& list = queue.begin();
+        if (pass) {
+            D3D12_RESOURCE_BARRIER alias{};
+            alias.Type = D3D12_RESOURCE_BARRIER_TYPE_ALIASING;
+            alias.Aliasing.pResourceAfter = buffer.Get();
+            list.ResourceBarrier(1, &alias);
+        }
+        if (!pass)
+            list.CopyBufferRegion(buffer.Get(), 0, upload.Get(), 0, 4);
+        list.CopyBufferRegion(buffer.Get(), page * tile, upload.Get(), (pass + 1) * 4, 4);
+        Device::transition(list, *buffer.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE);
+        list.CopyBufferRegion(readback.Get(), pass * 8, buffer.Get(), 0, 4);
+        list.CopyBufferRegion(readback.Get(), pass * 8 + 4, buffer.Get(), page * tile, 4);
+        queue.execute();
+        queue.retire(pass == 1);
+    }
+    EXPECT_EQ(buffer->GetGPUVirtualAddress(), address);
+    void*             data = nullptr;
+    D3D12_RANGE const range{0, 16}, empty{0, 0};
+    ASSERT_TRUE(SUCCEEDED(readback->Map(0, &range, &data)));
+    auto const* words = static_cast<unsigned const*>(data);
+    for (unsigned i = 0; i < 2; ++i) {
+        EXPECT_EQ(words[i * 2], markers[0]);
+        EXPECT_EQ(words[i * 2 + 1], markers[i + 1]);
+    }
+    readback->Unmap(0, &empty);
+}
+
 TEST(GraphicsResourceLifetimesGpu, SmallBuffersShareBackingThroughLastReference) {
     using namespace tajs::graphics;
     Device                                              device(tajs::test::validation());
