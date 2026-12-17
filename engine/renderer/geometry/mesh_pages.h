@@ -102,6 +102,7 @@ struct MeshPageStatus {
     std::size_t                device_denied = 0;
     std::size_t                row_denied = 0;
     std::size_t                backing_denied = 0;
+    std::size_t                live_reuses = 0;
     std::size_t                cook_hits = 0;
     std::size_t                cached_payload_bytes = 0;
 };

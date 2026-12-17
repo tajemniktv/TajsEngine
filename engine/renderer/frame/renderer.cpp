@@ -877,7 +877,7 @@ void Renderer::prepare(Camera const& camera, FrameOptions const& requested) {
     if (lod_source_ && mesh_window_ && !mesh_transfers_pending_) {
         mesh_selection_.uploads.clear();
         auto& paging = mesh_selection_.status.paging;
-        paging.uploads = paging.loads = paging.staging_bytes = paging.cook_hits = 0;
+        paging.uploads = paging.loads = paging.staging_bytes = paging.cook_hits = paging.live_reuses = 0;
     }
     // Terrain needs its own per-frame screen error check. A stationary
     // terrain cut must not force a new static mesh selection or ray scene.
@@ -934,6 +934,7 @@ void Renderer::prepare(Camera const& camera, FrameOptions const& requested) {
             auto const& pending = mesh_selection_.status.paging;
             meshes.status.paging.loads = pending.loads;
             meshes.status.paging.cook_hits = pending.cook_hits;
+            meshes.status.paging.live_reuses = pending.live_reuses;
             meshes.status.paging.uploads = pending.uploads;
             meshes.status.paging.staging_bytes = pending.staging_bytes;
         }

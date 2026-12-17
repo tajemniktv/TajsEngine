@@ -1,4 +1,5 @@
 #include "engine/renderer/geometry/layered_impostor.h"
+#include "engine/scene/geometry_fixture.h"
 #include "engine/platform/png.h"
 #include "tests/support/environment.h"
 #include "engine/renderer/geometry/virtual_geometry.h"
@@ -693,7 +694,7 @@ TEST(RendererGeometryComparisonGpu, StreamedHierarchyReplacesOnlyFundedPage) {
     EXPECT_TRUE(detailed[promoted_index]->resource);
 
     // Restore the original cut while both prior publications remain alive.
-    // Only the immutable CPU data may be shared across the eviction.
+    // The immutable draw can reuse its still-live backing without another transfer.
     frame.static_mesh_lod_error_pixels = .001F;
     frame.mesh_page_budget_kib = static_cast<unsigned>((pinned.status.paging.requested_bytes / requests + 1023) / 1024);
     auto const restored = select();
@@ -702,7 +703,11 @@ TEST(RendererGeometryComparisonGpu, StreamedHierarchyReplacesOnlyFundedPage) {
     auto const& returned = restored.choices.front().pages->at(promoted_index);
     EXPECT_EQ(returned->mesh, old->mesh);
     EXPECT_EQ(returned->clusters, old->clusters);
-    EXPECT_NE(returned->resource, old->resource);
+    EXPECT_EQ(returned->resource, old->resource);
+    EXPECT_EQ(restored.status.paging.live_reuses, 1U);
+    EXPECT_EQ(restored.status.paging.committed_bytes, promoted.status.paging.committed_bytes);
+    EXPECT_EQ(restored.status.paging.staging_bytes, 0U);
+    EXPECT_TRUE(restored.uploads.empty());
     frame.mesh_page_budget_kib = 1;
     EXPECT_EQ(*select().choices.front().pages, initial);
 
@@ -725,6 +730,38 @@ TEST(RendererGeometryComparisonGpu, StreamedHierarchyReplacesOnlyFundedPage) {
     EXPECT_EQ(reversed.status.paging.requested, shared.status.paging.requested);
     EXPECT_TRUE(reversed.uploads.empty());
     device.wait_idle();
+}
+
+TEST(RendererGeometryComparisonGpu, StreamedHierarchyReturnsBeforeRetirement) {
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    Renderer         viewer(device, test::shader_assets());
+    viewer.resize(640, 360);
+    auto world = scene::geometry_fixture("geo-relief");
+    auto frame = geometry_fixture_options(Output::SurfaceId);
+    frame.gpu_geometry = frame.mesh_cluster_culling = frame.gpu_frustum_culling = true;
+    frame.static_mesh_lod_error_pixels = .5F;
+    frame.mesh_page_budget_kib = 256;
+    viewer.set_capture_world(world, {&frame, 1});
+    auto other = world.camera;
+    other.position.x = 6.F;
+    viewer.draw(world.camera, frame);
+    auto const initial = viewer.capture_linear(Output::Depth);
+    device.wait_idle();
+    test::run_with_gpu_held(device, [&] {
+        viewer.draw(world.camera, frame, FrameExecution::Queued);
+        viewer.prepare(other, frame);
+        EXPECT_EQ(viewer.mesh_lods().paging.resident, 1U);
+        EXPECT_GT(viewer.mesh_lods().paging.staging_bytes, 0U);
+        viewer.prepare(world.camera, frame);
+        EXPECT_EQ(viewer.mesh_lods().paging.resident, 1U);
+    });
+    viewer.draw(world.camera, frame);
+    EXPECT_EQ(viewer.capture_linear(Output::Depth).pixels, initial.pixels);
+    viewer.draw(other, frame);
+    EXPECT_NE(viewer.capture_linear(Output::Depth).pixels, initial.pixels);
+    viewer.draw(world.camera, frame);
+    EXPECT_EQ(viewer.capture_linear(Output::Depth).pixels, initial.pixels);
 }
 
 TEST(RendererGeometryComparisonGpu, BackgroundCookDropsObsoleteSources) {

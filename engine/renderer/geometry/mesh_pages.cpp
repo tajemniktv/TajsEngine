@@ -307,17 +307,6 @@ void MeshPageCache::publish(Entry& entry, RenderResources& resources, bool clust
             }
             return current;
         }
-        if (alive + added > 2 * backing_limit - bytes) {
-            result.retry_admission = true;
-            fail(MeshPageFallback::BackingLimit);
-            return {};
-        }
-        auto buffer = graphics::create_optional_resource(device, desc, D3D12_RESOURCE_STATE_COMMON, L"Indexed mesh page", page_group,
-                                                         nullptr, nullptr, &remaining, entry.gpu_geometry);
-        if (!buffer) {
-            fail(MeshPageFallback::Admission);
-            return {};
-        }
         std::shared_ptr<MeshPageDraw> page;
         bool const                    cacheable = entry.gpu_geometry && !pinned_range && !level;
         if (cacheable) {
@@ -328,7 +317,30 @@ void MeshPageCache::publish(Entry& entry, RenderResources& resources, bool clust
                 page = std::make_shared<MeshPageDraw>(match->draw);
                 std::rotate(recent_.begin(), match, match + 1);
                 ++stats.cook_hits;
+                // The compact mesh is unique to this immutable cut. A prior
+                // publication can still own its combined VB/IB. Rebind it
+                // without growing the live backing or extending cache lifetime.
+                auto live = resources.find_mesh(*page->mesh);
+                if (live && live->vertices.Get() == live->indices.Get() && live->vertices->GetDesc().Width == desc.Width) {
+                    page->resource = std::move(live);
+                    page->committed_bytes = bytes;
+                    page->reserved_tiles = graphics::reserved_buffer_tiles(*page->resource->vertices.Get());
+                    committed += bytes;
+                    ++stats.live_reuses;
+                    return page;
+                }
             }
+        }
+        if (alive + added > 2 * backing_limit - bytes) {
+            result.retry_admission = true;
+            fail(MeshPageFallback::BackingLimit);
+            return {};
+        }
+        auto buffer = graphics::create_optional_resource(device, desc, D3D12_RESOURCE_STATE_COMMON, L"Indexed mesh page", page_group,
+                                                         nullptr, nullptr, &remaining, entry.gpu_geometry);
+        if (!buffer) {
+            fail(MeshPageFallback::Admission);
+            return {};
         }
         if (!page) {
             page = cook_page(hierarchy, group, level, clusters, entry.gpu_geometry ? &entry.page_groups.at(group) : nullptr,
