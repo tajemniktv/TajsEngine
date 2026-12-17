@@ -488,4 +488,24 @@ void MaterialTextures::publish(Publication publication) {
     }
     current_ = std::move(publication);
 }
+std::vector<MaterialTextures::TextureFootprint> MaterialTextures::footprints() const {
+    std::vector<TextureFootprint> result;
+    for (unsigned slot = 1; slot < current_.entries.size(); ++slot) {
+        auto const& entry = current_.entries[slot];
+        if (!entry)
+            continue;
+        auto const& tex = entry->texture;
+        auto const  desc = tex.resource->GetDesc();
+        std::size_t fallback = 0;
+        if (auto it = current_.streams.find(slot); it != current_.streams.end()) {
+            auto const& coarse = it->second.stream->coarse;
+            if (coarse != entry)
+                fallback = coarse->payload_bytes;
+        }
+        result.push_back({slot, static_cast<unsigned>(desc.Width), desc.Height, static_cast<unsigned>(tex.srv_format), tex.mip_levels,
+                          tex.first_mip, tex.mapped_tiles, entry->source ? entry->source->bytes().size() : 0, entry->payload_bytes,
+                          fallback});
+    }
+    return result;
+}
 } // namespace tajs::renderer

@@ -546,6 +546,11 @@ FrameOptions frame_options(scene::RenderSettings const& settings) {
             .opaque_shading = settings.opaque_shading,
             .reference_samples = settings.path_sample_limit,
             .continuous_reference = settings.path_continuous,
+            .path_seed = settings.path_seed,
+            .path_width = settings.path_width,
+            .path_height = settings.path_height,
+            .path_scale = settings.path_scale,
+            .path_restart_at_target = settings.path_restart_at_target,
             .reference_bounces = settings.path_max_bounces,
             .reference_samples_per_frame = settings.path_samples_per_frame,
             .path_phase_target_ms = settings.path_adaptive_budget ? settings.path_phase_target_ms : 0,
@@ -591,6 +596,13 @@ FrameFallback reconstruction_constraint(FrameOptions const& requested, bool pers
         return FrameFallback::ProgressiveUpscaling;
     }
     return perspective ? FrameFallback::None : FrameFallback::OrthographicUpscaling;
+}
+
+unsigned path_extent(unsigned output, unsigned base, float scale) {
+    if (!output)
+        return 0;
+    float const factor = std::isfinite(scale) ? std::clamp(scale, .01F, 1.F) : 1.F;
+    return std::clamp(static_cast<unsigned>(std::round(static_cast<float>(base ? std::min(base, 16384U) : output) * factor)), 1U, output);
 }
 
 bool frame_uses_path_transport(FrameOptions const& requested) {
@@ -693,8 +705,15 @@ FramePlan plan_passes(FrameOptions requested, FrameAvailability const& published
     plan.effective.spectral_absorption = plan.integrates_paths() && requested.participating_media && requested.spectral_absorption;
     plan.effective.direct_light_sampling =
         plan.integrates_paths() ? requested.direct_light_sampling : scene::DirectLightSampling::Exhaustive;
+    if (!plan.integrates_paths() || requested.output == Output::PathReference) {
+        plan.effective.path_width = plan.effective.path_height = 0;
+        plan.effective.path_scale = 1.F;
+    }
+    plan.effective.path_restart_at_target = plan.integrates_paths() && requested.output != Output::PathReference &&
+                                            !requested.continuous_reference && requested.path_restart_at_target;
     if (plan.integrates_paths()) {
         using Limits = scene::RenderSettings;
+        plan.effective.path_seed = std::min(requested.path_seed, Limits::max_path_seed);
         // Bound requested scattering work per pixel in a single submission. Actual
         // work still depends on scene complexity, transport and resolution.
         constexpr unsigned bounce_slots_per_pixel = 256U;

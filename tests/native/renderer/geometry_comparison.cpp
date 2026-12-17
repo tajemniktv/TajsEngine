@@ -1,3 +1,6 @@
+#include "engine/renderer/geometry/layered_impostor.h"
+#include "engine/platform/png.h"
+#include "tests/support/environment.h"
 #include "engine/renderer/geometry/virtual_geometry.h"
 #include "engine/graphics/diagnostics/resource_events.h"
 #include "engine/graphics/memory/static_upload.h"
@@ -111,7 +114,7 @@ double median(Series values) {
     return values[samples / 2];
 }
 
-// Bake the actual mesh's orthographic coverage, then share a single cutout
+// Bake the actual mesh's orthographic coverage, then share the cutouts
 // across placements. No view-dependent shading is stored in the bake.
 TEST(RendererGeometryComparisonGpu, FoliageImpostorQualification) {
     graphics::Device device(test::validation());
@@ -129,8 +132,10 @@ TEST(RendererGeometryComparisonGpu, FoliageImpostorQualification) {
         auto const  first = static_cast<unsigned>(leaves->vertices.size());
         for (unsigned i = 0; i < 8; ++i) {
             float const u = .15F * std::cos(float(i) * .78539816F), v = .053F * std::sin(float(i) * .78539816F);
-            leaves->vertices.push_back(
-                {.position = {x + c * u - s * v, y + s * u + c * v, z}, .normal = {0, 0, -1}, .uv = {0, 0}, .tangent = {1, 0, 0, -1}});
+            leaves->vertices.push_back({.position = {x + c * u - s * v, y + s * u + c * v, z},
+                                        .normal = {.28F * c, .28F * s, -.96F},
+                                        .uv = {0, 0},
+                                        .tangent = {1, 0, 0, -1}});
             if (i >= 2)
                 leaves->indices.insert(leaves->indices.end(), {first, first + i, first + i - 1});
         }
@@ -142,105 +147,121 @@ TEST(RendererGeometryComparisonGpu, FoliageImpostorQualification) {
     plant.mesh = leaves;
     plant.material.double_sided = true;
     plant.material.base_color = {.06F, .58F, .08F};
-    auto               mask = std::make_shared<assets::ImageAsset>();
-    constexpr unsigned side = 256;
-    {
-        renderer::Renderer bake(device, test::shader_assets());
+    auto const          source = plant;
+    test::TestDirectory evidence;
+    for (unsigned layers : {1U, 4U, 8U}) {
+        plant = source;
+        constexpr unsigned        side = 256;
+        renderer::LayeredImpostor atlas(side, layers);
+        renderer::Renderer        bake(device, test::shader_assets());
         bake.resize(side, side);
-        auto world = test::world();
-        world.sections = {plant};
-        world.camera.position = {0, 0, -3};
-        world.camera.projection_kind = scene::CameraProjection::Orthographic;
-        world.camera.orthographic_width_m = world.camera.orthographic_height_m = 2;
-        test::publish(bake, world, false);
-        bake.draw(world.camera, options);
-        auto const ids = bake.capture_surface_ids();
-        auto const covered = std::ranges::count(ids.pixels, plant.id);
-        ASSERT_GT(covered, side * side / 10);
-        ASSERT_LT(covered, side * side * 9 / 10);
-        mask->encoded.resize(18);
-        mask->encoded[2] = 2;
-        mask->encoded[13] = mask->encoded[15] = 1;
-        mask->encoded[16] = 32;
-        mask->encoded[17] = 0x28;
-        for (auto id : ids.pixels)
-            mask->encoded.insert(mask->encoded.end(), {255, 255, 255, static_cast<std::uint8_t>(id == plant.id ? 255 : 0)});
-    }
-    auto card = std::make_shared<assets::MeshAsset>();
-    card->min = {-1, -1, 0};
-    card->max = {1, 1, 0};
-    card->texcoord_mask = 1;
-    for (unsigned i = 0; i < 4; ++i) {
-        float const u = float(i % 2), v = float(i / 2);
-        card->vertices.push_back({.position = {2 * u - 1, 1 - 2 * v, 0}, .normal = {0, 0, -1}, .uv = {u, v}, .tangent = {1, 0, 0, -1}});
-    }
-    card->indices = {0, 1, 2, 2, 1, 3};
-    auto impostor = plant;
-    impostor.mesh = card;
-    impostor.material.base_color_texture.image = mask;
-    impostor.material.alpha_cutoff = .5F;
-    auto exact_world = test::world(), card_world = exact_world;
-    for (unsigned i = 0; i < 117; ++i) {
-        plant.id = impostor.id = 100U + i;
-        test::set_translation(plant, {2.1F * (float(i % 13) - 6), 2.1F * (float(i / 13) - 4), 0});
-        impostor.transform = plant.transform;
-        exact_world.sections.push_back(plant);
-        card_world.sections.push_back(impostor);
-    }
-    renderer::Renderer exact(device, test::shader_assets()), proxy(device, test::shader_assets());
-    exact.resize(width, height);
-    proxy.resize(width, height);
-    test::publish(exact, exact_world, false);
-    test::publish(proxy, card_world, false);
-    struct Pose {
-        float distance, yaw;
-    };
-    for (auto const pose : {Pose{5, 0}, Pose{24, 0}, Pose{24, .55F}}) {
-        auto camera = exact_world.camera;
-        camera.position = {-pose.distance * std::sin(pose.yaw), 0, -pose.distance * std::cos(pose.yaw)};
-        camera.yaw = pose.yaw;
-        std::array<Series, 2> timings{};
-        constexpr unsigned    warmup = 5;
-        for (unsigned pair = 0; pair < warmup + samples; ++pair) {
-            for (unsigned order = 0; order < 2; ++order) {
-                auto const variant = (pair + order) % 2;
-                auto&      view = variant ? proxy : exact;
-                view.draw(camera, options);
-                auto frame = view.latest_completed_frame();
-                ASSERT_TRUE(frame && frame->frame_id == view.last_recorded_frame_id() && frame->scene_gpu_ms());
-                ASSERT_TRUE(frame->plan.effective.visibility_buffer());
-                if (pair >= warmup)
-                    timings[variant][pair - warmup] = *frame->scene_gpu_ms();
+        auto bake_options = options;
+        bake_options.capture_guides = true;
+        for (unsigned layer = 0; layer < layers; ++layer) {
+            auto slice = std::make_shared<assets::MeshAsset>();
+            slice->vertices = leaves->vertices;
+            slice->min = leaves->min;
+            slice->max = leaves->max;
+            float depth = 0;
+            for (size_t i = 0; i < leaves->indices.size(); i += 3) {
+                float const z = leaves->vertices[leaves->indices[i]].position.z;
+                if (unsigned((z + .4F) / .8F * float(layers)) != layer)
+                    continue;
+                slice->indices.insert(slice->indices.end(), leaves->indices.begin() + i, leaves->indices.begin() + i + 3);
+                depth += z;
             }
+            ASSERT_FALSE(slice->indices.empty());
+            auto world = test::world();
+            world.sections = {plant};
+            world.sections.front().mesh = slice;
+            world.sections.front().bounds = test::bounds(world.sections.front());
+            world.camera.position = {0, 0, -3};
+            world.camera.projection_kind = scene::CameraProjection::Orthographic;
+            world.camera.orthographic_width_m = world.camera.orthographic_height_m = 2;
+            test::publish(bake, world, false);
+            bake.draw(world.camera, bake_options);
+            auto const ids = bake.capture_surface_ids();
+            auto const normals = bake.capture_linear(renderer::Output::Normals);
+            ASSERT_GT(std::ranges::count(ids.pixels, plant.id), 0);
+            atlas.append(1.F, depth / float(slice->indices.size() / 3), std::span(ids.pixels), plant.id, normals.pixels);
         }
-        auto const reference = exact.capture_linear(), actual = proxy.capture_linear();
-        auto const original = exact.capture_surface_ids(), replacement = proxy.capture_surface_ids();
-        unsigned   mismatch = 0, covered = 0, proxy_covered = 0;
-        double     energy = 0, error = 0;
-        for (std::size_t i = 0; i < original.pixels.size(); ++i) {
-            auto       plant_id = [](auto id) { return id >= 100 && id < 217; };
-            bool const a = plant_id(original.pixels[i]), b = plant_id(replacement.pixels[i]);
-            covered += a;
-            proxy_covered += b;
-            mismatch += a != b;
-            if (!a && !b)
-                continue;
-            for (unsigned channel = 0; channel < 3; ++channel) {
-                double const ref = reference.pixels[4 * i + channel], delta = actual.pixels[4 * i + channel] - ref;
-                energy += ref * ref;
-                error += delta * delta;
+        auto impostor = plant;
+        atlas.apply(impostor.mesh, impostor.material);
+        auto exact_world = test::world(), card_world = exact_world;
+        for (unsigned i = 0; i < 117; ++i) {
+            plant.id = impostor.id = 100U + i;
+            test::set_translation(plant, {2.1F * (float(i % 13) - 6), 2.1F * (float(i / 13) - 4), 0});
+            impostor.transform = plant.transform;
+            impostor.bounds = test::bounds(impostor);
+            exact_world.sections.push_back(plant);
+            card_world.sections.push_back(impostor);
+        }
+        renderer::Renderer exact(device, test::shader_assets()), proxy(device, test::shader_assets());
+        exact.resize(width, height);
+        proxy.resize(width, height);
+        test::publish(exact, exact_world, false);
+        test::publish(proxy, card_world, false);
+        struct Pose {
+            float distance, yaw;
+        };
+        for (auto const pose : {Pose{5, 0}, Pose{24, 0}, Pose{24, .55F}}) {
+            auto camera = exact_world.camera;
+            camera.position = {-pose.distance * std::sin(pose.yaw), 0, -pose.distance * std::cos(pose.yaw)};
+            camera.yaw = pose.yaw;
+            std::array<Series, 2> timings{};
+            constexpr unsigned    warmup = 5;
+            for (unsigned pair = 0; pair < warmup + samples; ++pair) {
+                for (unsigned order = 0; order < 2; ++order) {
+                    auto const variant = (pair + order) % 2;
+                    auto&      view = variant ? proxy : exact;
+                    view.draw(camera, options);
+                    auto frame = view.latest_completed_frame();
+                    ASSERT_TRUE(frame && frame->frame_id == view.last_recorded_frame_id() && frame->scene_gpu_ms());
+                    ASSERT_TRUE(frame->plan.effective.visibility_buffer());
+                    if (pair >= warmup)
+                        timings[variant][pair - warmup] = *frame->scene_gpu_ms();
+                }
             }
+            auto const reference = exact.capture_linear(), actual = proxy.capture_linear();
+            auto const original = exact.capture_surface_ids(), replacement = proxy.capture_surface_ids();
+            unsigned   mismatch = 0, covered = 0, proxy_covered = 0;
+            double     energy = 0, error = 0;
+            for (std::size_t i = 0; i < original.pixels.size(); ++i) {
+                auto       plant_id = [](auto id) { return id >= 100 && id < 217; };
+                bool const a = plant_id(original.pixels[i]), b = plant_id(replacement.pixels[i]);
+                covered += a;
+                proxy_covered += b;
+                mismatch += a != b;
+                if (!a && !b)
+                    continue;
+                for (unsigned channel = 0; channel < 3; ++channel) {
+                    double const ref = reference.pixels[4 * i + channel], delta = actual.pixels[4 * i + channel] - ref;
+                    energy += ref * ref;
+                    error += delta * delta;
+                }
+            }
+            ASSERT_GT(covered, 0U);
+            ASSERT_GT(proxy_covered, 0U);
+            ASSERT_GT(energy, 0.);
+            ASSERT_TRUE(std::isfinite(error));
+            if (!test::runtime_options().artifacts.empty()) {
+                auto const label = std::format("distance-{}-yaw-{}", pose.distance, pose.yaw);
+                if (layers == 1)
+                    platform::write_png(evidence.path() / (label + "-exact.png"), width, height, exact.capture());
+                platform::write_png(evidence.path() / (label + std::format("-layers-{}.png", layers)), width, height, proxy.capture());
+            }
+            for (auto& series : timings)
+                std::ranges::sort(series);
+            constexpr auto p95 = (samples - 1) * 95 / 100;
+            std::cout << "Foliage layers=" << layers << " distance=" << pose.distance << " yaw=" << pose.yaw
+                      << " exact_median_ms=" << median(timings[0]) << " card_median_ms=" << median(timings[1])
+                      << " exact_p95_ms=" << timings[0][p95] << " card_p95_ms=" << timings[1][p95]
+                      << " exact_worst_ms=" << timings[0].back() << " card_worst_ms=" << timings[1].back() << " covered_px=" << covered
+                      << " card_px=" << proxy_covered << " coverage_xor_px=" << mismatch
+                      << " relative_rgb_rmse=" << std::sqrt(error / energy) << '\n';
         }
-        ASSERT_GT(covered, 0U);
-        ASSERT_GT(proxy_covered, 0U);
-        ASSERT_GT(energy, 0.);
-        ASSERT_TRUE(std::isfinite(error));
-        std::cout << "Foliage distance=" << pose.distance << " yaw=" << pose.yaw << " exact_median_ms=" << median(timings[0])
-                  << " card_median_ms=" << median(timings[1]) << " covered_px=" << covered << " card_px=" << proxy_covered
-                  << " coverage_xor_px=" << mismatch << " relative_rgb_rmse=" << std::sqrt(error / energy) << '\n';
     }
 }
-
 TEST(RendererGeometryComparisonGpu, ScalarAndWaveFrustumMasks) {
     graphics::Device device(test::validation());
     if (!device.capabilities().wave_operations || !device.timestamp_frequency() ||
@@ -845,6 +866,44 @@ TEST(RendererGeometryComparisonGpu, CameraPagePatchMatchesFreshPublication) {
         fresh.set_capture_world(world, std::span(&frame, 1));
         fresh.draw(world.camera, frame);
         EXPECT_EQ(viewer.capture_linear().pixels, fresh.capture_linear().pixels);
+    }
+    device.wait_idle();
+}
+
+TEST(RendererGeometryComparisonGpu, RaySourceSurvivesCameraPageTransitions) {
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    Renderer         viewport(device, test::shader_assets());
+    viewport.resize(80, 48);
+    auto world = textured_grid();
+    world.sections.front().primitive = 17;
+    FrameOptions frame;
+    frame.gpu_geometry = frame.mesh_cluster_culling = frame.gpu_frustum_culling = true;
+    frame.opaque_shading = scene::OpaqueShading::VisibilityBuffer;
+    frame.technique = Technique::RayTraced;
+    frame.static_mesh_lod_error_pixels = .001F;
+    frame.mesh_page_budget_kib = 1;
+    frame.diffuse_indirect = scene::DiffuseIndirect::Probes;
+    viewport.set_capture_world(world, {&frame, 1});
+    bool initial = true;
+    for (unsigned budget : {1U, 32768U, 1U}) {
+        frame.mesh_page_budget_kib = budget;
+        viewport.draw(world.camera, frame);
+        ASSERT_TRUE(viewport.frame_plan().effective.gpu_geometry);
+        auto const completed = viewport.latest_completed_frame();
+        ASSERT_TRUE(completed);
+        if (!initial)
+            EXPECT_EQ(completed->geometry_updates.repacks, 0U);
+        initial = false;
+        auto layouts = viewport.ray_mesh_layouts();
+        ASSERT_EQ(layouts.size(), 1U);
+        EXPECT_EQ(layouts.front().placements, 1U);
+        EXPECT_EQ(layouts.front().triangles, 128U * 128U * 2U);
+        auto const hit = viewport.trace_shadow_segment({.04F, .03F, -1.F}, {.04F, .03F, 1.F});
+        ASSERT_EQ(hit.status, ShadowSegmentStatus::Blocked);
+        EXPECT_EQ(hit.primitive, 17U);
+        EXPECT_EQ(hit.source_triangle, 2U * (64 * 128 + 64));
+        EXPECT_EQ(viewport.mesh_lods().paging.resident > 0, budget > 1);
     }
     device.wait_idle();
 }

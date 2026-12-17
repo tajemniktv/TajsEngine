@@ -55,4 +55,18 @@ struct RayAtlasUpdateStats {
     std::size_t    upload_bytes = 0, gpu_copy_bytes = 0, capacity_bytes = 0, overlap_bytes = 0, retained_bytes = 0;
     unsigned       jobs = 0;
 };
+// Accumulate accepted publications between recorded frames, including
+// asynchronous completions and multiple edits before one draw.
+struct FrameGeometryUpdates {
+    unsigned    publications = 0, repacks = 0;
+    std::size_t upload_bytes = 0, peak_overlap_bytes = 0;
+
+    void accept(RayAtlasUpdateStats const& update) {
+        ++publications;
+        repacks += update.action == RayAtlasAction::Repack;
+        upload_bytes += update.upload_bytes;
+        if (update.overlap_bytes > peak_overlap_bytes)
+            peak_overlap_bytes = update.overlap_bytes;
+    }
+};
 } // namespace tajs::renderer

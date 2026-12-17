@@ -478,7 +478,7 @@ float4 trace_reference<let optical_surface : bool, let medium_transport : bool>(
     // Derive primary rays from full-resolution pixel centers for both paths.
     // A compact viewport must not change jitter, raster hits or random streams.
     const float2 pixel_uv = (float2(pixel) + 0.5) / float2(width, height);
-    const uint bounce_limit = clamp(path_options.y, 1u, path_max_bounces);
+    const uint bounce_limit = clamp(path_options.y & 0xffu, 1u, path_max_bounces);
     const bool raster_primary = temporal_controls.y != 0.0 &&
             (!participating_media_enabled() || ((uint(camera_medium_scattering.w) & path_scene_medium_interfaces) == 0u &&
              !any(camera_medium_absorption.rgb > 0.0) && !any(camera_medium_scattering.rgb > 0.0)));
@@ -501,7 +501,7 @@ float4 trace_reference<let optical_surface : bool, let medium_transport : bool>(
     [loop] for (uint offset = 0u; offset < sample_count; ++offset)
     {
         const uint sample_index = first_sample + offset;
-        uint random_state = path_hash(pixel.x ^ path_hash(pixel.y) ^ path_hash(sample_index + 1u));
+        uint random_state = path_hash(pixel.x ^ path_hash(pixel.y) ^ path_hash(sample_index + 1u) ^ path_hash(path_options.y >> 8u) ^ path_hash(0u));
         const float jitter_x = path_random(random_state);
         const float jitter_y = path_random(random_state);
         const float2 jitter = float2(jitter_x, jitter_y) - 0.5;

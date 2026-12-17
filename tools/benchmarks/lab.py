@@ -87,7 +87,7 @@ def capture(exe, scene, directory, size, common_flags, extra_flags, timeout, *, 
     except (OSError, KeyError, TypeError, ValueError) as error:
         raise RuntimeError(f"Invalid capture report {report_path}: {error}") from error
     record = {
-        "command": command, "process_seconds": duration, "log": str(log), "capture_report": str(report_path),
+        "build": report["build"], "command": command, "process_seconds": duration, "log": str(log), "capture_report": str(report_path),
         "providers": captured["providers"], "stages": captured["stages"], "artifacts": captured["artifacts"],
     }
     return record, scene_report, captured

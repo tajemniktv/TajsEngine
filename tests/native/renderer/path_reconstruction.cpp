@@ -540,6 +540,22 @@ TEST(RendererPathReconstructionGpu, ProgressiveViewAndExactCapture) {
         ASSERT_NEAR(tiled.pixels[i], whole.pixels[i], .00002F * std::max(1.F, std::abs(whole.pixels[i]))) << i;
     }
 
+    frame.path_seed = 123456;
+    frame.path_restart_at_target = true;
+    view.draw(world.camera, frame);
+    ASSERT_EQ(view.path_samples(), 1U);
+    auto seeded = view.capture_linear(frame.output);
+    frame.path_seed = 123457;
+    view.draw(world.camera, frame);
+    ASSERT_EQ(view.path_samples(), 1U);
+    EXPECT_NE(view.capture_linear(frame.output).pixels, seeded.pixels);
+    frame.path_seed = 123456;
+    view.draw(world.camera, frame);
+    ASSERT_EQ(view.path_samples(), 1U);
+    EXPECT_EQ(view.capture_linear(frame.output).pixels, seeded.pixels);
+    ASSERT_FALSE(view.frame_plan().effective.path_restart_at_target);
+    frame.path_restart_at_target = false;
+
     view.reset_surface_history();
     frame.output = renderer::Output::Lighting;
     frame.path_transport = true;
@@ -556,5 +572,37 @@ TEST(RendererPathReconstructionGpu, ProgressiveViewAndExactCapture) {
     view.draw(world.camera, frame);
     EXPECT_EQ(view.path_samples(), 2U);
     EXPECT_EQ(view.path_phase(), 0U);
+    frame.path_restart_at_target = true;
+    ASSERT_FALSE(renderer::CaptureRefinement(frame).options().path_restart_at_target);
+    // Frozen synchronous draws suppress interactive restart. Exercise the
+    // same phased submissions used by a moving viewport.
+    auto finish_batch = [&] {
+        auto const    phases = view.latest_completed_frame()->path_phase_count;
+        std::uint64_t total = 0;
+        for (unsigned phase = 0; phase < phases; ++phase) {
+            auto const record = submit();
+            ASSERT_TRUE(record);
+            ASSERT_TRUE(record->plan.effective.path_restart_at_target);
+            total += record->workload.pixel_samples;
+        }
+        EXPECT_EQ(total, 2U * 41U * 31U);
+    };
+    finish_batch();
+    ASSERT_EQ(view.path_samples(), 4U);
+    finish_batch();
+    ASSERT_EQ(view.path_samples(), 2U);
+    frame.path_width = 32;
+    frame.path_height = 24;
+    frame.path_scale = .5F;
+    view.draw(world.camera, frame);
+    auto scaled = view.latest_completed_frame();
+    ASSERT_TRUE(scaled);
+    EXPECT_EQ(scaled->render_width, 16U);
+    EXPECT_EQ(scaled->render_height, 12U);
+    EXPECT_EQ(scaled->display_width, 41U);
+    EXPECT_EQ(scaled->workload.pixel_samples, 2U * 16U * 12U);
+    frame.output = renderer::Output::PathReference;
+    view.draw(world.camera, frame);
+    EXPECT_EQ(view.latest_completed_frame()->workload.pixel_samples, 2U * 41U * 31U);
     device.wait_idle();
 }

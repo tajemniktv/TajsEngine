@@ -181,6 +181,8 @@ void check_render() {
     scene::edit_render_setting(settings, "primary_visibility", "software_ray");
     scene::edit_render_setting(settings, "path_sample_limit", "20000");
     scene::edit_render_setting(settings, "path_max_bounces", "24");
+    scene::edit_render_setting(settings, "path_seed", "10101");
+    scene::edit_render_setting(settings, "path_restart_at_target", "true");
     scene::edit_render_setting(settings, "path_samples_per_frame", "0.25");
     scene::edit_render_setting(settings, "path_adaptive_budget", "true");
     scene::edit_render_setting(settings, "path_phase_target_ms", "4.5");
@@ -201,9 +203,9 @@ void check_render() {
     expect(frame.technique == renderer::Technique::NearRaysFarMaps && frame.shadow_ray_distance_m == 7.25F && frame.paged_local_shadows,
            "Near rays → filtered maps must preserve view depth in meters across a settings round trip.");
     expect(frame.path_phase_target_ms == 4.5F, "Interactive GPU time target was lost on reopening.");
-    expect(frame.path_transport && frame.software_primary() && frame.reference_samples == 20000 && frame.reference_bounces == 24 &&
-               frame.reference_samples_per_frame == 0.25F && frame.reference_denoise && frame.continuous_reference &&
-               frame.probe_updates_per_frame == 17,
+    expect(frame.path_transport && frame.software_primary() && frame.path_seed == 10101 && frame.reference_samples == 20000 &&
+               frame.reference_bounces == 24 && frame.reference_samples_per_frame == 0.25F && frame.reference_denoise &&
+               frame.continuous_reference && frame.probe_updates_per_frame == 17,
            "The renderer must receive the concrete path and probe controls.");
 
     for (std::size_t index = 0; index < schema.size(); ++index) {
@@ -307,6 +309,7 @@ void check_render_pipeline_settings(std::filesystem::path const& root) {
         std::pair{"fsr_sharpness", "nan"},
         std::pair{"fsr_sharpness", "inf"},
         std::pair{"path_max_bounces", "200"},
+        std::pair{"path_seed", "16777216"},
         std::pair{"path_sample_limit", "1048577"},
         std::pair{"path_sample_limit", "4294967296"},
         std::pair{"path_phase_target_ms", "-0.1"},

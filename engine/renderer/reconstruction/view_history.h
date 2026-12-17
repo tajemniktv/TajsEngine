@@ -79,7 +79,7 @@ private:
     bool                       path_reprojection_ = false;
     unsigned                   path_previous_samples_ = 0;
     Output                     path_output_ = Output::Lighting;
-    unsigned                   path_bounces_ = 0;
+    unsigned                   path_bounces_ = 0, path_seed_ = 0;
     unsigned                   path_contributions_ = 0;
     bool                       path_raster_primary_ = false;
     bool                       path_visibility_buffer_ = false;

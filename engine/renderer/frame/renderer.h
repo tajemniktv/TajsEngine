@@ -131,6 +131,7 @@ public:
     bool temporal_pending() const { return fsr_.active() ? fsr_.pending() : history_.temporal_pending(); }
     UpscalingStatus const& upscaling_status() const { return fsr_.status(); }
     unsigned probes_pending() const { return last_plan_.uses_probes ? probes_.pending_count() : 0U; }
+    [[nodiscard]] RenderScene::Footprints footprints() const { return scene_.footprints(); }
     [[nodiscard]] MaterialMipStats const& material_mips() const { return scene_.material_mips(); }
     PassTimings const& timings() const { return timings_; }
     FramePlan const& frame_plan() const { return last_plan_; }
@@ -214,6 +215,7 @@ private:
     RenderDiagnosticContext                  diagnostic_context_;
     RenderDiagnosticContext                  last_recorded_context_;
     SceneUploadStats                         scene_upload_stats_;
+    FrameGeometryUpdates                     pending_geometry_updates_;
     std::shared_ptr<RendererDiagnosticState> diagnostic_state_;
     std::shared_ptr<RenderResources>         resources_;
     PassTimings                              timings_;

@@ -345,9 +345,8 @@ struct FramePublication {
     bool                                                  directional_casters = false, local_casters = false;
     [[nodiscard]] bool requires_rays(Stage stage) const { return ray_readers.at(static_cast<unsigned>(stage)); }
     [[nodiscard]] bool permits_camera_cut() const {
-        // Ray instance roots still index the published mesh rows. The
-        // camera cannot select a different cut until those IDs decouple.
-        return !ray_scene;
+        // Secondary rays use page-zero sources independently of camera detail.
+        return !requires_rays(Stage::Reference);
     }
 };
 [[nodiscard]] FramePublication frame_publication(FrameOptions const& request, bool has_back_transmission = true,
@@ -365,6 +364,7 @@ struct ProjectRenderPlan {
     [[nodiscard]] std::string inactive_reason(std::string_view key) const;
 };
 
+unsigned path_extent(unsigned output, unsigned base, float scale);
 bool frame_uses_path_transport(FrameOptions const& requested);
 bool same_temporal_lighting_inputs(FrameOptions const& left, FrameOptions const& right);
 std::wstring_view provider_label(FrameProvider provider);

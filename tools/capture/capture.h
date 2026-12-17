@@ -5,6 +5,7 @@
 #include "engine/renderer/diagnostics/completed_frame.h"
 #include "engine/renderer/transport/ray_scene.h"
 #include "engine/renderer/geometry/mesh_lod.h"
+#include "engine/renderer/geometry/render_scene.h"
 #include "engine/renderer/geometry/mesh_displacement.h"
 #include "engine/renderer/materials/material_mip_stats.h"
 #include "engine/scene/document.h"
@@ -46,6 +47,7 @@ struct CaptureOptions {
 };
 
 struct RouteSample {
+    renderer::FrameGeometryUpdates                                                           geometry_updates{};
     std::uint64_t                                                                            frame_id;
     std::uint64_t                                                                            submission_id;
     std::uint64_t                                                                            settings_identity;
@@ -87,15 +89,16 @@ struct FrameReport {
 };
 
 struct SceneReport {
-    std::filesystem::path        path;
-    std::size_t                  entities = 0;
-    renderer::SceneUploadStats   uploads;
-    graphics::GpuMemorySnapshot  gpu_memory;
-    graphics::UploadStagingStats staging;
-    std::vector<FrameReport>     captures{};
-    bool                         interactive_publication = false;
-    double                       publication_ms = 0;
-    std::size_t                  pending_at_publication = 0;
+    renderer::RenderScene::Footprints footprints{};
+    std::filesystem::path             path;
+    std::size_t                       entities = 0;
+    renderer::SceneUploadStats        uploads;
+    graphics::GpuMemorySnapshot       gpu_memory;
+    graphics::UploadStagingStats      staging;
+    std::vector<FrameReport>          captures{};
+    bool                              interactive_publication = false;
+    double                            publication_ms = 0;
+    std::size_t                       pending_at_publication = 0;
 };
 
 struct CaptureReport {

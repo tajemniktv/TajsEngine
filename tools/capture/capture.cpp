@@ -282,7 +282,8 @@ RouteSample draw_route_frame(Renderer& renderer, scene::Camera const& camera, Fr
     auto const& terrain = renderer.terrain_lods();
     auto        lod = renderer.mesh_lods();
     lod.paging = completed->workload.detail_pages;
-    return {.frame_id = completed->frame_id,
+    return {.geometry_updates = completed->geometry_updates,
+            .frame_id = completed->frame_id,
             .submission_id = completed->submission_id,
             .settings_identity = completed->render_settings_identity,
             .path_phase = completed->path_phase,
@@ -340,7 +341,10 @@ FrameReport capture_frame(Renderer& renderer, const scene::Camera& camera, scene
         }
         report.ray_atlas_update = completed->workload.uploads.ray_atlas_update;
     }
-    if (includes(report.plan.published, FrameProduct::RayScene) && frame_needs_ray_scene(frame)) {
+    // Route samples carry aggregate traffic and publication counters. Snapshot
+    // the complete mesh layout only with the endpoint image to avoid a copy
+    // proportional to the entire ray scene on every camera step.
+    if (!stem.empty() && includes(report.plan.published, FrameProduct::RayScene) && frame_needs_ray_scene(frame)) {
         report.ray_meshes = renderer.ray_mesh_layouts();
     }
     if (frame.shadow_receiver) {
@@ -409,8 +413,8 @@ CaptureReport capture_batch(const CaptureOptions& options, const std::filesystem
     auto const route = read_route(options);
     if (options.interactive_publication && (route.empty() || !options.publish_ray_scene))
         throw std::invalid_argument("Interactive publication requires a camera route and normal resource admission.");
-    if (options.benchmark_sun && (route.empty() || route.front()))
-        throw std::invalid_argument("Benchmark sun requires a stationary camera route.");
+    if (options.benchmark_sun && route.empty())
+        throw std::invalid_argument("Benchmark sun requires a camera route.");
     check_capture_paths(options, destination, levels);
 
     std::optional<graphics::Device> graphics;
@@ -501,6 +505,7 @@ CaptureReport capture_batch(const CaptureOptions& options, const std::filesystem
             }
         }
         report.gpu_memory = graphics->gpu_memory_snapshot();
+        report.footprints = renderer->footprints();
         batch.scenes.push_back(std::move(report));
     }
     return batch;

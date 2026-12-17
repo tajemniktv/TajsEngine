@@ -405,7 +405,7 @@ void write_usage() {
         << "Indirect diagnostics require --output lighting. Use --indirect-view diffuse-weights|diffuse-radiance|specular-weights|specular-radiance. Add --linear for PFM.\n";
     std::cout
         << "Camera motion: --camera-route FILE.json [--interactive-publication] --capture-report FILE --output lighting --technique NAME "
-           "(poses or null entries for stationary frames, final image only)\n  --benchmark-sun replaces analytic lights with a fixed sun for stationary routes\n";
+           "(poses or null entries for stationary frames, final image only)\n  --benchmark-sun replaces analytic lights with a fixed sun for camera routes\n";
     std::cout << "TajsEngine --open FILE --set-property ENTITY PROPERTY VALUE [--reset-property ENTITY PROPERTY] --save-scene FILE\n";
     std::cout << "TajsEngine --list-properties\n";
     std::cout << "TajsEngine --open FILE.tproject --list-entities\n";

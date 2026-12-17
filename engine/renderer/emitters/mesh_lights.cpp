@@ -13,7 +13,7 @@ std::vector<MeshLight> build_mesh_lights(std::span<scene::EvaluatedStaticMeshSec
         auto const& material = section.material;
         // Unlit, null and coated emitters retain continuation sampling.
         // Mask and emission textures are evaluated at the actual sampled hit.
-        if (!section.mesh || section.mesh->topology != assets::MeshTopology::Triangles ||
+        if (section.camera_only || !section.mesh || section.mesh->topology != assets::MeshTopology::Triangles ||
             section.mesh->shading == assets::MeshShading::Unlit || material.unlit || material.null_interface || material.coat > 0) {
             continue;
         }

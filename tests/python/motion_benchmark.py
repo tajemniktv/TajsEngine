@@ -7,7 +7,57 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools" / "benchmarks"))
 from lab_direct import check_device_failure, survey_settings
-from motion import cooking_metrics, distribution, endpoint_error, geometry_pose, geometry_settings, pair_statistics, pose, spikes, summarize
+from motion import linear_grid, verify_extent, atlas_metrics, check_limits, configuration_trace, cooking_metrics, distribution, endpoint_error, geometry_pose, geometry_settings, pair_statistics, pose, spikes, summarize
+
+
+class QualificationTests(unittest.TestCase):
+    def test_counts_multiple_updates_without_replaying_previous_stats(self):
+        def sample(count, repacks):
+            return {"route_sample": {"geometry_updates": {"publications": count, "repacks": repacks,
+                    "upload_bytes": count * 10, "peak_overlap_bytes": count * 15}},
+                    "ray_atlas_update": {"action": "repack"}}
+        result = atlas_metrics([sample(4, 4), sample(0, 0), sample(2, 1), sample(0, 0)], 1)
+        self.assertEqual((result["publications"], result["repacks"], result["upload_bytes"],
+                          result["peak_replacement_bytes"]), (2, 1, 20, 30))
+        self.assertEqual([row["pose"] for row in result["events"]], [0, 2])
+
+    def test_configuration_trace_retains_fallback_and_recovery(self):
+        frame = dict.fromkeys(("authored_settings", "view_overrides", "requested_settings",
+                               "inactive_settings", "capabilities", "denied_resources", "providers", "fallback_reasons"))
+        frame["upscaling"] = {"render_size": [640, 360]}
+        frame["effective_settings"] = {"gpu_geometry": True}
+        fallback = dict(frame, effective_settings={"gpu_geometry": False}, fallback_reasons=["budget"])
+        trace = configuration_trace([frame, frame, fallback, frame])
+        self.assertEqual([s["pose"] for s in trace], [0, 2, 3])
+        with self.assertRaises(ValueError):
+            configuration_trace([dict(frame, effective_settings={})])
+
+    def test_comparison_resamples_linear_rgb_at_pixel_centers(self):
+        image = [0, 1, 4, 4, 2, 0]
+        self.assertIs(linear_grid(image, "2x1", "2x1"), image)
+        self.assertEqual(list(linear_grid(image, "2x1", "3x2")), [0, 1, 4, 2, 1.5, 2, 4, 2, 0] * 2)
+
+    def test_interactive_extent_must_match_dispatch(self):
+        frame = {"transport": {"effective": "path"},
+                 "effective_settings": {"path_width": 321, "path_height": 0, "path_scale": .5},
+                 "upscaling": {"display_size": [640, 360], "render_size": [161, 180], "provider": ""}}
+        verify_extent(frame, [640, 360])
+        frame["upscaling"]["render_size"] = [640, 360]
+        with self.assertRaises(ValueError):
+            verify_extent(frame, [640, 360])
+
+    def test_limits_fail_on_tails_memory_and_repacks(self):
+        result = {"atlas": {"repacks": 1}, "draw_wait_ms": {"p95": 7, "max": 80},
+                  "local_memory": {"sampled_peak_usage_bytes": 100},
+                  "committed_resources": {"peak_allocated_bytes": 70}}
+        limits = dict(repacks=1, p95_ms=7, worst_ms=80, peak_bytes=100, peak_committed_bytes=70)
+        check_limits(result, limits)
+        for key in limits:
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                check_limits(result, {key: limits[key] - 1})
+        for invalid in ({}, {"peak": 50}, {"p95_ms": float("nan")}, {"repacks": False}):
+            with self.assertRaises(ValueError):
+                check_limits(result, invalid)
 
 
 class MotionBenchmarkTests(unittest.TestCase):
@@ -132,6 +182,13 @@ class MotionBenchmarkTests(unittest.TestCase):
         self.assertEqual(measured["patch"]["draw_wait_ms"]["p50"], 5)
         self.assertEqual(measured["reuse"]["frames"], 1)
         self.assertEqual(measured["reuse"]["payload_bytes"], 0)
+
+    def test_stress_routes_move_turn_and_return(self):
+        for name in ("chess-dolly", "rock-ring", "box-close"):
+            with self.subTest(name=name):
+                self.assertEqual(geometry_pose(name, 0), geometry_pose(name, 240))
+                self.assertNotEqual(geometry_pose(name, 0)[:3], geometry_pose(name, 120)[:3])
+                self.assertNotEqual(geometry_pose(name, 60)[3:], geometry_pose(name, 180)[3:])
 
     def test_chess_path_route(self):
         self.assertEqual(geometry_pose("lab-chess", 0), geometry_pose("lab-chess", 60))

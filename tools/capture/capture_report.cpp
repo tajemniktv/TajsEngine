@@ -1,6 +1,8 @@
 #include "engine/renderer/frame/settings_report.h"
 #include "tools/capture/capture.h"
 
+#include "tajs_build_identity.h"
+
 #include <array>
 #include <cmath>
 #include <format>
@@ -321,6 +323,9 @@ void write_frame(std::ostream& out, const FrameReport& report) {
             sample->frame_id, sample->submission_id, sample->settings_identity, sample->path_phase, sample->path_phase_count,
             sample->adapter_luid_low, sample->adapter_luid_high, sample->draw_wait_ms, sample->cpu_record_ms,
             sample->gpu_ms ? std::format("{}", *sample->gpu_ms) : "null", sample->terrain_chunks, sample->terrain_triangles);
+        auto const& updates = sample->geometry_updates;
+        out << std::format(R"("geometry_updates": {{"publications": {}, "repacks": {}, "upload_bytes": {}, "peak_overlap_bytes": {}}}, )",
+                           updates.publications, updates.repacks, updates.upload_bytes, updates.peak_overlap_bytes);
         out << std::format("\"detailed_gpu\": {}, \"details_truncated\": {}, \"gpu_details\": [", sample->detailed_gpu,
                            sample->details_truncated);
         for (unsigned i = 0; i < sample->gpu_details.size(); ++i) {
@@ -511,6 +516,28 @@ void write_scene(std::ostream& out, const SceneReport& report) {
     const auto& uploads = report.uploads;
     out << std::format("    {{\"path\": {}, \"resident_meshes\": {}, \"entities\": {},\n", json_path(report.path), uploads.meshes_in_use,
                        report.entities);
+    out << R"("mesh_payloads": [)";
+    bool comma = false;
+    for (auto const& mesh : report.footprints.meshes) {
+        if (comma)
+            out << ',';
+        comma = true;
+        out << std::format(
+            R"({{"name":{},"vertices":{},"triangles":{},"stride":{},"vertex_bytes":{},"index_bytes":{},"coverage_bytes":{}}})",
+            json_string(mesh.name), mesh.vertices, mesh.triangles, mesh.stride, mesh.vertex_bytes, mesh.index_bytes, mesh.coverage_bytes);
+    }
+    out << R"(], "texture_payloads": [)";
+    comma = false;
+    for (auto const& t : report.footprints.textures) {
+        if (comma)
+            out << ',';
+        comma = true;
+        out << std::format(
+            R"({{"slot":{},"width":{},"height":{},"dxgi_format":{},"levels":{},"first_mip":{},"mapped_tiles":{},"encoded_bytes":{},"payload_bytes":{},"fallback_bytes":{}}})",
+            t.slot, t.width, t.height, t.format, t.levels, t.first_mip, t.mapped_tiles, t.encoded_bytes, t.payload_bytes, t.fallback_bytes);
+    }
+    out << "],";
+
     out << std::format("    \"pending_at_publication\": {},\n", report.pending_at_publication);
     out << std::format("    \"interactive_publication\": {}, \"publication_ms\": {},\n", report.interactive_publication,
                        report.publication_ms);
@@ -570,7 +597,14 @@ void write_scene(std::ostream& out, const SceneReport& report) {
 } // namespace
 
 void write_capture_report(std::ostream& out, const CaptureReport& report) {
-    out << std::format("{{\n  \"schema_version\": 1,\n  \"status\": \"success\",\n  \"resolution\": [{}, {}],\n"
+    out << "{\n  \"build\": {\"configuration\": \"" TAJS_BUILD_CONFIGURATION "\", ";
+#ifdef TAJS_SOURCE_REVISION
+    out << "\"commit\": \"" TAJS_SOURCE_REVISION "\", \"dirty\": " TAJS_SOURCE_DIRTY;
+#else
+    out << "\"commit\": null, \"dirty\": null";
+#endif
+    out << "},";
+    out << std::format("\n  \"schema_version\": 1,\n  \"status\": \"success\",\n  \"resolution\": [{}, {}],\n"
                        "  \"timing_scope\": \"{}\",\n  \"benchmark_sun\": {},\n  \"scenes\": [\n",
                        report.width, report.height, report.camera_route ? "camera_route" : "final_frame", report.benchmark_sun);
     for (std::size_t index = 0; index < report.scenes.size(); ++index) {

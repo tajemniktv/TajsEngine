@@ -214,6 +214,11 @@ std::uint64_t settings_identity(FramePlan const& plan, bool instrumented, bool d
         mix(o.reference_samples);
         mix(o.continuous_reference);
         mix(o.reference_bounces);
+        mix(o.path_seed);
+        mix(o.path_width);
+        mix(o.path_height);
+        mix(o.path_scale);
+        mix(o.path_restart_at_target);
         mix(o.reference_samples_per_frame);
         mix(o.path_phase_target_ms);
         mix(o.reference_denoise);
@@ -776,6 +781,7 @@ SceneUploadStats Renderer::accept_publication(ScenePublication const& publicatio
     }
     ++scene_revision_;
     scene_upload_stats_ = publication.stats;
+    pending_geometry_updates_.accept(publication.stats.ray_atlas_update);
     return publication.stats;
 }
 
@@ -805,7 +811,7 @@ void Renderer::prepare(Camera const& camera, FrameOptions const& requested) {
     if (scene_.has_gpu_particles() && publication.ray_scene) {
         static_cast<void>(stage_world(scene_.snapshot_for_lods(camera), requested, {.ray_scene = true}, false));
     }
-    detail.gpu_geometry &= !lod_ray_queries_ && publication.permits_camera_cut();
+    detail.gpu_geometry &= publication.permits_camera_cut();
     auto const mip_budget = interactive_world_ && !lod_ray_queries_ ? publication.mip_upload_kib : 0U;
     if (!lod_source_ && needs_mesh_lods(detail) && scene_.has_instances()) {
         lod_source_ = scene_.snapshot_for_lods(camera);
@@ -906,6 +912,7 @@ void Renderer::prepare(Camera const& camera, FrameOptions const& requested) {
         bool const wait = publication.ray_scene && !publication.defer_rays;
         if (scene_.complete_ray_builds(wait, scene_upload_stats_)) {
             ++scene_revision_;
+            pending_geometry_updates_.accept(scene_upload_stats_.ray_atlas_update);
             history_.scene_changed(true);
             fsr_.invalidate(true);
             probes_.invalidate();
@@ -1092,6 +1099,8 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
     recorded->renderer_id = diagnostics_id_;
     recorded->frame_id = diagnostics::next_id();
     recorded->scene_revision = scene_revision_;
+    recorded->geometry_updates = pending_geometry_updates_;
+    pending_geometry_updates_ = {};
     auto const adapter = graphics_.native().GetAdapterLuid();
     recorded->adapter_luid_low = adapter.LowPart;
     recorded->adapter_luid_high = static_cast<std::uint32_t>(adapter.HighPart);
@@ -1346,7 +1355,7 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
     unsigned const mesh_lights = grids || spectra || (options.mesh_light_sampling && path_geometry)
                                      ? scene_.prepare_path_data(list, options.mesh_light_sampling, {.grids = grids, .spectra = spectra})
                                      : 0U;
-    frame.path_options = {history_.path_samples(), options.reference_bounces,
+    frame.path_options = {history_.path_samples(), options.reference_bounces | (options.path_seed << 8U),
                           (scene_.has_ray_geometry() ? 1U : 0U) | (mesh_lights << 1U) | (grids ? 0x80000000U : 0U) |
                               (scene_.has_ray_geometry() ? static_cast<unsigned>(options.direct_light_sampling) << 26U : 0U) |
                               (write_proposal ? 0x10000000U : 0U) | (read_proposal ? 0x20000000U : 0U) | (spectra ? 0x40000000U : 0U),

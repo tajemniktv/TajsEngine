@@ -9,6 +9,7 @@
 namespace tajs::renderer {
 inline void apply_synchronous_overrides(FrameOptions& frame) {
     frame.path_phase_target_ms = 0;
+    frame.path_restart_at_target = false;
     frame.reproject_light_proposals = false;
 }
 

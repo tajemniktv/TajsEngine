@@ -67,6 +67,15 @@ public:
                                                   ShadowSystem& shadows, float near_distance);
     ScenePublication publish(scene::RenderWorldSnapshot world, bool ray_queries, ShadowSystem& shadows, bool defer_rays = false,
                              bool stream_materials = false);
+    struct MeshFootprint {
+        std::string name;
+        std::size_t vertices, triangles, stride, vertex_bytes, index_bytes, coverage_bytes;
+    };
+    struct Footprints {
+        std::vector<MeshFootprint>                      meshes;
+        std::vector<MaterialTextures::TextureFootprint> textures;
+    };
+    [[nodiscard]] Footprints footprints() const;
     [[nodiscard]] MaterialMipStats const& material_mips() const { return material_textures_.mip_stats(); }
     bool update_material_mips(scene::Camera const& camera, unsigned width, unsigned height, unsigned budget_kib) {
         return material_textures_.update_mips(instances_, camera, width, height, budget_kib);
@@ -211,7 +220,7 @@ private:
     FrustumCulling::Publication prepare_batches(std::span<SceneInstance const> sections, MeshMap const& meshes, ID3D12Resource* generated,
                                                 std::vector<CullingBatch>& batches, std::vector<CullingBatch>& shadows);
     void upload_meshes(std::span<SceneInstance const* const> sources, MeshMap& meshes);
-    bool prepare_ray_meshes(MeshMap const& meshes, bool defer_rays, SceneUploadStats& stats);
+    bool prepare_ray_meshes(std::span<SceneInstance const> sections, MeshMap const& meshes, bool defer_rays, SceneUploadStats& stats);
     std::vector<RayInstanceInput> ray_placements(std::span<SceneInstance const> sections, MeshMap const& meshes, SceneUploadStats& stats);
     Microsoft::WRL::ComPtr<ID3D12Resource>                                                 instance_buffer_;
     NonTriangleTopologies                                                                  nontriangles_;

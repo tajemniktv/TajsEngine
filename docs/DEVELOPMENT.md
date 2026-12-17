@@ -333,6 +333,25 @@ Pass `--scale-scene` for the optional culling comparison. Use
 For performance comparisons use the same Release binary configuration, adapter,
 inputs and warmups, with graphics validation disabled.
 
+### Motion regression limits
+
+For a single motion route, pass `--limits limits.json`. Use the following
+shape with thresholds calibrated on the same adapter, build type, route,
+internal resolution and instrumentation. These example numbers are not
+project defaults.
+
+```json
+{"repacks":0,"p95_ms":16.67,"worst_ms":33.34,"peak_bytes":7000000000,"peak_committed_bytes":7000000000}
+```
+
+Timing and atlas limits exclude warmup. Memory peaks include startup.
+A limit violation leaves the measured route, limits, executable revision,
+poses and effective setting changes in `motion.json` and returns failure.
+Use a checkout with Git metadata for revision-stamped benchmarks. Route
+captures include the full ray mesh table only at the endpoint. Mesh and
+texture payloads describe the last publication and exclude heap padding,
+temporary replacements and unrelated GPU allocations.
+
 ### Geometry experiments
 
 Use the native test filter with `PreviousDepthCompleteFrameCost`,

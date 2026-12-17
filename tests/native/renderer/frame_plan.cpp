@@ -1040,6 +1040,16 @@ TEST(RendererFramePlan, PackedCommandsKeepSourceOrderAndPrimitiveDomains) {
     EXPECT_THROW(static_cast<void>(layout.counts(data, false)), std::runtime_error);
 }
 
+TEST(RendererFramePlan, AtlasCountsAllAcceptedUpdatesBeforeDraw) {
+    FrameGeometryUpdates frame;
+    frame.accept({.action = RayAtlasAction::Repack, .upload_bytes = 300, .overlap_bytes = 800});
+    frame.accept({.action = RayAtlasAction::Range, .upload_bytes = 8, .overlap_bytes = 500});
+    EXPECT_EQ(frame.publications, 2U);
+    EXPECT_EQ(frame.repacks, 1U);
+    EXPECT_EQ(frame.upload_bytes, 308U);
+    EXPECT_EQ(frame.peak_overlap_bytes, 800U);
+}
+
 TEST(RendererFramePlan, SpatialParentsEncloseInstanceMajorRanges) {
     std::vector<CullingBatch>  batches{{.first = 0, .count = 128, .index_count = 6, .command_count = 2}};
     auto                       layout = IndirectDrawLayout::prepare(batches, {{0, 128, 3, 0, 0}, {128, 128, 3, 0, 3}}, 256, 128);
@@ -1127,7 +1137,7 @@ TEST(RendererFramePlan, IndependentGeometryDemand) {
     auto probes = frame_publication(frame);
     EXPECT_TRUE(probes.directional_casters);
     EXPECT_TRUE(probes.requires_rays(Stage::Probes));
-    EXPECT_FALSE(probes.permits_camera_cut());
+    EXPECT_TRUE(probes.permits_camera_cut());
     EXPECT_FALSE(probes.requires_rays(Stage::Reference));
     frame.technique = Technique::Off;
     auto unshadowed = frame_publication(frame);
@@ -1136,6 +1146,7 @@ TEST(RendererFramePlan, IndependentGeometryDemand) {
     EXPECT_TRUE(unshadowed.requires_rays(Stage::Probes));
     frame.output = Output::PathReference;
     auto reference = frame_publication(frame);
+    EXPECT_FALSE(reference.permits_camera_cut());
     EXPECT_TRUE(reference.requires_rays(Stage::Reference));
     EXPECT_FALSE(reference.requires_rays(Stage::Probes));
 }

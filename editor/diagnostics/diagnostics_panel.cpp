@@ -982,9 +982,13 @@ void gpu_rows(Readouts& rows, DiagnosticsView const& state) {
             std::format(L"{} resident · {} pending · {} uploaded since view opened", bytes(mips.resident_bytes), bytes(mips.pending_bytes),
                         bytes(mips.uploaded_bytes)));
     }
+    auto const& changes = frame->geometry_updates;
+    row(rows, L"Geometry this frame",
+        std::format(L"{} publications · {} ray repacks · {} atlas upload", changes.publications, changes.repacks,
+                    bytes(changes.upload_bytes)));
     auto const& atlas = frame->workload.uploads.ray_atlas_update;
     if (atlas.action != renderer::RayAtlasAction::None) {
-        row(rows, L"Rigid ray atlas",
+        row(rows, L"Last rigid ray atlas update",
             std::format(L"{} · {} · {} uploaded · {} copied", wide(renderer::ray_atlas_action_name(atlas.action)),
                         wide(renderer::ray_atlas_reason_name(atlas.reason)), bytes(atlas.upload_bytes), bytes(atlas.gpu_copy_bytes)));
     }

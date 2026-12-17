@@ -50,6 +50,8 @@ add_library(tajs_capture STATIC
     tools/capture/capture_report.cpp
 )
 add_library(Tajs::Capture ALIAS tajs_capture)
+tajs_configure_build_identity(tajs_capture)
+target_compile_definitions(tajs_capture PRIVATE TAJS_BUILD_CONFIGURATION="$<CONFIG>")
 target_link_libraries(tajs_capture PUBLIC Tajs::Engine)
 if(MSVC)
     target_compile_options(tajs_capture PRIVATE /W4 /permissive-)

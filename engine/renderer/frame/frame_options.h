@@ -170,6 +170,10 @@ struct FrameOptions {
     bool                                 capture_occlusion_counts = false;
     unsigned                             reference_samples = scene::RenderSettings::default_path_samples;
     bool                                 continuous_reference = false;
+    unsigned                             path_seed = 0;
+    unsigned                             path_width = 0, path_height = 0;
+    float                                path_scale = 1.F;
+    bool                                 path_restart_at_target = false;
     unsigned                             reference_bounces = scene::RenderSettings::default_path_bounces;
     float                                reference_samples_per_frame = 1;
     float                                path_phase_target_ms = 0;

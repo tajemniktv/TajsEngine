@@ -1121,8 +1121,13 @@ holds the allocation through its last use. Refinements have independent
 allocations so eviction never requires copying the pinned ranges.
 
 **TajsGeometry GPU detail** is an opt-in indexed visibility-buffer path.
-It requires paging, cluster and frustum culling and a raster view without
-software ray consumers. Geometry owns residency and the mapping from a
+It requires paging, cluster and frustum culling and a compatible raster view.
+Secondary ray consumers use the original source placement when the camera
+selects a reduced mesh or a page hierarchy. Camera rows have no BLAS or
+emissive sampling weight. A source may serve both rays and shadow maps.
+Source residency costs memory even when all camera pages are rejected,
+and instance row changes can still update the TLAS.
+Geometry owns residency and the mapping from a
 durable source and placement to physical streams. Consumers own their
 projection, error tolerance and validity requirements. Camera rejection
 cannot evict required caster or secondary geometry. Future TajsShadows
@@ -1345,6 +1350,12 @@ prefix experiment draws a contiguous prefix once, builds current depth,
 then draws only surviving suffix batches against that depth. Strict depth
 ties keep their original winner. Hardware occlusion queries count passing
 samples in diagnostic runs and never gate production draws.
+
+Interactive path dimensions use each explicit axis or its corresponding
+output dimension when zero. Scale applies to both before clamping to the
+output. Path Reference always uses native dimensions. Changing the sample
+seed invalidates accumulation. Restart at target applies only to bounded
+interactive accumulation.
 
 ### Software ray geometry
 

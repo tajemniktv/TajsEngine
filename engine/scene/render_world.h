@@ -45,6 +45,8 @@ struct EvaluatedStaticMeshSection {
     // A fixed source caster can accompany camera-selected pages. It has
     // the authored page-zero identity and never participates in camera draws.
     bool shadow_only = false;
+    // The corresponding page-zero row owns secondary visibility and emission.
+    bool camera_only = false;
 
     [[nodiscard]] EvaluatedSurfaceKey surface_key() const { return {id, foliage_owner, primitive, mesh_page}; }
 

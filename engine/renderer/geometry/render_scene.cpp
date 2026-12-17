@@ -856,9 +856,15 @@ void RenderScene::upload_meshes(std::span<SceneInstance const* const> sources, M
     }
 }
 
-bool RenderScene::prepare_ray_meshes(MeshMap const& meshes, bool defer_rays, SceneUploadStats& stats) {
+bool RenderScene::prepare_ray_meshes(std::span<SceneInstance const> sections, MeshMap const& meshes, bool defer_rays,
+                                     SceneUploadStats& stats) {
     stats.ray_blas_pending = 0;
-    for (auto const& [source, mesh] : meshes) {
+    std::unordered_set<assets::MeshAsset const*> seen;
+    for (auto const& instance : sections) {
+        auto const* source = instance.mesh.get();
+        if (instance.camera_only || !seen.insert(source).second)
+            continue;
+        auto const& mesh = meshes.at(source);
         if (source->deformation_active || source->topology != assets::MeshTopology::Triangles) {
             continue;
         }
@@ -891,6 +897,12 @@ std::vector<RayInstanceInput> RenderScene::ray_placements(std::span<SceneInstanc
     std::vector<RayInstanceInput> placements;
     placements.reserve(sections.size());
     for (auto const& instance : sections) {
+        if (instance.camera_only) {
+            // Reserve the material/instance slot but never insert a duplicate
+            // page in the TLAS or build a BLAS for the raster hierarchy.
+            placements.emplace_back();
+            continue;
+        }
         auto& mesh = *meshes.at(instance.mesh.get());
         mesh.detail_page |= instance.mesh_page != 0;
         auto&       build = mesh.ray_build(ray_build_.build);
@@ -938,7 +950,7 @@ static bool can_defer_atlas(std::span<SceneInstance const> sections, bool split)
 }
 
 bool RenderScene::complete_ray_builds(bool wait, SceneUploadStats& stats) {
-    if (!ray_build_pending_ || !prepare_ray_meshes(meshes_, !wait, stats)) {
+    if (!ray_build_pending_ || !prepare_ray_meshes(instances_, meshes_, !wait, stats)) {
         return false;
     }
     // Read the current instance rows at delivery, never those of the frame
@@ -1379,7 +1391,7 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     bool const                    replace_instances = instances_.size() != sections.size() || generated != particles_;
     std::vector<RayInstanceInput> placements;
     bool const                    background = defer_rays && ray_build_.asynchronous;
-    bool                          pending = ray_queries && !prepare_ray_meshes(new_meshes, background, stats);
+    bool                          pending = ray_queries && !prepare_ray_meshes(sections, new_meshes, background, stats);
     if (ray_queries && !pending) {
         placements = ray_placements(sections, new_meshes, stats);
     }
@@ -2058,5 +2070,19 @@ void RenderScene::draw_batches(ID3D12GraphicsCommandList& list, std::span<Cullin
         }
     }
     list.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+}
+RenderScene::Footprints RenderScene::footprints() const {
+    Footprints result;
+    result.textures = material_textures_.footprints();
+    for (auto const& [source, mesh] : meshes_) {
+        auto const stride = mesh->vertex_view.StrideInBytes;
+        auto const count = source->vertices.size();
+        result.meshes.push_back({source->source_mesh_name, count, source->indices.size() / 3, stride,
+                                 count * stride + (stride == vertex_prefix ? vertex_tail : 0), source->indices.size() * sizeof(unsigned),
+                                 mesh->coverage_view.SizeInBytes});
+    }
+    std::ranges::sort(result.meshes,
+                      [](auto const& a, auto const& b) { return a.vertex_bytes + a.index_bytes > b.vertex_bytes + b.index_bytes; });
+    return result;
 }
 } // namespace tajs::renderer

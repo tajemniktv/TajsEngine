@@ -77,6 +77,11 @@ public:
     Publication prepare(std::span<SceneInstance const> instances, bool streaming = false);
     bool update_mips(std::span<SceneInstance const> instances, scene::Camera const& camera, unsigned width, unsigned height,
                      unsigned budget_kib);
+    struct TextureFootprint {
+        unsigned    slot, width, height, format, levels, first_mip, mapped_tiles;
+        std::size_t encoded_bytes, payload_bytes, fallback_bytes;
+    };
+    [[nodiscard]] std::vector<TextureFootprint> footprints() const;
     [[nodiscard]] MaterialMipStats const& mip_stats() const { return mip_stats_; }
     // Another view may already own the new texture at the same slot index.
     [[nodiscard]] bool changed(Publication const& next) const {

@@ -575,6 +575,12 @@ TEST(RendererCaptureReportGpu, StationaryRoutePreservesSceneCamera) {
     auto const  data = document_json::Json::parse(stream.str());
     auto const& frames = data.at("scenes").at(0).at("captures");
     EXPECT_TRUE(data.at("benchmark_sun").get<bool>());
+    EXPECT_TRUE(data.at("build").contains("commit"));
+    EXPECT_TRUE(data.at("build").contains("dirty"));
+    EXPECT_FALSE(data.at("scenes").at(0).at("mesh_payloads").empty());
+    EXPECT_TRUE(data.at("scenes").at(0).at("texture_payloads").is_array());
+    EXPECT_GT(frames.at(0).at("route_sample").at("geometry_updates").at("publications").get<unsigned>(), 0U);
+    EXPECT_EQ(frames.at(1).at("route_sample").at("geometry_updates").at("publications").get<unsigned>(), 0U);
     ASSERT_EQ(frames.size(), 2U);
     EXPECT_EQ(frames.at(0).at("camera"), frames.at(1).at("camera"));
     std::ofstream(route) << "[null,[0,0,0,0,0]]";

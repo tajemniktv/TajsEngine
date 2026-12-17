@@ -67,6 +67,7 @@ struct CompletedRenderFrame {
     std::uint64_t                       frame_id = 0;
     std::uint64_t                       completion_sequence = 0;
     std::uint64_t                       scene_revision = 0;
+    FrameGeometryUpdates                geometry_updates;
     std::uint64_t                       render_settings_identity = 0;
     std::uint32_t                       adapter_luid_low = 0;
     std::uint32_t                       adapter_luid_high = 0;

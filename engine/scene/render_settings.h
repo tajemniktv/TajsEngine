@@ -79,6 +79,7 @@ struct RenderSettings {
     static constexpr unsigned default_path_samples = 32;
     static constexpr unsigned default_path_bounces = 3;
     static constexpr unsigned max_path_samples = 1U << 20;
+    static constexpr unsigned max_path_seed = (1U << 24) - 1;
     static constexpr unsigned max_path_bounces = 64;
     static constexpr float    min_path_samples_per_frame = 0.01F;
     static constexpr unsigned max_path_samples_per_frame = 32;
@@ -160,6 +161,10 @@ struct RenderSettings {
     SpecularIndirect       specular_indirect = SpecularIndirect::Environment;
     float                  reflection_range = 28;
     unsigned               path_sample_limit = default_path_samples;
+    unsigned               path_seed = 0;
+    unsigned               path_width = 0, path_height = 0;
+    float                  path_scale = 1.F;
+    bool                   path_restart_at_target = false;
     unsigned               path_max_bounces = default_path_bounces;
     float                  path_samples_per_frame = 1;
     bool                   path_adaptive_budget = false;

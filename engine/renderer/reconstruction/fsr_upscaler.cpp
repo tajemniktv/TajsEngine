@@ -63,6 +63,12 @@ bool FsrUpscaler::prepare(unsigned const width, unsigned const height, scene::Ca
     status_.render_width = width;
     status_.render_height = height;
     status_.unavailable_reason.clear();
+    // Path lighting uses spatial presentation of its raw grid. Reference
+    // remains native regardless of authored interactive dimensions.
+    if (requested.output == Output::Lighting && requested.path_transport) {
+        status_.render_width = path_extent(width, requested.path_width, requested.path_scale);
+        status_.render_height = path_extent(height, requested.path_height, requested.path_scale);
+    }
     // Frame generation consumes the same depth/motion conversion even when
     // temporal upscaling is disabled. Its presentation provider is independent.
     auto native_inputs = [&] {

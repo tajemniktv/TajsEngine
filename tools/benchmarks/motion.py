@@ -27,6 +27,9 @@ LAB = ROOT / "projects/Lab/Lab.tproject"
 GEOMETRY = {
     "hidden-alley": (LAB, "Content/HiddenAlley/ph_hidden_alley/ph_hidden_alley.tscene"),
     "lab-chess": (LAB, "Content/Levels/Lab.tscene"),
+    "chess-dolly": (LAB, "Content/Levels/Lab.tscene"),
+    "box-close": (LAB, "Content/glTF/Box/Box.tscene"),
+    "rock-ring": (LAB, "Content/glTF/NodePerformanceTest/NodePerformanceTest.tscene"),
     "verdant-trail": (LAB, "Content/VerdantTrail/verdant_trail/verdant_trail.tscene"),
     "moon": (LAB, "Content/Moon/ph_moon/ph_moon.tscene"),
 }
@@ -34,6 +37,20 @@ GEOMETRY = {
 
 def geometry_pose(name, step):
     """Reproduce the short turn, sweep wider, translate, cut back and repeat."""
+    if name in ("chess-dolly", "box-close", "rock-ring"):
+        # Travel out and back across detail thresholds, including the same
+        # endpoint for image comparison. Positive pitch looks upwards.
+        angle = math.tau * ((step % 240) / 240)
+        side = math.sin(angle)
+        travel = .5 * (1 - math.cos(angle))
+        if name == "box-close":
+            return [.27 * side, .27, -1.65 + .52 * travel, -.19 * side, -.12 + .07 * side]
+        if name == "rock-ring":
+            x = 624 - 485 * travel
+            y = 260 - 246 * travel
+            return [x, y, 65 * side, -math.pi / 2 - .25 * side, -math.atan2(y, x)]
+        return [.92 + 2.5 * side, 23.49 + 8 * travel, -32.12 - 12 * travel,
+                -.22 * side, -.56 + .09 * side]
     if name == "lab-chess":
         side = math.sin(math.tau * ((step % 60) / 60))
         return [.92 + .08 * side, 23.49, -32.12 + .05 * side, .56 * side, -.56 + .1 * side]
@@ -103,6 +120,29 @@ def cooking_metrics(captures, warmups, initial):
         "progress": [dict(draw_index=i, pending=pending[i], warmup=i < warmups,
                           draw_wait_ms=samples[i]["draw_wait_ms"]) for i in transitions],
     }
+
+
+def linear_grid(pixels, source, output):
+    """Pixel-center bilinear comparison on the common display grid, before tone mapping."""
+    if source == output:
+        return pixels
+    from array import array
+    sw, sh = map(int, source.split("x"))
+    w, h = map(int, output.split("x"))
+
+    def axis(before, after):
+        for i in range(after):
+            v = max(0., min(before - 1., (i + .5) * before / after - .5))
+            yield int(v), min(int(v) + 1, before - 1), v - int(v)
+
+    columns = list(axis(sw, w))
+    result = array("f")
+    for first, last, fy in axis(sh, h):
+        row = [(1 - fy) * pixels[first * sw * 3 + i] + fy * pixels[last * sw * 3 + i] for i in range(sw * 3)]
+        for left, right, fx in columns:
+            for c in range(3):
+                result.append((1 - fx) * row[3 * left + c] + fx * row[3 * right + c])
+    return result
 
 
 def endpoint_error(reference, candidate, size):
@@ -321,6 +361,63 @@ def run_route(args, output, name, project, relative_scene):
         return measure_route(args, directory, name, project, relative_scene)
 
 
+def verify_extent(frame, output):
+    sizes = frame["upscaling"]
+    expected = output
+    if frame["transport"]["effective"] == "path":
+        effective = frame["effective_settings"]
+        expected = [max(1, min(axis, math.floor((effective[key] or axis) * effective["path_scale"] + .5)))
+                    for key, axis in zip(("path_width", "path_height"), output, strict=True)]
+    if sizes["render_size"] != expected or sizes["display_size"] != output or sizes["provider"]:
+        raise ValueError(f"Unexpected motion resolution {sizes}, expected {expected} rendered at {output} output.")
+
+
+def configuration_trace(captures):
+    """Preserve every fallback and effective change without duplicating long stable spans."""
+    trace = []
+    for index, frame in enumerate(captures):
+        configuration = {key: frame[key] for key in (
+            "authored_settings", "view_overrides", "requested_settings", "effective_settings",
+            "inactive_settings", "capabilities", "denied_resources", "providers", "fallback_reasons")}
+        configuration["render_size"] = frame["upscaling"]["render_size"]
+        if not configuration["effective_settings"]:
+            raise ValueError(f"Missing effective configuration at pose {index}.")
+        if not trace or configuration != trace[-1]["configuration"]:
+            trace.append({"pose": index, "configuration": configuration})
+    return trace
+
+
+def atlas_metrics(captures, warmups):
+    events = []
+    for index, frame in enumerate(captures):
+        update = frame["route_sample"]["geometry_updates"]
+        if update["publications"]:
+            events.append({"pose": index, **update, "last_action": frame["ray_atlas_update"]["action"]})
+    measured = [event for event in events if event["pose"] >= warmups]
+    return {"events": events, "publications": sum(event["publications"] for event in measured),
+            "repacks": sum(event["repacks"] for event in measured),
+            "upload_bytes": sum(event["upload_bytes"] for event in measured),
+            "peak_replacement_bytes": max((event["peak_overlap_bytes"] for event in measured), default=0)}
+
+
+def check_limits(result, limits):
+    metrics = {"repacks": result["atlas"]["repacks"], "p95_ms": result["draw_wait_ms"]["p95"],
+               "worst_ms": result["draw_wait_ms"]["max"],
+               "peak_bytes": result["local_memory"]["sampled_peak_usage_bytes"],
+               "peak_committed_bytes": result["committed_resources"]["peak_allocated_bytes"]}
+    if not limits or not isinstance(limits, dict):
+        raise ValueError("Provide nonempty motion limits.")
+    failures = []
+    for key, limit in limits.items():
+        if key not in metrics or type(limit) not in (int, float) or not math.isfinite(limit) or limit < 0:
+            raise ValueError(f"Invalid motion limit {key}={limit}")
+        value = metrics[key]
+        if not math.isfinite(value) or value < 0 or value > limit:
+            failures.append(f"{key}={value} exceeds {limit}")
+    if failures:
+        raise ValueError(", ".join(failures))
+
+
 def measure_route(args, directory, name, project, relative_scene):
     scene = project.parent / relative_scene
     if name in GEOMETRY:
@@ -332,6 +429,8 @@ def measure_route(args, directory, name, project, relative_scene):
     digest = asset_digest(project.parent)
     settings = sha256(project)
     flags = ["--technique", args.technique, "--output", "lighting", "--linear"]
+    if name == "box-close":
+        flags.append("--benchmark-sun")
     if args.interactive_publication:
         flags.append("--interactive-publication")
     record, report, final = capture(args.exe, scene, directory / "capture", args.size,
@@ -339,6 +438,12 @@ def measure_route(args, directory, name, project, relative_scene):
     if digest != asset_digest(project.parent) or settings != sha256(project):
         raise ValueError(f"{name} inputs changed during capture.")
     summary = summarize(report["captures"], poses, args.warmups, args.technique)
+    build = record["build"]
+    if not build["commit"] or not build["configuration"]:
+        raise ValueError("Motion benchmarks require a binary built with source identity.")
+    summary.update(build=build, scene=relative_scene, poses=poses, benchmark_sun=name == "box-close",
+                   configuration_trace=configuration_trace(report["captures"]),
+                   atlas=atlas_metrics(report["captures"], args.warmups))
     if report["interactive_publication"] != args.interactive_publication:
         raise ValueError("Unexpected scene publication mode")
     summary["interactive_publication"] = report["interactive_publication"]
@@ -358,19 +463,19 @@ def measure_route(args, directory, name, project, relative_scene):
                 raise ValueError("Unexpected GPU instrumentation during timing run.")
     if args.instrumentation == "geometry" and not summary["geometry_intervals"]:
         raise ValueError("No pipeline statistics were recorded for the measured route.")
+    summary["scene_manifest"] = sha256(scene)
     if name in GEOMETRY:
-        summary["scene_manifest"] = sha256(scene)
         summary["route_version"] = 1
         summary["effective_gpu_geometry"] = sorted({f["effective_settings"]["gpu_geometry"] for f in report["captures"]})
         extent = list(map(int, args.size.split("x")))
         for frame in report["captures"]:
-            sizes = frame["upscaling"]
-            if sizes["render_size"] != extent or sizes["display_size"] != extent or sizes["provider"]:
-                raise ValueError(f"{name} requires native resolution.")
+            verify_extent(frame, extent)
     if name == "hillside" and not summary["terrain_chunks"]["min"]:
         raise ValueError("Hillside did not exercise terrain LOD selection.")
     pfm = Path(final["artifacts"]["linear"])
-    pixels = read_pfm(pfm, args.size)
+    linear_size = "x".join(map(str, final["upscaling"]["render_size"]))
+    summary["linear_size"] = linear_size
+    pixels = read_pfm(pfm, linear_size)
     if max(pixels) == min(pixels):
         raise ValueError(f"Uniform final image for {name}.")
     summary.update({
@@ -391,14 +496,20 @@ def measure_route(args, directory, name, project, relative_scene):
         reference = Path(baseline["final_capture"]["artifacts"]["linear"])
         if sha256(reference) != baseline["linear_sha256"]:
             raise ValueError(f"Baseline image changed: {reference}")
-        summary["endpoint_difference"] = endpoint_error(read_pfm(reference, args.size), pixels, args.size)
+        prior_size = baseline.get("linear_size", prior["size"])
+        grid = args.size if prior_size != linear_size else linear_size
+        summary["endpoint_difference"] = endpoint_error(
+            linear_grid(read_pfm(reference, prior_size), prior_size, grid),
+            linear_grid(pixels, linear_size, grid), grid)
+        summary["comparison_grid"] = {"size": grid, "filter": "bilinear_linear_rgb" if prior_size != linear_size else "none"}
     return summary
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--limits", type=Path, help="JSON limits for one unpaired route, applied after warmup")
     parser.add_argument("--route", choices=(*FIXTURES, *GEOMETRY),
-                        help="Default runs Hillside and Cornell. Imported Lab routes loop every 256 draws.")
+                        help="Default runs Hillside and Cornell. Imported loops take 60, 120, 240 or 256 draws.")
     parser.add_argument("--exe", type=Path, default=ROOT / "cmake-build-clang-development/TajsEngine.exe",
                         help="Override the executable selected by tools/tajs.py benchmark motion --preset")
     parser.add_argument("--hillside", type=Path, help="Use an existing project instead of generating Hillside")
@@ -424,6 +535,8 @@ def main():
         parser.error("Use at least two frames, nonnegative warmups, at most 4096 total draws and a positive timeout.")
     if any(key == "shadow_method" for key, _ in args.setting or []):
         parser.error("Use --technique to choose the shadow method.")
+    if args.limits and (args.geometry_pairs or not args.route):
+        parser.error("--limits requires a single unpaired --route.")
     if args.geometry_control and not args.geometry_pairs:
         parser.error("--geometry-control requires --geometry-pairs.")
     if args.geometry_pairs:
@@ -443,7 +556,7 @@ def main():
                         mesh_page_budget_kib="32768", mesh_cluster_culling="false", gpu_shadow_culling="true",
                         directional_shadow_pages="true", paged_local_shadows="true", shadow_updates="custom",
                         shadow_update_budget="0")
-        if args.route in ("verdant-trail", "lab-chess"):
+        if args.route in ("verdant-trail", "lab-chess", "chess-dolly", "box-close", "rock-ring"):
             defaults.update(static_mesh_lod_error_pixels="0.5", mesh_cluster_culling="true",
                             gpu_frustum_culling="true", gpu_geometry="true", directional_shadow_pages="false")
         if args.geometry_pairs:
@@ -481,6 +594,9 @@ def main():
                     project, = (output / "fixture").rglob("Hillside.tproject")
             result = run_route(args, output, name, project, scene)
             report["routes"][name] = result
+            if args.limits:
+                report["limits"] = json.loads(args.limits.read_text(encoding="utf-8"))
+                check_limits(result, report["limits"])
             if args.geometry_pairs:
                 for key in ("gpu_ms.p99", "draw_wait_ms.p99"):
                     metric = result["statistics"][key]

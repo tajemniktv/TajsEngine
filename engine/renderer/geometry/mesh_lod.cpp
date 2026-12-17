@@ -332,7 +332,14 @@ MeshLodSelection MeshLodCache::select(scene::RenderWorldSnapshot const& world, s
     }
     auto& status = result.status;
     result.choices.resize(world.sections.size());
+    auto const pin_ray_sources = [&] {
+        if (ray_scene && options.gpu_geometry) {
+            for (auto& choice : result.choices)
+                choice.source_caster |= choice.pages || (choice.mesh && choice.mesh.get() != choice.source);
+        }
+    };
     if (select_instances(world, camera, width, height, options, result)) {
+        pin_ray_sources();
         entries_.clear();
         pages_ = {};
         return result;
@@ -447,6 +454,7 @@ MeshLodSelection MeshLodCache::select(scene::RenderWorldSnapshot const& world, s
             }
         }
     }
+    pin_ray_sources();
     return result;
 }
 
@@ -482,6 +490,7 @@ void apply_mesh_lods(scene::RenderWorldSnapshot& world, std::span<MeshChoice con
         }
         if (choice.source_caster) {
             expanded.emplace_back(section).shadow_only = true;
+            section.camera_only = true;
             section.casts_shadows = false;
             section.mesh_page = 1;
         }
