@@ -1152,7 +1152,7 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
             particle_textures.emplace(material_textures_.prepare(world.sections, stream_materials && !ray_queries));
             auto const prototype = gpu_instance(world.sections.front(), *particle_textures, 0U);
             generated =
-                resources_.particle_builder(particle_shaders_).generate(world.particle_batch, prototype, particle_status, &remaining);
+                resources_.particle_builder(particle_shaders_).generate(world.particle_batch, prototype, particle_status, &remaining, true);
             return bool(generated);
         };
         if (!reserve()) {
@@ -1453,6 +1453,9 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     if (batches_changed) {
         culling_publication = prepare_batches(sections, new_meshes, generated ? generated->bounds.Get() : nullptr, batches, shadow_batches);
     }
+    // The uploads above are independent of particle generation. Order the first graphics consumer after them.
+    if (generated)
+        generated->publish_to_graphics(graphics_);
     std::optional<decltype(previous_surfaces_)> still_present;
     if (surfaces_changed && !previous_surfaces_.empty()) {
         // Preserve an exact deformation predecessor. Unrelated mesh replacement

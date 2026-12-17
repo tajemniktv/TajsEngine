@@ -37,6 +37,7 @@ struct MeshPageDraw {
     std::shared_ptr<std::vector<unsigned> const> source_triangles;
     std::shared_ptr<RenderMesh>                  resource;
     std::size_t                                  committed_bytes = 0;
+    std::size_t                                  reserved_tiles = 0;
     std::uint8_t                                 level = 0;
 };
 using MeshPageSet = std::vector<std::shared_ptr<MeshPageDraw const>>;
@@ -93,6 +94,7 @@ struct MeshPageStatus {
     MeshPageFallback           fallback = MeshPageFallback::None;
     std::size_t                requested_bytes = 0;
     std::size_t                committed_bytes = 0;
+    std::size_t                reserved_tiles = 0;
     std::size_t                staging_bytes = 0;
     std::size_t                peak_bytes = 0;
     std::size_t                uploads = 0;

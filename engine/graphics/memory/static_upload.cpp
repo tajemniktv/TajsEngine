@@ -2,6 +2,7 @@
 
 #include "engine/graphics/d3d12/device.h"
 #include "engine/graphics/resources/resource.h"
+#include "engine/graphics/diagnostics/resource_events.h"
 
 #include <algorithm>
 #include <limits>
@@ -67,23 +68,32 @@ std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>> upload_static_buffers(Device
         keep_alive.push_back(buffers.back().Get());
     }
 
-    auto const            staging = device.stage_upload(bytes);
-    constexpr D3D12_RANGE no_read{.Begin = 0U, .End = 0U};
-    void*                 mapped = nullptr;
-    check(staging->Map(0U, &no_read, &mapped), "Map static upload arena");
-    auto* output = static_cast<std::byte*>(mapped);
-    for (auto const& request : requests) {
-        if (request.pack) {
-            request.pack({output, request.packed_size}, request.bytes);
-            output += request.packed_size;
-        } else
-            output = std::ranges::copy(request.bytes, output).out;
-        for (auto const range : request.additional) {
-            output = std::ranges::copy(range, output).out;
+    auto const fill = [&](ID3D12Resource& staging) {
+        constexpr D3D12_RANGE no_read{.Begin = 0U, .End = 0U};
+        void*                 mapped = nullptr;
+        check(staging.Map(0U, &no_read, &mapped), "Map static upload arena");
+        auto* output = static_cast<std::byte*>(mapped);
+        for (auto const& request : requests) {
+            if (request.pack) {
+                request.pack({output, request.packed_size}, request.bytes);
+                output += request.packed_size;
+            } else
+                output = std::ranges::copy(request.bytes, output).out;
+            for (auto const range : request.additional) {
+                output = std::ranges::copy(range, output).out;
+            }
         }
-    }
-    D3D12_RANGE const written{.Begin = 0U, .End = bytes};
-    staging->Unmap(0U, &written);
+        D3D12_RANGE const written{.Begin = 0U, .End = bytes};
+        staging.Unmap(0U, &written);
+    };
+    // Small updates stay on the pooled direct path. Edits and pre-admitted
+    // destinations may depend on prior direct work or sparse mappings.
+    if (bytes >= 64U * 1024U && !device.is_recording() &&
+        std::ranges::none_of(requests, [](auto const& request) { return request.destination || request.predecessor; }) &&
+        device.copy_queue().try_upload(device, fill, buffers, bytes))
+        return buffers;
+    auto const staging = device.stage_upload(bytes);
+    fill(*staging.Get());
     keep_alive.push_back(staging.Get());
     device.retain_upload_targets(keep_alive);
 
@@ -93,6 +103,10 @@ std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>> upload_static_buffers(Device
     for (std::size_t index = 0U; index < buffers.size(); ++index) {
         auto const& request = requests[index];
         auto*       destination = buffers[index].Get();
+        // Direct-queue mappings are enqueued after retaining the destination
+        // and before submitting the first copy. The same fence covers both.
+        if (request.destination && request.subsystem == MemorySubsystem::MeshPages)
+            map_reserved_buffer(device.mapping_queue(), *destination);
         // The copy promotes this DEFAULT buffer from COMMON to COPY_DEST.
         list.CopyBufferRegion(destination, request.offset, staging.Get(), offset, lengths[index]);
         if (auto* source = request.predecessor) {

@@ -317,8 +317,6 @@ Result replay(graphics::Device& device, ID3D12RootSignature& root, std::array<Pi
     list.SetComputeRootDescriptorTable(5, heap.gpu(0));
     graphics::Device::transition(list, *counter.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     list.SetComputeRootUnorderedAccessView(6, counter->GetGPUVirtualAddress());
-    D3D12_RESOURCE_BARRIER const barrier{
-        .Type = D3D12_RESOURCE_BARRIER_TYPE_UAV, .Flags = D3D12_RESOURCE_BARRIER_FLAG_NONE, .UAV = {.pResource = nullptr}};
     unsigned slot = 0;
     for (unsigned round = 0; round < (measure ? warmups + repetitions : 1U); ++round) {
         for (unsigned i = 0; i < variants; ++i) {
@@ -336,14 +334,14 @@ Result replay(graphics::Device& device, ID3D12RootSignature& root, std::array<Pi
             if (kernel == "Queue" || kernel == "Persistent" || kernel == "Steal" || kernel == "Refill") {
                 list.SetPipelineState(reset.Get());
                 list.Dispatch(1, 1, 1);
-                list.ResourceBarrier(1, &barrier);
+                tajs::graphics::Device::order_uav(list, nullptr, D3D12_BARRIER_SYNC_COMPUTE_SHADING);
                 list.SetPipelineState(p.shader.Get());
                 list.Dispatch(workers, 1, 1);
             } else
                 list.Dispatch(n / (kernel == "Bin" ? 256U : 64U), 1, 1);
             if (round >= warmups)
                 timer.stamp(list, slot++);
-            list.ResourceBarrier(1, &barrier);
+            tajs::graphics::Device::order_uav(list, nullptr, D3D12_BARRIER_SYNC_COMPUTE_SHADING);
         }
     }
     if (measure)

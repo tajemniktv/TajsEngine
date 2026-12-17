@@ -114,6 +114,8 @@ add_library(tajs_engine STATIC
         entity_graph/native_scene_settings.cpp
         entity_graph/transforms.cpp
         graphics/commands/command_queue.cpp
+        graphics/commands/copy_queue.cpp
+        graphics/commands/barriers.cpp
         graphics/d3d12/device.cpp
         graphics/descriptors/descriptor_heap.cpp
         graphics/diagnostics/device_removed.cpp

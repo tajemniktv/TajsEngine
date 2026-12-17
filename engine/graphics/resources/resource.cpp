@@ -45,7 +45,7 @@ Microsoft::WRL::ComPtr<ID3D12Resource> create_gpu_resource(ID3D12Device& device,
 Microsoft::WRL::ComPtr<ID3D12Resource> create_optional_resource(Device& owner, D3D12_RESOURCE_DESC const& preferred,
                                                                 D3D12_RESOURCE_STATES state, wchar_t const* name, MemorySubsystem subsystem,
                                                                 D3D12_RESOURCE_DESC const* reduced, D3D12_CLEAR_VALUE const* clear,
-                                                                std::uint64_t* group_remaining) {
+                                                                std::uint64_t* group_remaining, bool tiled_mesh_page) {
     auto&      device = owner.native();
     auto const demand = [&](D3D12_RESOURCE_DESC const& desc) {
         auto const size = device.GetResourceAllocationInfo(0, 1, &desc).SizeInBytes;
@@ -97,6 +97,8 @@ Microsoft::WRL::ComPtr<ID3D12Resource> create_optional_resource(Device& owner, D
                                    mode);
         };
         auto resource = allocate(AllocationMode::ExistingBlock);
+        if (!resource && tiled_mesh_page && subsystem == MemorySubsystem::MeshPages)
+            resource = allocate(AllocationMode::ExistingTiles);
         if (resource) {
             finish(accepted, 0);
             return resource;

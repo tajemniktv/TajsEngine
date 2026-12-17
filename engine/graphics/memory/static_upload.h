@@ -32,7 +32,8 @@ struct StaticBufferUpload {
     [[nodiscard]] std::size_t primary_bytes() const { return pack ? packed_size : bytes.size(); }
 };
 
-// Enqueues one ordered copy batch on the direct queue and returns destinations in request order.
+// Publishes in request order. Fresh copies can run on a dedicated queue
+// with a GPU fence before subsequent direct work. Buffers decay to COMMON.
 std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>> upload_static_buffers(Device& device, std::span<StaticBufferUpload const> requests);
 // Publish fresh, independent destinations only after every submission succeeds.
 // A single indivisible destination larger than the staging target runs alone.

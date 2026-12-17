@@ -135,15 +135,13 @@ double run_gpu(graphics::Device& device, std::span<Frame> frames) {
     graphics::Device::transition(list, *history.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     list.SetComputeRootSignature(root.Get());
     list.SetPipelineState(pipeline.Get());
-    D3D12_RESOURCE_BARRIER const barrier{
-        .Type = D3D12_RESOURCE_BARRIER_TYPE_UAV, .Flags = D3D12_RESOURCE_BARRIER_FLAG_NONE, .UAV = {.pResource = history.Get()}};
     for (unsigned t = 0; t < ticks; ++t) {
         if (t == warmup) {
             timer.stamp(list, 0);
         }
         list.SetComputeRootUnorderedAccessView(0, history->GetGPUVirtualAddress() + t * sizeof(Frame));
         list.Dispatch(cloth_panel_limit, 1, 1);
-        list.ResourceBarrier(1, &barrier);
+        tajs::graphics::Device::order_uav(list, history.Get(), D3D12_BARRIER_SYNC_COMPUTE_SHADING);
     }
     timer.stamp(list, 1);
     timer.resolve(list);

@@ -82,10 +82,7 @@ void SecondaryCache::begin(Device& device, ID3D12GraphicsCommandList& list, unsi
 void SecondaryCache::bind(ID3D12GraphicsCommandList& list, bool order_writes) const {
     // Reflections may contend with fresh probe fills for the same claim.
     if (order_writes) {
-        D3D12_RESOURCE_BARRIER barrier{};
-        barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
-        barrier.UAV.pResource = storage_->table.Get();
-        list.ResourceBarrier(1, &barrier);
+        tajs::graphics::Device::order_uav(list, storage_->table.Get(), D3D12_BARRIER_SYNC_ALL_SHADING);
     }
     list.SetGraphicsRootUnorderedAccessView(frame_layout::ray_diagnostics_root, storage_->table->GetGPUVirtualAddress());
 }

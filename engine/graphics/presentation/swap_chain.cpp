@@ -150,15 +150,16 @@ D3D12_CPU_DESCRIPTOR_HANDLE SwapChain::begin_frame_generation_ui(ID3D12GraphicsC
     if (ui_recording_ || !frame_generation_->status().active) {
         throw std::logic_error("Prepare frame generation before beginning its UI composition.");
     }
-    constexpr auto readable = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+    // The FSR swapchain owns its internal barriers. Exchange the UI in COMMON.
+    constexpr auto external = D3D12_RESOURCE_STATE_COMMON;
     auto const     rtv = rtvs_.cpu(static_cast<unsigned>(buffers_.size()));
     if (!frame_generation_ui_) {
         D3D12_CLEAR_VALUE const clear{.Format = format_, .Color = {0, 0, 0, 0}};
-        frame_generation_ui_ = create_texture_2d(device_, width_, height_, format_, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, readable,
+        frame_generation_ui_ = create_texture_2d(device_, width_, height_, format_, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, external,
                                                  &clear, L"FSR editor UI", graphics::MemorySubsystem::Presentation);
         device_.CreateRenderTargetView(frame_generation_ui_.Get(), nullptr, rtv);
     }
-    Device::transition(commands, *frame_generation_ui_.Get(), readable, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    Device::transition(commands, *frame_generation_ui_.Get(), external, D3D12_RESOURCE_STATE_RENDER_TARGET);
     ui_recording_ = true;
     return rtv;
 }
@@ -167,8 +168,8 @@ bool SwapChain::end_frame_generation_ui(ID3D12GraphicsCommandList& commands) {
     if (!ui_recording_) {
         throw std::logic_error("No frame-generation UI composition is open.");
     }
-    constexpr auto readable = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
-    Device::transition(commands, *frame_generation_ui_.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, readable);
+    constexpr auto external = D3D12_RESOURCE_STATE_COMMON;
+    Device::transition(commands, *frame_generation_ui_.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, external);
     ui_recording_ = false;
     return frame_generation_->register_ui(*frame_generation_ui_.Get());
 }

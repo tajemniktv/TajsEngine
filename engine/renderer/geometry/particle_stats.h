@@ -10,6 +10,7 @@ struct ParticleInstanceStatus {
     ParticleRoute         route = ParticleRoute::None;
     unsigned              count = 0;
     bool                  generated = false;
+    bool                  async_compute = false;
     std::size_t           uploaded_bytes = 0, storage_bytes = 0;
     std::optional<double> generation_ms{};
     [[nodiscard]] bool exact_cpu_placements() const { return route != ParticleRoute::Gpu; }

@@ -13,18 +13,22 @@
 
 namespace tajs::graphics {
 class Device;
+class CommandQueue;
 class GpuTimestamps;
 }
 
 namespace tajs::renderer {
 // Repeated placement data is independent of every camera and shadow frustum.
-// All outputs are immutable after the direct queue publishes this generation.
+// All outputs are immutable after the producing queue publishes this generation.
 struct ParticleInstances {
     std::shared_ptr<scene::ParticleBatch const> source;
     InstanceData                                prototype;
     Microsoft::WRL::ComPtr<ID3D12Resource>      instances, bounds;
     std::shared_ptr<graphics::GpuTimestamps>    timer;
     std::uint64_t                               submission = 0;
+    Microsoft::WRL::ComPtr<ID3D12Fence>         compute_fence;
+    mutable bool                                dependency_enqueued = false;
+    void publish_to_graphics(graphics::Device& device) const;
     [[nodiscard]] std::optional<double> elapsed(graphics::Device& device) const;
 };
 
@@ -39,15 +43,19 @@ struct GpuSurfaceInstance {
 class ParticleInstanceBuilder {
 public:
     ParticleInstanceBuilder(graphics::Device& device, std::filesystem::path const& shaders);
+    ~ParticleInstanceBuilder();
+    // Defer only while publishing independent resources. Call publish_to_graphics before any direct queue consumer.
     [[nodiscard]] std::shared_ptr<ParticleInstances const> generate(std::shared_ptr<scene::ParticleBatch const> batch,
                                                                     InstanceData const& prototype, ParticleInstanceStatus& status,
-                                                                    std::uint64_t* remaining = nullptr);
+                                                                    std::uint64_t* remaining = nullptr, bool defer_dependency = false);
     // Recorded after visibility geometry is prepared. The caller owns a
     // separate history destination per view and command slot.
     void history(std::shared_ptr<ParticleInstances const> current, std::shared_ptr<ParticleInstances const> previous,
                  ID3D12Resource& output, unsigned geometry_offset) const;
 
 private:
+    std::unique_ptr<graphics::CommandQueue>             compute_;
+    bool                                                compute_unavailable_ = false;
     graphics::Device&                                   device_;
     Microsoft::WRL::ComPtr<ID3D12RootSignature>         root_;
     Microsoft::WRL::ComPtr<ID3D12PipelineState>         generate_, history_;

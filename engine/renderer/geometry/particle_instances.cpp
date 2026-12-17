@@ -1,6 +1,7 @@
 #include "engine/renderer/geometry/particle_instances.h"
 
 #include "engine/graphics/d3d12/device.h"
+#include "engine/graphics/diagnostics/device_removed.h"
 #include "engine/graphics/diagnostics/gpu_timestamps.h"
 #include "engine/graphics/diagnostics/options.h"
 #include "engine/graphics/resources/resource.h"
@@ -50,9 +51,34 @@ struct Submission {
 };
 } // namespace
 
+void ParticleInstances::publish_to_graphics(Device& device) const {
+    if (compute_fence && !dependency_enqueued) {
+        device.enqueue_wait(*compute_fence.Get(), submission);
+        dependency_enqueued = true;
+    }
+}
+
+ParticleInstanceBuilder::~ParticleInstanceBuilder() {
+    if (compute_) {
+        try {
+            compute_->wait_idle();
+        } catch (...) {
+            // The queue destructor marks outstanding diagnostics lost on device removal.
+        }
+    }
+}
+
 std::optional<double> ParticleInstances::elapsed(Device& device) const {
     // Diagnostic only. Never wait for this value or map a placement buffer.
-    if (!timer || !device.submission_complete(submission))
+    if (!timer)
+        return {};
+    if (compute_fence) {
+        auto const completed = compute_fence->GetCompletedValue();
+        if (completed == UINT64_MAX)
+            graphics::check_device_removed(device.native(), "Read particle compute completion");
+        if (completed < submission)
+            return {};
+    } else if (!device.submission_complete(submission))
         return {};
     std::array<double, 1> ms{};
     std::array<bool, 1>   ready{};
@@ -97,7 +123,7 @@ ParticleInstanceBuilder::ParticleInstanceBuilder(Device& device, std::filesystem
 
 std::shared_ptr<ParticleInstances const> ParticleInstanceBuilder::generate(std::shared_ptr<scene::ParticleBatch const> batch,
                                                                            InstanceData const& prototype, ParticleInstanceStatus& status,
-                                                                           std::uint64_t* remaining) {
+                                                                           std::uint64_t* remaining, bool defer_dependency) {
     if (!batch || !batch->count || batch->count > scene::particle_emitter_limit || !batch->prototype.mesh || !batch->emitter.rate)
         throw std::invalid_argument("Invalid GPU particle batch.");
     std::erase_if(active_, [](auto const& weak) { return weak.expired(); });
@@ -106,8 +132,12 @@ std::shared_ptr<ParticleInstances const> ParticleInstanceBuilder::generate(std::
     for (auto const& weak : active_) {
         // Texture slot mappings can differ between views. Reuse only the
         // exact same packed material template.
-        if (auto live = weak.lock(); live && live->source == batch && std::memcmp(&live->prototype, &prototype, sizeof(prototype)) == 0)
+        if (auto live = weak.lock(); live && live->source == batch && std::memcmp(&live->prototype, &prototype, sizeof(prototype)) == 0) {
+            status.async_compute = live->compute_fence != nullptr;
+            if (!defer_dependency)
+                live->publish_to_graphics(device_);
             return live;
+        }
     }
     auto generation = std::make_shared<ParticleInstances>();
     generation->source = batch;
@@ -126,8 +156,7 @@ std::shared_ptr<ParticleInstances const> ParticleInstanceBuilder::generate(std::
         return {};
     auto const staging = device_.upload(std::as_bytes(std::span(&prototype, 1U)));
     auto       owner = std::make_shared<Submission>(Submission{root_, generate_, staging, generation});
-    if (device_.timestamp_frequency() && graphics::graphics_diagnostics_options().gpu_timestamps)
-        generation->timer = std::make_shared<graphics::GpuTimestamps>(device_, 1U);
+
     auto const&      e = batch->emitter;
     auto const&      mesh = *batch->prototype.mesh;
     Parameters const parameters{batch->count,
@@ -150,28 +179,67 @@ std::shared_ptr<ParticleInstances const> ParticleInstanceBuilder::generate(std::
                                 0,
                                 mesh.max,
                                 0U};
-    auto&            list = device_.begin();
-    device_.retain_recording_owner(owner);
-    if (generation->timer)
-        generation->timer->stamp(list, 0);
-    Device::transition(list, *generation->instances.Get(), D3D12_RESOURCE_STATE_COMMON, write);
-    Device::transition(list, *generation->bounds.Get(), D3D12_RESOURCE_STATE_COMMON, write);
-    list.SetComputeRootSignature(root_.Get());
-    list.SetPipelineState(generate_.Get());
-    list.SetComputeRootShaderResourceView(0, staging->GetGPUVirtualAddress());
-    list.SetComputeRootUnorderedAccessView(2, generation->instances->GetGPUVirtualAddress());
-    list.SetComputeRootUnorderedAccessView(3, generation->bounds->GetGPUVirtualAddress());
-    list.SetComputeRoot32BitConstants(4, words, &parameters, 0);
-    list.Dispatch((batch->count + 63U) / 64U, 1U, 1U);
-    Device::transition(list, *generation->instances.Get(), write,
-                       read | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER);
-    Device::transition(list, *generation->bounds.Get(), write, read);
-    if (generation->timer) {
-        generation->timer->stamp(list, 1);
-        generation->timer->resolve(list);
+    // Inputs are immutable upload memory. Both outputs are fresh and owned
+    // by this generation. Neither resource depends on a previous graphics submission.
+    if (!compute_ && !compute_unavailable_ && device_.capabilities().enhanced_barriers) {
+        try {
+            compute_ = std::make_unique<graphics::CommandQueue>(device_.native(), D3D12_COMMAND_LIST_TYPE_COMPUTE);
+        } catch (std::runtime_error const&) {
+            graphics::check_device_removed(device_.native(), "Create particle compute queue");
+            compute_unavailable_ = true;
+        }
     }
-    device_.submit(false);
-    generation->submission = device_.last_submission();
+    // Fall back to the existing direct stream when all compute slots are in flight.
+    auto* async = compute_ ? compute_->try_begin() : nullptr;
+    auto& list = async ? *async : device_.begin();
+    try {
+        if (async)
+            compute_->retain_recording_owner(owner);
+        else
+            device_.retain_recording_owner(owner);
+        if (graphics::graphics_diagnostics_options().gpu_timestamps) {
+            auto const frequency = async ? compute_->timestamp_frequency() : device_.timestamp_frequency();
+            if (frequency)
+                generation->timer = std::make_shared<graphics::GpuTimestamps>(device_.native(), frequency, 1U);
+        }
+        if (generation->timer)
+            generation->timer->stamp(list, 0);
+        Device::transition(list, *generation->instances.Get(), D3D12_RESOURCE_STATE_COMMON, write);
+        Device::transition(list, *generation->bounds.Get(), D3D12_RESOURCE_STATE_COMMON, write);
+        list.SetComputeRootSignature(root_.Get());
+        list.SetPipelineState(generate_.Get());
+        list.SetComputeRootShaderResourceView(0, staging->GetGPUVirtualAddress());
+        list.SetComputeRootUnorderedAccessView(2, generation->instances->GetGPUVirtualAddress());
+        list.SetComputeRootUnorderedAccessView(3, generation->bounds->GetGPUVirtualAddress());
+        list.SetComputeRoot32BitConstants(4, words, &parameters, 0);
+        list.Dispatch((batch->count + 63U) / 64U, 1U, 1U);
+        Device::transition(list, *generation->instances.Get(), write,
+                           async ? D3D12_RESOURCE_STATE_COMMON
+                                 : read | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER);
+        Device::transition(list, *generation->bounds.Get(), write, async ? D3D12_RESOURCE_STATE_COMMON : read);
+        if (generation->timer) {
+            generation->timer->stamp(list, 1);
+            generation->timer->resolve(list);
+        }
+    } catch (...) {
+        if (async)
+            compute_->cancel_recording();
+        else
+            device_.cancel_recording();
+        throw;
+    }
+    if (async) {
+        compute_->execute();
+        compute_->retire(false);
+        generation->compute_fence = &compute_->native_fence();
+        generation->submission = compute_->last_submission();
+        status.async_compute = true;
+        if (!defer_dependency)
+            generation->publish_to_graphics(device_);
+    } else {
+        device_.submit(false);
+        generation->submission = device_.last_submission();
+    }
     active_.push_back(generation);
     status.generated = true;
     status.uploaded_bytes = sizeof(prototype) + sizeof(parameters);

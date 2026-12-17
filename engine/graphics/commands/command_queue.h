@@ -14,16 +14,17 @@ namespace tajs::graphics {
 class GpuTimestamps;
 class CommandQueue {
 public:
-    explicit CommandQueue(ID3D12Device& device);
+    explicit CommandQueue(ID3D12Device& device, D3D12_COMMAND_LIST_TYPE type = D3D12_COMMAND_LIST_TYPE_DIRECT,
+                          bool copy_timestamps = false);
     ~CommandQueue();
 
     [[nodiscard]] ID3D12CommandQueue& native() const { return *queue_.Get(); }
     [[nodiscard]] std::uint64_t timestamp_frequency() const;
-    ID3D12GraphicsCommandList& begin();
-    ID3D12GraphicsCommandList* try_begin();
+    ID3D12GraphicsCommandList7& begin();
+    ID3D12GraphicsCommandList7* try_begin();
     [[nodiscard]] HANDLE frame_slot_event() { return fence_.readiness_event(slots_[slot_].fence); }
     [[nodiscard]] HANDLE submission_event(std::uint64_t submission) { return fence_.readiness_event(submission); }
-    [[nodiscard]] ID3D12GraphicsCommandList& recording_list() const;
+    [[nodiscard]] ID3D12GraphicsCommandList7& recording_list() const;
     void execute();
     using CompletionObserver = std::function<void(SubmissionSnapshot const&)>;
     void observe_recording(CompletionObserver observer);
@@ -44,6 +45,7 @@ public:
     void defer_release(std::span<ID3D12Resource* const> resources);
     [[nodiscard]] std::size_t retired_resource_count() const;
     void retire(bool wait);
+    [[nodiscard]] ID3D12Fence& native_fence() const { return fence_.native(); }
     [[nodiscard]] std::uint64_t last_submission() const { return fence_.latest(); }
     [[nodiscard]] bool submission_complete(std::uint64_t const submission) const { return fence_.completed() >= submission; }
     void wait_idle();
@@ -57,7 +59,10 @@ private:
 
     Microsoft::WRL::ComPtr<ID3D12CommandQueue> queue_;
     ID3D12Device&                              device_;
+    D3D12_COMMAND_LIST_TYPE                    type_;
     std::uint64_t                              queue_id_;
+
+    bool timestamps_supported_;
 
     struct QueuedResource {
         explicit QueuedResource(ID3D12Resource* target, bool retiring = false);
@@ -68,11 +73,11 @@ private:
     };
 
     struct SubmissionSlot {
-        Microsoft::WRL::ComPtr<ID3D12CommandAllocator>    allocator;
-        Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList> list;
-        std::vector<QueuedResource>                       resources;
-        std::uint64_t                                     fence = 0;
-        std::shared_ptr<GpuTimestamps>                    envelope;
+        Microsoft::WRL::ComPtr<ID3D12CommandAllocator>     allocator;
+        Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList7> list;
+        std::vector<QueuedResource>                        resources;
+        std::uint64_t                                      fence = 0;
+        std::shared_ptr<GpuTimestamps>                     envelope;
     };
 
     struct RetiredBatch {

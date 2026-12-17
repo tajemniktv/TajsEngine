@@ -301,7 +301,13 @@ ambiguous, the importer omits the affected bindings on that mesh.
 
 DirectXMath storage types define vertex
 and matrix layouts. Slang compiles row-major matrices with precise floating
-point and Shader Model 6.8. Keep capability checks for wave operations,
+point and Shader Model 6.8. Enhanced barriers are required at device selection.
+The graphics backend maps declared resource usages to synchronization scopes,
+access masks and texture layouts. Initial layouts use the same policy.
+Buffers have no texture layout. Hi-Z changes individual mip layouts.
+Queue fences order producers and consumers across separate command queues.
+Direct GPU timestamps do not include independent work before a queue wait.
+Keep capability checks for wave operations,
 native 16-bit arithmetic and direct heap indexing.
 
 Native mesh bulk uses ordered meshoptimizer index sequences and lossless
@@ -1268,6 +1274,25 @@ Mesh-local indices, primitive IDs and asset ownership survive packing.
 Deformation streams and separately admitted geometry pages keep independent
 allocations. A pool stays alive until its final user releases it and queued
 draws retire. Replacing a binding rebuilds the command layout.
+
+Fresh immutable buffer uploads may run on the copy queue. The copy
+submission retains both sides until completion. The graphics queue waits
+on its fence before consuming the new buffers. Small updates, patches,
+pre-admitted destinations and queue pressure use direct uploads.
+Particle generation can use a compute queue for fresh outputs with
+immutable inputs. A generation carries its producer fence until graphics
+publication. Previous placements and camera history remain view-owned.
+
+A page that cannot fit a contiguous free range can map disjoint 64 KiB
+tiles from existing heap space on devices supporting tiled resources.
+All backing ranges must be acquired before publication. The direct queue
+maps the fresh buffer before filling it. The resource retains its mappings
+through the last reader. Failure returns to ordinary budget admission.
+
+Large static blended sections can reject contiguous offscreen triangle
+ranges without changing blend order. Per-scene bounds are keyed by immutable
+mesh identity and retired on removal. Until background preparation finishes,
+the full source section is drawn.
 
 Compatible adjacent single-mesh draws compact into a shared indirect
 range. The GPU preserves source order, including ties at equal depth.

@@ -5,6 +5,7 @@
 #include "engine/core/log.h"
 #include "engine/graphics/d3d12/device.h"
 #include "engine/graphics/resources/resource.h"
+#include "engine/graphics/commands/barriers.h"
 #include "engine/graphics/shaders/bytecode.h"
 #include "engine/renderer/diagnostics/gpu_detail.h"
 #include "engine/renderer/frame/frame_layout.h"
@@ -302,8 +303,7 @@ void FsrUpscaler::record(ID3D12GraphicsCommandList& list, D3D12_GPU_VIRTUAL_ADDR
     Device::transition(list, depth, frame_layout::sampled_depth, sampled);
     Device::transition(list, motion, pixel, sampled);
     ID3D12Resource* inputs[]{motion_.Get(), depth_.Get(), reactive_.Get()};
-    for (auto* input : inputs)
-        Device::transition(list, *input, sampled, writable);
+    graphics::transition_textures(list, inputs, sampled, writable);
     auto* heap = views_.native();
     list.SetDescriptorHeaps(1U, &heap);
     list.SetComputeRootSignature(root_.Get());
@@ -316,8 +316,7 @@ void FsrUpscaler::record(ID3D12GraphicsCommandList& list, D3D12_GPU_VIRTUAL_ADDR
         list.Dispatch((status_.render_width + 7U) / 8U, (status_.render_height + 7U) / 8U, 1U);
     }
 
-    for (auto* input : inputs)
-        Device::transition(list, *input, writable, sampled);
+    graphics::transition_textures(list, inputs, writable, sampled);
     if (!active()) {
         Device::transition(list, color, sampled, pixel);
         Device::transition(list, depth, sampled, frame_layout::sampled_depth);

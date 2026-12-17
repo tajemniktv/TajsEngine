@@ -214,10 +214,7 @@ GpuBvhResult GpuBvhBuilder::build(PackedRayGeometry const& atlas, ID3D12Resource
     for (unsigned const end : levels) {
         bool const merge = first != 0U;
         if (merge) {
-            D3D12_RESOURCE_BARRIER barrier{};
-            barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
-            barrier.UAV.pResource = result.nodes.Get();
-            list.ResourceBarrier(1, &barrier);
+            tajs::graphics::Device::order_uav(list, result.nodes.Get(), D3D12_BARRIER_SYNC_COMPUTE_SHADING);
         }
         while (first < end) {
             auto const       groups = std::min(end - first, static_cast<unsigned>(D3D12_CS_DISPATCH_MAX_THREAD_GROUPS_PER_DIMENSION));
@@ -370,9 +367,7 @@ GpuBvhResult GpuBvhBuilder::build_compressed(PackedRayGeometry const& atlas, ID3
         constexpr unsigned limit = batch * D3D12_CS_DISPATCH_MAX_THREAD_GROUPS_PER_DIMENSION;
         for (auto level = ranges.size(); level > 0U; --level) {
             if (level != ranges.size()) {
-                D3D12_RESOURCE_BARRIER barrier{};
-                barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
-                list.ResourceBarrier(1, &barrier);
+                tajs::graphics::Device::order_uav(list, nullptr, D3D12_BARRIER_SYNC_COMPUTE_SHADING);
             }
             auto const range = ranges[level - 1U];
             auto const end = range.end;

@@ -27,11 +27,7 @@ constexpr auto     sampled = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
 
 void mip_transition(ID3D12GraphicsCommandList& list, ID3D12Resource& resource, unsigned mip, D3D12_RESOURCE_STATES before,
                     D3D12_RESOURCE_STATES after) {
-    D3D12_RESOURCE_BARRIER const barrier{
-        .Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION,
-        .Flags = D3D12_RESOURCE_BARRIER_FLAG_NONE,
-        .Transition = {.pResource = &resource, .Subresource = mip, .StateBefore = before, .StateAfter = after}};
-    list.ResourceBarrier(1U, &barrier);
+    Device::transition(list, resource, before, after, mip);
 }
 } // namespace
 

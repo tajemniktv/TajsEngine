@@ -1,4 +1,8 @@
 #include "engine/renderer/geometry/virtual_geometry.h"
+#include "engine/graphics/diagnostics/resource_events.h"
+#include "engine/graphics/memory/static_upload.h"
+#include "engine/graphics/memory/admission.h"
+#include "engine/graphics/resources/resource.h"
 #include "engine/renderer/geometry/render_resources.h"
 #include "tests/support/graphics.h"
 #include "tests/support/gpu_gate.h"
@@ -397,6 +401,63 @@ TEST(RendererGeometryComparisonGpu, VisiblePagesOutrankTurnPrefetch) {
     viewer.draw(moved, frame);
     EXPECT_TRUE(viewer.mesh_page_uploads().empty());
     EXPECT_FALSE(viewer.latest_completed_frame()->workload.detail_pages.feedback_refresh);
+}
+
+TEST(RendererGeometryComparisonGpu, TiledPageReusesDisjointHeapRanges) {
+    using namespace graphics;
+    Device device(test::validation());
+    if (device.capabilities().tiled_resources == D3D12_TILED_RESOURCES_TIER_NOT_SUPPORTED)
+        GTEST_SKIP() << "Requires reserved buffers";
+    constexpr UINT64 tile = D3D12_TILED_RESOURCE_TILE_SIZE_IN_BYTES;
+    constexpr auto   state = D3D12_RESOURCE_STATE_COMMON;
+    constexpr auto   pages = MemorySubsystem::MeshPages;
+    auto const       single_tile = buffer_description(tile, D3D12_RESOURCE_FLAG_NONE);
+    auto const       large = buffer_description(3 * tile - 16, D3D12_RESOURCE_FLAG_NONE);
+    // Seed a pool, exhaust contiguous space and return three isolated tiles.
+    std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>> live;
+    live.push_back(create_buffer(device.native(), tile, D3D12_HEAP_TYPE_DEFAULT, state));
+    device.set_optional_growth_limit(0);
+    while (live.size() < 1024) {
+        auto slot = create_optional_resource(device, single_tile, state, L"Fill heap", MemorySubsystem::General);
+        if (!slot)
+            break;
+        live.push_back(std::move(slot));
+    }
+    ASSERT_LT(live.size(), 1024U);
+    ASSERT_GE(live.size(), 7U);
+    live[1].Reset();
+    live[3].Reset();
+    auto request = [&](bool sparse) {
+        return create_optional_resource(device, large, state, L"Page under pressure", pages, nullptr, nullptr, nullptr, sparse);
+    };
+    EXPECT_FALSE(request(true));
+    live[5].Reset();
+    EXPECT_FALSE(request(false));
+    auto const before = device.gpu_memory_snapshot();
+    auto       page = request(true);
+    ASSERT_TRUE(page);
+    auto const after = device.gpu_memory_snapshot();
+    EXPECT_EQ(reserved_buffer_tiles(*page.Get()), 3U);
+    EXPECT_EQ(after.backing_bytes, before.backing_bytes);
+    EXPECT_EQ(after.subsystem(pages).allocated_bytes, before.subsystem(pages).allocated_bytes + 3 * tile);
+    EXPECT_EQ(after.admission.charged_bytes, 0U);
+    std::vector<unsigned> payload(large.Width / sizeof(unsigned));
+    std::iota(payload.begin(), payload.end(), 77U);
+    StaticBufferUpload const upload{.bytes = std::as_bytes(std::span(payload)),
+                                    .final_state = D3D12_RESOURCE_STATE_COPY_SOURCE,
+                                    .subsystem = pages,
+                                    .destination = page.Get()};
+    auto const               uploaded = upload_static_buffers(device, std::span(&upload, 1U));
+    ASSERT_EQ(uploaded.at(0), page);
+    auto  readback = create_buffer(device.native(), large.Width, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST);
+    auto& list = device.begin();
+    list.CopyBufferRegion(readback.Get(), 0, page.Get(), 0, large.Width);
+    device.submit(true);
+    D3D12_RANGE const range{0, static_cast<size_t>(large.Width)}, empty{0, 0};
+    void*             data = nullptr;
+    ASSERT_TRUE(SUCCEEDED(readback->Map(0, &range, &data)));
+    EXPECT_TRUE(std::equal(payload.begin(), payload.end(), static_cast<unsigned const*>(data)));
+    readback->Unmap(0, &empty);
 }
 
 TEST(RendererGeometryComparisonGpu, FragmentedHierarchyKeepsExactSource) {

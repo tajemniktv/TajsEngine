@@ -2,6 +2,7 @@
 
 #include "engine/core/diagnostics/diagnostics.h"
 #include "engine/graphics/diagnostics/options.h"
+#include "engine/graphics/d3d12/device.h"
 
 #include <wrl/implements.h>
 #include <D3D12MemAlloc.h>
@@ -13,6 +14,7 @@
 #include <new>
 #include <stdexcept>
 #include <utility>
+#include <vector>
 
 namespace tajs::graphics {
 class ResourceAllocator {
@@ -141,6 +143,11 @@ public:
     std::shared_ptr<ResourceAllocator> owner;
     ComPtr<D3D12MA::Allocation>        allocation;
 
+    // Tile allocations share the exact same lifetime as placed resources,
+    // including the last command slot referencing an evicted generation.
+    std::vector<ComPtr<D3D12MA::Allocation>> tiles;
+    bool                                     mapped = false;
+
     void retirement(bool acquire) {
         if (memory_ && size_ != unknown_size) {
             memory_->retirement(group_, size_, retirement_holds_, acquire);
@@ -265,14 +272,48 @@ void record_admission(ID3D12Device& device, AdmissionResult result, std::uint64_
     }
 }
 
+namespace {
+ComPtr<Lifetime> resource_lifetime(ID3D12Resource& resource) noexcept {
+    IUnknown*        pointer = nullptr;
+    UINT             bytes = sizeof(pointer);
+    ComPtr<Lifetime> result;
+    if (SUCCEEDED(resource.GetPrivateData(resource_lifetime_guid, &bytes, &pointer)))
+        result.Attach(static_cast<Lifetime*>(pointer));
+    return result;
+}
+}
+
 void track_retirement_hold(ID3D12Resource& resource, bool acquire) noexcept {
-    IUnknown* pointer = nullptr;
-    UINT      bytes = sizeof(pointer);
-    if (SUCCEEDED(resource.GetPrivateData(resource_lifetime_guid, &bytes, &pointer)) && pointer) {
-        ComPtr<Lifetime> lifetime;
-        lifetime.Attach(static_cast<Lifetime*>(pointer));
-        lifetime->retirement(acquire);
+    if (auto owner = resource_lifetime(resource))
+        owner->retirement(acquire);
+}
+
+unsigned reserved_buffer_tiles(ID3D12Resource& resource) noexcept {
+    auto owner = resource_lifetime(resource);
+    return owner ? static_cast<unsigned>(owner->tiles.size()) : 0U;
+}
+
+void map_reserved_buffer(ID3D12CommandQueue& queue, ID3D12Resource& resource) noexcept {
+    auto owner = resource_lifetime(resource);
+    if (!owner || owner->tiles.empty() || owner->mapped)
+        return;
+    // Each promotion receives a new virtual range. Never overwrite mappings
+    // of a published resource, even if a newer frame no longer selects it.
+    constexpr UINT64 tile = D3D12_TILED_RESOURCE_TILE_SIZE_IN_BYTES;
+    for (UINT first = 0; first < owner->tiles.size();) {
+        auto&      allocation = owner->tiles[first];
+        auto*      heap = allocation->GetHeap();
+        auto const offset = static_cast<UINT>(allocation->GetOffset() / tile);
+        UINT       end = first + 1;
+        while (end < owner->tiles.size() && owner->tiles[end]->GetHeap() == heap &&
+               owner->tiles[end]->GetOffset() == allocation->GetOffset() + (end - first) * tile)
+            ++end;
+        D3D12_TILED_RESOURCE_COORDINATE const origin{first, 0, 0, 0};
+        D3D12_TILE_REGION_SIZE const          region{end - first, FALSE, 0, 0, 0};
+        queue.UpdateTileMappings(&resource, 1, &origin, &region, heap, 1, nullptr, &offset, &region.NumTiles, D3D12_TILE_MAPPING_FLAG_NONE);
+        first = end;
     }
+    owner->mapped = true;
 }
 
 HRESULT allocate_resource(ID3D12Device& device, D3D12_RESOURCE_DESC const& desc, D3D12_HEAP_TYPE heap, D3D12_RESOURCE_STATES state,
@@ -293,7 +334,54 @@ HRESULT allocate_resource(ID3D12Device& device, D3D12_RESOURCE_DESC const& desc,
     }
     ComPtr<D3D12MA::Allocation> allocation;
     ComPtr<ID3D12Resource>      created;
-    auto create = [&] { return owner->allocator->CreateResource(&request, &desc, state, clear, &allocation, IID_PPV_ARGS(&created)); };
+    D3D12_RESOURCE_DESC1 const  description{desc.Dimension,        desc.Alignment, desc.Width,  desc.Height,
+                                            desc.DepthOrArraySize, desc.MipLevels, desc.Format, desc.SampleDesc,
+                                            desc.Layout,           desc.Flags,     {}};
+    auto const layout = desc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER ? D3D12_BARRIER_LAYOUT_UNDEFINED : Device::texture_layout(state);
+    auto       create = [&] {
+        return owner->allocator->CreateResource3(&request, &description, layout, clear, 0, nullptr, &allocation, IID_PPV_ARGS(&created));
+    };
+    if (mode == AllocationMode::ExistingTiles) {
+        // Only stitch holes that already exist. Never grow the pool or charge
+        // a new heap for the sake of virtual addressing.
+        constexpr UINT64 tile = D3D12_TILED_RESOURCE_TILE_SIZE_IN_BYTES;
+        if (desc.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER || desc.Width <= tile || desc.Width > pool_block_bytes ||
+            desc.Flags != D3D12_RESOURCE_FLAG_NONE || heap != D3D12_HEAP_TYPE_DEFAULT || state != D3D12_RESOURCE_STATE_COMMON ||
+            owner->allocator->GetD3D12Options().TiledResourcesTier == D3D12_TILED_RESOURCES_TIER_NOT_SUPPORTED)
+            return E_OUTOFMEMORY;
+        auto const count = (desc.Width + tile - 1) / tile;
+        auto       lifetime = Make<Lifetime>(memory, subsystem, count * tile);
+        if (!lifetime)
+            return E_OUTOFMEMORY;
+        lifetime->owner = owner;
+        lifetime->tiles.reserve(static_cast<size_t>(count));
+        request.Flags = D3D12MA::ALLOCATION_FLAG_NEVER_ALLOCATE;
+        if (owner->allocator->GetD3D12Options().ResourceHeapTier == D3D12_RESOURCE_HEAP_TIER_1)
+            request.ExtraHeapFlags = D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS;
+        D3D12_RESOURCE_ALLOCATION_INFO const info{tile, tile};
+        for (UINT64 i = 0; i < count; ++i) {
+            ComPtr<D3D12MA::Allocation> range;
+            auto const                  hr = owner->allocator->AllocateMemory(&request, &info, &range);
+            if (FAILED(hr))
+                return hr;
+            lifetime->tiles.push_back(std::move(range));
+        }
+        ComPtr<ID3D12Device10> enhanced;
+        auto                   hr = device.QueryInterface(IID_PPV_ARGS(&enhanced));
+        if (FAILED(hr))
+            return hr;
+        hr = enhanced->CreateReservedResource2(&desc, D3D12_BARRIER_LAYOUT_UNDEFINED, nullptr, nullptr, 0, nullptr, IID_PPV_ARGS(&created));
+        if (FAILED(hr))
+            return hr;
+        hr = created->SetPrivateDataInterface(resource_lifetime_guid, lifetime.Get());
+        if (FAILED(hr))
+            return hr;
+        lifetime->attached();
+        if (graphics_diagnostics_options().resource_events)
+            lifetime->record_creation(*created.Get(), desc, heap, name);
+        resource = std::move(created);
+        return S_OK;
+    }
     // Streaming can reuse existing heap slack. Opening an entire new pool
     // block here would exceed the per-resource admission reservation.
     if (mode == AllocationMode::ExistingBlock) {

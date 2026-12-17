@@ -8,6 +8,7 @@
 #include "engine/graphics/resources/resource.h"
 #include "tests/support/render_fixture.h"
 
+#include <algorithm>
 #include <array>
 #include <iostream>
 #include <limits>
@@ -523,6 +524,50 @@ TEST(GraphicsResourceLifetimesGpu, SceneMemoryCycles) {
     }
 }
 
+TEST(GraphicsResourceLifetimesGpu, FreshCopiesBypassBusyDirectSlots) {
+    using namespace tajs::graphics;
+    Device                 device(tajs::test::validation());
+    std::vector<std::byte> first(65536, std::byte{0x42});
+    std::vector<std::byte> second(16384, std::byte{0x75});
+    std::array const       tail{std::span<std::byte const>(second)};
+    std::array const       requests{StaticBufferUpload{.bytes = first, .final_state = D3D12_RESOURCE_STATE_COPY_SOURCE, .additional = tail},
+                                    StaticBufferUpload{.bytes = second, .final_state = D3D12_RESOURCE_STATE_COPY_SOURCE}};
+    std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>> buffers;
+    tajs::test::run_with_gpu_held(device, [&] {
+        for (unsigned i = 0; i < CommandQueue::slot_count; ++i) {
+            static_cast<void>(device.begin());
+            device.submit(false);
+        }
+        auto const sequence = device.last_submission();
+        buffers = upload_fresh_buffers(device, requests);
+        EXPECT_EQ(device.last_submission(), sequence);
+        EXPECT_EQ(device.upload_staging_stats().copy_submissions, 1U);
+    });
+    ASSERT_EQ(buffers.size(), 2U);
+    auto const size = first.size() + second.size() * 2;
+    EXPECT_EQ(device.upload_staging_stats().copy_bytes, size);
+    auto  readback = create_buffer(device.native(), size, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST);
+    auto& list = device.begin();
+    list.CopyBufferRegion(readback.Get(), 0, buffers[0].Get(), 0, first.size() + second.size());
+    list.CopyBufferRegion(readback.Get(), first.size() + second.size(), buffers[1].Get(), 0, second.size());
+    device.submit();
+    void*             data = nullptr;
+    D3D12_RANGE const range{0, size}, empty{0, 0};
+    ASSERT_TRUE(SUCCEEDED(readback->Map(0, &range, &data)));
+    auto const* bytes = static_cast<std::byte const*>(data);
+    EXPECT_TRUE(std::equal(first.begin(), first.end(), bytes));
+    EXPECT_TRUE(std::equal(second.begin(), second.end(), bytes + first.size()));
+    EXPECT_TRUE(std::equal(second.begin(), second.end(), bytes + first.size() + second.size()));
+    readback->Unmap(0, &empty);
+    // A predecessor may still be read by graphics. This edit must preserve
+    // ordering on the original direct queue even at the async threshold.
+    StaticBufferUpload edit{.bytes = first, .final_state = D3D12_RESOURCE_STATE_COPY_SOURCE, .predecessor = buffers[0].Get()};
+    auto               replacement = upload_static_buffers(device, std::span(&edit, 1));
+    device.wait_idle();
+    EXPECT_EQ(replacement.size(), 1U);
+    EXPECT_EQ(device.upload_staging_stats().copy_submissions, 1U);
+}
+
 TEST(GraphicsResourceLifetimesGpu, ReservedGeometryPageRemap) {
     using namespace tajs::graphics;
     Device device(tajs::test::validation());
@@ -531,7 +576,10 @@ TEST(GraphicsResourceLifetimesGpu, ReservedGeometryPageRemap) {
     constexpr UINT64                       tile = D3D12_TILED_RESOURCE_TILE_SIZE_IN_BYTES;
     auto                                   desc = buffer_description(4 * tile, D3D12_RESOURCE_FLAG_NONE);
     Microsoft::WRL::ComPtr<ID3D12Resource> buffer;
-    ASSERT_TRUE(SUCCEEDED(device.native().CreateReservedResource(&desc, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&buffer))));
+    Microsoft::WRL::ComPtr<ID3D12Device10> enhanced;
+    ASSERT_TRUE(SUCCEEDED(device.native().QueryInterface(IID_PPV_ARGS(&enhanced))));
+    ASSERT_TRUE(SUCCEEDED(
+        enhanced->CreateReservedResource2(&desc, D3D12_BARRIER_LAYOUT_UNDEFINED, nullptr, nullptr, 0, nullptr, IID_PPV_ARGS(&buffer))));
     D3D12_HEAP_DESC heap_desc{};
     heap_desc.SizeInBytes = 2 * tile;
     heap_desc.Properties.Type = D3D12_HEAP_TYPE_DEFAULT;
@@ -561,10 +609,7 @@ TEST(GraphicsResourceLifetimesGpu, ReservedGeometryPageRemap) {
         map(page, 1, true);
         auto& list = queue.begin();
         if (pass) {
-            D3D12_RESOURCE_BARRIER alias{};
-            alias.Type = D3D12_RESOURCE_BARRIER_TYPE_ALIASING;
-            alias.Aliasing.pResourceAfter = buffer.Get();
-            list.ResourceBarrier(1, &alias);
+            Device::transition(list, *buffer.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST);
         }
         if (!pass)
             list.CopyBufferRegion(buffer.Get(), 0, upload.Get(), 0, 4);

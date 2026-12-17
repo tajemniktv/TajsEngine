@@ -63,6 +63,9 @@ TEST(RendererParticleInstancesGpu, GeneratedBoundsAndSpawnHistory) {
         ParticleInstanceStatus status;
         auto const             generation = builder.generate(input, prototype, status);
         ASSERT_TRUE(status.generated);
+        EXPECT_EQ(status.async_compute, device.capabilities().enhanced_barriers);
+        EXPECT_EQ(bool(generation->compute_fence), status.async_compute);
+        EXPECT_EQ(generation->dependency_enqueued, status.async_compute);
         ASSERT_EQ(status.count, control.size());
         EXPECT_EQ(builder.generate(input, prototype, status), generation);
         EXPECT_FALSE(status.generated);
@@ -160,6 +163,8 @@ TEST(RendererParticleInstancesGpu, ViewsShadowsAndExactFallback) {
         EXPECT_FALSE(first_status.exact_cpu_placements());
         EXPECT_TRUE(first_status.generated);
         EXPECT_FALSE(second.particle_instances().generated);
+        EXPECT_EQ(first_status.async_compute, device.capabilities().enhanced_barriers);
+        EXPECT_EQ(second.particle_instances().async_compute, first_status.async_compute);
         EXPECT_EQ(second.particle_instances().uploaded_bytes, 0U);
         EXPECT_EQ(first.trace_shadow_segment({0, 0, -2}, {0, 0, 2}).status, ShadowSegmentStatus::Unavailable);
         first.draw(world.camera, frame, FrameExecution::Queued);
@@ -190,9 +195,9 @@ TEST(RendererParticleInstancesGpu, ViewsShadowsAndExactFallback) {
         }
         auto const status = first.particle_instances();
         std::cout << "GPU particle batch count=" << status.count << " rejected=" << status.count - visible.front()
-                  << " CPU_publish_two_views_us=" << submit.count() << " gpu_generation_ms=" << status.generation_ms.value_or(-1)
-                  << " placement_upload_B=" << status.uploaded_bytes << " instance_and_bounds_B=" << status.storage_bytes
-                  << " light_rows=" << kept << '\n';
+                  << " async_compute=" << status.async_compute << " CPU_publish_two_views_us=" << submit.count()
+                  << " gpu_generation_ms=" << status.generation_ms.value_or(-1) << " placement_upload_B=" << status.uploaded_bytes
+                  << " instance_and_bounds_B=" << status.storage_bytes << " light_rows=" << kept << '\n';
     }
 
     auto exact = scene::evaluate_particles(*world.particle_batch);

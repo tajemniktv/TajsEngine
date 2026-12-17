@@ -416,7 +416,7 @@ bool FsrFrameGeneration::register_ui(ID3D12Resource& resource) {
     }
     ffxConfigureDescFrameGenerationSwapChainRegisterUiResourceDX12 ui{};
     ui.header.type = FFX_API_CONFIGURE_DESC_TYPE_FRAMEGENERATIONSWAPCHAIN_REGISTERUIRESOURCE_DX12;
-    ui.uiResource = ffxApiGetResourceDX12(&resource, FFX_API_RESOURCE_STATE_PIXEL_COMPUTE_READ);
+    ui.uiResource = ffxApiGetResourceDX12(&resource, FFX_API_RESOURCE_STATE_COMMON);
     ui.flags = FFX_FRAMEGENERATION_UI_COMPOSITION_FLAG_USE_PREMUL_ALPHA |
                FFX_FRAMEGENERATION_UI_COMPOSITION_FLAG_ENABLE_INTERNAL_UI_DOUBLE_BUFFERING;
     auto const result = state.api.configure(&state.swap_context, &ui.header);

@@ -21,7 +21,7 @@ python tools/tajs.py build --preset development
 ```
 
 The first configure downloads pinned graphics packages. The renderer requires
-Shader Model 6.8. Run the executable with `--graphics-info` to check your adapter.
+Shader Model 6.8 and D3D12 enhanced barriers. Run the executable with `--graphics-info` to check your adapter.
 
 ## Try a Scene
 

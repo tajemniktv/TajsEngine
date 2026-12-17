@@ -22,17 +22,26 @@ CommandQueue::QueuedResource::~QueuedResource() {
     }
 }
 
-CommandQueue::CommandQueue(ID3D12Device& device) : device_(device), queue_id_(diagnostics::next_id()), fence_(device) {
+CommandQueue::CommandQueue(ID3D12Device& device, D3D12_COMMAND_LIST_TYPE type, bool copy_timestamps)
+    : device_(device), type_(type), queue_id_(diagnostics::next_id()),
+      timestamps_supported_(type != D3D12_COMMAND_LIST_TYPE_COPY || copy_timestamps), fence_(device) {
     TAJS_PROFILE_SCOPE_CATEGORY("GPU.Queue.Create", diagnostics::Category::Startup);
-    constexpr auto                     type = D3D12_COMMAND_LIST_TYPE_DIRECT;
-    constexpr D3D12_COMMAND_QUEUE_DESC queue_desc{
+    if (type != D3D12_COMMAND_LIST_TYPE_DIRECT && type != D3D12_COMMAND_LIST_TYPE_COMPUTE && type != D3D12_COMMAND_LIST_TYPE_COPY)
+        throw std::invalid_argument("Unsupported submission queue type.");
+    D3D12_COMMAND_QUEUE_DESC const queue_desc{
         .Type = type, .Priority = D3D12_COMMAND_QUEUE_PRIORITY_NORMAL, .Flags = D3D12_COMMAND_QUEUE_FLAG_NONE, .NodeMask = 0U};
     check(device.CreateCommandQueue(&queue_desc, IID_PPV_ARGS(&queue_)), "Create graphics queue");
-    check(queue_->SetName(L"Direct graphics queue"), "Name graphics queue");
+    check(queue_->SetName(type == D3D12_COMMAND_LIST_TYPE_COMPUTE ? L"Compute queue"
+                          : type == D3D12_COMMAND_LIST_TYPE_COPY  ? L"Copy queue"
+                                                                  : L"Direct graphics queue"),
+          "Name graphics queue");
     for (auto& slot : slots_) {
         check(device.CreateCommandAllocator(type, IID_PPV_ARGS(&slot.allocator)), "Create command allocator");
         check(device.CreateCommandList(0U, type, slot.allocator.Get(), nullptr, IID_PPV_ARGS(&slot.list)), "Create command list");
-        check(slot.list->SetName(L"Direct graphics command list"), "Name graphics command list");
+        check(slot.list->SetName(type == D3D12_COMMAND_LIST_TYPE_COMPUTE ? L"Compute command list"
+                                 : type == D3D12_COMMAND_LIST_TYPE_COPY  ? L"Copy command list"
+                                                                         : L"Direct graphics command list"),
+              "Name graphics command list");
         check(slot.list->Close(), "Close initial command list");
     }
 }
@@ -136,7 +145,7 @@ void CommandQueue::collect_retired() {
     }
 }
 
-ID3D12GraphicsCommandList& CommandQueue::begin() {
+ID3D12GraphicsCommandList7& CommandQueue::begin() {
     TAJS_PROFILE_SCOPE_CATEGORY("GPU.Queue.Begin", diagnostics::Category::Submit);
     prepare_slot();
     auto& slot = slots_[slot_];
@@ -145,9 +154,12 @@ ID3D12GraphicsCommandList& CommandQueue::begin() {
     check(slot.list->Reset(slot.allocator.Get(), nullptr), "Reset command list");
     auto       batch = std::make_shared<DiagnosticBatch>(queue_id_, diagnostics::next_id(), diagnostics_nanoseconds());
     auto const options = graphics_diagnostics_options();
-    if (options.gpu_timestamps) {
-        if (!slot.envelope)
-            slot.envelope = std::make_shared<GpuTimestamps>(device_, timestamp_frequency(), 1U);
+    if (options.gpu_timestamps && timestamps_supported_) {
+        if (!slot.envelope) {
+            auto const heap =
+                type_ == D3D12_COMMAND_LIST_TYPE_COPY ? D3D12_QUERY_HEAP_TYPE_COPY_QUEUE_TIMESTAMP : D3D12_QUERY_HEAP_TYPE_TIMESTAMP;
+            slot.envelope = std::make_shared<GpuTimestamps>(device_, timestamp_frequency(), 1U, heap);
+        }
         batch->envelope = slot.envelope;
     }
     pending_.push_back(batch);
@@ -159,7 +171,7 @@ ID3D12GraphicsCommandList& CommandQueue::begin() {
     return *slot.list.Get();
 }
 
-ID3D12GraphicsCommandList* CommandQueue::try_begin() {
+ID3D12GraphicsCommandList7* CommandQueue::try_begin() {
     collect_diagnostics();
     if (state_ != State::Idle) {
         throw std::logic_error("The graphics queue cannot start a new command list.");
@@ -170,7 +182,7 @@ ID3D12GraphicsCommandList* CommandQueue::try_begin() {
     return &begin();
 }
 
-ID3D12GraphicsCommandList& CommandQueue::recording_list() const {
+ID3D12GraphicsCommandList7& CommandQueue::recording_list() const {
     if (state_ != State::Recording) {
         throw std::logic_error("The graphics command list is not recording.");
     }
@@ -226,6 +238,9 @@ void CommandQueue::execute() {
     event.id = active_->lifecycle.snapshot().submission_id;
     event.related_id = active_->lifecycle.snapshot().recording_id;
     event.payload = {queue_id_, 0, calibration.gpu_ticks, calibration.cpu_ticks};
+    diagnostics::set_detail(event, type_ == D3D12_COMMAND_LIST_TYPE_COMPUTE ? "queue=compute"
+                                   : type_ == D3D12_COMMAND_LIST_TYPE_COPY  ? "queue=copy"
+                                                                            : "queue=direct");
     static_cast<void>(diagnostics::record(event));
 }
 

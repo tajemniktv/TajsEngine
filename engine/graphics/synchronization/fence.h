@@ -14,6 +14,7 @@ public:
     Fence(Fence const&) = delete;
     Fence& operator=(Fence const&) = delete;
 
+    [[nodiscard]] ID3D12Fence& native() const { return *fence_.Get(); }
     std::uint64_t signal(ID3D12CommandQueue& queue);
     void wait(std::uint64_t value);
     [[nodiscard]] HANDLE readiness_event(std::uint64_t value);

@@ -8,6 +8,7 @@
 #include "engine/renderer/geometry/terrain_lod.h"
 #include "engine/scene/document.h"
 #include "engine/graphics/d3d12/device.h"
+#include "engine/graphics/diagnostics/resource_events.h"
 #include "engine/graphics/memory/admission.h"
 #include "engine/graphics/memory/static_upload.h"
 #include "engine/graphics/resources/resource.h"
@@ -312,7 +313,7 @@ void MeshPageCache::publish(Entry& entry, RenderResources& resources, bool clust
             return {};
         }
         auto buffer = graphics::create_optional_resource(device, desc, D3D12_RESOURCE_STATE_COMMON, L"Indexed mesh page", page_group,
-                                                         nullptr, nullptr, &remaining);
+                                                         nullptr, nullptr, &remaining, entry.gpu_geometry);
         if (!buffer) {
             fail(MeshPageFallback::Admission);
             return {};
@@ -320,6 +321,7 @@ void MeshPageCache::publish(Entry& entry, RenderResources& resources, bool clust
         auto page = cook_page(hierarchy, group, level, clusters, entry.gpu_geometry ? &entry.page_groups.at(group) : nullptr,
                               entry.projection_scale);
         page->committed_bytes = bytes;
+        page->reserved_tiles = graphics::reserved_buffer_tiles(*buffer.Get());
         pending.push_back({page, std::move(buffer), entry.source_order, group});
         committed += bytes;
         added += bytes;
@@ -354,6 +356,11 @@ void MeshPageCache::publish(Entry& entry, RenderResources& resources, bool clust
     entry.published_scale = entry.projection_scale;
     stats.page_rows += count * entry.instances;
     stats.committed_bytes += committed;
+    // Pinned ranges share a single backing owned by their first page.
+    stats.reserved_tiles += pinned.front()->reserved_tiles;
+    for (std::size_t i = 0; i < count; ++i)
+        if (next[i] != pinned[i])
+            stats.reserved_tiles += next[i]->reserved_tiles;
     alive += added;
     growth += initial - remaining;
     if (!reuse || next != *entry.published) {

@@ -19,7 +19,10 @@ std::shared_ptr<ResourceAllocator> initialize_resource_accounting(ID3D12Device& 
 std::mutex& admission_mutex(ID3D12Device& device);
 void record_admission(ID3D12Device& device, AdmissionResult result, std::uint64_t requested, std::uint64_t growth, bool complete);
 void track_retirement_hold(ID3D12Resource& resource, bool acquire) noexcept;
-enum class AllocationMode { Required, ExistingBlock, Dedicated };
+enum class AllocationMode { Required, ExistingBlock, Dedicated, ExistingTiles };
+// First upload only. Ordinary buffers have no tile ranges.
+[[nodiscard]] unsigned reserved_buffer_tiles(ID3D12Resource& resource) noexcept;
+void map_reserved_buffer(ID3D12CommandQueue& queue, ID3D12Resource& resource) noexcept;
 HRESULT allocate_resource(ID3D12Device& device, D3D12_RESOURCE_DESC const& desc, D3D12_HEAP_TYPE heap, D3D12_RESOURCE_STATES state,
                           D3D12_CLEAR_VALUE const* clear, wchar_t const* name, MemorySubsystem subsystem, AllocationMode mode,
                           Microsoft::WRL::ComPtr<ID3D12Resource>& resource);

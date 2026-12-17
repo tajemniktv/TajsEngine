@@ -65,7 +65,7 @@ workflows use hardware. Run the hardware suite on a machine with a supported
 GPU and an interactive desktop. Use `--environment offscreen` for the
 hardware checks that can run without a desktop.
 
-Rendering requires a hardware adapter with Direct3D 12 and Shader Model 6.8.
+Rendering requires a hardware adapter with Direct3D 12, Shader Model 6.8 and enhanced barriers.
 CPU tests and native test discovery do not initialize the graphics device.
 
 Use `--filter` with a CTest name regex to narrow a failure. Check the labels and

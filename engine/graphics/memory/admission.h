@@ -44,8 +44,9 @@ constexpr AdmissionDecision plan_admission(std::optional<VideoMemoryBudget> budg
 
 // Optional default-heap resources. A null result requires a correct fallback.
 // Device failures and invalid descriptors are not budget failures.
+// Tiled mesh pages must be initialized via upload_static_buffers before use.
 [[nodiscard]] Microsoft::WRL::ComPtr<ID3D12Resource>
 create_optional_resource(Device& device, D3D12_RESOURCE_DESC const& preferred, D3D12_RESOURCE_STATES state, wchar_t const* name,
                          MemorySubsystem subsystem, D3D12_RESOURCE_DESC const* reduced = nullptr, D3D12_CLEAR_VALUE const* clear = nullptr,
-                         std::uint64_t* group_remaining = nullptr);
+                         std::uint64_t* group_remaining = nullptr, bool tiled_mesh_page = false);
 } // namespace tajs::graphics

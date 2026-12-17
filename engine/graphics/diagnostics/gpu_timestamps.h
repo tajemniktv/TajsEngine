@@ -15,7 +15,8 @@ class Device;
 class GpuTimestamps {
 public:
     GpuTimestamps(Device& graphics, unsigned interval_count);
-    GpuTimestamps(ID3D12Device& device, std::uint64_t frequency, unsigned interval_count);
+    GpuTimestamps(ID3D12Device& device, std::uint64_t frequency, unsigned interval_count,
+                  D3D12_QUERY_HEAP_TYPE type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP);
 
     void enabled(bool value) noexcept { enabled_ = value; }
     [[nodiscard]] bool enabled() const noexcept { return enabled_; }

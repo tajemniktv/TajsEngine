@@ -7,6 +7,7 @@
 
 #include "engine/graphics/memory/hdr_texture.h"
 #include "engine/graphics/resources/resource.h"
+#include "engine/graphics/commands/barriers.h"
 #include "engine/graphics/diagnostics/gpu_markers.h"
 #include "engine/graphics/diagnostics/options.h"
 #include "engine/core/diagnostics/diagnostics.h"
@@ -1619,9 +1620,6 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
         bind_view(list, slot.constants->GetGPUVirtualAddress(), true);
         auto* const materials = targets_.evaluated_material_.Get();
         list.SetGraphicsRootUnorderedAccessView(ray_diagnostics_root, materials->GetGPUVirtualAddress());
-        D3D12_RESOURCE_BARRIER barrier{};
-        barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
-        barrier.UAV.pResource = materials;
         Device::transition(list, *materials, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
         list.OMSetRenderTargets(0, nullptr, FALSE, nullptr);
         list.SetPipelineState(pipelines_.material_resolve_.Get());
@@ -1629,7 +1627,7 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
             auto const detail = gpu_detail(list, "Material resolve draw");
             list.DrawInstanced(3, 1, 0, 0);
         }
-        list.ResourceBarrier(1, &barrier);
+        tajs::graphics::Device::order_uav(list, materials, D3D12_BARRIER_SYNC_PIXEL_SHADING);
     }
     if (begin_stage(Stage::Lighting)) {
         draw_lighting(list, plan, slot.constants->GetGPUVirtualAddress(), receiver.get());
@@ -1975,14 +1973,17 @@ void Renderer::draw_surfaces(ID3D12GraphicsCommandList& list, FramePlan const& p
                                                            rtvs_.cpu(primary_coat_rtv),
                                                            rtvs_.cpu(primary_vertex_modulation_rtv)};
     unsigned const                             attachments = plan.shared_surfaces ? 0xffU : plan.guide_mask();
+    std::array<ID3D12Resource*, 8>             active{};
     std::array<D3D12_CPU_DESCRIPTOR_HANDLE, 8> packed{};
     unsigned                                   product_count = 0;
     for (unsigned i = 0; i < all_products.size(); ++i) {
         if (attachments & (1U << i)) {
-            Device::transition(list, *all_products[i], sampled, writable);
+            active[product_count] = all_products[i];
             packed[product_count++] = all_targets[i];
         }
     }
+    auto const products = std::span(active).first(product_count);
+    graphics::transition_textures(list, products, sampled, writable);
     auto const targets = std::span(packed).first(product_count);
     auto const depth = dsvs_.cpu(prepassed ? 2U : 1U);
     list.OMSetRenderTargets(product_count, targets.data(), FALSE, plan.effective.visibility_buffer() ? nullptr : &depth);
@@ -2039,10 +2040,7 @@ void Renderer::draw_surfaces(ID3D12GraphicsCommandList& list, FramePlan const& p
         if (read_depth)
             Device::transition(list, *targets_.view_depth_.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE, sampled_depth);
     }
-    for (unsigned i = 0; i < all_products.size(); ++i) {
-        if (attachments & (1U << i))
-            Device::transition(list, *all_products[i], writable, sampled);
-    }
+    graphics::transition_textures(list, products, writable, sampled);
     if (!prepassed) {
         Device::transition(list, *targets_.view_depth_.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE, sampled_depth);
     }

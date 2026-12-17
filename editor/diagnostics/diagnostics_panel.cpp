@@ -952,6 +952,7 @@ void gpu_rows(Readouts& rows, DiagnosticsView const& state) {
         row(rows, detail.fully_resident ? L"Mesh pages (all resident)" : L"Mesh pages",
             std::format(L"{} / {} resident · {} uploaded · {} retained", detail.resident, detail.requested, detail.uploads,
                         detail.retained));
+        row(rows, L"Sparse buffer tiles", std::format(L"{} · {}", detail.reserved_tiles, bytes(detail.reserved_tiles * 65536ULL)));
         row(rows, L"Page memory",
             std::format(L"{} allocated · {} staged · {}", bytes(detail.committed_bytes), bytes(detail.staging_bytes),
                         wide(renderer::mesh_page_fallback_name(detail.fallback))));
@@ -984,6 +985,8 @@ void gpu_rows(Readouts& rows, DiagnosticsView const& state) {
         row(rows, L"Particle placements",
             std::format(L"{} · {} · {} uploaded", particles.count, wide(renderer::particle_route_name(particles.route)),
                         bytes(particles.uploaded_bytes)));
+        if (particles.route == renderer::ParticleRoute::Gpu)
+            row(rows, L"Particle generation queue", particles.async_compute ? L"Compute" : L"Direct");
     }
     auto const& gi = frame->plan.indirect;
     if (frame->plan.uses_probes) {
@@ -1130,6 +1133,9 @@ void memory(Readouts& rows, DiagnosticsView const& state) {
     } else {
         row(rows, L"GPU memory", L"Disabled");
     }
+    row(rows, L"Copy queue",
+        std::format(L"{} submissions · {} · {} direct fallbacks", state.upload.copy_submissions, bytes(state.upload.copy_bytes),
+                    state.upload.copy_fallbacks));
     row(rows, L"Upload reusable capacity", bytes(state.upload.reusable_capacity_bytes));
     row(rows, L"Upload staging bytes", bytes(state.upload.staged_bytes) + L" cumulative");
     row(rows, L"Upload allocations / reuse",

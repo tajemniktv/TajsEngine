@@ -86,8 +86,7 @@ void verify(Device& device, std::filesystem::path const& shaders) {
         list.SetComputeRoot32BitConstant(1, row, 0);
         list.SetPipelineState(pipeline.Get());
         list.Dispatch(1, 1, 1);
-        D3D12_RESOURCE_BARRIER const barrier{.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV, .UAV = {.pResource = output.Get()}};
-        list.ResourceBarrier(1, &barrier);
+        tajs::graphics::Device::order_uav(list, output.Get(), D3D12_BARRIER_SYNC_COMPUTE_SHADING);
     };
     for (unsigned frame = 0; frame < 12; ++frame) {
         if (frame % 3U == 1U) {

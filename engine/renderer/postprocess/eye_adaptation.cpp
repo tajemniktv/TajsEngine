@@ -136,9 +136,7 @@ void EyeAdaptation::record(ID3D12GraphicsCommandList& list, ID3D12Resource& sour
         list.Dispatch((params.width + 15U) / 16U, (params.height + 15U) / 16U, 1U);
     }
 
-    D3D12_RESOURCE_BARRIER const barrier{
-        .Type = D3D12_RESOURCE_BARRIER_TYPE_UAV, .Flags = D3D12_RESOURCE_BARRIER_FLAG_NONE, .UAV = {.pResource = state_.Get()}};
-    list.ResourceBarrier(1U, &barrier);
+    tajs::graphics::Device::order_uav(list, state_.Get(), D3D12_BARRIER_SYNC_COMPUTE_SHADING);
     {
         auto const scope = gpu_detail(list, "Exposure update");
         list.SetPipelineState(pipelines_.adapt.Get());

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "engine/graphics/commands/command_queue.h"
+#include "engine/graphics/commands/copy_queue.h"
 #include "engine/graphics/presentation/swap_chain.h"
 #include "engine/graphics/diagnostics/options.h"
 #include "engine/graphics/memory/gpu_memory.h"
@@ -31,6 +32,7 @@ template <std::size_t Value> consteval UINT d3d_uint() {
 }
 
 struct UploadStagingStats {
+    std::uint64_t copy_submissions = 0, copy_bytes = 0, copy_fallbacks = 0;
     std::uint64_t staged_bytes = 0;
     std::uint64_t reusable_capacity_bytes = 0;
     std::uint64_t reusable_allocations = 0;
@@ -70,6 +72,7 @@ struct DeviceCapabilities {
     bool                        wave_operations = false;
     bool                        native_16bit_operations = false;
     bool                        enhanced_barriers = false;
+    bool                        copy_timestamps = false;
     unsigned                    wave_lane_minimum = 0;
     unsigned                    wave_lane_maximum = 0;
 };
@@ -143,13 +146,17 @@ public:
     void retain_upload_targets(std::span<ID3D12Resource* const> resources);
     void defer_release(std::span<ID3D12Resource* const> resources);
     UploadStagingStats upload_staging_stats() const;
+    CopyQueue& copy_queue() { return copy_queue_; }
+    ID3D12CommandQueue& mapping_queue() { return commands_->native(); }
     std::vector<std::uint8_t> read_rgba(ID3D12Resource& image, D3D12_RESOURCE_STATES current_state = D3D12_RESOURCE_STATE_COPY_SOURCE);
     // Returns tightly packed rows from the base mip of a single-plane uncompressed texture.
     std::vector<std::uint8_t> read_texture_2d(ID3D12Resource& image, D3D12_RESOURCE_STATES current_state);
     [[nodiscard]] TextureReadback record_texture_readback(ID3D12Resource& image, D3D12_RESOURCE_STATES current_state);
 
     static void transition(ID3D12GraphicsCommandList& list, ID3D12Resource& resource, D3D12_RESOURCE_STATES before,
-                           D3D12_RESOURCE_STATES after);
+                           D3D12_RESOURCE_STATES after, UINT subresource = UINT_MAX);
+    static D3D12_BARRIER_LAYOUT texture_layout(D3D12_RESOURCE_STATES state);
+    static void order_uav(ID3D12GraphicsCommandList& list, ID3D12Resource* resource, D3D12_BARRIER_SYNC scope);
 
 private:
     void submit_to(SwapChain* surface, bool vsync, bool wait);
@@ -165,6 +172,7 @@ private:
     UINT64                                                                       validation_cursor_ = 0;
     SwapChain*                                                                   back_buffer_recording_ = nullptr;
     std::optional<CommandQueue>                                                  commands_;
+    CopyQueue                                                                    copy_queue_;
     std::array<Microsoft::WRL::ComPtr<ID3D12Resource>, CommandQueue::slot_count> staging_;
     UploadStagingStats                                                           staging_stats_;
     bool                                                                         optional_resources_enabled_ = true;

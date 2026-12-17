@@ -50,6 +50,7 @@ DeviceCapabilities read_capabilities(Device const& device, D3D_SHADER_MODEL shad
     D3D12_FEATURE_DATA_D3D12_OPTIONS3 raster{};
     if (SUCCEEDED(device.check_feature_support(D3D12_FEATURE_D3D12_OPTIONS3, &raster, d3d_uint<sizeof(raster)>()))) {
         result.barycentrics = raster.BarycentricsSupported != FALSE;
+        result.copy_timestamps = raster.CopyQueueTimestampQueriesSupported != FALSE;
     }
     D3D12_FEATURE_DATA_D3D12_OPTIONS6 shading{};
     if (SUCCEEDED(device.check_feature_support(D3D12_FEATURE_D3D12_OPTIONS6, &shading, d3d_uint<sizeof(shading)>()))) {
@@ -153,7 +154,7 @@ Device::Device(ValidationMode const validation) {
         ComPtr<IDXGIAdapter1> candidate;
         auto const            status = factory_->EnumAdapters1(index, &candidate);
         if (status == DXGI_ERROR_NOT_FOUND) {
-            throw std::runtime_error("TajsEngine requires a hardware adapter with Direct3D 12 and Shader Model 6.8.");
+            throw std::runtime_error("TajsEngine requires a hardware adapter with Direct3D 12, Shader Model 6.8 and enhanced barriers.");
         }
         check(status, "Enumerate graphics adapters");
         DXGI_ADAPTER_DESC1 desc{};
@@ -173,11 +174,16 @@ Device::Device(ValidationMode const validation) {
             device_.Reset();
             continue;
         }
+        capabilities_ = read_capabilities(*this, shader_model);
+        if (!capabilities_.enhanced_barriers) {
+            core::log_format(core::LogLevel::Info, "d3d12", "Skipping adapter {} without enhanced barriers", index);
+            device_.Reset();
+            continue;
+        }
         check(candidate.As(&adapter_), "Query D3D12 adapter");
         break;
     }
     allocator_ = initialize_resource_accounting(native(), *adapter_.Get());
-    capabilities_ = read_capabilities(*this, shader_model);
     if (validate_api) {
         check(device_.As(&info_), "Get D3D12 debug messages");
     }
@@ -203,6 +209,7 @@ Device::~Device() {
     if (commands_) {
         try {
             commands_->wait_idle();
+            copy_queue_.collect();
         } catch (...) {
             // GPU removal has already invalidated the queued work.
         }
@@ -232,7 +239,10 @@ GpuMemorySnapshot Device::gpu_memory_snapshot() const {
     return sample_gpu_memory(native(), video_memory_budget(), video_memory_budget(DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL));
 }
 
-ID3D12GraphicsCommandList& Device::begin() try { return commands_->begin(); } catch (...) {
+ID3D12GraphicsCommandList& Device::begin() try {
+    copy_queue_.collect();
+    return commands_->begin();
+} catch (...) {
     check_device_removed(native(), "Begin graphics commands");
     throw;
 }
@@ -255,6 +265,7 @@ void Device::submit_to(SwapChain* surface, bool const vsync, bool const wait) {
         commands_->execute();
     } catch (...) {
         check_device_removed(native(), "Submit graphics commands");
+        validate(true);
         throw;
     }
     HRESULT present_result = S_OK;
@@ -303,6 +314,7 @@ void Device::submit_to(SwapChain* surface, bool const vsync, bool const wait) {
 void Device::wait_idle() {
     TAJS_PROFILE_SCOPE_CATEGORY("GPU.Device.WaitIdle", diagnostics::Category::Wait);
     commands_->wait_idle();
+    copy_queue_.collect();
     validate(true);
 }
 
@@ -445,6 +457,7 @@ void Device::defer_release(std::span<ID3D12Resource* const> const resources) { c
 UploadStagingStats Device::upload_staging_stats() const {
     auto stats = staging_stats_;
     stats.deferred_resources = commands_->retired_resource_count();
+    copy_queue_.append_stats(stats);
     return stats;
 }
 
@@ -526,13 +539,4 @@ std::vector<std::uint8_t> TextureReadback::pixels() const {
     return pixels;
 }
 
-void Device::transition(ID3D12GraphicsCommandList& list, ID3D12Resource& resource, D3D12_RESOURCE_STATES const before,
-                        D3D12_RESOURCE_STATES const after) {
-    D3D12_RESOURCE_BARRIER const barrier{
-        .Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION,
-        .Flags = D3D12_RESOURCE_BARRIER_FLAG_NONE,
-        .Transition = {
-            .pResource = &resource, .Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, .StateBefore = before, .StateAfter = after}};
-    list.ResourceBarrier(1U, &barrier);
-}
 } // namespace tajs::graphics

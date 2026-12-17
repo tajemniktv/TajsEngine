@@ -735,8 +735,6 @@ auto measure_queries(graphics::Device& device, ID3D12RootSignature& root, RayBla
     constexpr unsigned      width = 1024;
     constexpr unsigned      height = (batch_size * variants + width - 1U) / width;
     auto                    bytes = dispatch(device, root, mesh, queries, width, height, [&](auto& list, auto* output) {
-        D3D12_RESOURCE_BARRIER const barrier{
-            .Type = D3D12_RESOURCE_BARRIER_TYPE_UAV, .Flags = D3D12_RESOURCE_BARRIER_FLAG_NONE, .UAV = {.pResource = output}};
         unsigned slot = 0;
         for (unsigned round = 0; round < warmups + repetitions; ++round) {
             for (unsigned i = 0; i < variants; ++i) {
@@ -748,7 +746,7 @@ auto measure_queries(graphics::Device& device, ID3D12RootSignature& root, RayBla
                 if (round >= warmups) {
                     timer.stamp(list, slot++);
                 }
-                list.ResourceBarrier(1, &barrier);
+                tajs::graphics::Device::order_uav(list, output, D3D12_BARRIER_SYNC_ALL_SHADING);
             }
         }
         timer.resolve(list);
