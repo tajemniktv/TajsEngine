@@ -128,6 +128,43 @@ Request load(bool present) {
     return request;
 }
 
+// Check the completed submission, including the cold publication. A disabled
+// setting alone cannot prove its provider stayed idle.
+void verify_geometry_work(renderer::CompletedRenderFrame const& frame, bool depth, json& counters) {
+    using namespace renderer;
+    using P = FrameProduct;
+    auto const& plan = frame.plan;
+    auto const  visible = plan.executes(Stage::Culling) ? P::VisibleInstances : P::None;
+    auto const  coverage = depth ? P::CameraDepth : P::CameraDepth | P::PrimitiveVisibility;
+    auto const  output = depth ? P::CameraDepth : P::SurfaceId;
+    auto const  allowed = P::RasterScene | visible | coverage | output | P::DisplayImage;
+    for (unsigned i = 0; i < static_cast<unsigned>(Stage::Count); ++i) {
+        auto const  stage = static_cast<Stage>(i);
+        auto const& pass = plan.pass(stage);
+        auto const  expected = stage == Stage::Culling             ? visible
+                               : stage == Stage::DepthPrepass      ? coverage
+                               : stage == Stage::Surface && !depth ? P::SurfaceId
+                               : stage == Stage::Preview           ? P::DisplayImage
+                                                                   : P::None;
+        require(pass.required == (expected != P::None) && pass.execute == pass.required && pass.writes == expected &&
+                    includes(allowed, pass.reads),
+                std::format("Unexpected geometry pass or dependency: {}", stages[i].key));
+    }
+    require(plan.pass(Stage::Preview).reads == output && plan.availability.ray_scene != RaySceneStatus::Populated,
+            "Unrelated preview or ray geometry dependency.");
+    auto const& u = frame.workload.uploads;
+    auto const& atlas = frame.workload.detail_pages.visibility;
+    counters["texture_uploads"] = u.texture_uploads;
+    counters["visibility_atlas_payload_bytes"] = atlas.payload_bytes;
+    counters["visibility_atlas_header_bytes"] = atlas.header_bytes;
+    counters["ray_atlas_meshes"] = u.ray_atlas_meshes;
+    counters["ray_gpu_dispatches"] = u.ray_gpu_dispatches;
+    require(!u.texture_uploads && !atlas.payload_bytes && !atlas.header_bytes && !atlas.resident_views && !u.ray_atlas_meshes &&
+                !u.ray_gpu_dispatches && !u.ray_node_upload_bytes && !u.ray_blas_uploaded && !u.ray_tlas_rebuilt && !u.ray_tlas_refitted &&
+                !u.ray_blas_builds && !u.ray_blas_refits && !u.ray_static_atlas_uploaded && !u.ray_deformed_atlas_uploaded,
+            "Unexpected geometry-only publication.");
+}
+
 // A fresh test process owns one device, one view and one repeat. Drain the queue
 // before inspecting the matching completion. No PFM or query readback is timed.
 void run(bool present) {
@@ -299,6 +336,8 @@ void run(bool present) {
             streamed |= measured && pages.loads && pages.staging_bytes;
             caster_redrawn |= measured && frame->plan.executes(renderer::Stage::Shadow);
             row = metrics(*viewer, request.diagnostic);
+            if (request.name.starts_with("geo-"))
+                verify_geometry_work(*frame, request.name.ends_with("-z"), row["counters"]);
             if (statistics)
                 row["counters"].update(statistics->read());
             auto& decisions = report["settings"];

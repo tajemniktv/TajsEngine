@@ -120,6 +120,17 @@ def validate(data, config, diagnostic):
                 "present" in row["cpu_ms"]) != config["present"]:
             raise ValueError(f"{name}: missing or unexpected CPU boundary")
         gpu = row["gpu_ms"]
+        if name.startswith("geo-"):
+            forbidden = ("authored_lights", "lighting_triangle_draws", "lighting_line_draws", "lighting_point_draws",
+                         "lighting_indirect_calls", "lighting_fullscreen_draws", "path_pixel_samples", "mip_requests",
+                         "mip_pending", "mip_uploaded_bytes_cumulative", "shadow_dirty_views", "shadow_updated_local_pages",
+                         "shadow_redrawn_directional_pages", "probe_updates", "probe_queries", "probe_retained_cells",
+                         "reflection_retained_pixels", "temporal_history_used", "texture_uploads", "ray_gpu_dispatches",
+                         "ray_atlas_meshes", "visibility_atlas_payload_bytes", "visibility_atlas_header_bytes")
+            counters = row["counters"]
+            active = [key for key in forbidden if counters[key]]
+            if active or row["cached_stages"]:
+                raise ValueError(f"{name} frame {i}: unexpected work {active}, cached stages {row['cached_stages']}")
         if name.endswith("-depth"):
             if "depth_prepass" not in gpu:
                 raise ValueError("Missing depth prepass")
