@@ -508,6 +508,38 @@ TEST(RendererMeshLod, BoundedSharedDetailPages) {
     require(cache.select(world, world.camera, 640, 480, options).choices.empty(), "Reference bypasses the residency budget.");
 }
 
+TEST(RendererMeshLodGpu, DistinctSourcesShareOnePageSubmission) {
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    RenderResources  resources(device);
+    MeshLodCache     cache(&resources);
+    auto             world = test::world();
+    world.camera.position = {0, 0, -25};
+    for (unsigned id : {1U, 2U}) {
+        auto& row = world.sections.emplace_back(test::section(id));
+        row.mesh = grid();
+        row.bounds = test::bounds(row);
+    }
+    FrameOptions frame;
+    frame.mesh_page_budget_kib = 1024;
+    frame.static_mesh_lod_error_pixels = .001F;
+    auto const before = device.last_submission();
+    auto const selection = cache.select(world, world.camera, 640, 480, frame);
+    ASSERT_EQ(device.last_submission(), before + 1U);
+    ASSERT_FALSE(selection.uploads.empty());
+    EXPECT_NE(selection.uploads.front().source, selection.uploads.back().source);
+    std::size_t offset = 0;
+    for (auto const& range : selection.uploads) {
+        EXPECT_EQ(range.staging_offset, offset);
+        offset += range.bytes;
+    }
+    EXPECT_EQ(offset, selection.status.paging.staging_bytes);
+    auto const stable = cache.select(world, world.camera, 640, 480, frame);
+    EXPECT_TRUE(stable.uploads.empty());
+    EXPECT_EQ(device.last_submission(), before + 1U);
+    device.wait_idle();
+}
+
 TEST(RendererMeshLodGpu, SharedPageRangesAndAdmission) {
     using namespace renderer;
     graphics::Device device(test::validation());

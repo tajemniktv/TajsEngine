@@ -10,6 +10,7 @@
 
 namespace tajs::renderer {
 struct MeshLodSelection;
+struct PendingMeshPage;
 class RenderResources;
 struct RenderMesh;
 
@@ -105,8 +106,8 @@ private:
         MeshPageSet                                     pinned;
         std::shared_ptr<MeshPageSet const>              published;
     };
-    void publish(Entry& entry, RenderResources& resources, bool clusters, MeshLodSelection& result, std::size_t& alive,
-                 std::size_t& growth);
+    void publish(Entry& entry, RenderResources& resources, bool clusters, MeshLodSelection& result, std::size_t& alive, std::size_t& growth,
+                 std::vector<PendingMeshPage>& uploads);
     std::unordered_map<assets::MeshAsset const*, Entry> entries_;
 };
 } // namespace tajs::renderer

@@ -12,10 +12,16 @@
 
 #include <algorithm>
 #include <cmath>
-#include <cstring>
 #include <limits>
 
 namespace tajs::renderer {
+struct PendingMeshPage {
+    std::shared_ptr<MeshPageDraw>          draw;
+    Microsoft::WRL::ComPtr<ID3D12Resource> buffer;
+    std::size_t                            source;
+    std::size_t                            group;
+};
+
 namespace {
 using namespace DirectX;
 
@@ -24,13 +30,6 @@ using namespace DirectX;
 constexpr std::size_t row_limit = 4096;
 constexpr std::size_t backing_limit = 128U * 1024U * 1024U;
 constexpr auto        page_group = graphics::MemorySubsystem::MeshPages;
-
-struct PageUpload {
-    std::shared_ptr<MeshPageDraw>          draw;
-    Microsoft::WRL::ComPtr<ID3D12Resource> buffer;
-    std::size_t                            group;
-    std::vector<std::byte>                 packed;
-};
 
 std::size_t draw_bytes(MeshPageDraw const& draw) {
     return assets::mesh_geometry_bytes(*draw.mesh) + (draw.clusters ? draw.clusters->clusters.size() * sizeof(assets::MeshCluster) : 0U) +
@@ -139,24 +138,27 @@ std::shared_ptr<MeshPageDraw> cook_page(assets::MeshPageHierarchy const& hierarc
     return draw;
 }
 
-void upload_pages(RenderResources& resources, std::span<PageUpload> pending, std::size_t source, MeshLodSelection& result) {
+void upload_pages(RenderResources& resources, std::span<PendingMeshPage const> pending, MeshLodSelection& result) {
     std::vector<graphics::StaticBufferUpload> uploads;
-    auto&                                     stats = result.status.paging;
-    std::size_t                               offset = 0;
+    uploads.reserve(pending.size());
+    std::vector<std::span<std::byte const>> index_streams;
+    index_streams.reserve(pending.size());
+    auto&       stats = result.status.paging;
+    std::size_t offset = 0;
     for (auto& page : pending) {
         auto const& mesh = *page.draw->mesh;
         auto const  vertices = std::as_bytes(std::span(mesh.vertices));
         auto const  indices = std::as_bytes(std::span(mesh.indices));
-        page.packed.resize(vertices.size() + indices.size());
-        std::memcpy(page.packed.data(), vertices.data(), vertices.size());
-        std::memcpy(page.packed.data() + vertices.size(), indices.data(), indices.size());
-        uploads.push_back({.bytes = page.packed,
+        index_streams.push_back(indices);
+        uploads.push_back({.bytes = vertices,
                            .final_state = D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER | D3D12_RESOURCE_STATE_INDEX_BUFFER,
                            .name = L"Indexed mesh page",
                            .subsystem = page_group,
-                           .destination = page.buffer.Get()});
-        result.uploads.push_back({source, page.group, page.draw->level, offset, page.packed.size()});
-        offset += page.packed.size();
+                           .destination = page.buffer.Get(),
+                           .additional = std::span(index_streams).last(1)});
+        auto const bytes = vertices.size() + indices.size();
+        result.uploads.push_back({page.source, page.group, page.draw->level, offset, bytes});
+        offset += bytes;
     }
     auto const buffers = graphics::upload_static_buffers(resources.device(), uploads);
     for (std::size_t i = 0; i < pending.size(); ++i) {
@@ -191,7 +193,7 @@ bool in_view(scene::Bounds const& box, FXMMATRIX view_projection) {
 } // namespace
 
 void MeshPageCache::publish(Entry& entry, RenderResources& resources, bool clusters, MeshLodSelection& result, std::size_t& alive,
-                            std::size_t& growth) {
+                            std::size_t& growth, std::vector<PendingMeshPage>& uploads) {
     auto&       stats = result.status.paging;
     auto&       device = resources.device();
     auto const& hierarchy = entry.hierarchy;
@@ -242,12 +244,12 @@ void MeshPageCache::publish(Entry& entry, RenderResources& resources, bool clust
             required += bytes;
         }
     }
-    auto                    remaining = device.optional_growth_limit() - std::min<std::uint64_t>(growth, device.optional_growth_limit());
-    auto const              initial = remaining;
-    std::vector<PageUpload> pending;
-    std::size_t             committed = 0, added = 0;
-    auto const              admit = [&](std::size_t group, std::uint8_t level,
-                                        std::shared_ptr<MeshPageDraw const> const& current) -> std::shared_ptr<MeshPageDraw const> {
+    auto       remaining = device.optional_growth_limit() - std::min<std::uint64_t>(growth, device.optional_growth_limit());
+    auto const initial = remaining;
+    std::vector<PendingMeshPage> pending;
+    std::size_t                  committed = 0, added = 0;
+    auto const                   admit = [&](std::size_t group, std::uint8_t level,
+                                             std::shared_ptr<MeshPageDraw const> const& current) -> std::shared_ptr<MeshPageDraw const> {
         auto const desc = graphics::buffer_description(hierarchy.pages[group].bytes(level), D3D12_RESOURCE_FLAG_NONE);
         auto const bytes = current ? current->committed_bytes : device.native().GetResourceAllocationInfo(0, 1, &desc).SizeInBytes;
         if (bytes > backing_limit - stats.committed_bytes - committed) {
@@ -286,7 +288,7 @@ void MeshPageCache::publish(Entry& entry, RenderResources& resources, bool clust
         auto page = cook_page(hierarchy, group, level, clusters, entry.gpu_geometry ? &entry.page_groups.at(group) : nullptr,
                               entry.projection_scale);
         page->committed_bytes = bytes;
-        pending.push_back({page, std::move(buffer), group, {}});
+        pending.push_back({page, std::move(buffer), entry.source_order, group});
         committed += bytes;
         added += bytes;
         return page;
@@ -315,9 +317,8 @@ void MeshPageCache::publish(Entry& entry, RenderResources& resources, bool clust
             }
         }
     }
-    if (!pending.empty()) {
-        upload_pages(resources, pending, entry.source_order, result);
-    }
+    for (auto& page : pending)
+        uploads.push_back(std::move(page));
     entry.published_scale = entry.projection_scale;
     stats.page_rows += count * entry.instances;
     stats.committed_bytes += committed;
@@ -483,8 +484,18 @@ void MeshPageCache::select(scene::RenderWorldSnapshot const& world, scene::Camer
     if (resources && !order.empty()) {
         std::size_t alive = resources->device().gpu_memory_snapshot().subsystem(page_group).allocated_bytes;
         std::size_t growth = 0;
-        for (auto* entry : order) {
-            publish(*entry, *resources, uses_mesh_clusters(options), result, alive, growth);
+        // Preserve atomic admission per source, then enqueue every funded
+        // range in one queue submission. No partial publication may survive
+        // an allocation, staging or submission failure.
+        std::vector<PendingMeshPage> uploads;
+        try {
+            for (auto* entry : order)
+                publish(*entry, *resources, uses_mesh_clusters(options), result, alive, growth, uploads);
+            if (!uploads.empty())
+                upload_pages(*resources, uploads, result);
+        } catch (...) {
+            entries_.clear();
+            throw;
         }
         stats.peak_bytes = resources->device().gpu_memory_snapshot().subsystem(page_group).peak_allocated_bytes;
     }
