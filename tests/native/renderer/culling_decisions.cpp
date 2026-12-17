@@ -135,6 +135,22 @@ TEST(RendererVisibilityPipelineGpu, CompletePredictionSkipsReplay) {
         EXPECT_EQ(view.capture_depth_prediction().predicted, world.sections.size());
         frame.depth_prediction = DepthPrediction::Enabled;
     }
+    world = scene::geometry_fixture("geo-partial", IndirectDrawLayout::block_rows + 257U);
+    view.set_capture_world(world, {&frame, 1});
+    for (bool wave : {false, true}) {
+        frame.wave_culling = wave;
+        view.reset_surface_history();
+        auto const cold = measure();
+        auto const truth = view.capture_visibility();
+        auto const warm = measure();
+        auto const result = view.capture_visibility();
+        ASSERT_EQ(result.depth, truth.depth);
+        ASSERT_EQ(result.identities, truth.identities);
+        auto const candidates = view.capture_culling_decisions().counts();
+        ASSERT_GT(candidates.final_visible, 1U);
+        ASSERT_LT(candidates.final_visible, candidates.candidates);
+        EXPECT_EQ(warm + 12U * (candidates.candidates - candidates.final_visible), cold);
+    }
 }
 
 TEST(RendererVisibilityPipelineGpu, CullingDecisionGrid) {

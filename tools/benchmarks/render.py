@@ -33,7 +33,7 @@ CONTROLS = {
     "cornell": None, "material": None, "energy": None, "penumbra": None,
     "studio": None, "courtyard": None, "indoor": None, "outdoor": None, "dynamic": "indoor", "streaming": "outdoor",
 }
-GEOMETRY = ("geo-cube", "geo-sphere", "geo-grid", "geo-grid-motion", "geo-corridor", "geo-overlap", "geo-occluded", "geo-occlusion-route", "geo-mirrored", "geo-masked", "geo-cutout", "geo-seam", "geo-rigid", "geo-morph", "geo-skin", "geo-deform", "geo-relief", "geo-relief-route", "geo-relief-route-shared", "geo-relief-route-distinct")
+GEOMETRY = ("geo-cube", "geo-sphere", "geo-grid", "geo-grid-motion", "geo-corridor", "geo-overlap", "geo-occluded", "geo-partial", "geo-occlusion-route", "geo-mirrored", "geo-masked", "geo-cutout", "geo-seam", "geo-rigid", "geo-morph", "geo-skin", "geo-deform", "geo-relief", "geo-relief-route", "geo-relief-route-shared", "geo-relief-route-distinct")
 for geometry in GEOMETRY:
     CONTROLS[geometry + "-z"] = None
     CONTROLS[geometry] = geometry + "-z"
@@ -538,7 +538,7 @@ def main():
                         help="Measure controlled workload deltas, split material timings and Cornell path counts.")
     args = parser.parse_args()
     if args.geometry_instances and (not 1 <= args.geometry_instances <= 131072 or not args.fixture
-                                    or not set(args.fixture) <= {"geo-grid", "geo-overlap", "geo-occluded", "geo-occlusion-route"}):
+                                    or not set(args.fixture) <= {"geo-grid", "geo-overlap", "geo-occluded", "geo-partial", "geo-occlusion-route"}):
         parser.error("Use 1–131072 instances with explicit grid, overlap or occlusion fixtures.")
     if args.geometry_instances == 1 and "geo-occlusion-route" in args.fixture:
         parser.error("The occlusion route requires at least two instances.")

@@ -133,7 +133,7 @@ RenderWorldSnapshot geometry_fixture(std::string_view name, unsigned count) {
         throw std::invalid_argument("Unknown geometry fixture");
     bool const grid = name == "geo-grid";
     bool const corridor = name == "geo-corridor";
-    bool const overlap = name == "geo-overlap" || name == "geo-occluded";
+    bool const overlap = name == "geo-overlap" || name == "geo-occluded" || name == "geo-partial";
     if (count && !grid && !corridor && !overlap)
         throw std::invalid_argument("Fixed geometry fixture does not accept a count");
     if (!count)
@@ -204,6 +204,17 @@ RenderWorldSnapshot geometry_fixture(std::string_view name, unsigned count) {
         // An equal footprint leaves the conservative Hi-Z border open.
         // The wider front layer covers that border in the occluded control.
         for (unsigned i = 0; i < count; ++i) {
+            // A covered stack and an exposed stack share one instanced
+            // batch. The visible stack stays behind the wall plane.
+            if (name == "geo-partial") {
+                if (!i)
+                    place({-1.F, 0, 0}, {2.F, 4.F, .1F});
+                else {
+                    bool const hidden = i <= count / 2;
+                    place({hidden ? -.5F : .5F, 0, float(i)}, {hidden ? .25F : .8F, .8F, .1F});
+                }
+                continue;
+            }
             float const side = i == 0 && name == "geo-occluded" ? 4.F : 1.F;
             place({0, 0, float(i)}, {side, side, .1F});
         }

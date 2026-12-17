@@ -121,7 +121,7 @@ Request load(bool present) {
                        data.value("geometry_culling", std::string("fixture")),
                        data.value("geometry_instances", 0U)};
     require(!request.instances || request.name == "geo-grid" || request.name == "geo-overlap" || request.name == "geo-occluded" ||
-                request.name == "geo-occlusion-route",
+                request.name == "geo-partial" || request.name == "geo-occlusion-route",
             "Instance counts require grid or overlap.");
     require(request.culling == "fixture" ||
                 (request.name.starts_with("geo-") && !request.name.ends_with("-z") &&

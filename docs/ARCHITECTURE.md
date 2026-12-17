@@ -1365,11 +1365,15 @@ device without wave operations selects scalar masks.
 The opt-in camera prediction experiment projects current bounds into the
 previous completed view. It draws a provisional depth buffer, tests every
 candidate against that current depth and preserves original draw order.
-If every candidate was submitted, the first pass already owns the exact
-depth and primitive identities. A GPU predicate skips both recovery clears
-and draws in that case. Any first-pass rejection requires ordered replay
-to preserve equal-depth winners. Explicit prediction measurement retains
-both passes for comparison. No CPU readback decides whether to redraw.
+The camera indirect buffer retains a first-pass visibility mask per
+64 candidates, with separate words for partial blocks. Singleton blocks
+reuse their rejection count. The current frustum fixes the geometry cut
+across both passes. If the retest admits no new candidate, the first pass
+already owns the winning depth and primitive identities. A GPU predicate
+skips both recovery clears and draws. Even one newly visible candidate
+requires ordered replay to preserve equal-depth winners. Explicit prediction
+measurement retains both passes for comparison. No CPU readback decides
+whether to redraw.
 A cut, resize or missing completed view uses the current-frame path.
 The extra draw can cost more than it saves on sparse scenes.
 

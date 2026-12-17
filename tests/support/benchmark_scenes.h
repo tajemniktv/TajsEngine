@@ -499,6 +499,12 @@ inline void verify(Fixture const& fixture, platform::LinearImage const& image) {
             }
         }
         require(covered > 0, "Empty geometry capture.");
+        if (name == "geo-partial" && !depth && image.width >= 8 && image.height >= 4 && fixture.world.sections.size() >= 3) {
+            auto const middle = std::size_t(image.height / 2) * image.width;
+            require(image.pixels[4 * (middle + image.width / 4)] == 1.F &&
+                        image.pixels[4 * (middle + 3 * image.width / 4)] == float(fixture.world.sections.size() / 2 + 2),
+                    "Incorrect partial occlusion winners.");
+        }
         if (name == "geo-occlusion-route" && !depth) {
             auto const center = std::size_t(image.height / 2) * image.width + image.width / 2;
             require(image.pixels[4 * center] == (std::abs(camera.yaw) > .5F ? 2.F : 1.F), "Incorrect occlusion route center winner.");

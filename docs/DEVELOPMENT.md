@@ -622,7 +622,9 @@ depth prediction with ordered replay of survivors). History needs a cold
 frame to build its pyramid. Use `--geometry-instances 8192` with `geo-grid`,
 `geo-overlap` and `geo-occluded` to exercise multiple indirect blocks.
 Equal-size overlap leaves the conservative border open. The wider front
-box in `geo-occluded` covers the rear layers and their border. Compare
+box in `geo-occluded` covers the rear layers and their border. In
+`geo-partial`, the wall covers the left stack and leaves the right stack
+exposed. Both stacks share the same instanced mesh. Compare
 the diagnostic IA primitive counts alongside ordinary GPU timings.
 The culling dispatch tests the full table even when a draw uses a subset.
 

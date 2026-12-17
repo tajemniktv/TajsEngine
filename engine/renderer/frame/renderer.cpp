@@ -1664,7 +1664,7 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
         if (predict) {
             Device::transition(list, *targets_.view_depth_.Get(), sampled_depth, D3D12_RESOURCE_STATE_DEPTH_WRITE);
             GeometryQueryScope query(geometry.get(), list, Stage::OcclusionCulling, [] { return "Recovered depth"; });
-            // All rows predicted means the first pass already established
+            // No newly visible rows means the first pass already established
             // exact depth and identity. Predicate both clears and draws.
             bool const predicate = options.depth_prediction == DepthPrediction::Enabled;
             if (predicate)

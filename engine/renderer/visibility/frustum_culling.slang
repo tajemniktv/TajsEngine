@@ -248,26 +248,31 @@ bool selected_group(Command cmd, uint instance, uint view)
     return refines(commands[cmd.parent], instance, view);
 }
 
-// Each block owns its rejection word across the two dispatches. Consume
-// the previous count before replacing it. The intervening indirect read
-// and UAV transitions make the first dispatch visible to recovery.
-void store_rejections(uint base, uint index, uint rejected)
+// A newly admitted row can precede a predicted depth tie, so even one
+// new bit requires ordered replay. Dropping rows needs no replay: the
+// current pyramid proves those rows cannot win.
+void require_replay()
 {
-    const uint address = base + (block_count + index) * 4u;
-    if (predicate_offset != 0u)
-    {
-        if (recovery == 0u)
-        {
-            if (index == 0u)
-                draw_arguments.Store2(predicate_offset, uint2(0u, 0u));
-        }
-        else if (draw_arguments.Load(address) != 0u)
-        {
-            uint unused;
-            draw_arguments.InterlockedOr(predicate_offset, 1u, unused);
-        }
-    }
-    draw_arguments.Store(address, rejected);
+    uint unused;
+    draw_arguments.InterlockedOr(predicate_offset, 1u, unused);
+}
+
+void compare_prediction(Block block, uint work, uint chunk, uint count, uint2 bits, uint lane)
+{
+    if (predicate_offset == 0u || lane != 0u)
+        return;
+
+    // Blocks can be packed out of source order. Full chunks have disjoint
+    // 64-row intervals, hence distinct start/64 indices. Reserve a separate
+    // tail word per regular block for a partial chunk.
+    const uint slot = chunk + 64u <= count
+        ? regular_blocks + (block.first_argument + chunk) / 64u
+        : work;
+    const uint address = predicate_offset + 8u + slot * 8u;
+    if (recovery == 0u)
+        draw_arguments.Store2(address, bits);
+    else if (any((bits & ~draw_arguments.Load2(address)) != 0u))
+        require_replay();
 }
 
 bool visible(Bounds box, uint view)
@@ -281,6 +286,8 @@ void CullInstances(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
 {
     const uint work = group.x + group.z * 65535u;
     const uint base = group.y * view_bytes;
+    if (predicate_offset != 0u && recovery == 0u && work == 0u && lane == 0u)
+        draw_arguments.Store2(predicate_offset, uint2(0u, 0u));
     if (work >= regular_blocks)
     {
         // Singleton batches share a group and reference the source VB directly.
@@ -295,7 +302,10 @@ void CullInstances(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
                 emit_draw(base, block.first_argument, command.index_count, 1u, command, command.source_first);
             }
             draw_arguments.Store(base + index * 4u, pass ? 1u : 0u);
-            store_rejections(base, index, pass ? 0u : 1u);
+            const uint address = base + (block_count + index) * 4u;
+            if (predicate_offset != 0u && recovery != 0u && pass && draw_arguments.Load(address) != 0u)
+                require_replay();
+            draw_arguments.Store(address, pass ? 0u : 1u);
         }
         return;
     }
@@ -313,7 +323,7 @@ void CullInstances(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
             if (lane == 0u)
             {
                 draw_arguments.Store(base + work * 4u, 0u);
-                store_rejections(base, work, block.row_count);
+                draw_arguments.Store(base + (block_count + work) * 4u, block.row_count);
             }
             return;
         }
@@ -330,6 +340,7 @@ void CullInstances(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
             const Command cmd = commands[block.first_command + min(row, block.row_count - 1u)];
             const bool pass = row < block.row_count && visible(bounds[cmd.first], group.y);
             const uint2 bits = group_mask(pass, lane);
+            compare_prediction(block, work, chunk, block.row_count, bits, lane);
             if (pass)
                 emit_draw(base, block.first_argument + draws + prefix(bits, lane), cmd.index_count, 1u, cmd, cmd.source_first);
             draws += countbits(bits.x) + countbits(bits.y);
@@ -337,7 +348,7 @@ void CullInstances(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
         if (lane == 0u)
         {
             draw_arguments.Store(base + work * 4u, draws);
-            store_rejections(base, work, block.row_count - draws);
+            draw_arguments.Store(base + (block_count + work) * 4u, block.row_count - draws);
         }
         return;
     }
@@ -360,6 +371,9 @@ void CullInstances(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
             }
             const uint2 a = group_mask(pass && fine, lane);
             const uint2 b = group_mask(pass && !fine, lane);
+            // The current frustum drives refinement identically in both
+            // passes. Only visibility changes, so one bit per placement.
+            compare_prediction(block, work, chunk, block.row_count / 2u, a | b, lane);
             const uint2 prior_a = uint2(a.x << 1u, (a.y << 1u) | (a.x >> 31u));
             const uint2 prior_b = uint2(b.x << 1u, (b.y << 1u) | (b.x >> 31u));
             const uint2 starts = (a & ~prior_a) | (b & ~prior_b);
@@ -375,7 +389,7 @@ void CullInstances(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
         if (lane == 0u)
         {
             draw_arguments.Store(base + work * 4u, draws);
-            store_rejections(base, work, block.row_count - accepted);
+            draw_arguments.Store(base + (block_count + work) * 4u, block.row_count - accepted);
         }
         return;
     }
@@ -392,6 +406,7 @@ void CullInstances(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
             pass = selected_group(first, instance, group.y) && visible(bounds[first.first + instance], group.y);
         }
         const uint2 bits = group_mask(pass, lane);
+        compare_prediction(block, work, chunk, block.row_count, bits, lane);
         accepted += countbits(bits.x) + countbits(bits.y);
         const uint active = min(block.row_count - chunk, 64u);
         if (block.command_count == 1u && countbits(bits.x) + countbits(bits.y) == active)
@@ -446,6 +461,6 @@ void CullInstances(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
     if (lane == 0u)
     {
         draw_arguments.Store(base + work * 4u, draws);
-        store_rejections(base, work, block.row_count - accepted);
+        draw_arguments.Store(base + (block_count + work) * 4u, block.row_count - accepted);
     }
 }
