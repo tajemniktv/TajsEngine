@@ -178,12 +178,16 @@ void DepthPyramid::record(ID3D12GraphicsCommandList& list, ID3D12Resource& depth
     list.SetDescriptorHeaps(1U, heaps);
     list.SetComputeRootSignature(root_.Get());
     Device::transition(list, depth, frame_layout::sampled_depth, frame_layout::sampled_depth | sampled);
+    // The texture has power-of-two backing, but queries shift clamped
+    // viewport coordinates. Only ceil(viewport / 2^mip) can be addressed.
+    unsigned source_width = width_, source_height = height_;
     for (unsigned mip = 0U; mip < mip_count_; ++mip) {
-        auto const       width = std::max(1U, padded_width_ >> mip);
-        auto const       height = std::max(1U, padded_height_ >> mip);
+        auto const       width = mip ? (source_width + 1U) / 2U : source_width;
+        auto const       height = mip ? (source_height + 1U) / 2U : source_height;
         auto const       scope = gpu_detail(list, [&] { return std::format("Mip {} ({}x{})", mip, width, height); });
-        std::array const dimensions{mip == 0U ? width_ : std::max(1U, padded_width_ >> (mip - 1U)),
-                                    mip == 0U ? height_ : std::max(1U, padded_height_ >> (mip - 1U)), width, height};
+        std::array const dimensions{source_width, source_height, width, height};
+        source_width = width;
+        source_height = height;
         mip_transition(list, *pyramid_.Get(), mip, sampled, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
         list.SetPipelineState(mip == 0U ? copy_.Get() : reduce_.Get());
         list.SetComputeRoot32BitConstants(0U, 4U, dimensions.data(), 0U);

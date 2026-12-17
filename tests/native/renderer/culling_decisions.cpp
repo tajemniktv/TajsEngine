@@ -96,6 +96,28 @@ TEST(RendererVisibilityPipelineGpu, OrderedInstancedBlockRecovery) {
     frame.gpu_frustum_culling = frame.gpu_occlusion_culling = false;
     view.draw(world.camera, frame);
     EXPECT_EQ(exposed.pixels, view.capture_surface_ids().pixels);
+
+    // Every level of these odd extents has a partial cell. Expose both
+    // the final column and the final scanline. Neither may be dropped.
+    constexpr unsigned w = 257, h = 129;
+    view.resize(w, h);
+    wall.transform._41 = -3.F - world.camera.orthographic_width_m / float(w);
+    wall.transform._42 = 3.F + world.camera.orthographic_height_m / float(h);
+    wall.bounds = scene::mesh_bounds(*wall.mesh, DirectX::XMLoadFloat4x4(&wall.transform));
+    world.bounds.min.x = wall.bounds.min.x;
+    world.bounds.max.y = wall.bounds.max.y;
+    view.set_capture_world(world, {&frame, 1});
+    view.draw(world.camera, frame);
+    auto const border = view.capture_surface_ids();
+    ASSERT_EQ(std::ranges::count(border.pixels, rear.id), w + h - 1);
+    frame.gpu_frustum_culling = frame.gpu_occlusion_culling = true;
+    frame.depth_prediction = DepthPrediction::OrderedPrefix;
+    view.draw(world.camera, frame);
+    EXPECT_EQ(view.capture_surface_ids().pixels, border.pixels);
+    frame.depth_prediction = DepthPrediction::Enabled;
+    view.draw(world.camera, frame);
+    ASSERT_EQ(view.frame_plan().effective.depth_prediction, DepthPrediction::Enabled);
+    EXPECT_EQ(view.capture_surface_ids().pixels, border.pixels);
 }
 
 TEST(RendererVisibilityPipelineGpu, CompletePredictionSkipsReplay) {
