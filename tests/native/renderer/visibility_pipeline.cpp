@@ -1069,7 +1069,7 @@ TEST(RendererVisibilityPipelineGpu, SpatialInstanceHierarchyPreservesLaneOrder) 
         std::vector<CullingCommand> commands{{0, n, 3, 0, 0, 0, 0, pair ? 1U : ~0U}};
         if (pair)
             commands.push_back({n, n, 3, 0, 3, 0, 0, ~0U, 1.F});
-        // Alternate distant clusters within every wave. Neither the 4096-row
+        // Alternate distant clusters within every wave. Neither the instance block
         // parent nor a consecutive 64-row bound could reject either side.
         std::vector<CullingBounds> boxes;
         for (unsigned j = 0; j < ranges; ++j) {

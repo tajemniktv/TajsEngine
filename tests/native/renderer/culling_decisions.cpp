@@ -35,7 +35,7 @@ TEST(RendererVisibilityPipelineGpu, OrderedInstancedBlockRecovery) {
     graphics::Device device(test::validation());
     Renderer         view(device, test::shader_assets());
     view.resize(384, 216);
-    constexpr auto rows = IndirectDrawLayout::block_rows;
+    constexpr auto rows = 4U * IndirectDrawLayout::instance_block_rows;
     auto           world = scene::geometry_fixture("geo-grid", rows + 257U);
     auto           frame = geometry_fixture_options(Output::SurfaceId);
     frame.gpu_frustum_culling = false;
@@ -51,10 +51,10 @@ TEST(RendererVisibilityPipelineGpu, OrderedInstancedBlockRecovery) {
     auto const& draws = completed->workload.submissions;
     auto const& initial = draws[static_cast<unsigned>(Stage::DepthPrepass)];
     auto const& recovery = draws[static_cast<unsigned>(Stage::OcclusionCulling)];
-    EXPECT_EQ(initial.indirect, 1U);
-    EXPECT_EQ(recovery.indirect, 1U);
-    EXPECT_EQ(initial.candidates, rows);
-    EXPECT_EQ(recovery.candidates, 257U);
+    EXPECT_EQ(initial.indirect, 2U);
+    EXPECT_EQ(recovery.indirect, 3U);
+    EXPECT_EQ(initial.candidates, rows / 2);
+    EXPECT_EQ(recovery.candidates, rows / 2 + 257U);
     auto const actual = view.capture_visibility();
     EXPECT_EQ(actual.depth, truth.depth);
     EXPECT_EQ(actual.identities, truth.identities);

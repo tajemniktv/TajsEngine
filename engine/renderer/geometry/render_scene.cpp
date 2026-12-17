@@ -2136,7 +2136,7 @@ void RenderScene::draw_ordered_depth(ID3D12GraphicsCommandList& list, bool recov
     if (batches.size() == 1 && batches.front().command_count == 1 && batches.front().block_count > 1) {
         auto       part = batches.front();
         auto const prefix = part.block_count / 2;
-        auto const rows = prefix * IndirectDrawLayout::block_rows;
+        auto const rows = prefix * IndirectDrawLayout::instance_block_rows;
         if (recovery) {
             part.first_block += prefix;
             part.block_count -= prefix;

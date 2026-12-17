@@ -80,6 +80,7 @@ CullingVolume culling_volume(DirectX::XMFLOAT4X4 const& matrix, float left = -1.
 // or append counter reset is needed to submit the next view.
 struct IndirectDrawLayout {
     static constexpr unsigned   block_rows = 4096;
+    static constexpr unsigned   instance_block_rows = 1024;
     static constexpr unsigned   shadow_budget = 64U * 1024U * 1024U;
     std::vector<CullingCommand> commands;
     std::vector<CullingBlock>   blocks;
