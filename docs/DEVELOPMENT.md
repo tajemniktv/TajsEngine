@@ -740,6 +740,14 @@ summary includes warmup transitions, zero-based draw indices and unfinished
 sources at the endpoint. A fast initial publication can defer cost to a later
 draw. Both modes wait for each offscreen frame and exclude editor presentation.
 
+For paired imported-scene tests, use `--geometry-pairs 5 --instrumentation timing`
+with `--route hidden-alley` or `--route moon`. Each pair alternates which method
+starts first. This controls `gpu_geometry`, enables cluster and frustum culling,
+and checks the effective method throughout each run. Each process starts a fresh
+renderer on the same private snapshot. Negative paired deltas mean lower cost
+with GPU geometry. Inspect per-run spikes, endpoint error and warmup completion
+before interpreting the median. Use ordinary single runs for `--compare`.
+
 Use `--instrumentation timing` for stage timings without detailed queries
 or draw and ray counters. Replay the same route with `--instrumentation geometry`
 for pipeline statistics. The `geometry_intervals` distributions count only

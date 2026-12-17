@@ -5,7 +5,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools" / "benchmarks"))
-from motion import cooking_metrics, distribution, endpoint_error, geometry_pose, pose, spikes, summarize
+from motion import cooking_metrics, distribution, endpoint_error, geometry_pose, pair_statistics, pose, spikes, summarize
 
 
 class MotionBenchmarkTests(unittest.TestCase):
@@ -23,6 +23,16 @@ class MotionBenchmarkTests(unittest.TestCase):
                            "shadow": {"executed": i != 1, "milliseconds": 0.5 if i != 1 else None}},
                 "providers": {"visibility": {"effective": "hard_shadows"}},
             })
+
+    def test_pairs_keep_signed_deltas_and_run_variance(self):
+        def run(value):
+            return {key: distribution([value]) for key in ("gpu_ms", "draw_wait_ms", "cpu_record_ms")}
+        pairs = [{"control": run(a), "candidate": run(b)} for a, b in [(8, 6), (9, 10), (40, 4)]]
+        for metric in pair_statistics(pairs).values():
+            self.assertEqual(metric["paired_delta"], [-2, 1, -36])
+            self.assertEqual(metric["median_delta"], -2)
+            self.assertEqual(metric["improved_pairs"], 2)
+            self.assertGreater(metric["control_stddev"], metric["candidate_stddev"])
 
     def test_cook_progress_reports_transition_draw_including_warmup(self):
         for frame, count in zip(self.captures, (5, 1, 0), strict=True):

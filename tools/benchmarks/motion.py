@@ -196,6 +196,56 @@ def asset_digest(directory):
     return digest.hexdigest()
 
 
+def pair_statistics(pairs):
+    """Preserve run-to-run variance. Negative deltas mean lower cost with GPU geometry."""
+    result = {}
+    for metric in ("gpu_ms", "draw_wait_ms", "cpu_record_ms"):
+        for percentile in ("p50", "p95", "p99", "max"):
+            control = [row["control"][metric][percentile] for row in pairs]
+            candidate = [row["candidate"][metric][percentile] for row in pairs]
+            delta = [b - a for a, b in zip(control, candidate, strict=True)]
+            result[f"{metric}.{percentile}"] = {
+                "control_median": statistics.median(control), "candidate_median": statistics.median(candidate),
+                "control_stddev": statistics.pstdev(control), "candidate_stddev": statistics.pstdev(candidate),
+                "paired_delta": delta, "median_delta": statistics.median(delta),
+                "improved_pairs": sum(value < 0 for value in delta),
+            }
+    return result
+
+
+def paired_geometry(args, directory, name, project, relative_scene):
+    # The caller owns a private snapshot. Each process starts a fresh renderer.
+    pairs = []
+    baseline = None
+    for index in range(args.geometry_pairs):
+        order = ["control", "candidate"] if index % 2 == 0 else ["candidate", "control"]
+        pair = {"order": order}
+        for role in order:
+            enabled = role == "candidate"
+            subprocess.run([args.exe, "--project", project, "--set-render-setting", "gpu_geometry",
+                            str(enabled).lower()], timeout=args.timeout, check=True)
+            folder = directory / f"{index + 1:02d}-{role}"
+            folder.mkdir()
+            run = measure_route(args, folder, name, project, relative_scene)
+            identity = {key: run[key] for key in ("assets_sha256", "route_sha256", "scene_manifest", "adapter_luid")}
+            identity["settings"] = {k: v for k, v in run["project_render_settings"].items() if k != "gpu_geometry"}
+            if baseline is None:
+                baseline = identity
+            if identity != baseline or run["project_render_settings"]["gpu_geometry"] != enabled:
+                raise ValueError(f"{folder} differs outside the selected geometry provider")
+            if run["effective_gpu_geometry"] != [enabled]:
+                raise ValueError(f"{folder} did not execute the selected geometry provider throughout the run")
+            pair[role] = run
+            (folder / "summary.json").write_text(json.dumps(run, indent=2, allow_nan=False), encoding="utf-8")
+            print(f"{folder.name} GPU p99 {run['gpu_ms']['p99']:.3f} ms, "
+                  f"draw p99 {run['draw_wait_ms']['p99']:.3f} ms", flush=True)
+        a, b = [read_pfm(Path(pair[r]["final_capture"]["artifacts"]["linear"]), args.size)
+                for r in ("control", "candidate")]
+        pair["endpoint_difference"] = endpoint_error(a, b, args.size)
+        pairs.append(pair)
+    return {"pairs": pairs, "statistics": pair_statistics(pairs)}
+
+
 def run_route(args, output, name, project, relative_scene):
     directory = output / name
     directory.mkdir()
@@ -221,6 +271,8 @@ def run_route(args, output, name, project, relative_scene):
         for key, value in args.setting or []:
             command.extend(["--set-render-setting", key, value])
         subprocess.run(command, timeout=args.timeout, check=True)
+        if args.geometry_pairs:
+            return paired_geometry(args, directory, name, project, relative_scene)
         return measure_route(args, directory, name, project, relative_scene)
 
 
@@ -258,6 +310,7 @@ def measure_route(args, directory, name, project, relative_scene):
     if name in GEOMETRY:
         summary["scene_manifest"] = sha256(scene)
         summary["route_version"] = 1
+        summary["effective_gpu_geometry"] = sorted({f["effective_settings"]["gpu_geometry"] for f in report["captures"]})
         extent = list(map(int, args.size.split("x")))
         for frame in report["captures"]:
             sizes = frame["upscaling"]
@@ -302,6 +355,8 @@ def main():
     parser.add_argument("--size", type=image_size, default="640x360")
     parser.add_argument("--interactive-publication", action="store_true",
                         help="Use viewport scene publication. Draws still wait for completion and include asynchronous transitions.")
+    parser.add_argument("--geometry-pairs", type=int, default=0,
+                        help="Alternate conventional and GPU detail on one private imported scene snapshot.")
     parser.add_argument("--frames", type=int, default=120, help="Measured poses per route")
     parser.add_argument("--warmups", type=int, default=12, help="Discarded draws at the initial pose")
     parser.add_argument("--technique", choices=("hard", "filtered", "soft", "ray", "near_rays_far_maps", "off"), default="hard")
@@ -316,6 +371,11 @@ def main():
         parser.error("Use at least two frames, nonnegative warmups, at most 4096 total draws and a positive timeout.")
     if any(key == "shadow_method" for key, _ in args.setting or []):
         parser.error("Use --technique to choose the shadow method.")
+    if args.geometry_pairs:
+        if args.geometry_pairs < 1 or args.route not in GEOMETRY or args.compare or args.instrumentation != "timing":
+            parser.error("Use positive --geometry-pairs with an imported route, --instrumentation timing and no --compare.")
+        if any(key == "gpu_geometry" for key, _ in args.setting or []):
+            parser.error("--geometry-pairs controls gpu_geometry.")
     fixtures = {**FIXTURES, **GEOMETRY}
     if args.route in GEOMETRY:
         if not LAB.exists():
@@ -326,6 +386,8 @@ def main():
                         mesh_page_budget_kib="32768", mesh_cluster_culling="false", gpu_shadow_culling="true",
                         directional_shadow_pages="true", paged_local_shadows="true", shadow_updates="custom",
                         shadow_update_budget="0")
+        if args.geometry_pairs:
+            defaults.update(mesh_cluster_culling="true", gpu_frustum_culling="true")
         defaults.update(args.setting or [])
         args.setting = list(defaults.items())
     if any(args.out.resolve().is_relative_to(project.parent) for project, _ in fixtures.values()):
@@ -359,6 +421,12 @@ def main():
                     project, = (output / "fixture").rglob("Hillside.tproject")
             result = run_route(args, output, name, project, scene)
             report["routes"][name] = result
+            if args.geometry_pairs:
+                for key in ("gpu_ms.p99", "draw_wait_ms.p99"):
+                    metric = result["statistics"][key]
+                    print(f"{name} {key} median paired delta {metric['median_delta']:.3f} ms "
+                          f"({metric['improved_pairs']}/{args.geometry_pairs} improved)")
+                continue
             gpu = result["gpu_ms"]
             print(f"{name} offscreen GPU p50 {gpu['p50']:.3f} ms, p95 {gpu['p95']:.3f} ms, p99 {gpu['p99']:.3f} ms",
                   flush=True)
