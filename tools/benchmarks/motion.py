@@ -78,6 +78,20 @@ def distribution(values):
             "p99": ordered[math.ceil(0.99 * len(values)) - 1], "max": ordered[-1]}
 
 
+def cooking_metrics(captures, warmups, initial):
+    samples = [frame["route_sample"] for frame in captures]
+    pending = [s["detail_pages"]["pending_sources"] for s in samples]
+    transitions = [i for i, count in enumerate(pending) if (pending[i - 1] if i else initial) > count]
+    return {
+        "pending_at_publication": initial,
+        "pending_at_first_draw": pending[0],
+        "pending_at_endpoint": pending[-1],
+        "measured_pending_frames": sum(count > 0 for count in pending[warmups:]),
+        "progress": [dict(draw_index=i, pending=pending[i], warmup=i < warmups,
+                          draw_wait_ms=samples[i]["draw_wait_ms"]) for i in transitions],
+    }
+
+
 def endpoint_error(reference, candidate, size):
     """Distinguish isolated high-radiance differences from broad geometry changes."""
     width, height = map(int, size.split("x"))
@@ -221,11 +235,18 @@ def measure_route(args, directory, name, project, relative_scene):
     digest = asset_digest(project.parent)
     settings = sha256(project)
     flags = ["--technique", args.technique, "--output", "lighting", "--linear"]
+    if args.interactive_publication:
+        flags.append("--interactive-publication")
     record, report, final = capture(args.exe, scene, directory / "capture", args.size,
                                     [], flags, args.timeout, route=route)
     if digest != asset_digest(project.parent) or settings != sha256(project):
         raise ValueError(f"{name} inputs changed during capture.")
     summary = summarize(report["captures"], poses, args.warmups, args.technique)
+    if report["interactive_publication"] != args.interactive_publication:
+        raise ValueError("Unexpected scene publication mode")
+    summary["interactive_publication"] = report["interactive_publication"]
+    summary["publication_ms"] = report["publication_ms"]
+    summary["geometry_cooking"] = cooking_metrics(report["captures"], args.warmups, report["pending_at_publication"])
     if args.instrumentation == "timing":
         for frame in report["captures"]:
             sample = frame["route_sample"]
@@ -279,6 +300,8 @@ def main():
     parser.add_argument("--hillside", type=Path, help="Use an existing project instead of generating Hillside")
     parser.add_argument("--out", type=Path, default=ROOT / ".codex/temp/benchmarks")
     parser.add_argument("--size", type=image_size, default="640x360")
+    parser.add_argument("--interactive-publication", action="store_true",
+                        help="Use viewport scene publication. Draws still wait for completion and include asynchronous transitions.")
     parser.add_argument("--frames", type=int, default=120, help="Measured poses per route")
     parser.add_argument("--warmups", type=int, default=12, help="Discarded draws at the initial pose")
     parser.add_argument("--technique", choices=("hard", "filtered", "soft", "ray", "near_rays_far_maps", "off"), default="hard")

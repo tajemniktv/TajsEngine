@@ -393,6 +393,8 @@ CaptureReport capture_batch(const CaptureOptions& options, const std::filesystem
     if (levels.empty())
         throw std::invalid_argument("The project has no levels to capture.");
     auto const route = read_route(options);
+    if (options.interactive_publication && (route.empty() || !options.publish_ray_scene))
+        throw std::invalid_argument("Interactive publication requires a camera route and normal resource admission.");
     if (options.benchmark_sun && (route.empty() || route.front()))
         throw std::invalid_argument("Benchmark sun requires a stationary camera route.");
     check_capture_paths(options, destination, levels);
@@ -438,7 +440,11 @@ CaptureReport capture_batch(const CaptureOptions& options, const std::filesystem
         if (!route.empty() && (frames.size() != 1 || frame_uses_path_transport(frames.front()))) {
             throw std::invalid_argument("Camera routes require composable lighting.");
         }
-        const auto uploads = renderer->set_capture_world(std::move(world), frames, options.publish_ray_scene);
+        auto const start = std::chrono::steady_clock::now();
+        auto const uploads = options.interactive_publication
+                                 ? renderer->set_interactive_world(std::move(world), frames.front())
+                                 : renderer->set_capture_world(std::move(world), frames, options.publish_ray_scene);
+        auto const publication = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start);
         renderer->reset_surface_history();
         SceneReport report{
             .path = std::filesystem::absolute(level.path).lexically_normal(),
@@ -446,6 +452,9 @@ CaptureReport capture_batch(const CaptureOptions& options, const std::filesystem
             .uploads = uploads,
             .gpu_memory = graphics->gpu_memory_snapshot(),
             .staging = graphics->upload_staging_stats(),
+            .interactive_publication = options.interactive_publication,
+            .publication_ms = publication.count(),
+            .pending_at_publication = renderer->mesh_lods().paging.pending_sources,
         };
         if (progress && options.timings) {
             print_scene_report(*progress, level.path, report);

@@ -581,6 +581,30 @@ TEST(RendererCaptureReportGpu, StationaryRoutePreservesSceneCamera) {
     EXPECT_THROW(static_cast<void>(capture::capture_batch(options, test::shader_assets())), std::invalid_argument);
 }
 
+TEST(RendererCaptureReportGpu, InteractivePublicationRequiresRouteAndReportsCooking) {
+    using namespace tajs;
+    test::TestDirectory     temp;
+    capture::CaptureOptions options{.input = test::lab_level("Cornell.tscene"),
+                                    .capture_directory = temp.path(),
+                                    .report_path = temp.path() / "capture.json",
+                                    .interactive_publication = true,
+                                    .width = 64,
+                                    .height = 36,
+                                    .output = renderer::Output::Lighting,
+                                    .technique = renderer::Technique::Off,
+                                    .camera_entity = {}};
+    EXPECT_THROW(static_cast<void>(capture::capture_batch(options, test::shader_assets())), std::invalid_argument);
+    options.camera_route = temp.path() / "route.json";
+    std::ofstream(options.camera_route) << "[[0,1.35,-5.9,0,0]]";
+    std::ostringstream stream;
+    capture::write_capture_report(stream, capture::capture_batch(options, test::shader_assets()));
+    auto const scene = document_json::Json::parse(stream.str()).at("scenes").at(0);
+    EXPECT_TRUE(scene.at("interactive_publication").get<bool>());
+    EXPECT_EQ(scene.at("pending_at_publication"), 0U);
+    EXPECT_GT(scene.at("publication_ms").get<double>(), 0.);
+    EXPECT_EQ(scene.at("captures").at(0).at("route_sample").at("detail_pages").at("pending_sources"), 0U);
+}
+
 TEST(RendererCaptureReportGpu, CameraRouteDrawsOncePerPoseAndReadsBackOnlyTheEndpoint) {
     using namespace tajs;
     test::TestDirectory temp;

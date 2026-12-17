@@ -5,7 +5,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools" / "benchmarks"))
-from motion import distribution, endpoint_error, geometry_pose, pose, spikes, summarize
+from motion import cooking_metrics, distribution, endpoint_error, geometry_pose, pose, spikes, summarize
 
 
 class MotionBenchmarkTests(unittest.TestCase):
@@ -23,6 +23,18 @@ class MotionBenchmarkTests(unittest.TestCase):
                            "shadow": {"executed": i != 1, "milliseconds": 0.5 if i != 1 else None}},
                 "providers": {"visibility": {"effective": "hard_shadows"}},
             })
+
+    def test_cook_progress_reports_transition_draw_including_warmup(self):
+        for frame, count in zip(self.captures, (5, 1, 0), strict=True):
+            frame["route_sample"]["detail_pages"] = {"pending_sources": count}
+        summary = cooking_metrics(self.captures, 2, 6)
+        self.assertEqual(summary["measured_pending_frames"], 0)
+        self.assertEqual(summary["pending_at_endpoint"], 0)
+        self.assertEqual(summary["progress"], [
+            dict(draw_index=0, pending=5, warmup=True, draw_wait_ms=81),
+            dict(draw_index=1, pending=1, warmup=True, draw_wait_ms=3),
+            dict(draw_index=2, pending=0, warmup=False, draw_wait_ms=5),
+        ])
 
     def test_sparse_hdr_error_uses_viewport_coordinates_and_pixel_sums(self):
         source = [0.] * (51 * 2 * 3)

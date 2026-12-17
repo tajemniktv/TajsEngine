@@ -32,6 +32,7 @@ struct CaptureOptions {
     std::optional<renderer::ShadowReceiverRequest> shadow_receiver{};
     bool                                           all_scenes = false;
     bool                                           benchmark_sun = false;
+    bool                                           interactive_publication = false;
     // Hosts can withhold the ray scene to exercise actual renderer fallbacks.
     bool                               publish_ray_scene = true;
     unsigned                           path_samples = 0;
@@ -91,6 +92,9 @@ struct SceneReport {
     graphics::GpuMemorySnapshot  gpu_memory;
     graphics::UploadStagingStats staging;
     std::vector<FrameReport>     captures{};
+    bool                         interactive_publication = false;
+    double                       publication_ms = 0;
+    std::size_t                  pending_at_publication = 0;
 };
 
 struct CaptureReport {

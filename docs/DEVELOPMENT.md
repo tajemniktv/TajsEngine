@@ -733,6 +733,13 @@ compares GPU hierarchy selection with a CPU-selected indexed control.
 python tools/tajs.py benchmark motion --route hidden-alley --size 1920x1080 --frames 115 --warmups 20 --technique soft
 ```
 
+Add `--interactive-publication` to exercise viewport resource admission and
+background geometry cooking. The default uses deterministic capture publication.
+Compare `publication_ms` separately from draw times. The `geometry_cooking`
+summary includes warmup transitions, zero-based draw indices and unfinished
+sources at the endpoint. A fast initial publication can defer cost to a later
+draw. Both modes wait for each offscreen frame and exclude editor presentation.
+
 Use `--instrumentation timing` for stage timings without detailed queries
 or draw and ray counters. Replay the same route with `--instrumentation geometry`
 for pipeline statistics. The `geometry_intervals` distributions count only

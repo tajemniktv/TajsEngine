@@ -361,10 +361,11 @@ void write_frame(std::ostream& out, const FrameReport& report) {
                            lod.eligible_sections, lod.coarsened_sections, lod.source_triangles, lod.rendered_triangles, lod.derived_bytes,
                            lod.cluster_instances,
                            std::isfinite(lod.maximum_error_pixels) ? std::format("{}", lod.maximum_error_pixels) : "null");
-        out << std::format("\"detail_pages\": {{\"pages\": {}, \"requested\": {}, \"resident\": {}, \"over_budget\": {}, "
-                           "\"resident_bytes\": {}, \"fallback_index_bytes\": {}, \"loads\": {}}}, ",
-                           pages.pages, pages.requested, pages.resident, pages.over_budget, pages.resident_bytes, pages.fallback_bytes,
-                           pages.loads);
+        out << std::format(
+            "\"detail_pages\": {{\"pending_sources\": {}, \"pages\": {}, \"requested\": {}, \"resident\": {}, \"over_budget\": {}, "
+            "\"resident_bytes\": {}, \"fallback_index_bytes\": {}, \"loads\": {}}}, ",
+            pages.pending_sources, pages.pages, pages.requested, pages.resident, pages.over_budget, pages.resident_bytes,
+            pages.fallback_bytes, pages.loads);
         out << std::format("\"displacement\": {{\"requested_sections\": {}, \"displaced_sections\": {}, \"source_triangles\": {}, "
                            "\"displaced_triangles\": {}, \"derived_bytes\": {}}}",
                            displacement.requested_sections, displacement.displaced_sections, displacement.source_triangles,
@@ -496,6 +497,9 @@ void write_scene(std::ostream& out, const SceneReport& report) {
     const auto& uploads = report.uploads;
     out << std::format("    {{\"path\": {}, \"resident_meshes\": {}, \"entities\": {},\n", json_path(report.path), uploads.meshes_in_use,
                        report.entities);
+    out << std::format("    \"pending_at_publication\": {},\n", report.pending_at_publication);
+    out << std::format("    \"interactive_publication\": {}, \"publication_ms\": {},\n", report.interactive_publication,
+                       report.publication_ms);
     out << "     \"local_memory\": ";
     write_memory_segment(out, report.gpu_memory.local);
     out << ",\n     \"nonlocal_memory\": ";
