@@ -1121,6 +1121,88 @@ TEST(RendererVisibilityPipelineGpu, ReliefDetailTransitions) {
     EXPECT_LT(fixed.first, fine.first);
 }
 
+void check_chart(renderer::Renderer& view, renderer::Output output, scene::Camera const& camera) {
+    using renderer::Output;
+    auto const image = view.capture_linear(output);
+    auto const w = image.width, h = image.height;
+    ASSERT_GT(w, 0U);
+    ASSERT_GT(h, 0U);
+    for (unsigned y = 0; y < h; ++y)
+        for (unsigned x = 0; x < w; ++x) {
+            float const u = .5F + (camera.position.x + ((float(x) + .5F) / float(w) - .5F) * camera.orthographic_width_m) / 16.F;
+            float const v = .5F + (.5F - (float(y) + .5F) / float(h)) * camera.orthographic_height_m / 8.F;
+            bool const  right = u >= .5F;
+            auto const* pixel = image.pixels.data() + 4 * (y * w + x);
+            if (output == Output::Uv0) {
+                ASSERT_NEAR(pixel[0], right ? 1.5F - u : u, .0006F) << x << "," << y;
+                ASSERT_NEAR(pixel[1], v, .0006F);
+            } else {
+                ASSERT_GT(pixel[0] * (right ? -1.F : 1.F), .99F);
+                ASSERT_NEAR(pixel[3], right ? 1.F : -1.F, 1.e-6F);
+            }
+        }
+}
+
+TEST(RendererVisibilityPipelineGpu, MovingChartSeam) {
+    using namespace renderer;
+    graphics::Device     device(test::validation());
+    constexpr std::array travel{-6.F, -3.F, -1.F, 0.F, 1.F, 3.F, 6.F, 3.F, 1.F, 0.F, -1.F, -3.F, -6.F};
+    for (auto output : {Output::Uv0, Output::Tangent}) {
+        SCOPED_TRACE(static_cast<int>(output));
+        Renderer view(device, test::shader_assets());
+        view.resize(512, 256);
+        auto  world = scene::geometry_fixture("geo-seam");
+        auto& camera = world.camera;
+        camera.projection_kind = scene::CameraProjection::Orthographic;
+        camera.orthographic_width_m = 4;
+        camera.orthographic_height_m = 2;
+        camera.position.x = travel.front();
+        auto frame = geometry_fixture_options(output);
+        frame.gpu_geometry = frame.mesh_cluster_culling = frame.gpu_frustum_culling = true;
+        frame.static_mesh_lod_error_pixels = .5F;
+        frame.mesh_page_budget_kib = 256;
+        view.set_capture_world(world, {&frame, 1});
+        std::vector<std::size_t> replacements;
+        unsigned                 crossings = 0;
+        for (std::size_t pose = 0; pose < travel.size(); ++pose) {
+            auto const position = travel[pose];
+            SCOPED_TRACE(position);
+            camera.position.x = position;
+            view.camera_moved();
+            for (unsigned hold = 0; hold < 2; ++hold) {
+                view.draw(camera, frame);
+                ASSERT_TRUE(view.frame_plan().effective.gpu_geometry);
+                auto const& pages = view.mesh_lods().paging;
+                ASSERT_GT(pages.resident, 0U);
+                ASSERT_LT(pages.resident, pages.pages);
+                ASSERT_LE(pages.resident_bytes, 256U * 1024U);
+                std::cout << "chart x=" << position << " hold=" << hold << " loads=" << pages.loads << " staging=" << pages.staging_bytes
+                          << " resident=" << pages.resident << "/" << pages.pages << '\n';
+                auto const uploads = view.mesh_page_uploads();
+                ASSERT_EQ(uploads.size(), pages.uploads);
+                if (hold) {
+                    EXPECT_EQ(pages.staging_bytes, 0U);
+                    EXPECT_TRUE(uploads.empty());
+                } else if (pose > 0 && pages.loads && pages.staging_bytes) {
+                    // Initial staging includes the pinned fallback. With one
+                    // detail slot each subsequent load replaces its owner.
+                    ASSERT_EQ(pages.resident, 1U);
+                    ASSERT_EQ(uploads.size(), 1U);
+                    auto const group = uploads.front().group;
+                    if (!replacements.empty())
+                        EXPECT_NE(group, replacements.back());
+                    replacements.push_back(group);
+                    std::cout << "chart replacement group=" << group << '\n';
+                    crossings += std::abs(position) < 2.F;
+                }
+                ASSERT_NO_FATAL_FAILURE(check_chart(view, output, camera));
+            }
+        }
+        EXPECT_GE(replacements.size(), 2U);
+        EXPECT_GT(crossings, 0U);
+    }
+}
+
 TEST(RendererVisibilityPipelineGpu, MirroredChartSeam) {
     using namespace renderer;
     graphics::Device device(test::validation());
@@ -1144,20 +1226,7 @@ TEST(RendererVisibilityPipelineGpu, MirroredChartSeam) {
                 ASSERT_TRUE(view.frame_plan().effective.gpu_geometry);
                 ASSERT_GT(view.mesh_lods().paging.resident, 1U);
             }
-            auto const image = view.capture_linear(output);
-            for (unsigned y = 0; y < h; ++y)
-                for (unsigned x = 0; x < w; ++x) {
-                    float const u = (float(x) + .5F) / w;
-                    bool const  right = x >= w / 2;
-                    auto const* pixel = image.pixels.data() + 4 * (y * w + x);
-                    if (output == Output::Uv0) {
-                        ASSERT_NEAR(pixel[0], right ? 1.5F - u : u, .0006F) << x << "," << y;
-                        ASSERT_NEAR(pixel[1], 1.F - (float(y) + .5F) / h, .0006F);
-                    } else {
-                        ASSERT_GT(pixel[0] * (right ? -1.F : 1.F), .99F);
-                        ASSERT_NEAR(pixel[3], right ? 1.F : -1.F, 1.e-6F);
-                    }
-                }
+            ASSERT_NO_FATAL_FAILURE(check_chart(view, output, world.camera));
         }
     }
 }
