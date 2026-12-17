@@ -395,6 +395,18 @@ inline void verify(Fixture const& fixture, platform::LinearImage const& image) {
                     require(rgb[1] < fixture.world.sections[std::size_t(rgb[0]) - 1].mesh->indices.size() / 3,
                             "Primitive outside source mesh.");
             }
+            if (name == "geo-masked") {
+                // Pixel centers in eighths of the sheet. Use an integer test
+                // independent of interpolation, projection and mesh data.
+                auto const eighth = (8U * (i % image.width) + 4U) / image.width;
+                bool const front = eighth % 4 == 1 || eighth % 4 == 2;
+                if (depth) {
+                    auto const expected = ((front ? 2.F : 3.F) - camera.near_distance_m) / (camera.far_distance_m - camera.near_distance_m);
+                    require(std::abs(rgb[0] - expected) < 1.e-5F, "Masked depth selected the wrong sheet.");
+                } else {
+                    require(rgb[0] == (front ? 1.F : 2.F), "Masked coverage selected the wrong material.");
+                }
+            }
             if (name == "geo-mirrored") {
                 // Fold both boxes onto positive X. Their near faces span
                 // [0.15, 0.95] m and the inner side extends back to 2.25 m.

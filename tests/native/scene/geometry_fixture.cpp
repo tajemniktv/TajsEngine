@@ -34,6 +34,23 @@ TEST(SceneGeometryFixtureCpu, SharedMeshAndStablePlacements) {
     }
 }
 
+TEST(SceneGeometryFixtureCpu, MaskOnlyAppliesToNearSheet) {
+    auto const world = geometry_fixture("geo-masked");
+    ASSERT_EQ(world.sections.size(), 2U);
+    auto const& front = world.sections[0];
+    auto const& rear = world.sections[1];
+    EXPECT_LT(front.bounds.max.z, rear.bounds.min.z);
+    EXPECT_EQ(front.material.alpha_cutoff, .5F);
+    EXPECT_EQ(rear.material.alpha_cutoff, 0.F);
+    ASSERT_EQ(front.mesh->vertices.size(), 10U);
+    ASSERT_EQ(front.mesh->indices.size(), 24U);
+    for (unsigned i = 0; i < 10; ++i) {
+        auto const& vertex = front.mesh->vertices[i];
+        EXPECT_EQ(vertex.position.x, .5F * float(i / 2) - 1.F);
+        EXPECT_EQ(vertex.color.w, float((i / 2) % 2));
+    }
+}
+
 TEST(SceneGeometryFixtureCpu, EnginePrimitiveAttributesAndWinding) {
     for (auto const name : {"geo-cube", "geo-sphere", "geo-relief"}) {
         auto const  world = geometry_fixture(name);

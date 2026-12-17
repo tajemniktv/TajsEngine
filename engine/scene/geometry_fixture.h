@@ -6,8 +6,8 @@
 #include <string_view>
 
 namespace tajs::scene {
-inline constexpr std::array<std::string_view, 7> geometry_fixture_names{"geo-cube",    "geo-sphere",   "geo-grid",  "geo-corridor",
-                                                                        "geo-overlap", "geo-mirrored", "geo-relief"};
+inline constexpr std::array<std::string_view, 8> geometry_fixture_names{"geo-cube",    "geo-sphere",   "geo-grid",   "geo-corridor",
+                                                                        "geo-overlap", "geo-mirrored", "geo-relief", "geo-masked"};
 
 // Count selects grid instances, corridor bays or overlap layers. Zero
 // selects the canonical workload. Each placement owns a stable surface ID.

@@ -34,6 +34,27 @@ std::shared_ptr<assets::MeshAsset const> relief() {
     }
     return mesh;
 }
+// Shared geometry with alternating linear opacity ramps. Only the front
+// material applies a cutoff, so every discarded sample must expose the rear.
+std::shared_ptr<assets::MeshAsset const> striped_sheet() {
+    auto mesh = std::make_shared<assets::MeshAsset>();
+    mesh->min = {-1, -1, 0};
+    mesh->max = {1, 1, 0};
+    for (unsigned x = 0; x <= 4; ++x) {
+        float const u = float(x) / 4.F;
+        for (float v : {0.F, 1.F})
+            mesh->vertices.push_back({.position = {2 * u - 1, 2 * v - 1, 0},
+                                      .normal = {0, 0, -1},
+                                      .uv = {u, v},
+                                      .tangent = {1, 0, 0, -1},
+                                      .color = {1, 1, 1, float(x % 2)}});
+        if (x != 4) {
+            unsigned const i = 2 * x;
+            mesh->indices.insert(mesh->indices.end(), {i, i + 1, i + 2, i + 2, i + 1, i + 3});
+        }
+    }
+    return mesh;
+}
 } // namespace
 
 RenderWorldSnapshot geometry_fixture(std::string_view name, unsigned count) {
@@ -56,12 +77,12 @@ RenderWorldSnapshot geometry_fixture(std::string_view name, unsigned count) {
     world.camera.vertical_fov_degrees = 50;
     world.sections.reserve(corridor ? count * 4U : count);
     auto const kind = name == "geo-sphere" ? assets::PrimitiveKind::Sphere : assets::PrimitiveKind::Box;
-    auto const mesh = name == "geo-relief" ? relief() : assets::primitive_mesh(kind);
+    auto const mesh = name == "geo-relief" ? relief() : name == "geo-masked" ? striped_sheet() : assets::primitive_mesh(kind);
     auto const place = [&](XMFLOAT3 center, XMFLOAT3 size) {
         auto& row = world.sections.emplace_back();
         row.id = static_cast<EntityId>(world.sections.size());
         row.mesh = mesh;
-        row.authored_outward_normals = name != "geo-relief" && assets::primitive_descriptor(kind).legacy_winding;
+        row.authored_outward_normals = name != "geo-relief" && name != "geo-masked" && assets::primitive_descriptor(kind).legacy_winding;
         row.casts_shadows = false;
         auto const transform = XMMatrixScalingFromVector(XMLoadFloat3(&size)) * XMMatrixTranslationFromVector(XMLoadFloat3(&center));
         XMStoreFloat4x4(&row.transform, transform);
@@ -71,7 +92,13 @@ RenderWorldSnapshot geometry_fixture(std::string_view name, unsigned count) {
         XMStoreFloat3(&world.bounds.min, XMVectorMin(XMLoadFloat3(&world.bounds.min), XMLoadFloat3(&row.bounds.min)));
         XMStoreFloat3(&world.bounds.max, XMVectorMax(XMLoadFloat3(&world.bounds.max), XMLoadFloat3(&row.bounds.max)));
     };
-    if (grid) {
+    if (name == "geo-masked") {
+        world.camera.projection_kind = CameraProjection::Orthographic;
+        world.camera.orthographic_width_m = world.camera.orthographic_height_m = 2.F;
+        place({}, {1, 1, 1});
+        world.sections.back().material.alpha_cutoff = .5F;
+        place({0, 0, 1}, {1, 1, 1});
+    } else if (grid) {
         // Keep the grid footprint constant as the instance count increases.
         auto const  side = static_cast<unsigned>(std::ceil(std::sqrt(double(count))));
         float const pitch = 1.4F / float(side);
