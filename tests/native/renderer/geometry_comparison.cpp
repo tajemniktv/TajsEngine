@@ -1073,10 +1073,19 @@ static void check_mixed_cut(renderer::Renderer& viewer, renderer::Renderer& refe
         }
     }
     ASSERT_EQ(thresholds.size(), 2U);
-    frame.static_mesh_lod_error_pixels = (thresholds.front() + thresholds.back()) * .5F;
-    auto control = geometry_fixture_options(Output::VisibilityRow);
-    for (unsigned budget : {32768U, 1U}) {
+    float const mixed_error = (thresholds.front() + thresholds.back()) * .5F;
+    auto        control = geometry_fixture_options(Output::VisibilityRow);
+    struct Scenario {
+        unsigned budget;
+        float    error;
+        bool     force_refinement;
+    };
+    // A detail page is the atomic residency unit. With a tight tolerance all
+    // leaves are demanded, but seven subtrees must stop at their pinned roots.
+    for (auto [budget, error, force_refinement] : std::array{Scenario{32768U, mixed_error, false}, Scenario{1U, mixed_error, false},
+                                                             Scenario{256U, .00001F, true}, Scenario{32768U, .00001F, true}}) {
         unsigned first_parent = ~0U;
+        frame.static_mesh_lod_error_pixels = error;
         frame.mesh_page_budget_kib = budget;
         for (float yaw : {.65F, 0.F, -.65F, .65F}) {
             SCOPED_TRACE(yaw);
@@ -1084,11 +1093,55 @@ static void check_mixed_cut(renderer::Renderer& viewer, renderer::Renderer& refe
             auto const clip = pose(yaw);
             viewer.camera_moved();
             viewer.draw(camera, frame);
-            ASSERT_EQ(viewer.mesh_lods().paging.resident, budget == 1 ? 0U : 8U);
+            ASSERT_EQ(viewer.mesh_lods().paging.resident, budget == 1 ? 0U : budget == 256 ? 1U : 8U);
             ASSERT_TRUE(viewer.frame_plan().effective.gpu_geometry);
-            auto const cut =
-                assets::select_geometry_cut(geometry, clip, focal, frame.static_mesh_lod_error_pixels,
-                                            budget == 1 ? std::span<unsigned char const>(pinned) : std::span<unsigned char const>{});
+            std::array<bool, 9> detail{};
+            detail.fill(budget == 32768);
+            if (budget == 256) {
+                // Derive the residency mask from backing alone, independently
+                // of which command won or how many triangles were submitted.
+                auto const              backing = viewer.capture_linear(Output::PageResidency);
+                std::array<unsigned, 9> states{};
+                for (std::size_t pixel = 0; pixel < backing.pixels.size(); pixel += 4) {
+                    auto const page = static_cast<unsigned>(backing.pixels[pixel + 1]);
+                    if (!page)
+                        continue;
+                    ASSERT_LT(page, states.size());
+                    auto const state = static_cast<unsigned>(backing.pixels[pixel]);
+                    ASSERT_TRUE(state == unsigned(scene::PageResidency::Pinned) || state == unsigned(scene::PageResidency::Detail));
+                    ASSERT_TRUE(!states[page] || states[page] == state);
+                    states[page] = state;
+                    detail[page] = state == unsigned(scene::PageResidency::Detail);
+                }
+                ASSERT_EQ(std::ranges::count(states, unsigned(scene::PageResidency::Pinned)), 7);
+                ASSERT_EQ(std::ranges::count(detail, true), 1);
+            }
+            auto resident = pinned;
+            for (unsigned i = 0; i < groups.size(); ++i)
+                if (owner[i] != ~0U && detail[owner[i]])
+                    resident[i] = 1;
+            auto const cut = assets::select_geometry_cut(geometry, clip, focal, error, resident);
+            if (force_refinement) {
+                auto const demand = assets::select_geometry_cut(geometry, clip, focal, error);
+                ASSERT_TRUE(std::ranges::all_of(demand, [&](unsigned i) { return groups[i].error_m == 0.F; }));
+                if (budget == 32768) {
+                    ASSERT_EQ(cut, demand);
+                } else {
+                    unsigned stopped = 0;
+                    for (auto i : cut) {
+                        ASSERT_NE(owner[i], ~0U);
+                        if (detail[owner[i]]) {
+                            EXPECT_EQ(groups[i].error_m, 0.F);
+                            continue;
+                        }
+                        ASSERT_NE(groups[i].parent, ~0U);
+                        EXPECT_EQ(owner[groups[i].parent], ~0U);
+                        EXPECT_GT(groups[i].error_m, 0.F);
+                        ++stopped;
+                    }
+                    EXPECT_EQ(stopped, 7U);
+                }
+            }
             auto mesh = std::make_shared<assets::MeshAsset>(*geometry.mesh);
             mesh->indices.clear();
             std::vector<CutRange> expected, actual;
@@ -1099,9 +1152,9 @@ static void check_mixed_cut(renderer::Renderer& viewer, renderer::Renderer& refe
                 mesh->indices.insert(mesh->indices.end(), indices.begin(), indices.end());
                 if (owner[i] == ~0U) {
                     ++upper;
-                    expected.push_back({0, (budget == 1 ? pinned_count[1] : cursor[1]) + upper_offset[i], g.index_count});
+                    expected.push_back({0, (detail[1] ? cursor[1] : pinned_count[1]) + upper_offset[i], g.index_count});
                 } else
-                    expected.push_back({owner[i] - 1, budget == 1 ? 0 : offset[i], g.index_count});
+                    expected.push_back({owner[i] - 1, detail[owner[i]] ? offset[i] : 0, g.index_count});
             }
             for (auto const& d : viewer.capture_culling_decisions().rows)
                 if (d.submitted)
@@ -1117,7 +1170,9 @@ static void check_mixed_cut(renderer::Renderer& viewer, renderer::Renderer& refe
             ASSERT_EQ(actual, expected);
             std::cout << "mixed yaw=" << yaw << " budget=" << budget << " upper=" << upper << " groups=" << cut.size()
                       << " error=" << frame.static_mesh_lod_error_pixels << '\n';
-            if (yaw == 0) {
+            if (force_refinement) {
+                EXPECT_EQ(upper, 0U);
+            } else if (yaw == 0) {
                 EXPECT_EQ(upper, 2U);
                 EXPECT_EQ(upper, cut.size());
             } else {

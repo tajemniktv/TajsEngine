@@ -1054,6 +1054,60 @@ TEST(RendererVisibilityPipelineGpu, UniformVertexTailPreservesShading) {
     device.wait_idle();
 }
 
+TEST(RendererVisibilityPipelineGpu, CrossPagePackedAndPairSelection) {
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    RenderResources  resources(device);
+    FrustumCulling   culling(device, test::shader_assets());
+    // Row zero owns the upper range. Rows 1-2 share a binding, row 3 is
+    // independent and row 4 has a local replacement below the same upper
+    // range. Row 5 is a separate two-command root for the pair fast path.
+    std::array<CullingBatch, 6> batches{{
+        {.first = 0, .count = 1, .index_count = 3},
+        {.first = 1, .count = 1, .index_count = 3, .first_command = 1, .pool = 1},
+        {.first = 2, .count = 1, .index_count = 3, .first_command = 2, .first_index = 3, .pool = 1},
+        {.first = 3, .count = 1, .index_count = 3, .first_command = 3},
+        {.first = 4, .count = 1, .index_count = 6, .first_command = 4, .command_count = 2},
+        {.first = 5, .count = 1, .index_count = 6, .first_command = 6, .command_count = 2},
+    }};
+    std::vector<CullingCommand> commands{
+        {0, 1, 3, 0, 0, 0, 0, ~0U, 2.F}, {1, 1, 3, 1, 0, 0, 0, 0},      {2, 1, 3, 2, 0, 0, 0, 0}, {3, 1, 3, 3, 0, 0, 0, 0},
+        {4, 1, 3, 4, 0, 0, 0, 5},        {5, 1, 3, 4, 3, 0, 0, 0, 1.F}, {6, 1, 3, 5, 0, 0, 0, 7}, {7, 1, 3, 5, 3, 0, 0, ~0U, 1.F},
+    };
+    std::array<CullingBounds, 8> bounds;
+    bounds.fill({{-.1F, -.1F, .1F}, {.1F, .1F, .2F}, 1});
+    auto publication = culling.prepare(bounds, batches, std::move(commands), batches.size());
+    ASSERT_EQ(batches[1].submission_span, 2U);
+    ASSERT_EQ(publication.layout.blocks.at(batches[1].first_block).command_count, 0U);
+    ASSERT_GE(batches[3].first_block, publication.layout.regular_blocks);
+    culling.publish(std::move(publication));
+    for (bool wave : {false, true}) {
+        if (wave && !device.capabilities().wave_operations)
+            continue;
+        SCOPED_TRACE(wave);
+        auto frame = geometry_fixture_options(Output::SurfaceId);
+        frame.gpu_frustum_culling = true;
+        frame.wave_culling = wave;
+        auto const plan = make_frame_plan(frame, {.has_instances = true, .wave_operations = device.capabilities().wave_operations});
+        ASSERT_TRUE(plan.pass(Stage::Culling).required);
+        ASSERT_EQ(plan.effective.wave_culling, wave);
+        ASSERT_EQ(culling.poll_pipeline(resources, plan, true).state, PipelinePreparation::State::Ready);
+        auto check = [&](float w, std::vector<unsigned> const& expected) {
+            SCOPED_TRACE(w);
+            DirectX::XMFLOAT4X4 projection;
+            DirectX::XMStoreFloat4x4(&projection, DirectX::XMMatrixIdentity());
+            projection._44 = w;
+            culling.record(device.begin(), projection, plan.effective);
+            device.submit(true);
+            EXPECT_EQ(culling.capture_counts(), expected);
+        };
+        check(.5F, {0, 1, 1, 1, 1, 0, 1, 0});
+        check(1.F, {0, 1, 1, 1, 0, 1, 0, 1});
+        check(2.F, {1, 0, 0, 0, 0, 0, 0, 1});
+        check(.5F, {0, 1, 1, 1, 1, 0, 1, 0});
+    }
+}
+
 TEST(RendererVisibilityPipelineGpu, CullingPublicationRetainsUnchangedTables) {
     graphics::Device         device(test::validation());
     renderer::FrustumCulling culling(device, test::shader_assets());
