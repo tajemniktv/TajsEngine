@@ -87,6 +87,13 @@ without opening the editor.
 
 ## Play a Scene
 
+Scene editing starts with animation playback paused. Select a player and use
+**Play preview** in Details to inspect an individual clip. Choose **Simulate**
+in the viewport footer to run the Scene's automatic animations, cloth physics,
+particles and sky clock while keeping the editor camera. **Stop** discards the
+simulation. Each viewport runs independently. Editing the Scene can stop its
+simulation.
+
 Press **Ctrl+F5** or choose **Play Scene** in the viewport footer. Play opens the
 active Scene in a separate window with its current unsaved edits, including edits
 to linked Scenes. Editing pauses until you press **Esc** or close the Play window.

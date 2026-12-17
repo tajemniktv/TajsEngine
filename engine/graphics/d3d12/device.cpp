@@ -8,6 +8,7 @@
 #include <d3d12sdklayers.h>
 
 #include <algorithm>
+#include <atomic>
 #include <bit>
 #include <format>
 #include <stdexcept>
@@ -347,7 +348,10 @@ void Device::validate(bool const clear) {
         if (message->ID == D3D12_MESSAGE_ID_DEPRECATED_API &&
             std::string_view(message->pDescription)
                 .starts_with("ID3D12Device::CheckFeatureSupport is superseded by ID3D12Device16::CheckFeatureSupport1.")) {
-            core::log(core::LogLevel::Info, "d3d12.compatibility", message->pDescription);
+            // The provider can repeat this advisory for every feature it queries.
+            static std::atomic_flag reported;
+            if (!reported.test_and_set(std::memory_order_relaxed))
+                core::log(core::LogLevel::Info, "d3d12.compatibility", message->pDescription);
             continue;
         }
         if (message->Severity <= D3D12_MESSAGE_SEVERITY_WARNING) {

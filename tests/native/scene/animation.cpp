@@ -227,6 +227,29 @@ TEST(SceneAnimation, NativeKeyEditsRejectStaleSelectionsAndKeepSplineTangents) {
     EXPECT_EQ(changed.values, expected);
 }
 
+TEST(SceneAnimation, ManualPreviewPreservesAuthoredAutoplay) {
+    AssetDatabase database;
+    auto const    animation = database.create("Animation", rig());
+    auto const    mesh =
+        database.create("Mesh", StaticMeshAsset{.primitives = {{.mesh = triangle()}}, .slots = {{.name = "Default", .material = {}}}});
+    SceneDocument authored;
+    auto const    placed = place_rig(authored, animation, mesh, 0);
+    authored.patch<AnimationPlayerComponent>(placed.root, [](auto& player) { player.playing = true; });
+    AnimationSystem preview(AnimationSystem::Playback::Manual);
+    auto            extract = [&] { static_cast<void>(extract_render_world(authored, database, &preview)); };
+    extract();
+    EXPECT_FALSE(preview.advance(.1F));
+    preview.play(placed.root, true);
+    extract();
+    EXPECT_TRUE(preview.advance(.1F));
+    preview.reset();
+    extract();
+    EXPECT_FALSE(preview.playing());
+    EXPECT_TRUE(authored.get<AnimationPlayerComponent>(placed.root).playing);
+    runtime::PlaySession simulation(authored, database);
+    EXPECT_TRUE(simulation.animation_playback().front().playing);
+}
+
 TEST(SceneAnimation, CachedPoseMatchesFullExtractionAndPreservesStaticRows) {
     AssetDatabase database;
     auto const    animation = database.create("Animation", rig());
@@ -318,6 +341,9 @@ TEST(SceneAnimation, TimedCrossfadeAndPlayPreview) {
 
     runtime::PlaySession play(authored, database);
     auto const           revision = play.scene_revision();
+    auto const           layout = play.world().animation_layout;
+    ASSERT_TRUE(layout);
+    play.set_preview_camera({.position = {2, 3, -5}});
     play.input({.type = core::InputType::KeyDown, .key = 'N'});
     play.input({.type = core::InputType::KeyUp, .key = 'N'});
     play.advance(100ms);
@@ -329,6 +355,8 @@ TEST(SceneAnimation, TimedCrossfadeAndPlayPreview) {
     EXPECT_FLOAT_EQ(state.front().transition->duration_seconds, .25F);
     EXPECT_NEAR(state.front().transition->weight(), .4F, .0001F);
     EXPECT_GT(play.scene_revision(), revision);
+    EXPECT_EQ(play.world().animation_layout, layout);
+    EXPECT_FLOAT_EQ(play.world().camera.position.z, -5.F);
     EXPECT_GT(world_vertex(section(play.world(), placed.mesh)).y, 0.F);
     auto const scene_id = new_asset_id();
     auto const checkpoint = play.save_state(scene_id);

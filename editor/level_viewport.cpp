@@ -116,6 +116,7 @@ void LevelViewport::publish(ViewportScene staged, scene::RenderWorldSnapshot wor
         renderer_ = std::move(replacement);
         extent_ = {};
     }
+    simulation_.reset();
     world_ = std::move(world);
     drag_revision_ = 0;
     visibility_ = std::move(staged);
@@ -190,6 +191,7 @@ void LevelViewport::set_drag_world(scene::RenderWorldSnapshot const* preview, st
     if (!renderer_ || failed_ || drag_revision_ == revision) {
         return;
     }
+    simulation_.reset();
     publication_ = scene::RenderWorldSnapshot(preview ? *preview : world_);
     drag_revision_ = revision;
     dirty_ = true;
@@ -226,6 +228,16 @@ void LevelViewport::set_visibility(scene::SceneDocument const& document, assets:
 }
 
 void LevelViewport::set_camera(SceneDocumentViewState& view, scene::Camera next, bool camera_cut) {
+    if (simulation_) {
+        auto const revision = simulation_->scene_revision();
+        simulation_->set_preview_camera(next);
+        if (revision != simulation_->scene_revision() || next.near_distance_m != view.camera.near_distance_m)
+            publication_ = simulation_->world();
+        view.camera = next;
+        reset_ |= camera_cut;
+        camera_moved();
+        return;
+    }
     // World cells are selected by distance in the XZ plane.
     bool const moved_xz = next.position.x != world_.camera.position.x || next.position.z != world_.camera.position.z;
     if (next.near_distance_m != view.camera.near_distance_m || (world_.cell_source && moved_xz)) {
@@ -257,10 +269,41 @@ void LevelViewport::set_camera(SceneDocumentViewState& view, scene::Camera next,
     camera_moved();
 }
 
+void LevelViewport::toggle_simulation(scene::SceneDocument const& document, assets::AssetDatabase const& database,
+                                      SceneDocumentViewState const& view, scene::RenderExtraction extraction) {
+    if (simulation_) {
+        simulation_.reset();
+        invalidate_publication();
+    } else {
+        if (!renderer_ || failed_ || drag_revision_ || publication_pending_)
+            throw std::runtime_error("Wait for the Scene to finish loading or editing.");
+        auto visible = viewport_scene(document, view.hidden, view.preview_camera);
+        auto session = std::make_unique<runtime::PlaySession>(visible.document(document), database, extraction);
+        session->set_preview_camera(view.camera);
+        publication_ = session->world();
+        simulation_ = std::move(session);
+        simulation_elapsed_ = {};
+    }
+    dirty_ = reset_ = true;
+}
+
 void LevelViewport::tick_animation(scene::SceneDocument const& document, assets::AssetDatabase const& database,
                                    SceneDocumentViewState const& view, float elapsed) {
     TAJS_PROFILE_SCOPE_CATEGORY("Viewport animation", diagnostics::Category::Scene);
     if (!renderer_ || failed_ || publication_pending_ || drag_revision_) {
+        return;
+    }
+    if (simulation_) {
+        using namespace std::chrono;
+        simulation_elapsed_ += duration_cast<nanoseconds>(duration<float>(elapsed));
+        if (!publication_) {
+            auto const revision = simulation_->scene_revision();
+            simulation_->advance(std::exchange(simulation_elapsed_, nanoseconds{}));
+            if (simulation_->scene_revision() != revision) {
+                publication_ = simulation_->world();
+                dirty_ = true;
+            }
+        }
         return;
     }
     animation_pending_ |= animation_.advance(elapsed);
@@ -353,7 +396,7 @@ ViewportWork LevelViewport::plan(graphics::Device const& device, SIZE viewport, 
         !ready || changed || live || gpu->probes_pending() != 0U || gpu->shadows_pending() != 0U || gpu->ray_build_pending();
     overlay_dirty_ |= renderer_->retry_overlay;
     // Playback and publication can wake a settled view before they produce a new scene.
-    bool const live_updates = animation_.playing() || animation_pending_ || sky_pending_ || sky_clock_playing();
+    bool const live_updates = simulating() || animation_.playing() || animation_pending_ || sky_pending_ || sky_clock_playing();
     // Stable scene work is ordered on the direct queue. Frame-local uploads,
     // descriptors and queries are owned by the command slot. Drain only the
     // old view before changing its resources or publishing a pending pose.

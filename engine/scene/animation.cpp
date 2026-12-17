@@ -92,6 +92,7 @@ void apply_light(AnimatedLight& light, std::string_view property, std::span<floa
 } // namespace
 
 struct AnimationSystem::Impl {
+    Playback playback = Playback::Authored;
     struct NodePose {
         XMFLOAT3            translation, scale;
         XMFLOAT4            rotation;
@@ -191,7 +192,7 @@ struct AnimationSystem::Impl {
                     matching == source->clips.end() ? authored.clip : static_cast<std::uint32_t>(matching - source->clips.begin());
             }
             if (fresh || authored.source != player.authored.source || authored.playing != player.authored.playing) {
-                player.playing = authored.playing;
+                player.playing = playback == Playback::Authored && authored.playing;
             }
             player.authored = authored;
             clamp_time(player);
@@ -434,7 +435,7 @@ struct AnimationSystem::Impl {
     }
 };
 
-AnimationSystem::AnimationSystem() : impl_(std::make_unique<Impl>()) {}
+AnimationSystem::AnimationSystem(Playback playback) : impl_(std::make_unique<Impl>()) { impl_->playback = playback; }
 AnimationSystem::~AnimationSystem() = default;
 AnimationSystem::AnimationSystem(AnimationSystem&&) noexcept = default;
 AnimationSystem& AnimationSystem::operator=(AnimationSystem&&) noexcept = default;
@@ -601,7 +602,7 @@ void AnimationSystem::restore_clock(EntityId player, std::uint32_t clip, double 
     Impl::clamp_time(state);
 }
 
-void AnimationSystem::reset() { impl_ = std::make_unique<Impl>(); }
+void AnimationSystem::reset() { *this = AnimationSystem(impl_->playback); }
 
 std::shared_ptr<assets::MeshAsset const> AnimationSystem::mesh(EntityId entity, unsigned primitive,
                                                                std::shared_ptr<assets::MeshAsset const> const& source,

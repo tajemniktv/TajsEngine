@@ -38,7 +38,7 @@ PlaySession::PlaySession(scene::SceneDocument const& root, assets::AssetDatabase
                        }
                    }}}),
       world_(scene::extract_render_world(level(), database_, &animation_, nullptr, {.clipping = settings().camera_clipping()}, {}, {},
-                                         particle_extraction_)),
+                                         particle_extraction_, &animation_cache_)),
       published_clock_(scene::scene_environment(level()).sky_clock) {
     if (extraction.terrain_cell_proxies) {
         world_.terrain_cell_proxies = true;
@@ -69,6 +69,22 @@ physics::PhysicsWorld& PlaySession::enable_physics() {
         return *current;
     }
     return simulation_.enable_physics(database_, world_.camera.position);
+}
+
+void PlaySession::set_preview_camera(scene::Camera const& camera) {
+    scene::validate_camera_clip(camera);
+    if (walking_character_)
+        throw std::logic_error("A walking character owns the session camera.");
+    auto const previous = world_.camera.position;
+    world_.camera = camera;
+    world_.camera_entity = 0;
+    ++camera_revision_;
+    if (previous.x != camera.position.x || previous.y != camera.position.y || previous.z != camera.position.z) {
+        if (auto* physics = simulation_.physics_world())
+            physics->update_streaming(camera.position);
+        if (scene::stream_render_cells(world_, camera.position))
+            ++scene_revision_;
+    }
 }
 
 void PlaySession::enable_collision_walk() {
@@ -113,6 +129,17 @@ void PlaySession::advance(std::chrono::nanoseconds elapsed) {
 
     auto const& clock = scene::scene_environment(level()).sky_clock;
     if (simulation_changed_) {
+        // Preserve the host camera while sampling live animation and sky clocks.
+        auto const camera = world_.camera;
+        if (animation_cache_ && scene::update_animation_world(world_, *animation_cache_, database_, animation_, clock ? &*clock : nullptr,
+                                                              settings().camera_clipping())) {
+            ++cached_pose_updates_;
+            world_.camera = camera;
+            published_clock_ = clock;
+            simulation_changed_ = false;
+            ++scene_revision_;
+            return;
+        }
         std::vector<scene::ClothPose> cloth;
         if (cloth_active_) {
             cloth = simulation_.physics_world()->cloth_poses();
@@ -127,9 +154,10 @@ void PlaySession::advance(std::chrono::nanoseconds elapsed) {
             }
         }
         auto next = scene::extract_render_world(level(), database_, &animation_, nullptr, {.clipping = settings().camera_clipping()},
-                                                particle_time_, cloth, particle_extraction_);
+                                                particle_time_, cloth, particle_extraction_, &animation_cache_);
         published_clock_ = clock;
-        next.camera = world_.camera;
+        next.camera = camera;
+        next.camera_entity = world_.camera_entity;
         next.terrain_cell_proxies = world_.terrain_cell_proxies;
         scene::stream_render_cells(next, next.camera.position);
         world_ = std::move(next);

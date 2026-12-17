@@ -118,7 +118,7 @@ def workflow(args, root):
                 click(host, f"details.animation.{action}")
 
             settle(main)
-            click(main, "status.save")
+            automation_act(main, process.pid, "status.save", "invoke")
             command = wait_for(lambda: next((row["id"] for row in rows(main, "[.]menu$").values()
                                              if row["name"].split("\t", 1)[0] == "Open another viewport"), None),
                                "the project menu's Open another viewport action")
@@ -168,6 +168,19 @@ def workflow(args, root):
             click(main, "details.animation.pause")
             settle(main)
             settle(detached)
+            time.sleep(.35)
+
+            # Simulation and manual preview controls belong to one viewport.
+            for host, other in [(main, detached), (detached, main)]:
+                click(host, "viewport.simulate")
+                wait_for(lambda: find(host, "viewport.simulate")["name"] == "Stop", "running simulation")
+                assert find(other, "viewport.simulate")["name"] == "Simulate"
+                controls = rows(host, "^details[.]animation[.](play|pause|seek)$")
+                assert len(controls) == 3 and not any(row["enabled"] for row in controls.values())
+                click(host, "viewport.simulate")
+                wait_for(lambda: find(host, "viewport.simulate")["name"] == "Simulate", "stopped simulation")
+                assert find(host, "details.animation.play")["enabled"]
+                settle(host)
             time.sleep(.35)
 
             # A camera move and resize on the detached viewport leave the main scene history settled.

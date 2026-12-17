@@ -44,7 +44,7 @@ SampledTexture sparse_suffix(Device& device, SampledTextureUpload const& upload,
     } else {
         D3D12_FEATURE_DATA_FORMAT_SUPPORT support{};
         support.Format = upload.format;
-        if (FAILED(device.native().CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, &support, sizeof(support))) ||
+        if (FAILED(device.check_feature_support(D3D12_FEATURE_FORMAT_SUPPORT, &support, sizeof(support))) ||
             !(support.Support2 & D3D12_FORMAT_SUPPORT2_TILED))
             return {};
         auto desc = tail.resource->GetDesc();

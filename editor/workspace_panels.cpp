@@ -1677,17 +1677,27 @@ void Workspace::State::build_details(Item& root, Box b) {
                                  }
                              });
             auto const half = (w - 12.F) * .5F;
-            button(list, "details.animation.play", {4.F, y, half, 24.F}, L"Play preview",
-                   [this, entity] { send_asset({.action = AssetAction::PreviewAnimation, .property = "play", .entity = entity}); });
-            button(list, "details.animation.pause", {8.F + half, y, half, 24.F}, L"Pause",
-                   [this, entity] { send_asset({.action = AssetAction::PreviewAnimation, .property = "pause", .entity = entity}); });
+            button(
+                list, "details.animation.play", {4.F, y, half, 24.F}, L"Play preview",
+                [this, entity] { send_asset({.action = AssetAction::PreviewAnimation, .property = "play", .entity = entity}); },
+                !simulating);
+            button(
+                list, "details.animation.pause", {8.F + half, y, half, 24.F}, L"Pause",
+                [this, entity] { send_asset({.action = AssetAction::PreviewAnimation, .property = "pause", .entity = entity}); },
+                !simulating);
             y += row;
-            component_button("details.animation.seek", L"Preview time…", [this, entity, time = player.time_seconds] {
-                ask_asset_text(L"Preview time (seconds)", number(time), [this, entity](std::wstring value) {
-                    send_asset({.action = AssetAction::PreviewAnimation, .property = "seek", .value = std::move(value), .entity = entity});
-                });
-            });
-            animation_timeline(list, y, w, row, entity, *record, clip);
+            component_button(
+                "details.animation.seek", L"Preview time…",
+                [this, entity, time = player.time_seconds] {
+                    ask_asset_text(L"Preview time (seconds)", number(time), [this, entity](std::wstring value) {
+                        send_asset(
+                            {.action = AssetAction::PreviewAnimation, .property = "seek", .value = std::move(value), .entity = entity});
+                    });
+                },
+                !simulating);
+            if (!simulating) {
+                animation_timeline(list, y, w, row, entity, *record, clip);
+            }
             setting_field("animation.time", L"Start time (s)", number(player.time_seconds));
             setting_field("animation.speed", L"Speed", number(player.speed));
             auto const toggle = [&](std::string property, std::wstring title, bool value) {

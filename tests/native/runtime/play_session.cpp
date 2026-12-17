@@ -335,6 +335,35 @@ TEST(RuntimePlaySession, CheckpointRejectsMissingLightsAndRestoresParticlePhase)
     EXPECT_EQ(play.save_state(id), bytes);
 }
 
+TEST(RuntimePlaySession, PreviewKeepsProjectedEntitiesAndHostCameraIsolated) {
+    assets::AssetDatabase catalog;
+    scene::SceneDocument  source;
+    source.insert({.name = "Lamp", .components = {.light = scene::LightComponent{}}});
+    auto const           id = catalog.create("Linked", assets::SceneAsset{std::move(source)});
+    scene::SceneDocument root;
+    scene::place_scene_instance(root, catalog, id);
+    auto const projected = scene::instantiate_scene(root, catalog);
+    ASSERT_EQ(projected.size(), 2U);
+    ASSERT_TRUE(projected.scene_projection);
+    auto const lamp = projected.entities().back();
+    ASSERT_TRUE(projected.has<scene::LightComponent>(lamp));
+    auto const  intensity = projected.get<scene::LightComponent>(lamp).properties.intensity;
+    PlaySession play(projected, catalog);
+    ASSERT_EQ(play.level().size(), projected.size());
+    EXPECT_EQ(play.world().camera_entity, 0U);
+    scene::Camera const camera{.position = {14, 2, -7}, .yaw = .75F};
+    play.set_preview_camera(camera);
+    play.set_light_intensity(lamp, intensity + 42.F);
+    play.advance(20ms);
+    EXPECT_EQ(play.completed_fixed_ticks(), 1U);
+    EXPECT_EQ(play.world().camera_entity, 0U);
+    EXPECT_FLOAT_EQ(play.world().camera.position.x, 14.F);
+    EXPECT_FLOAT_EQ(play.world().camera.yaw, .75F);
+    ASSERT_EQ(play.world().lights.size(), 1U);
+    EXPECT_FLOAT_EQ(play.world().lights.front().properties.intensity, intensity + 42.F);
+    EXPECT_FLOAT_EQ(projected.get<scene::LightComponent>(lamp).properties.intensity, intensity);
+}
+
 TEST(RuntimePlaySession, MovesFallbackCameraOnFixedTickWithoutRepublishingScene) {
     scene::RenderSettings const settings{.camera_near_m = .25F, .camera_far_m = 120.F};
     PlaySession                 play(scene::SceneDocument{}, assets::AssetDatabase{}, tajs::renderer::render_extraction(settings));

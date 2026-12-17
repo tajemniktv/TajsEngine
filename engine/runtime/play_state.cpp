@@ -83,6 +83,7 @@ void restore_playback(scene::AnimationSystem& animation, scene::SceneDocument co
 
 void PlaySession::set_light_intensity(scene::EntityId id, float intensity) {
     simulation_.set_light_intensity(id, intensity);
+    animation_cache_.reset();
     changed_lights_.insert(id);
     simulation_changed_ = true;
 }

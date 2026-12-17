@@ -29,6 +29,8 @@ def summarize(rows, playing):
         result.update(layout_samples=sum(s["viewport_animation_layout"] for s in samples),
                       total_samples=len(samples), sections=samples[-1]["viewport_sections"],
                       dynamic_sections=samples[-1]["viewport_dynamic_sections"])
+    if "viewport_simulating" in samples[0] and any(bool(s["viewport_simulating"]) != playing for s in samples):
+        raise ValueError("Unexpected Simulate state during measurement")
     if "viewport_cached_poses" in samples[0]:
         result["cached_pose_updates"] = samples[-1]["viewport_cached_poses"] - samples[0]["viewport_cached_poses"]
     # Multiple presentations may report the same last completed viewport frame.
@@ -56,10 +58,11 @@ def main():
     out.mkdir(parents=True, exist_ok=False)
     script = out / "motion.tsv"
     phases = ["playing"] if args.playing_only else ["playing", "paused"]
-    commands = ["wait-state\tanimations_playing\tgt\t0"]
+    commands = [] if args.playing_only else ["wait-state\tanimation_players\tgt\t0", "wait-state\tanimations_playing\teq\t0", "click\tviewport.simulate"]
+    commands.append("wait-state\tanimations_playing\tgt\t0")
     for phase in phases:
         if phase == "paused":
-            commands.extend(["pause-animations", "wait-state\tanimations_playing\teq\t0"])
+            commands.extend(["click\tviewport.simulate", "wait-state\tanimations_playing\teq\t0"])
         commands.extend(f"camera-step\t0\t0\t0\t{.003 if i % 2 == 0 else -.003}\t0"
                         for i in range(args.steps + args.warmup))
         commands.append("remember\t" + phase + "\tscene_frames")

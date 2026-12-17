@@ -33,7 +33,8 @@ struct AnimationPlayback {
 // of the authored ECS world. Clips, skeletons and bind geometry stay immutable.
 class AnimationSystem {
 public:
-    AnimationSystem();
+    enum class Playback { Authored, Manual };
+    explicit AnimationSystem(Playback playback = Playback::Authored);
     ~AnimationSystem();
     AnimationSystem(AnimationSystem&&) noexcept;
     AnimationSystem& operator=(AnimationSystem&&) noexcept;

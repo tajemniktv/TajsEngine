@@ -300,6 +300,7 @@ bool Workspace::State::command_available(Action action, bool explicit_entity) co
         case Action::Capture:
         case Action::CaptureMenu:
         case Action::CaptureConverged:
+        case Action::ToggleSimulation:
         case Action::ToggleWalking:
         case Action::Bookmark:
         case Action::RestoreCamera:
@@ -371,6 +372,7 @@ void Workspace::State::send(Event event) {
         case Action::NewSceneViewport:
         case Action::PlayScene:
         case Action::PlaySceneWalking:
+        case Action::ToggleSimulation:
         case Action::Close:
         case Action::NewScene:
         case Action::OpenFile:
@@ -1034,7 +1036,9 @@ void Workspace::State::build_viewport(Item& root) {
     float const footer_left = left + axis_inset;
     float const footer_width = footer_space - axis_inset;
     float const play_width = footer_width >= 210.F ? 33.F : 0.F;
-    float const controls_width = std::min(footer_width, 196.F + play_width);
+    float const simulation_width = footer_width >= 290.F ? 82.F : 0.F;
+    float const playback_width = play_width + simulation_width;
+    float const controls_width = std::min(footer_width, 196.F + playback_width);
     bool const  stack_camera = footer_width < controls_width + gap + 148.F;
     bool const  hide_camera = compact_palette && stack_camera;
     if (sculpt) {
@@ -1071,7 +1075,9 @@ void Workspace::State::build_viewport(Item& root) {
         float const width = std::min(430.F, available);
         auto&       pipeline = group("viewport.pipeline", {.x = left, .y = v.bottom() - band - inset, .width = width, .height = band},
                                      L"Viewport pipeline preparation");
-        auto const  message = pipeline_failed ? L"Viewport pipeline failed" : L"Preparing viewport pipelines…";
+        auto const  message = pipeline_failed       ? L"Viewport pipeline failed"
+                              : pipeline_validation ? L"GPU validation · Preparing pipelines may take minutes"
+                                                    : L"Preparing viewport pipelines…";
         label(pipeline, "viewport.pipeline.status", {.x = 9.F, .y = 0.F, .width = width - (pipeline_failed ? 78.F : 18.F), .height = band},
               message, pipeline_failed ? warning : live);
         tooltips["viewport.pipeline.status"] = pipeline_status;
@@ -1117,7 +1123,14 @@ void Workspace::State::build_viewport(Item& root) {
         icon_button(bottom, {69.F, 3.F, play_width, 29.F}, Action::PlayScene, Icon::Play, L"Play Scene",
                     L"Play this Scene. Press N to blend to the next animation clip or Esc to stop.");
     }
-    auto& mode = button(bottom, "viewport.mode", {70.F + play_width, 3.F, controls_width - 73.F - play_width, 29.F},
+    if (simulation_width > 0.F) {
+        auto& simulation = button(
+            bottom, "viewport.simulate", {69.F + play_width, 3.F, simulation_width, 29.F}, simulating ? L"Stop" : L"Simulate",
+            [this] { send({.action = Action::ToggleSimulation}); }, true, simulating);
+        style_button(simulation, Icon::None, simulating, false, true);
+        tooltips[simulation.id] = simulating ? L"Stop simulation and restore the Scene." : L"Run physics and animation in this viewport.";
+    }
+    auto& mode = button(bottom, "viewport.mode", {70.F + playback_width, 3.F, controls_width - 73.F - playback_width, 29.F},
                         sculpt ? L"Terrain"
                         : nav  ? L"Navigation"
                                : L"Select",
@@ -2022,9 +2035,17 @@ void Workspace::set_capture_pending(bool pending) {
     }
 }
 
-void Workspace::set_pipeline_status(std::wstring detail, bool failed) {
+void Workspace::set_simulating(bool simulating) {
+    if (state_->simulating != simulating) {
+        state_->simulating = simulating;
+        state_->request();
+    }
+}
+
+void Workspace::set_pipeline_status(std::wstring detail, bool failed, bool gpu_validation) {
     auto& s = *state_;
-    if (s.pipeline_status != detail || s.pipeline_failed != failed) {
+    if (s.pipeline_status != detail || s.pipeline_failed != failed || s.pipeline_validation != gpu_validation) {
+        s.pipeline_validation = gpu_validation;
         s.pipeline_status = std::move(detail);
         s.pipeline_failed = failed;
         s.request();
@@ -2367,8 +2388,9 @@ void Workspace::show_open_menu() {
         items.push_back(entry(Action::SaveAll));
     }
     items.insert(items.end(), {entry(Action::SaveAs), entry(Action::Undo), entry(Action::Redo), entry(Action::AddMenu, L"Add entity\u2026"),
-                               entry(Action::ProjectSettings), entry(Action::PlayScene), entry(Action::PlaySceneWalking),
-                               entry(Action::NewSceneViewport), entry(Action::UiGallery)});
+                               entry(Action::ProjectSettings), entry(Action::NewSceneViewport),
+                               entry(Action::ToggleSimulation, s.simulating ? L"Stop simulation" : L"Simulate"), entry(Action::PlayScene),
+                               entry(Action::PlaySceneWalking), entry(Action::UiGallery)});
     if (!s.detached_document || s.active_document(scene::DocumentKind::Scene)) {
         std::vector<State::MenuItem> panels;
         for (unsigned index = 0; index < pane_names.size(); ++index) {

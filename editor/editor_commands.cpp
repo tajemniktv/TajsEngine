@@ -24,6 +24,7 @@ constexpr std::array commands{
     EditorCommand{.action = ProjectSettings, .id = "project-settings", .label = L"Project settings"},
     EditorCommand{.action = UiGallery, .id = "ui-gallery", .label = L"TajsUI Gallery"},
     EditorCommand{.action = PlayScene, .id = "play-scene", .label = L"Play Scene", .shortcut = KeyChord{.key = VK_F5, .control = true}},
+    EditorCommand{.action = ToggleSimulation, .id = "toggle-simulation", .label = L"Simulate", .scope = ShortcutScope::Viewport},
     EditorCommand{.action = PlaySceneWalking, .id = "play-scene-walking", .label = L"Play Scene with Collision Walk"},
     EditorCommand{
         .action = SearchOutliner, .id = "search-outliner", .label = L"Find objects", .shortcut = KeyChord{.key = 'F', .control = true}},

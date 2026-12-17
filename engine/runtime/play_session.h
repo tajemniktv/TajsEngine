@@ -26,6 +26,8 @@ public:
     // Both calls reuse the live session's fixed-step physics world.
     physics::PhysicsWorld& enable_physics();
     void enable_collision_walk();
+    // Adopt a host-controlled camera without changing the live Scene or its authored camera.
+    void set_preview_camera(scene::Camera const& camera);
     void set_light_intensity(scene::EntityId id, float intensity);
     // The host supplies the stable authored Scene ID. Restore builds a fresh
     // session, with new ECS and physics handles and no inherited held input.
@@ -45,28 +47,31 @@ public:
     [[nodiscard]] scene::RenderSettings const& settings() const { return extraction_.settings; }
     [[nodiscard]] scene::RenderExtraction const& extraction() const { return extraction_; }
     // Changes when the host needs to publish the render world again. Camera-only updates use world().camera.
+    [[nodiscard]] std::uint64_t cached_pose_updates() const { return cached_pose_updates_; }
     [[nodiscard]] std::uint64_t scene_revision() const { return scene_revision_; }
     [[nodiscard]] std::uint64_t camera_revision() const { return camera_revision_; }
 
 private:
     void step_camera(std::chrono::nanoseconds elapsed);
 
-    assets::AssetDatabase const         database_;
-    scene::RenderExtraction const       extraction_;
-    scene::ParticleExtraction const     particle_extraction_;
-    scene::AnimationSystem              animation_;
-    PlayerControls                      controls_;
-    LevelSimulation                     simulation_;
-    scene::RenderWorldSnapshot          world_;
-    std::optional<scene::SkyClock>      published_clock_;
-    std::uint64_t                       scene_revision_ = 1;
-    std::uint64_t                       camera_revision_ = 1;
-    std::chrono::nanoseconds            particle_time_{};
-    bool                                particles_active_ = false;
-    bool                                cloth_active_ = false;
-    bool                                simulation_changed_ = false;
-    std::optional<physics::CharacterId> walking_character_;
-    std::set<scene::EntityId>           changed_lights_;
-    bool                                walking_advanced_ = false;
+    assets::AssetDatabase const                 database_;
+    scene::RenderExtraction const               extraction_;
+    scene::ParticleExtraction const             particle_extraction_;
+    scene::AnimationSystem                      animation_;
+    PlayerControls                              controls_;
+    LevelSimulation                             simulation_;
+    std::shared_ptr<scene::AnimationExtraction> animation_cache_;
+    scene::RenderWorldSnapshot                  world_;
+    std::optional<scene::SkyClock>              published_clock_;
+    std::uint64_t                               scene_revision_ = 1;
+    std::uint64_t                               cached_pose_updates_ = 0;
+    std::uint64_t                               camera_revision_ = 1;
+    std::chrono::nanoseconds                    particle_time_{};
+    bool                                        particles_active_ = false;
+    bool                                        cloth_active_ = false;
+    bool                                        simulation_changed_ = false;
+    std::optional<physics::CharacterId>         walking_character_;
+    std::set<scene::EntityId>                   changed_lights_;
+    bool                                        walking_advanced_ = false;
 };
 } // namespace tajs::runtime

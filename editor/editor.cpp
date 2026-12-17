@@ -339,6 +339,12 @@ private:
         auto const binding =
             native_project() ? project_.session().settings().values.descriptor_binding : scene::DescriptorBinding::Automatic;
         retain_recording_views();
+        // Hosts check readiness before recording starts. The first one can
+        // consume the only free command slot, so rotate priority on contention.
+        if (batch_.size() > 1) {
+            auto const first = batch_cursor_++ % batch_.size();
+            std::rotate(batch_.begin(), batch_.begin() + static_cast<std::ptrdiff_t>(first), batch_.end());
+        }
         recording_.submit([this, binding, frames = std::exchange(batch_, {})] {
             if (closed_)
                 return;
@@ -1071,6 +1077,7 @@ private:
         auto const& viewport_frame = level_runtime().completed_frame;
         auto&       tree = main_window().workspace.semantic_tree();
         state.diagnostics = {
+            {"viewport_simulating", viewport.simulating()},
             {"viewport_cached_poses", viewport.cached_pose_updates()},
             {"viewport_sections", viewport.world().sections.size()},
             {"viewport_animation_layout", viewport.world().animation_layout != nullptr},
@@ -1302,7 +1309,9 @@ private:
         if (!work.pending) {
             ++level_runtime().cadence_epoch;
         }
-        host.workspace.set_pipeline_status(wide(work.pipelines.detail), work.pipelines.state == PipelinePreparation::State::Failed);
+        host.workspace.set_simulating(level_runtime().viewport.simulating());
+        host.workspace.set_pipeline_status(wide(work.pipelines.detail), work.pipelines.state == PipelinePreparation::State::Failed,
+                                           graphics_.diagnostics_status().gpu_validation);
         host.dirty |= host.workspace.consume_present_dirty();
     }
 
@@ -4729,6 +4738,15 @@ private:
             case Action::UiGallery:
                 launch_gallery_();
                 break;
+            case Action::ToggleSimulation: {
+                if (!active_level_id())
+                    throw std::invalid_argument("Open a Scene to simulate.");
+                auto& viewport = level_runtime().viewport;
+                viewport.toggle_simulation(level_document(), *project_.session().database(), level_view(),
+                                           renderer::render_extraction(project_.session().settings().values));
+                context_workspace().set_simulating(viewport.simulating());
+                break;
+            }
             case Action::PlayScene:
             case Action::PlaySceneWalking:
                 play_scene(event.action == Action::PlaySceneWalking);
@@ -5579,6 +5597,7 @@ private:
     std::vector<std::shared_ptr<LevelViewport::RenderView>>                      retained_views_;
     std::vector<std::shared_ptr<AssetDocumentPreview>>                           retained_previews_;
     std::vector<std::function<void()>>                                           batch_;
+    std::size_t                                                                  batch_cursor_ = 0;
     bool                                                                         main_presented_ = false, main_rendered_ = false;
     platform::WindowWorker                                                       recording_{"Editor render"};
 };

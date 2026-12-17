@@ -130,7 +130,8 @@ public:
                   renderer::FrameOptions frame, EditorPreferences const& preferences, bool project_open);
     void set_status(std::wstring value, assets::AssetId imported = {});
     void set_capture_pending(bool pending);
-    void set_pipeline_status(std::wstring detail, bool failed);
+    void set_simulating(bool simulating);
+    void set_pipeline_status(std::wstring detail, bool failed, bool gpu_validation);
     void set_unsaved_actions(std::size_t count);
     void set_system_load(platform::SystemLoad value);
     void set_quality_preview(std::optional<renderer::FrameAvailability> const& availability);

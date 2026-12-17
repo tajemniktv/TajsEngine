@@ -111,8 +111,7 @@ not imply that every editor command is available during a write.
 
 ### Measure viewport animation
 
-Run the same alternating camera turn with automatic playback and then with
-all players paused in the running editor. Use a fresh output directory and
+Run the same alternating camera turn with Simulate active and then stopped in the editor. Use a fresh output directory and
 an animated Scene with looping playback. The default uses the local Lab grid.
 
 ```powershell
@@ -120,12 +119,12 @@ python tools/profiling/animation_viewport.py --exe $exe --out .codex/temp/animat
 ```
 
 Pass `--scene` for another Scene or `--playing-only` for a baseline on builds
-without the UI script pause command. Keep window size, display and renderer
+that start animation playback automatically. Keep window size, display and renderer
 settings fixed. Each phase discards 20 camera steps and measures 60 by default.
 `summary.json` reports rendered Scene frames per wall second and intervals
 between flushed editor command reports. Those intervals include host scheduling,
 UI work and output delivery. See `steps.json` for per-step Scene and presentation
-counters. Pausing affects preview playback only. The second phase uses warm
+counters. Stopping discards the simulated world. The second phase uses warm
 caches, so compare matching phases across builds.
 
 ## Project storage

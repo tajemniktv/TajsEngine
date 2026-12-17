@@ -99,9 +99,10 @@ std::array const schema{
     field<&Settings::api_validation>("api_validation", "D3D12 debug layer",
                                      "Requested device-creation validation policy. Effective startup configuration is reported separately.",
                                      Group::Validation, {}, {}, true),
-    field<&Settings::gpu_validation>("gpu_validation", "GPU validation",
-                                     "Requested GPU-based validation; changes require device recreation and perturb performance.",
-                                     Group::Validation, {}, {}, true),
+    field<&Settings::gpu_validation>(
+        "gpu_validation", "GPU validation",
+        "Restart required. GPU validation can take minutes to compile shaders and consume substantial memory. Use for targeted debugging.",
+        Group::Validation, {}, {}, true),
     field<&Settings::dred_breadcrumbs>("dred_breadcrumbs", "DRED breadcrumbs", "Requested automatic device-removal breadcrumbs.",
                                        Group::Validation, {}, {}, true),
     field<&Settings::dred_page_faults>("dred_page_faults", "DRED page faults", "Requested device-removal page-fault tracking.",

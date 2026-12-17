@@ -352,7 +352,9 @@ struct Workspace::State {
     void show_navigation_exclusions();
     std::wstring                                          pipeline_status;
     bool                                                  capture_pending = false;
+    bool                                                  simulating = false;
     bool                                                  pipeline_failed = false;
+    bool                                                  pipeline_validation = false;
     platform::SystemLoad                                  system_load;
     renderer::FrameOptions                                frame;
     scene::EntityId                                       active_camera_entity = 0, active_environment_entity = 0;

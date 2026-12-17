@@ -4,6 +4,7 @@
 #include "editor/scene_tools.h"
 #include "engine/renderer/frame/renderer.h"
 #include "engine/scene/animation.h"
+#include "engine/runtime/play_session.h"
 
 #include <atomic>
 
@@ -42,24 +43,34 @@ public:
                     renderer::Output output);
     void tick_animation(scene::SceneDocument const& document, assets::AssetDatabase const& database, SceneDocumentViewState const& view,
                         float elapsed);
+    void toggle_simulation(scene::SceneDocument const& document, assets::AssetDatabase const& database, SceneDocumentViewState const& view,
+                           scene::RenderExtraction extraction);
+    [[nodiscard]] bool simulating() const { return simulation_ != nullptr; }
     void animation_play(scene::EntityId player, bool playing);
     void animation_seek(scene::EntityId player, float seconds);
     void animation_clip(scene::EntityId player, std::uint32_t clip);
-    [[nodiscard]] std::uint64_t cached_pose_updates() const { return cached_pose_updates_; }
-    [[nodiscard]] std::vector<scene::AnimationPlayback> animation_playback() const { return animation_.playback(); }
+    [[nodiscard]] std::uint64_t cached_pose_updates() const {
+        return simulation_ ? simulation_->cached_pose_updates() : cached_pose_updates_;
+    }
+    [[nodiscard]] std::vector<scene::AnimationPlayback> animation_playback() const {
+        return simulation_ ? simulation_->animation_playback() : animation_.playback();
+    }
     [[nodiscard]] scene::SkyClock const* displayed_sky_clock(scene::EntityId entity) const;
     [[nodiscard]] bool sky_clock_finished() const;
     [[nodiscard]] std::optional<scene::SkyClock> edit_preview_clock(scene::SceneDocument const& document) const;
 
-    void invalidate_publication() { publication_pending_ = true; }
+    void invalidate_publication() {
+        simulation_.reset();
+        publication_pending_ = true;
+    }
     [[nodiscard]] bool publication_pending() const { return publication_pending_; }
     void publication_failed() { failed_ = true; }
     [[nodiscard]] bool failed() const { return failed_; }
     [[nodiscard]] bool available() const { return renderer_ != nullptr; }
     [[nodiscard]] renderer::FrameOptions const& frame() const { return frame_; }
-    [[nodiscard]] scene::RenderWorldSnapshot const& world() const { return world_; }
+    [[nodiscard]] scene::RenderWorldSnapshot const& world() const { return simulation_ ? simulation_->world() : world_; }
     [[nodiscard]] scene::Camera const& display_camera(SceneDocumentViewState const& view) const {
-        return world_.camera_entity ? world_.camera : view.camera;
+        return world().camera_entity ? world().camera : view.camera;
     }
     [[nodiscard]] ViewportScene const& visibility() const { return visibility_; }
 
@@ -120,7 +131,9 @@ private:
     ViewportScene                               visibility_;
     scene::RenderWorldSnapshot                  world_;
     renderer::FrameOptions                      frame_;
-    scene::AnimationSystem                      animation_;
+    scene::AnimationSystem                      animation_{scene::AnimationSystem::Playback::Manual};
+    std::unique_ptr<runtime::PlaySession>       simulation_;
+    std::chrono::nanoseconds                    simulation_elapsed_{};
     std::shared_ptr<scene::AnimationExtraction> animation_cache_;
     std::uint64_t                               cached_pose_updates_ = 0;
     scene::EntityId                             clock_entity_ = 0;
