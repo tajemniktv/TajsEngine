@@ -257,13 +257,14 @@ TEST(EditorInputDesktop, GpuDiagnosticsGroupDisjointIntervalsAndPreserveSelectio
     detail("Face", 0, 1.125);
     detail("Light", UINT_MAX, 2.);
     detail("Face", 2, 1.875);
-    frame->geometry_intervals.push_back({renderer::Stage::Shadow, "Cascade 2", 900, 450, 900, 520});
+    frame->geometry_intervals.push_back({renderer::Stage::Shadow, "Cascade 2", 900, 450, 900, 520, 725});
     workspace.bind_diagnostics(view);
     EXPECT_TRUE(has(L"6.000 ms · 60.0%"));
     EXPECT_FALSE(has(L"p50 1.000 · max 4.000 ms · n=2"));
     EXPECT_TRUE(has(L"1.125 ms"));
     EXPECT_TRUE(has(L"900 triangles · 450 VS invocations"));
     EXPECT_TRUE(has(L"900 in · 520 out"));
+    EXPECT_TRUE(has(L"725 invocations"));
     EXPECT_TRUE(has(L"1.875 ms"));
     ASSERT_TRUE(workspace.semantic_tree().perform("diagnostics.toggle.detail.shadow.5:Light:0", ui::Action::Activate));
     EXPECT_FALSE(has(L"1.125 ms"));

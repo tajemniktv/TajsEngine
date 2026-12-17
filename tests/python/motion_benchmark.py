@@ -84,11 +84,12 @@ class MotionBenchmarkTests(unittest.TestCase):
         for i in (0, 2):
             self.captures[i]["route_sample"]["geometry_intervals"] = [
                 {"stage": "shadow", "label": "Cascade 1", "primitives": 100 + i,
-                 "vertex_invocations": 50, "clip_input": 100, "clip_output": 0}]
+                 "vertex_invocations": 50, "clip_input": 100, "clip_output": 0, "pixel_invocations": 36 + i}]
         interval, = summarize(self.captures, self.poses, 1, "hard")["geometry_intervals"]
         self.assertEqual(interval["primitives"]["count"], 1)
         self.assertEqual(interval["primitives"]["p50"], 102)
         self.assertEqual(interval["clip_output"]["p50"], 0)
+        self.assertEqual(interval["pixel_invocations"]["p50"], 38)
 
     def test_visibility_traffic_separates_patches_and_reuse(self):
         self.captures[0]["route_sample"]["visibility_upload"].update(meshes=8, header_bytes=192, payload_bytes=4096)

@@ -4,7 +4,7 @@
 #include "engine/renderer/diagnostics/completed_frame.h"
 
 namespace tajs::renderer {
-// One interval per dirty projection plus primary and recovery depth.
+// One interval per dirty projection plus primary depth, recovery depth and ordered layers.
 // The recording callback owns the heap and readback through retirement.
 struct GeometryQueries {
     graphics::PipelineStatistics  queries;
@@ -22,6 +22,7 @@ struct GeometryQueries {
             interval.vertex_invocations = data[i].VSInvocations;
             interval.clip_input = data[i].CInvocations;
             interval.clip_output = data[i].CPrimitives;
+            interval.pixel_invocations = data[i].PSInvocations;
         }
         frame.geometry_intervals = std::move(intervals);
     }

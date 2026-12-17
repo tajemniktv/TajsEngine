@@ -492,6 +492,8 @@ void gpu_intervals(Readouts& rows, DiagnosticsView const& state, renderer::Compl
                         std::format(L"{} {} · {} VS invocations", interval.primitives, shadow ? L"triangles" : L"primitives",
                                     interval.vertex_invocations));
                     rows.back().indent = 2;
+                    row(rows, L"Pixel shader", std::format(L"{} invocations", interval.pixel_invocations));
+                    rows.back().indent = 3;
                     row(rows, L"Clipper", std::format(L"{} in · {} out", interval.clip_input, interval.clip_output));
                     rows.back().indent = 3;
                 }

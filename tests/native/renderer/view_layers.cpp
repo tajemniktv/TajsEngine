@@ -1,4 +1,5 @@
 #include "tests/support/graphics.h"
+#include "engine/graphics/diagnostics/options.h"
 #include "tests/support/render_fixture.h"
 
 #include <array>
@@ -367,6 +368,38 @@ void verify_fogged_transmission(renderer::Renderer& renderer) {
     require_color(renderer, {0, 0, 0}, "A covered layer cannot leak the opaque scene when transmission and emission are disabled.");
 }
 } // namespace
+
+TEST(RendererViewLayersGpu, LayerQueriesRequireInstrumentation) {
+    struct RestoreOptions {
+        graphics::GraphicsDiagnosticsOptions saved = graphics::graphics_diagnostics_options();
+        ~RestoreOptions() { graphics::configure_graphics_diagnostics(saved); }
+    } restore;
+    graphics::Device   device(test::validation());
+    renderer::Renderer viewer(device, test::shader_assets());
+    viewer.resize(width, height);
+    auto world = test::world();
+    world.camera.position = {0, 0, -6};
+    auto const mesh = quad();
+    world.sections = {layer(1, mesh, 0, {1, 0, 0}, 1, false), layer(2, mesh, -1, {0, 0, 1}, .5F, true)};
+    test::publish(viewer, world, false);
+    for (bool enabled : {false, true, false}) {
+        auto options = restore.saved;
+        options.submission_counters = enabled;
+        graphics::configure_graphics_diagnostics(options);
+        viewer.draw(world.camera, renderer::FrameOptions{});
+        auto const frame = viewer.latest_completed_frame();
+        ASSERT_TRUE(frame);
+        auto const& intervals = frame->geometry_intervals;
+        auto const  it = std::ranges::find(intervals, renderer::Stage::ViewLayers, &renderer::GeometryInterval::stage);
+        ASSERT_EQ(it != intervals.end(), enabled);
+        if (enabled) {
+            EXPECT_EQ(it->primitives, 2U);
+            EXPECT_GT(it->pixel_invocations, 0U);
+        }
+        require_color(viewer, {.5F, 0, .5F}, "Counter collection changed layer composition.");
+    }
+    device.wait_idle();
+}
 
 TEST(RendererViewLayersGpu, Contracts) {
     auto               validation = tajs::test::validation();

@@ -1433,8 +1433,9 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
     // no references to a subsequently republished scene or reused slot.
     using Copies = std::array<std::pair<Stage, SubmissionReadback>, 3>;
     auto copies = collection.submission_counters ? std::make_shared<Copies>() : nullptr;
-    auto geometry =
-        copies && (dirty || plan.executes(Stage::DepthPrepass)) ? std::make_shared<GeometryQueries>(graphics_, dirty + 2U) : nullptr;
+    auto geometry = copies && (dirty || plan.executes(Stage::DepthPrepass) || plan.executes(Stage::ViewLayers))
+                        ? std::make_shared<GeometryQueries>(graphics_, dirty + 2U + unsigned(plan.executes(Stage::ViewLayers)))
+                        : nullptr;
     graphics_.observe_recording([recorded, details, geometry, timestamps = slot.timestamps, counters, receiver, copies,
                                  destination = diagnostic_state_, interrupted = interrupted_](auto const& submission) {
         if (!submission.complete() || submission.error != graphics::SubmissionError::None)
@@ -1680,6 +1681,7 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
         compose_radiance(list, plan);
     }
     if (begin_stage(Stage::ViewLayers)) {
+        GeometryQueryScope query(geometry.get(), list, Stage::ViewLayers, [] { return "Ordered layers"; });
         draw_view_layers(list, options, camera_view, view_projection);
     }
     if (begin_stage(Stage::Reconstruction)) {
