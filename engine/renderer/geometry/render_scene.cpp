@@ -16,6 +16,7 @@
 #include "engine/scene/document.h"
 
 #include <algorithm>
+#include <unordered_set>
 #include <bit>
 #include <cmath>
 #include <limits>
@@ -48,7 +49,7 @@ std::array<graphics::StaticBufferUpload, 2U> mesh_uploads(std::span<Vertex const
 }
 
 bool same_mesh(SceneInstance const& left, SceneInstance const& right) {
-    return left.mesh == right.mesh && left.mesh_clusters == right.mesh_clusters;
+    return left.shadow_only == right.shadow_only && left.mesh == right.mesh && left.mesh_clusters == right.mesh_clusters;
 }
 
 bool continuous_pose(std::shared_ptr<assets::MeshAsset const> const& previous, std::shared_ptr<assets::MeshAsset const> const& current) {
@@ -71,6 +72,9 @@ std::uint32_t sidedness(SceneInstance const& instance) {
     return instance.authored_outward_normals ? 2U : (instance.material.double_sided ? 1U : 0U);
 }
 
+// Bit zero enables shadow projections. Bit one excludes camera projections.
+unsigned projection_flags(SceneInstance const& row) { return (row.casts_shadows ? 1U : 0U) | (row.shadow_only ? 2U : 0U); }
+
 void visibility_commands(std::span<SceneInstance const> sections, std::span<CullingBatch> batches, std::vector<CullingBounds>& bounds,
                          std::vector<CullingCommand>& commands) {
     // Reserve room for one full-mesh draw per remaining batch. If a heavily
@@ -91,7 +95,7 @@ void visibility_commands(std::span<SceneInstance const> sections, std::span<Cull
             batch.index_count = terminal_indices(clustered.get(), batch.index_count);
             commands.push_back({static_cast<unsigned>(bounds.size()), batch.count, batch.index_count, batch.first, 0U});
             for (auto const& row : rows) {
-                bounds.push_back({row.bounds.min, row.bounds.max, row.casts_shadows ? 1U : 0U});
+                bounds.push_back({row.bounds.min, row.bounds.max, projection_flags(row)});
             }
             continue;
         }
@@ -115,7 +119,7 @@ void visibility_commands(std::span<SceneInstance const> sections, std::span<Cull
             local_box.max = cluster.max;
             for (auto const& row : rows) {
                 auto const box = scene::mesh_bounds(local_box, XMLoadFloat4x4(&row.transform));
-                bounds.push_back({box.min, box.max, row.casts_shadows ? 1U : 0U});
+                bounds.push_back({box.min, box.max, projection_flags(row)});
             }
         }
         if (end != batch.index_count) {
@@ -403,8 +407,13 @@ void RenderScene::prepare_visibility(ID3D12GraphicsCommandList& list) {
     }
     std::vector<std::shared_ptr<assets::MeshAsset const>> sources;
     sources.reserve(meshes_.size());
+    std::unordered_set<assets::MeshAsset const*> camera_meshes;
+    for (auto const& row : instances_) {
+        if (!row.shadow_only)
+            camera_meshes.insert(row.mesh.get());
+    }
     for (auto const& [source, mesh] : meshes_) {
-        if (source->topology == assets::MeshTopology::Triangles)
+        if (source->topology == assets::MeshTopology::Triangles && (particles_ || camera_meshes.contains(source)))
             sources.push_back(mesh->source);
     }
     if (sources.empty()) {
@@ -884,10 +893,12 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     // Replacing a resource for the same source can change its suballocation
     // without changing the authored geometry or invalidating temporal data.
     bool const bindings_changed = new_meshes != meshes_;
-    bool const visibility_sources_changed = visibility_geometry_ && bindings_changed &&
-                                            (new_meshes.size() != meshes_.size() || std::ranges::any_of(meshes_, [&](auto const& item) {
-                                                 return !new_meshes.contains(item.first);
-                                             }));
+    bool const roles_changed = !std::ranges::equal(instances_, sections, {}, &SceneInstance::shadow_only, &SceneInstance::shadow_only);
+    bool const visibility_sources_changed =
+        visibility_geometry_ &&
+        (roles_changed || (bindings_changed && (new_meshes.size() != meshes_.size() || std::ranges::any_of(meshes_, [&](auto const& item) {
+                                                    return !new_meshes.contains(item.first);
+                                                }))));
     stats.mesh_uploads = static_cast<unsigned>(new_mesh_sources.size());
     stats.meshes_in_use = static_cast<unsigned>(new_meshes.size());
     auto changes = scene::compare_world_sections(instances_, sections);
@@ -939,7 +950,8 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     // Residency and projected error policy can change without replacing vertex/index storage.
     bool const selection_changed =
         !std::ranges::equal(instances_, sections, {}, &SceneInstance::mesh_clusters, &SceneInstance::mesh_clusters);
-    bool const batches_changed = geometry_changed || layer_flags_changed || caster_flags_changed || bindings_changed || selection_changed;
+    bool const batches_changed =
+        roles_changed || geometry_changed || layer_flags_changed || caster_flags_changed || bindings_changed || selection_changed;
     std::vector<CullingBounds>  culling_bounds;
     std::vector<CullingCommand> commands;
     std::vector<CullingBatch>   batches;
@@ -1529,7 +1541,7 @@ void RenderScene::draw_shadows(ID3D12GraphicsCommandList& list, unsigned view) c
     if (view < culling_.shadow_count())
         draw_batches(list, batches_, {.indirect = true, .shadow = true, .view = view});
     else
-        draw_batches(list, shadow_batches_, {});
+        draw_batches(list, shadow_batches_, {.shadow = true});
 }
 
 void RenderScene::draw_batches(ID3D12GraphicsCommandList& list, std::span<CullingBatch const> const batches, DrawVisibility visibility,
@@ -1548,6 +1560,8 @@ void RenderScene::draw_batches(ID3D12GraphicsCommandList& list, std::span<Cullin
         auto const& instance = instances_[batch.first];
         bool const  triangles = instance.mesh->topology == assets::MeshTopology::Triangles;
         if ((!pipelines && !triangles) || (nontriangles_only && triangles))
+            continue;
+        if (!visibility.shadow && !visibility.indirect && instance.shadow_only)
             continue;
         if (opaque_only && view_layer(instance)) {
             continue;

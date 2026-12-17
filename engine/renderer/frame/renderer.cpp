@@ -804,7 +804,8 @@ void Renderer::prepare(Camera const& camera, FrameOptions const& requested) {
                                          detail.static_mesh_lod_error_pixels,
                                          detail.mesh_page_budget_kib,
                                          uses_mesh_clusters(detail),
-                                         detail.gpu_geometry};
+                                         detail.gpu_geometry,
+                                         maps_shadows(detail.technique)};
         }
         if (selection.status.chunks == 0 && !needs_mesh_lods(detail)) {
             lod_source_.reset();

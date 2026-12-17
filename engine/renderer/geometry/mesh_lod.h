@@ -29,6 +29,8 @@ struct MeshChoice {
     std::shared_ptr<MeshPageSet const>           pages{};
     std::shared_ptr<std::vector<unsigned> const> source_triangles{};
 
+    bool source_caster = false;
+
     bool operator==(MeshChoice const&) const = default;
 };
 
@@ -53,6 +55,7 @@ struct MeshLodWindow {
     unsigned               budget_kib;
     bool                   clusters;
     bool                   gpu_geometry = false;
+    bool                   mapped_shadows = false;
 
     bool covers(scene::Camera const& next, unsigned w, unsigned h, FrameOptions const& options) const;
 };

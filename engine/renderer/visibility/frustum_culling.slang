@@ -63,7 +63,7 @@ groupshared uint visibility_bits[2];
 
 bool inside_volume(Bounds box, uint view)
 {
-    if (shadow_views != 0u && box.casts_shadows == 0u)
+    if (shadow_views != 0u ? (box.casts_shadows & 1u) == 0u : (box.casts_shadows & 2u) != 0u)
     {
         return false;
     }

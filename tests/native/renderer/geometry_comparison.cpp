@@ -416,6 +416,69 @@ TEST(RendererGeometryComparisonGpu, StreamedHierarchyViewport) {
     device.wait_idle();
 }
 
+TEST(RendererGeometryComparisonGpu, CameraPageReplacementPreservesSourceShadow) {
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    auto             world = textured_grid();
+    world.camera.position.z = -24.F;
+    world.bounds = world.sections.front().bounds;
+    auto& light = world.lights.front();
+    light.kind = scene::LightKind::Point;
+    light.entity = 40;
+    light.position = {-2, 4, -5};
+    light.properties.intensity = 120;
+    light.properties.range = 25;
+    light.properties.shadows = true;
+    for (bool indirect : {false, true}) {
+        SCOPED_TRACE(indirect);
+        Renderer gpu(device, test::shader_assets()), fresh(device, test::shader_assets());
+        gpu.resize(width, height);
+        fresh.resize(width, height);
+        FrameOptions frame;
+        frame.opaque_shading = scene::OpaqueShading::VisibilityBuffer;
+        frame.technique = Technique::Hard;
+        frame.gpu_shadow_culling = indirect;
+        frame.ambient_occlusion = false;
+        frame.paged_local_shadows = true;
+        frame.capture_guides = frame.capture_occlusion_counts = true;
+        frame.gpu_geometry = frame.mesh_cluster_culling = frame.gpu_frustum_culling = true;
+        frame.static_mesh_lod_error_pixels = .001F;
+        frame.mesh_page_budget_kib = 1;
+        gpu.set_interactive_world(world, frame);
+        gpu.draw(world.camera, frame);
+        ASSERT_TRUE(gpu.frame_plan().effective.gpu_geometry);
+        ASSERT_TRUE(gpu.frame_plan().executes(Stage::LocalShadows));
+        ASSERT_GT(gpu.local_shadow_pages().updated_pages, 0U);
+        EXPECT_EQ(gpu.mesh_lods().paging.resident, 0U);
+        frame.mesh_page_budget_kib = 16384;
+        gpu.draw(world.camera, frame);
+        ASSERT_GT(gpu.mesh_lods().paging.resident, 1U);
+        EXPECT_FALSE(gpu.frame_plan().executes(Stage::LocalShadows));
+        EXPECT_EQ(gpu.local_shadow_pages().updated_pages, 0U);
+        auto const counts = gpu.capture_culling_counts();
+        EXPECT_EQ(std::ranges::count(counts, 1U), 512);
+        auto control = frame;
+        control.gpu_geometry = control.mesh_cluster_culling = false;
+        control.mesh_page_budget_kib = 0;
+        control.static_mesh_lod_error_pixels = 0;
+        fresh.set_interactive_world(world, control);
+        fresh.draw(world.camera, control);
+        EXPECT_EQ(gpu.capture_surface_ids().pixels, fresh.capture_surface_ids().pixels);
+        EXPECT_EQ(gpu.capture_linear().pixels, fresh.capture_linear().pixels);
+        frame.mesh_page_budget_kib = 1;
+        gpu.draw(world.camera, frame);
+        EXPECT_FALSE(gpu.frame_plan().executes(Stage::LocalShadows));
+        test::set_translation(world.sections.front(), {0, 0, .5F});
+        world.bounds = world.sections.front().bounds = test::bounds(world.sections.front());
+        gpu.set_interactive_world(world, frame);
+        gpu.draw(world.camera, frame);
+        EXPECT_TRUE(gpu.frame_plan().executes(Stage::LocalShadows));
+        test::set_translation(world.sections.front(), {});
+        world.bounds = world.sections.front().bounds = test::bounds(world.sections.front());
+        device.wait_idle();
+    }
+}
+
 TEST(RendererGeometryComparisonGpu, IndexedLodClustersAndPages) {
     graphics::Device device(test::validation());
     if (!device.timestamp_frequency() || !graphics::graphics_diagnostics_options().gpu_timestamps) {

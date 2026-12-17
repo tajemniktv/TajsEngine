@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <ranges>
 
 namespace tajs::scene {
 namespace {
@@ -64,6 +65,20 @@ WorldChanges compare_world_sections(std::span<Section const> previous, std::span
             append(changes, *a, true, caster);
         if (b)
             append(changes, *b, false, caster);
+    }
+    // Camera-only pages can expand or collapse between unchanged source
+    // casters. Preserve order and multiplicity, including duplicate keys.
+    // The full geometry journal must still invalidate receiver consumers.
+    if (changes.casters && changes.membership && !previous.empty() && !current.empty()) {
+        auto const caster = std::views::filter(&Section::casts_shadows);
+        if (std::ranges::equal(previous | caster, current | caster, [&](Section const& a, Section const& b) {
+                return a.surface_key() == b.surface_key() && a.mesh == b.mesh && equal(a.transform, b.transform) &&
+                       equal(a.bounds, b.bounds) && same_shadow_surface(a, b);
+            })) {
+            changes.casters = false;
+            for (auto& footprint : std::span(changes.footprints).first(changes.count))
+                footprint.caster = false;
+        }
     }
     return changes;
 }

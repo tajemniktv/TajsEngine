@@ -9,6 +9,31 @@
 
 namespace {
 using namespace tajs;
+TEST(SceneWorldChanges, ReceiverExpansionPreservesOnlyUnchangedOrderedCasters) {
+    using namespace scene;
+    std::vector<EvaluatedStaticMeshSection> original(2);
+    original[0].id = 17;
+    original[1].id = 31;
+    auto expanded = original;
+    auto page = original.front();
+    page.casts_shadows = false;
+    expanded.insert(expanded.begin() + 1, WorldChanges::capacity + 1, page);
+    for (unsigned i = 1; i + 1 < expanded.size(); ++i)
+        expanded[i].mesh_page = i;
+    auto const changes = compare_world_sections(original, expanded);
+    EXPECT_TRUE(changes.geometry && changes.membership && changes.unknown_bounds);
+    EXPECT_FALSE(changes.casters);
+    EXPECT_FALSE(compare_world_sections(expanded, original).casters);
+    expanded.back().material.alpha_cutoff = .5F;
+    EXPECT_TRUE(compare_world_sections(original, expanded).casters);
+    expanded.back() = original.back();
+    std::swap(expanded.front(), expanded.back());
+    EXPECT_TRUE(compare_world_sections(original, expanded).casters);
+    std::swap(expanded.front(), expanded.back());
+    expanded.push_back(original.back());
+    EXPECT_TRUE(compare_world_sections(original, expanded).casters);
+}
+
 TEST(SceneWorldChanges, SparseEditExtraction) {
     using Clock = std::chrono::steady_clock;
     auto                  document = scene::create_default_scene({});

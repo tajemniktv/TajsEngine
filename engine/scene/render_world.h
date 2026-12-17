@@ -42,6 +42,10 @@ struct EvaluatedStaticMeshSection {
     unsigned                                     mesh_page = 0;
     std::shared_ptr<std::vector<unsigned> const> source_triangles{};
 
+    // A fixed source caster can accompany camera-selected pages. It has
+    // the authored page-zero identity and never participates in camera draws.
+    bool shadow_only = false;
+
     [[nodiscard]] EvaluatedSurfaceKey surface_key() const { return {id, foliage_owner, primitive, mesh_page}; }
 
     [[nodiscard]] bool fiber_surface() const {

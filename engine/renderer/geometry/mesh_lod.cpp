@@ -15,10 +15,10 @@ bool needs_mesh_lods(FrameOptions const& options) {
 
 bool MeshLodWindow::covers(scene::Camera const& next, unsigned w, unsigned h, FrameOptions const& options) const {
     // The sum of Euler deltas bounds the total rotation angle.
-    return gpu_geometry == options.gpu_geometry && width == w && height == h && needs_mesh_lods(options) &&
-           options.static_mesh_lod_error_pixels == error_pixels && options.mesh_page_budget_kib == budget_kib &&
-           uses_mesh_clusters(options) == clusters && camera.position.x == next.position.x && camera.position.y == next.position.y &&
-           camera.position.z == next.position.z && camera.near_distance_m == next.near_distance_m &&
+    return gpu_geometry == options.gpu_geometry && (!gpu_geometry || mapped_shadows == maps_shadows(options.technique)) && width == w &&
+           height == h && needs_mesh_lods(options) && options.static_mesh_lod_error_pixels == error_pixels &&
+           options.mesh_page_budget_kib == budget_kib && uses_mesh_clusters(options) == clusters && camera.position.x == next.position.x &&
+           camera.position.y == next.position.y && camera.position.z == next.position.z && camera.near_distance_m == next.near_distance_m &&
            camera.far_distance_m == next.far_distance_m && camera.projection_kind == next.projection_kind &&
            camera.vertical_fov_degrees == next.vertical_fov_degrees && camera.aspect_ratio == next.aspect_ratio &&
            camera.orthographic_width_m == next.orthographic_width_m && camera.orthographic_height_m == next.orthographic_height_m &&
@@ -46,6 +46,14 @@ MeshLodSelection MeshLodCache::select(scene::RenderWorldSnapshot const& world, s
     auto& status = result.status;
     result.choices.resize(world.sections.size());
     pages_.select(world, camera, width, height, options, result, resources_, turn_radians);
+    bool const fixed_casters = options.gpu_geometry && maps_shadows(options.technique) &&
+                               std::ranges::any_of(world.lights, [](auto const& light) { return light.properties.shadows; });
+    if (fixed_casters) {
+        for (std::size_t i = 0; i < result.choices.size(); ++i) {
+            auto& choice = result.choices[i];
+            choice.source_caster = choice.pages && world.sections[i].casts_shadows;
+        }
+    }
     scene::EvaluatedStaticMeshSection proxy;
     for (std::size_t index = 0; index < world.sections.size(); ++index) {
         auto const& section = world.sections[index];
@@ -67,6 +75,7 @@ MeshLodSelection MeshLodCache::select(scene::RenderWorldSnapshot const& world, s
         choice.source = section.mesh.get();
         choice.id = section.id;
         choice.primitive = section.primitive;
+        choice.source_caster = fixed_casters && section.casts_shadows && levels.size() > 1;
         if (levels.size() > 1 && options.static_mesh_lod_error_pixels > 0) {
             proxy.transform = section.transform;
             proxy.bounds = turn_bounds(section.bounds, camera, turn_radians);
@@ -139,12 +148,13 @@ void apply_mesh_lods(scene::RenderWorldSnapshot& world, std::span<MeshChoice con
     }
     std::size_t rows = choices.size();
     for (auto const& choice : choices) {
+        rows += choice.source_caster;
         if (choice.pages) {
             rows += choice.pages->size() - 1;
         }
     }
     std::vector<scene::EvaluatedStaticMeshSection> expanded;
-    bool const paging = std::ranges::any_of(choices, [](auto const& choice) { return choice.pages != nullptr; });
+    bool const paging = rows != choices.size() || std::ranges::any_of(choices, [](auto const& choice) { return choice.pages != nullptr; });
     if (paging) {
         expanded.reserve(rows);
     }
@@ -158,6 +168,11 @@ void apply_mesh_lods(scene::RenderWorldSnapshot& world, std::span<MeshChoice con
         }
         if (choice.source != section.mesh.get() || choice.id != section.id || choice.primitive != section.primitive) {
             throw std::invalid_argument("Mesh LOD selection belongs to a different section.");
+        }
+        if (choice.source_caster) {
+            expanded.emplace_back(section).shadow_only = true;
+            section.casts_shadows = false;
+            section.mesh_page = 1;
         }
         if (choice.pages) {
             unsigned index_in_mesh = 0;

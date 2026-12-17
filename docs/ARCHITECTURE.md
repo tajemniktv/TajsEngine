@@ -1117,7 +1117,10 @@ software ray consumers. The CPU admits complete subtrees with pinned roots.
 A funded page contains its alternative levels in one immutable allocation.
 The GPU compares projected error against the camera for each instance and
 draws a group only when its parent needs refinement and the group does not.
-Shadow draws and command overflow use the finest resident cut. The CPU
+Mapped shadows use one fixed authored caster per paged or LOD-varying casting section.
+Camera pages never cast alongside it. The source remains resident while
+maps are active, so camera refinement costs extra storage but does not
+change caster identity. Command overflow uses the finest resident cut. The CPU
 triangle estimate counts that cut, while GPU counts describe selection.
 Lens and error changes can replace selection metadata without replacing
 unchanged vertex or index buffers. Path Reference bypasses this hierarchy.

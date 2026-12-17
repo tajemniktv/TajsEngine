@@ -20,7 +20,7 @@ namespace {
 using namespace tajs;
 using test::require;
 
-std::shared_ptr<assets::MeshAsset const> grid() {
+std::shared_ptr<assets::MeshAsset const> grid(unsigned n = 32) {
     auto mesh = std::make_shared<assets::MeshAsset>();
     mesh->min = {-8, -8, 0};
     mesh->max = {8, 8, .25F};
@@ -28,7 +28,6 @@ std::shared_ptr<assets::MeshAsset const> grid() {
     mesh->tangent_texcoord = 1;
     mesh->source_mesh_name = "Two UV grid";
     mesh->source_primitive_index = 7;
-    constexpr unsigned n = 32;
     for (unsigned y = 0; y <= n; ++y) {
         for (unsigned x = 0; x <= n; ++x) {
             float const u = float(x) / n;
@@ -46,6 +45,45 @@ std::shared_ptr<assets::MeshAsset const> grid() {
         }
     }
     return mesh;
+}
+
+TEST(RendererMeshLod, WholeMeshFallbackKeepsOneCasterAcrossLodChanges) {
+    auto world = test::world();
+    world.lights.front().properties.shadows = true;
+    auto& section = world.sections.emplace_back(test::section(42));
+    section.mesh = grid(16);
+    section.bounds = test::bounds(section);
+    world.camera.position.z = -24.F;
+    renderer::FrameOptions frame;
+    frame.gpu_geometry = frame.gpu_frustum_culling = frame.mesh_cluster_culling = true;
+    frame.opaque_shading = scene::OpaqueShading::VisibilityBuffer;
+    frame.technique = renderer::Technique::Hard;
+    frame.mesh_page_budget_kib = 1024;
+    renderer::MeshLodCache cache;
+    auto                   publish = [&](float error) {
+        frame.static_mesh_lod_error_pixels = error;
+        auto selection = cache.select(world, world.camera, 640, 480, frame);
+        auto view = world;
+        renderer::apply_mesh_lods(view, selection.choices);
+        return view;
+    };
+    auto const near_view = publish(.001F);
+    auto const far_view = publish(100.F);
+    for (auto const* view : {&near_view, &far_view}) {
+        ASSERT_EQ(view->sections.size(), 2U);
+        auto const& caster = view->sections.front();
+        auto const& camera = view->sections.back();
+        EXPECT_TRUE(caster.shadow_only && caster.casts_shadows);
+        EXPECT_EQ(caster.mesh, section.mesh);
+        EXPECT_FALSE(camera.shadow_only || camera.casts_shadows);
+        EXPECT_NE(camera.surface_key(), caster.surface_key());
+    }
+    EXPECT_LT(near_view.sections.back().static_mesh_lod, far_view.sections.back().static_mesh_lod);
+    frame.technique = renderer::Technique::Off;
+    EXPECT_EQ(publish(100.F).sections.size(), 1U);
+    frame.technique = renderer::Technique::Hard;
+    section.casts_shadows = false;
+    EXPECT_EQ(publish(100.F).sections.size(), 1U);
 }
 
 TEST(RendererMeshLod, VirtualGeometryPreservesCoverageAcrossResidencyCuts) {
