@@ -1109,11 +1109,17 @@ coarse level and can refine through intermediate levels with locked seams.
 Instances share the most demanding visible request. Refinement is immediate.
 Coarsening requires 15% headroom. The threshold is the configured LOD error
 or one pixel. A budget miss can exceed that target. If a full set of coarse
-pages cannot be admitted, draw the original mesh.
+pages cannot be admitted, draw the original mesh. Pinned ranges for one
+source share a single immutable vertex and index allocation. Each draw
+holds the allocation through its last use. Refinements have independent
+allocations so eviction never requires copying the pinned ranges.
 
 **TajsGeometry GPU detail** is an opt-in indexed visibility-buffer path.
 It requires paging, cluster and frustum culling and a raster view without
 software ray consumers. The CPU admits complete subtrees with pinned roots.
+A fragmented forest averaging fewer than 1,024 source triangles per page
+keeps its original indexed mesh. This avoids expanding a small source into
+many draw rows and keeps eligibility independent of camera motion.
 The derived-data cache keys grouping and simplification by vertex attributes,
 triangle order, layout and builder version. Source vertices and asset names
 remain owned by the current asset. Cold hierarchy cooking is synchronous.

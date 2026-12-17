@@ -26,7 +26,8 @@ struct PendingMeshPage {
 namespace {
 using namespace DirectX;
 
-// Each immutable page has one VB + IB allocation. The backing guard
+// Pinned pages share one allocation per source. Independently evictable
+// refinements own individual VB + IB allocations. The backing guard
 // accounts for D3D allocation granularity independently of the payload cap.
 constexpr auto row_limit = mesh_page_row_limit;
 constexpr auto backing_limit = mesh_page_backing_limit;
@@ -142,34 +143,47 @@ std::shared_ptr<MeshPageDraw> cook_page(assets::MeshPageHierarchy const& hierarc
 void upload_pages(RenderResources& resources, std::span<PendingMeshPage const> pending, MeshLodSelection& result) {
     std::vector<graphics::StaticBufferUpload> uploads;
     uploads.reserve(pending.size());
-    std::vector<std::span<std::byte const>> index_streams;
-    index_streams.reserve(pending.size());
+    std::vector<std::span<std::byte const>> streams;
+    streams.reserve(2 * pending.size());
     auto&       stats = result.status.paging;
     std::size_t offset = 0;
-    for (auto& page : pending) {
-        auto const& mesh = *page.draw->mesh;
-        auto const  vertices = std::as_bytes(std::span(mesh.vertices));
-        auto const  indices = std::as_bytes(std::span(mesh.indices));
-        index_streams.push_back(indices);
-        uploads.push_back({.bytes = vertices,
+    for (std::size_t i = 0; i < pending.size();) {
+        auto*      buffer = pending[i].buffer.Get();
+        auto const first = streams.size();
+        do {
+            auto const& page = pending[i++];
+            auto const& mesh = *page.draw->mesh;
+            auto const  vertices = std::as_bytes(std::span(mesh.vertices));
+            auto const  indices = std::as_bytes(std::span(mesh.indices));
+            streams.push_back(vertices);
+            streams.push_back(indices);
+            auto const bytes = vertices.size() + indices.size();
+            result.uploads.push_back({page.source, page.group, page.draw->level, offset, bytes});
+            offset += bytes;
+        } while (i < pending.size() && pending[i].buffer.Get() == buffer);
+        uploads.push_back({.bytes = streams[first],
                            .final_state = D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER | D3D12_RESOURCE_STATE_INDEX_BUFFER,
                            .name = L"Indexed mesh page",
                            .subsystem = page_group,
-                           .destination = page.buffer.Get(),
-                           .additional = std::span(index_streams).last(1)});
-        auto const bytes = vertices.size() + indices.size();
-        result.uploads.push_back({page.source, page.group, page.draw->level, offset, bytes});
-        offset += bytes;
+                           .destination = buffer,
+                           .additional = std::span(streams).subspan(first + 1)});
     }
-    auto const buffers = graphics::upload_static_buffers(resources.device(), uploads);
-    for (std::size_t i = 0; i < pending.size(); ++i) {
-        auto&      draw = *pending[i].draw;
-        auto const vertex_bytes = static_cast<UINT>(draw.mesh->vertices.size() * sizeof(assets::MeshVertex));
-        draw.resource = resources.remember_mesh(draw.mesh, buffers[i], buffers[i]);
-        draw.resource->vertex_view.SizeInBytes = vertex_bytes;
-        draw.resource->previous_vertex_view = draw.resource->vertex_view;
-        draw.resource->index_view.BufferLocation += vertex_bytes;
-        draw.resource->index_view.SizeInBytes -= vertex_bytes;
+    auto const  buffers = graphics::upload_static_buffers(resources.device(), uploads);
+    std::size_t i = 0;
+    for (auto const& buffer : buffers) {
+        UINT base = 0;
+        do {
+            auto&      draw = *pending[i++].draw;
+            auto const vertex_bytes = static_cast<UINT>(draw.mesh->vertices.size() * sizeof(assets::MeshVertex));
+            auto const index_bytes = static_cast<UINT>(draw.mesh->indices.size() * sizeof(unsigned));
+            draw.resource = resources.remember_mesh(draw.mesh, buffer, buffer);
+            draw.resource->vertex_view.BufferLocation += base;
+            draw.resource->vertex_view.SizeInBytes = vertex_bytes;
+            draw.resource->previous_vertex_view = draw.resource->vertex_view;
+            draw.resource->index_view.BufferLocation += base + vertex_bytes;
+            draw.resource->index_view.SizeInBytes = index_bytes;
+            base += vertex_bytes + index_bytes;
+        } while (i < pending.size() && pending[i].buffer.Get() == buffer.Get());
     }
     stats.uploads += pending.size();
     stats.staging_bytes += offset;
@@ -217,33 +231,28 @@ void MeshPageCache::publish(Entry& entry, RenderResources& resources, bool clust
             entry.resident[i] = hierarchy.pages[i].fallback_level();
         }
     };
-    if (!count || count > (row_limit - stats.page_rows) / entry.instances) {
+    if (!count) {
+        original();
+        return;
+    }
+    if (count > (row_limit - stats.page_rows) / entry.instances) {
         fail(MeshPageFallback::RowLimit);
         original();
         return;
     }
     bool const reuse = entry.published && entry.clusters == clusters;
     bool const reproject = entry.gpu_geometry && entry.published_scale != entry.projection_scale;
-    if (!reuse) {
-        // Check the whole pinned set before creating any resources. A mesh
-        // larger than the cap must not allocate a partial set every frame.
-        std::size_t required = 0;
-        for (auto const& page : hierarchy.pages) {
-            auto const desc = graphics::buffer_description(page.bytes(page.fallback_level()), D3D12_RESOURCE_FLAG_NONE);
-            auto const bytes = device.native().GetResourceAllocationInfo(0, 1, &desc).SizeInBytes;
-            if (bytes > backing_limit - stats.committed_bytes - required) {
-                fail(MeshPageFallback::BackingLimit);
-                original();
-                return;
-            }
-            if (alive + required > 2 * backing_limit - bytes) {
-                result.retry_admission = true;
-                fail(MeshPageFallback::BackingLimit);
-                original();
-                return;
-            }
-            required += bytes;
+    // All pinned ranges share admission, lifetime and fence retirement.
+    // Charge their combined allocation exactly once, on the first range.
+    std::size_t pinned_bytes = 0;
+    for (auto const& page : hierarchy.pages) {
+        auto const bytes = page.bytes(page.fallback_level());
+        if (bytes > backing_limit - pinned_bytes) {
+            fail(MeshPageFallback::BackingLimit);
+            original();
+            return;
         }
+        pinned_bytes += bytes;
     }
     auto       remaining = device.optional_growth_limit() - std::min<std::uint64_t>(growth, device.optional_growth_limit());
     auto const initial = remaining;
@@ -251,7 +260,15 @@ void MeshPageCache::publish(Entry& entry, RenderResources& resources, bool clust
     std::size_t                  committed = 0, added = 0;
     auto const                   admit = [&](std::size_t group, std::uint8_t level,
                                              std::shared_ptr<MeshPageDraw const> const& current) -> std::shared_ptr<MeshPageDraw const> {
-        auto const desc = graphics::buffer_description(hierarchy.pages[group].bytes(level), D3D12_RESOURCE_FLAG_NONE);
+        bool const pinned_range = level == hierarchy.pages[group].fallback_level();
+        if (pinned_range && group && !current) {
+            auto page = cook_page(hierarchy, group, level, clusters, entry.gpu_geometry ? &entry.page_groups.at(group) : nullptr,
+                                  entry.projection_scale);
+            pending.push_back({page, pending.front().buffer, entry.source_order, group});
+            return page;
+        }
+        auto const desc =
+            graphics::buffer_description(pinned_range ? pinned_bytes : hierarchy.pages[group].bytes(level), D3D12_RESOURCE_FLAG_NONE);
         auto const bytes = current ? current->committed_bytes : device.native().GetResourceAllocationInfo(0, 1, &desc).SizeInBytes;
         if (bytes > backing_limit - stats.committed_bytes - committed) {
             fail(MeshPageFallback::BackingLimit);
@@ -364,6 +381,13 @@ void MeshPageCache::select(scene::RenderWorldSnapshot const& world, scene::Camer
         if (!entry.original) {
             entry.gpu_geometry = gpu;
             entry.hierarchy = gpu ? hierarchy_pages(section.mesh, entry.page_groups) : assets::build_mesh_pages(section.mesh);
+            // A forest split into many tiny roots costs one draw row per
+            // root per instance. Keep fragmented sources exact across turns.
+            if (gpu && entry.hierarchy.pages.size() > section.mesh->indices.size() / (3U * 1024U)) {
+                entry.hierarchy = {};
+                entry.hierarchy.source = section.mesh;
+                entry.page_groups.clear();
+            }
             entry.original = section.mesh;
             for (auto const& page : entry.hierarchy.pages) {
                 entry.resident.push_back(page.fallback_level());

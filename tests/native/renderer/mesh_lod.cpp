@@ -597,6 +597,42 @@ TEST(RendererMeshLodGpu, RepeatedSourceSelectsNearAndFarCutsWithoutRepublication
     device.wait_idle();
 }
 
+TEST(RendererMeshLodGpu, DisconnectedTrianglesKeepExactSourceAcrossDistances) {
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    RenderResources  resources(device);
+    MeshLodCache     cache(&resources);
+    auto             world = test::world();
+    auto             mesh = std::make_shared<assets::MeshAsset>();
+    mesh->min = {0, 0, 0};
+    mesh->max = {32, 32, 0};
+    for (unsigned i = 0; i < 1024; ++i) {
+        float const x = float(i % 32), y = float(i / 32);
+        for (auto point : {DirectX::XMFLOAT3{x, y, 0}, DirectX::XMFLOAT3{x, y + .5F, 0}, DirectX::XMFLOAT3{x + .5F, y, 0}}) {
+            assets::MeshVertex vertex{};
+            vertex.position = point;
+            mesh->indices.push_back(static_cast<unsigned>(mesh->vertices.size()));
+            mesh->vertices.push_back(vertex);
+        }
+    }
+    auto& row = world.sections.emplace_back(test::section(1));
+    row.mesh = mesh;
+    row.bounds = test::bounds(row);
+    FrameOptions frame;
+    frame.mesh_page_budget_kib = 1024;
+    frame.static_mesh_lod_error_pixels = 1.F;
+    frame.gpu_geometry = frame.gpu_frustum_culling = frame.mesh_cluster_culling = true;
+    frame.opaque_shading = scene::OpaqueShading::VisibilityBuffer;
+    for (float distance : {1.F, 400.F}) {
+        world.camera.position.z = -distance;
+        auto const selection = cache.select(world, world.camera, 640, 480, frame);
+        EXPECT_EQ(selection.choices.front().mesh, mesh);
+        EXPECT_FALSE(selection.choices.front().pages);
+        EXPECT_TRUE(selection.uploads.empty());
+        EXPECT_EQ(selection.status.rendered_triangles, 1024U);
+    }
+}
+
 TEST(RendererMeshLodGpu, DistinctSourcesShareOnePageSubmission) {
     using namespace renderer;
     graphics::Device device(test::validation());
@@ -662,6 +698,22 @@ TEST(RendererMeshLodGpu, SharedPageRangesAndAdmission) {
     ASSERT_EQ(base.page_rows, base.uploads * 2);
     ASSERT_GT(base.committed_bytes, base.staging_bytes);
     ASSERT_EQ(base.resident, 0U);
+    auto const& ranges = *pinned.choices[0].pages;
+    ASSERT_GT(ranges.size(), 1U);
+    auto const& allocation = ranges.front()->resource->vertices;
+    auto        address = allocation->GetGPUVirtualAddress();
+    for (auto const& range : ranges) {
+        auto const& resource = *range->resource;
+        EXPECT_EQ(resource.vertices.Get(), allocation.Get());
+        EXPECT_EQ(resource.indices.Get(), allocation.Get());
+        EXPECT_EQ(resource.vertex_view.BufferLocation, address);
+        EXPECT_EQ(resource.previous_vertex_view.BufferLocation, address);
+        address += range->mesh->vertices.size() * sizeof(assets::MeshVertex);
+        EXPECT_EQ(resource.index_view.BufferLocation, address);
+        EXPECT_EQ(resource.index_view.SizeInBytes, range->mesh->indices.size() * sizeof(unsigned));
+        address += resource.index_view.SizeInBytes;
+    }
+    EXPECT_EQ(address, allocation->GetGPUVirtualAddress() + base.staging_bytes);
     ASSERT_EQ(base.fallback, MeshPageFallback::DetailBudget);
     frame.mesh_page_budget_kib = 14;
     auto const  detailed = select();
