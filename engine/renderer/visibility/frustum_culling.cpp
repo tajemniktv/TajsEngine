@@ -31,18 +31,18 @@ constexpr auto compute_output_state = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
 constexpr auto indirect_state = D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT;
 
 struct CullConstants {
-    CullingVolume            volume;
-    unsigned                 regular_blocks;
-    unsigned                 frustum;
-    unsigned                 occlusion;
-    unsigned                 mip_count;
-    XMFLOAT4X4               view_projection;
-    std::array<unsigned, 2U> viewport;
-    std::array<unsigned, 2U> pyramid;
-    unsigned                 block_count;
-    unsigned                 view_bytes;
-    unsigned                 shadow_views;
-    unsigned                 identity_draws;
+    std::array<DirectX::XMFLOAT4, 6> volume;
+    unsigned                         regular_blocks;
+    unsigned                         frustum;
+    unsigned                         occlusion;
+    unsigned                         mip_count;
+    XMFLOAT4X4                       view_projection;
+    std::array<unsigned, 2U>         viewport;
+    std::array<unsigned, 2U>         pyramid;
+    unsigned                         block_count;
+    unsigned                         view_bytes;
+    unsigned                         shadow_views;
+    unsigned                         identity_draws;
 };
 
 constexpr unsigned constant_count = sizeof(CullConstants) / sizeof(unsigned);
@@ -273,7 +273,7 @@ void FrustumCulling::dispatch(ID3D12GraphicsCommandList& list, XMFLOAT4X4 const&
     auto&      recorded = shadows ? shadow_recorded_ : recorded_;
     Device::transition(list, *output.Get(), recorded ? indirect_state : D3D12_RESOURCE_STATE_COMMON, compute_output_state);
 
-    CullConstants const   frame{.volume = culling_volume(view_projection),
+    CullConstants const   frame{.volume = culling_volume(view_projection).planes,
                                 .regular_blocks = layout_.regular_blocks,
                                 .frustum = shadows || options.gpu_frustum_culling ? 1U : 0U,
                                 .occlusion = depth ? 1U : 0U,

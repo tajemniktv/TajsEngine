@@ -24,6 +24,8 @@ struct MeshCluster {
     // Resident hierarchy trial. Ordinary clusters are independent exact leaves.
     unsigned parent = ~0U;
     float    refine_below_w = 0.F;
+    // Only complete alternatives with independent caster ownership qualify.
+    float shadow_error_m = 0.F;
 };
 
 struct ClusteredMesh {

@@ -639,6 +639,78 @@ TEST(RendererMeshLodGpu, RepeatedSourceSelectsNearAndFarCutsWithoutRepublication
     device.wait_idle();
 }
 
+TEST(RendererMeshLod, DirectionalErrorUsesActualTexelFootprint) {
+    DirectX::XMFLOAT4X4 matrix{};
+    DirectX::XMStoreFloat4x4(&matrix, DirectX::XMMatrixOrthographicLH(64.F, 32.F, .1F, 200.F));
+    for (float error : {.5F, 1.F, 2.F}) {
+        auto const view = renderer::directional_volume(matrix, 1024, error);
+        EXPECT_FLOAT_EQ(view.shadow_tolerance_m, error * 32.F / 1024.F);
+    }
+    EXPECT_EQ(renderer::directional_volume(matrix, 0).shadow_tolerance_m, 0.F);
+    DirectX::XMStoreFloat4x4(&matrix, DirectX::XMMatrixPerspectiveFovLH(1.F, 1.F, .1F, 200.F));
+    EXPECT_EQ(renderer::directional_volume(matrix, 1024).shadow_tolerance_m, 0.F);
+}
+
+TEST(RendererMeshLodGpu, CameraAndDirectionalShadowSelectIndependentRanges) {
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    auto             resources = std::make_shared<RenderResources>(device);
+    for (bool wave : {false, true}) {
+        Renderer viewer(device, test::shader_assets(), resources);
+        viewer.resize(320, 240);
+        auto world = test::world();
+        world.camera.position = {0, 0, -6};
+        world.lights.front().properties.shadows = true;
+        auto&          row = world.sections.emplace_back(test::section(1));
+        auto           mesh = std::make_shared<assets::MeshAsset>(*row.mesh);
+        unsigned const count = static_cast<unsigned>(mesh->indices.size());
+        mesh->indices.insert(mesh->indices.end(), row.mesh->indices.begin(), row.mesh->indices.end());
+        auto draws = std::make_shared<assets::ClusteredMesh>();
+        draws->mesh = mesh;
+        draws->clusters = {{mesh->min, mesh->max, 0, count, 0, 1}, {mesh->min, mesh->max, count, count}};
+        // Identical triangles isolate selection and let the test compare
+        // coverage while independently controlling both error domains.
+        draws->clusters.back().refine_below_w = 10.F;
+        draws->clusters.back().shadow_error_m = .00001F;
+        row.mesh = mesh;
+        row.mesh_clusters = draws;
+        FrameOptions frame;
+        frame.technique = Technique::Hard;
+        frame.ambient_occlusion = false;
+        frame.gpu_frustum_culling = frame.gpu_shadow_culling = true;
+        frame.wave_culling = wave;
+        frame.opaque_shading = scene::OpaqueShading::VisibilityBuffer;
+        test::publish(viewer, world, false);
+        viewer.draw(world.camera, frame);
+        EXPECT_EQ(viewer.capture_culling_counts(), (std::vector<unsigned>{1, 0}));
+        auto const shadows = viewer.capture_shadow_culling_counts();
+        ASSERT_FALSE(shadows.empty());
+        EXPECT_EQ(shadows.front(), (std::vector<unsigned>{0, 1}));
+        world.camera.position.z = -20.F;
+        viewer.draw(world.camera, frame);
+        EXPECT_EQ(viewer.capture_culling_counts(), (std::vector<unsigned>{0, 1}));
+        EXPECT_LT(viewer.frame_plan().dirty_shadow_views, shadows.size());
+
+        // Cover both mask words, a partial group, a hole, and a switch
+        // inside a run. Every visible instance must keep its original ID.
+        auto prototype = world.sections.front();
+        world.sections.clear();
+        world.camera.position.z = -6.F;
+        for (unsigned i = 0; i < 131; ++i) {
+            auto& copy = world.sections.emplace_back(prototype);
+            copy.id = i + 1;
+            test::set_translation(copy, {i == 32 ? 10000.F : 0.F, 0.F, (i >= 44 && i < 127) ? 12.F : 0.F});
+        }
+        test::publish(viewer, world, false);
+        viewer.draw(world.camera, frame);
+        EXPECT_EQ(viewer.capture_culling_counts(), (std::vector<unsigned>{47, 83}));
+        auto const ids = viewer.capture_surface_ids().pixels;
+        frame.gpu_frustum_culling = false;
+        viewer.draw(world.camera, frame);
+        EXPECT_EQ(viewer.capture_surface_ids().pixels, ids);
+    }
+}
+
 TEST(RendererMeshLodGpu, DisconnectedTrianglesKeepExactSourceAcrossDistances) {
     using namespace renderer;
     graphics::Device device(test::validation());

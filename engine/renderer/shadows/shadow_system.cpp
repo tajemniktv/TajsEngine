@@ -270,7 +270,7 @@ std::span<CullingVolume const> ShadowSystem::prepare_updates(bool directional, b
     local_updates_.clear();
     if (directional) {
         if (!directional_ready_)
-            volumes_.push_back(culling_volume(light_view_projection_));
+            volumes_.push_back(directional_volume(light_view_projection_, shadow_size));
         cascades_.append_dirty_views(volumes_);
     }
     auto const owners = local ? std::span<LocalShadowOwner const>(local_owners_) : std::span<LocalShadowOwner const>{};

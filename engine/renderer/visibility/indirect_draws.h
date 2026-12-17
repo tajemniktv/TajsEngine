@@ -14,6 +14,7 @@ struct CullingBounds {
     DirectX::XMFLOAT3 min;
     DirectX::XMFLOAT3 max;
     unsigned          casts_shadows;
+    float             shadow_error_m = 0.F;
 };
 
 // A batch keeps mesh / pipeline bindings fixed. Both camera and shadow
@@ -64,8 +65,10 @@ struct IdentityDraw {
 
 struct CullingVolume {
     std::array<DirectX::XMFLOAT4, 6U> planes;
+    float                             shadow_tolerance_m = 0.F;
 };
 
+CullingVolume directional_volume(DirectX::XMFLOAT4X4 const& matrix, unsigned extent, float error_texels = .5F);
 CullingVolume culling_volume(DirectX::XMFLOAT4X4 const& matrix, float left = -1.F, float right = 1.F, float bottom = -1.F, float top = 1.F);
 
 // Each view has command and rejection counts per block, followed by space

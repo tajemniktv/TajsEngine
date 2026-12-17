@@ -32,7 +32,7 @@ struct Parameters {
     unsigned          previous;
 };
 static_assert(sizeof(Parameters) == 96 && offsetof(Parameters, minimum) == 64 && offsetof(Parameters, previous) == 92);
-static_assert(sizeof(CullingBounds) == 28 && offsetof(CullingBounds, casts_shadows) == 24);
+static_assert(sizeof(CullingBounds) == 32 && offsetof(CullingBounds, casts_shadows) == 24);
 static_assert(offsetof(InstanceData, normal_axes) == 36 && offsetof(InstanceData, origin) == 72 &&
               offsetof(InstanceData, color_opacity) == 88 && sizeof(InstanceData) % 4 == 0);
 static_assert(sizeof(GpuSurfaceInstance) == 80 && offsetof(GpuSurfaceInstance, geometry_offset) == 76);

@@ -7,6 +7,7 @@ struct Bounds
     float3 minimum;
     float3 maximum;
     uint casts_shadows;
+    float shadow_error_m;
 };
 
 struct Command
@@ -34,6 +35,7 @@ struct Block
 struct Volume
 {
     float4 planes[6];
+    float shadow_tolerance_m;
 };
 
 cbuffer Cull : register(b0)
@@ -210,13 +212,16 @@ void emit_draw(uint base, uint offset, uint indices, uint instances, Command fir
 // Use current frustum planes even when the depth pyramid uses the previous view.
 // Parent boxes contain descendants and thresholds increase up the tree, so
 // testing the immediate parent is sufficient for an all-resident cut.
-bool refines(Command cmd, uint instance)
+bool refines(Command cmd, uint instance, uint view)
 {
     if (cmd.refine_below_w == 0.0)
         return false;
-    if (shadow_views != 0u)
-        return true;
     const Bounds box = bounds[cmd.first + instance];
+    if (shadow_views != 0u)
+    {
+        const float tolerance = light_volumes[view].shadow_tolerance_m;
+        return !(box.shadow_error_m > 0.0 && box.shadow_error_m <= tolerance);
+    }
     const float4 w = (planes[0] + planes[1]) * 0.5;
     const float3 nearest = lerp(box.maximum, box.minimum, step(float3(0.0), w.xyz));
     // Camera clip Z is the D3D near half-space, including orthographic
@@ -228,13 +233,13 @@ bool refines(Command cmd, uint instance)
             dot(w, float4(nearest, 1.0)) < cmd.refine_below_w;
 }
 
-bool selected_group(Command cmd, uint instance)
+bool selected_group(Command cmd, uint instance, uint view)
 {
-    if (refines(cmd, instance))
+    if (refines(cmd, instance, view))
         return false;
     if (cmd.parent == 0xffffffffu)
         return true;
-    return refines(commands[cmd.parent], instance);
+    return refines(commands[cmd.parent], instance, view);
 }
 
 bool visible(Bounds box, uint view)
@@ -290,6 +295,44 @@ void CullInstances(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
         }
         return;
     }
+    // A leaf and its sole replacement are mutually exclusive. Process one
+    // placement per lane and merge adjacent winners of the same range.
+    // Keep alternating winners and holes in original source order.
+    if (block.command_count == 2u && commands[block.first_command].parent == block.first_command + 1u)
+    {
+        const Command exact = commands[block.first_command];
+        const Command coarse = commands[block.first_command + 1u];
+        for (uint chunk = 0u; chunk < block.row_count / 2u; chunk += 64u)
+        {
+            const uint instance = block.first_row / 2u + chunk + lane;
+            bool fine = false;
+            bool pass = false;
+            if (chunk + lane < block.row_count / 2u)
+            {
+                fine = refines(coarse, instance, group.y);
+                pass = visible(bounds[(fine ? exact.first : coarse.first) + instance], group.y);
+            }
+            const uint2 a = group_mask(pass && fine, lane);
+            const uint2 b = group_mask(pass && !fine, lane);
+            const uint2 prior_a = uint2(a.x << 1u, (a.y << 1u) | (a.x >> 31u));
+            const uint2 prior_b = uint2(b.x << 1u, (b.y << 1u) | (b.x >> 31u));
+            const uint2 starts = (a & ~prior_a) | (b & ~prior_b);
+            if ((starts[lane / 32u] & (1u << (lane % 32u))) != 0u)
+            {
+                const Command cmd = commands[block.first_command + uint(!fine)];
+                emit_draw(base, block.first_argument + draws + prefix(starts, lane), cmd.index_count,
+                        run_length(fine ? a : b, lane), cmd, cmd.source_first + instance);
+            }
+            draws += countbits(starts.x) + countbits(starts.y);
+            accepted += countbits(a.x | b.x) + countbits(a.y | b.y);
+        }
+        if (lane == 0u)
+        {
+            draw_arguments.Store(base + work * 4u, draws);
+            draw_arguments.Store(base + (block_count + work) * 4u, block.row_count - accepted);
+        }
+        return;
+    }
     uint dense_instances = 0u;
     for (uint chunk = 0u; chunk < block.row_count; chunk += 64u)
     {
@@ -300,7 +343,7 @@ void CullInstances(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
         bool pass = false;
         if (chunk + lane < block.row_count)
         {
-            pass = selected_group(first, instance) && visible(bounds[first.first + instance], group.y);
+            pass = selected_group(first, instance, group.y) && visible(bounds[first.first + instance], group.y);
         }
         const uint2 bits = group_mask(pass, lane);
         accepted += countbits(bits.x) + countbits(bits.y);

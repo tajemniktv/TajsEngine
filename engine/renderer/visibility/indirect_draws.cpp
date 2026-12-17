@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
+#include <cmath>
 #include <limits>
 #include <stdexcept>
 #include <utility>
@@ -15,10 +16,10 @@ static_assert(sizeof(Argument) == 20U);
 static_assert(sizeof(IdentityDraw) == 24U && offsetof(IdentityDraw, arguments) == 4U);
 
 constexpr unsigned draw_stride(bool identity) { return identity ? sizeof(IdentityDraw) : sizeof(Argument); }
-static_assert(sizeof(CullingBounds) == 28U && offsetof(CullingBounds, casts_shadows) == 24U);
+static_assert(sizeof(CullingBounds) == 32U && offsetof(CullingBounds, casts_shadows) == 24U);
 static_assert(sizeof(CullingBlock) == 20U && offsetof(CullingBlock, first_argument) == 16U);
 static_assert(sizeof(CullingCommand) == 36U && offsetof(CullingCommand, first_index) == 16U);
-static_assert(sizeof(CullingVolume) == 96U);
+static_assert(sizeof(CullingVolume) == 100U);
 
 template <typename T> T read(std::span<std::byte const> data, std::size_t offset) {
     T value;
@@ -35,6 +36,18 @@ CullingVolume culling_volume(DirectX::XMFLOAT4X4 const& m, float left, float rig
                        XMFLOAT4{m._12 - bottom * m._14, m._22 - bottom * m._24, m._32 - bottom * m._34, m._42 - bottom * m._44},
                        XMFLOAT4{top * m._14 - m._12, top * m._24 - m._22, top * m._34 - m._32, top * m._44 - m._42},
                        XMFLOAT4{m._13, m._23, m._33, m._43}, XMFLOAT4{m._14 - m._13, m._24 - m._23, m._34 - m._33, m._44 - m._43}}};
+}
+
+CullingVolume directional_volume(DirectX::XMFLOAT4X4 const& m, unsigned extent, float error_texels) {
+    auto volume = culling_volume(m);
+    // Directional maps use an orthographic projection and orthogonal light axes.
+    // A missing or perspective projection always selects the exact caster.
+    if (!extent || !(error_texels > 0) || !std::isfinite(error_texels) || m._14 || m._24 || m._34 || m._44 != 1.F)
+        return volume;
+    float const scale = std::max(std::hypot(m._11, m._21, m._31), std::hypot(m._12, m._22, m._32));
+    if (scale > 0.F && std::isfinite(scale))
+        volume.shadow_tolerance_m = 2.F * error_texels / (float(extent) * scale);
+    return volume;
 }
 
 IndirectDrawLayout IndirectDrawLayout::prepare(std::span<CullingBatch> batches, std::vector<CullingCommand> commands,
@@ -167,13 +180,15 @@ std::vector<unsigned> IndirectDrawLayout::counts(std::span<std::byte const> data
                 next = offset + 1;
                 continue;
             }
+            bool const pair = block.command_count == 2 && ranges.front().parent == block.first_command + 1;
             auto const local = draw.StartIndexLocation - ranges.front().index_base;
             if (identity && read<unsigned>(data, address) != local / 3U)
                 throw std::runtime_error("Indirect visibility draw lost its first primitive.");
             auto const start = std::ranges::lower_bound(ranges, local, {}, &CullingCommand::first_index);
             if (start == ranges.end() || local != start->first_index || draw.BaseVertexLocation != start->vertex_base ||
                 draw.StartInstanceLocation < start->source_first || !draw.InstanceCount || !draw.IndexCountPerInstance ||
-                (block.command_count != 1 && draw.InstanceCount != 1)) {
+                (block.command_count != 1 && !pair && draw.InstanceCount != 1) ||
+                (pair && draw.IndexCountPerInstance != start->index_count)) {
                 throw std::runtime_error("Indirect draw does not match a source range.");
             }
             auto const instance = draw.StartInstanceLocation - start->source_first;
@@ -190,10 +205,11 @@ std::vector<unsigned> IndirectDrawLayout::counts(std::span<std::byte const> data
                 }
                 ++last;
             }
-            auto const row = instance * block.command_count + first;
-            if (remaining || row < next || row + (last - first) * draw.InstanceCount > block.first_row + block.row_count)
+            auto const row = instance * block.command_count + (pair ? 0U : first);
+            auto const consumed = (pair ? 2U : last - first) * draw.InstanceCount;
+            if (remaining || row < next || row + consumed > block.first_row + block.row_count)
                 throw std::runtime_error("Indirect draws overlap, are out of order or exceed their block.");
-            next = row + (last - first) * draw.InstanceCount;
+            next = row + consumed;
         }
     }
     return result;

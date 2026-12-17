@@ -1142,8 +1142,12 @@ Repeated opaque placements are grouped in first-seen mesh order before
 publication. When placement counts exceed the page row limit but unique
 geometry fits, the renderer can retain the original index range and one
 coarse forest cut per mesh. Each placement chooses a range at draw time.
-The source range owns shadows and overflow. The page budget limits extra
-indices. Unfunded sources stay exact. Camera motion can reuse this
+Each directional map, cascade and page may choose the resident coarse
+range when its transformed error fits half a texel of that projection.
+Camera thresholds never select the shadow range. Local projections and
+overflow use the exact source. Adjacent instances selecting the same range
+can share an indexed draw without changing the order of coverage tests.
+The page budget limits extra indices. Unfunded sources stay exact. Camera motion can reuse this
 publication across positions while projection or source edits invalidate it.
 
 Interactive mesh selection and GPU detail in all hosts can cover a range of camera rotations at one

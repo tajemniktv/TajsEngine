@@ -134,6 +134,7 @@ bool MeshLodCache::select_instances(scene::RenderWorldSnapshot const& world, sce
                 draws->mesh = std::move(mesh);
                 draws->clusters = {{source->min, source->max, 0, exact, 0, 1},
                                    {source->min, source->max, exact, static_cast<unsigned>(count)}};
+                draws->clusters.back().shadow_error_m = entry.error;
                 entry.draws = std::move(draws);
             }
         }

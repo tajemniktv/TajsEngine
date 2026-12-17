@@ -1,4 +1,5 @@
 #include "engine/renderer/geometry/render_scene.h"
+#include "engine/renderer/geometry/mesh_lod.h"
 #include "engine/renderer/geometry/virtual_geometry.h"
 #include "engine/assets/mesh_detail.h"
 #include "engine/assets/terrain.h"
@@ -118,8 +119,10 @@ void visibility_commands(std::span<SceneInstance const> sections, std::span<Cull
             local_box.min = cluster.min;
             local_box.max = cluster.max;
             for (auto const& row : rows) {
-                auto const box = scene::mesh_bounds(local_box, XMLoadFloat4x4(&row.transform));
-                bounds.push_back({box.min, box.max, projection_flags(row)});
+                auto const  transform = XMLoadFloat4x4(&row.transform);
+                auto const  box = scene::mesh_bounds(local_box, transform);
+                float const error = cluster.shadow_error_m > 0.F ? cluster.shadow_error_m * geometry_transform_scale(transform) : 0.F;
+                bounds.push_back({box.min, box.max, projection_flags(row), error});
             }
         }
         if (end != batch.index_count) {

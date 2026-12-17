@@ -76,10 +76,10 @@ void GenerateParticleInstances(uint3 thread : SV_DispatchThreadID)
     output_rows.Store(dst + 84u, row | (source.Load(84u) & 0x80000000u));
     for (uint offset = 88u; offset < stride; offset += 4u)
         output_rows.Store(dst + offset, source.Load(offset));
-    uint bounds = row * 28u;
+    uint bounds = row * 32u;
     output_bounds.Store3(bounds, asuint(origin + lower));
     output_bounds.Store3(bounds + 12u, asuint(origin + upper));
-    output_bounds.Store(bounds + 24u, casts_shadows);
+    output_bounds.Store2(bounds + 24u, uint2(casts_shadows, 0u));
 }
 
 [numthreads(64, 1, 1)]
