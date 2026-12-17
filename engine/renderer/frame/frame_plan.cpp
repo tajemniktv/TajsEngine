@@ -151,6 +151,8 @@ struct FrameNeeds {
 ProviderChoice choose_primary(FrameOptions const& request, FrameAvailability const& scene, bool paths, bool ray_ready) {
     auto const raster = Provider::HardwareRaster;
     auto const primary = request.software_primary() ? Provider::SoftwarePrimary : raster;
+    if (attribute_output(request.output) && request.software_primary())
+        return {primary, raster, FrameFallback::AttributeRasterPrimary};
     // Camera paths through media need every oriented crossing. Points and lines
     // require the native coverage tail, which inline camera rays cannot read.
     if (paths && scene.has_medium_interfaces && scene.has_nontriangles)
@@ -364,6 +366,9 @@ void describe_output(FramePlan& plan) {
             plan.output_product = Product::Reflections;
             plan.output_producer = plan.reflections;
             break;
+        case Output::Uv0:
+        case Output::VertexNormal:
+        case Output::Tangent:
         case Output::BaseColor:
         case Output::Roughness:
         case Output::Metallic:
@@ -1422,6 +1427,8 @@ std::wstring_view fallback_label(FrameFallback const fallback_reason) {
     switch (fallback_reason) {
         case FrameFallback::None:
             return {};
+        case FrameFallback::AttributeRasterPrimary:
+            return L"Vertex attribute inspection uses raster interpolation";
         case FrameFallback::NonTriangleRasterPrimary:
             return L"Points and lines use 1-pixel raster primary coverage; secondary rays use surfaces";
         case FrameFallback::MediumInterfacePrimary:

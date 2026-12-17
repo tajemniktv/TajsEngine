@@ -11,6 +11,7 @@ struct MenuItem {
     std::wstring_view                    keywords{};
     std::wstring_view                    tooltip{};
     unsigned                             shortcut = 0;
+    bool                                 shortcut_shift = false;
     std::vector<MenuItem>                children{};
     std::function<void(DrawList&, Rect)> thumbnail{};
 };

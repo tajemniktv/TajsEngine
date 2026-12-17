@@ -193,6 +193,7 @@ private:
     graphics::Device& graphics_;
     std::uint64_t     diagnostics_id_ = diagnostics::next_id();
     std::uint64_t     last_recorded_frame_id_ = 0;
+    std::uint64_t     recorded_scene_revision_ = 0;
     std::uint64_t     scene_revision_ = 0;
     std::uint64_t     proposal_scene_revision_ = 0;
     struct ReflectionHistoryKey {

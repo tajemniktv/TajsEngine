@@ -202,7 +202,7 @@ void PopupMenu::build(Widget& root, Size viewport_size, StyleEntry const& style_
             title += L"  ›";
         }
         if (entry.shortcut) {
-            title += std::format(L"  [{}]", entry.shortcut);
+            title += std::format(L"  [{}{}]", entry.shortcut_shift ? L"Shift+" : L"", entry.shortcut);
         }
         auto row =
             control_widget(entry.id, Role::MenuItem, {.y = y, .width = body.width - 13.0F, .height = height - 2.0F}, std::move(title));
@@ -304,10 +304,11 @@ bool PopupMenu::input(InputEvent const& event) {
         }
         return true;
     }
-    if (event.key >= '1' && event.key <= '9' && !event.control && !event.alt && !event.shift && search_.empty()) {
+    if (event.key >= '1' && event.key <= '9' && !event.control && !event.alt && search_.empty()) {
         auto const shortcut = event.key - '0';
-        auto const entry =
-            std::ranges::find_if(entries_, [shortcut](MenuItem const& item) { return item.enabled && item.shortcut == shortcut; });
+        auto const entry = std::ranges::find_if(entries_, [shortcut, shift = event.shift](MenuItem const& item) {
+            return item.enabled && item.shortcut == shortcut && item.shortcut_shift == shift;
+        });
         if (entry != entries_.end()) {
             select(*entry);
             return true;

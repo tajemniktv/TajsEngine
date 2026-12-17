@@ -40,8 +40,13 @@ enum class Output {
     ProbeDiffuse,
     PathReference,
     MotionVectors,
-    SurfaceId
+    SurfaceId,
+    Uv0,
+    VertexNormal,
+    Tangent
 };
+inline constexpr std::array attribute_outputs{Output::Uv0, Output::VertexNormal, Output::Tangent};
+constexpr bool attribute_output(Output value) { return value == Output::Uv0 || value == Output::VertexNormal || value == Output::Tangent; }
 
 enum class Stage : unsigned {
     Atmosphere,
@@ -436,10 +441,14 @@ inline constexpr std::array outputs{
                .file_stem = L"surface-id",
                .name = L"Surface ID",
                .preview_mode = 7,
-               .stage = Stage::Surface}};
+               .stage = Stage::Surface},
+    PassOutput{.label = L"UV0", .file_stem = L"uv0", .name = L"UV0", .preview_mode = 8, .stage = Stage::Materials},
+    PassOutput{
+        .label = L"Vertex normal", .file_stem = L"vertex-normal", .name = L"Vertex normal", .preview_mode = 3, .stage = Stage::Materials},
+    PassOutput{.label = L"Tangent", .file_stem = L"tangent", .name = L"Tangent", .preview_mode = 3, .stage = Stage::Materials}};
 
-inline constexpr std::array viewport_outputs{Output::Lighting,      Output::Depth,         Output::Normals,     Output::ShadowMap,
-                                             Output::Visibility,    Output::Occlusion,     Output::Reflections, Output::BaseColor,
-                                             Output::Roughness,     Output::Metallic,      Output::Emission,    Output::ProbeDiffuse,
-                                             Output::PathReference, Output::MotionVectors, Output::SurfaceId};
+inline constexpr std::array viewport_outputs{
+    Output::Lighting,      Output::Depth,         Output::Normals,   Output::ShadowMap, Output::Visibility,   Output::Occlusion,
+    Output::Reflections,   Output::BaseColor,     Output::Roughness, Output::Metallic,  Output::Emission,     Output::ProbeDiffuse,
+    Output::PathReference, Output::MotionVectors, Output::SurfaceId, Output::Uv0,       Output::VertexNormal, Output::Tangent};
 } // namespace tajs::renderer

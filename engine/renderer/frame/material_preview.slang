@@ -28,9 +28,18 @@ float4 preview_material(EvaluatedMaterial material)
 }
 
 #ifndef TAJS_PRIMARY_PREVIEW
+float4 preview_attribute(Surface input)
+{
+    if (channel == 4u)
+        return float4(input.uv.xy, 0, 1);
+    const float3 axis = channel == 5u ? input.normal : input.tangent.xyz;
+    return float4(dot(axis, axis) > 1e-12 ? normalize(axis) : float3(0), channel == 5u ? 1 : input.tangent.w);
+}
+
 float4 MaterialPreview(Surface input, bool front_face : SV_IsFrontFace) : SV_Target
 {
     require_coverage(input, front_face);
+    if (channel >= 4u) return preview_attribute(input);
     return preview_material(evaluate_material(input, front_face));
 }
 
@@ -41,6 +50,7 @@ float4 VisibilityMaterial(float4 pixel : SV_Position) : SV_Target
     bool front_face;
     if (!reconstruct_visibility(pixel, input, derivatives, front_face))
         discard;
+    if (channel >= 4u) return preview_attribute(input.surface);
     return preview_material(evaluate_material(input.surface, front_face, derivatives));
 }
 

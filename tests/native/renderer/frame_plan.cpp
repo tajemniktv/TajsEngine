@@ -40,6 +40,24 @@ void verify_dependencies(const FramePlan& plan) {
     }
 }
 
+TEST(RendererFramePlan, VertexAttributesUseRasterWithoutLighting) {
+    FrameAvailability world{};
+    world.has_instances = true;
+    world.ray_scene = RaySceneStatus::Populated;
+    for (auto output : attribute_outputs) {
+        auto frame = geometry_fixture_options(output);
+        frame.primary_visibility = tajs::scene::PrimaryVisibility::SoftwareRay;
+        auto const plan = make_frame_plan(frame, world);
+        ASSERT_TRUE(plan.available());
+        EXPECT_EQ(plan.primary.requested, Provider::SoftwarePrimary);
+        EXPECT_EQ(plan.primary.effective, Provider::HardwareRaster);
+        EXPECT_EQ(plan.primary.fallback, FrameFallback::AttributeRasterPrimary);
+        EXPECT_TRUE(plan.executes(Stage::Materials));
+        EXPECT_FALSE(plan.executes(Stage::Lighting));
+        EXPECT_FALSE(frame_publication(frame).ray_scene);
+    }
+}
+
 TEST(RendererFramePlan, GeometryFixtureIsolation) {
     FrameAvailability world{};
     world.has_instances = world.has_local_shadow_views = world.procedural_sky = true;

@@ -174,6 +174,7 @@ enum class FrameFallback {
     OrthographicUpscaling,
     ProgressiveUpscaling,
     IneligibleOcclusion,
+    AttributeRasterPrimary,
     NonTriangleRasterPrimary,
     MediumInterfacePrimary,
     NonTriangleMediumTransport,

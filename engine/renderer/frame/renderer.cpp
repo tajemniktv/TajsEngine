@@ -1861,13 +1861,14 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
     recorded->record_end_ticks = diagnostics::now();
     recorded->record_end_ns = graphics::diagnostics_nanoseconds();
     mesh_transfers_pending_ = false;
+    recorded_scene_revision_ = scene_revision_;
     last_recorded_frame_id_ = recorded->frame_id;
     last_recorded_context_ = recorded->context;
 }
 
 void Renderer::record_preview_overlay(Bounds const* selection, std::span<OverlayTriangle const> const overlay) {
     TAJS_PROFILE_SCOPE_CATEGORY("Renderer.PreviewOverlay", diagnostics::Category::Render);
-    if (interrupted_->load() || !last_plan_.executes(Stage::Preview)) {
+    if (recorded_scene_revision_ != scene_revision_ || interrupted_->load() || !last_plan_.executes(Stage::Preview)) {
         return;
     }
     auto&                   list = graphics_.recording_list();
@@ -2400,8 +2401,9 @@ void Renderer::draw_material_preview(ID3D12GraphicsCommandList& list, FrameOptio
     auto const depth = dsvs_.cpu(2U);
     list.OMSetRenderTargets(1U, &target, FALSE, options.software_primary() || options.visibility_buffer() ? nullptr : &depth);
     list.ClearRenderTargetView(target, empty_background.data(), 0U, nullptr);
-    std::array<std::uint32_t, pass_constant_count> const parameters{static_cast<unsigned>(options.output) -
-                                                                    static_cast<unsigned>(Output::BaseColor)};
+    std::array<std::uint32_t, pass_constant_count> const parameters{
+        attribute_output(options.output) ? 4U + static_cast<unsigned>(options.output) - static_cast<unsigned>(Output::Uv0)
+                                         : static_cast<unsigned>(options.output) - static_cast<unsigned>(Output::BaseColor)};
     list.SetGraphicsRoot32BitConstants(2U, pass_constant_count, parameters.data(), 0U);
     if (options.software_primary()) {
         list.SetPipelineState(pipelines_.primary_material_pipeline_.Get());
@@ -2610,7 +2612,7 @@ void Renderer::draw_preview(ID3D12GraphicsCommandList& list, FramePlan const& pl
 }
 
 void Renderer::require_frame_products() const {
-    if (interrupted_->load() || !last_plan_.executes(Stage::Preview)) {
+    if (recorded_scene_revision_ != scene_revision_ || interrupted_->load() || !last_plan_.executes(Stage::Preview)) {
         throw std::logic_error("Draw a frame before capturing its products.");
     }
 }
@@ -2757,6 +2759,11 @@ platform::LinearImage Renderer::capture_linear(Output const output) {
     }
     if (output == Output::Lighting && last_plan_.executes(Stage::Upscaling))
         return graphics::read_hdr_texture(graphics_, *fsr_.output(), sampled);
+    if (attribute_output(output)) {
+        if (last_plan_.effective.output != output || !last_plan_.executes(Stage::Materials))
+            throw std::logic_error("The current frame has no requested vertex attribute.");
+        return graphics::read_hdr_texture(graphics_, *targets_.material_preview_.Get(), sampled);
+    }
     if (output == Output::Normals) {
         if (!includes(last_plan_.pass(Stage::Surface).writes, FrameProduct::SurfaceNormals)) {
             throw std::logic_error("The current frame has no surface normals.");

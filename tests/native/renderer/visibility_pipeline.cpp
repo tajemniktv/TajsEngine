@@ -8,6 +8,7 @@
 #include "engine/renderer/geometry/render_resources.h"
 #include "engine/renderer/visibility/visibility_geometry.h"
 #include "engine/assets/terrain.h"
+#include "engine/scene/geometry_fixture.h"
 #include "engine/assets/mesh_detail.h"
 #include "engine/assets/procedural_sky.h"
 #include "engine/platform/png.h"
@@ -1037,6 +1038,83 @@ TEST(RendererVisibilityPipelineGpu, Contracts) {
     verify_modes(device, tajs::test::shader_assets());
     device.wait_idle();
     std::cout << "Visibility identities, gradients, motion and conservative current-depth culling passed.\n";
+}
+
+TEST(RendererVisibilityPipelineGpu, GeometryAttributeCapture) {
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    Renderer         view(device, test::shader_assets());
+    auto             world = scene::geometry_fixture("geo-relief");
+    world.camera.projection_kind = scene::CameraProjection::Orthographic;
+    world.camera.orthographic_width_m = 16;
+    world.camera.orthographic_height_m = 8;
+    constexpr unsigned w = 512, h = 256;
+    view.resize(w, h);
+    for (unsigned mode = 0; mode < 3; ++mode) {
+        SCOPED_TRACE(mode);
+        for (auto output : attribute_outputs) {
+            SCOPED_TRACE(static_cast<int>(output));
+            auto options = geometry_fixture_options(output);
+            if (!mode)
+                options.opaque_shading = scene::OpaqueShading::ForwardControl;
+            if (mode == 2) {
+                options.gpu_geometry = options.mesh_cluster_culling = true;
+                options.mesh_page_budget_kib = 32768U;
+                options.static_mesh_lod_error_pixels = .00001F;
+            }
+            view.set_capture_world(world, {&options, 1});
+            EXPECT_THROW((void)view.capture_linear(Output::Depth), std::logic_error);
+            view.draw(world.camera, options);
+            ASSERT_FALSE(view.frame_plan().executes(Stage::Lighting));
+            ASSERT_EQ(view.frame_plan().effective.visibility_buffer(), mode != 0);
+            if (mode == 2) {
+                ASSERT_TRUE(view.frame_plan().effective.gpu_geometry);
+                ASSERT_GT(view.mesh_lods().paging.resident, 1U);
+            }
+            auto const image = view.capture_linear(output);
+            ASSERT_EQ(image.width, w);
+            ASSERT_EQ(image.height, h);
+            ASSERT_EQ(image.pixels.size(), w * h * 4U);
+            auto const preview = view.capture();
+            ASSERT_EQ(preview.size(), w * h * 4U);
+            // Orthographic XY maps directly to the continuous relief function.
+            // Bound interpolation over the 128x128 lattice plus FP16 storage.
+            float worst = 0, display_error = 0;
+            for (unsigned y = 0; y < h; ++y)
+                for (unsigned x = 0; x < w; ++x) {
+                    float const                u = (float(x) + .5F) / w, v = 1.F - (float(y) + .5F) / h;
+                    float const                dx = .06F * std::cos(12 * u) * std::cos(16 * v);
+                    float const                dy = -.16F * std::sin(12 * u) * std::sin(16 * v);
+                    float const                n = 1.F / std::sqrt(1 + dx * dx + dy * dy), t = 1.F / std::sqrt(1 + dx * dx);
+                    std::array<float, 3> const expected = output == Output::Uv0            ? std::array{u, v, 0.F}
+                                                          : output == Output::VertexNormal ? std::array{dx * n, dy * n, -n}
+                                                                                           : std::array{t, 0.F, dx * t};
+                    for (unsigned c = 0; c < 3; ++c) {
+                        float const actual = image.pixels[(y * w + x) * 4 + c];
+                        if (!std::isfinite(actual))
+                            FAIL() << "Nonfinite attribute";
+                        worst = std::max(worst, std::abs(actual - expected[c]));
+                        float const display = output == Output::Uv0 ? expected[c] : .5F + .5F * expected[c];
+                        display_error = std::max(display_error, std::abs(float(preview[(y * w + x) * 4 + c]) / 255.F - display));
+                    }
+                }
+            EXPECT_LT(display_error, .006F);
+            EXPECT_LT(worst, output == Output::Uv0 ? .0006F : .002F);
+            EXPECT_THROW((void)view.capture_linear(output == Output::Uv0 ? Output::Tangent : Output::Uv0), std::logic_error);
+        }
+    }
+    view.resize(w / 2, h / 2);
+    EXPECT_THROW((void)view.capture_linear(Output::Tangent), std::logic_error);
+    auto ids = geometry_fixture_options(Output::SurfaceId);
+    world.sections[0].id = 1U << 24;
+    view.set_interactive_world(world, ids);
+    view.draw(world.camera, ids);
+    EXPECT_EQ(view.capture_linear(Output::SurfaceId).pixels.at(0), 16777216.F);
+    ++world.sections[0].id;
+    view.set_interactive_world(world, ids);
+    EXPECT_THROW((void)view.capture_linear(Output::SurfaceId), std::logic_error);
+    view.draw(world.camera, ids);
+    EXPECT_THROW((void)view.capture_linear(Output::SurfaceId), std::overflow_error);
 }
 
 TEST(RendererVisibilityPipelineGpu, MaterialResolveComparison) {

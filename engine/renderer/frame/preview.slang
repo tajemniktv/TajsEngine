@@ -51,6 +51,8 @@ float4 PreviewPixel(PreviewVertexOutput input) : SV_Target
                         (color >> 16u) & 255u) / 255.0, 1);
     }
     const float4 value = pass_input.SampleLevel(point_clamp, input.uv, 0);
+    if (preview_mode == 8u)
+        return float4(frac(value.xy), 0, 1);
     if (preview_mode == 6u)
     {
         const float2 signed_motion = clamp(value.xy * 10.0, -0.5, 0.5);

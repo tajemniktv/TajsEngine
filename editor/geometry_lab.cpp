@@ -66,6 +66,12 @@ void inspect_geometry_fixtures(platform::Window& owner, std::filesystem::path co
             output = output == Output::Depth ? Output::SurfaceId : Output::Depth;
             publish = true;
         }
+        for (unsigned i = 0; i < renderer::attribute_outputs.size(); ++i) {
+            if (window.take_key('1' + i) && window.down(VK_SHIFT)) {
+                output = renderer::attribute_outputs[i];
+                publish = true;
+            }
+        }
         if (window.take_key('G')) {
             gpu = !gpu;
             publish = true;
@@ -81,10 +87,10 @@ void inspect_geometry_fixtures(platform::Window& owner, std::filesystem::path co
             auto world = scene::geometry_fixture(names[selected]);
             initial = world.camera;
             auto const name = names[selected];
-            window.title(L"Geometry fixtures  |  " + std::wstring(name.begin(), name.end()) +
-                         (output == Output::Depth ? L"  |  Depth" : L"  |  Surface ID") +
+            window.title(L"Geometry fixtures  |  " + std::wstring(name.begin(), name.end()) + L"  |  " +
+                         std::wstring(renderer::outputs[static_cast<unsigned>(output)].name) +
                          (gpu ? L"  |  TajsGeometry requested" : L"  |  Source") +
-                         L"  |  Tab Next   V View   G Geometry   RMB Look   WASD QE Move   R Reset   Esc Close");
+                         L"  |  Tab Next   V Depth/ID   Shift+1–3 Attributes   G Geometry   RMB Look   WASD QE Move   R Reset   Esc Close");
             viewer.set_interactive_world(std::move(world), options);
             publish = false;
         }

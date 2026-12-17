@@ -820,6 +820,32 @@ TEST(EditorInputDesktop, ViewportRoutesBothWheelsAndMiddleDrag) {
     EXPECT_FALSE(workspace.input_captured());
 }
 
+TEST(EditorInputDesktop, GeometryViewShortcuts) {
+    using namespace tajs;
+    platform::Window                      window(nullptr);
+    std::vector<editor::WorkspaceCommand> commands;
+    editor::Workspace                     workspace(window);
+    workspace.set_command_sink([&](editor::WorkspaceCommand command) { commands.push_back(std::move(command)); });
+    workspace.resize(1600.F, 1080.F);
+    workspace.set_document_tabs({{.view = 1,
+                                  .document = {scene::DocumentKind::Scene, assets::new_asset_id()},
+                                  .title = L"Geometry",
+                                  .level_state = std::make_shared<editor::SceneDocumentViewState>()}},
+                                1);
+    for (bool shift : {false, true}) {
+        for (unsigned i = 0; i < (shift ? 3U : 9U); ++i) {
+            commands.clear();
+            workspace.show_view_picker();
+            workspace.input({.type = ui::InputType::KeyDown, .key = '1' + i, .shift = shift});
+            ASSERT_EQ(commands.size(), 1U);
+            auto const* event = std::get_if<editor::Event>(&commands.front());
+            ASSERT_NE(event, nullptr);
+            EXPECT_EQ(event->action, editor::Action::SetOutput);
+            EXPECT_EQ(event->index, static_cast<int>(shift ? renderer::attribute_outputs[i] : renderer::viewport_outputs[i]));
+        }
+    }
+}
+
 TEST(EditorInputDesktop, GeometryFixturesLaunchWithoutScene) {
     using namespace tajs;
     platform::Window                      window(nullptr);
