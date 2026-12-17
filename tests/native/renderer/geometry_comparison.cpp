@@ -692,6 +692,20 @@ TEST(RendererGeometryComparisonGpu, StreamedHierarchyReplacesOnlyFundedPage) {
     EXPECT_EQ(*evicted.choices.front().pages, initial);
     EXPECT_TRUE(detailed[promoted_index]->resource);
 
+    // Restore the original cut while both prior publications remain alive.
+    // Only the immutable CPU data may be shared across the eviction.
+    frame.static_mesh_lod_error_pixels = .001F;
+    frame.mesh_page_budget_kib = static_cast<unsigned>((pinned.status.paging.requested_bytes / requests + 1023) / 1024);
+    auto const restored = select();
+    ASSERT_EQ(restored.status.paging.cook_hits, 1U);
+    EXPECT_LE(restored.status.paging.cached_payload_bytes, 2U * 1024U * 1024U);
+    auto const& returned = restored.choices.front().pages->at(promoted_index);
+    EXPECT_EQ(returned->mesh, old->mesh);
+    EXPECT_EQ(returned->clusters, old->clusters);
+    EXPECT_NE(returned->resource, old->resource);
+    frame.mesh_page_budget_kib = 1;
+    EXPECT_EQ(*select().choices.front().pages, initial);
+
     // All placements share one refinement threshold. A large offscreen
     // sibling must not leave the visible placement with an unfunded GPU cut.
     frame.mesh_page_budget_kib = 16384;

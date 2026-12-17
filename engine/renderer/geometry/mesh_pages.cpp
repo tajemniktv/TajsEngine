@@ -318,8 +318,39 @@ void MeshPageCache::publish(Entry& entry, RenderResources& resources, bool clust
             fail(MeshPageFallback::Admission);
             return {};
         }
-        auto page = cook_page(hierarchy, group, level, clusters, entry.gpu_geometry ? &entry.page_groups.at(group) : nullptr,
-                              entry.projection_scale);
+        std::shared_ptr<MeshPageDraw> page;
+        bool const                    cacheable = entry.gpu_geometry && !pinned_range && !level;
+        if (cacheable) {
+            auto const match = std::ranges::find_if(recent_, [&](RecentCut const& cut) {
+                return cut.group == group && cut.scale == entry.projection_scale && cut.source.lock() == hierarchy.source;
+            });
+            if (match != recent_.end()) {
+                page = std::make_shared<MeshPageDraw>(match->draw);
+                std::rotate(recent_.begin(), match, match + 1);
+                ++stats.cook_hits;
+            }
+        }
+        if (!page) {
+            page = cook_page(hierarchy, group, level, clusters, entry.gpu_geometry ? &entry.page_groups.at(group) : nullptr,
+                             entry.projection_scale);
+            if (cacheable) {
+                auto const&           data = *page->clusters;
+                auto const            payload = page->mesh->vertices.capacity() * sizeof(assets::MeshVertex) +
+                                                page->mesh->indices.capacity() * sizeof(unsigned) +
+                                                data.clusters.capacity() * sizeof(assets::MeshCluster) +
+                                                (data.position_indices ? data.position_indices->capacity() * sizeof(unsigned) : 0U) +
+                                                page->source_triangles->capacity() * sizeof(unsigned);
+                constexpr std::size_t limit = 2U * 1024U * 1024U;
+                if (payload <= limit) {
+                    while (recent_.size() >= 8 || stats.cached_payload_bytes + payload > limit) {
+                        stats.cached_payload_bytes -= recent_.back().payload;
+                        recent_.pop_back();
+                    }
+                    recent_.insert(recent_.begin(), {hierarchy.source, group, entry.projection_scale, *page, payload});
+                    stats.cached_payload_bytes += payload;
+                }
+            }
+        }
         page->committed_bytes = bytes;
         page->reserved_tiles = graphics::reserved_buffer_tiles(*buffer.Get());
         pending.push_back({page, std::move(buffer), entry.source_order, group});
@@ -382,6 +413,7 @@ void MeshPageCache::select(scene::RenderWorldSnapshot const& world, scene::Camer
     constexpr std::size_t input_limit = 32U * 1024U * 1024U;
     constexpr std::size_t source_limit = 32;
     if (!options.mesh_page_budget_kib || options.output == Output::PathReference || width == 0 || height == 0) {
+        recent_.clear();
         entries_.clear();
         batch_.clear();
         return;
@@ -506,6 +538,9 @@ void MeshPageCache::select(scene::RenderWorldSnapshot const& world, scene::Camer
         }
     }
     std::erase_if(entries_, [](auto const& pair) { return !pair.second.seen; });
+    std::erase_if(recent_, [](RecentCut const& cut) { return cut.source.expired(); });
+    for (auto const& cut : recent_)
+        stats.cached_payload_bytes += cut.payload;
 
     struct Request {
         Entry*       entry;

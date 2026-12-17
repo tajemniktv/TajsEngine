@@ -102,6 +102,8 @@ struct MeshPageStatus {
     std::size_t                device_denied = 0;
     std::size_t                row_denied = 0;
     std::size_t                backing_denied = 0;
+    std::size_t                cook_hits = 0;
+    std::size_t                cached_payload_bytes = 0;
 };
 
 class MeshPageCache {
@@ -142,5 +144,15 @@ private:
     void publish(Entry& entry, RenderResources& resources, bool clusters, MeshLodSelection& result, std::size_t& alive, std::size_t& growth,
                  std::vector<PendingMeshPage>& uploads);
     std::unordered_map<assets::MeshAsset const*, Entry> entries_;
+    // Recent immutable GPU hierarchy cuts only. Never retain a device resource
+    // or a source mesh through this cache. Most recently used first.
+    struct RecentCut {
+        std::weak_ptr<assets::MeshAsset const> source;
+        std::size_t                            group;
+        float                                  scale;
+        MeshPageDraw                           draw;
+        std::size_t                            payload;
+    };
+    std::vector<RecentCut> recent_;
 };
 } // namespace tajs::renderer

@@ -306,6 +306,8 @@ void run(bool present) {
                 decisions.push_back(settings(*frame));
             }
             row["counters"]["detail_page_loads"] = pages.loads;
+            row["counters"]["detail_cook_hits"] = pages.cook_hits;
+            row["counters"]["detail_cached_payload_bytes"] = pages.cached_payload_bytes;
             row["counters"]["detail_page_staging_bytes"] = pages.staging_bytes;
             row["counters"]["detail_pages_resident"] = pages.resident;
             row["counters"]["detail_resident_bytes"] = pages.resident_bytes;
