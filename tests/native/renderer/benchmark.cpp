@@ -120,7 +120,8 @@ Request load(bool present) {
                        data.value("geometry_policy", std::string("fixture")),
                        data.value("geometry_culling", std::string("fixture")),
                        data.value("geometry_instances", 0U)};
-    require(!request.instances || request.name == "geo-grid" || request.name == "geo-overlap" || request.name == "geo-occluded",
+    require(!request.instances || request.name == "geo-grid" || request.name == "geo-overlap" || request.name == "geo-occluded" ||
+                request.name == "geo-occlusion-route",
             "Instance counts require grid or overlap.");
     require(request.culling == "fixture" ||
                 (request.name.starts_with("geo-") && !request.name.ends_with("-z") &&
@@ -306,7 +307,7 @@ void run(bool present) {
             }
             if (!i && request.geometry != "fixture" && (request.name == "streaming" || relief_route))
                 viewer->set_capture_world(fixture->world, std::span(&fixture->frame, 1));
-            else if (!i || (changing && i >= 2 && request.name != "streaming" && !relief_route))
+            else if (!i || (changing && i >= 2 && request.name != "streaming" && !relief_route && fixture->name != "geo-occlusion-route"))
                 publication = viewer->set_interactive_world(fixture->world, fixture->frame);
             viewer->prepare(fixture->world.camera, fixture->frame);
         }

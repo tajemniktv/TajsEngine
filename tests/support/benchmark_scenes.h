@@ -260,6 +260,15 @@ inline void pose(Fixture& fixture, unsigned index) {
     }
     auto& world = fixture.world;
     index %= period;
+    if (fixture.name == "geo-occlusion-route") {
+        // Orbit the first rear layer. Hold both reveals and the closed view
+        // to separate disocclusion from prediction on the following frame.
+        constexpr std::array<float, period> yaw{0, .28F, .55F, .55F, .28F, 0, 0, -.28F, -.55F, -.55F, -.28F, 0};
+        auto&                               camera = world.camera;
+        camera.yaw = yaw[index];
+        camera.position = {-7.F * std::sin(camera.yaw), 0, 5.F - 7.F * std::cos(camera.yaw)};
+        return;
+    }
     if (fixture.name == "geo-grid-motion") {
         constexpr std::array<float, period> offsets{0, .05F, .1F, .15F, .1F, .05F, 0, -.05F, -.1F, -.15F, -.1F, -.05F};
         for (auto i : world.animation_layout->dynamic_sections) {
@@ -303,6 +312,8 @@ inline std::string_view geometry_name(std::string_view name) {
         name.remove_suffix(2);
     if (name == "geo-grid-motion")
         return "geo-grid-motion";
+    if (name == "geo-occlusion-route")
+        return "geo-occlusion-route";
     if (name == "geo-relief-route" || name == "geo-relief-route-shared" || name == "geo-relief-route-distinct")
         return "geo-relief";
     auto const found = std::ranges::find(scene::geometry_fixture_names, name);
@@ -313,7 +324,16 @@ inline Fixture make_fixture(std::string_view name, unsigned instances = 0) {
     if (auto const geometry = geometry_name(name); !geometry.empty()) {
         auto const output = name.ends_with("-z") ? renderer::Output::Depth : renderer::Output::SurfaceId;
         bool const grid_motion = geometry == "geo-grid-motion";
-        auto       world = grid_motion ? scene::geometry_fixture("geo-grid", 4096) : scene::geometry_fixture(geometry, instances);
+        bool const orbit = geometry == "geo-occlusion-route";
+        auto       world =
+            grid_motion ? scene::geometry_fixture("geo-grid", 4096) : scene::geometry_fixture(orbit ? "geo-occluded" : geometry, instances);
+        if (orbit) {
+            require(world.sections.size() >= 2, "Occlusion route requires a rear layer.");
+            world.camera.far_distance_m = 16.F;
+            for (std::size_t i = 1; i < world.sections.size(); ++i)
+                world.sections[i].transform._43 = 5.F + .5F * float(i - 1) / float(world.sections.size() - 1);
+            detail::update_bounds(world);
+        }
         if (grid_motion) {
             world.animation_layout = std::make_shared<scene::AnimationLayout const>(scene::AnimationLayout{{1040, 1041, 3056}});
             world.bounds.min.z -= .15F;
@@ -339,7 +359,7 @@ inline Fixture make_fixture(std::string_view name, unsigned instances = 0) {
         return {.world = std::move(world),
                 .frame = renderer::geometry_fixture_options(output),
                 .name = geometry,
-                .changing = grid_motion || name.starts_with("geo-relief-route") || scene::animated_geometry_fixture(geometry)};
+                .changing = orbit || grid_motion || name.starts_with("geo-relief-route") || scene::animated_geometry_fixture(geometry)};
     }
     auto const found = std::ranges::find(names, name);
     require(found != names.end(), "Unknown renderer benchmark fixture.");
@@ -479,6 +499,10 @@ inline void verify(Fixture const& fixture, platform::LinearImage const& image) {
             }
         }
         require(covered > 0, "Empty geometry capture.");
+        if (name == "geo-occlusion-route" && !depth) {
+            auto const center = std::size_t(image.height / 2) * image.width + image.width / 2;
+            require(image.pixels[4 * center] == (std::abs(camera.yaw) > .5F ? 2.F : 1.F), "Incorrect occlusion route center winner.");
+        }
         if (name == "geo-occluded")
             require(covered == count, "Missing coverage on front box.");
         if (name == "geo-relief" || name == "geo-seam")

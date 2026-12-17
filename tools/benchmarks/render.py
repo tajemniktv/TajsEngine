@@ -33,13 +33,13 @@ CONTROLS = {
     "cornell": None, "material": None, "energy": None, "penumbra": None,
     "studio": None, "courtyard": None, "indoor": None, "outdoor": None, "dynamic": "indoor", "streaming": "outdoor",
 }
-GEOMETRY = ("geo-cube", "geo-sphere", "geo-grid", "geo-grid-motion", "geo-corridor", "geo-overlap", "geo-occluded", "geo-mirrored", "geo-masked", "geo-cutout", "geo-seam", "geo-rigid", "geo-morph", "geo-skin", "geo-deform", "geo-relief", "geo-relief-route", "geo-relief-route-shared", "geo-relief-route-distinct")
+GEOMETRY = ("geo-cube", "geo-sphere", "geo-grid", "geo-grid-motion", "geo-corridor", "geo-overlap", "geo-occluded", "geo-occlusion-route", "geo-mirrored", "geo-masked", "geo-cutout", "geo-seam", "geo-rigid", "geo-morph", "geo-skin", "geo-deform", "geo-relief", "geo-relief-route", "geo-relief-route-shared", "geo-relief-route-distinct")
 for geometry in GEOMETRY:
     CONTROLS[geometry + "-z"] = None
     CONTROLS[geometry] = geometry + "-z"
 REFERENCE = {"cornell": (128, 128), "material": (160, 80), "penumbra": (160, 80), "energy": (160, 90)}
 ANIMATED = {base + suffix for base in ("geo-rigid", "geo-morph", "geo-skin", "geo-deform", "geo-grid-motion") for suffix in ("", "-z")}
-CHANGING = ANIMATED | {n for n in CONTROLS if n.startswith("geo-relief-route")} | { "dynamic", "streaming", "shadow-moving"}
+CHANGING = ANIMATED | {n for n in CONTROLS if n.startswith(("geo-relief-route","geo-occlusion-route"))} | { "dynamic", "streaming", "shadow-moving"}
 SHADER_TRIALS = {
     "Add direct specular": ("directional-diffuse", "directional"),
     "Add direct diffuse": ("directional-specular", "directional"),
@@ -95,6 +95,9 @@ def validate(data, config, diagnostic):
     if [r["phase"] for r in rows] != phases:
         raise ValueError(f"{name}: incomplete or misclassified frame sequence")
     size = [config["width"], config["height"]]
+    if name.startswith("geo-occlusion-route"):
+        if len({r["counters"]["scene_revision"] for r in rows}) != 1:
+            raise ValueError(f"{name}: camera-only movement republished the scene")
     if name.startswith("geo-relief-route"):
         gpu_pages = config["geometry_policy"] == "gpu"
         sections = 1 if name.removesuffix("-z") == "geo-relief-route" else 513
@@ -305,6 +308,13 @@ def measure(args, output, config, assets):
                     result["images"].setdefault(capture.stem, {"file": str(capture.relative_to(output)), "sha256": sha256(capture)})
             if diagnostic and name in CHANGING and len(result["images"]) != PERIOD:
                 raise ValueError(f"{name}: incomplete linear route")
+            if diagnostic and name.startswith("geo-occlusion-route"):
+                hashes = {key: value["sha256"] for key, value in result["images"].items()}
+                for group in ((0, 5, 6, 11), (1, 4), (2, 3), (7, 10), (8, 9)):
+                    if len({hashes["final" if i == 11 else f"pose-{i}"] for i in group}) != 1:
+                        raise ValueError(f"{name}: history changed the result at repeated poses {group}")
+                if hashes["pose-0"] == hashes["pose-2"] or hashes["pose-0"] == hashes["pose-8"]:
+                    raise ValueError(f"{name}: camera failed to reveal the rear layers")
             if diagnostic and name in ANIMATED:
                 hashes = [sha256(image.with_name(f"pose-{pose}.pfm")) for pose in (0, 3, 6, 9)]
                 if hashes[0] != hashes[2] or len(set(hashes)) != 3:
@@ -515,7 +525,7 @@ def main():
     parser.add_argument("--list", action="store_true", help="List fixture IDs, dimensions and controls.")
     parser.add_argument("--geometry-culling", choices=("fixture", "frustum", "history", "ordered"), default="fixture",
                         help="Override culling on native geometry ID fixtures.")
-    parser.add_argument("--geometry-instances", type=int, default=0, help="Override geo-grid or geo-overlap placement count.")
+    parser.add_argument("--geometry-instances", type=int, default=0, help="Override placement count on grid, overlap and occlusion fixtures.")
     parser.add_argument("--out", type=Path, default=ROOT / ".codex/temp/benchmarks")
     parser.add_argument("--compare", type=Path, help="Compare against a compatible render.json and its PFMs.")
     parser.add_argument("--size", type=image_size, default=None, help="16:9 raster and presentation dimensions.")
@@ -528,8 +538,10 @@ def main():
                         help="Measure controlled workload deltas, split material timings and Cornell path counts.")
     args = parser.parse_args()
     if args.geometry_instances and (not 1 <= args.geometry_instances <= 131072 or not args.fixture
-                                    or not set(args.fixture) <= {"geo-grid", "geo-overlap", "geo-occluded"}):
-        parser.error("Use 1–131072 instances with explicit geo-grid, geo-overlap or geo-occluded fixtures.")
+                                    or not set(args.fixture) <= {"geo-grid", "geo-overlap", "geo-occluded", "geo-occlusion-route"}):
+        parser.error("Use 1–131072 instances with explicit grid, overlap or occlusion fixtures.")
+    if args.geometry_instances == 1 and "geo-occlusion-route" in args.fixture:
+        parser.error("The occlusion route requires at least two instances.")
     if args.geometry_culling != "fixture" and (not args.fixture or not set(args.fixture) <= set(GEOMETRY)):
         parser.error("Culling trials require explicit geometry ID fixtures.")
     if args.geometry_policy != "fixture":

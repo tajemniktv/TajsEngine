@@ -626,6 +626,11 @@ box in `geo-occluded` covers the rear layers and their border. Compare
 the diagnostic IA primitive counts alongside ordinary GPU timings.
 The culling dispatch tests the full table even when a draw uses a subset.
 
+Use `--fixture geo-occlusion-route --geometry-instances 8192` to orbit a
+static stack from both sides. Poses 2 and 8 expose the rear layers, then
+3 and 9 hold the view. Compare the per-pose GPU distributions and diagnostic
+images across methods. Camera motion must keep the same scene revision.
+
 With no selection the suite runs every [fixture](../tests/support/benchmark_scenes.h).
 The clear case opens a window and presents a cleared back buffer. Scene cases
 run offscreen by default. Add `--present` to copy the renderer preview to the
