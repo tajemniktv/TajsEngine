@@ -61,11 +61,18 @@ assets::MeshPageHierarchy hierarchy_pages(std::shared_ptr<assets::MeshAsset cons
             triangles[group.parent] += triangles[i];
     }
     std::vector<unsigned> owner(groups.size(), ~0U), local(groups.size());
+    auto const            page_limit = source->indices.size() / (3U * page_min_triangles);
     for (auto i = groups.size(); i-- > 0;) {
         if (triangles[i] > target)
             continue;
         auto const parent = groups[i].parent;
         if (parent == ~0U || owner[parent] == ~0U) {
+            // Each root needs a draw row per instance. The count can only
+            // grow, so reject fragmented forests before copying page payloads.
+            if (pages.size() == page_limit) {
+                pages.clear();
+                return result;
+            }
             owner[i] = static_cast<unsigned>(pages.size());
             pages.emplace_back();
         } else
@@ -436,13 +443,6 @@ void MeshPageCache::select(scene::RenderWorldSnapshot const& world, scene::Camer
                 entry.cook.reset();
                 entry.hierarchy = gpu ? hierarchy_pages(section.mesh, entry.page_groups, assets::derived_data_options())
                                       : assets::build_mesh_pages(section.mesh);
-            }
-            // A forest split into many tiny roots costs one draw row per
-            // root per instance. Keep fragmented sources exact across turns.
-            if (gpu && entry.hierarchy.pages.size() > section.mesh->indices.size() / (3U * page_min_triangles)) {
-                entry.hierarchy = {};
-                entry.hierarchy.source = section.mesh;
-                entry.page_groups.clear();
             }
             for (auto const& page : entry.hierarchy.pages) {
                 entry.resident.push_back(page.fallback_level());

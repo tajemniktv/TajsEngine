@@ -399,6 +399,38 @@ TEST(RendererGeometryComparisonGpu, VisiblePagesOutrankTurnPrefetch) {
     EXPECT_FALSE(viewer.latest_completed_frame()->workload.detail_pages.feedback_refresh);
 }
 
+TEST(RendererGeometryComparisonGpu, FragmentedHierarchyKeepsExactSource) {
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    RenderResources  resources(device);
+    MeshLodCache     cache(&resources);
+    auto             world = textured_grid();
+    auto&            section = world.sections.front();
+    auto             islands = std::make_shared<assets::MeshAsset>(*section.mesh);
+    islands->indices.clear();
+    // Disconnected triangles cannot be reduced while preserving open boundaries.
+    for (unsigned y = 0; y < 128; y += 2)
+        for (unsigned x = 0; x < 128; x += 2) {
+            unsigned const i = y * 129 + x;
+            islands->indices.insert(islands->indices.end(), {i, i + 129, i + 1});
+        }
+    section.mesh = islands;
+    FrameOptions frame;
+    frame.gpu_geometry = frame.mesh_cluster_culling = frame.gpu_frustum_culling = true;
+    frame.opaque_shading = scene::OpaqueShading::VisibilityBuffer;
+    frame.technique = Technique::Off;
+    frame.static_mesh_lod_error_pixels = 1.F;
+    frame.mesh_page_budget_kib = 1024;
+    for (float z : {-7.F, -80.F}) {
+        world.camera.position.z = z;
+        auto const selection = cache.select(world, world.camera, width, height, frame);
+        EXPECT_EQ(selection.status.paging.routing.fragmented, 1U);
+        EXPECT_EQ(selection.choices.at(0).mesh, islands);
+        EXPECT_FALSE(selection.choices.at(0).pages);
+        EXPECT_TRUE(selection.uploads.empty());
+    }
+}
+
 TEST(RendererGeometryComparisonGpu, StreamedHierarchyReplacesOnlyFundedPage) {
     using namespace renderer;
     graphics::Device device(test::validation());
