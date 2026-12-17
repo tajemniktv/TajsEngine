@@ -132,6 +132,36 @@ TEST(RendererMeshLod, GeometryProductTracksTopologyAndAttributesAndRecoversCorru
     EXPECT_GT(assets::derived_data_usage(cache), changed);
 }
 
+TEST(RendererMeshLod, ThinShellPreservesOpposingFacesUntilTheirFootprintFits) {
+    auto const sheet = grid();
+    auto       shell = std::make_shared<assets::MeshAsset>(*sheet);
+    auto const offset = static_cast<unsigned>(sheet->vertices.size());
+    for (auto v : sheet->vertices) {
+        v.position.z += .001F;
+        v.normal.z = 1.F;
+        shell->vertices.push_back(v);
+    }
+    shell->max.z += .001F;
+    for (size_t i = 0; i < sheet->indices.size(); i += 3)
+        for (auto j : {0, 2, 1})
+            shell->indices.push_back(sheet->indices[i + j] + offset);
+    auto const geometry = assets::cook_virtual_geometry(shell);
+    auto const sheet_geometry = assets::cook_virtual_geometry(sheet);
+    unsigned   mixed = 0;
+    for (auto const& group : geometry.groups) {
+        if (!group.error_m)
+            continue;
+        auto indices = std::span(geometry.mesh->indices).subspan(group.first_index, group.index_count);
+        auto const [lo, hi] = std::ranges::minmax(indices);
+        if (lo < offset && hi >= offset) {
+            ++mixed;
+            EXPECT_GE(group.error_m, .707F);
+        }
+    }
+    EXPECT_GT(mixed, 0U);
+    EXPECT_TRUE(std::ranges::any_of(sheet_geometry.groups, [](auto const& g) { return g.error_m > 0 && g.error_m < .499F; }));
+}
+
 TEST(RendererMeshLod, VirtualGeometryPreservesCoverageAcrossResidencyCuts) {
     auto const  source = grid();
     auto const  geometry = assets::cook_virtual_geometry(source);

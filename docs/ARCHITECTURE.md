@@ -1120,6 +1120,10 @@ software ray consumers. The CPU admits complete subtrees with pinned roots.
 A fragmented forest averaging fewer than 1,024 source triangles per page
 keeps its original indexed mesh. This avoids expanding a small source into
 many draw rows and keeps eligibility independent of camera motion.
+For patches with opposing triangle orientations, the longest input edge
+sets a lower bound on replacement error. This protects narrow silhouettes
+that can disappear even when geometric distance to the reduced surface is
+small. The pixel target estimates geometry error and does not bound radiance.
 The derived-data cache keys grouping and simplification by vertex attributes,
 triangle order, layout and builder version. Source vertices and asset names
 remain owned by the current asset. Cold hierarchy cooking is synchronous.

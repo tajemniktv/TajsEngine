@@ -75,6 +75,33 @@ std::shared_ptr<MeshAsset const> compact(MeshAsset const& source, std::span<unsi
     return mesh;
 }
 
+// A small distance to the reduced surface does not protect coverage when
+// both sides of a thin shell are in the same replacement. In that case
+// require its longest triangle edge to fit the pixel target.
+float folded_surface_error(MeshAsset const& patch) {
+    using namespace DirectX;
+    auto vertex = [&](size_t i) { return XMLoadFloat3(&patch.vertices[patch.indices[i]].position); };
+    auto face = [&](size_t i) {
+        auto const a = vertex(i);
+        return XMVector3Cross(vertex(i + 1) - a, vertex(i + 2) - a);
+    };
+    auto axis = XMVectorZero();
+    auto longest = XMVectorZero();
+    for (size_t i = 0; i < patch.indices.size(); i += 3) {
+        auto const a = vertex(i), b = vertex(i + 1), c = vertex(i + 2);
+        axis += XMVector3Cross(b - a, c - a);
+        longest = XMVectorMax(longest, XMVector3LengthSq(b - a));
+        longest = XMVectorMax(longest, XMVector3LengthSq(c - a));
+        longest = XMVectorMax(longest, XMVector3LengthSq(c - b));
+    }
+    for (size_t i = 0; i < patch.indices.size(); i += 3) {
+        auto const n = face(i);
+        if (XMVectorGetX(XMVector3Dot(axis, n)) <= 0.F && XMVectorGetX(XMVector3LengthSq(n)) > 0.F)
+            return std::sqrt(XMVectorGetX(longest));
+    }
+    return 0.F;
+}
+
 std::size_t simplify(MeshAsset const& mesh, std::span<unsigned char const> locks, std::size_t target, std::span<unsigned> indices,
                      float& error) {
     auto const& first = mesh.vertices.front();
@@ -334,6 +361,7 @@ VirtualGeometry cook_virtual_geometry(std::shared_ptr<MeshAsset const> source) {
                 begin = stop;
                 continue;
             }
+            parent.error_m = std::max(parent.error_m, folded_surface_error(local));
             if (mesh->indices.size() + count > std::numeric_limits<unsigned>::max())
                 throw std::overflow_error("Virtual geometry exceeds indexed draw addressing.");
             parent.first_index = static_cast<unsigned>(mesh->indices.size());
@@ -363,7 +391,7 @@ VirtualGeometry virtual_geometry_product(std::shared_ptr<MeshAsset const> source
     auto bytes = [](auto const& values) {
         return std::span(reinterpret_cast<std::uint8_t const*>(values.data()), values.size() * sizeof(values.front()));
     };
-    constexpr std::array<std::string_view, 1> layout{"MeshVertex72/GeometryGroup40/64v124t/fanout4"};
+    constexpr std::array<std::string_view, 1> layout{"MeshVertex72/GeometryGroup40/64v124t/fanout4/folded2"};
     DerivedDataKey                            key{.product = "TajsGeometry",
                                                   .product_version = 1,
                                                   .builder_version = MESHOPTIMIZER_VERSION,
