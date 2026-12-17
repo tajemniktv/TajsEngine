@@ -5,6 +5,8 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
+#include <thread>
 #include <cmath>
 #include <format>
 #include <iostream>
@@ -433,6 +435,62 @@ TEST(RendererGeometryComparisonGpu, StreamedHierarchyReplacesOnlyFundedPage) {
     device.wait_idle();
 }
 
+TEST(RendererGeometryComparisonGpu, BackgroundCookDropsObsoleteSources) {
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    RenderResources  resources(device);
+    MeshLodCache     cache(&resources);
+    auto             world = textured_grid();
+    FrameOptions     frame;
+    frame.gpu_geometry = frame.mesh_cluster_culling = frame.gpu_frustum_culling = true;
+    frame.opaque_shading = scene::OpaqueShading::VisibilityBuffer;
+    frame.technique = Technique::Off;
+    frame.static_mesh_lod_error_pixels = .001F;
+    frame.mesh_page_budget_kib = 16384;
+    auto select = [&] { return cache.select(world, world.camera, width, height, frame, {}, 0.F, true); };
+    auto first = select();
+    ASSERT_EQ(first.status.paging.pending_sources, 1U);
+    EXPECT_EQ(first.choices.front().mesh, world.sections.front().mesh);
+    EXPECT_FALSE(first.choices.front().pages);
+    auto replacement = std::make_shared<assets::MeshAsset>(*world.sections.front().mesh);
+    replacement->vertices.front().uv.x = .33F;
+    world.sections.front().mesh = replacement;
+    for (unsigned i = 0; i < 4; ++i) {
+        auto row = world.sections.front();
+        row.id = 100 + i;
+        row.mesh = std::make_shared<assets::MeshAsset>(*replacement);
+        world.sections.push_back(std::move(row));
+    }
+    auto next = select();
+    ASSERT_EQ(next.status.paging.pending_sources, 5U);
+    EXPECT_EQ(next.choices.front().mesh, replacement);
+    auto const deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    bool       partial = false;
+    while (next.status.paging.pending_sources && std::chrono::steady_clock::now() < deadline) {
+        if (cache.cooks_ready()) {
+            next = select();
+            partial |= next.status.paging.pending_sources > 0 && next.status.paging.pending_sources < 5;
+        } else
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    ASSERT_EQ(next.status.paging.pending_sources, 0U);
+    EXPECT_TRUE(partial);
+    for (size_t i = 0; i < world.sections.size(); ++i) {
+        ASSERT_TRUE(next.choices[i].pages);
+        EXPECT_EQ(next.choices[i].source, world.sections[i].mesh.get());
+    }
+    EXPECT_FALSE(cache.cooks_ready());
+}
+
+static void settle_pages(renderer::Renderer& viewer, scene::Camera const& camera, renderer::FrameOptions const& frame) {
+    auto const deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (viewer.mesh_lods().paging.pending_sources && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        viewer.draw(camera, frame);
+    }
+    ASSERT_EQ(viewer.mesh_lods().paging.pending_sources, 0U);
+}
+
 TEST(RendererGeometryComparisonGpu, StreamedHierarchyViewport) {
     graphics::Device   device(test::validation());
     renderer::Renderer gpu(device, test::shader_assets()), reference(device, test::shader_assets());
@@ -455,6 +513,7 @@ TEST(RendererGeometryComparisonGpu, StreamedHierarchyViewport) {
     gpu.set_interactive_world(world, frame);
     gpu.draw(world.camera, frame);
     ASSERT_TRUE(gpu.frame_plan().effective.gpu_geometry);
+    settle_pages(gpu, world.camera, frame);
     ASSERT_GT(gpu.mesh_lods().paging.resident, 1U);
     auto const counts = gpu.capture_culling_counts();
     ASSERT_GT(counts.size(), 512U);
@@ -553,6 +612,7 @@ TEST(RendererGeometryComparisonGpu, CameraPageReplacementPreservesSourceShadow) 
         EXPECT_EQ(gpu.mesh_lods().paging.resident, 0U);
         frame.mesh_page_budget_kib = 16384;
         gpu.draw(world.camera, frame);
+        settle_pages(gpu, world.camera, frame);
         ASSERT_GT(gpu.mesh_lods().paging.resident, 1U);
         EXPECT_FALSE(gpu.frame_plan().executes(Stage::LocalShadows));
         EXPECT_EQ(gpu.local_shadow_pages().updated_pages, 0U);

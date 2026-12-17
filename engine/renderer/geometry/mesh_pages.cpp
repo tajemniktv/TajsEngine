@@ -11,7 +11,10 @@
 #include "engine/graphics/memory/static_upload.h"
 #include "engine/graphics/resources/resource.h"
 
+#include "engine/core/tasks.h"
+
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <limits>
 
@@ -41,8 +44,9 @@ std::size_t draw_bytes(MeshPageDraw const& draw) {
 // Split the forest at complete subtrees. Each root is the pinned
 // replacement for all the finer commands in one independently funded page.
 assets::MeshPageHierarchy hierarchy_pages(std::shared_ptr<assets::MeshAsset const> const&  source,
-                                          std::vector<std::vector<assets::GeometryGroup>>& pages) {
-    auto const                cooked = assets::virtual_geometry_product(source, assets::derived_data_options());
+                                          std::vector<std::vector<assets::GeometryGroup>>& pages,
+                                          assets::DerivedDataOptions const&                options) {
+    auto const                cooked = assets::virtual_geometry_product(source, options);
     auto const&               groups = cooked.groups;
     assets::MeshPageHierarchy result;
     result.source = source;
@@ -207,6 +211,23 @@ bool in_view(scene::Bounds const& box, FXMMATRIX view_projection) {
 }
 } // namespace
 
+struct MeshPageCache::Cook {
+    struct Product {
+        assets::MeshPageHierarchy                       hierarchy;
+        std::vector<std::vector<assets::GeometryGroup>> groups;
+    };
+    std::future<Product> result;
+};
+
+// Poll only bounded tickets, never the scene. Publish one complete batch per
+// selection to avoid rebuilding a large viewport once per finished mesh.
+bool MeshPageCache::cooks_ready() const {
+    return batch_.empty() ? retry_queue_ : std::ranges::all_of(batch_, [](auto const& weak) {
+        auto ticket = weak.lock();
+        return !ticket || ticket->result.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
+    });
+}
+
 void MeshPageCache::publish(Entry& entry, RenderResources& resources, bool clusters, MeshLodSelection& result, std::size_t& alive,
                             std::size_t& growth, std::vector<PendingMeshPage>& uploads) {
     auto&       stats = result.status.paging;
@@ -350,9 +371,19 @@ void MeshPageCache::publish(Entry& entry, RenderResources& resources, bool clust
 }
 
 void MeshPageCache::select(scene::RenderWorldSnapshot const& world, scene::Camera const& camera, unsigned width, unsigned height,
-                           FrameOptions const& options, MeshLodSelection& result, RenderResources* resources, float turn_radians) {
+                           FrameOptions const& options, MeshLodSelection& result, RenderResources* resources, float turn_radians,
+                           bool interactive) {
+    bool const deferred = interactive && resources && options.gpu_geometry && uses_mesh_clusters(options);
+    if (!deferred || cooks_ready())
+        batch_.clear();
+    bool const collecting = batch_.empty();
+    retry_queue_ = false;
+    std::size_t           queued_bytes = 0;
+    constexpr std::size_t input_limit = 32U * 1024U * 1024U;
+    constexpr std::size_t source_limit = 4;
     if (!options.mesh_page_budget_kib || options.output == Output::PathReference || width == 0 || height == 0) {
         entries_.clear();
+        batch_.clear();
         return;
     }
     auto&             status = result.status;
@@ -382,7 +413,44 @@ void MeshPageCache::select(scene::RenderWorldSnapshot const& world, scene::Camer
             entry = Entry{};
         if (!entry.original) {
             entry.gpu_geometry = gpu;
-            entry.hierarchy = gpu ? hierarchy_pages(section.mesh, entry.page_groups) : assets::build_mesh_pages(section.mesh);
+            entry.original = section.mesh;
+        }
+        if (!entry.hierarchy.source && !entry.seen) {
+            if (deferred && entry.cook && collecting) {
+                auto product = std::exchange(entry.cook, {})->result.get();
+                entry.hierarchy = std::move(product.hierarchy);
+                entry.page_groups = std::move(product.groups);
+            } else if (deferred) {
+                // A pending entry still owns the source and draws it exactly.
+                // Workers never retain the renderer, device or mutable cache.
+                entry.seen = true;
+                ++stats.pending_sources;
+                auto const bytes = assets::mesh_geometry_bytes(*section.mesh);
+                if (collecting && !retry_queue_ && batch_.size() < source_limit &&
+                    (batch_.empty() || (queued_bytes < input_limit && bytes <= input_limit - queued_bytes))) {
+                    auto                                ticket = std::make_shared<Cook>();
+                    std::packaged_task<Cook::Product()> task(
+                        [weak = std::weak_ptr(ticket), mesh = std::weak_ptr(section.mesh), cache = assets::derived_data_options()] {
+                            Cook::Product product;
+                            if (auto source = mesh.lock(); source && !weak.expired())
+                                product.hierarchy = hierarchy_pages(source, product.groups, cache);
+                            return product;
+                        });
+                    ticket->result = task.get_future();
+                    if (core::try_schedule(core::Priority::Background, [task = std::move(task)]() mutable noexcept { task(); })) {
+                        queued_bytes += bytes;
+                        batch_.push_back(ticket);
+                        entry.cook = std::move(ticket);
+                    } else {
+                        retry_queue_ = true;
+                    }
+                }
+                continue;
+            } else {
+                entry.cook.reset();
+                entry.hierarchy = gpu ? hierarchy_pages(section.mesh, entry.page_groups, assets::derived_data_options())
+                                      : assets::build_mesh_pages(section.mesh);
+            }
             // A forest split into many tiny roots costs one draw row per
             // root per instance. Keep fragmented sources exact across turns.
             if (gpu && entry.hierarchy.pages.size() > section.mesh->indices.size() / (3U * 1024U)) {
@@ -390,11 +458,12 @@ void MeshPageCache::select(scene::RenderWorldSnapshot const& world, scene::Camer
                 entry.hierarchy.source = section.mesh;
                 entry.page_groups.clear();
             }
-            entry.original = section.mesh;
             for (auto const& page : entry.hierarchy.pages) {
                 entry.resident.push_back(page.fallback_level());
             }
         }
+        if (!entry.hierarchy.source)
+            continue;
         auto const& pages = entry.hierarchy.pages;
         if (!entry.seen) {
             entry.seen = true;

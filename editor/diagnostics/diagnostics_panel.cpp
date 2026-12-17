@@ -916,6 +916,8 @@ void gpu_rows(Readouts& rows, DiagnosticsView const& state) {
         row(rows, L"Constraint", std::wstring(renderer::fallback_label(reason)));
     }
     auto const& detail = frame->workload.detail_pages;
+    if (detail.pending_sources)
+        row(rows, L"Geometry cooking", std::format(L"{} pending · using source meshes", detail.pending_sources));
     if (detail.pages) {
         row(rows, L"Mesh pages",
             std::format(L"{} / {} resident · {} uploaded · {} retained", detail.resident, detail.requested, detail.uploads,

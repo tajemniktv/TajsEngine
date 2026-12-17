@@ -74,7 +74,9 @@ public:
     MeshLodCache() = default;
     explicit MeshLodCache(RenderResources* resources) : resources_(resources) {}
     MeshLodSelection select(scene::RenderWorldSnapshot const& world, scene::Camera const& camera, unsigned width, unsigned height,
-                            FrameOptions const& options, std::span<MeshChoice const> previous = {}, float turn_radians = 0.F);
+                            FrameOptions const& options, std::span<MeshChoice const> previous = {}, float turn_radians = 0.F,
+                            bool interactive = false);
+    bool cooks_ready() const { return pages_.cooks_ready(); }
 
 private:
     struct InstanceSource {

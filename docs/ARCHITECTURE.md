@@ -1126,7 +1126,11 @@ that can disappear even when geometric distance to the reduced surface is
 small. The pixel target estimates geometry error and does not bound radiance.
 The derived-data cache keys grouping and simplification by vertex attributes,
 triangle order, layout and builder version. Source vertices and asset names
-remain owned by the current asset. Cold hierarchy cooking is synchronous.
+remain owned by the current asset. Interactive page hierarchies cook on the background queue. Selection
+polls batches of up to four sources and 32 MiB of input per viewport.
+A larger source runs alone. The viewport draws original meshes until a
+batch completes. Removing a source drops its ticket. Workers never publish
+GPU resources. Captures and dense repeated-instance cuts cook synchronously.
 At admission, visible placements exceeding the pixel target take priority
 over speculative turn requests. Each page uses the maximum current error
 across placements separately from the expanded window used for prefetch.

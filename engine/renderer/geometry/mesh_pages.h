@@ -57,6 +57,7 @@ struct VisibilityUpload {
 
 struct MeshPageStatus {
     VisibilityUpload           visibility{};
+    std::size_t                pending_sources = 0;
     std::size_t                pages = 0;
     std::size_t                requested = 0;
     std::size_t                resident = 0;
@@ -83,10 +84,15 @@ struct MeshPageStatus {
 class MeshPageCache {
 public:
     void select(scene::RenderWorldSnapshot const& world, scene::Camera const& camera, unsigned width, unsigned height,
-                FrameOptions const& options, MeshLodSelection& result, RenderResources* resources, float turn_radians);
+                FrameOptions const& options, MeshLodSelection& result, RenderResources* resources, float turn_radians, bool interactive);
+    bool cooks_ready() const;
 
 private:
+    struct Cook;
+    std::vector<std::weak_ptr<Cook>> batch_;
+    bool                             retry_queue_ = false;
     struct Entry {
+        std::shared_ptr<Cook>                           cook;
         std::shared_ptr<assets::MeshAsset const>        original;
         assets::MeshPageHierarchy                       hierarchy;
         std::vector<std::vector<assets::GeometryGroup>> page_groups;

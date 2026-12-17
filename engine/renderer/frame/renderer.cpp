@@ -721,8 +721,9 @@ SceneUploadStats Renderer::stage_world(scene::RenderWorldSnapshot world, FrameOp
     TerrainLodSelection                       selection;
     auto                                      options = resolve_work_limits(request);
     options.gpu_geometry &= !publication.ray_scene;
-    auto meshes = mesh_cache_.select(world, world.camera, targets_.display_width_, targets_.display_height_, options,
-                                     mesh_selection_.choices, (interactive || options.gpu_geometry) ? MeshLodWindow::turn_radians : 0.F);
+    auto meshes =
+        mesh_cache_.select(world, world.camera, targets_.display_width_, targets_.display_height_, options, mesh_selection_.choices,
+                           (interactive || options.gpu_geometry) ? MeshLodWindow::turn_radians : 0.F, interactive);
     if (!meshes.choices.empty() ||
         std::ranges::any_of(world.sections, [](auto const& section) { return section.terrain_lods != nullptr; })) {
         source = world;
@@ -808,7 +809,7 @@ void Renderer::prepare(Camera const& camera, FrameOptions const& requested) {
         auto& paging = mesh_selection_.status.paging;
         paging.uploads = paging.loads = paging.staging_bytes = 0;
     }
-    if (lod_source_ && (!mesh_window_ || mesh_selection_.retry_admission)) {
+    if (lod_source_ && (!mesh_window_ || mesh_selection_.retry_admission || mesh_cache_.cooks_ready())) {
         // Independent reference renders retain the authored geometry. Other
         // providers share one selected publication, including rays and shadows.
         auto selection = select_terrain_lods(*lod_source_, camera, targets_.display_width_, targets_.display_height_,
@@ -816,9 +817,9 @@ void Renderer::prepare(Camera const& camera, FrameOptions const& requested) {
         // Retry transient resource pressure against the same bounded view.
         // Fixed page/row caps cannot recover by republishing every frame.
         auto const& selection_camera = mesh_window_ ? mesh_window_->camera : camera;
-        auto        meshes =
-            mesh_cache_.select(*lod_source_, selection_camera, targets_.display_width_, targets_.display_height_, detail,
-                               mesh_selection_.choices, (interactive_world_ || detail.gpu_geometry) ? MeshLodWindow::turn_radians : 0.F);
+        auto        meshes = mesh_cache_.select(
+            *lod_source_, selection_camera, targets_.display_width_, targets_.display_height_, detail, mesh_selection_.choices,
+            (interactive_world_ || detail.gpu_geometry) ? MeshLodWindow::turn_radians : 0.F, interactive_world_);
         if (selection.levels != terrain_levels_ || meshes.choices != mesh_selection_.choices) {
             auto world = *lod_source_;
             world.camera = camera;

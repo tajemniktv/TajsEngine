@@ -224,7 +224,8 @@ bool MeshLodCache::select_instances(scene::RenderWorldSnapshot const& world, sce
 }
 
 MeshLodSelection MeshLodCache::select(scene::RenderWorldSnapshot const& world, scene::Camera const& camera, unsigned width, unsigned height,
-                                      FrameOptions const& options, std::span<MeshChoice const> previous, float turn_radians) {
+                                      FrameOptions const& options, std::span<MeshChoice const> previous, float turn_radians,
+                                      bool interactive) {
     MeshLodSelection result;
     if (!needs_mesh_lods(options)) {
         instance_sources_.clear();
@@ -243,7 +244,7 @@ MeshLodSelection MeshLodCache::select(scene::RenderWorldSnapshot const& world, s
         return result;
     }
     instance_sources_.clear();
-    pages_.select(world, camera, width, height, options, result, resources_, turn_radians);
+    pages_.select(world, camera, width, height, options, result, resources_, turn_radians, interactive);
     bool const fixed_casters = options.gpu_geometry && maps_shadows(options.technique) &&
                                std::ranges::any_of(world.lights, [](auto const& light) { return light.properties.shadows; });
     if (fixed_casters) {
