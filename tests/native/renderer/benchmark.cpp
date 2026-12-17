@@ -130,7 +130,7 @@ Request load(bool present) {
 
 // Check the completed submission, including the cold publication. A disabled
 // setting alone cannot prove its provider stayed idle.
-void verify_geometry_work(renderer::CompletedRenderFrame const& frame, bool depth, json& counters) {
+void verify_geometry_work(renderer::CompletedRenderFrame const& frame, bool depth, bool upload, bool published, json& counters) {
     using namespace renderer;
     using P = FrameProduct;
     auto const& plan = frame.plan;
@@ -154,14 +154,19 @@ void verify_geometry_work(renderer::CompletedRenderFrame const& frame, bool dept
             "Unrelated preview or ray geometry dependency.");
     auto const& u = frame.workload.uploads;
     auto const& atlas = frame.workload.detail_pages.visibility;
-    counters["texture_uploads"] = u.texture_uploads;
+    // Upload statistics describe the latest publication and persist on reused frames.
+    counters["scene_revision"] = frame.scene_revision;
+    unsigned const uploads = published ? u.texture_uploads : 0U;
+    counters["texture_uploads"] = uploads;
+    require(uploads == unsigned(upload),
+            std::format("Expected {} coverage uploads, got {} at revision {}", unsigned(upload), uploads, frame.scene_revision));
     counters["visibility_atlas_payload_bytes"] = atlas.payload_bytes;
     counters["visibility_atlas_header_bytes"] = atlas.header_bytes;
     counters["ray_atlas_meshes"] = u.ray_atlas_meshes;
     counters["ray_gpu_dispatches"] = u.ray_gpu_dispatches;
-    require(!u.texture_uploads && !atlas.payload_bytes && !atlas.header_bytes && !atlas.resident_views && !u.ray_atlas_meshes &&
-                !u.ray_gpu_dispatches && !u.ray_node_upload_bytes && !u.ray_blas_uploaded && !u.ray_tlas_rebuilt && !u.ray_tlas_refitted &&
-                !u.ray_blas_builds && !u.ray_blas_refits && !u.ray_static_atlas_uploaded && !u.ray_deformed_atlas_uploaded,
+    require(!atlas.payload_bytes && !atlas.header_bytes && !atlas.resident_views && !u.ray_atlas_meshes && !u.ray_gpu_dispatches &&
+                !u.ray_node_upload_bytes && !u.ray_blas_uploaded && !u.ray_tlas_rebuilt && !u.ray_tlas_refitted && !u.ray_blas_builds &&
+                !u.ray_blas_refits && !u.ray_static_atlas_uploaded && !u.ray_deformed_atlas_uploaded,
             "Unexpected geometry-only publication.");
 }
 
@@ -245,6 +250,7 @@ void run(bool present) {
     bool const     changing = fixture && fixture->changing;
     bool           streamed = false;
     bool           caster_redrawn = false;
+    std::uint64_t  last_revision = 0;
     unsigned const first = 2U + request.warmup;
     unsigned const count = first + request.frames;
     for (unsigned i = 0; i < count; ++i) {
@@ -337,7 +343,10 @@ void run(bool present) {
             caster_redrawn |= measured && frame->plan.executes(renderer::Stage::Shadow);
             row = metrics(*viewer, request.diagnostic);
             if (request.name.starts_with("geo-"))
-                verify_geometry_work(*frame, request.name.ends_with("-z"), row["counters"]);
+                verify_geometry_work(*frame, request.name.ends_with("-z"),
+                                     i == 0 && (request.name == "geo-cutout" || request.name == "geo-cutout-z"),
+                                     !i || frame->scene_revision != last_revision, row["counters"]);
+            last_revision = frame->scene_revision;
             if (statistics)
                 row["counters"].update(statistics->read());
             auto& decisions = report["settings"];

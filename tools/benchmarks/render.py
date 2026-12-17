@@ -33,7 +33,7 @@ CONTROLS = {
     "cornell": None, "material": None, "energy": None, "penumbra": None,
     "studio": None, "courtyard": None, "indoor": None, "outdoor": None, "dynamic": "indoor", "streaming": "outdoor",
 }
-GEOMETRY = ("geo-cube", "geo-sphere", "geo-grid", "geo-corridor", "geo-overlap", "geo-mirrored", "geo-masked", "geo-relief", "geo-relief-route")
+GEOMETRY = ("geo-cube", "geo-sphere", "geo-grid", "geo-corridor", "geo-overlap", "geo-mirrored", "geo-masked", "geo-cutout", "geo-relief", "geo-relief-route")
 for geometry in GEOMETRY:
     CONTROLS[geometry + "-z"] = None
     CONTROLS[geometry] = geometry + "-z"
@@ -123,11 +123,19 @@ def validate(data, config, diagnostic):
         if name.startswith("geo-"):
             forbidden = ("authored_lights", "lighting_triangle_draws", "lighting_line_draws", "lighting_point_draws",
                          "lighting_indirect_calls", "lighting_fullscreen_draws", "path_pixel_samples", "mip_requests",
-                         "mip_pending", "mip_uploaded_bytes_cumulative", "shadow_dirty_views", "shadow_updated_local_pages",
+                         "mip_pending", "shadow_dirty_views", "shadow_updated_local_pages",
                          "shadow_redrawn_directional_pages", "probe_updates", "probe_queries", "probe_retained_cells",
-                         "reflection_retained_pixels", "temporal_history_used", "texture_uploads", "ray_gpu_dispatches",
+                         "reflection_retained_pixels", "temporal_history_used", "ray_gpu_dispatches",
                          "ray_atlas_meshes", "visibility_atlas_payload_bytes", "visibility_atlas_header_bytes")
             counters = row["counters"]
+            cutout = name in ("geo-cutout", "geo-cutout-z")
+            # One RGBA8 chain from 32x32 down to 1x1, uploaded once.
+            expected_bytes = 4 * sum(side * side for side in (32, 16, 8, 4, 2, 1)) if cutout else 0
+            if counters["mip_uploaded_bytes_cumulative"] != expected_bytes:
+                raise ValueError(f"{name} frame {i}: incorrect cumulative texture traffic")
+            expected_uploads = int(i == 0 and cutout)
+            if counters["texture_uploads"] != expected_uploads:
+                raise ValueError(f"{name} frame {i}: incorrect coverage texture upload count")
             active = [key for key in forbidden if counters[key]]
             if active or row["cached_stages"]:
                 raise ValueError(f"{name} frame {i}: unexpected work {active}, cached stages {row['cached_stages']}")
