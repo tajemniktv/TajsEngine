@@ -834,7 +834,7 @@ void Renderer::prepare(Camera const& camera, FrameOptions const& requested) {
             std::optional<ScenePublication> patch;
             if (detail.gpu_geometry && selection.levels == terrain_levels_ && !meshes.status.paging.pending_sources &&
                 !mesh_selection_.status.paging.pending_sources && !lod_source_->particle_batch) {
-                patch = scene_.replace_pages(mesh_selection_.choices, meshes.choices);
+                patch = scene_.replace_pages(mesh_selection_.choices, meshes.choices, shadows_, camera.near_distance_m);
             }
             if (patch) {
                 accept_publication(*patch);

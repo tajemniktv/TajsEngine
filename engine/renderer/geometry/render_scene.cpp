@@ -867,7 +867,8 @@ FrustumCulling::Publication RenderScene::prepare_batches(std::span<SceneInstance
     return publication;
 }
 
-std::optional<ScenePublication> RenderScene::replace_pages(std::span<MeshChoice const> previous, std::span<MeshChoice const> current) {
+std::optional<ScenePublication> RenderScene::replace_pages(std::span<MeshChoice const> previous, std::span<MeshChoice const> current,
+                                                           ShadowSystem& shadow_system, float near_distance) {
     if (previous.size() != current.size() || particles_ || path_data_ || mesh_light_count_ || ray_build_pending_ ||
         rays_.prepared_acceleration())
         return std::nullopt;
@@ -910,7 +911,8 @@ std::optional<ScenePublication> RenderScene::replace_pages(std::span<MeshChoice 
     }
 
     // Stage only changed rows. No material, transform, texture, light or
-    // caster data can change during this camera-only prepare.
+    // caster role can change. A shadowless view may still replace geometry
+    // tagged for casting, so publish its footprints for future shadow views.
     std::vector<std::pair<SceneInstance*, SceneInstance>> edits;
     edits.reserve(expected);
     scene::WorldChanges changes;
@@ -918,7 +920,7 @@ std::optional<ScenePublication> RenderScene::replace_pages(std::span<MeshChoice 
         auto it = replacements.find(row.mesh.get());
         if (it == replacements.end())
             continue;
-        if (!row.mesh_page || row.shadow_only || row.casts_shadows || view_layer(row))
+        if (!row.mesh_page || row.shadow_only || view_layer(row))
             return std::nullopt;
         auto&       next = edits.emplace_back(&row, row).second;
         auto const& page = *it->second;
@@ -928,8 +930,9 @@ std::optional<ScenePublication> RenderScene::replace_pages(std::span<MeshChoice 
         next.source_triangles = page.source_triangles;
         next.bounds = scene::mesh_bounds(*next.mesh, DirectX::XMLoadFloat4x4(&next.transform));
         auto const delta = scene::compare_world_sections(std::span(&row, 1), std::span(&next, 1));
-        if (delta.membership || delta.casters)
+        if (delta.membership)
             return std::nullopt;
+        changes.casters |= delta.casters;
         changes.geometry |= delta.geometry;
         changes.mesh_or_pose |= delta.mesh_or_pose;
         if (delta.unknown_bounds || changes.count + delta.count > changes.capacity) {
@@ -971,7 +974,7 @@ std::optional<ScenePublication> RenderScene::replace_pages(std::span<MeshChoice 
     for (auto& [row, old] : edits)
         previous_surfaces_.erase(row->surface_key());
     ++surface_revision_;
-    changes_.publish(changes);
+    publish_changes(changes, shadow_system, near_distance, false, {});
     return ScenePublication{
         .stats = {.meshes_in_use = static_cast<unsigned>(meshes_.size())}, .radiance_changed = true, .temporal_changed = true};
 }
@@ -1029,8 +1032,7 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     } else {
         std::rotate(lights.begin(), primary_directional, primary_directional + 1);
     }
-    auto const direction_to_light = lights.front().direction;
-    auto       pending_environment = std::move(world.environment);
+    auto pending_environment = std::move(world.environment);
     scene::validate_environment(
         {.strength = pending_environment.strength, .yaw_degrees = pending_environment.yaw_degrees, .texture = pending_environment.texture});
     if (pending_environment.sky.has_value() != pending_environment.celestial.has_value())
@@ -1214,13 +1216,6 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     changes.materials = materials_changed;
     changes.lights = lights_changed;
     changes.environment = environment_changed;
-    if (changes.casters) {
-        for (auto const& light : lights) {
-            if (light.shadows)
-                changes.include_shadow_reach(light.kind == 0U, light.range);
-        }
-    }
-
     bool const                    replace_instances = instances_.size() != sections.size() || generated != particles_;
     std::vector<RayInstanceInput> placements;
     bool const                    background = defer_rays && ray_build_.asynchronous;
@@ -1542,15 +1537,27 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     ray_build_pending_ = pending;
     cell_source_ = !excluded_cells_.empty() && (pending || rays_.prepared_acceleration()) ? std::move(world.cell_source) : nullptr;
 
+    bool const reset_atlas = local_views_changed || (lights_changed && local_storage_changed);
+    publish_changes(changes, shadows, world.camera.near_distance_m, reset_atlas, overflow_casters);
+    return {.stats = stats, .radiance_changed = radiance_changed, .temporal_changed = temporal_changed};
+}
+
+void RenderScene::publish_changes(scene::WorldChanges& changes, ShadowSystem& shadows, float near_distance, bool reset_atlas,
+                                  std::span<scene::Bounds const> overflow_casters) {
+    if (changes.casters) {
+        for (auto const& light : lights_) {
+            if (light.shadows)
+                changes.include_shadow_reach(light.kind == 0U, light.range);
+        }
+    }
+
     // Atlas projection changes are independent of caster motion. Local pages
     // consume every publication, even while the view does not draw shadows.
     auto const previous = changes_.current();
     changes_.publish(changes);
     auto const casters = changes_.since(previous, scene::ChangeConsumer::ShadowCasters);
-    bool const reset_atlas = local_views_changed || (lights_changed && local_storage_changed);
-    shadows.publish(world_bounds_, direction_to_light, world.camera.near_distance_m, casters.full || casters.count, reset_atlas,
+    shadows.publish(world_bounds_, lights_.front().direction, near_distance, casters.full || casters.count, reset_atlas,
                     casters.full ? std::span<scene::Bounds const>(overflow_casters) : casters.bounds(), lights_, source_lights_);
-    return {.stats = stats, .radiance_changed = radiance_changed, .temporal_changed = temporal_changed};
 }
 
 ParticleInstanceStatus RenderScene::particle_instances() const {

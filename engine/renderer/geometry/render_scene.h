@@ -63,7 +63,8 @@ public:
                                                                                                        : ray_geometry_mode_;
     }
     // Only substitutions within a stable camera-page layout. Structural edits use publish().
-    std::optional<ScenePublication> replace_pages(std::span<MeshChoice const> previous, std::span<MeshChoice const> current);
+    std::optional<ScenePublication> replace_pages(std::span<MeshChoice const> previous, std::span<MeshChoice const> current,
+                                                  ShadowSystem& shadows, float near_distance);
     ScenePublication publish(scene::RenderWorldSnapshot world, bool ray_queries, ShadowSystem& shadows, bool defer_rays = false,
                              bool stream_materials = false);
     [[nodiscard]] MaterialMipStats const& material_mips() const { return material_textures_.mip_stats(); }
@@ -191,6 +192,8 @@ private:
     using MeshMap = std::unordered_map<assets::MeshAsset const*, std::shared_ptr<RenderMesh>>;
     MeshMap meshes_;
     void invalidate_visibility(bool retain);
+    void publish_changes(scene::WorldChanges& changes, ShadowSystem& shadows, float near_distance, bool reset_atlas,
+                         std::span<scene::Bounds const> overflow_casters);
     FrustumCulling::Publication prepare_batches(std::span<SceneInstance const> sections, MeshMap const& meshes, ID3D12Resource* generated,
                                                 std::vector<CullingBatch>& batches, std::vector<CullingBatch>& shadows);
     void upload_meshes(std::span<SceneInstance const* const> sources, MeshMap& meshes);

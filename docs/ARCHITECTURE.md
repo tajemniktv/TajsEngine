@@ -1141,7 +1141,8 @@ across placements separately from the expanded window used for prefetch.
 A camera-only page substitution with stable rows can reuse the published
 materials, lighting and source casters. It replaces the affected row bindings,
 rebuilds the indirect command layout, and retires the old allocations behind
-the queue fence. A structural change or a changed caster needs full publication.
+the queue fence. Shadowless views still publish changed caster footprints for later shadow
+views. Structural changes require full publication.
 Interactive views with unfunded turn requests watch the pinned draws for
 those pages. A completed camera culling count can trigger readmission
 inside the turn window. The CPU rechecks current projected error and
