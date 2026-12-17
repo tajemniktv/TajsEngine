@@ -455,21 +455,21 @@ TEST(RendererGeometryComparisonGpu, BackgroundCookDropsObsoleteSources) {
     auto replacement = std::make_shared<assets::MeshAsset>(*world.sections.front().mesh);
     replacement->vertices.front().uv.x = .33F;
     world.sections.front().mesh = replacement;
-    for (unsigned i = 0; i < 4; ++i) {
+    for (unsigned i = 0; i < 32; ++i) {
         auto row = world.sections.front();
         row.id = 100 + i;
         row.mesh = std::make_shared<assets::MeshAsset>(*replacement);
         world.sections.push_back(std::move(row));
     }
     auto next = select();
-    ASSERT_EQ(next.status.paging.pending_sources, 5U);
+    ASSERT_EQ(next.status.paging.pending_sources, world.sections.size());
     EXPECT_EQ(next.choices.front().mesh, replacement);
     auto const deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
     bool       partial = false;
     while (next.status.paging.pending_sources && std::chrono::steady_clock::now() < deadline) {
         if (cache.cooks_ready()) {
             next = select();
-            partial |= next.status.paging.pending_sources > 0 && next.status.paging.pending_sources < 5;
+            partial |= next.status.paging.pending_sources > 0 && next.status.paging.pending_sources < world.sections.size();
         } else
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }

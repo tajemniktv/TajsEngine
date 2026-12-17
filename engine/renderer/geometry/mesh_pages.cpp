@@ -380,7 +380,7 @@ void MeshPageCache::select(scene::RenderWorldSnapshot const& world, scene::Camer
     retry_queue_ = false;
     std::size_t           queued_bytes = 0;
     constexpr std::size_t input_limit = 32U * 1024U * 1024U;
-    constexpr std::size_t source_limit = 4;
+    constexpr std::size_t source_limit = 32;
     if (!options.mesh_page_budget_kib || options.output == Output::PathReference || width == 0 || height == 0) {
         entries_.clear();
         batch_.clear();
