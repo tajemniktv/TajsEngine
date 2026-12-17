@@ -1088,28 +1088,31 @@ std::optional<ScenePublication> RenderScene::replace_pages(std::span<MeshChoice 
     std::vector<std::pair<SceneInstance*, SceneInstance>> edits;
     edits.reserve(expected);
     scene::WorldChanges changes;
-    for (auto& row : instances_) {
-        auto it = replacements.find(row.mesh.get());
-        if (it == replacements.end())
-            continue;
-        if (!row.mesh_page || row.shadow_only || view_layer(row))
+    for (auto const& [source, replacement] : replacements) {
+        auto const found = page_placements_.find(source);
+        if (found == page_placements_.end())
             return std::nullopt;
-        auto&       next = edits.emplace_back(&row, row).second;
-        auto const& page = *it->second;
-        page.apply_to(next);
-        auto const delta = scene::compare_world_sections(std::span(&row, 1), std::span(&next, 1));
-        if (delta.membership)
-            return std::nullopt;
-        changes.casters |= delta.casters;
-        changes.geometry |= delta.geometry;
-        changes.mesh_or_pose |= delta.mesh_or_pose;
-        if (delta.unknown_bounds || changes.count + delta.count > changes.capacity) {
-            changes.unknown_bounds = true;
-            changes.count = 0;
-        }
-        if (!changes.unknown_bounds) {
-            std::copy_n(delta.footprints.begin(), delta.count, changes.footprints.begin() + changes.count);
-            changes.count += delta.count;
+        for (auto const range : found->second) {
+            for (auto& row : std::span(instances_).subspan(range.first, range.count)) {
+                if (row.mesh.get() != source || !row.mesh_page || row.shadow_only || view_layer(row))
+                    return std::nullopt;
+                auto& next = edits.emplace_back(&row, row).second;
+                replacement->apply_to(next);
+                auto const delta = scene::compare_world_sections(std::span(&row, 1), std::span(&next, 1));
+                if (delta.membership)
+                    return std::nullopt;
+                changes.casters |= delta.casters;
+                changes.geometry |= delta.geometry;
+                changes.mesh_or_pose |= delta.mesh_or_pose;
+                if (delta.unknown_bounds || changes.count + delta.count > changes.capacity) {
+                    changes.unknown_bounds = true;
+                    changes.count = 0;
+                }
+                if (!changes.unknown_bounds) {
+                    std::copy_n(delta.footprints.begin(), delta.count, changes.footprints.begin() + changes.count);
+                    changes.count += delta.count;
+                }
+            }
         }
     }
     if (edits.size() != expected)
@@ -1158,6 +1161,13 @@ std::optional<ScenePublication> RenderScene::replace_pages(std::span<MeshChoice 
     }
     batches_ = std::move(batches);
     shadow_batches_ = std::move(shadows);
+    // All targets are distinct and absent from the old mesh table. No
+    // ranges move and reinsertion cannot grow the original table.
+    for (auto const& [source, replacement] : replacements) {
+        auto node = page_placements_.extract(source);
+        node.key() = replacement->mesh.get();
+        page_placements_.insert(std::move(node));
+    }
     pending_surface_rows_ = std::move(changed_rows);
     for (auto& [row, old] : edits)
         previous_surfaces_.erase(row->surface_key());
@@ -1386,17 +1396,20 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     });
     bool const batches_changed =
         roles_changed || geometry_changed || layer_flags_changed || caster_flags_changed || bindings_changed || selection_changed;
-    std::vector<CullingBatch> batches, shadow_batches;
-    std::vector<unsigned>     view_layers;
-    bool                      refractive_layers = false;
-    bool                      blended_refractive_layers = false;
-    bool                      explicit_optical_interfaces = false;
-    bool                      extended_material = false;
-    bool                      unsupported_reflection_lobes = false;
-    NonTriangleTopologies     nontriangles;
+    std::vector<CullingBatch>  batches, shadow_batches;
+    std::vector<unsigned>      view_layers;
+    bool                       refractive_layers = false;
+    bool                       blended_refractive_layers = false;
+    bool                       explicit_optical_interfaces = false;
+    bool                       extended_material = false;
+    bool                       unsupported_reflection_lobes = false;
+    NonTriangleTopologies      nontriangles;
+    decltype(page_placements_) next_ranges;
     view_layers.reserve(sections.size());
     for (unsigned row = 0U; row < sections.size(); ++row) {
         auto const& instance = sections[row];
+        if (batches_changed && instance.mesh_page)
+            next_ranges.try_emplace(instance.mesh.get());
         auto const& material = instance.material;
         auto const  topology = instance.mesh->topology;
         if (topology != assets::MeshTopology::Triangles)
@@ -1564,8 +1577,18 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
         static_cast<void>(pending_atlas.emplace(graphics_, std::exchange(local_shadow_views, {})));
     }
     std::optional<FrustumCulling::Publication> culling_publication;
+
     if (batches_changed) {
         culling_publication = prepare_batches(sections, new_meshes, generated ? generated->bounds.Get() : nullptr, batches, shadow_batches);
+        // Include all aliases of a page payload. A non-page alias must
+        // reject replacement before removing the shared mesh resource.
+        if (!next_ranges.empty()) {
+            for (auto const& batch : batches) {
+                auto const it = next_ranges.find(sections[batch.first].mesh.get());
+                if (it != next_ranges.end())
+                    it->second.push_back({batch.first, batch.count});
+            }
+        }
     }
     // The uploads above are independent of particle generation. Order the first graphics consumer after them.
     if (generated)
@@ -1736,9 +1759,8 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     source_lights_ = std::move(world.lights);
 
     if (batches_changed) {
+        page_placements_ = std::move(next_ranges);
         batches_ = std::move(batches);
-    }
-    if (batches_changed) {
         shadow_batches_ = std::move(shadow_batches);
     }
     nontriangles_ = nontriangles;

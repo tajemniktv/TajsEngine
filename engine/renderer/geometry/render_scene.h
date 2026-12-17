@@ -205,6 +205,11 @@ private:
     bool                                            has_absorption_spectra_ = false;
     using MeshMap = std::unordered_map<assets::MeshAsset const*, std::shared_ptr<RenderMesh>>;
     MeshMap meshes_;
+    // Immutable placement ranges survive one-to-one page substitutions.
+    struct PlacementRange {
+        unsigned first, count;
+    };
+    std::unordered_map<assets::MeshAsset const*, std::vector<PlacementRange>> page_placements_;
     struct LayerRanges;
     LayerRanges const* ordered_ranges(std::shared_ptr<assets::MeshAsset const> const& source) const;
     mutable std::unordered_map<assets::MeshAsset const*, std::shared_ptr<LayerRanges>> layer_ranges_;

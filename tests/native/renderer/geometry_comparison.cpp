@@ -887,6 +887,15 @@ TEST(RendererGeometryComparisonGpu, CameraPagePatchMatchesFreshPublication) {
     world.lights.front().properties.shadows = true;
     for (bool casts : {false, true}) {
         world.sections.front().casts_shadows = casts;
+        if (casts) {
+            auto copy = world.sections.front();
+            copy.id = 42;
+            test::set_translation(copy, {4, 0, -1});
+            copy.bounds = test::bounds(copy);
+            world.bounds.max.x = copy.bounds.max.x;
+            world.bounds.min.z = copy.bounds.min.z;
+            world.sections.push_back(std::move(copy));
+        }
         FrameOptions frame;
         frame.gpu_geometry = frame.mesh_cluster_culling = frame.gpu_frustum_culling = true;
         frame.opaque_shading = scene::OpaqueShading::VisibilityBuffer;
