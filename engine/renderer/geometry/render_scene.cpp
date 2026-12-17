@@ -110,7 +110,7 @@ void visibility_commands(std::span<SceneInstance const> sections, std::span<Cull
     std::size_t           extra_rows = std::min(row_limit - sections.size(), 16U * 1024U * 1024U / extra_bytes);
     bounds.reserve(sections.size());
     commands.reserve(batches.size());
-    unsigned ancestor_base = 0, forest_end = 0;
+    unsigned ancestor_base = 0, forest_end = 0, terminal_end = 0;
     for (auto& batch : batches) {
         batch.first_command = static_cast<unsigned>(commands.size());
         auto const  rows = sections.subspan(batch.first, batch.count);
@@ -118,8 +118,7 @@ void visibility_commands(std::span<SceneInstance const> sections, std::span<Cull
         auto const  count = clustered ? clustered->clusters.size() : 0U;
         // An upper cut is atomic across all page rows of one placement.
         // Preflight the complete command cost before attaching any parent.
-        // On denial the first row drops its suffix and pages stay independent.
-        bool deny = false;
+        // On denial all sibling runs draw only their terminal prefixes.
         if (clustered && clustered->forest_pages) {
             auto const n = clustered->forest_pages;
             // publish_mesh_choices groups equal page meshes into runs, keeping
@@ -136,14 +135,15 @@ void visibility_commands(std::span<SceneInstance const> sections, std::span<Cull
                     throw std::invalid_argument("Incompatible page forest runs.");
                 extra += page.mesh_clusters->clusters.size() - 1;
             }
-            deny = extra > extra_rows / batch.count;
-            if (!deny) {
+            if (extra > extra_rows / batch.count) {
+                terminal_end = batch.first + n * batch.count;
+            } else {
                 ancestor_base = batch.first_command + static_cast<unsigned>(count) - clustered->ancestor_count;
                 forest_end = batch.first + n * batch.count;
             }
         }
         bool const linked = batch.first < forest_end;
-        if (deny || (!linked && count < 2) || count - 1 > extra_rows / batch.count) {
+        if (batch.first < terminal_end || (!linked && count < 2) || count - 1 > extra_rows / batch.count) {
             // The terminal prefix is a complete cut even when the per-view
             // command budget cannot admit every replacement candidate.
             batch.index_count = terminal_indices(clustered.get(), batch.index_count);

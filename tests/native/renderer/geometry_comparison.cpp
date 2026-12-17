@@ -924,6 +924,81 @@ static void settle_pages(renderer::Renderer& viewer, scene::Camera const& camera
     ASSERT_EQ(viewer.mesh_lods().paging.pending_sources, 0U);
 }
 
+TEST(RendererGeometryComparisonGpu, CrossPageCommandOverflow) {
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    Renderer         viewer(device, test::shader_assets()), reference(device, test::shader_assets());
+    viewer.resize(512, 256);
+    reference.resize(512, 256);
+    auto world = scene::geometry_fixture("geo-relief");
+    world.camera.projection_kind = scene::CameraProjection::Orthographic;
+    world.camera.orthographic_width_m = 16;
+    world.camera.orthographic_height_m = 8;
+    auto control = geometry_fixture_options(Output::SurfaceId);
+    reference.set_capture_world(world, {&control, 1});
+    reference.draw(world.camera, control);
+    auto const exact = reference.capture_source_hits();
+    auto const depth = reference.capture_linear(Output::Depth);
+    // Saturate the indirect range allowance while staying within page rows.
+    // Keep one placement visible so even a partial substitution changes depth.
+    constexpr unsigned placements = 512;
+    auto const         original = world.sections.front();
+    for (unsigned i = 1; i < placements; ++i) {
+        auto copy = original;
+        copy.id = i + 1;
+        test::set_translation(copy, {32.F * i, 0, 0});
+        copy.bounds = test::bounds(copy);
+        world.bounds.max.x = copy.bounds.max.x;
+        world.sections.push_back(copy);
+    }
+    auto frame = control;
+    frame.gpu_geometry = frame.mesh_cluster_culling = frame.gpu_frustum_culling = true;
+    frame.static_mesh_lod_error_pixels = 128.F;
+    frame.mesh_page_budget_kib = 32768;
+    viewer.set_interactive_world(world, frame);
+    viewer.draw(world.camera, frame);
+    ASSERT_NO_FATAL_FAILURE(settle_pages(viewer, world.camera, frame));
+    ASSERT_TRUE(viewer.frame_plan().effective.gpu_geometry);
+    auto const& pages = viewer.mesh_lods().paging;
+    ASSERT_EQ(pages.resident, 8U);
+    ASSERT_EQ(pages.page_rows, placements * 8U);
+    auto const decisions = viewer.capture_culling_decisions();
+    std::cout << "overflow candidates=" << viewer.mesh_lods().cluster_instances << " commands=" << decisions.rows.size() << '\n';
+    ASSERT_GT(viewer.mesh_lods().cluster_instances, pages.page_rows);
+    ASSERT_EQ(decisions.rows.size(), pages.page_rows);
+    unsigned triangles = 0;
+    for (auto const& d : decisions.rows) {
+        ASSERT_EQ(d.first_index, 0U);
+        ASSERT_EQ(d.submitted, d.source_row % placements == 0);
+        if (d.submitted)
+            triangles += d.index_count / 3;
+    }
+    EXPECT_EQ(triangles, original.mesh->indices.size() / 3);
+    EXPECT_EQ(viewer.capture_linear(Output::Depth).pixels, depth.pixels);
+    EXPECT_EQ(viewer.capture_source_hits(), exact);
+
+    // Eviction makes the smaller forest admissible again. Returning detail
+    // must revoke all upper commands without leaving stale indirect ranges.
+    frame.mesh_page_budget_kib = 1;
+    viewer.draw(world.camera, frame);
+    ASSERT_EQ(viewer.mesh_lods().paging.resident, 0U);
+    ASSERT_TRUE(viewer.mesh_lods().paging.preparation.page_patch);
+    auto const reduced = viewer.capture_culling_decisions();
+    ASSERT_EQ(reduced.rows.size(), viewer.mesh_lods().cluster_instances);
+    ASSERT_EQ(std::ranges::count(reduced.rows, true, &CullingDecision::submitted), 1);
+    auto const winner = std::ranges::find(reduced.rows, true, &CullingDecision::submitted);
+    EXPECT_EQ(winner->source_row, 0U);
+    EXPECT_GT(winner->first_index, 0U);
+
+    frame.mesh_page_budget_kib = 32768;
+    viewer.draw(world.camera, frame);
+    ASSERT_TRUE(viewer.mesh_lods().paging.preparation.page_patch);
+    ASSERT_EQ(viewer.mesh_lods().paging.resident, 8U);
+    EXPECT_EQ(viewer.capture_culling_decisions().rows.size(), placements * 8U);
+    EXPECT_EQ(viewer.capture_linear(Output::Depth).pixels, depth.pixels);
+    EXPECT_EQ(viewer.capture_source_hits(), exact);
+}
+
 TEST(RendererGeometryComparisonGpu, LiveReliefHierarchyCut) {
     using namespace renderer;
     graphics::Device   device(test::validation());

@@ -1215,7 +1215,8 @@ The first page carries the upper ranges spanning sibling pages in both
 its pinned and detailed forms. Page demand uses local bounds. Each upper
 command has its own subtree bounds and references the same placement
 across the page batches. The renderer admits cross-page links only when
-the whole set of commands fits. Otherwise the pages remain independent.
+the whole set of commands fits. Otherwise all sibling pages draw their
+terminal ranges together.
 Direct draws exclude the upper ranges so a fallback cannot draw both cuts.
 The GPU compares projected error against the camera for each instance and
 draws a group only when its parent needs refinement and the group does not.
