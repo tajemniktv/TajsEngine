@@ -1,4 +1,5 @@
 #include "editor/geometry_lab.h"
+#include "editor/culling_grid.h"
 
 #include "engine/graphics/d3d12/device.h"
 #include "engine/platform/message_timer.h"
@@ -19,7 +20,10 @@ void inspect_geometry_fixtures(platform::Window& owner, std::filesystem::path co
                                std::shared_ptr<renderer::RenderResources> const& resources) {
     using namespace std::chrono;
     using renderer::Output;
-    bool gpu = false;
+    bool                       gpu = false;
+    bool                       bounds = false, advance = false, paused = false;
+    unsigned                   pose = 0;
+    scene::RenderWorldSnapshot world;
     // The owner drains editor recording before lending the device. Never stage
     // fixtures in a Scene document or use its persisted camera or settings.
     bool             closed = false;
@@ -43,6 +47,9 @@ void inspect_geometry_fixtures(platform::Window& owner, std::filesystem::path co
     bool                   reset = true;
     platform::MessageTimer timer;
     auto                   last = steady_clock::now();
+    std::wstring           title;
+    bool                   request_grid = false, frozen = false;
+    SIZE                   frozen_size{};
     window.show();
     window.focus_scene();
     while (window.poll(true) && !closed && window.handle() && !window.take_key(VK_ESCAPE)) {
@@ -57,11 +64,35 @@ void inspect_geometry_fixtures(platform::Window& owner, std::filesystem::path co
             timer.wait_until(now + milliseconds(16));
             continue;
         }
+        if (window.take_key('C')) {
+            if (frozen) {
+                frozen = false;
+                window.title(title);
+            } else
+                request_grid = true;
+        }
+        if (frozen && size.cx == frozen_size.cx && size.cy == frozen_size.cy) {
+            static_cast<void>(window.take_mouse_delta());
+            timer.wait_until(now + milliseconds(16));
+            continue;
+        }
+        if (frozen) {
+            frozen = false;
+            window.title(title);
+        }
         viewer.resize(static_cast<unsigned>(size.cx), static_cast<unsigned>(size.cy));
         if (window.take_key(VK_TAB)) {
             selected = (selected + 1U) % names.size();
             publish = reset = true;
         }
+        if (window.take_key('B'))
+            bounds = !bounds;
+        if (window.take_key('M')) {
+            output = Output::MotionVectors;
+            publish = true;
+        }
+        if (window.take_key(VK_SPACE))
+            paused = !paused;
         if (window.take_key('V')) {
             output = output == Output::Depth ? Output::SurfaceId : Output::Depth;
             publish = true;
@@ -84,14 +115,20 @@ void inspect_geometry_fixtures(platform::Window& owner, std::filesystem::path co
             options.static_mesh_lod_error_pixels = .5F;
         }
         if (publish) {
-            auto world = scene::geometry_fixture(names[selected]);
+            if (reset) {
+                world = scene::geometry_fixture(names[selected]);
+                pose = 0;
+                advance = false;
+            }
             initial = world.camera;
             auto const name = names[selected];
-            window.title(L"Geometry fixtures  |  " + std::wstring(name.begin(), name.end()) + L"  |  " +
-                         std::wstring(renderer::outputs[static_cast<unsigned>(output)].name) +
-                         (gpu ? L"  |  TajsGeometry requested" : L"  |  Source") +
-                         L"  |  Tab Next   V Depth/ID   Shift+1–7 Geometry   G Geometry   RMB Look   WASD QE Move   R Reset   Esc Close");
-            viewer.set_interactive_world(std::move(world), options);
+            title =
+                L"Geometry fixtures  |  " + std::wstring(name.begin(), name.end()) + L"  |  " +
+                std::wstring(renderer::outputs[static_cast<unsigned>(output)].name) +
+                (gpu ? L"  |  TajsGeometry requested" : L"  |  Source") +
+                L"  |  Tab Next   V Depth/ID   Shift+1–9 Geometry   G GPU   C Culling   M Motion   B Bounds   Space Pause   RMB Look   WASD QE Move   R Reset   Esc Close";
+            window.title(title);
+            viewer.set_interactive_world(world, options);
             publish = false;
         }
         if (window.take_key('R') || reset) {
@@ -108,6 +145,12 @@ void inspect_geometry_fixtures(platform::Window& owner, std::filesystem::path co
             camera.move(forward * speed, right * speed, up * speed);
             viewer.camera_moved();
         }
+        if (names[selected] == "geo-deform" && advance && !paused) {
+            pose = (pose + 1) % scene::geometry_pose_period;
+            scene::pose_geometry_fixture(world, pose);
+            viewer.set_interactive_world(world, options);
+            advance = false;
+        }
         viewer.prepare(camera, options);
         auto const preparation = viewer.poll_pipelines(camera, options);
         if (preparation.state == renderer::PipelinePreparation::State::Failed)
@@ -116,14 +159,36 @@ void inspect_geometry_fixtures(platform::Window& owner, std::filesystem::path co
             timer.wait_until(now + milliseconds(8));
             continue;
         }
-        static_cast<void>(device.begin());
-        try {
-            viewer.record(camera, options);
+        auto present = [&] {
             auto const preview = viewer.preview_texture();
             if (!preview.resource)
                 throw std::runtime_error("Missing geometry fixture preview.");
             device.copy_to_back_buffer(*surface, *preview.resource);
             device.submit(*surface, true, false);
+        };
+        static_cast<void>(device.begin());
+        try {
+            viewer.record(camera, options, bounds ? &world.bounds : nullptr);
+            present();
+            advance = true;
+            // Decode once on explicit request. Recompose only the overlay,
+            // then hold this exact frame until C or a resize resumes it.
+            if (std::exchange(request_grid, false)) {
+                if (!viewer.frame_plan().executes(renderer::Stage::Culling)) {
+                    window.title(title + L"  |  No culling pass");
+                    continue;
+                }
+                auto const decisions = viewer.capture_culling_decisions();
+                auto const panel = culling_overlay(decisions.grid(32), static_cast<unsigned>(size.cx), static_cast<unsigned>(size.cy));
+                static_cast<void>(device.begin());
+                viewer.record_preview_overlay(bounds ? &world.bounds : nullptr, panel.triangles);
+                present();
+                frozen = true;
+                frozen_size = size;
+                window.title(L"Culling snapshot  |  " + std::to_wstring(decisions.counts().final_visible) + L" submitted of " +
+                             std::to_wstring(panel.total) + L" candidates  |  Showing first " + std::to_wstring(panel.shown) +
+                             L"  |  Green submitted, gray omitted  |  C Resume   Esc Close");
+            }
         } catch (...) {
             if (device.is_recording())
                 device.cancel_recording();

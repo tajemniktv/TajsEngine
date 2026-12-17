@@ -388,6 +388,8 @@ void describe_output(FramePlan& plan) {
             break;
         case Output::VisibilityRow:
         case Output::PrimitiveId:
+        case Output::ClusterId:
+        case Output::ClusterHeight:
         case Output::PageResidency:
         case Output::FaceOrientation:
             plan.output_product = Product::PrimitiveVisibility;
@@ -1041,7 +1043,7 @@ FramePlan plan_passes(FrameOptions requested, FrameAvailability const& published
         schedule_atmosphere(plan);
     }
     auto preview_inputs = plan.output_product;
-    if (output == Output::PageResidency)
+    if (output == Output::PageResidency || cluster_output(output))
         preview_inputs = preview_inputs | Product::RasterScene;
     if (plan.effective.eye_adaptation) {
         schedule(plan, Stage::EyeAdaptation, plan.output_product, Product::ExposureState);

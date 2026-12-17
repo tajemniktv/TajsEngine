@@ -47,14 +47,18 @@ enum class Output {
     VisibilityRow,
     PrimitiveId,
     FaceOrientation,
-    PageResidency
+    PageResidency,
+    ClusterId,
+    ClusterHeight
 };
 inline constexpr std::array attribute_outputs{Output::Uv0, Output::VertexNormal, Output::Tangent};
-inline constexpr std::array geometry_shortcuts{Output::Uv0,         Output::VertexNormal,    Output::Tangent,      Output::VisibilityRow,
-                                               Output::PrimitiveId, Output::FaceOrientation, Output::PageResidency};
+inline constexpr std::array geometry_shortcuts{Output::Uv0,           Output::VertexNormal, Output::Tangent,
+                                               Output::VisibilityRow, Output::PrimitiveId,  Output::FaceOrientation,
+                                               Output::PageResidency, Output::ClusterId,    Output::ClusterHeight};
+constexpr bool cluster_output(Output value) { return value == Output::ClusterId || value == Output::ClusterHeight; }
 constexpr bool visibility_output(Output value) {
     return value == Output::VisibilityRow || value == Output::PrimitiveId || value == Output::FaceOrientation ||
-           value == Output::PageResidency;
+           value == Output::PageResidency || cluster_output(value);
 }
 constexpr bool attribute_output(Output value) { return value == Output::Uv0 || value == Output::VertexNormal || value == Output::Tangent; }
 
@@ -472,11 +476,19 @@ inline constexpr std::array outputs{
                .file_stem = L"page-residency",
                .name = L"Page residency",
                .preview_mode = 12,
+               .stage = Stage::DepthPrepass},
+    PassOutput{
+        .label = L"Winning cluster", .file_stem = L"cluster-id", .name = L"Cluster ID", .preview_mode = 13, .stage = Stage::DepthPrepass},
+    PassOutput{.label = L"Cluster hierarchy height",
+               .file_stem = L"cluster-height",
+               .name = L"Hierarchy height",
+               .preview_mode = 14,
                .stage = Stage::DepthPrepass}};
 
-inline constexpr std::array viewport_outputs{
-    Output::Lighting,      Output::Depth,         Output::Normals,         Output::ShadowMap,    Output::Visibility,   Output::Occlusion,
-    Output::Reflections,   Output::BaseColor,     Output::Roughness,       Output::Metallic,     Output::Emission,     Output::ProbeDiffuse,
-    Output::PathReference, Output::MotionVectors, Output::SurfaceId,       Output::Uv0,          Output::VertexNormal, Output::Tangent,
-    Output::VisibilityRow, Output::PrimitiveId,   Output::FaceOrientation, Output::PageResidency};
+inline constexpr std::array viewport_outputs{Output::Lighting,        Output::Depth,         Output::Normals,       Output::ShadowMap,
+                                             Output::Visibility,      Output::Occlusion,     Output::Reflections,   Output::BaseColor,
+                                             Output::Roughness,       Output::Metallic,      Output::Emission,      Output::ProbeDiffuse,
+                                             Output::PathReference,   Output::MotionVectors, Output::SurfaceId,     Output::Uv0,
+                                             Output::VertexNormal,    Output::Tangent,       Output::VisibilityRow, Output::PrimitiveId,
+                                             Output::FaceOrientation, Output::PageResidency, Output::ClusterId,     Output::ClusterHeight};
 } // namespace tajs::renderer

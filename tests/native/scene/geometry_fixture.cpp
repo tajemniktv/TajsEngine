@@ -9,6 +9,30 @@ namespace {
 using namespace tajs::scene;
 using namespace DirectX;
 
+TEST(SceneGeometryFixtureCpu, MorphAndSkinUpdateBoundsAndCorrespondence) {
+    auto        world = geometry_fixture("geo-deform");
+    auto const& row = world.sections.front();
+    EXPECT_FALSE(row.mesh->previous_pose_valid);
+    for (auto const& [step, amplitude] : std::array{std::pair{16U, 1.F}, std::pair{32U, 0.F}, std::pair{48U, -1.F}, std::pair{64U, 0.F}}) {
+        auto const previous = row.mesh;
+        pose_geometry_fixture(world, step);
+        EXPECT_TRUE(row.mesh->previous_pose_valid);
+        EXPECT_EQ(row.mesh->previous_pose_source.lock(), previous);
+        ASSERT_EQ(row.mesh->previous_positions.size(), row.mesh->vertices.size());
+        for (std::size_t i = 0; i < row.mesh->vertices.size(); ++i) {
+            auto const& vertex = row.mesh->vertices[i];
+            EXPECT_EQ(vertex.position.x, 2.F * vertex.uv.x - 1.F + amplitude * (.25F + .5F * vertex.uv.y));
+            EXPECT_TRUE(XMVector3Equal(XMLoadFloat3(&row.mesh->previous_positions[i]), XMLoadFloat3(&previous->vertices[i].position)));
+        }
+        EXPECT_EQ(row.bounds.min.x, -1.F + amplitude * (amplitude < 0 ? .75F : .25F));
+        EXPECT_EQ(row.bounds.max.x, 1.F + amplitude * (amplitude < 0 ? .25F : .75F));
+        EXPECT_TRUE(XMVector3Equal(XMLoadFloat3(&row.bounds.min), XMLoadFloat3(&world.bounds.min)));
+        EXPECT_TRUE(XMVector3Equal(XMLoadFloat3(&row.bounds.max), XMLoadFloat3(&world.bounds.max)));
+    }
+    auto cube = geometry_fixture("geo-cube");
+    EXPECT_THROW(pose_geometry_fixture(cube, 1), std::invalid_argument);
+}
+
 TEST(SceneGeometryFixtureCpu, SharedMeshAndStablePlacements) {
     for (auto const name : geometry_fixture_names) {
         SCOPED_TRACE(std::string(name));

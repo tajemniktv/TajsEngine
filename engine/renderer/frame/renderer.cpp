@@ -13,6 +13,7 @@
 #include "engine/core/diagnostics/diagnostics.h"
 #include "engine/scene/render_settings.h"
 
+#include "engine/assets/mesh_detail.h"
 #include <algorithm>
 #include <bit>
 #include <cmath>
@@ -26,6 +27,56 @@
 #include <type_traits>
 
 namespace tajs::renderer {
+struct ClusterPreview {
+    using Entry = std::array<unsigned, 2>;
+    std::uint64_t                          revision;
+    Microsoft::WRL::ComPtr<ID3D12Resource> buffer;
+    // The first entries map source rows to shared, sorted cluster ranges.
+    // Remaining entries hold exclusive end triangles and height above leaves.
+    std::vector<Entry> table;
+
+    ClusterPreview(std::uint64_t rev, std::span<SceneInstance const> rows) : revision(rev), table(std::max<std::size_t>(rows.size(), 1)) {
+        std::unordered_map<assets::ClusteredMesh const*, Entry> ranges;
+        for (std::size_t i = 0; i < rows.size(); ++i) {
+            auto const* mesh = rows[i].mesh_clusters.get();
+            if (!mesh || mesh->clusters.empty())
+                continue;
+            auto [it, inserted] = ranges.try_emplace(mesh);
+            if (inserted) {
+                auto const count = mesh->clusters.size();
+                if (count > UINT32_MAX - table.size())
+                    throw std::length_error("Cluster preview exceeds address range.");
+                auto const first = static_cast<unsigned>(table.size());
+                table.resize(first + count);
+                it->second = {first, static_cast<unsigned>(count)};
+                for (std::size_t j = 0; j < count; ++j) {
+                    auto const& cluster = mesh->clusters[j];
+                    auto&       entry = table[first + j];
+                    entry[0] = (cluster.first_index + cluster.index_count) / 3U;
+                    if (cluster.parent != ~0U) {
+                        if (cluster.parent <= j || cluster.parent >= count)
+                            throw std::logic_error("Invalid cluster parent.");
+                        auto& height = table[first + cluster.parent][1];
+                        height = std::max(height, entry[1] + 1U);
+                    }
+                }
+            }
+            table[i] = it->second;
+        }
+    }
+
+    Entry lookup(unsigned row, unsigned primitive) const {
+        auto const [first, count] = table[row];
+        if (!count)
+            return {};
+        auto const begin = table.begin() + first;
+        auto const it = std::upper_bound(begin, begin + count, primitive, [](unsigned p, Entry const& e) { return p < e[0]; });
+        if (it == begin + count)
+            throw std::logic_error("Triangle outside published clusters.");
+        return {static_cast<unsigned>(it - begin) + 1U, (*it)[1]};
+    }
+};
+
 struct RendererDiagnosticState {
     std::deque<std::shared_ptr<CompletedRenderFrame const>> frames;
     PathPhaseTiming                                         path_timing;
@@ -1465,6 +1516,7 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
     auto& slot = frame_slots_[graphics_.command_slot()];
     if (plan.pass(Stage::Atmosphere).required)
         atmosphere_.prepare(graphics_, rtvs_, srvs_);
+    prepare_cluster_preview(plan);
     srvs_.begin_frame(graphics_.command_slot(), &list);
     auto const collection = graphics::graphics_diagnostics_options();
     slot.timestamps->enabled(collection.gpu_timestamps);
@@ -1870,6 +1922,33 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
     last_recorded_context_ = recorded->context;
 }
 
+void Renderer::prepare_cluster_preview(FramePlan const& plan) {
+    // Reuse immutable ranges across views of the same publication.
+    // Recycle each reference only when its recording slot is fence-safe.
+    auto& current = frame_slots_[graphics_.command_slot()].cluster_preview;
+    if (!plan.available() || !cluster_output(plan.effective.output)) {
+        current.reset();
+        return;
+    }
+    if (!current || current->revision != scene_revision_) {
+        auto const cached = std::ranges::find_if(
+            frame_slots_, [&](auto const& slot) { return slot.cluster_preview && slot.cluster_preview->revision == scene_revision_; });
+        if (cached != frame_slots_.end())
+            current = cached->cluster_preview;
+        else {
+            auto       next = std::make_shared<ClusterPreview>(scene_revision_, scene_.source_instances());
+            auto const bytes = std::as_bytes(std::span(next->table));
+            next->buffer =
+                graphics::create_buffer(graphics_.native(), bytes.size(), D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ,
+                                        L"Cluster preview", graphics::MemorySubsystem::FrameTargets);
+            write_constants(*next->buffer.Get(), bytes);
+            current = std::move(next);
+        }
+    }
+    structured_view(graphics_.native(), current->buffer.Get(), static_cast<unsigned>(current->table.size()), sizeof(ClusterPreview::Entry),
+                    srvs_.cpu(cluster_preview_srv));
+}
+
 void Renderer::record_preview_overlay(Bounds const* selection, std::span<OverlayTriangle const> const overlay) {
     TAJS_PROFILE_SCOPE_CATEGORY("Renderer.PreviewOverlay", diagnostics::Category::Render);
     if (recorded_scene_revision_ != scene_revision_ || interrupted_->load() || !last_plan_.executes(Stage::Preview)) {
@@ -1878,6 +1957,7 @@ void Renderer::record_preview_overlay(Bounds const* selection, std::span<Overlay
     auto&                   list = graphics_.recording_list();
     graphics::GpuEventScope marker(list, "Renderer.PreviewOverlay", last_recorded_frame_id_);
     auto const              slot = graphics_.command_slot();
+    prepare_cluster_preview(last_plan_);
     srvs_.begin_frame(slot, &list);
     auto&          constants = *frame_slots_[slot].preview_constants.Get();
     FrameConstants display{};
@@ -2586,7 +2666,7 @@ void Renderer::draw_preview(ID3D12GraphicsCommandList& list, FramePlan const& pl
         auto const index = static_cast<unsigned>(output);
         list.SetPipelineState(pipelines_.preview_pipeline_.Get());
         list.SetGraphicsRootDescriptorTable(1U, srvs_.gpu(inputs.source));
-        list.SetGraphicsRootDescriptorTable(3U, srvs_.gpu(eye_adaptation_srv));
+        list.SetGraphicsRootDescriptorTable(3U, srvs_.gpu(cluster_output(output) ? cluster_preview_srv : eye_adaptation_srv));
         PreviewConstants const constants{.mode = outputs[index].preview_mode,
                                          .exposure_ev = options.exposure_ev,
                                          .eye_adaptation = options.eye_adaptation ? 1U : 0U,
@@ -2625,6 +2705,13 @@ void Renderer::require_frame_products() const {
 std::vector<std::uint8_t> Renderer::capture() {
     require_frame_products();
     return graphics_.read_rgba(*targets_.preview_.Get(), PreviewTexture::state);
+}
+
+CullingDecisions Renderer::capture_culling_decisions() {
+    require_frame_products();
+    if (!camera_culling_)
+        throw std::logic_error("No camera culling for this frame.");
+    return scene_.capture_culling_decisions();
 }
 
 std::vector<unsigned> Renderer::capture_culling_counts() {
@@ -2737,6 +2824,9 @@ platform::LinearImage Renderer::capture_linear(Output const output) {
             if (!completed || completed->frame_id != last_recorded_frame_id_ || completed->scene_revision != scene_revision_)
                 throw std::logic_error("Visibility IDs belong to a different publication.");
         }
+        std::optional<ClusterPreview> clusters;
+        if (cluster_output(output))
+            clusters.emplace(scene_revision_, rows);
         platform::LinearImage image{targets_.width_, targets_.height_, std::vector<float>(count * 4U, 1.F)};
         for (std::size_t i = 0; i < count; ++i) {
             auto* rgb = image.pixels.data() + i * 4U;
@@ -2752,6 +2842,15 @@ platform::LinearImage Renderer::capture_linear(Output const output) {
                     throw std::runtime_error("Visibility row outside current publication.");
                 if (id[0] && (!rows[id[0] - 1].mesh || primitive >= rows[id[0] - 1].mesh->indices.size() / 3))
                     throw std::runtime_error("Primitive outside published mesh.");
+                if (clusters) {
+                    auto const hit = id[0] ? clusters->lookup(id[0] - 1, primitive) : ClusterPreview::Entry{};
+                    if (id[0] > (1U << 24U) || hit[0] > (1U << 24U))
+                        throw std::overflow_error("Cluster identity outside exact float range.");
+                    rgb[0] = static_cast<float>(id[0]);
+                    rgb[1] = static_cast<float>(hit[0]);
+                    rgb[2] = static_cast<float>(hit[1]);
+                    continue;
+                }
                 if (output == Output::PageResidency) {
                     // R = backing, G = one-based page, B = published mesh LOD.
                     // Alpha separates unpaged geometry from the background.

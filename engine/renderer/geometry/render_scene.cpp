@@ -1096,11 +1096,7 @@ std::optional<ScenePublication> RenderScene::replace_pages(std::span<MeshChoice 
             return std::nullopt;
         auto&       next = edits.emplace_back(&row, row).second;
         auto const& page = *it->second;
-        next.mesh = page.mesh;
-        next.mesh_clusters = page.clusters;
-        next.static_mesh_lod = page.level;
-        next.source_triangles = page.source_triangles;
-        next.bounds = scene::mesh_bounds(*next.mesh, DirectX::XMLoadFloat4x4(&next.transform));
+        page.apply_to(next);
         auto const delta = scene::compare_world_sections(std::span(&row, 1), std::span(&next, 1));
         if (delta.membership)
             return std::nullopt;

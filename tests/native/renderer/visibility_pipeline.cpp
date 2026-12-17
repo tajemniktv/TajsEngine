@@ -1307,11 +1307,78 @@ TEST(RendererVisibilityPipelineGpu, PageResidencyPreviewMatchesPublishedBacking)
     }
 }
 
+TEST(RendererVisibilityPipelineGpu, WinningClusterPreview) {
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    Renderer         view(device, test::shader_assets());
+    view.resize(512, 256);
+    auto world = scene::geometry_fixture("geo-relief");
+    world.camera.projection_kind = scene::CameraProjection::Orthographic;
+    world.camera.orthographic_width_m = 16;
+    world.camera.orthographic_height_m = 8;
+    for (float error : {.00001F, .5F}) {
+        SCOPED_TRACE(error);
+        for (auto output : {Output::ClusterId, Output::ClusterHeight}) {
+            auto frame = geometry_fixture_options(output);
+            frame.gpu_geometry = frame.mesh_cluster_culling = frame.gpu_frustum_culling = true;
+            frame.static_mesh_lod_error_pixels = error;
+            frame.mesh_page_budget_kib = 32768;
+            view.set_capture_world(world, {&frame, 1});
+            view.draw(world.camera, frame);
+            ASSERT_TRUE(view.frame_plan().effective.gpu_geometry);
+            ASSERT_EQ(view.mesh_lods().paging.resident, 8U);
+            ASSERT_FALSE(view.frame_plan().executes(Stage::Surface));
+            auto const                                decisions = view.capture_culling_decisions();
+            std::vector<std::vector<CullingDecision>> rows(8);
+            for (auto const& d : decisions.rows) {
+                ASSERT_LT(d.source_row, rows.size());
+                rows[d.source_row].push_back(d);
+            }
+            auto const raw = view.capture_linear(Output::VisibilityRow);
+            auto const clusters = view.capture_linear(output);
+            auto const display = view.capture();
+            ASSERT_EQ(clusters.pixels.size(), display.size());
+            ASSERT_EQ(raw.pixels.size(), display.size());
+            unsigned parents = 0;
+            for (std::size_t i = 0; i < display.size(); i += 4) {
+                auto const row = static_cast<unsigned>(clusters.pixels[i]);
+                auto const cluster = static_cast<unsigned>(clusters.pixels[i + 1]);
+                auto const height = static_cast<unsigned>(clusters.pixels[i + 2]);
+                ASSERT_EQ(raw.pixels[i], float(row));
+                ASSERT_GT(row, 0U);
+                ASSERT_LE(row, rows.size());
+                ASSERT_GT(cluster, 0U);
+                ASSERT_LE(cluster, rows[row - 1].size());
+                auto const& command = rows[row - 1][cluster - 1];
+                ASSERT_TRUE(command.submitted);
+                unsigned const index = 3U * static_cast<unsigned>(raw.pixels[i + 1]);
+                ASSERT_GE(index, command.first_index);
+                ASSERT_LT(index, command.first_index + command.index_count);
+                parents += height != 0;
+                if (output == Output::ClusterHeight) {
+                    ASSERT_EQ(display[i], height ? 255 : 0);
+                    ASSERT_NEAR(float(display[i + 1]), height == 0 ? 255.F : height == 1 ? 191.F : 0.F, 1.F);
+                    ASSERT_EQ(display[i + 2], 0);
+                } else {
+                    ASSERT_GE(display[i], 45);
+                    ASSERT_GE(display[i + 1], 45);
+                    ASSERT_GE(display[i + 2], 45);
+                }
+            }
+            std::cout << "hierarchy error_px=" << error << " parent_pixels=" << parents << '\n';
+            if (error < .001F)
+                EXPECT_EQ(parents, 0U);
+            else
+                EXPECT_GT(parents, 0U);
+        }
+    }
+}
+
 TEST(RendererVisibilityPipelineGpu, MovingChartSeam) {
     using namespace renderer;
     graphics::Device     device(test::validation());
     constexpr std::array travel{-6.F, -3.F, -1.F, 0.F, 1.F, 3.F, 6.F, 3.F, 1.F, 0.F, -1.F, -3.F, -6.F};
-    for (auto output : {Output::Uv0, Output::Tangent}) {
+    for (auto output : {Output::Uv0, Output::Tangent, Output::PageResidency}) {
         SCOPED_TRACE(static_cast<int>(output));
         Renderer view(device, test::shader_assets());
         view.resize(512, 256);
@@ -1359,7 +1426,20 @@ TEST(RendererVisibilityPipelineGpu, MovingChartSeam) {
                     std::cout << "chart replacement group=" << group << '\n';
                     crossings += std::abs(position) < 2.F;
                 }
-                ASSERT_NO_FATAL_FAILURE(check_chart(view, output, camera));
+                if (output == Output::PageResidency) {
+                    if (!replacements.empty()) {
+                        auto const hits = view.capture_linear(output);
+                        auto const preview = view.capture();
+                        for (std::size_t i = 0; i < hits.pixels.size(); i += 4) {
+                            bool const detail = hits.pixels[i + 1] == float(replacements.back() + 1);
+                            ASSERT_EQ(hits.pixels[i], detail ? 2.F : 1.F)
+                                << "page " << hits.pixels[i + 1] << " loaded group " << replacements.back();
+                            ASSERT_EQ(preview[i], detail ? 0 : 255);
+                        }
+                    }
+                } else {
+                    ASSERT_NO_FATAL_FAILURE(check_chart(view, output, camera));
+                }
             }
         }
         EXPECT_GE(replacements.size(), 2U);

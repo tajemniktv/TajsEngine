@@ -125,6 +125,7 @@ public:
     [[nodiscard]] unsigned shadow_culling_capacity() const { return culling_.shadow_capacity(); }
     [[nodiscard]] std::vector<std::vector<unsigned>> capture_shadow_counts() { return culling_.capture_shadow_counts(); }
     [[nodiscard]] std::vector<unsigned> capture_culling_counts() { return culling_.capture_counts(); }
+    [[nodiscard]] CullingDecisions capture_culling_decisions() { return culling_.capture_decisions(); }
     [[nodiscard]] DepthPredictionCounts capture_depth_prediction() { return culling_.capture_prediction(); }
     [[nodiscard]] bool has_instances() const { return instance_buffer_ != nullptr; }
     [[nodiscard]] ParticleInstanceStatus particle_instances() const;

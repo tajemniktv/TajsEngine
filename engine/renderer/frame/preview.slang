@@ -12,7 +12,7 @@ cbuffer Preview : register(b1)
     float low_light_desaturation;
 };
 
-StructuredBuffer<uint2> exposure_state : register(t1);
+StructuredBuffer<uint2> preview_data : register(t1);
 StructuredBuffer<SurfaceInstance> preview_instances : register(t138);
 Texture2D<uint2> triangle_ids : register(t135);
 Texture2D<uint2> surface_ids : register(t124);
@@ -48,11 +48,36 @@ float4 identity_color(uint key)
 
 float4 PreviewPixel(PreviewVertexOutput input) : SV_Target
 {
-    if (preview_mode >= 9u && preview_mode <= 12u)
+    if (preview_mode >= 9u && preview_mode <= 14u)
     {
         const uint2 hit = triangle_ids.Load(int3(int2(input.position.xy), 0));
         if (hit.x == 0u)
             return float4(0, 0, 0, 1);
+        if (preview_mode == 13u || preview_mode == 14u)
+        {
+            // Diagnostics bind the cluster ranges in place of exposure.
+            const uint2 range = preview_data[hit.x - 1u];
+            if (range.y == 0u)
+                return float4(0.5, 0.5, 0.5, 1);
+            const uint primitive = hit.y & 0x7fffffffu;
+            uint lo = 0u, hi = range.y;
+            while (lo < hi)
+            {
+                const uint mid = lo + ((hi - lo) >> 1u);
+                if (primitive < preview_data[range.x + mid].x)
+                    hi = mid;
+                else
+                    lo = mid + 1u;
+            }
+            if (lo == range.y)
+                return float4(1, 0, 1, 1);
+            if (preview_mode == 13u)
+                return identity_color(hit.x ^ hash_id(lo + 1u));
+            const uint height = preview_data[range.x + lo].y;
+            if (height == 0u)
+                return float4(0, 1, 0, 1);
+            return height == 1u ? float4(1, 0.75, 0, 1) : float4(1, 0, 0, 1);
+        }
         if (preview_mode == 12u)
         {
             const uint backing = (preview_instances[hit.x - 1u].has_previous >> 2u) & 3u;
@@ -114,7 +139,7 @@ float4 PreviewPixel(PreviewVertexOutput input) : SV_Target
     }
     else if (eye_adaptation != 0)
     {
-        const float2 state = asfloat(exposure_state[0]);
+        const float2 state = asfloat(preview_data[0]);
         const float luminance = dot(max(light, 0.0), float3(0.2126, 0.7152, 0.0722));
         // Bright local sources can still stimulate color vision at night.
         const float perceived = max(state.y, log2(max(luminance, 1e-6)) - 1.0);

@@ -1,5 +1,6 @@
 #include "tests/support/environment.h"
 #include "editor/document_views.h"
+#include "editor/culling_grid.h"
 #include "editor/asset_import.h"
 #include "editor/diagnostics/diagnostics.h"
 #include "editor/workspace.h"
@@ -820,6 +821,24 @@ TEST(EditorInputDesktop, ViewportRoutesBothWheelsAndMiddleDrag) {
     EXPECT_FALSE(workspace.input_captured());
 }
 
+TEST(EditorInputDesktop, CullingSnapshotBounds) {
+    using namespace tajs;
+    renderer::CullingDecisions decisions;
+    decisions.rows.resize(32U * 17U);
+    for (auto& row : decisions.rows)
+        row.submitted = true;
+    auto const grid = decisions.grid(32);
+    auto const panel = editor::culling_overlay(grid, 1280, 720);
+    EXPECT_EQ(panel.shown, 512U);
+    EXPECT_EQ(panel.total, 544U);
+    EXPECT_TRUE(panel.truncated());
+    EXPECT_EQ(panel.triangles.size(), 36U);
+    auto const tiny_panel = editor::culling_overlay(grid, 32, 32);
+    EXPECT_EQ(tiny_panel.shown, 0U);
+    EXPECT_EQ(tiny_panel.total, 544U);
+    EXPECT_TRUE(tiny_panel.triangles.empty());
+}
+
 TEST(EditorInputDesktop, GeometryKeysKeepPressModifiers) {
     using namespace tajs;
     platform::Window window(nullptr);
@@ -875,7 +894,7 @@ TEST(EditorInputDesktop, GeometryViewShortcuts) {
                                   .level_state = std::make_shared<editor::SceneDocumentViewState>()}},
                                 1);
     for (bool shift : {false, true}) {
-        for (unsigned i = 0; i < (shift ? 7U : 9U); ++i) {
+        for (unsigned i = 0; i < (shift ? renderer::geometry_shortcuts.size() : 9U); ++i) {
             commands.clear();
             workspace.show_view_picker();
             workspace.input({.type = ui::InputType::KeyDown, .key = '1' + i, .shift = shift});

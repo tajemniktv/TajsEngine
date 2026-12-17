@@ -21,6 +21,15 @@
 #include <limits>
 
 namespace tajs::renderer {
+void MeshPageDraw::apply_to(scene::EvaluatedStaticMeshSection& row) const {
+    row.mesh = mesh;
+    row.mesh_clusters = clusters;
+    row.static_mesh_lod = level;
+    row.page_residency = pinned ? scene::PageResidency::Pinned : scene::PageResidency::Detail;
+    row.source_triangles = source_triangles;
+    row.bounds = scene::mesh_bounds(*mesh, DirectX::XMLoadFloat4x4(&row.transform));
+}
+
 struct PendingMeshPage {
     std::shared_ptr<MeshPageDraw>          draw;
     Microsoft::WRL::ComPtr<ID3D12Resource> buffer;

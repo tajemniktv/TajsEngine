@@ -74,6 +74,18 @@ constexpr std::array tips{
              .summary = L"Color from ID. Black: background.",
              .legend = L"Colors are hashed from entity IDs. Black is background.",
              .keywords = L"object id entity id surface mesh segmentation"},
+    ViewHint{.output = Output::ClusterId,
+             .group = Group::Geometry,
+             .summary = L"Winning cluster",
+             .legend = L"Shift+8   Color identifies the winning triangle’s cluster within its published row. Gray is unclustered.",
+             .keywords = L"mesh cluster id triangle geometry"},
+    ViewHint{
+        .output = Output::ClusterHeight,
+        .group = Group::Geometry,
+        .summary = L"Hierarchy height",
+        .legend =
+            L"Shift+9   Green leaves, amber parents, red higher ancestors. Gray is unclustered. Height is relative to the published page.",
+        .keywords = L"cluster hierarchy level lod height geometry"},
     ViewHint{.output = Output::PageResidency,
              .group = Group::Geometry,
              .summary = L"Page residency",

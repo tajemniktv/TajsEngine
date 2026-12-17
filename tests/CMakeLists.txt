@@ -71,6 +71,7 @@ add_library(tajs_native_tests OBJECT
     native/renderer/camera_projection.cpp
     native/renderer/caustic_comparison.cpp
     native/renderer/capture_report.cpp
+    native/renderer/culling_decisions.cpp
     native/renderer/deferred_pipelines.cpp
     native/renderer/deformation_motion.cpp
     native/renderer/direct_light_comparison.cpp

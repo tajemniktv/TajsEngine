@@ -43,6 +43,25 @@ struct SubmissionReadback {
 struct DepthPredictionCounts {
     std::size_t candidates = 0, predicted = 0, recovered = 0, repeated = 0, final_visible = 0;
 };
+
+// Explicit diagnostics only. A candidate is one command/instance pair.
+// The final draw stream cannot distinguish frustum, LOD and depth rejects.
+struct CullingDecision {
+    unsigned source_row, first_index, index_count;
+    bool     submitted, predicted;
+};
+struct CullingGrid {
+    unsigned                  width, height;
+    std::vector<std::uint8_t> rgba;
+};
+struct CullingDecisions {
+    std::vector<CullingDecision> rows;
+    bool                         prediction_measured = false;
+    [[nodiscard]] DepthPredictionCounts counts() const;
+    // Command-major. Gray omitted, green submitted, orange prediction only,
+    // blue recovered, cyan repeated. Transparent padding marks the final row.
+    [[nodiscard]] CullingGrid grid(unsigned columns = 256) const;
+};
 class FrustumCulling {
     using Buffer = Microsoft::WRL::ComPtr<ID3D12Resource>;
 
@@ -80,6 +99,7 @@ public:
     void draw(ID3D12GraphicsCommandList& list, CullingBatch const& batch, bool shadow = false, unsigned view = 0) const;
     // Explicit diagnostics only. Never read back indirect arguments in a normal frame.
     [[nodiscard]] std::vector<unsigned> capture_counts();
+    [[nodiscard]] CullingDecisions capture_decisions();
     [[nodiscard]] DepthPredictionCounts capture_prediction();
     [[nodiscard]] std::vector<std::vector<unsigned>> capture_shadow_counts();
 

@@ -448,22 +448,68 @@ std::vector<unsigned> FrustumCulling::capture_counts() {
     return std::move(result.front());
 }
 
-DepthPredictionCounts FrustumCulling::capture_prediction() {
-    if (!prediction_ || !recorded_ || !draw_arguments_) {
-        throw std::logic_error("No predicted depth arguments for this publication.");
-    }
-    std::vector<std::uint8_t> first(layout_.row_count()), final(first.size());
+CullingDecisions FrustumCulling::capture_decisions() {
+    if (!recorded_ || !draw_arguments_ || layout_.blocks.empty())
+        throw std::logic_error("No camera draw arguments for this publication.");
+    CullingDecisions result;
+    result.prediction_measured = prediction_ != nullptr;
+    auto const                size = layout_.row_count();
+    std::vector<std::uint8_t> first(size), final(size);
     bool const                identity = recorded_identity_ != nullptr;
-    static_cast<void>(read_counts(*prediction_->Get(), 1, identity, first));
+    if (prediction_)
+        static_cast<void>(read_counts(*prediction_->Get(), 1, identity, first));
     static_cast<void>(read_counts(*draw_arguments_.Get(), 1, identity, final));
-    DepthPredictionCounts counts{.candidates = first.size()};
-    for (std::size_t row = 0; row < first.size(); ++row) {
-        counts.predicted += first[row];
-        counts.final_visible += final[row];
-        counts.recovered += !first[row] && final[row];
-        counts.repeated += first[row] && final[row];
+    result.rows.reserve(size);
+    for (auto const& command : layout_.commands) {
+        for (unsigned instance = 0; instance < command.count; ++instance) {
+            auto const i = command.first + instance;
+            result.rows.push_back(
+                {command.source_first + instance, command.first_index, command.index_count, final[i] != 0, first[i] != 0});
+        }
     }
-    return counts;
+    return result;
+}
+
+DepthPredictionCounts CullingDecisions::counts() const {
+    DepthPredictionCounts summary{.candidates = rows.size()};
+    for (auto const& row : rows) {
+        summary.final_visible += row.submitted;
+        if (prediction_measured) {
+            summary.predicted += row.predicted;
+            summary.recovered += !row.predicted && row.submitted;
+            summary.repeated += row.predicted && row.submitted;
+        }
+    }
+    return summary;
+}
+
+CullingGrid CullingDecisions::grid(unsigned columns) const {
+    if (!columns)
+        throw std::invalid_argument("Culling grid requires a positive column count.");
+    if (rows.empty())
+        return {};
+    unsigned const width = static_cast<unsigned>(std::min<std::size_t>(columns, rows.size()));
+    auto const     height = 1 + (rows.size() - 1) / width;
+    if (height > std::numeric_limits<unsigned>::max() || height > std::numeric_limits<std::size_t>::max() / width / 4)
+        throw std::length_error("Culling grid dimensions exceed capture limits.");
+    CullingGrid result{width, static_cast<unsigned>(height), std::vector<std::uint8_t>(height * width * 4)};
+    using Pixel = std::array<std::uint8_t, 4>;
+    constexpr Pixel omitted{64, 64, 64, 255}, submitted{0, 220, 80, 255}, predicted_only{255, 128, 0, 255}, recovered{48, 96, 255, 255},
+        repeated{0, 225, 225, 255};
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+        auto const& row = rows[i];
+        auto const& pixel = !prediction_measured ? (row.submitted ? submitted : omitted)
+                            : row.predicted      ? (row.submitted ? repeated : predicted_only)
+                                                 : (row.submitted ? recovered : omitted);
+        std::ranges::copy(pixel, result.rgba.data() + 4 * i);
+    }
+    return result;
+}
+
+DepthPredictionCounts FrustumCulling::capture_prediction() {
+    if (!prediction_)
+        throw std::logic_error("No predicted depth arguments for this publication.");
+    return capture_decisions().counts();
 }
 
 std::vector<std::vector<unsigned>> FrustumCulling::capture_shadow_counts() {

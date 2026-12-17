@@ -29,6 +29,7 @@
 #include <span>
 
 namespace tajs::renderer {
+struct ClusterPreview;
 struct SurfaceIdImage {
     unsigned                     width;
     unsigned                     height;
@@ -108,6 +109,7 @@ public:
     SurfaceIdImage capture_surface_ids();
     // Optional aggregate diagnostic readback of the latest indirect camera draws.
     std::vector<unsigned> capture_culling_counts();
+    [[nodiscard]] CullingDecisions capture_culling_decisions();
     [[nodiscard]] DepthPredictionCounts capture_depth_prediction();
     // Raw D32 camera depth and R32G32 instance/primitive words for exact comparison.
     struct VisibilityReadback {
@@ -239,7 +241,9 @@ private:
     bool                                      defer_rays_ = false;
     bool                                      interactive_world_ = false;
 
+    void prepare_cluster_preview(FramePlan const& plan);
     struct FrameSlot {
+        std::shared_ptr<ClusterPreview>          cluster_preview;
         std::shared_ptr<graphics::GpuTimestamps> timestamps;
         std::shared_ptr<graphics::GpuTimestamps> detail_timestamps;
         std::shared_ptr<RayCounters>             ray_counters;

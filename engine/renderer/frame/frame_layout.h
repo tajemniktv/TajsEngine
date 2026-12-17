@@ -106,7 +106,8 @@ constexpr unsigned path_phase_srv = path_data_srv + 1;
 constexpr unsigned specular_response_srv = path_phase_srv + 1;
 constexpr unsigned reflection_source_srv = specular_response_srv + 1;
 constexpr unsigned atmosphere_srv = reflection_source_srv + 1;
-constexpr unsigned material_texture_srv = atmosphere_srv + 3;
+constexpr unsigned cluster_preview_srv = atmosphere_srv + 3;
+constexpr unsigned material_texture_srv = cluster_preview_srv + 1;
 // Two raw views per independently addressed static stream. Material
 // descriptors retain their existing indices in every frame-slot heap.
 constexpr unsigned geometry_descriptor_count = 16384;

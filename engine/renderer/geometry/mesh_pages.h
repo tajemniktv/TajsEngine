@@ -32,6 +32,7 @@ constexpr std::string_view mesh_page_fallback_name(MeshPageFallback fallback) {
 }
 
 struct MeshPageDraw {
+    void apply_to(scene::EvaluatedStaticMeshSection& row) const;
     std::shared_ptr<assets::MeshAsset const>     mesh;
     std::shared_ptr<assets::ClusteredMesh const> clusters;
     std::shared_ptr<std::vector<unsigned> const> source_triangles;

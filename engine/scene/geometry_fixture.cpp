@@ -76,6 +76,29 @@ std::shared_ptr<assets::MeshAsset const> striped_sheet(bool vertex_alpha) {
     return mesh;
 }
 
+// A rigid joint translates the sheet. A morph displaces just its top
+// edge, giving an exactly linear motion field at every raster sample.
+std::shared_ptr<assets::MeshAsset const> posed_sheet(unsigned step, std::shared_ptr<assets::MeshAsset const> const& previous) {
+    static auto const bind = [] {
+        auto source = *striped_sheet(false);
+        source.skin_vertices.assign(source.vertices.size(), {0, 1});
+        source.skin_influences = {{0, 1.F}};
+        auto& target = source.morph_targets.emplace_back();
+        target.name = "Shear";
+        for (auto const& vertex : source.vertices)
+            target.positions.push_back({.5F * vertex.uv.y, 0, 0});
+        assets::validate_mesh_deformation(source);
+        return source;
+    }();
+    float const         phase = float(step % geometry_pose_period) * 4.F / geometry_pose_period;
+    float const         amplitude = phase < 1.F ? phase : phase < 3.F ? 2.F - phase : phase - 4.F;
+    DirectX::XMFLOAT4X4 joint;
+    DirectX::XMStoreFloat4x4(&joint, DirectX::XMMatrixTranslation(.25F * amplitude, 0, 0));
+    auto mesh = std::make_shared<assets::MeshAsset>(assets::deform_mesh(bind, std::array{amplitude}, std::array{joint}, previous.get()));
+    mesh->previous_pose_source = previous;
+    return mesh;
+}
+
 // Top-origin BGRA TGA. The asymmetric opaque interval exposes UV flips.
 std::shared_ptr<assets::ImageAsset const> coverage_texture() {
     constexpr unsigned side = 32;
@@ -114,16 +137,18 @@ RenderWorldSnapshot geometry_fixture(std::string_view name, unsigned count) {
     world.camera.vertical_fov_degrees = 50;
     world.sections.reserve(corridor ? count * 4U : count);
     auto const kind = name == "geo-sphere" ? assets::PrimitiveKind::Sphere : assets::PrimitiveKind::Box;
+    bool const deform = name == "geo-deform";
     bool const sheet = name == "geo-masked" || name == "geo-cutout";
     bool const height_field = name == "geo-relief" || name == "geo-seam";
-    auto const mesh = height_field ? relief(name == "geo-seam")
-                      : sheet      ? striped_sheet(name == "geo-masked")
-                                   : assets::primitive_mesh(kind);
+    auto const mesh = deform         ? posed_sheet(0, {})
+                      : height_field ? relief(name == "geo-seam")
+                      : sheet        ? striped_sheet(name == "geo-masked")
+                                     : assets::primitive_mesh(kind);
     auto const place = [&](XMFLOAT3 center, XMFLOAT3 size) {
         auto& row = world.sections.emplace_back();
         row.id = static_cast<EntityId>(world.sections.size());
         row.mesh = mesh;
-        row.authored_outward_normals = !height_field && !sheet && assets::primitive_descriptor(kind).legacy_winding;
+        row.authored_outward_normals = !deform && !height_field && !sheet && assets::primitive_descriptor(kind).legacy_winding;
         row.casts_shadows = false;
         auto const transform = XMMatrixScalingFromVector(XMLoadFloat3(&size)) * XMMatrixTranslationFromVector(XMLoadFloat3(&center));
         XMStoreFloat4x4(&row.transform, transform);
@@ -133,7 +158,12 @@ RenderWorldSnapshot geometry_fixture(std::string_view name, unsigned count) {
         XMStoreFloat3(&world.bounds.min, XMVectorMin(XMLoadFloat3(&world.bounds.min), XMLoadFloat3(&row.bounds.min)));
         XMStoreFloat3(&world.bounds.max, XMVectorMax(XMLoadFloat3(&world.bounds.max), XMLoadFloat3(&row.bounds.max)));
     };
-    if (sheet) {
+    if (deform) {
+        world.camera.projection_kind = CameraProjection::Orthographic;
+        world.camera.orthographic_width_m = 4;
+        world.camera.orthographic_height_m = 3;
+        place({}, {1, 1, 1});
+    } else if (sheet) {
         world.camera.projection_kind = CameraProjection::Orthographic;
         world.camera.orthographic_width_m = world.camera.orthographic_height_m = 2.F;
         place({}, {1, 1, 1});
@@ -170,5 +200,13 @@ RenderWorldSnapshot geometry_fixture(std::string_view name, unsigned count) {
         place({}, {1, 1, 1});
     }
     return world;
+}
+
+void pose_geometry_fixture(RenderWorldSnapshot& world, unsigned step) {
+    if (world.sections.size() != 1 || !world.sections.front().mesh || !world.sections.front().mesh->deformation_active)
+        throw std::invalid_argument("Pose steps require the geo-deform fixture");
+    auto& row = world.sections.front();
+    row.mesh = posed_sheet(step, row.mesh);
+    world.bounds = row.bounds = mesh_bounds(*row.mesh, DirectX::XMLoadFloat4x4(&row.transform));
 }
 } // namespace tajs::scene
