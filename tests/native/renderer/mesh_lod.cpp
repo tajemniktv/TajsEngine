@@ -250,6 +250,20 @@ TEST(RendererMeshLod, TurnWindowBoundsErrorAndRejectsChangedInputs) {
     auto moved = eye;
     moved.move(1.F, 0, 0);
     EXPECT_FALSE(window.covers(moved, 640, 480, options));
+    auto gpu = window;
+    gpu.gpu_geometry = options.gpu_geometry = true;
+    gpu.mapped_shadows = renderer::maps_shadows(options.technique);
+    moved = eye;
+    moved.position.x += .07F;
+    moved.position.z += .1F;
+    moved.turn(.08F, .03F);
+    ASSERT_TRUE(gpu.covers(moved, 640, 480, options));
+    padded.bounds = renderer::turn_bounds(row.bounds, eye, gpu.turn_radians, gpu.translation_m);
+    EXPECT_GE(renderer::mesh_projected_error(padded, eye, 640, 480, 1.F, gpu.turn_radians),
+              renderer::mesh_projected_error(row, moved, 640, 480, 1.F));
+    moved.position.y += .08F;
+    EXPECT_FALSE(gpu.covers(moved, 640, 480, options));
+    options.gpu_geometry = false;
     options.output = renderer::Output::PathReference;
     EXPECT_FALSE(window.covers(eye, 640, 480, options));
     options.output = renderer::Output::Lighting;

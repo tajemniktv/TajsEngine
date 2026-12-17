@@ -1508,12 +1508,14 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
         }
     }
     if (camera_culling_ && options.gpu_geometry && mesh_selection_.feedback && mesh_window_) {
-        auto const&      anchor = mesh_window_->camera;
-        bool const       turned = anchor.yaw != camera.yaw || anchor.pitch != camera.pitch || anchor.roll != camera.roll;
-        auto&            feedback = *mesh_selection_.feedback;
-        std::array const orientation{camera.yaw, camera.pitch, camera.roll};
-        if (turned && !feedback.pending.load() && feedback.orientation != orientation) {
-            feedback.orientation = orientation;
+        auto const& anchor = mesh_window_->camera;
+        auto const  pose_of = [](Camera const& eye) {
+            return std::array{eye.yaw, eye.pitch, eye.roll, eye.position.x, eye.position.y, eye.position.z};
+        };
+        auto&      feedback = *mesh_selection_.feedback;
+        auto const pose = pose_of(camera);
+        if (pose != pose_of(anchor) && !feedback.pending.load() && feedback.pose != pose) {
+            feedback.pose = pose;
             unsigned const slot_index = plan.executes(Stage::OcclusionCulling) ? 2U : 0U;
             scene_.record_feedback(list, mesh_selection_.feedback, copies ? &(*copies)[slot_index].second : nullptr);
         }

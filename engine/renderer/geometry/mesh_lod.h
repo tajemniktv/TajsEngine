@@ -57,10 +57,11 @@ bool needs_mesh_lods(FrameOptions const& options);
 bool mesh_lod_candidate(scene::EvaluatedStaticMeshSection const& section);
 void apply_mesh_lods(scene::RenderWorldSnapshot& world, std::span<MeshChoice const> choices);
 
-// An interactive selection covers a bounded turn about a fixed eye. The
+// Interactive GPU selection covers a bounded turn and translation. The
 // owning renderer discards it on publication or a change to selection inputs.
 struct MeshLodWindow {
     static constexpr float turn_radians = .125F;
+    static constexpr float translation_m = .125F;
     scene::Camera          camera;
     unsigned               width, height;
     float                  error_pixels;

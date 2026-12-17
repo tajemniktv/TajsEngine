@@ -84,8 +84,8 @@ double mesh_projected_error(scene::EvaluatedStaticMeshSection const& section, sc
     return projected_error(section, camera, width, height, local_error_m, false, turn_radians);
 }
 
-scene::Bounds turn_bounds(scene::Bounds box, scene::Camera const& camera, float turn_radians) {
-    if (turn_radians <= 0.F)
+scene::Bounds turn_bounds(scene::Bounds box, scene::Camera const& camera, float turn_radians, float translation_m) {
+    if (turn_radians <= 0.F && translation_m <= 0.F)
         return box;
     using namespace DirectX;
     auto const eye = XMLoadFloat3(&camera.position);
@@ -93,7 +93,9 @@ scene::Bounds turn_bounds(scene::Bounds box, scene::Camera const& camera, float 
     auto const hi = XMLoadFloat3(&box.max);
     auto const farthest = XMVectorMax(XMVectorAbs(lo - eye), XMVectorAbs(hi - eye));
     // Arc length bounds chord length, including at the farthest corner.
-    auto const pad = XMVector3Length(farthest) * turn_radians;
+    // Rotating the eye displacement preserves its length. Adding that
+    // radius covers simultaneous turns and translations on every axis.
+    auto const pad = XMVector3Length(farthest) * turn_radians + XMVectorReplicate(translation_m);
     XMStoreFloat3(&box.min, lo - pad);
     XMStoreFloat3(&box.max, hi + pad);
     return box;

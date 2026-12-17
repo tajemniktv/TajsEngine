@@ -22,7 +22,7 @@ double terrain_projected_error(scene::EvaluatedStaticMeshSection const& section,
 double mesh_projected_error(scene::EvaluatedStaticMeshSection const& section, scene::Camera const& camera, unsigned width, unsigned height,
                             float local_error_m, float turn_radians = 0.F);
 // World-space bound for every point in the box rotating about the eye.
-scene::Bounds turn_bounds(scene::Bounds box, scene::Camera const& camera, float turn_radians);
+scene::Bounds turn_bounds(scene::Bounds box, scene::Camera const& camera, float turn_radians, float translation_m = 0.F);
 TerrainLodSelection select_terrain_lods(scene::RenderWorldSnapshot const& world, scene::Camera const& camera, unsigned width,
                                         unsigned height, bool full_resolution = false);
 void apply_terrain_lods(scene::RenderWorldSnapshot& world, std::span<unsigned const> levels);

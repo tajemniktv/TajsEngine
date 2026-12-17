@@ -343,10 +343,10 @@ void FrustumCulling::record_feedback(ID3D12GraphicsCommandList& list, std::share
                 D3D12_RANGE const no_writes{};
                 buffer->Unmap(0, &no_writes);
             } else {
-                feedback->orientation.reset();
+                feedback->pose.reset();
             }
         } else {
-            feedback->orientation.reset();
+            feedback->pose.reset();
         }
         feedback->pending.store(false);
     });

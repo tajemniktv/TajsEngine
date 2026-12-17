@@ -26,7 +26,7 @@ class DepthPyramid;
 // One camera publication owns the mapping. A completed submission can
 // only wake its own selection. The GPU never writes into a live page table.
 struct PageFeedback {
-    std::optional<std::array<float, 3>>    orientation;
+    std::optional<std::array<float, 6>>    pose;
     std::size_t                            pages = 0;
     std::vector<unsigned>                  blocks;
     Microsoft::WRL::ComPtr<ID3D12Resource> readback;

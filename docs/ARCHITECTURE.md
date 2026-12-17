@@ -1183,9 +1183,10 @@ one immutable GPU allocation and retire together.
 Unfunded sources stay exact. Camera motion can reuse this
 publication across positions while projection or source edits invalidate it.
 
-Interactive mesh selection and GPU detail in all hosts can cover a range of camera rotations at one
-position. Expanded bounds and projected error account for that range, so
-a small turn can retain the same geometry for visibility and shadows. This
+Interactive mesh selection can cover a range of camera rotations at one
+position. GPU detail also allows a bounded translation in all hosts. Bounds
+include both the farthest corner's angular displacement and the camera's
+travel radius. The GPU still selects funded groups for the current pose. This
 may request more detail within the same page budget. Changing the source,
 projection, extent or detail policy forces a new selection. Terrain retains
 its separate error test.
