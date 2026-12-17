@@ -1127,6 +1127,9 @@ small. The pixel target estimates geometry error and does not bound radiance.
 The derived-data cache keys grouping and simplification by vertex attributes,
 triangle order, layout and builder version. Source vertices and asset names
 remain owned by the current asset. Cold hierarchy cooking is synchronous.
+At admission, visible placements exceeding the pixel target take priority
+over speculative turn requests. Each page uses the maximum current error
+across placements separately from the expanded window used for prefetch.
 A funded page contains its alternative levels in one immutable allocation.
 The GPU compares projected error against the camera for each instance and
 draws a group only when its parent needs refinement and the group does not.

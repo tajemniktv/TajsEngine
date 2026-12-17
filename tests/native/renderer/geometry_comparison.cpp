@@ -328,6 +328,41 @@ TEST(RendererGeometryComparisonGpu, ResidentHierarchyMatchesCpuCuts) {
     device.wait_idle();
 }
 
+TEST(RendererGeometryComparisonGpu, VisiblePagesOutrankTurnPrefetch) {
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    RenderResources  resources(device);
+    MeshLodCache     cache(&resources);
+    auto             world = textured_grid();
+    world.camera.position.z = -24.F;
+    world.camera.vertical_fov_degrees = 60.F;
+    auto& peripheral = world.sections.front();
+    auto  center = peripheral;
+    center.mesh = std::make_shared<assets::MeshAsset>(*peripheral.mesh);
+    center.id = 99;
+    test::set_translation(center, {0, 0, 96});
+    center.bounds = test::bounds(center);
+    test::set_translation(peripheral, {30, 0, 0});
+    peripheral.bounds = test::bounds(peripheral);
+    world.sections.push_back(center);
+    FrameOptions frame;
+    frame.gpu_geometry = frame.mesh_cluster_culling = frame.gpu_frustum_culling = true;
+    frame.opaque_shading = scene::OpaqueShading::VisibilityBuffer;
+    frame.technique = Technique::Off;
+    frame.static_mesh_lod_error_pixels = .001F;
+    frame.mesh_page_budget_kib = 1;
+    auto const pinned = cache.select(world, world.camera, width, height, frame);
+    auto const requests = pinned.status.paging.requested;
+    ASSERT_GT(requests, 1U);
+    ASSERT_EQ(requests, pinned.choices.at(1).pages->size());
+    frame.mesh_page_budget_kib = static_cast<unsigned>((pinned.status.paging.requested_bytes / requests + 1023) / 1024);
+    auto const turn = cache.select(world, world.camera, width, height, frame, {}, MeshLodWindow::turn_radians);
+    ASSERT_GT(turn.status.paging.requested, requests);
+    ASSERT_EQ(turn.status.paging.resident, 1U);
+    EXPECT_EQ(*turn.choices.at(0).pages, *pinned.choices.at(0).pages);
+    EXPECT_NE(*turn.choices.at(1).pages, *pinned.choices.at(1).pages);
+}
+
 TEST(RendererGeometryComparisonGpu, StreamedHierarchyReplacesOnlyFundedPage) {
     using namespace renderer;
     graphics::Device device(test::validation());

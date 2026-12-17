@@ -402,7 +402,7 @@ void MeshPageCache::select(scene::RenderWorldSnapshot const& world, scene::Camer
             entry.projection_scale = gpu ? std::numeric_limits<float>::epsilon() : 0.F;
             entry.source_order = order.size();
             order.push_back(&entry);
-            entry.projected_scale.assign(pages.size(), 0.);
+            entry.demand.assign(pages.size(), {});
             entry.selected.resize(pages.size());
         }
         ++entry.instances;
@@ -417,23 +417,29 @@ void MeshPageCache::select(scene::RenderWorldSnapshot const& world, scene::Camer
             }
             local_box.min = page.bounds.min;
             local_box.max = page.bounds.max;
-            proxy.bounds = turn_bounds(scene::mesh_bounds(local_box, transform), camera, turn_radians);
+            auto const current = scene::mesh_bounds(local_box, transform);
+            proxy.bounds = turn_bounds(current, camera, turn_radians);
             if (in_view(proxy.bounds, view_projection)) {
                 double scale;
                 if (gpu) {
                     // Use the nearest expanded corner just like the GPU cut.
                     // Defer the shared placement scale until every instance
                     // has contributed, including those outside this view.
-                    auto const  nearest = XMVectorSelect(XMLoadFloat3(&proxy.bounds.max), XMLoadFloat3(&proxy.bounds.min),
-                                                         XMVectorGreaterOrEqual(forward, XMVectorZero()));
-                    float const z = XMVectorGetX(XMVector3Dot(nearest, forward)) + XMVectorGetW(forward);
-                    scale = z <= camera.near_distance_m                                      ? std::numeric_limits<double>::infinity()
-                            : camera.projection_kind == scene::CameraProjection::Perspective ? 1. / z
-                                                                                             : 1.;
+                    auto const projection = [&](auto const& box) -> double {
+                        auto const nearest =
+                            XMVectorSelect(XMLoadFloat3(&box.max), XMLoadFloat3(&box.min), XMVectorGreaterOrEqual(forward, XMVectorZero()));
+                        float const z = XMVectorGetX(XMVector3Dot(nearest, forward)) + XMVectorGetW(forward);
+                        return z <= camera.near_distance_m                                      ? std::numeric_limits<double>::infinity()
+                               : camera.projection_kind == scene::CameraProjection::Perspective ? 1. / z
+                                                                                                : 1.;
+                    };
+                    scale = projection(proxy.bounds);
+                    if (turn_radians > 0 && in_view(current, view_projection))
+                        entry.demand[i].current = std::max(entry.demand[i].current, projection(current));
                 } else {
                     scale = mesh_projected_error(proxy, camera, width, height, 1.F, turn_radians);
                 }
-                entry.projected_scale[i] = std::max(entry.projected_scale[i], scale);
+                entry.demand[i].window = std::max(entry.demand[i].window, scale);
             }
         }
     }
@@ -444,20 +450,23 @@ void MeshPageCache::select(scene::RenderWorldSnapshot const& world, scene::Camer
         std::size_t  page;
         std::uint8_t desired;
         double       priority;
+        bool         current;
     };
     auto const error_pixels = [](Entry const& entry, std::size_t i, std::uint8_t level) {
         if (!level) {
             return 0.;
         }
-        auto const scale = entry.projected_scale[i];
+        auto const scale = entry.demand[i].window;
         // Even a zero-metric reduction must be exact at a near-plane crossing.
         return std::isfinite(scale) ? scale * entry.hierarchy.pages[i].error(level) : scale;
     };
     std::vector<Request> requests;
     for (auto* entry : order) {
         if (entry->gpu_geometry) {
-            for (double& scale : entry->projected_scale)
-                scale *= entry->projection_scale * threshold;
+            for (auto& demand : entry->demand) {
+                demand.window *= entry->projection_scale * threshold;
+                demand.current *= entry->projection_scale * threshold;
+            }
         }
         auto const& hierarchy = entry->hierarchy;
         if (hierarchy.source != entry->original) {
@@ -492,12 +501,18 @@ void MeshPageCache::select(scene::RenderWorldSnapshot const& world, scene::Camer
                 desired = next;
             }
             if (desired < pinned) {
-                auto const priority = error_pixels(*entry, i, pinned) / (entry->resident[i] < pinned ? .85 : 1.);
-                requests.push_back({entry, i, desired, priority});
+                // A close page in the speculative turn window cannot evict
+                // detail needed by a visible placement, even on a shared mesh.
+                auto const scale = entry->demand[i].current;
+                auto const error = std::isfinite(scale) ? scale * page.error(pinned) : scale;
+                bool const current = error > threshold;
+                auto const priority = (current ? error : error_pixels(*entry, i, pinned)) / (entry->resident[i] < pinned ? .85 : 1.);
+                requests.push_back({entry, i, desired, priority, current});
             }
         }
     }
-    std::stable_sort(requests.begin(), requests.end(), [](auto const& a, auto const& b) { return a.priority > b.priority; });
+    std::stable_sort(requests.begin(), requests.end(),
+                     [](auto const& a, auto const& b) { return a.current != b.current ? a.current : a.priority > b.priority; });
     stats.requested = requests.size();
     std::size_t payload = 0;
     for (auto const& request : requests) {
