@@ -111,6 +111,10 @@ def validate(data, config, diagnostic):
                                  bool(r["counters"]["detail_page_patch"]) != bool(upload)
                                  for r, upload in zip(cycle, uploads)):
                 raise ValueError(f"{name}: expected incremental replacement on upload frames only")
+            if any(r["counters"]["detail_spare_bytes"] > 1024 * 1024 or
+                   r["counters"]["detail_recycled_buffers"] > int(bool(upload))
+                   for r, upload in zip(cycle, uploads)):
+                raise ValueError(f"{name}: invalid detail buffer retention or reuse")
             if gpu_pages and any(not r["counters"]["detail_pages_resident"] for r in cycle):
                 raise ValueError(f"{name}: missing resident detail during motion")
     previous = 0

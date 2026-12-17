@@ -751,17 +751,27 @@ TEST(RendererGeometryComparisonGpu, StreamedHierarchyReturnsBeforeRetirement) {
     test::run_with_gpu_held(device, [&] {
         viewer.draw(world.camera, frame, FrameExecution::Queued);
         viewer.prepare(other, frame);
+        EXPECT_EQ(viewer.mesh_lods().paging.recycled_buffers, 0U);
         EXPECT_EQ(viewer.mesh_lods().paging.resident, 1U);
         EXPECT_GT(viewer.mesh_lods().paging.staging_bytes, 0U);
         viewer.prepare(world.camera, frame);
+        EXPECT_EQ(viewer.mesh_lods().paging.recycled_buffers, 0U);
         EXPECT_EQ(viewer.mesh_lods().paging.resident, 1U);
     });
     viewer.draw(world.camera, frame);
     EXPECT_EQ(viewer.capture_linear(Output::Depth).pixels, initial.pixels);
     viewer.draw(other, frame);
     EXPECT_NE(viewer.capture_linear(Output::Depth).pixels, initial.pixels);
+    auto const retained = viewer.mesh_lods().paging.spare_bytes;
+    EXPECT_LE(retained, 1024U * 1024U);
     viewer.draw(world.camera, frame);
+    auto const& pages = viewer.mesh_lods().paging;
+    if (retained && pages.uploads)
+        EXPECT_EQ(pages.recycled_buffers, 1U);
     EXPECT_EQ(viewer.capture_linear(Output::Depth).pixels, initial.pixels);
+    viewer.draw(world.camera, frame);
+    EXPECT_EQ(viewer.mesh_lods().paging.recycled_buffers, 0U);
+    EXPECT_EQ(viewer.mesh_lods().paging.staging_bytes, 0U);
 }
 
 TEST(RendererGeometryComparisonGpu, BackgroundCookDropsObsoleteSources) {

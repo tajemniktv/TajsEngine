@@ -215,6 +215,13 @@ void upload_pages(RenderResources& resources, std::span<PendingMeshPage const> p
 
 } // namespace
 
+struct MeshPageCache::Spare {
+    std::weak_ptr<RenderMesh>              owner;
+    std::weak_ptr<assets::MeshAsset const> source;
+    Microsoft::WRL::ComPtr<ID3D12Resource> buffer;
+    std::size_t                            bytes;
+};
+
 struct MeshPageCache::Cook {
     struct Product {
         assets::MeshPageHierarchy                       hierarchy;
@@ -332,6 +339,8 @@ void MeshPageCache::publish(Entry& entry, RenderResources& resources, bool clust
                 // without growing the live backing or extending cache lifetime.
                 auto live = resources.find_mesh(*page->mesh);
                 if (live && live->vertices.Get() == live->indices.Get() && live->vertices->GetDesc().Width == desc.Width) {
+                    if (spare_ && spare_->buffer == live->vertices)
+                        spare_.reset();
                     page->resource = std::move(live);
                     page->committed_bytes = bytes;
                     page->reserved_tiles = graphics::reserved_buffer_tiles(*page->resource->vertices.Get());
@@ -341,13 +350,20 @@ void MeshPageCache::publish(Entry& entry, RenderResources& resources, bool clust
                 }
             }
         }
-        if (alive + added > 2 * backing_limit - bytes) {
+        // A retired page can still be referenced by an older publication
+        // or a command list. Never wait for it or overwrite a live range.
+        bool const recycle = !pinned_range && spare_ && spare_.use_count() == 1 && spare_->owner.expired() &&
+                             spare_->source.lock() == hierarchy.source && spare_->buffer->GetDesc().Width == desc.Width &&
+                             device.optional_resources_enabled() && !device.is_recording() &&
+                             device.submission_complete(device.last_submission());
+        if (!recycle && alive + added > 2 * backing_limit - bytes) {
             result.retry_admission = true;
             fail(MeshPageFallback::BackingLimit);
             return {};
         }
-        auto buffer = graphics::create_optional_resource(device, desc, D3D12_RESOURCE_STATE_COMMON, L"Indexed mesh page", page_group,
-                                                         nullptr, nullptr, &remaining, entry.gpu_geometry);
+        auto buffer = recycle ? spare_->buffer
+                              : graphics::create_optional_resource(device, desc, D3D12_RESOURCE_STATE_COMMON, L"Indexed mesh page",
+                                                                   page_group, nullptr, nullptr, &remaining, entry.gpu_geometry);
         if (!buffer) {
             fail(MeshPageFallback::Admission);
             return {};
@@ -377,7 +393,12 @@ void MeshPageCache::publish(Entry& entry, RenderResources& resources, bool clust
         page->reserved_tiles = graphics::reserved_buffer_tiles(*buffer.Get());
         pending.push_back({page, std::move(buffer), entry.source_order, group});
         committed += bytes;
-        added += bytes;
+        if (recycle) {
+            spare_.reset();
+            ++stats.recycled_buffers;
+        } else {
+            added += bytes;
+        }
         return page;
     };
     // Admission of a source's pinned set is atomic. Retain the original
@@ -417,6 +438,15 @@ void MeshPageCache::publish(Entry& entry, RenderResources& resources, bool clust
     alive += added;
     growth += initial - remaining;
     if (!reuse || next != *entry.published) {
+        if (reuse && entry.gpu_geometry && !spare_ && !pending.empty() && device.optional_resources_enabled()) {
+            for (std::size_t i = 0; i < count; ++i) {
+                auto const& old = entry.published->at(i);
+                if (old == next[i] || old->pinned || old->reserved_tiles || !old->resource || old->committed_bytes > 1024U * 1024U)
+                    continue;
+                spare_ = std::make_shared<Spare>(old->resource, hierarchy.source, old->resource->vertices, old->committed_bytes);
+                break;
+            }
+        }
         entry.published = std::make_shared<MeshPageSet const>(std::move(next));
         entry.pinned = std::move(pinned);
         entry.clusters = clusters;
@@ -435,6 +465,7 @@ void MeshPageCache::select(scene::RenderWorldSnapshot const& world, scene::Camer
     constexpr std::size_t input_limit = 32U * 1024U * 1024U;
     constexpr std::size_t source_limit = 32;
     if (!options.mesh_page_budget_kib || options.output == Output::PathReference || width == 0 || height == 0) {
+        spare_.reset();
         recent_.clear();
         entries_.clear();
         batch_.clear();
@@ -720,8 +751,13 @@ void MeshPageCache::select(scene::RenderWorldSnapshot const& world, scene::Camer
             }
         }
     }
+    if (!resources || order.empty() || !options.gpu_geometry || (spare_ && spare_->source.expired()))
+        spare_.reset();
     if (resources && !order.empty()) {
-        std::size_t alive = resources->device().gpu_memory_snapshot().subsystem(page_group).allocated_bytes;
+        auto const before = resources->device().gpu_memory_snapshot();
+        if (!before.local || before.local->headroom_bytes() < backing_limit || !resources->device().optional_resources_enabled())
+            spare_.reset();
+        std::size_t alive = before.subsystem(page_group).allocated_bytes;
         std::size_t growth = 0;
         // Preserve atomic admission per source, then enqueue every funded
         // range in one queue submission. No partial publication may survive
@@ -736,7 +772,11 @@ void MeshPageCache::select(scene::RenderWorldSnapshot const& world, scene::Camer
             entries_.clear();
             throw;
         }
-        stats.peak_bytes = resources->device().gpu_memory_snapshot().subsystem(page_group).peak_allocated_bytes;
+        auto const memory = resources->device().gpu_memory_snapshot();
+        stats.peak_bytes = memory.subsystem(page_group).peak_allocated_bytes;
+        if (!memory.local || memory.local->headroom_bytes() < backing_limit || result.retry_admission)
+            spare_.reset();
+        stats.spare_bytes = spare_ ? spare_->bytes : 0;
     }
     for (auto const& request : requests) {
         auto const& entry = *request.entry;

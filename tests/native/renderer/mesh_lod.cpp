@@ -1222,6 +1222,9 @@ TEST(RendererMeshLodGpu, IndexedPagesRetireBehindTheQueuedFrame) {
         EXPECT_GT(memory().allocated_bytes, baseline.allocated_bytes);
         EXPECT_FALSE(device.submission_complete(queued));
     });
+    // Both prepares changed the scene revision after the queued draw.
+    EXPECT_THROW(static_cast<void>(viewer.capture_surface_ids()), std::logic_error);
+    viewer.draw(world.camera, frame);
     EXPECT_EQ(viewer.capture_surface_ids().pixels, reference);
     for (unsigned i = 0; i < 6; ++i) {
         frame.mesh_page_budget_kib = i % 2 ? 14 : 1;

@@ -359,6 +359,8 @@ void run(bool present) {
             row["cpu_ms"]["detail_assemble"] = pages.preparation.assemble_ms;
             row["cpu_ms"]["detail_publish"] = pages.preparation.publish_ms;
             row["counters"]["detail_page_loads"] = pages.loads;
+            row["counters"]["detail_recycled_buffers"] = pages.recycled_buffers;
+            row["counters"]["detail_spare_bytes"] = pages.spare_bytes;
             row["counters"]["detail_live_reuses"] = pages.live_reuses;
             row["counters"]["detail_cook_hits"] = pages.cook_hits;
             row["counters"]["detail_cached_payload_bytes"] = pages.cached_payload_bytes;

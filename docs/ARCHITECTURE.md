@@ -1120,6 +1120,14 @@ source share a single immutable vertex and index allocation. Each draw
 holds the allocation through its last use. Refinements have independent
 allocations so eviction never requires copying the pinned ranges.
 
+A GPU page cache may retain one retired, untiled refinement buffer up to
+1 MiB as replacement backing. It remains charged to device memory and
+carries no selectable detail. Reuse requires the same source and byte size,
+an expired mesh owner, no open recording and a completed direct queue.
+A missed check takes the ordinary admission path without waiting. The
+cache drops spare backing on pressure, disabled paging or source expiration
+during selection. Path Reference never requests this backing.
+
 **TajsGeometry GPU detail** is an opt-in indexed visibility-buffer path.
 It requires paging, cluster and frustum culling and a compatible raster view.
 Secondary ray consumers use the original source placement when the camera

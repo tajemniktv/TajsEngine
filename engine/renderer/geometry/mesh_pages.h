@@ -105,6 +105,8 @@ struct MeshPageStatus {
     std::size_t                row_denied = 0;
     std::size_t                backing_denied = 0;
     std::size_t                live_reuses = 0;
+    std::size_t                recycled_buffers = 0;
+    std::size_t                spare_bytes = 0;
     std::size_t                cook_hits = 0;
     std::size_t                cached_payload_bytes = 0;
 };
@@ -157,5 +159,8 @@ private:
         std::size_t                            payload;
     };
     std::vector<RecentCut> recent_;
+    // One retired, independently allocated detail buffer. Never counts as a resident cut.
+    struct Spare;
+    std::shared_ptr<Spare> spare_;
 };
 } // namespace tajs::renderer
