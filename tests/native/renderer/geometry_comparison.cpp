@@ -3,6 +3,8 @@
 #include "engine/platform/png.h"
 #include "tests/support/environment.h"
 #include "engine/renderer/geometry/virtual_geometry.h"
+#include "engine/assets/virtual_geometry_product.h"
+#include "thirdparty/meshoptimizer/src/meshoptimizer.h"
 #include "engine/graphics/diagnostics/resource_events.h"
 #include "engine/graphics/memory/static_upload.h"
 #include "engine/graphics/memory/admission.h"
@@ -17,8 +19,10 @@
 #include <chrono>
 #include <thread>
 #include <cmath>
+#include <cstring>
 #include <format>
 #include <iostream>
+#include <limits>
 #include <numeric>
 #include <span>
 
@@ -376,6 +380,135 @@ TEST(RendererGeometryComparisonGpu, ClusteredVisibilityResolvesOriginalTriangles
             EXPECT_EQ(counts, reference);
     }
     device.wait_idle();
+}
+
+TEST(RendererGeometryComparisonCpu, RebuildsUndersizedCachedLeaf) {
+    test::TestDirectory              dir;
+    assets::DerivedDataOptions const cache{.directory = dir.path() / "products"};
+    auto                             source = textured_grid().sections.front().mesh;
+    auto const                       original = assets::virtual_geometry_product(source, cache);
+    auto                             bytes = [](auto const& values) {
+        return std::span(reinterpret_cast<std::uint8_t const*>(values.data()), values.size() * sizeof(values.front()));
+    };
+    constexpr std::array<std::string_view, 1> layout{"MeshVertex72/GeometryGroup40/64v124t/fanout4/folded2"};
+    assets::DerivedDataKey                    key{.product = "TajsGeometry",
+                                                  .product_version = 1,
+                                                  .builder_version = MESHOPTIMIZER_VERSION,
+                                                  .input = bytes(source->vertices),
+                                                  .settings = bytes(source->indices),
+                                                  .dependency_versions = layout};
+    auto                                      data = assets::derived_bytes(key, cache, [] { return std::vector<std::uint8_t>{}; });
+    constexpr auto                            header = 2 * sizeof(unsigned);
+    ASSERT_GT(data.size(), header + sizeof(assets::GeometryGroup));
+    auto leaf = original.groups.front();
+    ASSERT_GT(leaf.max.x, leaf.min.x);
+    leaf.max.x = leaf.min.x;
+    std::memcpy(data.data() + header, &leaf, sizeof(leaf));
+    // Write through the DDC so the damaged bounds carry a valid checksum.
+    static_cast<void>(assets::derived_bytes(key, cache, [&] { return data; }, true));
+    auto const rebuilt = assets::virtual_geometry_product(source, cache);
+    EXPECT_EQ(rebuilt.groups.at(0).max.x, original.groups.front().max.x);
+    EXPECT_NE(assets::derived_bytes(key, cache, [] { return std::vector<std::uint8_t>{}; }), data);
+}
+
+TEST(RendererGeometryComparisonCpu, RejectsNonConservativeHierarchy) {
+    auto const source = textured_grid().sections.front().mesh;
+    auto       geometry = assets::cook_virtual_geometry(source);
+    ASSERT_TRUE(assets::conservative_geometry_groups(geometry.groups));
+    auto const parent = geometry.groups.front().parent;
+    ASSERT_LT(parent, geometry.groups.size());
+    auto const original = geometry.groups[parent];
+    auto       check = [&] {
+        EXPECT_FALSE(assets::conservative_geometry_groups(geometry.groups));
+        EXPECT_THROW((void)renderer::resident_geometry(geometry, 1, 1), std::invalid_argument);
+        EXPECT_THROW((void)assets::select_geometry_cut(geometry, {0, 0, 0, 1}, 1, 1), std::invalid_argument);
+        EXPECT_THROW((void)assets::partition_virtual_geometry(source, geometry, 32), std::invalid_argument);
+    };
+    geometry.groups[parent].max.x = geometry.groups.front().max.x - .01F;
+    check();
+    geometry.groups[parent] = original;
+    geometry.groups.front().error_m = original.error_m + 1;
+    check();
+    geometry.groups.front().error_m = 0;
+    geometry.groups[parent].min.z = std::numeric_limits<float>::quiet_NaN();
+    check();
+}
+
+TEST(RendererGeometryComparisonGpu, ObliqueNearPlaneCut) {
+    using namespace DirectX;
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    Renderer         gpu(device, test::shader_assets()), reference(device, test::shader_assets());
+    gpu.resize(width, height);
+    reference.resize(width, height);
+    auto  world = textured_grid();
+    auto& camera = world.camera;
+    camera.position = {0, 0, -24};
+    camera.yaw = .12F;
+    camera.orthographic_width_m = 28;
+    camera.orthographic_height_m = 20;
+    auto const      geometry = assets::cook_virtual_geometry(world.sections.front().mesh);
+    constexpr float tolerance = 1e5F;
+    auto const      control = geometry_fixture_options(Output::VisibilityRow);
+    auto            options = control;
+    options.gpu_frustum_culling = true;
+    for (auto projection : {scene::CameraProjection::Perspective, scene::CameraProjection::Orthographic}) {
+        camera.projection_kind = projection;
+        float const focal = geometry_focal_pixels(camera, width, height);
+        auto        publication = resident_geometry(geometry, focal, tolerance);
+        auto        published = world;
+        published.sections.front().mesh_clusters = std::make_shared<assets::ClusteredMesh>(std::move(publication.draws));
+        published.sections.front().mesh = published.sections.front().mesh_clusters->mesh;
+        test::publish(gpu, published, false);
+        for (float near_m : {20.F, 24.F, 20.F}) {
+            SCOPED_TRACE(near_m);
+            camera.near_distance_m = near_m;
+            auto const transposed = XMMatrixTranspose(camera.view() * camera.projection(float(width) / height));
+            XMFLOAT4   w{}, z{};
+            XMStoreFloat4(&w, transposed.r[3]);
+            XMStoreFloat4(&z, transposed.r[2]);
+            auto const roots = assets::select_geometry_cut(geometry, w, focal, tolerance);
+            auto const cut = assets::select_geometry_cut(geometry, w, focal, tolerance, {}, z);
+            if (near_m == 24.F) {
+                ASSERT_GT(cut.size(), roots.size());
+                ASSERT_TRUE(std::ranges::any_of(cut, [&](auto i) { return geometry.groups[i].error_m == 0; }));
+                ASSERT_TRUE(std::ranges::any_of(cut, [&](auto i) { return geometry.groups[i].error_m > 0; }));
+            } else
+                EXPECT_EQ(cut, roots);
+            auto mesh = std::make_shared<assets::MeshAsset>(*geometry.mesh);
+            mesh->indices.clear();
+            std::vector<bool> selected(geometry.groups.size());
+            for (auto i : cut) {
+                selected[i] = true;
+                auto const& group = geometry.groups[i];
+                auto        indices = std::span(geometry.mesh->indices).subspan(group.first_index, group.index_count);
+                mesh->indices.insert(mesh->indices.end(), indices.begin(), indices.end());
+            }
+            auto cpu = world;
+            cpu.sections.front().mesh = mesh;
+            reference.set_capture_world(cpu, {&control, 1});
+            reference.draw(camera, control);
+            auto const expected = reference.capture_linear(Output::Depth);
+            for (bool wave : {false, true}) {
+                if (wave && !device.capabilities().wave_operations)
+                    continue;
+                options.wave_culling = wave;
+                gpu.camera_moved();
+                gpu.draw(camera, options);
+                auto const counts = gpu.capture_culling_counts();
+                ASSERT_EQ(counts.size(), publication.cooked_groups.size());
+                unsigned submitted = 0;
+                for (unsigned j = 0; j < counts.size(); ++j) {
+                    if (!counts[j])
+                        continue;
+                    ASSERT_TRUE(selected[publication.cooked_groups[j]]);
+                    ++submitted;
+                }
+                ASSERT_GT(submitted, 0U);
+                EXPECT_EQ(gpu.capture_linear(Output::Depth).pixels, expected.pixels);
+            }
+        }
+    }
 }
 
 TEST(RendererGeometryComparisonGpu, ResidentHierarchyMatchesCpuCuts) {

@@ -33,8 +33,9 @@ struct ResidentGeometry {
 inline ResidentGeometry resident_geometry(assets::VirtualGeometry const& geometry, float pixels_per_unit, float error_pixels,
                                           std::span<unsigned char const> resident = {}) {
     auto const& groups = geometry.groups;
-    if (!geometry.mesh || groups.empty() || (!resident.empty() && resident.size() != groups.size()) || !std::isfinite(pixels_per_unit) ||
-        pixels_per_unit <= 0 || !std::isfinite(error_pixels) || error_pixels < 0)
+    if (!geometry.mesh || groups.empty() || !assets::conservative_geometry_groups(groups) ||
+        (!resident.empty() && resident.size() != groups.size()) || !std::isfinite(pixels_per_unit) || pixels_per_unit <= 0 ||
+        !std::isfinite(error_pixels) || error_pixels < 0)
         throw std::invalid_argument("Invalid resident hierarchy.");
     std::vector<bool> terminal(groups.size(), true), missing(groups.size()), omitted(groups.size());
     for (unsigned i = 0; i < groups.size(); ++i) {

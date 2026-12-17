@@ -435,14 +435,21 @@ VirtualGeometry virtual_geometry_product(std::shared_ptr<MeshAsset const> source
         unsigned first = 0;
         for (unsigned i = 0; i < groups; ++i) {
             auto const& group = result.groups[i];
-            if (group.first_index != first || !group.index_count || group.index_count % 3 || group.index_count > indices - first ||
-                !std::isfinite(group.error_m) || group.error_m < 0 ||
-                (group.parent != ~0U &&
-                 (group.parent <= i || group.parent >= groups || result.groups[group.parent].error_m < group.error_m)))
+            if (group.first_index != first || !group.index_count || group.index_count % 3 || group.index_count > indices - first)
                 return {};
+            // A valid product checksum only establishes byte integrity. Every
+            // candidate must enclose its own geometry before GPU rejection.
+            for (auto index : std::span(mesh->indices).subspan(first, group.index_count)) {
+                if (index >= source->vertices.size())
+                    return {};
+                auto const& p = source->vertices[index].position;
+                if (!(group.min.x <= p.x && p.x <= group.max.x && group.min.y <= p.y && p.y <= group.max.y && group.min.z <= p.z &&
+                      p.z <= group.max.z))
+                    return {};
+            }
             first += group.index_count;
         }
-        if (first != indices || std::ranges::any_of(mesh->indices, [&](unsigned i) { return i >= source->vertices.size(); }) ||
+        if (!conservative_geometry_groups(result.groups) || first != indices ||
             std::ranges::any_of(result.source_triangles, [&](unsigned face) { return face != ~0U && face >= source->indices.size() / 3; }))
             return {};
         mesh->vertices = source->vertices;
@@ -456,11 +463,30 @@ VirtualGeometry virtual_geometry_product(std::shared_ptr<MeshAsset const> source
     return built;
 }
 
+bool conservative_geometry_groups(std::span<GeometryGroup const> groups) {
+    for (std::size_t i = 0; i < groups.size(); ++i) {
+        auto const& g = groups[i];
+        if (!std::isfinite(g.error_m) || g.error_m < 0 || !std::isfinite(g.min.x) || !std::isfinite(g.min.y) || !std::isfinite(g.min.z) ||
+            !std::isfinite(g.max.x) || !std::isfinite(g.max.y) || !std::isfinite(g.max.z) || g.min.x > g.max.x || g.min.y > g.max.y ||
+            g.min.z > g.max.z)
+            return false;
+        if (g.parent == ~0U)
+            continue;
+        if (g.parent <= i || g.parent >= groups.size())
+            return false;
+        auto const& p = groups[g.parent];
+        if (p.error_m <= 0 || p.error_m < g.error_m || p.min.x > g.min.x || p.min.y > g.min.y || p.min.z > g.min.z || p.max.x < g.max.x ||
+            p.max.y < g.max.y || p.max.z < g.max.z)
+            return false;
+    }
+    return true;
+}
+
 std::vector<unsigned> select_geometry_cut(VirtualGeometry const& geometry, DirectX::XMFLOAT4 const& clip_w, float pixels_per_unit,
-                                          float error_pixels, std::span<unsigned char const> resident) {
+                                          float error_pixels, std::span<unsigned char const> resident, DirectX::XMFLOAT4 clip_z) {
     auto const& groups = geometry.groups;
-    if ((!resident.empty() && resident.size() != groups.size()) || !(pixels_per_unit > 0) || !std::isfinite(pixels_per_unit) ||
-        !(error_pixels >= 0) || !std::isfinite(error_pixels))
+    if (!conservative_geometry_groups(groups) || (!resident.empty() && resident.size() != groups.size()) || !(pixels_per_unit > 0) ||
+        !std::isfinite(pixels_per_unit) || !(error_pixels >= 0) || !std::isfinite(error_pixels))
         throw std::invalid_argument("Invalid virtual geometry selection inputs.");
 
     // A replacement is atomic across siblings. Determine eligibility before
@@ -488,9 +514,13 @@ std::vector<unsigned> select_geometry_cut(VirtualGeometry const& geometry, Direc
             states[i] = State::Omitted;
             continue;
         }
-        float const nearest = clip_w.x * (clip_w.x >= 0 ? g.min.x : g.max.x) + clip_w.y * (clip_w.y >= 0 ? g.min.y : g.max.y) +
-                              clip_w.z * (clip_w.z >= 0 ? g.min.z : g.max.z) + clip_w.w;
-        if (states[i] == State::Ready && !(error_pixels > 0 && nearest > 0 && g.error_m * pixels_per_unit <= nearest * error_pixels))
+        auto const nearest = [&](DirectX::XMFLOAT4 const& plane) {
+            return plane.x * (plane.x >= 0 ? g.min.x : g.max.x) + plane.y * (plane.y >= 0 ? g.min.y : g.max.y) +
+                   plane.z * (plane.z >= 0 ? g.min.z : g.max.z) + plane.w;
+        };
+        float const depth = nearest(clip_w);
+        if (states[i] == State::Ready &&
+            !(error_pixels > 0 && depth > 0 && nearest(clip_z) > 0 && g.error_m * pixels_per_unit <= depth * error_pixels))
             states[i] = State::Refined;
         else
             cut.push_back(static_cast<unsigned>(i));
@@ -501,8 +531,9 @@ std::vector<unsigned> select_geometry_cut(VirtualGeometry const& geometry, Direc
 
 MeshPageHierarchy partition_virtual_geometry(std::shared_ptr<MeshAsset const> const& source, VirtualGeometry const& cooked,
                                              std::size_t page_limit) {
-    if (!source || (!cooked.groups.empty() && (!cooked.mesh || cooked.mesh->vertices.size() != source->vertices.size() ||
-                                               cooked.source_triangles.size() != cooked.mesh->indices.size() / 3)))
+    if (!source || !conservative_geometry_groups(cooked.groups) ||
+        (!cooked.groups.empty() && (!cooked.mesh || cooked.mesh->vertices.size() != source->vertices.size() ||
+                                    cooked.source_triangles.size() != cooked.mesh->indices.size() / 3)))
         throw std::invalid_argument("Page partition requires the original mesh and matching cooked forest.");
     auto const&       groups = cooked.groups;
     MeshPageHierarchy result;

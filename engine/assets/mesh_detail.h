@@ -57,9 +57,13 @@ struct VirtualGeometry {
 };
 
 VirtualGeometry cook_virtual_geometry(std::shared_ptr<MeshAsset const> source);
-// clip_w maps local homogeneous positions to clip W. Empty residency means fully resident.
+// The single-parent GPU test requires nested bounds and monotone errors.
+bool conservative_geometry_groups(std::span<GeometryGroup const> groups);
+// Local-space clip W and D3D near half-space (clip Z). The default Z
+// assumes no clipping. Empty residency means fully resident.
 std::vector<unsigned> select_geometry_cut(VirtualGeometry const& geometry, DirectX::XMFLOAT4 const& clip_w, float pixels_per_unit,
-                                          float error_pixels, std::span<unsigned char const> resident = {});
+                                          float error_pixels, std::span<unsigned char const> resident = {},
+                                          DirectX::XMFLOAT4 clip_z = {0, 0, 0, 1});
 
 bool static_mesh_candidate(MeshAsset const& mesh);
 std::size_t mesh_geometry_bytes(MeshAsset const& mesh);
