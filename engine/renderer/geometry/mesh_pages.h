@@ -47,7 +47,15 @@ struct MeshPageUploadRange {
     std::size_t bytes;
 };
 
+struct VisibilityUpload {
+    std::size_t meshes = 0;
+    std::size_t payload_bytes = 0;
+    std::size_t header_bytes = 0;
+    bool        patched = false;
+};
+
 struct MeshPageStatus {
+    VisibilityUpload           visibility{};
     std::size_t                pages = 0;
     std::size_t                requested = 0;
     std::size_t                resident = 0;

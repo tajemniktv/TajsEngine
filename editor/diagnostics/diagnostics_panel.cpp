@@ -911,6 +911,13 @@ void gpu_rows(Readouts& rows, DiagnosticsView const& state) {
             std::format(L"{} allocated · {} staged · {}", bytes(detail.committed_bytes), bytes(detail.staging_bytes),
                         wide(renderer::mesh_page_fallback_name(detail.fallback))));
     }
+    if (frame->plan.effective.visibility_buffer()) {
+        auto const& upload = detail.visibility;
+        row(rows, L"Visibility geometry",
+            upload.header_bytes ? std::format(L"{} · {} meshes · {} payload · {} headers", upload.patched ? L"Patch" : L"Build",
+                                              upload.meshes, bytes(upload.payload_bytes), bytes(upload.header_bytes))
+                                : L"Reused");
+    }
     auto const& mips = frame->workload.material_mips;
     if (mips.streamed || frame->plan.requested.material_mip_upload_kib) {
         row(rows, L"Material mips",

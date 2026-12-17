@@ -344,6 +344,9 @@ void write_frame(std::ostream& out, const FrameReport& report) {
         auto const& lod = sample->mesh_lod;
         auto const& pages = lod.paging;
         auto const& displacement = sample->displacement;
+        auto const& upload = pages.visibility;
+        out << std::format(R"("visibility_upload": {{"meshes": {}, "payload_bytes": {}, "header_bytes": {}, "patched": {}}}, )",
+                           upload.meshes, upload.payload_bytes, upload.header_bytes, upload.patched);
         out << std::format("\"mesh_lod\": {{\"eligible_sections\": {}, \"coarsened_sections\": {}, \"source_triangles\": {}, "
                            "\"rendered_triangles\": {}, \"derived_bytes\": {}, \"cluster_instances\": {}, \"maximum_error_pixels\": {}}}, ",
                            lod.eligible_sections, lod.coarsened_sections, lod.source_triangles, lod.rendered_triangles, lod.derived_bytes,

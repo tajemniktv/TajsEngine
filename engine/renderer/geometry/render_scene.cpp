@@ -400,9 +400,9 @@ unsigned RenderScene::prepare_path_data(ID3D12GraphicsCommandList& list, bool sa
     return count;
 }
 
-void RenderScene::prepare_visibility(ID3D12GraphicsCommandList& list) {
+void RenderScene::prepare_visibility(ID3D12GraphicsCommandList& list, VisibilityUpload& upload) {
     // Publication invalidates the atlas whenever the mesh source set changes.
-    if (visibility_geometry_) {
+    if (visibility_geometry_ && visibility_geometry_->valid->load()) {
         return;
     }
     std::vector<std::shared_ptr<assets::MeshAsset const>> sources;
@@ -419,7 +419,9 @@ void RenderScene::prepare_visibility(ID3D12GraphicsCommandList& list) {
     if (sources.empty()) {
         return;
     }
-    auto                                  next = resources_.visibility_geometry(list, sources);
+    auto next =
+        resources_.visibility_geometry(list, sources, std::move(previous_visibility_),
+                                       std::ranges::any_of(instances_, [](auto const& row) { return row.mesh_page != 0; }), &upload);
     D3D12_SHADER_RESOURCE_VIEW_DESC const view{.Format = DXGI_FORMAT_R32_TYPELESS,
                                                .ViewDimension = D3D12_SRV_DIMENSION_BUFFER,
                                                .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
@@ -1226,8 +1228,15 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
         static_cast<void>(path_data_.Reset());
         structured_view(graphics_.native(), nullptr, 1U, graphics::d3d_uint<sizeof(PathWord)>(), srvs_.cpu(path_data_srv));
     }
+    if (previous_visibility_ && !std::ranges::any_of(sections, [](auto const& row) { return row.mesh_page != 0; }))
+        previous_visibility_.reset();
     if (visibility_sources_changed) {
-        visibility_geometry_.reset();
+        // The retiring fence retains the allocation. Reuse its ranges only
+        // on this direct queue and only if no other view owns the generation.
+        if (std::ranges::any_of(sections, [](auto const& row) { return row.mesh_page != 0; }))
+            previous_visibility_ = std::move(visibility_geometry_);
+        else
+            visibility_geometry_.reset();
         D3D12_SHADER_RESOURCE_VIEW_DESC const view{
             .Format = DXGI_FORMAT_R32_TYPELESS,
             .ViewDimension = D3D12_SRV_DIMENSION_BUFFER,

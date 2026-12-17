@@ -1298,9 +1298,11 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
         bool const layers = plan.executes(Stage::ViewLayers);
         targets_.prepare_composition(layers, layers && scene_.has_refractive_layers(), layers && scene_.has_blended_refractive_layers());
     }
+    auto& visibility_upload = mesh_selection_.status.paging.visibility;
+    visibility_upload = {};
     if (plan.executes(Stage::DepthPrepass) && options.visibility_buffer()) {
         targets_.prepare_visibility();
-        scene_.prepare_visibility(list);
+        scene_.prepare_visibility(list, visibility_upload);
     }
     surface_instances_address_ = plan.has_camera_depth() ? scene_.surface_instances(graphics_.command_slot()) : 0;
     auto& slot = frame_slots_[graphics_.command_slot()];

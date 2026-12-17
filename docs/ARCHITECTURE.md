@@ -1132,6 +1132,14 @@ may request more detail within the same page budget. Changing the source,
 projection, extent or detail policy forces a new selection. Terrain retains
 its separate error test.
 
+The visibility resolve uses an address table followed by native mesh streams.
+A streaming publication may reuse an exclusively owned buffer on the same
+direct queue. It preserves live ranges and copies new or relocated streams
+into free space. Queued draws finish before the replacement writes. Shared
+generations and fragmented or undersized buffers require a new allocation.
+Canceled recordings invalidate their generation. Optional growth is capped
+at one eighth of the payload or 16 MiB, whichever is smaller.
+
 The budget counts refined vertex and index payloads once per page.
 Report CPU storage, staging ranges and GPU allocation sizes separately.
 An indexed page replacement leaves unchanged buffers intact and keeps

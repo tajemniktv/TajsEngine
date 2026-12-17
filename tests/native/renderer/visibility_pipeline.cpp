@@ -4,6 +4,8 @@
 #include "tests/support/render_fixture.h"
 #include "tests/support/lighting_route.h"
 #include "engine/graphics/diagnostics/options.h"
+#include "engine/graphics/resources/resource.h"
+#include "engine/renderer/geometry/render_resources.h"
 #include "engine/renderer/visibility/visibility_geometry.h"
 #include "engine/assets/terrain.h"
 #include "engine/assets/mesh_detail.h"
@@ -505,6 +507,60 @@ void verify_modes(graphics::Device& device, std::filesystem::path const& assets)
             "Removing all geometry must clear visibility products without retaining stale identities.");
 }
 } // namespace
+
+TEST(RendererVisibilityPipelineGpu, StreamingAtlasReplacesOnlyChangedPayload) {
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    auto             resources = std::make_shared<RenderResources>(device);
+    Renderer         publisher(device, test::shader_assets(), resources);
+    auto             world = test::world();
+    auto             a = sloped_sheet(), b = sloped_sheet();
+    auto             edited = std::make_shared<assets::MeshAsset>(*b);
+    edited->vertices[0].uv.x += .25F;
+    std::shared_ptr<assets::MeshAsset const> c = edited;
+    for (auto const& mesh : {a, b, c}) {
+        auto& row = world.sections.emplace_back(test::section(1 + world.sections.size()));
+        row.mesh = mesh;
+    }
+    test::publish(publisher, world, false);
+    std::array first{a, b}, next{c, a};
+    auto       initial = resources->visibility_geometry(device.begin(), first, {}, true);
+    auto const address = initial->buffer->GetGPUVirtualAddress();
+    auto const offset = initial->atlas->payload_offset(*a);
+    device.submit(false);
+    auto patched = resources->visibility_geometry(device.begin(), next, std::move(initial), true);
+    device.submit(false);
+    ASSERT_EQ(patched->buffer->GetGPUVirtualAddress(), address);
+    EXPECT_EQ(patched->atlas->payload_offset(*a), offset);
+    EXPECT_EQ(patched->copied_meshes, 1U);
+    EXPECT_EQ(patched->copied_payload_bytes, assets::mesh_geometry_bytes(*c));
+    auto const expected = patched->atlas->bytes();
+    auto  readback = graphics::create_buffer(device.native(), expected.size(), D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST);
+    auto& list = device.begin();
+    auto& buffer = *patched->buffer.Get();
+    graphics::Device::transition(list, buffer, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    list.CopyBufferRegion(readback.Get(), 0, &buffer, 0, expected.size());
+    graphics::Device::transition(list, buffer, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    device.submit(true);
+    void* data = nullptr;
+    graphics::check(readback->Map(0, nullptr, &data), "Read back streamed visibility geometry");
+    EXPECT_EQ(std::memcmp(data, expected.data(), expected.size()), 0);
+    constexpr D3D12_RANGE no_write{};
+    readback->Unmap(0, &no_write);
+
+    auto shared = resources->visibility_geometry(device.begin(), first, patched, true);
+    device.submit(true);
+    EXPECT_NE(shared->buffer.Get(), patched->buffer.Get());
+    EXPECT_EQ(shared->copied_meshes, 2U);
+    patched.reset();
+    auto canceled = resources->visibility_geometry(device.begin(), next, std::move(shared), true);
+    device.cancel_recording();
+    ASSERT_FALSE(canceled->valid->load());
+    auto recovered = resources->visibility_geometry(device.begin(), next, std::move(canceled), true);
+    device.submit(true);
+    EXPECT_TRUE(recovered->valid->load());
+    EXPECT_EQ(recovered->copied_meshes, 2U);
+}
 
 TEST(RendererVisibilityPipelineGpu, PreviousDepthRecoversNewCoverage) {
     using namespace renderer;

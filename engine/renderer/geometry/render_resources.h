@@ -8,6 +8,7 @@
 #include "engine/renderer/transport/ray_build_queue.h"
 #include "engine/renderer/transport/gpu_bvh.h"
 
+#include <atomic>
 #include <filesystem>
 #include <map>
 #include <span>
@@ -20,6 +21,7 @@ struct MaterialMipStream;
 class ParticleInstanceBuilder;
 class PackedRayGeometry;
 class PackedVisibilityGeometry;
+struct VisibilityUpload;
 class RayBlas;
 struct RayInstanceInput;
 
@@ -95,6 +97,9 @@ struct RenderRayGeometry {
 };
 
 struct RenderVisibilityGeometry {
+    std::shared_ptr<std::atomic_bool>               valid = std::make_shared<std::atomic_bool>(true);
+    std::size_t                                     copied_payload_bytes = 0;
+    std::size_t                                     copied_meshes = 0;
     std::shared_ptr<PackedVisibilityGeometry const> atlas;
     Microsoft::WRL::ComPtr<ID3D12Resource>          buffer;
 };
@@ -143,7 +148,9 @@ public:
     // Record a lazy GPU-local upload into the caller's active list. Cached generations
     // are shared across views and never include transient per-instance transforms.
     [[nodiscard]] std::shared_ptr<RenderVisibilityGeometry const>
-    visibility_geometry(ID3D12GraphicsCommandList& list, std::span<std::shared_ptr<assets::MeshAsset const> const> meshes);
+    visibility_geometry(ID3D12GraphicsCommandList& list, std::span<std::shared_ptr<assets::MeshAsset const> const> meshes,
+                        std::shared_ptr<RenderVisibilityGeometry const> previous = {}, bool streaming = false,
+                        VisibilityUpload* upload = nullptr);
     void prune();
     ParticleInstanceBuilder& particle_builder(std::filesystem::path const& shaders);
 

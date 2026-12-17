@@ -17,6 +17,7 @@ class MotionBenchmarkTests(unittest.TestCase):
                 "camera": {"position_m": camera[:3], "yaw_rad": camera[3], "pitch_rad": camera[4]},
                 "output": "lighting", "technique": "hard",
                 "route_sample": {"submission_id": i + 1, "gpu_ms": ms, "cpu_record_ms": 1, "draw_wait_ms": ms + 1,
+                                 "visibility_upload": {"meshes": 0, "header_bytes": 0, "payload_bytes": 0, "patched": False},
                                  "adapter_luid": [0, 1], "terrain_chunks": 4, "terrain_triangles": 100},
                 "stages": {"lighting": {"executed": True, "milliseconds": 1},
                            "shadow": {"executed": i != 1, "milliseconds": 0.5 if i != 1 else None}},
@@ -32,6 +33,16 @@ class MotionBenchmarkTests(unittest.TestCase):
         self.assertEqual(summary["draw_wait_ms"]["p50"], 4)
         self.assertEqual(summary["gpu_stage_ms"]["shadow"]["count"], 1)
         self.assertEqual(distribution(range(1, 101))["p95"], 95)
+
+    def test_visibility_traffic_separates_patches_and_reuse(self):
+        self.captures[0]["route_sample"]["visibility_upload"].update(meshes=8, header_bytes=192, payload_bytes=4096)
+        self.captures[2]["route_sample"]["visibility_upload"].update(meshes=1, header_bytes=192, payload_bytes=512, patched=True)
+        measured = summarize(self.captures, self.poses, 1, "hard")["visibility_uploads"]
+        self.assertNotIn("build", measured)
+        self.assertEqual(measured["patch"]["payload_bytes"], 512)
+        self.assertEqual(measured["patch"]["draw_wait_ms"]["p50"], 5)
+        self.assertEqual(measured["reuse"]["frames"], 1)
+        self.assertEqual(measured["reuse"]["payload_bytes"], 0)
 
     def test_geometry_route_turns_translate_and_cut(self):
         self.assertAlmostEqual(geometry_pose("hidden-alley", 30)[3], .12)

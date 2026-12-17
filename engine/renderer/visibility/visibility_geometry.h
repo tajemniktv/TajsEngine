@@ -6,11 +6,14 @@
 #include <unordered_map>
 
 namespace tajs::renderer {
-// One immutable, shared geometry generation. The buffer retains the native indexed
+// One immutable address map for a visibility generation. The buffer retains the native indexed
 // vertex layout and primitive order; no ray acceleration structure is required.
 class PackedVisibilityGeometry {
 public:
-    explicit PackedVisibilityGeometry(std::span<std::shared_ptr<assets::MeshAsset const> const> meshes);
+    explicit PackedVisibilityGeometry(std::span<std::shared_ptr<assets::MeshAsset const> const> meshes,
+                                      PackedVisibilityGeometry const* previous = nullptr, std::size_t capacity = 0);
+    [[nodiscard]] bool reuses_buffer() const { return reuse_; }
+    [[nodiscard]] std::uint32_t payload_offset(assets::MeshAsset const& mesh) const;
 
     [[nodiscard]] bool contains(assets::MeshAsset const& mesh) const;
     [[nodiscard]] std::uint32_t offset(assets::MeshAsset const& mesh) const;
@@ -20,6 +23,7 @@ public:
     [[nodiscard]] std::vector<std::byte> bytes() const;
 
 private:
+    bool                                                        reuse_ = false;
     std::vector<std::shared_ptr<assets::MeshAsset const>>       sources_;
     std::unordered_map<assets::MeshAsset const*, std::uint32_t> offsets_;
     std::vector<std::byte>                                      headers_;

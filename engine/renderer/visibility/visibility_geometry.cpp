@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstring>
 #include <limits>
 #include <stdexcept>
 
@@ -29,15 +30,18 @@ static_assert(offsetof(assets::MeshVertex, color) == 56U);
 static_assert(sizeof(assets::MeshVertex) == 72U);
 } // namespace
 
-PackedVisibilityGeometry::PackedVisibilityGeometry(std::span<std::shared_ptr<assets::MeshAsset const> const> const meshes) {
-    std::uint64_t total = 0U;
+PackedVisibilityGeometry::PackedVisibilityGeometry(std::span<std::shared_ptr<assets::MeshAsset const> const> const meshes,
+                                                   PackedVisibilityGeometry const* previous, std::size_t capacity) {
+    std::vector<std::uint32_t> lengths;
+    std::uint64_t              total = 0U;
     for (auto const& mesh : meshes) {
         if (!mesh || offsets_.contains(mesh.get())) {
             continue;
         }
         if (mesh->topology != assets::MeshTopology::Triangles || mesh->vertices.empty() || mesh->indices.empty() ||
             mesh->indices.size() % 3U != 0U || mesh->indices.size() / 3U >= 0x8000'0000ULL ||
-            std::ranges::any_of(mesh->indices, [&](auto const index) { return index >= mesh->vertices.size(); })) {
+            ((!previous || !previous->contains(*mesh)) &&
+             std::ranges::any_of(mesh->indices, [&](auto const index) { return index >= mesh->vertices.size(); }))) {
             throw std::invalid_argument("Visibility geometry requires valid indexed triangles.");
         }
         auto const vertex_bytes = std::as_bytes(std::span(mesh->vertices));
@@ -56,13 +60,65 @@ PackedVisibilityGeometry::PackedVisibilityGeometry(std::span<std::shared_ptr<ass
         }
         offsets_.emplace(mesh.get(), static_cast<std::uint32_t>(sources_.size() * sizeof(GeometryHeader)));
         sources_.push_back(mesh);
+        lengths.push_back(static_cast<std::uint32_t>(size - sizeof(GeometryHeader)));
         total += size;
     }
     size_ = static_cast<std::size_t>(total);
     // Keep metadata together so GPU publication only uploads one small range.
-    auto cursor = static_cast<std::uint32_t>(sources_.size() * sizeof(GeometryHeader));
+    auto                       cursor = static_cast<std::uint32_t>(sources_.size() * sizeof(GeometryHeader));
+    std::vector<std::uint32_t> positions(sources_.size());
+    if (previous && total <= capacity && capacity <= std::numeric_limits<std::uint32_t>::max()) {
+        // Preserve surviving payloads. Queue ordering allows reuse of holes
+        // after draws already submitted against the previous headers.
+        struct Range {
+            std::uint32_t start, end;
+        };
+        std::vector<Range>       live, gaps;
+        std::vector<std::size_t> added;
+        for (std::size_t i = 0; i < sources_.size(); ++i) {
+            // If the header table grows into the first payload, relocate
+            // that payload just like a newly admitted page.
+            if (previous->contains(*sources_[i]) && previous->payload_offset(*sources_[i]) >= cursor) {
+                positions[i] = previous->payload_offset(*sources_[i]);
+                live.push_back({positions[i], positions[i] + lengths[i]});
+            } else {
+                added.push_back(i);
+            }
+        }
+        std::ranges::sort(live, {}, &Range::start);
+        auto high = cursor;
+        reuse_ = !live.empty();
+        for (auto range : live) {
+            if (range.start < high || range.end > capacity) {
+                reuse_ = false;
+                break;
+            }
+            if (range.start != high)
+                gaps.push_back({high, range.start});
+            high = range.end;
+        }
+        if (reuse_) {
+            gaps.push_back({high, static_cast<std::uint32_t>(capacity)});
+            std::ranges::sort(added, [&](auto a, auto b) { return lengths[a] > lengths[b]; });
+            for (auto i : added) {
+                auto gap = std::ranges::find_if(gaps, [&](auto r) { return r.end - r.start >= lengths[i]; });
+                if (gap == gaps.end()) {
+                    reuse_ = false;
+                    break;
+                }
+                positions[i] = gap->start;
+                gap->start += lengths[i];
+                high = std::max(high, gap->start);
+            }
+            if (reuse_)
+                size_ = high;
+        }
+    }
     headers_.reserve(cursor);
-    for (auto const& mesh : sources_) {
+    for (std::size_t i = 0; i < sources_.size(); ++i) {
+        auto const& mesh = sources_[i];
+        if (reuse_)
+            cursor = positions[i];
         auto const vertex_bytes = std::as_bytes(std::span(mesh->vertices));
         auto const index_bytes = std::as_bytes(std::span(mesh->indices));
 
@@ -84,20 +140,22 @@ PackedVisibilityGeometry::PackedVisibilityGeometry(std::span<std::shared_ptr<ass
 // CPU materialization for byte-level validation of the GPU layout.
 std::vector<std::byte> PackedVisibilityGeometry::bytes() const {
     std::vector<std::byte> packed;
-    packed.reserve(size_);
-    packed.insert(packed.end(), headers_.begin(), headers_.end());
+    packed.resize(size_);
+    std::ranges::copy(headers_, packed.begin());
     for (auto const& mesh : sources_) {
-        auto const vertex_bytes = std::as_bytes(std::span(mesh->vertices));
-        auto const index_bytes = std::as_bytes(std::span(mesh->indices));
-        bool const prior = mesh->deformation_active && mesh->previous_pose_valid;
-        packed.insert(packed.end(), vertex_bytes.begin(), vertex_bytes.end());
-        packed.insert(packed.end(), index_bytes.begin(), index_bytes.end());
-        if (prior) {
-            auto const previous_bytes = std::as_bytes(std::span(mesh->previous_positions));
-            packed.insert(packed.end(), previous_bytes.begin(), previous_bytes.end());
-        }
+        auto destination = packed.begin() + payload_offset(*mesh);
+        destination = std::ranges::copy(std::as_bytes(std::span(mesh->vertices)), destination).out;
+        destination = std::ranges::copy(std::as_bytes(std::span(mesh->indices)), destination).out;
+        if (mesh->deformation_active && mesh->previous_pose_valid)
+            std::ranges::copy(std::as_bytes(std::span(mesh->previous_positions)), destination);
     }
     return packed;
+}
+
+std::uint32_t PackedVisibilityGeometry::payload_offset(assets::MeshAsset const& mesh) const {
+    GeometryHeader header;
+    std::memcpy(&header, headers_.data() + offset(mesh), sizeof(header));
+    return header.vertices;
 }
 
 bool PackedVisibilityGeometry::contains(assets::MeshAsset const& mesh) const { return offsets_.contains(&mesh); }

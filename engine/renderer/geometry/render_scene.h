@@ -15,6 +15,7 @@
 
 namespace tajs::renderer {
 class ShadowSystem;
+struct VisibilityUpload;
 
 struct ScenePublication {
     SceneUploadStats stats;
@@ -67,7 +68,7 @@ public:
         return material_textures_.update_mips(instances_, camera, width, height, budget_kib);
     }
     [[nodiscard]] scene::WorldChangeHistory const& changes() const { return changes_; }
-    void prepare_visibility(ID3D12GraphicsCommandList& list);
+    void prepare_visibility(ID3D12GraphicsCommandList& list, VisibilityUpload& upload);
     [[nodiscard]] bool has_density_fields() const { return has_density_fields_; }
     [[nodiscard]] bool has_absorption_spectra() const { return has_absorption_spectra_; }
     [[nodiscard]] unsigned prepare_path_data(ID3D12GraphicsCommandList& list, bool sample_emitters, PathMediaTables media);
@@ -173,6 +174,7 @@ private:
                       bool opaque_only = false, PrimitivePipelines const* pipelines = nullptr, bool nontriangles_only = false,
                       GeometryDrawCounts* recorded_draws = nullptr) const;
     std::shared_ptr<RenderVisibilityGeometry const> visibility_geometry_;
+    std::shared_ptr<RenderVisibilityGeometry const> previous_visibility_;
     Microsoft::WRL::ComPtr<ID3D12Resource>          path_data_;
     std::optional<unsigned>                         mesh_light_count_;
     PathMediaTables                                 path_media_{};

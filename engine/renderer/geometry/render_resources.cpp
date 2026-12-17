@@ -1,7 +1,9 @@
 #include "engine/renderer/geometry/render_resources.h"
+#include "engine/renderer/geometry/mesh_pages.h"
 
 #include "engine/graphics/d3d12/device.h"
 #include "engine/graphics/memory/hdr_texture.h"
+#include "engine/graphics/memory/admission.h"
 #include "engine/graphics/memory/static_upload.h"
 #include "engine/platform/hdr_image.h"
 #include "engine/renderer/transport/gpu_bvh.h"
@@ -339,33 +341,62 @@ RayGeometryBinding RenderResources::ray_geometry(std::span<RayInstanceInput cons
 
 std::shared_ptr<RenderVisibilityGeometry const>
 RenderResources::visibility_geometry(ID3D12GraphicsCommandList&                                      list,
-                                     std::span<std::shared_ptr<assets::MeshAsset const> const> const meshes) {
+                                     std::span<std::shared_ptr<assets::MeshAsset const> const> const meshes,
+                                     std::shared_ptr<RenderVisibilityGeometry const> previous, bool streaming, VisibilityUpload* upload) {
+    if (upload)
+        *upload = {};
     if (meshes.empty()) {
         return {};
     }
     for (auto candidate = visibility_geometry_.rbegin(); candidate != visibility_geometry_.rend(); ++candidate) {
-        if (auto resident = candidate->lock();
-            resident && std::ranges::all_of(meshes, [&](auto const& mesh) { return resident->atlas->contains(*mesh); })) {
+        if (auto resident = candidate->lock(); resident && resident->valid->load() && std::ranges::all_of(meshes, [&](auto const& mesh) {
+                                                   return resident->atlas->contains(*mesh);
+                                               })) {
             return resident;
         }
     }
-    auto atlas = std::make_shared<PackedVisibilityGeometry const>(meshes);
-    auto buffer = graphics::create_buffer(device_.native(), atlas->size(), D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON,
-                                          L"Shared visibility geometry", graphics::MemorySubsystem::Visibility);
+    if (!streaming || previous.use_count() != 1 || !previous->valid->load())
+        previous.reset();
+    auto       atlas = std::make_shared<PackedVisibilityGeometry const>(meshes, previous ? previous->atlas.get() : nullptr,
+                                                                        previous ? previous->buffer->GetDesc().Width : 0U);
+    auto const reuse = atlas->reuses_buffer();
+    Microsoft::WRL::ComPtr<ID3D12Resource> buffer;
+    if (reuse) {
+        buffer = previous->buffer;
+    } else {
+        previous.reset();
+        auto const spare = std::min<std::size_t>(atlas->size() / 8, 16U * 1024U * 1024U);
+        if (streaming && spare && spare <= UINT32_MAX - atlas->size()) {
+            auto desc = graphics::buffer_description(atlas->size() + spare, D3D12_RESOURCE_FLAG_NONE);
+            buffer = graphics::create_optional_resource(device_, desc, D3D12_RESOURCE_STATE_COMMON, L"Streaming visibility geometry",
+                                                        graphics::MemorySubsystem::Visibility);
+        }
+        if (!buffer)
+            buffer = graphics::create_buffer(device_.native(), atlas->size(), D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON,
+                                             L"Shared visibility geometry", graphics::MemorySubsystem::Visibility);
+    }
     // Raster geometry is already resident. Keep the packed shader layout
     // without staging the entire scene again when a single detail page changes.
     auto staging = device_.upload(atlas->headers());
     struct Copy {
         ID3D12Resource* resource;
-        UINT64          offset, size;
+        UINT64          offset, size, destination;
     };
     std::vector<Copy>                                          copies;
     std::unordered_map<ID3D12Resource*, D3D12_RESOURCE_STATES> states;
+    UINT64                                                     cursor = 0;
+    std::size_t                                                copied = 0, changed = 0;
     auto const append = [&](ID3D12Resource* source, UINT64 address, UINT64 bytes, D3D12_RESOURCE_STATES state) {
         states[source] |= state;
-        copies.push_back({source, address - source->GetGPUVirtualAddress(), bytes});
+        copies.push_back({source, address - source->GetGPUVirtualAddress(), bytes, cursor});
+        cursor += bytes;
+        copied += bytes;
     };
     for (auto const& source : atlas->sources()) {
+        if (reuse && previous->atlas->contains(*source) && previous->atlas->payload_offset(*source) == atlas->payload_offset(*source))
+            continue;
+        ++changed;
+        cursor = atlas->payload_offset(*source);
         auto const mesh = find_mesh(*source);
         if (!mesh)
             throw std::logic_error("Visibility requires published geometry.");
@@ -386,17 +417,22 @@ RenderResources::visibility_geometry(ID3D12GraphicsCommandList&                 
     device_.retain_upload_targets(resources);
     for (auto const& [resource, state] : states)
         graphics::Device::transition(list, *resource, state, D3D12_RESOURCE_STATE_COPY_SOURCE);
-    UINT64 cursor = atlas->headers().size();
-    list.CopyBufferRegion(buffer.Get(), 0U, staging.Get(), 0U, cursor);
-    for (auto const& copy : copies) {
-        list.CopyBufferRegion(buffer.Get(), cursor, copy.resource, copy.offset, copy.size);
-        cursor += copy.size;
-    }
+    if (reuse)
+        graphics::Device::transition(list, *buffer.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
+    list.CopyBufferRegion(buffer.Get(), 0U, staging.Get(), 0U, atlas->headers().size());
+    for (auto const& copy : copies)
+        list.CopyBufferRegion(buffer.Get(), copy.destination, copy.resource, copy.offset, copy.size);
     for (auto const& [resource, state] : states)
         graphics::Device::transition(list, *resource, D3D12_RESOURCE_STATE_COPY_SOURCE, state);
     graphics::Device::transition(list, *buffer.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
-    auto resident =
-        std::make_shared<RenderVisibilityGeometry const>(RenderVisibilityGeometry{.atlas = std::move(atlas), .buffer = std::move(buffer)});
+    auto resident = std::make_shared<RenderVisibilityGeometry const>(RenderVisibilityGeometry{
+        .copied_payload_bytes = copied, .copied_meshes = changed, .atlas = std::move(atlas), .buffer = std::move(buffer)});
+    device_.observe_recording([valid = resident->valid](auto const& submission) {
+        if (!submission.complete() || submission.error != graphics::SubmissionError::None)
+            valid->store(false);
+    });
+    if (upload)
+        *upload = {changed, copied, resident->atlas->headers().size(), reuse};
     visibility_geometry_.push_back(resident);
     return resident;
 }

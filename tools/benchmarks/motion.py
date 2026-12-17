@@ -104,6 +104,21 @@ def summarize(captures, poses, warmups, technique):
         executed = [frame["stages"][stage] for frame in frames if frame["stages"][stage]["executed"]]
         if executed:
             result["gpu_stage_ms"][stage] = distribution([s["milliseconds"] for s in executed])
+    uploads = [sample["visibility_upload"] for sample in samples]
+    result["visibility_uploads"] = {}
+    for mode in ("build", "patch", "reuse"):
+        selected = [i for i, upload in enumerate(uploads)
+                    if ("patch" if upload["patched"] else "build" if upload["header_bytes"] else "reuse") == mode]
+        if not selected:
+            continue
+        result["visibility_uploads"][mode] = {
+            "frames": len(selected),
+            "meshes": sum(uploads[i]["meshes"] for i in selected),
+            "payload_bytes": sum(uploads[i]["payload_bytes"] for i in selected),
+            "header_bytes": sum(uploads[i]["header_bytes"] for i in selected),
+            "cpu_record_ms": distribution([samples[i]["cpu_record_ms"] for i in selected]),
+            "draw_wait_ms": distribution([samples[i]["draw_wait_ms"] for i in selected]),
+        }
     result["adapter_luid"] = samples[0]["adapter_luid"]
     result["provider_changes"] = [{"frame": i, "providers": frame["providers"]}
                                   for i, frame in enumerate(frames)
