@@ -292,7 +292,7 @@ inline void pose(Fixture& fixture, unsigned index) {
 inline std::string_view geometry_name(std::string_view name) {
     if (name.ends_with("-z"))
         name.remove_suffix(2);
-    if (name == "geo-relief-route")
+    if (name == "geo-relief-route" || name == "geo-relief-route-shared" || name == "geo-relief-route-distinct")
         return "geo-relief";
     auto const found = std::ranges::find(scene::geometry_fixture_names, name);
     return found == scene::geometry_fixture_names.end() ? std::string_view{} : *found;
@@ -301,7 +301,25 @@ inline std::string_view geometry_name(std::string_view name) {
 inline Fixture make_fixture(std::string_view name) {
     if (auto const geometry = geometry_name(name); !geometry.empty()) {
         auto const output = name.ends_with("-z") ? renderer::Output::Depth : renderer::Output::SurfaceId;
-        return {.world = scene::geometry_fixture(geometry),
+        auto       world = scene::geometry_fixture(geometry);
+        // Keep the entire relief route visible and the static rows outside
+        // every frustum. Only mesh sharing differs between the two controls.
+        if (name.starts_with("geo-relief-route-") && name != "geo-relief-route-z") {
+            auto cube = scene::geometry_fixture("geo-cube").sections.front();
+            for (unsigned i = 0; i < 512; ++i) {
+                auto& row = world.sections.emplace_back(cube);
+                row.id = i + 2;
+                if (name.starts_with("geo-relief-route-distinct"))
+                    row.mesh = std::make_shared<assets::MeshAsset>(*cube.mesh);
+                test::set_translation(row, {32.F + 2.F * float(i % 32), 2.F * float(i / 32), 0.F});
+                row.bounds = test::bounds(row);
+                world.bounds.max.x = std::max(world.bounds.max.x, row.bounds.max.x);
+                world.bounds.max.y = std::max(world.bounds.max.y, row.bounds.max.y);
+                world.bounds.max.z = std::max(world.bounds.max.z, row.bounds.max.z);
+                world.bounds.min.z = std::min(world.bounds.min.z, row.bounds.min.z);
+            }
+        }
+        return {.world = std::move(world),
                 .frame = renderer::geometry_fixture_options(output),
                 .name = geometry,
                 .changing = name.starts_with("geo-relief-route") || scene::animated_geometry_fixture(geometry)};
@@ -392,6 +410,8 @@ inline void verify(Fixture const& fixture, platform::LinearImage const& image) {
                     require(std::abs(rgb[0] - nearest) < 1.e-5F, "Depth did not select the nearest layer.");
                 }
             } else if (hit) {
+                if (name == "geo-relief")
+                    require(rgb[0] == 1, "Offscreen geometry reached the relief route.");
                 require(rgb[0] >= 1 && rgb[0] <= fixture.world.sections.size() && std::floor(rgb[0]) == rgb[0] && std::isfinite(rgb[1]) &&
                             rgb[1] >= 0 && std::floor(rgb[1]) == rgb[1] && (rgb[2] == 0 || rgb[2] == 1),
                         "Invalid geometry visibility record.");

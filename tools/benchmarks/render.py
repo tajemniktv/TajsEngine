@@ -33,13 +33,13 @@ CONTROLS = {
     "cornell": None, "material": None, "energy": None, "penumbra": None,
     "studio": None, "courtyard": None, "indoor": None, "outdoor": None, "dynamic": "indoor", "streaming": "outdoor",
 }
-GEOMETRY = ("geo-cube", "geo-sphere", "geo-grid", "geo-corridor", "geo-overlap", "geo-mirrored", "geo-masked", "geo-cutout", "geo-seam", "geo-rigid", "geo-morph", "geo-skin", "geo-deform", "geo-relief", "geo-relief-route")
+GEOMETRY = ("geo-cube", "geo-sphere", "geo-grid", "geo-corridor", "geo-overlap", "geo-mirrored", "geo-masked", "geo-cutout", "geo-seam", "geo-rigid", "geo-morph", "geo-skin", "geo-deform", "geo-relief", "geo-relief-route", "geo-relief-route-shared", "geo-relief-route-distinct")
 for geometry in GEOMETRY:
     CONTROLS[geometry + "-z"] = None
     CONTROLS[geometry] = geometry + "-z"
 REFERENCE = {"cornell": (128, 128), "material": (160, 80), "penumbra": (160, 80), "energy": (160, 90)}
 ANIMATED = {base + suffix for base in ("geo-rigid", "geo-morph", "geo-skin", "geo-deform") for suffix in ("", "-z")}
-CHANGING = ANIMATED | {"geo-relief-route", "geo-relief-route-z", "dynamic", "streaming", "shadow-moving"}
+CHANGING = ANIMATED | {n for n in CONTROLS if n.startswith("geo-relief-route")} | { "dynamic", "streaming", "shadow-moving"}
 SHADER_TRIALS = {
     "Add direct specular": ("directional-diffuse", "directional"),
     "Add direct diffuse": ("directional-specular", "directional"),
@@ -96,6 +96,9 @@ def validate(data, config, diagnostic):
     size = [config["width"], config["height"]]
     if name.startswith("geo-relief-route"):
         gpu_pages = config["geometry_policy"] == "gpu"
+        sections = 1 if name.removesuffix("-z") == "geo-relief-route" else 513
+        if any(r["counters"]["authored_sections"] != sections for r in rows):
+            raise ValueError(f"{name}: incorrect static placement count")
         measured = [row for row in rows if row["phase"] == "changing"]
         for start in range(0, len(measured), PERIOD):
             cycle = measured[start:start + PERIOD]
@@ -104,6 +107,10 @@ def validate(data, config, diagnostic):
             uploads = [r["counters"]["detail_page_staging_bytes"] for r in cycle]
             if any(uploads[1::2]) or any(uploads) != gpu_pages:
                 raise ValueError(f"{name}: unexpected transition or stationary upload pattern {uploads}")
+            if gpu_pages and any(r["cpu_ms"]["detail_assemble"] or
+                                 bool(r["counters"]["detail_page_patch"]) != bool(upload)
+                                 for r, upload in zip(cycle, uploads)):
+                raise ValueError(f"{name}: expected incremental replacement on upload frames only")
             if gpu_pages and any(not r["counters"]["detail_pages_resident"] for r in cycle):
                 raise ValueError(f"{name}: missing resident detail during motion")
     previous = 0
@@ -338,6 +345,16 @@ def without_triangle_edges(path, size):
 
 
 def check_equivalence(output, cases):
+    for suffix in ("", "-z"):
+        reference = None
+        for variant in ("", "-shared", "-distinct"):
+            name = "geo-relief-route" + variant + suffix
+            if name not in cases:
+                continue
+            hashes = {pose: image["sha256"] for pose, image in cases[name]["images"].items()}
+            if reference is not None and hashes != reference:
+                raise ValueError(f"{name}: offscreen placements changed route images")
+            reference = hashes
     for name in ("geometry", "geometry-depth", "geometry-split-depth", "geometry-degenerate-depth",
                  "point-visibility", "point-cluster", "directional-depth", "directional-cpu",
                  "directional-visibility", "directional-software", "point-software", "many-spread-raster", "many-overlap-raster"):

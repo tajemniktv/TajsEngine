@@ -353,6 +353,11 @@ void run(bool present) {
             if (i == 0 || report["frames"].back().at("settings_id") != frame->render_settings_identity) {
                 decisions.push_back(settings(*frame));
             }
+            row["counters"]["authored_sections"] = fixture->world.sections.size();
+            row["counters"]["detail_page_patch"] = unsigned(pages.preparation.page_patch);
+            row["cpu_ms"]["detail_select"] = pages.preparation.select_ms;
+            row["cpu_ms"]["detail_assemble"] = pages.preparation.assemble_ms;
+            row["cpu_ms"]["detail_publish"] = pages.preparation.publish_ms;
             row["counters"]["detail_page_loads"] = pages.loads;
             row["counters"]["detail_live_reuses"] = pages.live_reuses;
             row["counters"]["detail_cook_hits"] = pages.cook_hits;
@@ -392,12 +397,12 @@ void run(bool present) {
         row["submission_id"] = submission.submission_id;
         add_queue_metrics(row, snapshot.events, prior, submission);
         row["memory_bytes"] = memory(device);
-        row["cpu_ms"] = {{"frame", milliseconds(begin, finished)},
-                         {"prepare", milliseconds(begin, prepared)},
-                         {"acquire", milliseconds(prepared, acquired)},
-                         {"record", milliseconds(acquired, recorded)},
-                         {"submit", milliseconds(recorded, submitted) - present_ms},
-                         {"synchronize", milliseconds(submitted, finished)}};
+        row["cpu_ms"].update(json{{"frame", milliseconds(begin, finished)},
+                                  {"prepare", milliseconds(begin, prepared)},
+                                  {"acquire", milliseconds(prepared, acquired)},
+                                  {"record", milliseconds(acquired, recorded)},
+                                  {"submit", milliseconds(recorded, submitted) - present_ms},
+                                  {"synchronize", milliseconds(submitted, finished)}});
         if (surface)
             row["cpu_ms"]["present"] = present_ms;
         report["frames"].push_back(std::move(row));
