@@ -85,7 +85,7 @@ public:
     void draw(ID3D12GraphicsCommandList& list, bool use_culling, PrimitivePipelines const& pipelines, bool include_view_layers = false,
               bool nontriangles_only = false, GeometryDrawCounts* recorded_draws = nullptr) const;
     // Draw rows retain source correspondence and are valid until the next publication.
-    [[nodiscard]] std::vector<ViewLayerDraw> view_layers(DirectX::XMMATRIX const& camera_view) const;
+    [[nodiscard]] std::vector<ViewLayerDraw> view_layers(DirectX::XMMATRIX const& camera_view, DirectX::XMMATRIX const* clip) const;
     void draw_view_layer(ID3D12GraphicsCommandList& list, unsigned row, PrimitivePipelines const& pipelines) const;
     void draw_shadows(ID3D12GraphicsCommandList& list, unsigned view) const;
     [[nodiscard]] unsigned prepare_shadow_culling(unsigned requested) { return culling_.prepare_shadows(requested); }

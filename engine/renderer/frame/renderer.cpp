@@ -1639,7 +1639,7 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
         compose_radiance(list, plan);
     }
     if (begin_stage(Stage::ViewLayers)) {
-        draw_view_layers(list, options, camera_view);
+        draw_view_layers(list, options, camera_view, view_projection);
     }
     if (begin_stage(Stage::Reconstruction)) {
         history_.record_temporal(list, *pipelines_.temporal_pipeline_.Get());
@@ -2345,8 +2345,11 @@ void Renderer::compose_radiance(ID3D12GraphicsCommandList& list, FramePlan const
     Device::transition(list, opaque, D3D12_RESOURCE_STATE_COPY_SOURCE, sampled);
 }
 
-void Renderer::draw_view_layers(ID3D12GraphicsCommandList& list, FrameOptions const& options, XMMATRIX const& camera_view) const {
-    auto const     layers = scene_.view_layers(camera_view);
+void Renderer::draw_view_layers(ID3D12GraphicsCommandList& list, FrameOptions const& options, XMMATRIX const& camera_view,
+                                XMMATRIX const& clip) const {
+    auto const layers = scene_.view_layers(camera_view, options.gpu_frustum_culling ? &clip : nullptr);
+    if (layers.empty())
+        return;
     constexpr auto sampled = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
     constexpr auto writable = D3D12_RESOURCE_STATE_RENDER_TARGET;
     Device::transition(list, *targets_.composited_radiance_.Get(), sampled, writable);

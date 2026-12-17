@@ -1,6 +1,7 @@
 #include "engine/renderer/geometry/render_scene.h"
 #include "engine/renderer/geometry/mesh_lod.h"
 #include "engine/renderer/geometry/virtual_geometry.h"
+#include "engine/renderer/visibility/clip_bounds.h"
 #include "engine/assets/mesh_detail.h"
 #include "engine/assets/terrain.h"
 #include "engine/core/log.h"
@@ -1538,16 +1539,21 @@ void RenderScene::draw(ID3D12GraphicsCommandList& list, bool const use_culling, 
     draw_batches(list, batches_, {.indirect = use_culling}, !include_view_layers, &pipelines, nontriangles_only, recorded_draws);
 }
 
-std::vector<ViewLayerDraw> RenderScene::view_layers(XMMATRIX const& camera_view) const {
+std::vector<ViewLayerDraw> RenderScene::view_layers(XMMATRIX const& camera_view, XMMATRIX const* clip) const {
     std::vector<ViewLayerDraw> layers;
     layers.reserve(view_layers_.size());
     for (auto const row : view_layers_) {
         auto const& instance = instances_[row];
         auto const& bounds = instance.bounds;
-        auto const  center = XMVectorScale(XMVectorAdd(XMLoadFloat3(&bounds.min), XMLoadFloat3(&bounds.max)), 0.5F);
-        auto const  kind = !instance.material.alpha_blend ? ViewLayerKind::Refraction
-                           : refractive(instance)         ? ViewLayerKind::BlendedRefraction
-                                                          : ViewLayerKind::Blend;
+        // Sorting is already on the host. Reject only triangles with
+        // evaluated bounds, before per-layer depth copies and shading.
+        if (clip && instance.mesh->topology == assets::MeshTopology::Triangles && !instance.mesh->deformation_active &&
+            !in_view(bounds, *clip))
+            continue;
+        auto const center = XMVectorScale(XMVectorAdd(XMLoadFloat3(&bounds.min), XMLoadFloat3(&bounds.max)), 0.5F);
+        auto const kind = !instance.material.alpha_blend ? ViewLayerKind::Refraction
+                          : refractive(instance)         ? ViewLayerKind::BlendedRefraction
+                                                         : ViewLayerKind::Blend;
         // Tajs cameras look along +Z. Preserve document order at equal depth.
         layers.push_back({.row = row, .depth = XMVectorGetZ(XMVector3TransformCoord(center, camera_view)), .kind = kind});
     }

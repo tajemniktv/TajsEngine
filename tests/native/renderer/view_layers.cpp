@@ -72,6 +72,25 @@ void verify_ordered_layers(renderer::Renderer& renderer) {
     require(renderer.frame_plan().executes(renderer::Stage::ViewLayers), "A blended scene must execute its view-layer pass.");
     require(renderer.capture_surface_ids().pixels[center] == 3, "Picking must select the nearest covered transparent layer.");
 
+    auto offscreen = layer(50, mesh, -1, {1, 1, 1}, .5F, true);
+    test::set_translation(offscreen, {100, 0, -1});
+    offscreen.bounds = test::bounds(offscreen);
+    world.sections.push_back(offscreen);
+    auto draws = [&] {
+        return renderer.latest_completed_frame()->workload.submissions[static_cast<unsigned>(renderer::Stage::ViewLayers)].direct;
+    };
+    frame.gpu_frustum_culling = false;
+    draw();
+    EXPECT_EQ(draws(), 3U);
+    auto const original = renderer.capture_linear();
+    auto const ids = renderer.capture_surface_ids();
+    frame.gpu_frustum_culling = true;
+    draw();
+    EXPECT_EQ(draws(), 2U);
+    EXPECT_EQ(renderer.capture_linear().pixels, original.pixels);
+    EXPECT_EQ(renderer.capture_surface_ids().pixels, ids.pixels);
+    world.sections.pop_back();
+
     std::ranges::reverse(world.sections);
     draw();
     require_color(renderer, {0.375F, 0.25F, 0.375F}, "Reordering authored rows must not reverse depth-ordered transparency.");

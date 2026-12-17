@@ -174,7 +174,8 @@ private:
                           bool secondary) const;
     void draw_material_preview(ID3D12GraphicsCommandList& list, FrameOptions const& options) const;
     void compose_radiance(ID3D12GraphicsCommandList& list, FramePlan const& plan) const;
-    void draw_view_layers(ID3D12GraphicsCommandList& list, FrameOptions const& options, DirectX::XMMATRIX const& camera_view) const;
+    void draw_view_layers(ID3D12GraphicsCommandList& list, FrameOptions const& options, DirectX::XMMATRIX const& camera_view,
+                          DirectX::XMMATRIX const& clip) const;
 
     struct PreviewInputs {
         DirectX::XMFLOAT4X4 view_projection;

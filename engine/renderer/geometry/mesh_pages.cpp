@@ -3,6 +3,7 @@
 
 #include "engine/renderer/geometry/mesh_lod.h"
 #include "engine/renderer/geometry/virtual_geometry.h"
+#include "engine/renderer/visibility/clip_bounds.h"
 #include "engine/renderer/geometry/render_resources.h"
 #include "engine/renderer/geometry/terrain_lod.h"
 #include "engine/scene/document.h"
@@ -193,22 +194,6 @@ void upload_pages(RenderResources& resources, std::span<PendingMeshPage const> p
     stats.staging_bytes += offset;
 }
 
-bool in_view(scene::Bounds const& box, FXMMATRIX view_projection) {
-    // Reject only when every corner lies outside the same clip plane.
-    unsigned outside = 63U;
-    for (unsigned i = 0; i < 8; ++i) {
-        XMFLOAT4 p{};
-        XMStoreFloat4(&p, XMVector3Transform(
-                              XMVectorSet(i & 1 ? box.max.x : box.min.x, i & 2 ? box.max.y : box.min.y, i & 4 ? box.max.z : box.min.z, 1),
-                              view_projection));
-        outside &= (p.x < -p.w ? 1U : 0U) | (p.x > p.w ? 2U : 0U) | (p.y < -p.w ? 4U : 0U) | (p.y > p.w ? 8U : 0U) | (p.z < 0 ? 16U : 0U) |
-                   (p.z > p.w ? 32U : 0U);
-        if (outside == 0) {
-            return true;
-        }
-    }
-    return false;
-}
 } // namespace
 
 struct MeshPageCache::Cook {
