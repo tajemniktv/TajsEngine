@@ -744,6 +744,69 @@ TEST(RendererVisibilityPipelineGpu, PreviousDepthRecoversNewCoverage) {
     }
 }
 
+TEST(RendererVisibilityPipelineGpu, CameraDisocclusionRecoversWinningRow) {
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    auto             resources = std::make_shared<RenderResources>(device);
+    Renderer         direct(device, test::shader_assets(), resources);
+    Renderer         predicted(device, test::shader_assets(), resources);
+    direct.resize(640, 360);
+    predicted.resize(640, 360);
+    auto world = test::world();
+    auto hidden = test::section(hidden_id);
+    test::set_scale(hidden, {.4F, .4F, .4F});
+    test::set_translation(hidden, {0, 0, 4});
+    auto wall = test::section(foreground_id);
+    test::set_scale(wall, {2, 4, .1F});
+    world.sections = {hidden, wall};
+    auto reference = geometry_fixture_options(Output::SurfaceId);
+    reference.gpu_frustum_culling = false;
+    auto frame = reference;
+    frame.gpu_frustum_culling = frame.gpu_occlusion_culling = true;
+    frame.depth_prediction = DepthPrediction::Measure;
+    test::publish(direct, world, false);
+    test::publish(predicted, world, false);
+    // Only the camera moves. A cold start and an explicit cut must both
+    // ignore stale predictions, even when the previous pyramid still exists.
+    for (bool wave : {false, true}) {
+        frame.wave_culling = wave;
+        unsigned step = 0;
+        for (float x : {0.F, 0.F, 6.F, 6.F, 3.F, 0.F, 0.F, -6.F, -6.F, 0.F}) {
+            SCOPED_TRACE(testing::Message() << "wave=" << wave << " step=" << step);
+            bool const cut = step == 0 || step == 9;
+            if (cut)
+                predicted.reset_surface_history();
+            world.camera.position = {x, 0, -6};
+            world.camera.yaw = -std::atan(x / 10.F);
+            direct.draw(world.camera, reference);
+            predicted.draw(world.camera, frame);
+            auto const truth = direct.capture_visibility();
+            auto const actual = predicted.capture_visibility();
+            ASSERT_EQ(actual.depth, truth.depth);
+            ASSERT_EQ(actual.identities, truth.identities);
+            EXPECT_EQ(predicted.frame_plan().effective.wave_culling, wave && device.capabilities().wave_operations);
+            EXPECT_FALSE(direct.frame_plan().executes(Stage::Culling));
+            auto const decisions = predicted.capture_culling_decisions();
+            ASSERT_EQ(decisions.prediction_measured, !cut);
+            ASSERT_EQ(decisions.rows.size(), 2U);
+            auto const rear = std::ranges::find(decisions.rows, 0U, &CullingDecision::source_row);
+            ASSERT_NE(rear, decisions.rows.end());
+            auto const hits = std::ranges::count(direct.capture_surface_ids().pixels, hidden_id);
+            if (x == 0.F)
+                EXPECT_EQ(hits, 0);
+            if (step == 2 || step == 7) {
+                EXPECT_GT(hits, 0);
+                EXPECT_FALSE(rear->predicted);
+                EXPECT_TRUE(rear->submitted);
+                EXPECT_EQ(decisions.counts().recovered, 1U);
+            }
+            if (step == 3 || step == 8)
+                EXPECT_TRUE(rear->predicted && rear->submitted);
+            ++step;
+        }
+    }
+}
+
 TEST(RendererVisibilityPipelineGpu, OrderedPrefixRetainsEqualDepthAndMaskedCoverage) {
     using namespace renderer;
     graphics::Device device(test::validation());
