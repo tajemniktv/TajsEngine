@@ -618,9 +618,116 @@ void extract_environment(RenderWorldSnapshot& world, EntityWorld const& document
 }
 } // namespace
 
+struct AnimationExtraction {
+    struct BindPose {
+        EntityId                           entity;
+        TransformComponent                 transform;
+        std::optional<VisibilityComponent> visibility;
+        std::optional<CameraComponent>     camera;
+        std::optional<LightComponent>      light;
+    };
+    SceneDocument                    document;
+    std::vector<BindPose>            bind;
+    std::vector<EntityId>            meshes;
+    std::shared_ptr<AnimationLayout> layout = std::make_shared<AnimationLayout>();
+};
+
+bool update_animation_world(RenderWorldSnapshot& world, AnimationExtraction& cache, assets::AssetDatabase const& database,
+                            AnimationSystem& animation, SkyClock const* clock, CameraClipping clipping) {
+    using namespace DirectX;
+    TAJS_PROFILE_SCOPE_CATEGORY("Scene.Extract.Animation", tajs::diagnostics::Category::Scene);
+    if (world.animation_layout != cache.layout)
+        return false;
+    auto& document = cache.document;
+    // Evaluation composes tracks with authored offsets. Never accumulate the last pose.
+    for (auto const& pose : cache.bind) {
+        document.set<TransformComponent>(pose.entity, pose.transform);
+        if (pose.visibility)
+            document.set<VisibilityComponent>(pose.entity, *pose.visibility);
+        else if (document.has<VisibilityComponent>(pose.entity))
+            document.remove<VisibilityComponent>(pose.entity);
+        if (pose.camera)
+            document.set<CameraComponent>(pose.entity, *pose.camera);
+        if (pose.light)
+            document.set<LightComponent>(pose.entity, *pose.light);
+    }
+    animation.evaluate(document, database);
+    EntityTransforms    transforms(document, TransformValidation::FiniteAffine);
+    RenderWorldSnapshot delta;
+    auto const&         rows = cache.layout->dynamic_sections;
+    delta.sections.reserve(rows.size());
+    ResolvedMaterials materials;
+    for (auto entity : cache.meshes) {
+        if (!entity_visible(document, entity))
+            continue;
+        auto const& component = document.get<StaticMeshComponent>(entity);
+        extract_geometry(delta, entity, component, transforms.world(transforms.index(entity).value()),
+                         resolve_scene_mesh(entity, component, database, materials), transforms, &animation);
+    }
+    bool const same_layout = std::ranges::equal(rows, delta.sections, [&](auto index, auto const& section) {
+        auto const& old = world.sections.at(index);
+        return old.id == section.id && old.primitive == section.primitive;
+    });
+    document.each<LightComponent>([&](EntityId entity, LightComponent const& component) {
+        if (entity_visible(document, entity))
+            extract_light(delta, entity, component, transforms, transforms.index(entity).value());
+    });
+    std::ranges::stable_sort(delta.lights, {}, [&](EvaluatedLight const& light) { return document.index(light.entity).value(); });
+    extract_environment(delta, document, transforms, scene_environment(document), document.active_environment, database, clock);
+    if (world.camera_entity)
+        world.camera = evaluate_entity_camera(document, world.camera_entity, transforms, clipping);
+    world.environment = std::move(delta.environment);
+    world.lights = std::move(delta.lights);
+    if (same_layout) {
+        for (std::size_t i = 0; i < rows.size(); ++i)
+            world.sections[rows[i]] = std::move(delta.sections[i]);
+    } else {
+        // A visibility key changes the draw order. Merge the new player rows
+        // with the static subsequence and retire the renderer's previous layout.
+        auto next = std::make_shared<AnimationLayout>();
+        next->dynamic_sections.reserve(delta.sections.size());
+        std::vector<EvaluatedStaticMeshSection> merged;
+        merged.reserve(world.sections.size() - rows.size() + delta.sections.size());
+        auto       dynamic = delta.sections.begin();
+        auto const append_dynamic = [&] {
+            next->dynamic_sections.push_back(merged.size());
+            merged.push_back(std::move(*dynamic++));
+        };
+        auto previous = rows.begin();
+        for (std::size_t i = 0; i < world.sections.size(); ++i) {
+            if (previous != rows.end() && *previous == i) {
+                ++previous;
+                continue;
+            }
+            auto& row = world.sections[i];
+            while (dynamic != delta.sections.end() && document.index(dynamic->id).value() < document.index(row.id).value())
+                append_dynamic();
+            merged.push_back(std::move(row));
+        }
+        while (dynamic != delta.sections.end())
+            append_dynamic();
+        world.sections = std::move(merged);
+        cache.layout = std::move(next);
+        world.animation_layout = cache.layout;
+    }
+    world.bounds = RenderWorldSnapshot{}.bounds;
+    if (!world.sections.empty()) {
+        world.bounds = world.sections.front().bounds;
+        for (auto const& section : world.sections) {
+            XMStoreFloat3(&world.bounds.min, XMVectorMin(XMLoadFloat3(&world.bounds.min), XMLoadFloat3(&section.bounds.min)));
+            XMStoreFloat3(&world.bounds.max, XMVectorMax(XMLoadFloat3(&world.bounds.max), XMLoadFloat3(&section.bounds.max)));
+        }
+    }
+    return true;
+}
+
 RenderWorldSnapshot extract_render_world(SceneDocument const& authored, assets::AssetDatabase const& database, AnimationSystem* animation,
                                          SkyClock const* playback_clock, CameraViewSelection view, std::chrono::nanoseconds particle_time,
-                                         std::span<ClothPose const> cloth, ParticleExtraction particles) {
+                                         std::span<ClothPose const> cloth, ParticleExtraction particles,
+                                         std::shared_ptr<AnimationExtraction>* cache) {
+    std::shared_ptr<AnimationExtraction> next;
+    if (cache)
+        cache->reset();
     TAJS_PROFILE_SCOPE_CATEGORY("Scene.Extract.Scene", tajs::diagnostics::Category::Scene);
     std::optional<SceneDocument> resolved;
     if (needs_scene_resolution(authored)) {
@@ -633,6 +740,23 @@ RenderWorldSnapshot extract_render_world(SceneDocument const& authored, assets::
         }
         if (!animation) {
             animation = &local_animation;
+        }
+        if (cache && animation != &local_animation && !has_terrain_anchors(*resolved) && resolved->foliage.empty() &&
+            !resolved->registry().count<ClothPanelComponent>() && !resolved->registry().count<ParticleEmitterComponent>()) {
+            next = std::make_shared<AnimationExtraction>();
+            resolved->each<AnimationNodeComponent>([&](EntityId entity, AnimationNodeComponent const& node) {
+                if (!node.apply_transform)
+                    return;
+                AnimationExtraction::BindPose pose{
+                    .entity = entity, .transform = resolved->get<TransformComponent>(entity), .visibility = {}, .camera = {}, .light = {}};
+                if (auto value = resolved->try_get<VisibilityComponent>(entity))
+                    pose.visibility = *value;
+                if (auto value = resolved->try_get<CameraComponent>(entity))
+                    pose.camera = *value;
+                if (auto value = resolved->try_get<LightComponent>(entity))
+                    pose.light = *value;
+                next->bind.push_back(std::move(pose));
+            });
         }
         animation->evaluate(*resolved, database);
     } else if (animation) {
@@ -664,6 +788,22 @@ RenderWorldSnapshot extract_render_world(SceneDocument const& authored, assets::
         stream_render_cells(world, world.camera.position);
     }
     extract_environment(world, document, transforms, scene_environment(document), document.active_environment, database, playback_clock);
+    if (next && !world.cell_source) {
+        for (auto entity : document.entities()) {
+            if (!animation->player_owned(entity))
+                continue;
+            if (document.has<TerrainComponent>(entity))
+                return world;
+            if (document.has<StaticMeshComponent>(entity))
+                next->meshes.push_back(entity);
+        }
+        for (std::size_t i = 0; i < world.sections.size(); ++i)
+            if (animation->player_owned(world.sections[i].id))
+                next->layout->dynamic_sections.push_back(i);
+        next->document = std::move(*resolved);
+        world.animation_layout = next->layout;
+        *cache = std::move(next);
+    }
     return world;
 }
 

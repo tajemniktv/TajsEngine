@@ -210,6 +210,13 @@ MaterialTextures::MaterialTextures(RenderResources& resources, graphics::Descrip
     frame_layout::structured_view(device_.native(), nullptr, 1U, sizeof(GpuTextureBinding), heap_.cpu(frame_layout::material_bindings_srv));
 }
 
+bool MaterialTextures::same_bindings(assets::SurfaceMaterial const& a, assets::SurfaceMaterial const& b) {
+    // Alpha coverage pins base color mips. Layered materials take the general path.
+    return !a.masked_layer && !a.masked_layer2 && !b.masked_layer && !b.masked_layer2 && a.alpha_blend == b.alpha_blend &&
+           a.alpha_cutoff == b.alpha_cutoff && a.paint_modifiers == b.paint_modifiers &&
+           std::ranges::all_of(material_bindings, [&](auto const& slot) { return a.*slot.member == b.*slot.member; });
+}
+
 void MaterialTextures::validate_bindings(std::span<SceneInstance const> const instances) {
     for (auto const& instance : instances) {
         visit_material_bindings(instance.material, [](auto const& binding, auto, bool) { validate_sampler(binding); });
@@ -378,7 +385,7 @@ MaterialTextures::Publication MaterialTextures::prepare(std::span<SceneInstance 
     }
     publication.uploads = static_cast<unsigned>(pending.size());
     publication.gpu_bindings.emplace_back();
-    for (auto const& instance : instances) {
+    auto const bind = [&](SceneInstance const& instance) {
         auto const& base = instance.material.base_color_texture;
         if (!publication.streams.empty() && base.image) {
             auto const slot = publication.slots.at(texture_key(base, TextureColorSpace::SRgb));
@@ -409,7 +416,15 @@ MaterialTextures::Publication MaterialTextures::prepare(std::span<SceneInstance 
             gpu.uv_row1 = {sine * key.transform.scale[0], cosine * key.transform.scale[1], key.transform.offset[1]};
             publication.gpu_bindings.push_back(gpu);
         });
-    }
+    };
+    // Static instance buffers store indices into gpu_bindings. Assign their
+    // indices first so animated UV keys cannot renumber unrelated materials.
+    for (auto const& instance : instances)
+        if (instance.animation_source_row)
+            bind(instance);
+    for (auto const& instance : instances)
+        if (!instance.animation_source_row)
+            bind(instance);
     auto const bytes = std::as_bytes(std::span(publication.gpu_bindings));
     if (std::ranges::equal(bytes, std::as_bytes(std::span(current_.gpu_bindings)))) {
         publication.binding_buffer = current_.binding_buffer;

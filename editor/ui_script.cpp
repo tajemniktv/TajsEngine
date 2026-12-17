@@ -258,6 +258,7 @@ UiScript::UiScript(std::filesystem::path const& path, std::ostream& output) : ou
                .operation = Operation::DropFile,
                .min_fields = 3ULL,
                .max_fields = std::numeric_limits<std::size_t>::max()},
+        Syntax{.name = "pause-animations", .operation = Operation::PauseAll, .min_fields = 1ULL, .max_fields = 1ULL},
         Syntax{.name = "camera-step", .operation = Operation::CameraStep, .min_fields = 6ULL, .max_fields = 6ULL},
         Syntax{.name = "key", .operation = Operation::Key, .min_fields = 2ULL, .max_fields = 4ULL},
         Syntax{.name = "assert", .operation = Operation::Assert, .min_fields = 4ULL, .max_fields = 4ULL},
@@ -333,7 +334,7 @@ UiScript::StateCondition UiScript::state_condition(Command const& command, UiScr
 
 bool UiScript::step(ui::Tree& main_tree, UiScriptState const& state, DetachedAssetTree const& detached_asset, Clock::time_point now,
                     FileDrop const& file_drop, CameraStep const& camera_step, InputDispatch const& input_dispatch,
-                    HostTree const& host_tree, CloseHost const& close_host) {
+                    HostTree const& host_tree, CloseHost const& close_host, PauseAnimations const& pause_animations) {
     if (done() || waiting_for_frame(state.presented) || now < resume_at_) {
         return false;
     }
@@ -420,7 +421,7 @@ bool UiScript::step(ui::Tree& main_tree, UiScriptState const& state, DetachedAss
         }
         condition_deadline_.reset();
     }
-    execute(command, tree, state, detached_asset, file_drop, camera_step, input_dispatch, host_tree, close_host, now);
+    execute(command, tree, state, detached_asset, file_drop, camera_step, input_dispatch, host_tree, close_host, pause_animations, now);
     last_presented_ = state.presented;
     ++position_;
     if (done()) {
@@ -431,7 +432,8 @@ bool UiScript::step(ui::Tree& main_tree, UiScriptState const& state, DetachedAss
 
 void UiScript::execute(Command const& command, ui::Tree& tree, UiScriptState const& state, DetachedAssetTree const& detached_asset,
                        FileDrop const& file_drop, CameraStep const& camera_step, InputDispatch const& input_dispatch,
-                       HostTree const& host_tree, CloseHost const& close_host, Clock::time_point now) {
+                       HostTree const& host_tree, CloseHost const& close_host, PauseAnimations const& pause_animations,
+                       Clock::time_point now) {
     auto const& fields = command.fields;
     switch (command.operation) {
         case Operation::Host:
@@ -452,6 +454,13 @@ void UiScript::execute(Command const& command, ui::Tree& tree, UiScriptState con
             report("close-host", command, state, std::format(R"(,"closed_host":{})", json_quote(previous)));
             break;
         }
+        case Operation::PauseAll:
+            if (!pause_animations || state.animation_players == 0) {
+                fail(command.line, "A Scene with animation players is required.");
+            }
+            pause_animations();
+            report("pause-animations", command, state);
+            break;
         case Operation::CameraStep: {
             std::array<float, 5> values{};
             for (std::size_t index = 0; index < values.size(); ++index) {

@@ -53,10 +53,11 @@ public:
     using CameraStep = std::function<bool(float forward, float right, float up, float yaw, float pitch)>;
     using InputDispatch = std::function<bool(ui::InputEvent const&)>;
     using HostTree = std::function<ui::Tree*(std::string_view)>;
+    using PauseAnimations = std::function<void()>;
     using CloseHost = std::function<bool(std::string_view)>;
     bool step(ui::Tree& tree, UiScriptState const& state, DetachedAssetTree const& detached_asset, Clock::time_point now = Clock::now(),
               FileDrop const& file_drop = {}, CameraStep const& camera_step = {}, InputDispatch const& input_dispatch = {},
-              HostTree const& host_tree = {}, CloseHost const& close_host = {});
+              HostTree const& host_tree = {}, CloseHost const& close_host = {}, PauseAnimations const& pause_animations = {});
 
 private:
     enum class Operation {
@@ -70,6 +71,7 @@ private:
         Pointer,
         DropFile,
         CameraStep,
+        PauseAll,
         Key,
         Assert,
         AssertMissing,
@@ -97,7 +99,7 @@ private:
     StateCondition state_condition(Command const& command, UiScriptState const& state) const;
     void execute(Command const& command, ui::Tree& tree, UiScriptState const& state, DetachedAssetTree const& detached_asset,
                  FileDrop const& file_drop, CameraStep const& camera_step, InputDispatch const& input_dispatch, HostTree const& host_tree,
-                 CloseHost const& close_host, Clock::time_point now);
+                 CloseHost const& close_host, PauseAnimations const& pause_animations, Clock::time_point now);
     void report(std::string_view operation, Command const& command, UiScriptState const& state, std::string_view extra = {}) const;
 
     std::ostream&                                     output_;

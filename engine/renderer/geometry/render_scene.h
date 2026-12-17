@@ -225,6 +225,7 @@ private:
     Microsoft::WRL::ComPtr<ID3D12Resource>                                                 instance_buffer_;
     NonTriangleTopologies                                                                  nontriangles_;
     scene::WorldChangeHistory                                                              changes_;
+    std::shared_ptr<scene::AnimationLayout const>                                          animation_layout_;
     std::vector<SceneInstance>                                                             instances_;
     std::vector<InstanceData>                                                              instance_data_;
     std::filesystem::path                                                                  particle_shaders_;

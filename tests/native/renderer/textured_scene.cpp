@@ -746,11 +746,31 @@ TEST(RendererTexturedSceneGpu, SharedMaterialMipRanges) {
     EXPECT_EQ(overview.material_mips().source_bytes, 0U);
     EXPECT_EQ(overview.material_mips().uploaded_bytes, 0U);
 
-    reference.set_world(world, false);
+    auto animated = world;
+    animated.animation_layout = std::make_shared<scene::AnimationLayout const>(scene::AnimationLayout{{world.sections.size() - 1}});
+    reference.set_world(animated, false);
     reference.draw(world.camera, frame);
     auto const full = reference.capture_linear();
     EXPECT_EQ(reference.material_mips().streamed, 0U);
-    auto blocked = world;
+    auto  moved = animated;
+    auto& caster_row = moved.sections.back();
+    caster_row.transform._41 -= .5F;
+    caster_row.bounds.min.x -= .5F;
+    caster_row.bounds.max.x -= .5F;
+    moved.bounds.min.x -= .5F;
+    auto const pose = reference.set_world(moved, false);
+    EXPECT_EQ(pose.texture_uploads, 0U);
+    EXPECT_GT(pose.instance_bytes, 0U);
+    reference.draw(world.camera, frame);
+    auto const incremental = reference.capture_linear();
+    moved.animation_layout.reset();
+    reference.set_world(animated, false);
+    reference.set_world(moved, false);
+    reference.draw(world.camera, frame);
+    test::require_close_images(
+        incremental, reference.capture_linear(), 3, [](float, float) { return .00001F; }, "Animated caster must match a full publication");
+    reference.set_world(animated, false);
+    auto blocked = animated;
     blocked.sections.back().material.alpha_cutoff = 0.F;
     reference.set_world(blocked, false);
     reference.draw(world.camera, frame);

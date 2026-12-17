@@ -111,7 +111,7 @@ void LevelViewport::publish(ViewportScene staged, scene::RenderWorldSnapshot wor
     TAJS_PROFILE_SCOPE_CATEGORY("Publish render world", diagnostics::Category::Scene);
     world.terrain_cell_proxies = renderer::frame_publication(frame).terrain_cell_proxies;
     scene::stream_render_cells(world, world.camera.position);
-    publication_ = std::make_shared<scene::RenderWorldSnapshot const>(world);
+    publication_ = scene::RenderWorldSnapshot(world);
     if (replacement) {
         renderer_ = std::move(replacement);
         extent_ = {};
@@ -157,7 +157,8 @@ scene::RenderWorldSnapshot LevelViewport::extract_base_world(scene::SceneDocumen
     sync_sky_clock(document, database);
     auto const preview = document.has<scene::CameraComponent>(view.preview_camera) ? view.preview_camera : 0U;
     return scene::extract_render_world(document, database, &animation_, playback_clock_ ? &*playback_clock_ : nullptr,
-                                       {.entity = preview, .clipping = view.camera_clipping});
+                                       {.entity = preview, .clipping = view.camera_clipping}, {}, {}, scene::ParticleExtraction::Sections,
+                                       &animation_cache_);
 }
 
 scene::SkyClock const* LevelViewport::displayed_sky_clock(scene::EntityId const entity) const {
@@ -189,7 +190,7 @@ void LevelViewport::set_drag_world(scene::RenderWorldSnapshot const* preview, st
     if (!renderer_ || failed_ || drag_revision_ == revision) {
         return;
     }
-    publication_ = std::make_shared<scene::RenderWorldSnapshot const>(preview ? *preview : world_);
+    publication_ = scene::RenderWorldSnapshot(preview ? *preview : world_);
     drag_revision_ = revision;
     dirty_ = true;
 }
@@ -243,7 +244,7 @@ void LevelViewport::set_camera(SceneDocumentViewState& view, scene::Camera next,
                 staged.bounds = world_.bounds;
             }
             staged.camera = next;
-            publication_ = std::make_shared<scene::RenderWorldSnapshot const>(staged);
+            publication_ = scene::RenderWorldSnapshot(staged);
             world_ = std::move(staged);
             drag_revision_ = 0;
         }
@@ -256,8 +257,8 @@ void LevelViewport::set_camera(SceneDocumentViewState& view, scene::Camera next,
     camera_moved();
 }
 
-void LevelViewport::tick_animation(graphics::Device const& device, scene::SceneDocument const& document,
-                                   assets::AssetDatabase const& database, SceneDocumentViewState const& view, float elapsed) {
+void LevelViewport::tick_animation(scene::SceneDocument const& document, assets::AssetDatabase const& database,
+                                   SceneDocumentViewState const& view, float elapsed) {
     TAJS_PROFILE_SCOPE_CATEGORY("Viewport animation", diagnostics::Category::Scene);
     if (!renderer_ || failed_ || publication_pending_ || drag_revision_) {
         return;
@@ -269,13 +270,26 @@ void LevelViewport::tick_animation(graphics::Device const& device, scene::SceneD
         sky_pending_ |= playback_clock_ != next;
         playback_clock_ = next;
     }
-    if ((animation_pending_ || sky_pending_) && device.submission_complete(renderer_->submission)) {
+    // Stage one immutable pose while the GPU consumes the previous submission.
+    // Keep advancing the clocks on extra UI wakes, but do not rebuild that queued
+    // pose. plan() still fences replacement of the render view's GPU resources.
+    if (!publication_ && (animation_pending_ || sky_pending_)) {
         if (animation_pending_) {
-            stage(document, database, view, frame_);
+            if (animation_cache_ && scene::update_animation_world(world_, *animation_cache_, database, animation_,
+                                                                  playback_clock_ ? &*playback_clock_ : nullptr, view.camera_clipping)) {
+                if (!world_.camera_entity)
+                    world_.camera = view.camera;
+                publication_ = scene::RenderWorldSnapshot(world_);
+                dirty_ = true;
+                ++cached_pose_updates_;
+                animation_pending_ = sky_pending_ = false;
+            } else {
+                stage(document, database, view, frame_);
+            }
         } else {
             // Advancing the clock changes the celestial lights without rebuilding geometry.
             scene::update_sky_clock(world_, *playback_clock_);
-            publication_ = std::make_shared<scene::RenderWorldSnapshot const>(world_);
+            publication_ = scene::RenderWorldSnapshot(world_);
             dirty_ = true;
             sky_pending_ = false;
         }
@@ -381,7 +395,7 @@ LevelViewport::Request LevelViewport::request(SIZE size, ViewportWork const& wor
     return result;
 }
 
-void LevelViewport::Request::prepare(SIZE size, ViewportWork& work, renderer::RenderDiagnosticContext context) const {
+void LevelViewport::Request::prepare(SIZE size, ViewportWork& work, renderer::RenderDiagnosticContext context) {
     if (!target || (!work.render && !work.refresh_overlay))
         return;
     if (!target->renderer) {
@@ -398,7 +412,7 @@ void LevelViewport::Request::prepare(SIZE size, ViewportWork& work, renderer::Re
     if (retry)
         gpu.retry_pipelines();
     if (world)
-        gpu.set_interactive_world(*world, frame);
+        gpu.set_interactive_world(std::move(*world), frame);
     if (reset)
         gpu.reset_surface_history();
     if (moved)
@@ -428,7 +442,7 @@ void LevelViewport::Request::record(ViewportWork const& work) const {
 
 void LevelViewport::camera_moved() { moved_ = dirty_ = true; }
 
-std::vector<std::uint8_t> LevelViewport::Request::capture(SIZE extent) const {
+std::vector<std::uint8_t> LevelViewport::Request::capture(SIZE extent) {
     auto work = ViewportWork{.render = true, .pipelines = {}};
     prepare(extent, work, {});
     auto options = frame;

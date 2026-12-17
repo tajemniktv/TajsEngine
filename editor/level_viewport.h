@@ -40,11 +40,12 @@ public:
     void set_camera(SceneDocumentViewState& view, scene::Camera next, bool camera_cut = true);
     void set_output(scene::SceneDocument const& document, assets::AssetDatabase const& database, SceneDocumentViewState& view,
                     renderer::Output output);
-    void tick_animation(graphics::Device const& device, scene::SceneDocument const& document, assets::AssetDatabase const& database,
-                        SceneDocumentViewState const& view, float elapsed);
+    void tick_animation(scene::SceneDocument const& document, assets::AssetDatabase const& database, SceneDocumentViewState const& view,
+                        float elapsed);
     void animation_play(scene::EntityId player, bool playing);
     void animation_seek(scene::EntityId player, float seconds);
     void animation_clip(scene::EntityId player, std::uint32_t clip);
+    [[nodiscard]] std::uint64_t cached_pose_updates() const { return cached_pose_updates_; }
     [[nodiscard]] std::vector<scene::AnimationPlayback> animation_playback() const { return animation_.playback(); }
     [[nodiscard]] scene::SkyClock const* displayed_sky_clock(scene::EntityId entity) const;
     [[nodiscard]] bool sky_clock_finished() const;
@@ -81,16 +82,16 @@ public:
         bool                                       retry_overlay = false;
     };
     struct Request {
-        std::shared_ptr<RenderView>                       target;
-        std::shared_ptr<scene::RenderWorldSnapshot const> world;
-        renderer::FrameOptions                            frame;
-        scene::Camera                                     camera;
-        std::optional<scene::Bounds>                      selection;
-        std::vector<renderer::OverlayTriangle>            overlay;
-        bool                                              reset = false, moved = false, retry = false;
-        void prepare(SIZE size, ViewportWork& work, renderer::RenderDiagnosticContext context) const;
+        std::shared_ptr<RenderView>               target;
+        std::optional<scene::RenderWorldSnapshot> world;
+        renderer::FrameOptions                    frame;
+        scene::Camera                             camera;
+        std::optional<scene::Bounds>              selection;
+        std::vector<renderer::OverlayTriangle>    overlay;
+        bool                                      reset = false, moved = false, retry = false;
+        void prepare(SIZE size, ViewportWork& work, renderer::RenderDiagnosticContext context);
         void record(ViewportWork const& work) const;
-        [[nodiscard]] std::vector<std::uint8_t> capture(SIZE extent) const;
+        [[nodiscard]] std::vector<std::uint8_t> capture(SIZE extent);
     };
     Request request(SIZE size, ViewportWork const& work, scene::Camera camera, std::optional<scene::Bounds> selection,
                     std::span<renderer::OverlayTriangle const> overlay);
@@ -113,21 +114,23 @@ private:
     scene::RenderWorldSnapshot extract_base_world(scene::SceneDocument const& document, assets::AssetDatabase const& database,
                                                   SceneDocumentViewState const& view);
 
-    std::shared_ptr<RenderView>                       renderer_;
-    std::shared_ptr<scene::RenderWorldSnapshot const> publication_;
-    bool                                              reset_ = false, moved_ = false, retry_ = false;
-    ViewportScene                                     visibility_;
-    scene::RenderWorldSnapshot                        world_;
-    renderer::FrameOptions                            frame_;
-    scene::AnimationSystem                            animation_;
-    scene::EntityId                                   clock_entity_ = 0;
-    std::optional<scene::SkyClock>                    authored_clock_, playback_clock_;
-    double                                            playback_minutes_ = 0.0;
-    bool                                              sky_pending_ = false;
-    bool                                              animation_pending_ = false;
-    bool                                              configuration_changed_ = true;
-    bool                                              dirty_ = true;
-    SIZE                                              extent_{};
+    std::shared_ptr<RenderView>                 renderer_;
+    std::optional<scene::RenderWorldSnapshot>   publication_;
+    bool                                        reset_ = false, moved_ = false, retry_ = false;
+    ViewportScene                               visibility_;
+    scene::RenderWorldSnapshot                  world_;
+    renderer::FrameOptions                      frame_;
+    scene::AnimationSystem                      animation_;
+    std::shared_ptr<scene::AnimationExtraction> animation_cache_;
+    std::uint64_t                               cached_pose_updates_ = 0;
+    scene::EntityId                             clock_entity_ = 0;
+    std::optional<scene::SkyClock>              authored_clock_, playback_clock_;
+    double                                      playback_minutes_ = 0.0;
+    bool                                        sky_pending_ = false;
+    bool                                        animation_pending_ = false;
+    bool                                        configuration_changed_ = true;
+    bool                                        dirty_ = true;
+    SIZE                                        extent_{};
 
     std::uint64_t drag_revision_ = 0;
     bool          overlay_dirty_ = true;

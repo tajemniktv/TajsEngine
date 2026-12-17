@@ -73,6 +73,8 @@ public:
     };
 
     MaterialTextures(RenderResources& resources, graphics::DescriptorHeap const& heap, unsigned first_slot, unsigned capacity);
+    [[nodiscard]] Publication const& current() const { return current_; }
+    static bool same_bindings(assets::SurfaceMaterial const& a, assets::SurfaceMaterial const& b);
     static void validate_bindings(std::span<SceneInstance const> instances);
     Publication prepare(std::span<SceneInstance const> instances, bool streaming = false);
     bool update_mips(std::span<SceneInstance const> instances, scene::Camera const& camera, unsigned width, unsigned height,

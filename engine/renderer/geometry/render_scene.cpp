@@ -1147,7 +1147,7 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     resources_.prune();
     auto                                         particle_status = stage_particles(graphics_, world, ray_queries);
     std::shared_ptr<ParticleInstances const>     generated;
-    std::optional<MaterialTextures::Publication> particle_textures;
+    std::optional<MaterialTextures::Publication> pending_textures;
     auto                                         surfaces = particle_surfaces_;
     if (world.particle_batch) {
         // Secure actual allocations before committing to GPU placement.
@@ -1166,14 +1166,14 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
                     return false;
             }
             MaterialTextures::validate_bindings(world.sections);
-            particle_textures.emplace(material_textures_.prepare(world.sections, stream_materials && !ray_queries));
-            auto const prototype = gpu_instance(world.sections.front(), *particle_textures, 0U);
+            pending_textures.emplace(material_textures_.prepare(world.sections, stream_materials && !ray_queries));
+            auto const prototype = gpu_instance(world.sections.front(), *pending_textures, 0U);
             generated =
                 resources_.particle_builder(particle_shaders_).generate(world.particle_batch, prototype, particle_status, &remaining, true);
             return bool(generated);
         };
         if (!reserve()) {
-            particle_textures.reset();
+            pending_textures.reset();
             surfaces = {};
             particle_status = {.route = ParticleRoute::CpuBudget, .count = world.particle_batch->count};
             world.sections.clear();
@@ -1185,7 +1185,31 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     if (sections.size() > std::numeric_limits<UINT>::max() / sizeof(InstanceData)) {
         throw std::length_error("The scene exceeds the D3D12 instance view limit.");
     }
-    MaterialTextures::validate_bindings(sections);
+    // A nonzero source row identifies an immutable section within a layout.
+    // Page expansion may duplicate or reorder rows, and LODs may replace a mesh.
+    bool const            streaming = stream_materials && !ray_queries;
+    bool                  reuse = world.animation_layout && world.animation_layout == animation_layout_ && !generated && !particles_ &&
+                                  sections.size() == instances_.size() && streaming == material_textures_.current().streaming;
+    bool                  stable_rows = reuse;
+    std::vector<unsigned> refreshed;
+    if (stable_rows) {
+        for (unsigned i = 0; i < sections.size(); ++i) {
+            auto const& row = sections[i];
+            auto const& old = instances_[i];
+            if (row.animation_source_row != old.animation_source_row) {
+                stable_rows = reuse = false;
+                break;
+            }
+            if (row.animation_source_row && row.mesh == old.mesh && row.shadow_only == old.shadow_only &&
+                row.camera_only == old.camera_only && row.casts_shadows == old.casts_shadows)
+                continue;
+            MaterialTextures::validate_bindings(std::span(&row, 1));
+            reuse &= MaterialTextures::same_bindings(row.material, old.material);
+            refreshed.push_back(i);
+        }
+    }
+    if (!stable_rows)
+        MaterialTextures::validate_bindings(sections);
     auto lights = build_lights(world);
     // The strongest celestial body heads the directional list when present.
     // Other directional lights retain their authored order and local maps.
@@ -1356,17 +1380,25 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
             unsupported_reflection_lobes |= layer || material.anisotropy > 0.F || material.retroreflection > 0.F;
         }
     }
-    auto textures =
-        particle_textures ? std::move(*particle_textures) : material_textures_.prepare(sections, stream_materials && !ray_queries);
-    stats.texture_uploads = textures.uploads;
+    if (!reuse && !pending_textures)
+        pending_textures.emplace(material_textures_.prepare(sections, streaming));
+    auto const& textures = reuse ? material_textures_.current() : *pending_textures;
+    stats.texture_uploads = reuse ? 0U : textures.uploads;
     std::vector<InstanceData>        new_data;
     std::vector<GpuAdvancedMaterial> new_advanced;
-    new_data.reserve(sections.size());
-    new_advanced.reserve(sections.size());
-    if (generated) {
+    if (stable_rows) {
+        new_data = instance_data_;
+        new_advanced = advanced_materials_;
+        for (auto const i : refreshed) {
+            new_data[i] = gpu_instance(sections[i], textures, i);
+            new_advanced[i] = gpu_advanced_material(sections[i], textures);
+        }
+    } else if (generated) {
         new_data.assign(sections.size(), generated->prototype);
         new_advanced.assign(sections.size(), gpu_advanced_material(sections.front(), textures));
     } else {
+        new_data.reserve(sections.size());
+        new_advanced.reserve(sections.size());
         for (unsigned i = 0U; i < sections.size(); ++i) {
             new_data.push_back(gpu_instance(sections[i], textures, i));
             new_advanced.push_back(gpu_advanced_material(sections[i], textures));
@@ -1545,7 +1577,8 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
         auto const resources = culling_.retired_resources(*culling_publication);
         static_cast<void>(retiring.insert(retiring.end(), resources.begin(), resources.end()));
     }
-    material_textures_.retiring_resources(textures, retiring);
+    if (!reuse)
+        material_textures_.retiring_resources(textures, retiring);
     if (ray_publication) {
         rays_.retiring_resources(*ray_publication, retiring);
     }
@@ -1640,7 +1673,8 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     explicit_optical_interfaces_ = explicit_optical_interfaces;
     extended_material_ = extended_material;
     unsupported_reflection_lobes_ = unsupported_reflection_lobes;
-    material_textures_.publish(std::move(textures));
+    if (!reuse)
+        material_textures_.publish(std::move(*pending_textures));
     meshes_ = std::move(new_meshes);
     visibility_bytes_ = {};
     if (lights_changed) {
@@ -1698,6 +1732,7 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
         sections, [](auto const& row) { return row.material.medium_inside_density || row.material.medium_outside_density; });
     has_absorption_spectra_ = std::ranges::any_of(
         sections, [](auto const& row) { return row.material.medium_inside_spectrum || row.material.medium_outside_spectrum; });
+    animation_layout_ = std::move(world.animation_layout);
     instances_ = std::move(sections);
     if (bool(particles_) != bool(generated))
         reset_surface_history();

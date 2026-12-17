@@ -724,10 +724,35 @@ SceneUploadStats Renderer::set_interactive_world(scene::RenderWorldSnapshot worl
     return stage_world(std::move(world), frame, publication, true);
 }
 
+namespace {
+MeshLodWindow selection_window(Camera const& camera, unsigned width, unsigned height, FrameOptions const& detail,
+                               MeshLodSelection const& selection) {
+    return {camera,
+            width,
+            height,
+            detail.static_mesh_lod_error_pixels,
+            detail.mesh_page_budget_kib,
+            uses_mesh_clusters(detail),
+            detail.gpu_geometry,
+            maps_shadows(detail.technique),
+            selection.status.resident_instances || selection.status.paging.fully_resident,
+            detail.path_mesh_error_m};
+}
+} // namespace
+
 SceneUploadStats Renderer::stage_world(scene::RenderWorldSnapshot world, FrameOptions const& request, FramePublication publication,
                                        bool interactive) {
     TAJS_PROFILE_SCOPE_CATEGORY("Renderer.SetWorld", diagnostics::Category::Scene);
-    auto const                                displacement = displacement_cache_.apply(world);
+    auto const displacement = displacement_cache_.apply(world);
+    if (displacement.requested_sections || world.particle_batch || world.cell_source)
+        world.animation_layout.reset();
+    if (world.animation_layout) {
+        for (std::size_t i = 0; i < world.sections.size(); ++i)
+            world.sections[i].animation_source_row = static_cast<unsigned>(i + 1);
+        for (auto i : world.animation_layout->dynamic_sections)
+            world.sections.at(i).animation_source_row = 0;
+    }
+    bool                                      patch_source = false;
     std::optional<scene::RenderWorldSnapshot> source;
     TerrainLodSelection                       selection;
     auto                                      options = resolve_work_limits(request);
@@ -737,7 +762,21 @@ SceneUploadStats Renderer::stage_world(scene::RenderWorldSnapshot world, FrameOp
                            (interactive || options.gpu_geometry) ? MeshLodWindow::turn_radians : 0.F, interactive, publication.ray_scene);
     if (!meshes.choices.empty() ||
         std::ranges::any_of(world.sections, [](auto const& section) { return section.terrain_lods != nullptr; })) {
-        source = world;
+        patch_source = world.animation_layout && lod_source_ && lod_source_->animation_layout == world.animation_layout &&
+                       lod_source_->sections.size() == world.sections.size();
+        if (patch_source) {
+            // Keep the accepted LOD source intact until publication succeeds. Stage
+            // metadata and only the rows that can differ before page expansion.
+            auto rows = std::move(world.sections);
+            source = world;
+            world.sections = std::move(rows);
+            source->sections.clear();
+            source->sections.reserve(world.animation_layout->dynamic_sections.size());
+            for (auto i : world.animation_layout->dynamic_sections)
+                source->sections.push_back(world.sections[i]);
+        } else {
+            source = world;
+        }
         selection = select_terrain_lods(world, world.camera, targets_.display_width_, targets_.display_height_,
                                         options.output == Output::PathReference);
         apply_terrain_lods(world, selection.levels);
@@ -747,11 +786,24 @@ SceneUploadStats Renderer::stage_world(scene::RenderWorldSnapshot world, FrameOp
         publish_world(std::move(world), publication.ray_scene, publication.defer_rays, interactive && publication.mip_upload_kib != 0U);
     mesh_window_.reset();
     interactive_world_ = interactive;
+    if (patch_source) {
+        auto        rows = std::move(lod_source_->sections);
+        std::size_t next = 0;
+        for (auto i : source->animation_layout->dynamic_sections)
+            rows[i] = std::move(source->sections[next++]);
+        source->sections = std::move(rows);
+    }
     lod_source_ = std::move(source);
     displacement_status_ = displacement;
     terrain_levels_ = std::move(selection.levels);
     terrain_lod_status_ = selection.status;
     mesh_selection_ = std::move(meshes);
+    // An animated pose already selected its resident geometry here. prepare()
+    // still checks camera coverage, terrain changes, admission and completed cooks.
+    if (patch_source && interactive && mesh_selection_.watch.empty() && needs_mesh_lods(options) &&
+        (mesh_selection_.status.resident_instances || mesh_selection_.status.paging.fully_resident)) {
+        mesh_window_ = selection_window(lod_source_->camera, targets_.display_width_, targets_.display_height_, options, mesh_selection_);
+    }
     mesh_transfers_pending_ = !mesh_selection_.uploads.empty();
     lod_ray_queries_ = publication.ray_scene;
     defer_rays_ = publication.defer_rays;
@@ -892,16 +944,7 @@ void Renderer::prepare(Camera const& camera, FrameOptions const& requested) {
         mesh_selection_ = std::move(meshes);
         // Terrain still evaluates its own screen error every frame.
         if ((interactive_world_ || detail.gpu_geometry) && !mesh_window_ && needs_mesh_lods(detail)) {
-            mesh_window_ = MeshLodWindow{camera,
-                                         targets_.display_width_,
-                                         targets_.display_height_,
-                                         detail.static_mesh_lod_error_pixels,
-                                         detail.mesh_page_budget_kib,
-                                         uses_mesh_clusters(detail),
-                                         detail.gpu_geometry,
-                                         maps_shadows(detail.technique),
-                                         mesh_selection_.status.resident_instances || mesh_selection_.status.paging.fully_resident,
-                                         detail.path_mesh_error_m};
+            mesh_window_ = selection_window(camera, targets_.display_width_, targets_.display_height_, detail, mesh_selection_);
         } else if (mesh_window_) {
             mesh_window_->view_independent = mesh_selection_.status.resident_instances || mesh_selection_.status.paging.fully_resident;
         }

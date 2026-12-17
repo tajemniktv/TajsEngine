@@ -41,6 +41,7 @@ public:
     AnimationSystem& operator=(AnimationSystem const&) = delete;
 
     void evaluate(EntityWorld& graph, assets::AssetDatabase const& database);
+    [[nodiscard]] bool player_owned(EntityId entity) const;
     bool advance(float seconds);
     [[nodiscard]] bool playing() const;
     [[nodiscard]] std::vector<AnimationPlayback> playback() const;

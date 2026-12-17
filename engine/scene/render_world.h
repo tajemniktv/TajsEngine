@@ -46,7 +46,8 @@ struct EvaluatedStaticMeshSection {
     // the authored page-zero identity and never participates in camera draws.
     bool shadow_only = false;
     // The corresponding page-zero row owns secondary visibility and emission.
-    bool camera_only = false;
+    bool     camera_only = false;
+    unsigned animation_source_row = 0;
 
     [[nodiscard]] EvaluatedSurfaceKey surface_key() const { return {id, foliage_owner, primitive, mesh_page}; }
 
@@ -121,6 +122,13 @@ struct ParticleBatch;
 // Includes nonresident sections. The immutable source owns the returned rows.
 std::span<EvaluatedStaticMeshSection const> render_cell_sections(RenderCellSource const& source);
 
+// Shared identity guarantees unchanged static sections for consecutive animation poses.
+struct AnimationLayout {
+    std::vector<std::size_t> dynamic_sections;
+};
+
+struct AnimationExtraction;
+
 struct RenderWorldSnapshot {
     std::vector<EvaluatedStaticMeshSection> sections;
     std::vector<EvaluatedLight>             lights;
@@ -140,7 +148,8 @@ struct RenderWorldSnapshot {
     EntityId              camera_entity = 0;
     // Explicit raster-only publication. Call materialize_particles() before
     // CPU picking or other consumers that need exact section transforms.
-    std::shared_ptr<ParticleBatch const> particle_batch{};
+    std::shared_ptr<ParticleBatch const>   particle_batch{};
+    std::shared_ptr<AnimationLayout const> animation_layout{};
 };
 
 // Refresh only celestial lighting and sky inputs. Geometry and streaming data remain shared.
@@ -159,8 +168,11 @@ enum class ParticleExtraction { Sections, Compact };
 RenderWorldSnapshot extract_render_world(SceneDocument const& document, assets::AssetDatabase const& database = {},
                                          AnimationSystem* animation = nullptr, SkyClock const* playback_clock = nullptr,
                                          CameraViewSelection view = {}, std::chrono::nanoseconds particle_time = {},
-                                         std::span<ClothPose const> cloth = {},
-                                         ParticleExtraction         particles = ParticleExtraction::Sections);
+                                         std::span<ClothPose const> cloth = {}, ParticleExtraction particles = ParticleExtraction::Sections,
+                                         std::shared_ptr<AnimationExtraction>* cache = nullptr);
+// Only for pose changes. Re-extract after scene, visibility or asset edits, or on false.
+bool update_animation_world(RenderWorldSnapshot& world, AnimationExtraction& cache, assets::AssetDatabase const& database,
+                            AnimationSystem& animation, SkyClock const* clock, CameraClipping clipping);
 RenderWorldSnapshot extract_render_world(EntityWorld const& graph, assets::AssetDatabase const& database,
                                          AnimationSystem* animation = nullptr);
 Bounds evaluated_bounds(RenderWorldSnapshot const& world, EntityId entity, DirectX::XMFLOAT3 position);

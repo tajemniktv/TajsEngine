@@ -1071,6 +1071,11 @@ private:
         auto const& viewport_frame = level_runtime().completed_frame;
         auto&       tree = main_window().workspace.semantic_tree();
         state.diagnostics = {
+            {"viewport_cached_poses", viewport.cached_pose_updates()},
+            {"viewport_sections", viewport.world().sections.size()},
+            {"viewport_animation_layout", viewport.world().animation_layout != nullptr},
+            {"viewport_dynamic_sections",
+             viewport.world().animation_layout ? viewport.world().animation_layout->dynamic_sections.size() : 0},
             {"viewport_fps_visible", tree.find("viewport.timing") != nullptr},
             {"viewport_gpu_visible", tree.find("viewport.gpu_timing") != nullptr},
             {"viewport_record_ns", viewport_frame ? viewport_frame->record_begin_ns : 0},
@@ -1146,8 +1151,15 @@ private:
             auto* host = script_window(name);
             return host && host->role != WindowRole::Main && PostMessageW(host->window.handle(), WM_CLOSE, 0, 0) != FALSE;
         };
+        auto const pause_animations = [&] {
+            for (auto const& player : playback) {
+                if (player.playing) {
+                    level_runtime().viewport.animation_play(player.entity, false);
+                }
+            }
+        };
         if (script.step(main_window().workspace.semantic_tree(), state, detached_asset, tick, drop_file, camera_step, input_dispatch,
-                        host_tree, close_host)) {
+                        host_tree, close_host, pause_animations)) {
             return true;
         }
 
@@ -1722,7 +1734,7 @@ private:
         }
         auto& viewport = level_runtime().viewport;
         try {
-            viewport.tick_animation(graphics_, level_document(), *project_.session().database(), level_view(), elapsed);
+            viewport.tick_animation(level_document(), *project_.session().database(), level_view(), elapsed);
             record_animation(viewport.animation_playback(), elapsed);
             bool const finished = viewport.sky_clock_finished();
             if (std::exchange(level_view().sky_clock_finished, finished) != finished) {
@@ -4337,7 +4349,7 @@ private:
             auto snapshot = viewport.request(size, {.render = true, .pipelines = {}}, camera, {}, {});
             viewport.invalidate_overlay();
             std::vector<std::uint8_t> pixels;
-            recording_.submit([&pixels, size, snapshot = std::move(snapshot)] { pixels = snapshot.capture(size); });
+            recording_.submit([&pixels, size, snapshot = std::move(snapshot)]() mutable { pixels = snapshot.capture(size); });
             recording_.drain();
             recording_.poll();
             platform::write_png(path, static_cast<unsigned>(size.cx), static_cast<unsigned>(size.cy), pixels);

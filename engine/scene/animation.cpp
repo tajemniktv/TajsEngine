@@ -444,6 +444,11 @@ void AnimationSystem::evaluate(EntityWorld& graph, assets::AssetDatabase const& 
     impl_->evaluate(graph, database);
 }
 
+bool AnimationSystem::player_owned(EntityId entity) const {
+    auto const found = impl_->owners.find(entity);
+    return found != impl_->owners.end() && found->second != 0;
+}
+
 bool AnimationSystem::advance(float seconds) {
     TAJS_PROFILE_SCOPE_CATEGORY("Scene.Animation.Advance", tajs::diagnostics::Category::Scene);
     if (!std::isfinite(seconds) || seconds < 0) {

@@ -227,6 +227,39 @@ TEST(SceneAnimation, NativeKeyEditsRejectStaleSelectionsAndKeepSplineTangents) {
     EXPECT_EQ(changed.values, expected);
 }
 
+TEST(SceneAnimation, CachedPoseMatchesFullExtractionAndPreservesStaticRows) {
+    AssetDatabase database;
+    auto const    animation = database.create("Animation", rig());
+    auto const    mesh =
+        database.create("Mesh", StaticMeshAsset{.primitives = {{.mesh = triangle()}}, .slots = {{.name = "Default", .material = {}}}});
+    SceneDocument                        authored;
+    auto const                           fixed = place_mesh(authored, mesh, "Static", {-10, 0, 0});
+    auto const                           placed = place_rig(authored, animation, mesh, 10);
+    AnimationSystem                      system, reference;
+    std::shared_ptr<AnimationExtraction> cache;
+    auto world = extract_render_world(authored, database, &system, nullptr, {}, {}, {}, ParticleExtraction::Sections, &cache);
+    ASSERT_TRUE(cache);
+    ASSERT_TRUE(world.animation_layout);
+    ASSERT_EQ(world.animation_layout->dynamic_sections.size(), 1U);
+    EXPECT_EQ(world.sections.at(world.animation_layout->dynamic_sections.front()).id, placed.mesh);
+    auto const original = world_vertex(section(world, fixed));
+    auto const layout = world.animation_layout;
+    static_cast<void>(extract_render_world(authored, database, &reference));
+    for (auto time : {.25F, 1.F, .5F, 0.F}) {
+        system.seek(placed.root, time);
+        reference.seek(placed.root, time);
+        ASSERT_TRUE(update_animation_world(world, *cache, database, system, nullptr, {}));
+        auto const full = extract_render_world(authored, database, &reference);
+        EXPECT_EQ(layout, world.animation_layout);
+        near(world_vertex(section(world, fixed)), original, "Static section changed.");
+        near(world_vertex(section(world, placed.mesh)), world_vertex(section(full, placed.mesh)), "Cached skinning differs.");
+        near(world.bounds.min, full.bounds.min, "Minimum bounds differ.");
+        near(world.bounds.max, full.bounds.max, "Maximum bounds differ.");
+    }
+    auto replacement = extract_render_world(authored, database, &system);
+    EXPECT_FALSE(update_animation_world(replacement, *cache, database, system, nullptr, {}));
+}
+
 TEST(SceneAnimation, TimedCrossfadeAndPlayPreview) {
     using namespace std::chrono_literals;
     AssetDatabase database;
@@ -701,7 +734,26 @@ void optical_and_material_tracks() {
     near(shaded.emission_strength, 2, "Emissive strength must remain independently animated.");
     require(database.find(material_id)->get<MaterialAsset>()->surface.base_color.x == material.surface.base_color.x,
             "Animation must never modify a shared authored material asset.");
+    std::shared_ptr<AnimationExtraction> cache;
+    auto cached = extract_render_world(authored, database, &system, nullptr, {}, {}, {}, ParticleExtraction::Sections, &cache);
+    require(cache && cached.animation_layout, "Animated material pointers should support pose updates.");
+    system.seek(root, .5F);
+    require(update_animation_world(cached, *cache, database, system, nullptr, {}), "A stable pose should reuse the layout.");
+    system.seek(root, 1.F);
+    require(update_animation_world(cached, *cache, database, system, nullptr, {}), "Seeking back should reuse the layout.");
+    near(cached.camera.position, world.camera.position, "Cached camera position must not accumulate offsets.");
+    near(cached.lights.at(0).properties.intensity, world.lights.at(0).properties.intensity, "Cached light intensity differs.");
+    near(section(cached, mesh).material.base_color_texture.transform.offset[0], .5F, "Cached UV animation differs.");
     system.seek(root, 2);
+    auto const initial_layout = cached.animation_layout;
+    require(update_animation_world(cached, *cache, database, system, nullptr, {}) && cached.animation_layout != initial_layout &&
+                cached.sections.empty() && cached.lights.empty(),
+            "Visibility must remove hidden rows and replace the layout.");
+    system.seek(root, 1.F);
+    require(update_animation_world(cached, *cache, database, system, nullptr, {}) && cached.sections.size() == world.sections.size() &&
+                !cached.lights.empty(),
+            "Visible rows and lights must return after seeking back.");
+    system.seek(root, 2.F);
     auto hidden = extract_render_world(authored, database, &system);
     require(hidden.sections.empty() && hidden.lights.empty(),
             "STEP visibility must hide the animated mesh and descendant lights at the key boundary.");
