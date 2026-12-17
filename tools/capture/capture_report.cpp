@@ -353,7 +353,12 @@ void write_frame(std::ostream& out, const FrameReport& report) {
         auto const& displacement = sample->displacement;
         out << std::format(R"("resident_instances": {}, "replacement_index_bytes": {}, "coverage_index_bytes": {}, )",
                            lod.resident_instances, lod.replacement_bytes, lod.coverage_index_bytes);
-        auto const& prep = lod.preparation;
+        auto const& r = pages.routing;
+        out << std::format(
+            R"("geometry_sections": {{"paged": {}, "dense": {}, "small": {}, "fragmented": {}, "pending": {}, "admission": {}, "no_reduction": {}, "terrain": {}, "material": {}, "topology": {}, "dynamic": {}, "preselected": {}}}, )",
+            r.paged, r.dense, r.small_meshes, r.fragmented, r.pending, r.admission, r.no_reduction, r.terrain, r.material, r.topology,
+            r.dynamic, r.preselected);
+        auto const& prep = pages.preparation;
         out << std::format(R"("page_patch": {}, )", prep.page_patch);
         out << std::format(R"("geometry_cpu_ms": {{"select": {}, "assemble": {}, "publish": {}}}, )", prep.select_ms, prep.assemble_ms,
                            prep.publish_ms);

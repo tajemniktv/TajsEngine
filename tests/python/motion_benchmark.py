@@ -17,6 +17,7 @@ class MotionBenchmarkTests(unittest.TestCase):
                 "camera": {"position_m": camera[:3], "yaw_rad": camera[3], "pitch_rad": camera[4]},
                 "output": "lighting", "technique": "hard",
                 "route_sample": {"submission_id": i + 1, "gpu_ms": ms, "cpu_record_ms": 1, "draw_wait_ms": ms + 1,
+                                 "geometry_sections": {"paged": i, "small": 2}, "page_patch": i == 2,
                                  "geometry_cpu_ms": {"select": 0.1, "assemble": 0, "publish": 0},
                                  "visibility_upload": {"meshes": 0, "header_bytes": 0, "payload_bytes": 0, "patched": False},
                                  "adapter_luid": [0, 1], "terrain_chunks": 4, "terrain_triangles": 100},
@@ -93,6 +94,8 @@ class MotionBenchmarkTests(unittest.TestCase):
         self.captures[0]["route_sample"]["visibility_upload"].update(meshes=8, header_bytes=192, payload_bytes=4096)
         self.captures[2]["route_sample"]["visibility_upload"].update(meshes=1, header_bytes=192, payload_bytes=512, patched=True)
         summary = summarize(self.captures, self.poses, 1, "hard")
+        self.assertEqual(summary["geometry_sections"]["paged"], distribution([1, 2]))
+        self.assertEqual(summary["page_patch_frames"], 1)
         self.assertEqual(summary["geometry_cpu_ms"], {"select": distribution([.1] * (len(self.captures) - 1))})
         measured = summary["visibility_uploads"]
         self.assertNotIn("build", measured)

@@ -56,10 +56,28 @@ bool MeshLodWindow::covers(scene::Camera const& next, unsigned w, unsigned h, Fr
             std::abs(camera.yaw - next.yaw) + std::abs(camera.pitch - next.pitch) + std::abs(camera.roll - next.roll) <= turn_radians);
 }
 
-bool mesh_lod_candidate(scene::EvaluatedStaticMeshSection const& section) {
-    return section.mesh && !section.terrain_lods && section.static_mesh_lod == 0 && !section.material.hair &&
-           !section.material.medium_interface && !section.material.null_interface && !section.material.alpha_blend &&
-           section.material.transmission <= 0 && assets::static_mesh_candidate(*section.mesh);
+bool mesh_lod_candidate(scene::EvaluatedStaticMeshSection const& row, GeometryRouting* rejected) {
+    auto reject = [&](std::size_t GeometryRouting::* counter) {
+        if (rejected)
+            ++(rejected->*counter);
+        return false;
+    };
+    if (row.terrain_lods)
+        return reject(&GeometryRouting::terrain);
+    if (!row.mesh || row.mesh->topology != assets::MeshTopology::Triangles)
+        return reject(&GeometryRouting::topology);
+    if (row.static_mesh_lod)
+        return reject(&GeometryRouting::preselected);
+    if (row.material.hair || row.material.medium_interface || row.material.null_interface || row.material.alpha_blend ||
+        !(row.material.transmission <= 0))
+        return reject(&GeometryRouting::material);
+    if (!assets::static_mesh_candidate(*row.mesh)) {
+        auto const& mesh = *row.mesh;
+        bool const  dynamic = mesh.deformation_active || !mesh.skin_vertices.empty() || !mesh.skin_influences.empty() ||
+                              !mesh.morph_targets.empty() || !mesh.previous_positions.empty();
+        return reject(dynamic ? &GeometryRouting::dynamic : &GeometryRouting::small_meshes);
+    }
+    return true;
 }
 
 namespace {
@@ -210,15 +228,20 @@ bool MeshLodCache::select_instances(scene::RenderWorldSnapshot const& world, sce
     }
     for (std::size_t i = 0; i < world.sections.size(); ++i) {
         auto const& row = world.sections[i];
-        if (!mesh_lod_candidate(row))
+        if (!mesh_lod_candidate(row, &status.paging.routing)) {
             continue;
+        }
         ++status.eligible_sections;
         status.source_triangles += row.mesh->indices.size() / 3;
         auto const& entry = instance_sources_.at(row.mesh.get());
         if (entry.draws && lookup.at(row.mesh.get()) != SIZE_MAX) {
             result.choices[i] = {row.mesh.get(), row.id, row.primitive, 0, entry.draws->mesh, entry.draws};
             status.cluster_instances += 2;
-        }
+            ++status.paging.routing.dense;
+        } else if (entry.draws)
+            ++status.paging.routing.admission;
+        else
+            ++status.paging.routing.no_reduction;
     }
     status.rendered_triangles = status.source_triangles;
     return true;
@@ -257,14 +280,17 @@ MeshLodSelection MeshLodCache::select(scene::RenderWorldSnapshot const& world, s
     scene::EvaluatedStaticMeshSection proxy;
     for (std::size_t index = 0; index < world.sections.size(); ++index) {
         auto const& section = world.sections[index];
-        if (result.choices[index].mesh || !mesh_lod_candidate(section)) {
+        if (result.choices[index].mesh)
+            continue;
+        if (!mesh_lod_candidate(section, resources_ && options.gpu_geometry ? &status.paging.routing : nullptr)) {
             continue;
         }
         ++status.eligible_sections;
         status.source_triangles += section.mesh->indices.size() / 3;
         // Below the page threshold a camera-dependent CPU reduction would
         // change the row layout of an otherwise stable GPU publication.
-        if (resources_ && options.gpu_geometry && section.mesh->indices.size() < 3U * 1024U) {
+        if (resources_ && options.gpu_geometry && section.mesh->indices.size() < 3U * page_min_triangles) {
+            ++status.paging.routing.small_meshes;
             result.choices[index] = {section.mesh.get(), section.id, section.primitive, 0, section.mesh, {}};
             status.rendered_triangles += section.mesh->indices.size() / 3;
             continue;

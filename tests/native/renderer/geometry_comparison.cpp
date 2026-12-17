@@ -605,8 +605,8 @@ TEST(RendererGeometryComparisonGpu, CameraPagePatchMatchesFreshPublication) {
             auto const revision = viewer.world_revision();
             frame.mesh_page_budget_kib = budget;
             viewer.draw(world.camera, frame);
-            ASSERT_TRUE(viewer.mesh_lods().preparation.page_patch);
-            EXPECT_EQ(viewer.mesh_lods().preparation.assemble_ms, 0.);
+            ASSERT_TRUE(viewer.mesh_lods().paging.preparation.page_patch);
+            EXPECT_EQ(viewer.mesh_lods().paging.preparation.assemble_ms, 0.);
             EXPECT_GT(viewer.world_revision().revision, revision.revision);
             auto const casters = viewer.world_changes().since(revision, scene::ChangeConsumer::ShadowCasters);
             EXPECT_EQ(casters.full || casters.count, casts);
@@ -616,7 +616,7 @@ TEST(RendererGeometryComparisonGpu, CameraPagePatchMatchesFreshPublication) {
             EXPECT_EQ(viewer.capture_linear().pixels, fresh.capture_linear().pixels);
         }
         viewer.draw(world.camera, frame);
-        EXPECT_FALSE(viewer.mesh_lods().preparation.page_patch);
+        EXPECT_FALSE(viewer.mesh_lods().paging.preparation.page_patch);
         frame.technique = Technique::Hard;
         viewer.draw(world.camera, frame);
         fresh.set_capture_world(world, std::span(&frame, 1));

@@ -389,7 +389,7 @@ void MeshPageCache::select(scene::RenderWorldSnapshot const& world, scene::Camer
     scene::EvaluatedStaticMeshSection proxy;
     assets::MeshAsset                 local_box;
     for (auto const& section : world.sections) {
-        if (!mesh_lod_candidate(section) || section.mesh->indices.size() < 3U * 1024U) {
+        if (!mesh_lod_candidate(section) || section.mesh->indices.size() < 3U * page_min_triangles) {
             continue;
         }
         auto&      entry = entries_[section.mesh.get()];
@@ -438,7 +438,7 @@ void MeshPageCache::select(scene::RenderWorldSnapshot const& world, scene::Camer
             }
             // A forest split into many tiny roots costs one draw row per
             // root per instance. Keep fragmented sources exact across turns.
-            if (gpu && entry.hierarchy.pages.size() > section.mesh->indices.size() / (3U * 1024U)) {
+            if (gpu && entry.hierarchy.pages.size() > section.mesh->indices.size() / (3U * page_min_triangles)) {
                 entry.hierarchy = {};
                 entry.hierarchy.source = section.mesh;
                 entry.page_groups.clear();
@@ -710,6 +710,16 @@ void MeshPageCache::select(scene::RenderWorldSnapshot const& world, scene::Camer
             continue;
         }
         auto const& entry = found->second;
+        if (entry.gpu_geometry) {
+            if (entry.published)
+                ++stats.routing.paged;
+            else if (!entry.hierarchy.source)
+                ++stats.routing.pending;
+            else if (entry.hierarchy.pages.empty())
+                ++stats.routing.fragmented;
+            else
+                ++stats.routing.admission;
+        }
         auto const& mesh = resources ? section.mesh : entry.clustered ? entry.clustered->mesh : entry.assembled;
         result.choices[i] = {section.mesh.get(), section.id, section.primitive, entry.level, mesh, entry.clustered, entry.published};
         ++status.eligible_sections;

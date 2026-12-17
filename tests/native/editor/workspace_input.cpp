@@ -149,6 +149,15 @@ TEST(EditorInputDesktop, GpuDiagnosticsSeparateTimedStagesFromShaderWork) {
         }
         return {};
     };
+    frame->workload.detail_pages.routing = {.paged = 7, .dense = 3, .small_meshes = 2, .admission = 1, .terrain = 4, .material = 5};
+    frame->workload.detail_pages.preparation = {.page_patch = true, .select_ms = 1.25, .publish_ms = .5};
+    workspace.bind_diagnostics(diagnostics);
+    EXPECT_EQ(value(L"TajsGeometry sections"), L"7 paged · 3 instanced · 3 source · 9 specialized");
+    EXPECT_EQ(value(L"Geometry publication"), L"Page patch · 0.500 ms");
+    EXPECT_EQ(value(L"Source fallback"), L"0 cooking · 1 unfunded");
+    frame->workload.detail_pages = {};
+    workspace.bind_diagnostics(diagnostics);
+    EXPECT_TRUE(value(L"Geometry publication").empty());
     EXPECT_EQ(value(L"Scene GPU"), L"0.250 ms");
     EXPECT_EQ(value(L"Whole GPU command list"), L"2.000 ms · includes this scene");
     EXPECT_EQ(value(L"Sky and HDR clear"), L"0.125 ms · 50.0%");

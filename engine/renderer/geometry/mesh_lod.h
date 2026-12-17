@@ -8,25 +8,18 @@
 #include <unordered_map>
 
 namespace tajs::renderer {
-struct MeshPreparation {
-    bool   page_patch = false;
-    double select_ms = 0;
-    double assemble_ms = 0;
-    double publish_ms = 0;
-};
 struct MeshLodStatus {
-    MeshPreparation preparation;
-    bool            resident_instances = false;
-    std::size_t     replacement_bytes = 0;
-    std::size_t     coverage_index_bytes = 0;
-    MeshPageStatus  paging;
-    std::size_t     eligible_sections = 0;
-    std::size_t     coarsened_sections = 0;
-    std::size_t     source_triangles = 0;
-    std::size_t     rendered_triangles = 0;
-    std::size_t     derived_bytes = 0;
-    std::size_t     cluster_instances = 0;
-    double          maximum_error_pixels = 0;
+    bool           resident_instances = false;
+    std::size_t    replacement_bytes = 0;
+    std::size_t    coverage_index_bytes = 0;
+    MeshPageStatus paging;
+    std::size_t    eligible_sections = 0;
+    std::size_t    coarsened_sections = 0;
+    std::size_t    source_triangles = 0;
+    std::size_t    rendered_triangles = 0;
+    std::size_t    derived_bytes = 0;
+    std::size_t    cluster_instances = 0;
+    double         maximum_error_pixels = 0;
 };
 
 struct MeshChoice {
@@ -61,7 +54,7 @@ inline constexpr std::size_t mesh_page_backing_limit = 128U * 1024U * 1024U;
 float geometry_transform_scale(DirectX::FXMMATRIX transform);
 float geometry_focal_pixels(scene::Camera const& camera, unsigned width, unsigned height);
 bool needs_mesh_lods(FrameOptions const& options);
-bool mesh_lod_candidate(scene::EvaluatedStaticMeshSection const& section);
+bool mesh_lod_candidate(scene::EvaluatedStaticMeshSection const& section, GeometryRouting* rejected = nullptr);
 void apply_mesh_lods(scene::RenderWorldSnapshot& world, std::span<MeshChoice const> choices);
 
 // Interactive GPU selection covers a bounded turn and translation. The

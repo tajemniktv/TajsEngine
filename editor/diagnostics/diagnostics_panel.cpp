@@ -916,6 +916,31 @@ void gpu_rows(Readouts& rows, DiagnosticsView const& state) {
         row(rows, L"Constraint", std::wstring(renderer::fallback_label(reason)));
     }
     auto const& detail = frame->workload.detail_pages;
+    auto const& routes = detail.routing;
+    if (routes.total()) {
+        row(rows, L"TajsGeometry sections",
+            std::format(L"{} paged · {} instanced · {} source · {} specialized", routes.paged, routes.dense, routes.exact(),
+                        routes.specialized()));
+        if (routes.small_meshes || routes.fragmented || routes.no_reduction)
+            row(rows, L"Source geometry",
+                std::format(L"{} small · {} fragmented · {} irreducible", routes.small_meshes, routes.fragmented, routes.no_reduction));
+        if (routes.pending || routes.admission)
+            row(rows, L"Source fallback", std::format(L"{} cooking · {} unfunded", routes.pending, routes.admission));
+        if (routes.specialized()) {
+            row(rows, L"Specialized geometry",
+                std::format(L"{} terrain · {} deformed · {} other topology", routes.terrain, routes.dynamic, routes.topology));
+            row(rows, L"Specialized surfaces", std::format(L"{} material · {} preselected", routes.material, routes.preselected));
+        }
+    }
+    auto const& prep = detail.preparation;
+    if (routes.total() || detail.pages || prep.select_ms || prep.publish_ms) {
+        row(rows, L"Geometry CPU", std::format(L"{:.3f} ms selection · {:.3f} ms assembly", prep.select_ms, prep.assemble_ms));
+        if (prep.publish_ms)
+            row(rows, L"Geometry publication",
+                std::format(L"{} · {:.3f} ms", prep.page_patch ? L"Page patch" : L"Full scene", prep.publish_ms));
+        else
+            row(rows, L"Geometry publication", L"Reused");
+    }
     if (detail.watched_pages || detail.feedback_refresh)
         row(rows, L"GPU page feedback",
             std::format(L"{} watched{}", detail.watched_pages, detail.feedback_refresh ? L" · refreshed" : L""));

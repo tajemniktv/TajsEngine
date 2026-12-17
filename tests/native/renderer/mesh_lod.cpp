@@ -861,6 +861,16 @@ TEST(RendererMeshLodGpu, SmallSourcesStayExactAcrossGpuPageChanges) {
     auto&            row = world.sections.emplace_back(test::section(1));
     row.mesh = grid(16);
     row.bounds = test::bounds(row);
+    auto blend = row;
+    blend.material.alpha_blend = true;
+    blend.id = 2;
+    auto animated = row;
+    auto mesh = std::make_shared<assets::MeshAsset>(*row.mesh);
+    mesh->deformation_active = true;
+    animated.mesh = mesh;
+    animated.id = 3;
+    world.sections.push_back(blend);
+    world.sections.push_back(animated);
     FrameOptions frame;
     frame.mesh_page_budget_kib = 1024;
     frame.static_mesh_lod_error_pixels = 5.F;
@@ -868,10 +878,15 @@ TEST(RendererMeshLodGpu, SmallSourcesStayExactAcrossGpuPageChanges) {
     frame.opaque_shading = scene::OpaqueShading::VisibilityBuffer;
     for (float distance : {1.F, 400.F}) {
         world.camera.position.z = -distance;
-        auto const selection = cache.select(world, world.camera, 640, 480, frame);
-        EXPECT_EQ(selection.choices.front().mesh, row.mesh);
+        auto const  selection = cache.select(world, world.camera, 640, 480, frame);
+        auto const& routing = selection.status.paging.routing;
+        EXPECT_EQ(routing.total(), world.sections.size());
+        EXPECT_EQ(routing.small_meshes, 1U);
+        EXPECT_EQ(routing.dynamic, 1U);
+        EXPECT_EQ(routing.material, 1U);
+        EXPECT_EQ(selection.choices.front().mesh, blend.mesh);
         EXPECT_FALSE(selection.choices.front().clusters);
-        EXPECT_EQ(selection.status.rendered_triangles, row.mesh->indices.size() / 3);
+        EXPECT_EQ(selection.status.rendered_triangles, blend.mesh->indices.size() / 3);
         EXPECT_EQ(selection.status.derived_bytes, 0U);
     }
 }

@@ -788,7 +788,7 @@ void Renderer::resize(unsigned const width, unsigned const height) {
 
 void Renderer::prepare(Camera const& camera, FrameOptions const& requested) {
     TAJS_PROFILE_SCOPE_CATEGORY("Renderer.Prepare", diagnostics::Category::Render);
-    mesh_selection_.status.preparation = {};
+    mesh_selection_.status.paging.preparation = {};
     if (requested.descriptor_binding != descriptor_binding_) {
         throw std::invalid_argument("Descriptor binding changes require recreating the renderer before scene publication.");
     }
@@ -828,7 +828,7 @@ void Renderer::prepare(Camera const& camera, FrameOptions const& requested) {
             *lod_source_, selection_camera, targets_.display_width_, targets_.display_height_, detail, mesh_selection_.choices,
             (interactive_world_ || detail.gpu_geometry) ? MeshLodWindow::turn_radians : 0.F, interactive_world_);
         auto const selection_end = diagnostics::now();
-        auto&      timings = meshes.status.preparation;
+        auto&      timings = meshes.status.paging.preparation;
         timings.select_ms = diagnostics::milliseconds(selection_begin, selection_end);
         if (selection.levels != terrain_levels_ || meshes.choices != mesh_selection_.choices) {
             std::optional<ScenePublication> patch;

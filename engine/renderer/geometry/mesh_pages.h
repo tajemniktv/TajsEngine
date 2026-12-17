@@ -55,7 +55,24 @@ struct VisibilityUpload {
     bool        patched = false;
 };
 
+struct MeshPreparation {
+    bool   page_patch = false;
+    double select_ms = 0;
+    double assemble_ms = 0;
+    double publish_ms = 0;
+};
+// Count authored placements once, before pages and shadow rows expand.
+struct GeometryRouting {
+    std::size_t paged = 0, dense = 0, small_meshes = 0, fragmented = 0, pending = 0, admission = 0, no_reduction = 0;
+    std::size_t terrain = 0, material = 0, topology = 0, dynamic = 0, preselected = 0;
+    [[nodiscard]] std::size_t exact() const { return small_meshes + fragmented + pending + admission + no_reduction; }
+    [[nodiscard]] std::size_t specialized() const { return terrain + material + topology + dynamic + preselected; }
+    [[nodiscard]] std::size_t total() const { return paged + dense + exact() + specialized(); }
+};
+inline constexpr std::size_t page_min_triangles = 1024;
 struct MeshPageStatus {
+    MeshPreparation            preparation;
+    GeometryRouting            routing;
     VisibilityUpload           visibility{};
     std::size_t                pending_sources = 0;
     std::size_t                watched_pages = 0;

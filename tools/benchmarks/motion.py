@@ -161,6 +161,11 @@ def summarize(captures, poses, warmups, technique):
             for key in ("primitives", "vertex_invocations", "clip_input", "clip_output")}}
         for (stage, label), rows in intervals.items()
     ]
+    result["geometry_sections"] = {
+        key: distribution([sample["geometry_sections"][key] for sample in samples])
+        for key in samples[0]["geometry_sections"]
+    }
+    result["page_patch_frames"] = sum(sample["page_patch"] for sample in samples)
     result["geometry_cpu_ms"] = {}
     for key in ("select", "assemble", "publish"):
         active = [sample["geometry_cpu_ms"][key] for sample in samples if sample["geometry_cpu_ms"][key] != 0]
