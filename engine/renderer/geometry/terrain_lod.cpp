@@ -8,7 +8,7 @@
 namespace tajs::renderer {
 namespace {
 double projected_error(scene::EvaluatedStaticMeshSection const& section, scene::Camera const& camera, unsigned width, unsigned height,
-                       float local_error_m, bool vertical_only) {
+                       float local_error_m, bool vertical_only, float turn_radians = 0.F) {
     if (!std::isfinite(local_error_m) || local_error_m < 0) {
         throw std::invalid_argument("LOD error must be finite and nonnegative.");
     }
@@ -30,6 +30,13 @@ double projected_error(scene::EvaluatedStaticMeshSection const& section, scene::
         XMFLOAT4X4 m{};
         XMStoreFloat4x4(&m, world_view);
         displacement = {std::hypot(m._11, m._21, m._31), std::hypot(m._12, m._22, m._32), std::hypot(m._13, m._23, m._33)};
+    }
+    if (turn_radians > 0) {
+        // Rotation can move each column by at most angle * Frobenius norm.
+        auto const padding = turn_radians * std::hypot(displacement.x, displacement.y, displacement.z);
+        displacement.x += padding;
+        displacement.y += padding;
+        displacement.z += padding;
     }
     XMFLOAT4X4 projection{};
     XMStoreFloat4x4(&projection, camera.projection(static_cast<float>(width) / static_cast<float>(height)));
@@ -73,8 +80,23 @@ double terrain_projected_error(scene::EvaluatedStaticMeshSection const& section,
 }
 
 double mesh_projected_error(scene::EvaluatedStaticMeshSection const& section, scene::Camera const& camera, unsigned width, unsigned height,
-                            float local_error_m) {
-    return projected_error(section, camera, width, height, local_error_m, false);
+                            float local_error_m, float turn_radians) {
+    return projected_error(section, camera, width, height, local_error_m, false, turn_radians);
+}
+
+scene::Bounds turn_bounds(scene::Bounds box, scene::Camera const& camera, float turn_radians) {
+    if (turn_radians <= 0.F)
+        return box;
+    using namespace DirectX;
+    auto const eye = XMLoadFloat3(&camera.position);
+    auto const lo = XMLoadFloat3(&box.min);
+    auto const hi = XMLoadFloat3(&box.max);
+    auto const farthest = XMVectorMax(XMVectorAbs(lo - eye), XMVectorAbs(hi - eye));
+    // Arc length bounds chord length, including at the farthest corner.
+    auto const pad = XMVector3Length(farthest) * turn_radians;
+    XMStoreFloat3(&box.min, lo - pad);
+    XMStoreFloat3(&box.max, hi + pad);
+    return box;
 }
 
 TerrainLodSelection select_terrain_lods(scene::RenderWorldSnapshot const& world, scene::Camera const& camera, unsigned width,

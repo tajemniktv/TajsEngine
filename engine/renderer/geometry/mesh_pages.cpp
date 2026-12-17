@@ -117,8 +117,10 @@ void MeshPageCache::publish(Entry& entry, RenderResources& resources, bool clust
     auto const  count = hierarchy.pages.size();
     auto const  fail = [&](MeshPageFallback reason) {
         stats.fallback = std::max(stats.fallback, reason);
-        if (reason == MeshPageFallback::Admission)
+        if (reason == MeshPageFallback::Admission) {
+            result.retry_admission = true;
             ++stats.device_denied;
+        }
         if (reason == MeshPageFallback::BackingLimit)
             ++stats.backing_denied;
         if (reason == MeshPageFallback::RowLimit)
@@ -144,7 +146,13 @@ void MeshPageCache::publish(Entry& entry, RenderResources& resources, bool clust
         for (auto const& page : hierarchy.pages) {
             auto const desc = graphics::buffer_description(page.bytes(page.fallback_level()), D3D12_RESOURCE_FLAG_NONE);
             auto const bytes = device.native().GetResourceAllocationInfo(0, 1, &desc).SizeInBytes;
-            if (bytes > backing_limit - stats.committed_bytes - required || alive + required > 2 * backing_limit - bytes) {
+            if (bytes > backing_limit - stats.committed_bytes - required) {
+                fail(MeshPageFallback::BackingLimit);
+                original();
+                return;
+            }
+            if (alive + required > 2 * backing_limit - bytes) {
+                result.retry_admission = true;
                 fail(MeshPageFallback::BackingLimit);
                 original();
                 return;
@@ -169,6 +177,7 @@ void MeshPageCache::publish(Entry& entry, RenderResources& resources, bool clust
             return current;
         }
         if (alive + added > 2 * backing_limit - bytes) {
+            result.retry_admission = true;
             fail(MeshPageFallback::BackingLimit);
             return {};
         }
@@ -224,7 +233,7 @@ void MeshPageCache::publish(Entry& entry, RenderResources& resources, bool clust
 }
 
 void MeshPageCache::select(scene::RenderWorldSnapshot const& world, scene::Camera const& camera, unsigned width, unsigned height,
-                           FrameOptions const& options, MeshLodSelection& result, RenderResources* resources) {
+                           FrameOptions const& options, MeshLodSelection& result, RenderResources* resources, float turn_radians) {
     if (!options.mesh_page_budget_kib || options.output == Output::PathReference || width == 0 || height == 0) {
         entries_.clear();
         return;
@@ -274,9 +283,9 @@ void MeshPageCache::select(scene::RenderWorldSnapshot const& world, scene::Camer
             }
             local_box.min = page.bounds.min;
             local_box.max = page.bounds.max;
-            proxy.bounds = scene::mesh_bounds(local_box, transform);
+            proxy.bounds = turn_bounds(scene::mesh_bounds(local_box, transform), camera, turn_radians);
             if (in_view(proxy.bounds, view_projection)) {
-                auto const scale = mesh_projected_error(proxy, camera, width, height, 1.F);
+                auto const scale = mesh_projected_error(proxy, camera, width, height, 1.F, turn_radians);
                 entry.projected_scale[i] = std::max(entry.projected_scale[i], scale);
             }
         }

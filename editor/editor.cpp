@@ -14,6 +14,7 @@
 #include "editor/asset_import.h"
 #include "editor/document_views.h"
 #include "editor/level_viewport.h"
+#include "editor/viewport_camera.h"
 #include "editor/navigation_job.h"
 #include "editor/level_transform.h"
 #include "editor/editor_commands.h"
@@ -171,6 +172,7 @@ public:
     }
 
     ~Editor() {
+        save_viewport_cameras(camera_store());
         // An accepted journal must finish before process shutdown.
         if (saving_.valid()) {
             saving_.wait();
@@ -449,7 +451,6 @@ private:
         std::uint64_t                                         terrain_preview_revision = 0;
         std::unordered_map<scene::EntityId, TerrainFillMesh>  terrain_fill_meshes;
         std::shared_ptr<renderer::CompletedRenderFrame const> completed_frame;
-        Clock::time_point                                     next_hud{};
         std::unique_ptr<physics::PhysicsWorld>                walking;
         NavigationOverlay                                     navigation;
         physics::CharacterId                                  walking_character = 0;
@@ -638,24 +639,13 @@ private:
             if (view && view->document.kind == DocumentKind::Scene) {
                 auto& runtime = level_runtimes_.at(view->id);
                 if (completed->renderer_id == runtime.viewport.diagnostics_id()) {
-                    // Preserve every completion for analysis. Refresh the text at
-                    // human-readable cadence so continuous rendering can reuse UI
-                    // commands. Sample progress and state changes remain immediate.
-                    auto const& prior = runtime.completed_frame;
-                    auto const  now = Clock::now();
-                    bool const  refresh = now >= runtime.next_hud || !prior || !prior->viewport_seconds ||
-                                          prior->status != completed->status || prior->gpu.status != completed->gpu.status ||
-                                          prior->render_settings_identity != completed->render_settings_identity ||
-                                          completed->plan.integrates_paths() || !completed->viewport_seconds;
                     runtime.completed_frame = completed;
                     if (last_scene_availability_ != completed->plan.availability) {
                         last_scene_availability_ = completed->plan.availability;
                         availability_changed = true;
                     }
-                    if (refresh && views_.active(view->host) == view->id) {
-                        runtime.next_hud = now + std::chrono::milliseconds(100);
+                    if (views_.active(view->host) == view->id) {
                         host_workspace(view->host).set_completed_frame(completed);
-                        host_workspace(view->host).set_frame_interval(completed->viewport_seconds);
                     }
                 }
             }
@@ -1078,32 +1068,54 @@ private:
                 : 0U;
         auto const& editor_camera = level_view().camera;
         auto const& display_camera = viewport.display_camera(level_view());
-        state.diagnostics = {{"diagnostics_open", panel_window(DockPanel::Diagnostics) != nullptr},
-                             {"diagnostics_frozen", diagnostic.frozen},
-                             {"diagnostics_snapshot_tick", selected_snapshot ? selected_snapshot->captured_at : 0},
-                             {"diagnostics_live_tick", diagnostic.live ? diagnostic.live->captured_at : 0},
-                             {"diagnostics_selected_frame", selected_render ? selected_render->frame_id : 0},
-                             {"diagnostics_selected_view", selected_render ? selected_render->context.view_id : 0},
-                             {"diagnostics_completion_sequence", completion_cursor_},
-                             {"diagnostics_capture_state", static_cast<std::uint64_t>(diagnostic.session.state)},
-                             {"diagnostics_capture_id", diagnostic.session.session_id},
-                             {"diagnostics_capture_frames", diagnostic.session.frame_count},
-                             {"diagnostics_capture_truncated", diagnostic.session.truncated},
-                             {"import_pending", import_pending()},
-                             {"diagnostics_worker_busy", diagnostic.worker_busy},
-                             {"active_view", views_.active(main_document_host)},
-                             {"camera_preview_entity", viewport.world().camera_entity},
-                             {"viewport_camera_near", std::bit_cast<std::uint32_t>(display_camera.near_distance_m)},
-                             {"viewport_camera_far", std::bit_cast<std::uint32_t>(display_camera.far_distance_m)},
-                             {"viewport_camera_projection", static_cast<std::uint64_t>(display_camera.projection_kind)},
-                             {"editor_camera_x", std::bit_cast<std::uint32_t>(editor_camera.position.x)},
-                             {"editor_camera_y", std::bit_cast<std::uint32_t>(editor_camera.position.y)},
-                             {"editor_camera_z", std::bit_cast<std::uint32_t>(editor_camera.position.z)},
-                             {"editor_camera_yaw", std::bit_cast<std::uint32_t>(editor_camera.yaw)},
-                             {"editor_camera_pitch", std::bit_cast<std::uint32_t>(editor_camera.pitch)},
-                             {"sky_clock_seconds", clock_seconds(viewport.world().environment.celestial)},
-                             {"sky_clock_preview_seconds", preview_clock},
-                             {"terrain_preview", level_runtime().terrain_gesture && level_runtime().terrain_gesture->preview}};
+        auto const& viewport_frame = level_runtime().completed_frame;
+        auto&       tree = main_window().workspace.semantic_tree();
+        state.diagnostics = {
+            {"viewport_fps_visible", tree.find("viewport.timing") != nullptr},
+            {"viewport_gpu_visible", tree.find("viewport.gpu_timing") != nullptr},
+            {"viewport_record_ns", viewport_frame ? viewport_frame->record_begin_ns : 0},
+            {"viewport_cpu_record_ns", viewport_frame ? viewport_frame->record_end_ns - viewport_frame->record_begin_ns : 0},
+            {"viewport_gpu_us", viewport_frame ? static_cast<std::uint64_t>(viewport_frame->scene_gpu_ms().value_or(0) * 1000.) : 0},
+            {"viewport_cadence_us", viewport_frame ? static_cast<std::uint64_t>(viewport_frame->viewport_seconds * 1.e6) : 0},
+            {"viewport_settings_id", viewport_frame ? viewport_frame->render_settings_identity : 0},
+            {"diagnostics_open", panel_window(DockPanel::Diagnostics) != nullptr},
+            {"diagnostics_frozen", diagnostic.frozen},
+            {"diagnostics_snapshot_tick", selected_snapshot ? selected_snapshot->captured_at : 0},
+            {"diagnostics_live_tick", diagnostic.live ? diagnostic.live->captured_at : 0},
+            {"diagnostics_selected_frame", selected_render ? selected_render->frame_id : 0},
+            {"diagnostics_selected_view", selected_render ? selected_render->context.view_id : 0},
+            {"diagnostics_completion_sequence", completion_cursor_},
+            {"diagnostics_capture_state", static_cast<std::uint64_t>(diagnostic.session.state)},
+            {"diagnostics_capture_id", diagnostic.session.session_id},
+            {"diagnostics_capture_frames", diagnostic.session.frame_count},
+            {"diagnostics_capture_truncated", diagnostic.session.truncated},
+            {"import_pending", import_pending()},
+            {"diagnostics_worker_busy", diagnostic.worker_busy},
+            {"active_view", views_.active(main_document_host)},
+            {"camera_preview_entity", viewport.world().camera_entity},
+            {"viewport_camera_near", std::bit_cast<std::uint32_t>(display_camera.near_distance_m)},
+            {"viewport_camera_far", std::bit_cast<std::uint32_t>(display_camera.far_distance_m)},
+            {"viewport_camera_projection", static_cast<std::uint64_t>(display_camera.projection_kind)},
+            {"editor_camera_x", std::bit_cast<std::uint32_t>(editor_camera.position.x)},
+            {"editor_camera_y", std::bit_cast<std::uint32_t>(editor_camera.position.y)},
+            {"editor_camera_z", std::bit_cast<std::uint32_t>(editor_camera.position.z)},
+            {"editor_camera_yaw", std::bit_cast<std::uint32_t>(editor_camera.yaw)},
+            {"editor_camera_pitch", std::bit_cast<std::uint32_t>(editor_camera.pitch)},
+            {"sky_clock_seconds", clock_seconds(viewport.world().environment.celestial)},
+            {"sky_clock_preview_seconds", preview_clock},
+            {"terrain_preview", level_runtime().terrain_gesture && level_runtime().terrain_gesture->preview}};
+        if (viewport_frame) {
+            auto const& pages = viewport_frame->workload.detail_pages;
+            auto const& shadows = viewport_frame->plan.shadow_work;
+            state.diagnostics["viewport_page_uploads"] = pages.uploads;
+            state.diagnostics["viewport_page_backing_denied"] = pages.backing_denied;
+            state.diagnostics["viewport_local_shadow_regions"] = shadows.draw_regions;
+            state.diagnostics["viewport_local_shadow_pages"] = shadows.updated_pages;
+            for (std::size_t i = 0; i < renderer::stages.size(); ++i) {
+                state.diagnostics[std::format("viewport_gpu_{}_us", renderer::stages[i].key)] =
+                    static_cast<std::uint64_t>(viewport_frame->timings.milliseconds[i] * 1000.);
+            }
+        }
         auto const detached_asset = [this](assets::AssetId id) -> ui::Tree* {
             auto const* view = views_.find(scene::DocumentKey{scene::DocumentKind::Asset, id});
             auto*       host = view && view->host != main_document_host ? windows_.secondary(view->host) : nullptr;
@@ -1600,12 +1612,31 @@ private:
         main_window().window.show(activate_tool_windows_);
     }
 
+    ViewportCameraStore camera_store() const {
+        if (!remember_projects_ || !native_project() || preferences_path_.empty())
+            return {};
+        return {preferences_path_.parent_path(), native_project()->descriptor().id};
+    }
+
+    void save_viewport_cameras(ViewportCameraStore const& store) const {
+        for (auto const& view : views_.ordered()) {
+            if (!view.level_state || !view.level_state->framed)
+                continue;
+            // Prefer the main viewport if a detached duplicate is still open.
+            auto const* primary = views_.find(view.document, main_document_host);
+            if ((primary ? primary : views_.find(view.document)) == &view)
+                store.save(view.document.id, view.level_state->camera);
+        }
+    }
+
     void erase_document_view(ViewId id) {
         auto const* view = views_.find(id);
         if (!view) {
             return;
         }
         auto const host = view->host;
+        if (view->level_state && view->level_state->framed && !views_.has_other_view(view->document, id))
+            camera_store().save(view->document.id, view->level_state->camera);
         views_.close(id);
         document_previews_.erase(id);
         level_runtimes_.erase(id);
@@ -1835,8 +1866,10 @@ private:
             throw std::runtime_error("Finish the current save before changing project files.");
         }
         finish_open_gestures();
+        auto const previous_store = camera_store();
         auto const opened = project_.open(path);
         if (opened.changed_project) {
+            save_viewport_cameras(previous_store);
             reset_project_views();
         } else if (opened.missing_startup) {
             auto const changed = project_.session().dirty() ? scene::SessionChange{} : project_.refresh();
@@ -3756,7 +3789,6 @@ private:
         workspace.set_document_tabs(std::move(tabs), active, detached);
         sync_navigation(workspace, true);
         workspace.set_completed_frame(level_runtime().completed_frame);
-        workspace.set_frame_interval(level_runtime().completed_frame ? level_runtime().completed_frame->viewport_seconds : 0);
         if (view && view->project_settings_state) {
             workspace.set_quality_preview(last_scene_availability_);
         }
@@ -3879,8 +3911,16 @@ private:
             auto const previous_renderer = viewport.diagnostics_id();
             auto const previous_camera = level_view().preview_camera;
             level_view().camera_clipping = project_.session().settings().values.camera_clipping();
+            bool const first_frame = !level_view().framed;
             viewport.refresh(level_document(), *project_.session().database(), level_view(),
                              effective_frame(&project_.session().settings()), shader_assets_, render_resources_);
+            if (first_frame) {
+                auto camera = level_view().camera;
+                if (camera_store().restore(active_level_id(), camera)) {
+                    viewport.set_camera(level_view(), camera, true);
+                    level_view().bookmark = camera;
+                }
+            }
             if (previous_renderer != viewport.diagnostics_id()) {
                 runtime.completed_frame.reset();
             }

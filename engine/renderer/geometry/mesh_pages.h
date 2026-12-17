@@ -74,7 +74,7 @@ struct MeshPageStatus {
 class MeshPageCache {
 public:
     void select(scene::RenderWorldSnapshot const& world, scene::Camera const& camera, unsigned width, unsigned height,
-                FrameOptions const& options, MeshLodSelection& result, RenderResources* resources);
+                FrameOptions const& options, MeshLodSelection& result, RenderResources* resources, float turn_radians);
 
 private:
     struct Entry {

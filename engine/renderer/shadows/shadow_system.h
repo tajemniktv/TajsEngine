@@ -8,18 +8,12 @@
 #include <array>
 #include <atomic>
 #include <memory>
+#include <optional>
 #include <span>
 #include <vector>
 
 namespace tajs::renderer {
 class RenderScene;
-
-struct LocalShadowRegions {
-    // Limit repeated scene draws when changes are scattered across a slice.
-    // Zero rectangles denotes a full update.
-    std::array<D3D12_RECT, 4> rectangles{};
-    unsigned                  count = 0;
-};
 
 // One update unit is one projection, even for a point light's six faces.
 // Each selected projection records at most four rectangular redraws.
@@ -88,9 +82,9 @@ public:
 
 private:
     struct LocalUpdate {
-        unsigned           slice;
-        unsigned           view;
-        LocalShadowRegions regions;
+        unsigned                  slice;
+        unsigned                  view;
+        std::optional<D3D12_RECT> region;
     };
     std::vector<CullingVolume>             volumes_;
     std::vector<LocalUpdate>               local_updates_;

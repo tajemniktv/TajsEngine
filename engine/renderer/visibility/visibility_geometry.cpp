@@ -54,33 +54,50 @@ PackedVisibilityGeometry::PackedVisibilityGeometry(std::span<std::shared_ptr<ass
         if (size > std::numeric_limits<std::uint32_t>::max() - total) {
             throw std::length_error("Visibility geometry exceeds its 32-bit byte address space.");
         }
-        offsets_.emplace(mesh.get(), static_cast<std::uint32_t>(total));
+        offsets_.emplace(mesh.get(), static_cast<std::uint32_t>(sources_.size() * sizeof(GeometryHeader)));
         sources_.push_back(mesh);
         total += size;
     }
-    bytes_.reserve(static_cast<std::size_t>(total));
+    size_ = static_cast<std::size_t>(total);
+    // Keep metadata together so GPU publication only uploads one small range.
+    auto cursor = static_cast<std::uint32_t>(sources_.size() * sizeof(GeometryHeader));
+    headers_.reserve(cursor);
     for (auto const& mesh : sources_) {
-        auto const           vertex_bytes = std::as_bytes(std::span(mesh->vertices));
-        auto const           index_bytes = std::as_bytes(std::span(mesh->indices));
-        auto const           base = offsets_.at(mesh.get());
+        auto const vertex_bytes = std::as_bytes(std::span(mesh->vertices));
+        auto const index_bytes = std::as_bytes(std::span(mesh->indices));
+
         bool const           prior = mesh->deformation_active && mesh->previous_pose_valid;
         GeometryHeader const header{
-            .vertices = base + static_cast<std::uint32_t>(sizeof(GeometryHeader)),
-            .indices = base + static_cast<std::uint32_t>(sizeof(GeometryHeader) + vertex_bytes.size()),
+            .vertices = cursor,
+            .indices = cursor + static_cast<std::uint32_t>(vertex_bytes.size()),
             .triangles = static_cast<std::uint32_t>(mesh->indices.size() / 3U),
             .vertex_stride = static_cast<std::uint32_t>(sizeof(assets::MeshVertex)),
-            .previous_vertices =
-                base + static_cast<std::uint32_t>(sizeof(GeometryHeader) + (prior ? vertex_bytes.size() + index_bytes.size() : 0U)),
+            .previous_vertices = cursor + static_cast<std::uint32_t>(prior ? vertex_bytes.size() + index_bytes.size() : 0U),
             .previous_stride = static_cast<std::uint32_t>(prior ? sizeof(DirectX::XMFLOAT3) : sizeof(assets::MeshVertex))};
         auto const header_bytes = std::as_bytes(std::span(&header, 1U));
-        bytes_.insert(bytes_.end(), header_bytes.begin(), header_bytes.end());
-        bytes_.insert(bytes_.end(), vertex_bytes.begin(), vertex_bytes.end());
-        bytes_.insert(bytes_.end(), index_bytes.begin(), index_bytes.end());
+        headers_.insert(headers_.end(), header_bytes.begin(), header_bytes.end());
+        cursor += static_cast<std::uint32_t>(vertex_bytes.size() + index_bytes.size() +
+                                             (prior ? mesh->previous_positions.size() * sizeof(DirectX::XMFLOAT3) : 0U));
+    }
+}
+
+// CPU materialization for byte-level validation of the GPU layout.
+std::vector<std::byte> PackedVisibilityGeometry::bytes() const {
+    std::vector<std::byte> packed;
+    packed.reserve(size_);
+    packed.insert(packed.end(), headers_.begin(), headers_.end());
+    for (auto const& mesh : sources_) {
+        auto const vertex_bytes = std::as_bytes(std::span(mesh->vertices));
+        auto const index_bytes = std::as_bytes(std::span(mesh->indices));
+        bool const prior = mesh->deformation_active && mesh->previous_pose_valid;
+        packed.insert(packed.end(), vertex_bytes.begin(), vertex_bytes.end());
+        packed.insert(packed.end(), index_bytes.begin(), index_bytes.end());
         if (prior) {
             auto const previous_bytes = std::as_bytes(std::span(mesh->previous_positions));
-            bytes_.insert(bytes_.end(), previous_bytes.begin(), previous_bytes.end());
+            packed.insert(packed.end(), previous_bytes.begin(), previous_bytes.end());
         }
     }
+    return packed;
 }
 
 bool PackedVisibilityGeometry::contains(assets::MeshAsset const& mesh) const { return offsets_.contains(&mesh); }

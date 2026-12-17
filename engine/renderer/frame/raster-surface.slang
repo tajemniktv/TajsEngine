@@ -114,3 +114,36 @@ public Surface instance_surface(Vertex input, bool camera_projection = true)
     }
     return output;
 }
+
+// Depth, identity and shadow passes only interpolate coverage. Material
+// decoding and winding follow the same surface as the full raster path.
+public struct Coverage
+{
+    public float4 position : SV_Position;
+    public float4 uv : TEXCOORD0;
+    public float opacity : COLOR0;
+    public nointerpolation float cutoff : TEXCOORD1;
+    public nointerpolation uint texture_index : TEXCOORD2;
+    public nointerpolation uint source_row : TEXCOORD3;
+    public nointerpolation uint flags : TEXCOORD4;
+};
+
+public Coverage surface_coverage(Surface input)
+{
+    Coverage output;
+    output.position = input.position;
+    output.uv = input.uv;
+    output.opacity = input.color_opacity.w;
+    output.cutoff = input.emission_cutoff.w;
+    output.texture_index = input.textures.x;
+    output.source_row = input.source_row;
+    const GpuMaterialLayers layers = surface_layers(input);
+    output.flags = (input.orientation < 0.0 ? 1u : 0u) | (input.emissive_sided.y != 0u ? 2u : 0u) |
+            (material_is_null_interface(layers) ? 4u : 0u) | (material_is_blended(layers) ? 8u : 0u);
+    return output;
+}
+
+public bool coverage_blended(Coverage input)
+{
+    return (input.flags & 8u) != 0u;
+}

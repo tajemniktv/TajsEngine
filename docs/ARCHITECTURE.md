@@ -574,7 +574,10 @@ Scene. Edit Source routes the transaction to the source UUID. Detach
 materializes the inherited hierarchy locally. An evaluated World cannot
 be saved as a draft.
 
-The editor camera belongs to a document view. Preview evaluates a selected
+The editor camera belongs to a document view. On close or project change the
+editor saves its free camera position and orientation locally by project and
+scene ID. The main view wins over detached duplicates. Scripted sessions skip
+this state. Preview evaluates a selected
 camera entity without writing through to the editor camera or changing capture
 selection. Capture can request an entity explicitly with `--capture-camera`.
 Otherwise an authored camera designation wins, followed by the camera with the
@@ -1108,6 +1111,13 @@ Coarsening requires 15% headroom. The threshold is the configured LOD error
 or one pixel. A budget miss can exceed that target. If a full set of coarse
 pages cannot be admitted, draw the original mesh.
 
+Interactive mesh selection can cover a range of camera rotations at one
+position. Expanded bounds and projected error account for that range, so
+a small turn can retain the same geometry for visibility and shadows. This
+may request more detail within the same page budget. Changing the source,
+projection, extent or detail policy forces a new selection. Terrain retains
+its separate error test.
+
 The budget counts refined vertex and index payloads once per page.
 Report CPU storage, staging ranges and GPU allocation sizes separately.
 An indexed page replacement leaves unchanged buffers intact and keeps
@@ -1576,7 +1586,10 @@ local projections and tracks caster changes. Depth arrays and cascade
 metadata are allocated on the first map request. Cached maps survive
 temporary ray and diagnostic views, retaining pending updates. A change
 in layer count retires the old atlas. A cancelled submission invalidates
-the affected cache before reuse.
+the affected cache before reuse. A valid directional cascade can keep its
+projection through a camera turn when its texel scale is unchanged and the
+new receiver slice, including blend overlap and filter margin, fits entirely
+inside it. Split and view metadata still follow the current camera.
 
 Near rays → filtered maps use software visibility near the camera and filtered shadow
 maps at a distance. The last fifth of the configured range blends the two by
@@ -1586,16 +1599,17 @@ reports a filtered-map fallback.
 **GPU shadow culling** is on by default for shadow maps. Each updated
 directional map, cascade and local light slice tests caster bounds in its
 own light projection. Off-camera geometry can cast shadows. Cached views
-require no culling. A dirty local slice shares one conservative caster list
-across its clear rectangles. Indirect buffers have a 64 MiB budget per
+require no culling. A dirty local slice culls, clears and draws once
+for the enclosing rectangle of changed pages. Indirect buffers have a 64 MiB budget per
 renderer. Additional views draw all eligible casters directly. Capture
 reports show the dirty, indirect and direct view counts.
 
 The optional local shadow cache divides each 512 × 512 atlas slice into
 64 × 64 texel pages. A caster edit invalidates pages under both its previous
 and current bounds. Changes to atlas slots or projections invalidate the
-whole atlas. Scattered changes can trigger a full slice redraw to bound the
-number of scene draws. All pages stay resident.
+whole atlas. When a publication exceeds the change journal, local shadow
+tracking can still consume the old and new caster bounds directly. Unknown
+bounds require a complete refresh. All pages stay resident.
 
 The shadow limit counts dirty projection views per rendered frame. Zero
 refreshes all. Charge the sun and its cascades first, then refresh at least

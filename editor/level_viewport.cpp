@@ -225,7 +225,9 @@ void LevelViewport::set_visibility(scene::SceneDocument const& document, assets:
 }
 
 void LevelViewport::set_camera(SceneDocumentViewState& view, scene::Camera next, bool camera_cut) {
-    if (next.near_distance_m != view.camera.near_distance_m || world_.cell_source) {
+    // World cells are selected by distance in the XZ plane.
+    bool const moved_xz = next.position.x != world_.camera.position.x || next.position.z != world_.camera.position.z;
+    if (next.near_distance_m != view.camera.near_distance_m || (world_.cell_source && moved_xz)) {
         scene::RenderWorldSnapshot staged;
         staged.cell_source = world_.cell_source;
         staged.environment = world_.environment;

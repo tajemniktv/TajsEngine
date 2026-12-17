@@ -78,6 +78,30 @@ void stability_and_rejection() {
 }
 }
 
+TEST(RendererDirectionalCascades, ReusesOnlyFullyCoveredCameraSlices) {
+    using namespace tajs;
+    scene::Camera       camera{.position = {0, 2, 0}};
+    scene::Bounds const bounds{.min = {-1000, -1000, -1000}, .max = {1000, 1000, 1000}};
+    auto const          plan = [&] { return renderer::plan_directional_cascades(camera, 1.5F, bounds, {0, 1, 0}); };
+    auto const          cached = plan();
+    camera.yaw += .01F;
+    auto turned = plan();
+    for (unsigned i = 0; i < turned.size(); ++i) {
+        auto const forward = turned[i].view.x;
+        ASSERT_TRUE(renderer::retain_directional_coverage(turned, i, cached[i], camera, 1.5F));
+        EXPECT_EQ(turned[i].view.x, forward);
+        EXPECT_NE(forward, cached[i].view.x);
+        EXPECT_EQ(std::memcmp(&turned[i].view_projection, &cached[i].view_projection, sizeof(turned[i].view_projection)), 0);
+    }
+    camera.position.x += 500.F;
+    auto outside = plan();
+    EXPECT_FALSE(renderer::retain_directional_coverage(outside, 0, cached[0], camera, 1.5F));
+    camera.position.x = 0.F;
+    camera.vertical_fov_degrees = 20.F;
+    auto zoomed = plan();
+    EXPECT_FALSE(renderer::retain_directional_coverage(zoomed, 0, cached[0], camera, 1.5F));
+}
+
 TEST(RendererDirectionalCascades, Contracts) {
     for (float scale : {0.001F, 1.0F, 1000.0F}) {
         for (float aspect : {0.5F, 1.0F, 2.4F}) {

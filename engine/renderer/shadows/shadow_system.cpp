@@ -23,46 +23,32 @@ using graphics::Device;
 using graphics::create_texture_2d;
 
 namespace {
-LocalShadowRegions local_page_regions(std::uint64_t mask) {
+std::optional<D3D12_RECT> local_page_region(std::uint64_t mask) {
     constexpr unsigned side = LocalShadowMaps::pages_per_axis;
     constexpr LONG     extent = LocalShadowMaps::extent;
     constexpr LONG     page = LocalShadowMaps::page_extent;
-    LocalShadowRegions regions;
+    // One conservative rectangle uses the same caster list that culling
+    // already produced for the union. Clear every pixel we will redraw.
+    if (!mask)
+        return {};
+    D3D12_RECT box{extent, extent, 0, 0};
     while (mask) {
-        if (regions.count == regions.rectangles.size()) {
-            regions.rectangles[0] = {0, 0, extent, extent};
-            regions.count = 1;
-            break;
-        }
-        unsigned const first = static_cast<unsigned>(std::countr_zero(mask));
-        unsigned const x = first % side, y = first / side;
-        unsigned const width = std::min(side - x, static_cast<unsigned>(std::countr_one(mask >> first)));
-        auto           run = ((std::uint64_t{1} << width) - 1) << first;
-        unsigned       height = 0;
-        do {
-            ++height;
-            mask &= ~run;
-            run <<= side;
-        } while (run && (mask & run) == run);
-        regions.rectangles[regions.count++] = {static_cast<LONG>(x) * page, static_cast<LONG>(y) * page,
-                                               static_cast<LONG>(x + width) * page, static_cast<LONG>(y + height) * page};
+        auto const bit = static_cast<unsigned>(std::countr_zero(mask));
+        auto const left = static_cast<LONG>(bit % side) * page;
+        auto const top = static_cast<LONG>(bit / side) * page;
+        box.left = std::min(box.left, left);
+        box.top = std::min(box.top, top);
+        box.right = std::max(box.right, left + page);
+        box.bottom = std::max(box.bottom, top + page);
+        mask &= mask - 1;
     }
-    return regions;
+    return box;
 }
 
-CullingVolume local_volume(XMFLOAT4X4 const& matrix, LocalShadowRegions const& regions) {
-    if (!regions.count)
+CullingVolume local_volume(XMFLOAT4X4 const& matrix, std::optional<D3D12_RECT> const& region) {
+    if (!region)
         return culling_volume(matrix);
-    // Cull against the combined extent of the actual clears, including the
-    // full-slice fallback. Expand by a texel to cover raster rounding.
-    auto box = regions.rectangles.front();
-    for (unsigned i = 1; i < regions.count; ++i) {
-        auto const& rect = regions.rectangles[i];
-        box.left = std::min(box.left, rect.left);
-        box.right = std::max(box.right, rect.right);
-        box.top = std::min(box.top, rect.top);
-        box.bottom = std::max(box.bottom, rect.bottom);
-    }
+    auto const&    box = *region;
     constexpr auto ndc = [](LONG pixel) { return static_cast<float>(pixel) * (2.F / LocalShadowMaps::extent) - 1.F; };
     return culling_volume(matrix, ndc(box.left - 1), ndc(box.right + 1), -ndc(box.bottom + 1), -ndc(box.top - 1));
 }
@@ -295,7 +281,7 @@ std::span<CullingVolume const> ShadowSystem::prepare_updates(bool directional, b
         for (auto const& request : scheduler_.requests().first(local_page_stats_.selected_views)) {
             auto const index = request.slice;
             auto const mask = request.page_mask;
-            auto const regions = mask == LocalShadowMaps::all_pages ? LocalShadowRegions{} : local_page_regions(mask);
+            auto const regions = mask == LocalShadowMaps::all_pages ? std::nullopt : local_page_region(mask);
             local_updates_.push_back({index, static_cast<unsigned>(volumes_.size()), regions});
             volumes_.push_back(local_volume(matrices[index], regions));
         }
@@ -368,11 +354,11 @@ void ShadowSystem::record_local(ID3D12GraphicsCommandList& list, RenderScene con
                 bool const           cube = face || (index + 1U < local_owners_.size() && local_owners_[index + 1U].face == 1U);
                 return cube ? std::format("Face {} (slice {})", faces.at(face), index) : std::format("Projection {}", index);
             });
-            auto const& regions = update.regions;
+            auto const& region = update.region;
             auto const  depth = local_shadows_.dsv(index);
             list.OMSetRenderTargets(0U, nullptr, FALSE, &depth);
             list.SetGraphicsRoot32BitConstants(2U, pass_constant_count, &matrices[index], 0U);
-            if (!regions.count) {
+            if (!region) {
                 if (tracks_local_pages()) {
                     viewport(list, LocalShadowMaps::extent, LocalShadowMaps::extent);
                 }
@@ -382,9 +368,9 @@ void ShadowSystem::record_local(ID3D12GraphicsCommandList& list, RenderScene con
                 local_page_stats_.updated_pages += LocalShadowMaps::pages_per_slice;
                 continue;
             }
-            list.ClearDepthStencilView(depth, D3D12_CLEAR_FLAG_DEPTH, 1.0F, 0U, regions.count, regions.rectangles.data());
-            for (unsigned region = 0; region < regions.count; ++region) {
-                auto const& rect = regions.rectangles[region];
+            list.ClearDepthStencilView(depth, D3D12_CLEAR_FLAG_DEPTH, 1.0F, 0U, 1U, &*region);
+            {
+                auto const& rect = *region;
                 auto const  region_scope = gpu_detail(list, [&] {
                     constexpr LONG page = LocalShadowMaps::page_extent;
                     return std::format("Pages ({}, {}) {}x{}", rect.left / page, rect.top / page, (rect.right - rect.left) / page,

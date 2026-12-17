@@ -385,10 +385,8 @@ unsigned RenderScene::prepare_path_data(ID3D12GraphicsCommandList& list, bool sa
 }
 
 void RenderScene::prepare_visibility(ID3D12GraphicsCommandList& list) {
-    if (std::ranges::none_of(instances_, [](auto const& instance) { return instance.mesh->topology == assets::MeshTopology::Triangles; }) ||
-        (visibility_geometry_ && std::ranges::all_of(instances_, [&](auto const& instance) {
-             return instance.mesh->topology != assets::MeshTopology::Triangles || visibility_geometry_->atlas->contains(*instance.mesh);
-         }))) {
+    // Publication invalidates the atlas whenever the mesh source set changes.
+    if (visibility_geometry_) {
         return;
     }
     std::vector<std::shared_ptr<assets::MeshAsset const>> sources;
@@ -397,16 +395,15 @@ void RenderScene::prepare_visibility(ID3D12GraphicsCommandList& list) {
         if (source->topology == assets::MeshTopology::Triangles)
             sources.push_back(mesh->source);
     }
-    auto next = resources_.visibility_geometry(list, sources);
-    if (visibility_geometry_) {
-        ID3D12Resource* resources[]{visibility_geometry_->buffer.Get()};
-        graphics_.defer_release(resources);
+    if (sources.empty()) {
+        return;
     }
+    auto                                  next = resources_.visibility_geometry(list, sources);
     D3D12_SHADER_RESOURCE_VIEW_DESC const view{.Format = DXGI_FORMAT_R32_TYPELESS,
                                                .ViewDimension = D3D12_SRV_DIMENSION_BUFFER,
                                                .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
                                                .Buffer = {.FirstElement = 0U,
-                                                          .NumElements = static_cast<unsigned>(next->atlas->bytes().size() / 4U),
+                                                          .NumElements = static_cast<unsigned>(next->atlas->size() / 4U),
                                                           .StructureByteStride = 0U,
                                                           .Flags = D3D12_BUFFER_SRV_FLAG_RAW}};
     graphics_.native().CreateShaderResourceView(next->buffer.Get(), &view, srvs_.cpu(visibility_geometry_srv));
@@ -887,6 +884,42 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
         changes.casters |= (particles_ && particles_->source->prototype.casts_shadows) ||
                            (world.particle_batch && world.particle_batch->prototype.casts_shadows);
     }
+    // A detail refresh can exceed the bounded history even though every
+    // caster is known. The shadow cache consumes this publication immediately,
+    // so recover its exact footprints without growing the retained journal.
+    std::vector<scene::Bounds> overflow_casters;
+    if (changes.casters && changes.unknown_bounds && !particle_change && !instances_.empty() && shadows.tracks_local_pages() &&
+        !local_views_changed) {
+        // Paging may expand or collapse one authored section. Compare
+        // identities rather than invalidating every subsequent shifted row.
+        std::unordered_multimap<SurfaceKey, SceneInstance const*, SurfaceKeyHash> previous;
+        for (auto const& row : instances_) {
+            if (row.casts_shadows)
+                previous.emplace(row.surface_key(), &row);
+        }
+        auto const include = [&](SceneInstance const* before, SceneInstance const* after) {
+            auto const part = scene::compare_world_sections(std::span(before, before ? 1U : 0U), std::span(after, after ? 1U : 0U));
+            if (part.unknown_bounds)
+                return false;
+            for (auto const& footprint : std::span(part.footprints).first(part.count)) {
+                if (footprint.caster)
+                    overflow_casters.push_back(footprint.bounds);
+            }
+            return true;
+        };
+        bool const known = std::ranges::all_of(sections, [&](auto const& row) {
+            if (!row.casts_shadows)
+                return true;
+            auto const match = previous.find(row.surface_key());
+            if (match == previous.end())
+                return include(nullptr, &row);
+            auto const* old = match->second;
+            previous.erase(match);
+            return include(old, &row);
+        });
+        if (!known || !std::ranges::all_of(previous, [&](auto const& item) { return include(item.second, nullptr); }))
+            overflow_casters.clear();
+    }
     bool const geometry_changed = changes.geometry;
     bool const layer_flags_changed = !std::ranges::equal(instances_, sections, {}, view_layer, view_layer);
     bool const caster_flags_changed =
@@ -1329,7 +1362,7 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     auto const casters = changes_.since(previous, scene::ChangeConsumer::ShadowCasters);
     bool const reset_atlas = local_views_changed || (lights_changed && local_storage_changed);
     shadows.publish(world_bounds_, direction_to_light, world.camera.near_distance_m, casters.full || casters.count, reset_atlas,
-                    casters.bounds(), lights_, source_lights_);
+                    casters.full ? std::span<scene::Bounds const>(overflow_casters) : casters.bounds(), lights_, source_lights_);
     return {.stats = stats, .radiance_changed = radiance_changed, .temporal_changed = temporal_changed};
 }
 

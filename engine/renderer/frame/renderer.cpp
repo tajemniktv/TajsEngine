@@ -676,8 +676,8 @@ SceneUploadStats Renderer::stage_world(scene::RenderWorldSnapshot world, FrameOp
     std::optional<scene::RenderWorldSnapshot> source;
     TerrainLodSelection                       selection;
     auto const                                options = resolve_work_limits(request);
-    auto                                      meshes =
-        mesh_cache_.select(world, world.camera, targets_.display_width_, targets_.display_height_, options, mesh_selection_.choices);
+    auto meshes = mesh_cache_.select(world, world.camera, targets_.display_width_, targets_.display_height_, options,
+                                     mesh_selection_.choices, interactive ? MeshLodWindow::turn_radians : 0.F);
     if (!meshes.choices.empty() ||
         std::ranges::any_of(world.sections, [](auto const& section) { return section.terrain_lods != nullptr; })) {
         source = world;
@@ -688,6 +688,7 @@ SceneUploadStats Renderer::stage_world(scene::RenderWorldSnapshot world, FrameOp
     }
     auto const stats =
         publish_world(std::move(world), publication.ray_scene, publication.defer_rays, interactive && publication.mip_upload_kib != 0U);
+    mesh_window_.reset();
     interactive_world_ = interactive;
     lod_source_ = std::move(source);
     displacement_status_ = displacement;
@@ -753,13 +754,24 @@ void Renderer::prepare(Camera const& camera, FrameOptions const& requested) {
         lod_source_ = scene_.snapshot_for_lods(camera);
         terrain_levels_.resize(lod_source_->sections.size());
     }
-    if (lod_source_) {
+    if (mesh_window_ && !mesh_window_->covers(camera, targets_.display_width_, targets_.display_height_, detail)) {
+        mesh_window_.reset();
+    }
+    if (lod_source_ && mesh_window_ && !mesh_transfers_pending_) {
+        mesh_selection_.uploads.clear();
+        auto& paging = mesh_selection_.status.paging;
+        paging.uploads = paging.loads = paging.staging_bytes = 0;
+    }
+    if (lod_source_ && (!mesh_window_ || mesh_selection_.retry_admission)) {
         // Independent reference renders retain the authored geometry. Other
         // providers share one selected publication, including rays and shadows.
         auto selection = select_terrain_lods(*lod_source_, camera, targets_.display_width_, targets_.display_height_,
                                              requested.output == Output::PathReference);
-        auto meshes =
-            mesh_cache_.select(*lod_source_, camera, targets_.display_width_, targets_.display_height_, detail, mesh_selection_.choices);
+        // Retry transient resource pressure against the same bounded view.
+        // Fixed page/row caps cannot recover by republishing every frame.
+        auto const& selection_camera = mesh_window_ ? mesh_window_->camera : camera;
+        auto        meshes = mesh_cache_.select(*lod_source_, selection_camera, targets_.display_width_, targets_.display_height_, detail,
+                                                mesh_selection_.choices, interactive_world_ ? MeshLodWindow::turn_radians : 0.F);
         if (selection.levels != terrain_levels_ || meshes.choices != mesh_selection_.choices) {
             auto world = *lod_source_;
             world.camera = camera;
@@ -780,6 +792,15 @@ void Renderer::prepare(Camera const& camera, FrameOptions const& requested) {
         mesh_transfers_pending_ = !meshes.uploads.empty();
         terrain_lod_status_ = selection.status;
         mesh_selection_ = std::move(meshes);
+        // Terrain still evaluates its own screen error every frame.
+        if (interactive_world_ && !mesh_window_ && !selection.status.chunks && needs_mesh_lods(detail)) {
+            mesh_window_ = MeshLodWindow{camera,
+                                         targets_.display_width_,
+                                         targets_.display_height_,
+                                         detail.static_mesh_lod_error_pixels,
+                                         detail.mesh_page_budget_kib,
+                                         uses_mesh_clusters(detail)};
+        }
         if (selection.status.chunks == 0 && !needs_mesh_lods(detail)) {
             lod_source_.reset();
             terrain_levels_.clear();

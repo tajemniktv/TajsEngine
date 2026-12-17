@@ -226,6 +226,7 @@ private:
     TerrainLodStatus                          terrain_lod_status_{};
     MeshLodCache                              mesh_cache_{resources_.get()};
     MeshLodSelection                          mesh_selection_;
+    std::optional<MeshLodWindow>              mesh_window_;
     bool                                      mesh_transfers_pending_ = false;
     MeshDisplacementCache                     displacement_cache_;
     MeshDisplacementStatus                    displacement_status_;

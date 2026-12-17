@@ -3,6 +3,7 @@
 #include "tests/support/gpu_gate.h"
 #include "tests/support/render_fixture.h"
 #include "engine/renderer/geometry/mesh_lod.h"
+#include "engine/renderer/geometry/terrain_lod.h"
 #include "engine/renderer/geometry/render_resources.h"
 
 #include <algorithm>
@@ -44,6 +45,39 @@ std::shared_ptr<assets::MeshAsset const> grid() {
         }
     }
     return mesh;
+}
+
+TEST(RendererMeshLod, TurnWindowBoundsErrorAndRejectsChangedInputs) {
+    auto row = test::section(1);
+    row.mesh = grid();
+    test::set_scale(row, {2, .5F, 1.F});
+    row.bounds = test::bounds(row);
+    scene::Camera          eye{.position = {2, 1, -50}};
+    renderer::FrameOptions options;
+    options.mesh_page_budget_kib = 1024;
+    options.static_mesh_lod_error_pixels = 5;
+    renderer::MeshLodWindow const window{eye, 640, 480, 5, 1024, false};
+    auto                          padded = row;
+    padded.bounds = renderer::turn_bounds(row.bounds, eye, window.turn_radians);
+    double const bound = renderer::mesh_projected_error(padded, eye, 640, 480, 1.F, window.turn_radians);
+    ASSERT_TRUE(std::isfinite(bound));
+    for (float sign : {-1.F, 1.F}) {
+        auto turned = eye;
+        turned.turn(.1F * sign, .02F);
+        ASSERT_TRUE(window.covers(turned, 640, 480, options));
+        EXPECT_GE(bound, renderer::mesh_projected_error(row, turned, 640, 480, 1.F));
+        turned.turn(.02F * sign, 0);
+        EXPECT_FALSE(window.covers(turned, 640, 480, options));
+    }
+    EXPECT_FALSE(window.covers(eye, 800, 600, options));
+    auto moved = eye;
+    moved.move(1.F, 0, 0);
+    EXPECT_FALSE(window.covers(moved, 640, 480, options));
+    options.output = renderer::Output::PathReference;
+    EXPECT_FALSE(window.covers(eye, 640, 480, options));
+    options.output = renderer::Output::Lighting;
+    ++options.mesh_page_budget_kib;
+    EXPECT_FALSE(window.covers(eye, 640, 480, options));
 }
 
 TEST(RendererMeshLod, PreservesVertexAttributesAndProjectedBudget) {
@@ -393,6 +427,7 @@ TEST(RendererMeshLodGpu, SharedPageRangesAndAdmission) {
     device.set_optional_resources_enabled(false);
     auto const denied = select();
     EXPECT_EQ(denied.status.paging.fallback, MeshPageFallback::Admission);
+    EXPECT_TRUE(denied.retry_admission);
     EXPECT_EQ(denied.choices[0].mesh, row.mesh);
     EXPECT_FALSE(denied.choices[0].pages);
     EXPECT_EQ(denied.status.paging.committed_bytes, 0U);
@@ -476,6 +511,7 @@ TEST(RendererMeshLodGpu, SharedPageRangesAndAdmission) {
     world.sections.resize(513, row);
     auto const overflow = select();
     EXPECT_EQ(overflow.status.paging.fallback, MeshPageFallback::RowLimit);
+    EXPECT_FALSE(overflow.retry_admission);
     EXPECT_FALSE(overflow.choices.front().pages);
     EXPECT_TRUE(overflow.uploads.empty());
     device.wait_idle();

@@ -13,6 +13,18 @@ bool needs_mesh_lods(FrameOptions const& options) {
            (options.static_mesh_lod_error_pixels > 0 || uses_mesh_clusters(options) || options.mesh_page_budget_kib > 0);
 }
 
+bool MeshLodWindow::covers(scene::Camera const& next, unsigned w, unsigned h, FrameOptions const& options) const {
+    // The sum of Euler deltas bounds the total rotation angle.
+    return width == w && height == h && needs_mesh_lods(options) && options.static_mesh_lod_error_pixels == error_pixels &&
+           options.mesh_page_budget_kib == budget_kib && uses_mesh_clusters(options) == clusters && camera.position.x == next.position.x &&
+           camera.position.y == next.position.y && camera.position.z == next.position.z && camera.near_distance_m == next.near_distance_m &&
+           camera.far_distance_m == next.far_distance_m && camera.projection_kind == next.projection_kind &&
+           camera.vertical_fov_degrees == next.vertical_fov_degrees && camera.aspect_ratio == next.aspect_ratio &&
+           camera.orthographic_width_m == next.orthographic_width_m && camera.orthographic_height_m == next.orthographic_height_m &&
+           camera.reflected_y == next.reflected_y &&
+           std::abs(camera.yaw - next.yaw) + std::abs(camera.pitch - next.pitch) + std::abs(camera.roll - next.roll) <= turn_radians;
+}
+
 bool mesh_lod_candidate(scene::EvaluatedStaticMeshSection const& section) {
     return section.mesh && !section.terrain_lods && section.static_mesh_lod == 0 && !section.material.hair &&
            !section.material.medium_interface && !section.material.null_interface && !section.material.alpha_blend &&
@@ -20,7 +32,7 @@ bool mesh_lod_candidate(scene::EvaluatedStaticMeshSection const& section) {
 }
 
 MeshLodSelection MeshLodCache::select(scene::RenderWorldSnapshot const& world, scene::Camera const& camera, unsigned width, unsigned height,
-                                      FrameOptions const& options, std::span<MeshChoice const> previous) {
+                                      FrameOptions const& options, std::span<MeshChoice const> previous, float turn_radians) {
     MeshLodSelection result;
     if (!needs_mesh_lods(options)) {
         entries_.clear();
@@ -32,7 +44,8 @@ MeshLodSelection MeshLodCache::select(scene::RenderWorldSnapshot const& world, s
     }
     auto& status = result.status;
     result.choices.resize(world.sections.size());
-    pages_.select(world, camera, width, height, options, result, resources_);
+    pages_.select(world, camera, width, height, options, result, resources_, turn_radians);
+    scene::EvaluatedStaticMeshSection proxy;
     for (std::size_t index = 0; index < world.sections.size(); ++index) {
         auto const& section = world.sections[index];
         if (result.choices[index].mesh || !mesh_lod_candidate(section)) {
@@ -54,7 +67,9 @@ MeshLodSelection MeshLodCache::select(scene::RenderWorldSnapshot const& world, s
         choice.id = section.id;
         choice.primitive = section.primitive;
         if (levels.size() > 1 && options.static_mesh_lod_error_pixels > 0) {
-            double const scale = mesh_projected_error(section, camera, width, height, 1.F);
+            proxy.transform = section.transform;
+            proxy.bounds = turn_bounds(section.bounds, camera, turn_radians);
+            double const scale = mesh_projected_error(proxy, camera, width, height, 1.F, turn_radians);
             bool const   known = index < previous.size() && previous[index].source == choice.source && previous[index].id == choice.id &&
                                  previous[index].primitive == choice.primitive;
             for (unsigned level = 1; std::isfinite(scale) && level < levels.size(); ++level) {

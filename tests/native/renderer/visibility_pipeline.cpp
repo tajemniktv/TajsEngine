@@ -92,17 +92,28 @@ void verify_packed_geometry() {
     auto                               mesh = sloped_sheet();
     std::array const                   sources{mesh, mesh};
     renderer::PackedVisibilityGeometry atlas(sources);
-    require(atlas.bytes().size() == 24U + mesh->vertices.size() * sizeof(assets::MeshVertex) + mesh->indices.size() * 4U,
+    auto const                         packed = atlas.bytes();
+    require(packed.size() == 24U + mesh->vertices.size() * sizeof(assets::MeshVertex) + mesh->indices.size() * 4U,
             "Shared visibility geometry must retain one native vertex/index stream per source mesh.");
     std::array<std::uint32_t, 6U> header{};
-    std::memcpy(header.data(), atlas.bytes().data() + atlas.offset(*mesh), sizeof(header));
+    std::memcpy(header.data(), packed.data() + atlas.offset(*mesh), sizeof(header));
     require(header[2] == 2U && header[3] == sizeof(assets::MeshVertex),
             "Visibility geometry metadata must preserve primitive count/stride.");
     require(header[4] == header[0] && header[5] == sizeof(assets::MeshVertex),
             "Static visibility history must alias current positions with their native vertex stride.");
-    require(std::memcmp(atlas.bytes().data() + header[0], mesh->vertices.data(), mesh->vertices.size() * sizeof(assets::MeshVertex)) == 0 &&
-                std::memcmp(atlas.bytes().data() + header[1], mesh->indices.data(), mesh->indices.size() * 4U) == 0,
+    require(std::memcmp(packed.data() + header[0], mesh->vertices.data(), mesh->vertices.size() * sizeof(assets::MeshVertex)) == 0 &&
+                std::memcmp(packed.data() + header[1], mesh->indices.data(), mesh->indices.size() * 4U) == 0,
             "Packed geometry must preserve primitive order, UV seams, vertex colors, and tangent frames exactly.");
+    auto                               second = sloped_sheet();
+    std::array const                   repeated{mesh, second, mesh};
+    renderer::PackedVisibilityGeometry pair(repeated);
+    auto const                         bytes = pair.bytes();
+    ASSERT_EQ(bytes.size(), pair.size());
+    ASSERT_EQ(pair.headers().size(), 2U * sizeof(header));
+    ASSERT_EQ(pair.offset(*second), sizeof(header));
+    std::memcpy(header.data(), pair.headers().data() + pair.offset(*second), sizeof(header));
+    ASSERT_EQ(header[0], pair.headers().size() + packed.size() - sizeof(header));
+    ASSERT_EQ(header[1] + second->indices.size() * 4U, bytes.size());
 }
 
 void compare_ids(renderer::Renderer& direct, renderer::Renderer& tested) {

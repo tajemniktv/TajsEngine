@@ -385,13 +385,36 @@ TEST(EditorInputDesktop, TimingHudUsesVisibleRowsEvenWithoutNewFrames) {
     completed->gpu.frequency = 1'000;
     completed->gpu.ticks.resize(renderer::stages.size() + 1, 4);
     completed->gpu.ticks.front() = 0;
-    workspace.set_frame_interval(1.0 / 60.0);
+    completed->viewport_seconds = 1.0 / 60.0;
     workspace.set_completed_frame(completed);
     ASSERT_NE(find("viewport.metrics"), nullptr);
     EXPECT_EQ(find("viewport.metrics")->bounds.height, 43.F);
     ASSERT_NE(find("viewport.timing"), nullptr);
     ASSERT_NE(find("viewport.gpu_timing"), nullptr);
     EXPECT_EQ(find("viewport.timing")->label, L"FPS 60  ·  16.67 ms");
+    EXPECT_EQ(find("viewport.gpu_timing")->label, L"Scene GPU 4.00 ms");
+
+    // A transient gap in the timing stream must not shift the readouts.
+    // The following readout must stay in the same row while timings recover.
+    auto warmup = std::make_shared<renderer::CompletedRenderFrame>(*completed);
+    warmup->record_begin_ns = 16'000'000;
+    ++warmup->render_settings_identity;
+    warmup->viewport_seconds = 0;
+    warmup->gpu.status = tajs::diagnostics::Status::Pending;
+    workspace.set_completed_frame(warmup);
+    EXPECT_EQ(find("viewport.timing")->label, L"FPS 60  ·  16.67 ms");
+    EXPECT_EQ(find("viewport.gpu_timing")->label, L"Scene GPU 4.00 ms");
+    auto missing = std::make_shared<renderer::CompletedRenderFrame>(*warmup);
+    missing->record_begin_ns = 250'000'000;
+    workspace.set_completed_frame(missing);
+    EXPECT_EQ(find("viewport.timing")->label, L"FPS —");
+    EXPECT_EQ(find("viewport.gpu_timing")->label, L"Scene GPU —");
+    EXPECT_EQ(find("viewport.metrics")->bounds.height, 43.F);
+    auto recovered = std::make_shared<renderer::CompletedRenderFrame>(*completed);
+    recovered->record_begin_ns = 260'000'000;
+    recovered->viewport_seconds = 1.0 / 30.0;
+    workspace.set_completed_frame(recovered);
+    EXPECT_EQ(find("viewport.timing")->label, L"FPS 30  ·  33.33 ms");
     EXPECT_EQ(find("viewport.gpu_timing")->label, L"Scene GPU 4.00 ms");
 
     auto apply_diagnostics = [&] {
@@ -420,7 +443,7 @@ TEST(EditorInputDesktop, TimingHudUsesVisibleRowsEvenWithoutNewFrames) {
     ASSERT_NE(find("viewport.metrics"), nullptr);
     EXPECT_EQ(find("viewport.metrics")->bounds.height, 26.F);
     EXPECT_EQ(find("viewport.gpu_timing"), nullptr);
-    workspace.set_frame_interval(0.0);
+    workspace.set_completed_frame(nullptr);
     EXPECT_EQ(find("viewport.metrics"), nullptr);
 }
 

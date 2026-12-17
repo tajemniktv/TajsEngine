@@ -36,18 +36,32 @@ struct MeshLodSelection {
     std::vector<MeshChoice>          choices;
     MeshLodStatus                    status;
     std::vector<MeshPageUploadRange> uploads;
+    bool                             retry_admission = false;
 };
 
 bool needs_mesh_lods(FrameOptions const& options);
 bool mesh_lod_candidate(scene::EvaluatedStaticMeshSection const& section);
 void apply_mesh_lods(scene::RenderWorldSnapshot& world, std::span<MeshChoice const> choices);
 
+// An interactive selection covers a bounded turn about a fixed eye. The
+// owning renderer discards it on publication or a change to selection inputs.
+struct MeshLodWindow {
+    static constexpr float turn_radians = .125F;
+    scene::Camera          camera;
+    unsigned               width, height;
+    float                  error_pixels;
+    unsigned               budget_kib;
+    bool                   clusters;
+
+    bool covers(scene::Camera const& next, unsigned w, unsigned h, FrameOptions const& options) const;
+};
+
 class MeshLodCache {
 public:
     MeshLodCache() = default;
     explicit MeshLodCache(RenderResources* resources) : resources_(resources) {}
     MeshLodSelection select(scene::RenderWorldSnapshot const& world, scene::Camera const& camera, unsigned width, unsigned height,
-                            FrameOptions const& options, std::span<MeshChoice const> previous = {});
+                            FrameOptions const& options, std::span<MeshChoice const> previous = {}, float turn_radians = 0.F);
 
 private:
     struct Entry {

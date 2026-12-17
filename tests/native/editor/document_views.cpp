@@ -6,6 +6,7 @@
 #include "engine/renderer/geometry/render_resources.h"
 #include "editor/document_views.h"
 #include "editor/level_viewport.h"
+#include "editor/viewport_camera.h"
 #include "editor/diagnostics/diagnostics.h"
 #include "editor/diagnostics/retained_history.h"
 #include "editor/diagnostics/shader_stats.h"
@@ -193,6 +194,36 @@ TEST(EditorViewportGpu, SteadyFramesOverlapButResizeAndPublicationWait) {
     EXPECT_TRUE(viewport.plan(device, extent, false).render);
 }
 
+TEST(EditorDocumentViews, FreeCameraSurvivesReopeningWithoutChangingProjection) {
+    using namespace tajs;
+    test::TestDirectory               temp;
+    auto const                        project = assets::new_asset_id();
+    auto const                        level = assets::new_asset_id();
+    editor::ViewportCameraStore const store{temp.path(), project};
+    scene::Camera                     camera{.position = {-4, 8, 2}, .yaw = .3F, .pitch = -.25F};
+    EXPECT_FALSE(store.restore(level, camera));
+    store.save(level, camera);
+    camera.position.x = 5;
+    store.save(level, camera);
+    scene::Camera                     restored{.far_distance_m = 1720.F};
+    editor::ViewportCameraStore const reopened{temp.path(), project};
+    EXPECT_FALSE(reopened.restore(assets::new_asset_id(), restored));
+    editor::ViewportCameraStore const other{temp.path(), assets::new_asset_id()};
+    EXPECT_FALSE(other.restore(level, restored));
+    ASSERT_TRUE(reopened.restore(level, restored));
+    EXPECT_EQ(restored.position.x, 5);
+    EXPECT_EQ(restored.position.y, 8);
+    EXPECT_EQ(restored.position.z, 2);
+    EXPECT_EQ(restored.yaw, .3F);
+    EXPECT_EQ(restored.pitch, -.25F);
+    EXPECT_EQ(restored.far_distance_m, 1720.F);
+    std::ofstream(std::filesystem::path(temp.path()) / "viewport-cameras" / assets::asset_id_string(project) /
+                  (assets::asset_id_string(level) + ".json"))
+        << "[1,2,3,4,5]";
+    EXPECT_FALSE(reopened.restore(level, restored));
+    EXPECT_EQ(restored.position.x, 5);
+}
+
 TEST(EditorDocumentViews, SettingsRetainUnrelatedPublications) {
     using namespace tajs;
     auto const                     document = scene::create_default_scene();
@@ -259,6 +290,14 @@ TEST(EditorDocumentViews, CompletedViewportCadence) {
     next.record_begin_ns = 30000000;
     next.measure_cadence(first);
     EXPECT_DOUBLE_EQ(next.viewport_seconds, 0.02);
+    ++next.render_settings_identity;
+    next.plan.effective.gpu_shadow_culling = !first.plan.effective.gpu_shadow_culling;
+    next.measure_cadence(first);
+    EXPECT_DOUBLE_EQ(next.viewport_seconds, 0.02);
+    next.plan.requested.output = renderer::Output::PathReference;
+    next.measure_cadence(first);
+    EXPECT_EQ(next.viewport_seconds, 0.);
+    next.plan.requested.output = first.plan.requested.output;
     first.status = diagnostics::Status::Canceled;
     next.measure_cadence(first);
     EXPECT_EQ(next.viewport_seconds, 0.);

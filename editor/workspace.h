@@ -133,7 +133,6 @@ public:
     void set_pipeline_status(std::wstring detail, bool failed);
     void set_unsaved_actions(std::size_t count);
     void set_system_load(platform::SystemLoad value);
-    void set_frame_interval(double seconds);
     void set_quality_preview(std::optional<renderer::FrameAvailability> const& availability);
     void set_completed_frame(std::shared_ptr<renderer::CompletedRenderFrame const> frame);
     void bind_diagnostics(std::shared_ptr<DiagnosticsView> view);

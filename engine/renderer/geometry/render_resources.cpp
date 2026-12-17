@@ -350,14 +350,50 @@ RenderResources::visibility_geometry(ID3D12GraphicsCommandList&                 
         }
     }
     auto atlas = std::make_shared<PackedVisibilityGeometry const>(meshes);
-    auto buffer = graphics::create_buffer(device_.native(), atlas->bytes().size(), D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON,
+    auto buffer = graphics::create_buffer(device_.native(), atlas->size(), D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON,
                                           L"Shared visibility geometry", graphics::MemorySubsystem::Visibility);
-    // A dedicated staging allocation is safe even when several views prepare new
-    // atlases in one command list. The general staging arena is submission-scoped.
-    auto            staging = device_.upload(atlas->bytes());
-    ID3D12Resource* resources[]{buffer.Get(), staging.Get()};
+    // Raster geometry is already resident. Keep the packed shader layout
+    // without staging the entire scene again when a single detail page changes.
+    auto staging = device_.upload(atlas->headers());
+    struct Copy {
+        ID3D12Resource* resource;
+        UINT64          offset, size;
+    };
+    std::vector<Copy>                                          copies;
+    std::unordered_map<ID3D12Resource*, D3D12_RESOURCE_STATES> states;
+    auto const append = [&](ID3D12Resource* source, UINT64 address, UINT64 bytes, D3D12_RESOURCE_STATES state) {
+        states[source] |= state;
+        copies.push_back({source, address - source->GetGPUVirtualAddress(), bytes});
+    };
+    for (auto const& source : atlas->sources()) {
+        auto const mesh = find_mesh(*source);
+        if (!mesh)
+            throw std::logic_error("Visibility requires published geometry.");
+        append(mesh->vertices.Get(), mesh->vertex_view.BufferLocation + static_cast<UINT64>(mesh->base_vertex) * sizeof(assets::MeshVertex),
+               source->vertices.size() * sizeof(assets::MeshVertex), D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER);
+        append(mesh->indices.Get(), mesh->index_view.BufferLocation + static_cast<UINT64>(mesh->first_index) * sizeof(unsigned),
+               source->indices.size() * sizeof(unsigned), D3D12_RESOURCE_STATE_INDEX_BUFFER);
+        if (source->deformation_active && source->previous_pose_valid) {
+            append(mesh->previous_vertices.Get(), mesh->previous_vertex_view.BufferLocation,
+                   source->previous_positions.size() * sizeof(DirectX::XMFLOAT3), D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER);
+        }
+    }
+    // A detail page binds both streams from one buffer. Pooled meshes share
+    // individual streams. Transition and retain each allocation exactly once.
+    std::vector<ID3D12Resource*> resources{buffer.Get(), staging.Get()};
+    for (auto const& [resource, state] : states)
+        resources.push_back(resource);
     device_.retain_upload_targets(resources);
-    list.CopyBufferRegion(buffer.Get(), 0U, staging.Get(), 0U, atlas->bytes().size());
+    for (auto const& [resource, state] : states)
+        graphics::Device::transition(list, *resource, state, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    UINT64 cursor = atlas->headers().size();
+    list.CopyBufferRegion(buffer.Get(), 0U, staging.Get(), 0U, cursor);
+    for (auto const& copy : copies) {
+        list.CopyBufferRegion(buffer.Get(), cursor, copy.resource, copy.offset, copy.size);
+        cursor += copy.size;
+    }
+    for (auto const& [resource, state] : states)
+        graphics::Device::transition(list, *resource, D3D12_RESOURCE_STATE_COPY_SOURCE, state);
     graphics::Device::transition(list, *buffer.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
     auto resident =
         std::make_shared<RenderVisibilityGeometry const>(RenderVisibilityGeometry{.atlas = std::move(atlas), .buffer = std::move(buffer)});

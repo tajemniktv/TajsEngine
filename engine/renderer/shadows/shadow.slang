@@ -11,20 +11,20 @@ cbuffer ShadowFilter : register(b1)
     float filter_scale;
 };
 
-Surface ShadowVertex(Vertex input)
+Coverage ShadowVertex(Vertex input)
 {
     Surface surface = instance_surface(input, false);
     surface.position = mul(float4(surface.world, 1.0), light_view_projection);
-    return surface;
+    return surface_coverage(surface);
 }
 
-void ShadowCoverage(Surface input, bool front_face : SV_IsFrontFace)
+void ShadowCoverage(Coverage input, bool front_face : SV_IsFrontFace)
 {
     require_coverage(input, front_face);
-    if (material_is_blended(surface_layers(input)))
+    if (coverage_blended(input))
     {
-        const float opacity = saturate(input.color_opacity.w * sample_alpha(input.textures.x,
-                texture_uv(input.textures.x, input.uv)));
+        const float opacity = saturate(input.opacity * sample_alpha(input.texture_index,
+                texture_uv(input.texture_index, input.uv)));
         const uint2 pixel = uint2(input.position.xy);
         // Stable stochastic coverage lets a filtered shadow preserve fractional opacity.
         if (opacity <= coverage_sample(pixel.x ^ coverage_hash(pixel.y)))

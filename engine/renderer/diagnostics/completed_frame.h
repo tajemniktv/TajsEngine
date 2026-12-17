@@ -98,13 +98,15 @@ struct CompletedRenderFrame {
 
     // Smoothed start-to-start interval of successful recordings from this
     // renderer. A host changes epoch across a pause in viewport rendering.
+    // Effective settings can alternate as shadow and history products become
+    // reusable. They identify profiler workloads, not breaks in the frame stream.
     double viewport_seconds = 0;
     void measure_cadence(CompletedRenderFrame const& previous) {
         viewport_seconds = 0;
         if (status != diagnostics::Status::Valid || previous.status != diagnostics::Status::Valid || renderer_id != previous.renderer_id ||
             frame_id <= previous.frame_id || context.view_id != previous.context.view_id || context.host_id != previous.context.host_id ||
             context.project_generation != previous.context.project_generation || context.cadence_epoch != previous.context.cadence_epoch ||
-            render_settings_identity != previous.render_settings_identity || record_begin_ns <= previous.record_begin_ns ||
+            plan.requested.output != previous.plan.requested.output || record_begin_ns <= previous.record_begin_ns ||
             cpu_clock_domain != previous.cpu_clock_domain)
             return;
         auto const interval = static_cast<double>(record_begin_ns - previous.record_begin_ns) * 1e-9;

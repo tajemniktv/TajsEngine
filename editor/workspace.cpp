@@ -1964,6 +1964,8 @@ void Workspace::set_view(std::wstring scene_name, std::wstring project_name, boo
     auto&      s = *state_;
     bool const update_title = s.scene_name != scene_name || s.dirty != dirty;
     if (frame.output != s.frame.output) {
+        s.completed_frame.reset();
+        s.timing.clear();
         s.gpu_timing.clear();
         s.sample_progress.clear();
         s.fallback.clear();
@@ -2048,19 +2050,6 @@ void Workspace::set_system_load(platform::SystemLoad value) {
     s.request(false);
 }
 
-void Workspace::set_frame_interval(double seconds) {
-    auto& s = *state_;
-    auto  rate = seconds > 0.0 ? std::format(L"FPS {:.0f}  ·  {:.2f} ms", 1.0 / seconds, seconds * 1000.0) : std::wstring{};
-    if (rate != s.timing) {
-        bool const rows_changed = rate.empty() != s.timing.empty();
-        s.timing = std::move(rate);
-        if (auto* readout = s.tree.find("viewport.timing")) {
-            readout->label = s.timing;
-        }
-        s.request(rows_changed);
-    }
-}
-
 void Workspace::set_quality_preview(std::optional<renderer::FrameAvailability> const& published) {
     auto& s = *state_;
     // A cached result belongs to a particular recorded view. Previewing a
@@ -2087,11 +2076,31 @@ void Workspace::set_completed_frame(std::shared_ptr<renderer::CompletedRenderFra
     if (s.completed_frame == completed) {
         return;
     }
+    // Keep the text stable between refreshes, including during path phase
+    // changes. The diagnostics recorder still receives every raw completion.
+    auto const&             prior = s.completed_frame;
+    constexpr std::uint64_t refresh_ns = 200'000'000;
+    bool const continuous = prior && completed && prior->renderer_id == completed->renderer_id &&
+                            prior->context.view_id == completed->context.view_id && prior->context.host_id == completed->context.host_id &&
+                            prior->context.project_generation == completed->context.project_generation &&
+                            prior->context.cadence_epoch == completed->context.cadence_epoch &&
+                            prior->cpu_clock_domain == completed->cpu_clock_domain && completed->record_begin_ns > prior->record_begin_ns &&
+                            prior->plan.effective.output == completed->plan.effective.output && prior->status == completed->status &&
+                            prior->plan.available() == completed->plan.available();
+    if (continuous && completed->record_begin_ns - prior->record_begin_ns < refresh_ns &&
+        prior->plan.integrates_paths() == completed->plan.integrates_paths() &&
+        (!completed->plan.integrates_paths() || completed->path_samples_total < renderer::path_sample_limit(completed->plan.effective)) &&
+        (prior->viewport_seconds || !completed->viewport_seconds) && (prior->scene_gpu_ms() || !completed->scene_gpu_ms())) {
+        return;
+    }
     s.completed_frame = std::move(completed);
+    std::wstring timing;
     std::wstring gpu_timing;
     std::wstring sample_progress;
     std::wstring fallback;
     if (s.completed_frame) {
+        double const seconds = s.completed_frame->viewport_seconds;
+        timing = seconds > 0.0 ? std::format(L"FPS {:.0f}  ·  {:.2f} ms", 1.0 / seconds, seconds * 1000.0) : L"FPS —";
         auto const& plan = s.completed_frame->plan;
         if (plan.available() && plan.integrates_paths()) {
             sample_progress = std::format(L"{} spp", s.completed_frame->path_samples_total);
@@ -2102,6 +2111,8 @@ void Workspace::set_completed_frame(std::shared_ptr<renderer::CompletedRenderFra
         if (plan.available()) {
             if (auto const ms = s.completed_frame->scene_gpu_ms()) {
                 gpu_timing = std::format(L"Scene GPU {:.2f} ms", *ms);
+            } else {
+                gpu_timing = L"Scene GPU —";
             }
         }
         for (auto const reason : plan.fallback_reasons()) {
@@ -2115,8 +2126,12 @@ void Workspace::set_completed_frame(std::shared_ptr<renderer::CompletedRenderFra
             }
         }
     }
-    if (gpu_timing != s.gpu_timing || sample_progress != s.sample_progress || fallback != s.fallback) {
-        bool const rows_changed = gpu_timing.empty() != s.gpu_timing.empty();
+    if (timing != s.timing || gpu_timing != s.gpu_timing || sample_progress != s.sample_progress || fallback != s.fallback) {
+        bool const rows_changed = timing.empty() != s.timing.empty() || gpu_timing.empty() != s.gpu_timing.empty();
+        s.timing = std::move(timing);
+        if (auto* readout = s.tree.find("viewport.timing")) {
+            readout->label = s.timing;
+        }
         s.gpu_timing = std::move(gpu_timing);
         s.sample_progress = std::move(sample_progress);
         s.fallback = std::move(fallback);

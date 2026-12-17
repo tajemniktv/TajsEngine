@@ -33,6 +33,10 @@ using DirectionalCascadePlan = std::array<DirectionalCascade, directional_cascad
 DirectionalCascadePlan plan_directional_cascades(scene::Camera const& camera, float aspect, scene::Bounds const& bounds,
                                                  DirectX::XMFLOAT3 direction);
 
+// Only valid, unchanged caster and light publications may supply cached maps.
+bool retain_directional_coverage(DirectionalCascadePlan& next, unsigned index, DirectionalCascade const& cached,
+                                 scene::Camera const& camera, float aspect);
+
 inline constexpr unsigned directional_page_extent = 512;
 inline constexpr unsigned directional_page_count = 4;
 

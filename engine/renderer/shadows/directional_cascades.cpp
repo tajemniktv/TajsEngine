@@ -114,6 +114,38 @@ DirectionalCascadePlan plan_directional_cascades(scene::Camera const& camera, fl
     return result;
 }
 
+bool retain_directional_coverage(DirectionalCascadePlan& next, unsigned index, DirectionalCascade const& cached,
+                                 scene::Camera const& camera, float aspect) {
+    auto& slice = next.at(index);
+    if (slice.distances.z != cached.distances.z)
+        return false;
+    // Test the actual receiver frustum, including the preceding blend region,
+    // against the old orthographic map. A convex slice is covered iff all
+    // eight corners fit. Reserve the existing filter guard on every side.
+    auto const      near_z = slice.distances.x;
+    auto const      begin = index ? near_z - (near_z - next[index - 1].distances.x) * .1F : near_z;
+    auto const      transform = XMMatrixInverse(nullptr, camera.view()) * XMLoadFloat4x4(&cached.view_projection);
+    auto const      projection = camera.projection(aspect);
+    auto const      x_scale = std::abs(XMVectorGetX(projection.r[0]));
+    auto const      y_scale = std::abs(XMVectorGetY(projection.r[1]));
+    constexpr float limit = 1.F - 8.F / directional_cascade_extent;
+    for (float z : {begin, slice.distances.y}) {
+        auto const w = camera.projection_kind == scene::CameraProjection::Perspective ? z : 1.F;
+        for (float x : {-w, w}) {
+            for (float y : {-w, w}) {
+                XMFLOAT3 p{};
+                XMStoreFloat3(&p, XMVector3TransformCoord(XMVectorSet(x / x_scale, y / y_scale, z, 1.F), transform));
+                if (!(std::abs(p.x) <= limit && std::abs(p.y) <= limit && p.z >= 0.F && p.z <= 1.F))
+                    return false;
+            }
+        }
+    }
+    // Camera direction and split distances are current even on a cache hit.
+    slice.view_projection = cached.view_projection;
+    slice.distances.w = cached.distances.w;
+    return true;
+}
+
 void DirectionalPages::invalidate(std::span<scene::Bounds const> casters) {
     for (auto& page : cached_) {
         if (casters.empty() || (page.view.w > 0 && std::ranges::any_of(casters, [&](auto const& box) {
@@ -297,7 +329,8 @@ void DirectionalCascades::prepare(scene::Camera const& camera, float aspect, sce
     auto next = plan_directional_cascades(camera, aspect, bounds, direction);
     allocate(detail);
     for (unsigned index = 0; index < next.size(); ++index) {
-        if (std::memcmp(&next[index].view_projection, &plan_[index].view_projection, sizeof(XMFLOAT4X4)) != 0) {
+        if (valid_[index] && std::memcmp(&next[index].view_projection, &plan_[index].view_projection, sizeof(XMFLOAT4X4)) != 0 &&
+            !retain_directional_coverage(next, index, plan_[index], camera, aspect)) {
             valid_[index] = false;
         }
     }

@@ -1346,6 +1346,23 @@ TEST(RendererLightVisibilityHardware, LocalShadowPageCache) {
     std::ranges::reverse(world.lights);
     compare();
     EXPECT_EQ(paged.local_shadow_pages().updated_pages, resident);
+    // More than 64 old/new footprints exhaust the bounded world journal.
+    // The local atlas can still reject unrelated faces and match a full redraw.
+    auto const first = world.sections.size();
+    for (unsigned i = 0; i < 40; ++i) {
+        auto caster = world.sections.back();
+        caster.id = 1000U + i;
+        test::set_translation(caster, {-1.F + .04F * i, .65F, 1.F});
+        world.sections.push_back(std::move(caster));
+    }
+    compare();
+    for (unsigned i = 0; i < 40; ++i)
+        test::set_translation(world.sections[first + i], {-.8F + .04F * i, .65F, 1.F});
+    compare();
+    EXPECT_GT(paged.local_shadow_pages().updated_pages, 0U);
+    EXPECT_LT(paged.local_shadow_pages().updated_pages, resident);
+    EXPECT_LE(paged.local_shadow_pages().draw_regions, slices);
+    world.sections.resize(first);
     world.sections.pop_back();
     compare();
 }
