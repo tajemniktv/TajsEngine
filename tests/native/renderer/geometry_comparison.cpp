@@ -240,8 +240,13 @@ TEST(RendererGeometryComparisonGpu, ResidentHierarchyMatchesCpuCuts) {
     for (unsigned trial = 0; trial < 4; ++trial) {
         auto const tolerance = trial == 1 ? 1.F : 0.F;
         resident.front() = trial == 2 ? 0 : 1;
-        row.mesh_clusters = std::make_shared<assets::ClusteredMesh>(renderer::resident_geometry(geometry, focal, tolerance, resident));
-        row.mesh = geometry.mesh;
+        auto publication = renderer::resident_geometry(geometry, focal, tolerance, resident);
+        row.mesh_clusters = std::make_shared<assets::ClusteredMesh>(std::move(publication.draws));
+        row.mesh = row.mesh_clusters->mesh;
+        if (trial == 2) {
+            ASSERT_LT(row.mesh->indices.size(), geometry.mesh->indices.size());
+            ASSERT_LT(row.mesh->vertices.size(), geometry.mesh->vertices.size());
+        }
         test::publish(gpu, world, false);
         for (float distance : {24.F, 80.F, 200.F}) {
             world.camera.position.z = -distance;
@@ -255,14 +260,14 @@ TEST(RendererGeometryComparisonGpu, ResidentHierarchyMatchesCpuCuts) {
             }
             std::vector<unsigned> expected(geometry.groups.size());
             auto                  mesh = std::make_shared<assets::MeshAsset>();
-            mesh->vertices = row.mesh->vertices;
+            mesh->vertices = geometry.mesh->vertices;
             mesh->min = row.mesh->min;
             mesh->max = row.mesh->max;
             mesh->texcoord_mask = 1;
             for (auto i : cut) {
                 expected[i] = 1;
                 auto const& group = geometry.groups[i];
-                auto        indices = std::span(row.mesh->indices).subspan(group.first_index, group.index_count);
+                auto        indices = std::span(geometry.mesh->indices).subspan(group.first_index, group.index_count);
                 mesh->indices.insert(mesh->indices.end(), indices.begin(), indices.end());
             }
             auto control = world;
@@ -274,7 +279,10 @@ TEST(RendererGeometryComparisonGpu, ResidentHierarchyMatchesCpuCuts) {
                 options.wave_culling = wave;
                 gpu.draw(world.camera, options);
                 ASSERT_TRUE(gpu.frame_plan().effective.visibility_buffer());
-                ASSERT_EQ(gpu.capture_culling_counts(), expected);
+                std::vector<unsigned> mapped;
+                for (auto id : publication.cooked_groups)
+                    mapped.push_back(expected[id]);
+                ASSERT_EQ(gpu.capture_culling_counts(), mapped);
                 EXPECT_EQ(gpu.capture_surface_ids().pixels, reference.capture_surface_ids().pixels);
                 EXPECT_EQ(gpu.capture_linear().pixels, reference.capture_linear().pixels);
             }
@@ -303,6 +311,19 @@ TEST(RendererGeometryComparisonGpu, ResidentHierarchyMatchesCpuCuts) {
                       << " triangles=" << mesh->indices.size() / 3 << '\n';
         }
     }
+    // Exhaust the indirect row budget with instances outside the frustum.
+    // The remaining visible instance must render the leaf prefix exactly once.
+    auto const original = world.sections.front();
+    for (unsigned i = 0; i < 320; ++i) {
+        auto& copy = world.sections.emplace_back(original);
+        copy.id = 1000 + i;
+        test::set_translation(copy, {1000.F + float(i), 0, 0});
+    }
+    test::publish(gpu, world, false);
+    gpu.draw(world.camera, options);
+    ASSERT_EQ(gpu.capture_culling_counts(), std::vector<unsigned>{1U});
+    EXPECT_EQ(gpu.capture_surface_ids().pixels, reference.capture_surface_ids().pixels);
+    EXPECT_EQ(gpu.capture_linear().pixels, reference.capture_linear().pixels);
     device.wait_idle();
 }
 

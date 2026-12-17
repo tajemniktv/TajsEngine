@@ -224,7 +224,7 @@ bool refines(Command cmd, uint instance)
 
 bool selected_group(Command cmd, uint instance)
 {
-    if (cmd.refine_below_w < 0.0 || refines(cmd, instance))
+    if (refines(cmd, instance))
         return false;
     if (cmd.parent == 0xffffffffu)
         return true;

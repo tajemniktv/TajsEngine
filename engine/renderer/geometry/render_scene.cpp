@@ -70,6 +70,17 @@ std::uint32_t sidedness(SceneInstance const& instance) {
     return instance.authored_outward_normals ? 2U : (instance.material.double_sided ? 1U : 0U);
 }
 
+// The prefix before the first replacement contains one complete surface,
+// including any coarse terminals forced by missing fine data.
+unsigned terminal_indices(assets::ClusteredMesh const* mesh, unsigned full_count) {
+    if (mesh) {
+        for (auto const& group : mesh->clusters)
+            if (group.parent != ~0U)
+                full_count = std::min(full_count, mesh->clusters.at(group.parent).first_index);
+    }
+    return full_count;
+}
+
 void visibility_commands(std::span<SceneInstance const> sections, std::span<CullingBatch> batches, std::vector<CullingBounds>& bounds,
                          std::vector<CullingCommand>& commands) {
     // Reserve room for one full-mesh draw per remaining batch. If a heavily
@@ -85,8 +96,9 @@ void visibility_commands(std::span<SceneInstance const> sections, std::span<Cull
         auto const& clustered = rows.front().mesh_clusters;
         auto const  count = clustered ? clustered->clusters.size() : 0U;
         if (count < 2 || count - 1 > extra_rows / batch.count) {
-            if (count && std::ranges::any_of(clustered->clusters, [](auto const& c) { return c.parent != ~0U; }))
-                throw std::length_error("Resident hierarchy exceeds indirect capacity. Publish the source mesh instead.");
+            // The terminal prefix is a complete cut even when the per-view
+            // command budget cannot admit every replacement candidate.
+            batch.index_count = terminal_indices(clustered.get(), batch.index_count);
             commands.push_back({static_cast<unsigned>(bounds.size()), batch.count, batch.index_count, batch.first, 0U});
             for (auto const& row : rows) {
                 bounds.push_back({row.bounds.min, row.bounds.max, row.casts_shadows ? 1U : 0U});
@@ -1121,16 +1133,12 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     if (batches_changed) {
         culling_publication =
             culling_.prepare(culling_bounds, batches, std::move(commands), sections.size(), generated ? generated->bounds.Get() : nullptr);
-        // Compute direct fallback ranges once after building the full indirect
-        // layout. All exact leaves precede the first parent in a cooked mesh.
+        // Direct and shadow fallbacks use only terminal groups.
+        // Residency may make a coarse group terminal.
         // Shadow batches must inherit the same exact range.
-        for (auto& batch : batches) {
-            if (auto const& clustered = sections[batch.first].mesh_clusters; clustered) {
-                for (auto const& group : clustered->clusters)
-                    if (group.parent != ~0U)
-                        batch.index_count = std::min(batch.index_count, clustered->clusters.at(group.parent).first_index);
-            }
-        }
+        for (auto& batch : batches)
+            if (batch.command_count > 1)
+                batch.index_count = terminal_indices(sections[batch.first].mesh_clusters.get(), batch.index_count);
         shadow_batches = caster_batches(batches, sections);
     }
     std::optional<decltype(previous_surfaces_)> still_present;
