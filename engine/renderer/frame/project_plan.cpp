@@ -91,7 +91,7 @@ std::string ProjectRenderPlan::inactive_reason(std::string_view key) const {
                              key == "mesh_cluster_culling"))
                 return "Requires hardware rasterization.";
             if (key == "gpu_occlusion_culling" && !final.consumes_occlusion_results())
-                return "Visibility-buffer triangles resolve directly. Only additional raster draws need occlusion culling.";
+                return "Two-pass visibility culling requires frustum culling and composable lighting.";
             if (!camera_culling && key == "mesh_cluster_culling")
                 return "Enable camera frustum or occlusion culling.";
             break;

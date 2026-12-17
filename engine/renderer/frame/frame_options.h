@@ -11,7 +11,9 @@
 #include <string>
 
 namespace tajs::renderer {
-enum class FrameExecution { Wait, Queued };
+// Wait completes a full path batch. WaitSingle measures exactly one
+// viewport update, even if sampling spans multiple submissions.
+enum class FrameExecution { Wait, Queued, WaitSingle };
 // Native experiment. Only the diagnostic variant snapshots the first command list.
 enum class DepthPrediction { Off, Enabled, Measure };
 

@@ -1222,8 +1222,8 @@ one immutable GPU allocation and retire together.
 Unfunded sources stay exact. Camera motion can reuse this
 publication across positions while projection or source edits invalidate it.
 
-Interactive mesh selection can cover a range of camera rotations at one
-position. GPU detail also allows a bounded translation in all hosts. Bounds
+Interactive mesh selection covers bounded camera rotation and translation.
+GPU detail uses the same limits in all hosts. Bounds
 include both the farthest corner's angular displacement and the camera's
 travel radius. The GPU still selects funded groups for the current pose. This
 may request more detail within the same page budget. Changing the source,
@@ -1264,7 +1264,11 @@ Unsupported layouts and denied mappings use admitted replacement chains
 or retain the previous view. Texture batches use the copy queue with a
 direct fallback under slot pressure. Queue waits protect previous readers
 and shader publication without a CPU fence wait. The full encoded image and
-CPU mip chain still enter preparation. Coverage maps, normals, mixed
+CPU mip chain still enter preparation. Streaming views under local memory
+pressure pause promotions and retire at most one promoted chain per
+update, prioritizing smaller requested footprints for eviction. A separate
+resume threshold limits churn. The view reports unmet demand under pressure.
+Disabling streaming never authorizes implicit detail reduction. Coverage maps, normals, mixed
 interpretations, ray views, independent captures and a zero limit use
 full textures.
 
@@ -1568,7 +1572,13 @@ alongside exact coverage, triangle IDs and an unshadowed control when
 comparing with forward rasterization. Points and lines use a native
 depth-tested draw.
 Post-depth occlusion requires a consuming geometry pass, depth prediction
-or explicit measurement. Lighting evaluates the
+or explicit measurement. With composable visibility-buffer shading and
+frustum culling, the occlusion switch requests previous-depth prediction.
+The current pyramid retests every candidate before an ordered redraw.
+Transparent layers run after recovery. Graphics queue order protects the
+previous pyramid independently of diagnostic readback. Direct visibility
+streams reuse local geometry and upload a small address table. Only the
+packed atlas path requires admission for new local geometry storage. Lighting evaluates the
 material once outside the light loop. The planner specializes single-target
 opaque visibility lighting when every material uses the isotropic substrate.
 Scene publication flags additional lobes and optical interfaces. Those

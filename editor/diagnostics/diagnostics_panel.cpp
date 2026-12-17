@@ -968,6 +968,11 @@ void gpu_rows(Readouts& rows, DiagnosticsView const& state) {
     }
     auto const& mips = frame->workload.material_mips;
     if (mips.streamed || frame->plan.requested.material_mip_upload_kib) {
+        if (mips.memory_pressure)
+            row(rows, L"VRAM pressure",
+                mips.pressure_reduced ? std::format(L"Texture detail reduced on {} textures", mips.pressure_reduced)
+                                      : L"Finer mip uploads paused",
+                true);
         row(rows, L"Sparse texture residency",
             std::format(L"{} mapped tiles · {} suffix data reused", mips.mapped_tiles, bytes(mips.reused_bytes)));
         row(rows, L"Material mips",

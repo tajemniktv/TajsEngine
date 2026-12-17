@@ -41,7 +41,7 @@ bool needs_mesh_lods(FrameOptions const& options) {
 }
 
 bool MeshLodWindow::covers(scene::Camera const& next, unsigned w, unsigned h, FrameOptions const& options) const {
-    float const distance = gpu_geometry ? translation_m : 0.F;
+    float const distance = translation_m;
     // The sum of Euler deltas bounds the total rotation angle.
     return gpu_geometry == options.gpu_geometry && (!gpu_geometry || mapped_shadows == maps_shadows(options.technique)) && width == w &&
            height == h && needs_mesh_lods(options) && options.static_mesh_lod_error_pixels == error_pixels &&
@@ -311,8 +311,7 @@ MeshLodSelection MeshLodCache::select(scene::RenderWorldSnapshot const& world, s
         choice.source_caster = fixed_casters && section.casts_shadows && levels.size() > 1;
         if (levels.size() > 1 && !status.paging.fully_resident && options.static_mesh_lod_error_pixels > 0) {
             proxy.transform = section.transform;
-            proxy.bounds = turn_bounds(section.bounds, camera, turn_radians,
-                                       options.gpu_geometry && turn_radians > 0 ? MeshLodWindow::translation_m : 0.F);
+            proxy.bounds = turn_bounds(section.bounds, camera, turn_radians, turn_radians > 0 ? MeshLodWindow::translation_m : 0.F);
             double const scale = mesh_projected_error(proxy, camera, width, height, 1.F, turn_radians);
             bool const   known = index < previous.size() && previous[index].source == choice.source && previous[index].id == choice.id &&
                                  previous[index].primitive == choice.primitive;

@@ -49,6 +49,7 @@ struct RouteSample {
     std::uint64_t                                                                            frame_id;
     std::uint64_t                                                                            submission_id;
     std::uint64_t                                                                            settings_identity;
+    unsigned                                                                                 path_phase, path_phase_count;
     std::uint32_t                                                                            adapter_luid_low, adapter_luid_high;
     double                                                                                   draw_wait_ms;
     double                                                                                   cpu_record_ms;

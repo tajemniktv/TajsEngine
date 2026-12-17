@@ -12,6 +12,24 @@
 
 namespace tajs::renderer {
 namespace {
+// Pause promotion before transient replacement exhausts local memory.
+// Separate release and resume thresholds prevent immediate re-promotion.
+enum class MipPressure { Normal, Hold, Release };
+constexpr MipPressure mip_pressure(std::uint64_t budget, std::uint64_t usage, bool holding) {
+    if (!budget)
+        return MipPressure::Normal;
+    auto const reserve = std::min<std::uint64_t>(64ULL << 20, budget / 100);
+    auto const remaining = budget - std::min(budget, usage);
+    if (remaining <= reserve)
+        return MipPressure::Release;
+    return holding && remaining <= 2 * reserve ? MipPressure::Hold : MipPressure::Normal;
+}
+static_assert(mip_pressure(0, 100, true) == MipPressure::Normal);
+static_assert(mip_pressure(1000, 1001, false) == MipPressure::Release);
+static_assert(mip_pressure(1000, 985, true) == MipPressure::Hold);
+static_assert(mip_pressure(1000, 985, false) == MipPressure::Normal);
+static_assert(mip_pressure(1000, 970, true) == MipPressure::Normal);
+
 // Conservative raster estimate, not pixel feedback. Keep the *unclipped*
 // projected span for intersecting receivers so a crop at the edge does not
 // select a blurrier level. The shared texture key stores just the finest
@@ -57,7 +75,7 @@ unsigned requested_mip(MaterialMipStream const& stream, double pixels, assets::T
     return 0;
 }
 
-unsigned merge_demand(MaterialMipStream& stream, MaterialMipStats& stats) {
+unsigned merge_demand(MaterialMipStream& stream) {
     auto merged = stream.mip(*stream.coarse);
     std::erase_if(stream.demands, [&](auto const& link) {
         auto request = link.lock();
@@ -65,12 +83,11 @@ unsigned merge_demand(MaterialMipStream& stream, MaterialMipStats& stats) {
             merged = std::min(merged, *request);
         return !request;
     });
-    stats.shared += stream.demands.size() > 1U;
     return merged;
 }
 
-// One bounded promotion per view update. A 2D resource is immutable after
-// upload. No shader can observe an uninitialized finer level.
+// One bounded promotion per view update. Published mip levels stay
+// immutable. No shader can observe an uninitialized finer level.
 bool promote(graphics::Device& device, MaterialMipStream& stream, unsigned merged, std::uint64_t budget, MaterialMipStats& stats) {
     auto const& product = stream.product;
     auto const  first = stream.mip(*stream.resident);
@@ -162,13 +179,36 @@ bool MaterialTextures::update_mips(std::span<SceneInstance const> instances, sce
         }
     }
 
-    auto     candidate = current_.streams.end();
-    auto&    streams = current_.streams;
+    auto       candidate = current_.streams.end();
+    auto&      streams = current_.streams;
+    auto const budget = device_.video_memory_budget();
+    auto const pressure = budget ? mip_pressure(budget->budget_bytes, budget->usage_bytes, stats.memory_pressure) : MipPressure::Normal;
+    stats.memory_pressure = pressure != MipPressure::Normal;
+    stats.pressure_reduced = 0;
+    // Prefer a small projected footprint across all sharing views. Retire
+    // at most one promoted chain per update while the device is short.
+    MaterialMipStream* release = nullptr;
+    if (pressure == MipPressure::Release) {
+        unsigned smallest = UINT_MAX;
+        for (auto const& [slot, view] : streams) {
+            auto& stream = *view.stream;
+            if (stream.pending || stream.resident == stream.coarse)
+                continue;
+            auto const  mip = merge_demand(stream);
+            auto const& level = stream.product.mips[mip];
+            auto const  edge = std::max(level.width, level.height);
+            if (edge < smallest) {
+                smallest = edge;
+                release = &stream;
+            }
+        }
+    }
     unsigned desired = 0;
     for (auto it = streams.begin(); it != streams.end(); ++it) {
         auto const& [slot, view] = *it;
         auto&      stream = *view.stream;
-        auto const merged = merge_demand(stream, stats);
+        auto const merged = merge_demand(stream);
+        stats.shared += stream.demands.size() > 1U;
         stats.requested_mip = std::min(stats.requested_mip, *view.demand);
         stats.merged_mip = std::min(stats.merged_mip, merged);
         if (stream.pending && device_.submission_complete(stream.submission)) {
@@ -179,7 +219,7 @@ bool MaterialTextures::update_mips(std::span<SceneInstance const> instances, sce
                 stream.resident = std::move(stream.pending);
             }
         }
-        if (merged == stream.mip(*stream.coarse))
+        if (&stream == release || merged == stream.mip(*stream.coarse))
             stream.resident = stream.coarse;
         auto& current = current_.entries[slot];
         if (current != stream.resident) {
@@ -196,6 +236,7 @@ bool MaterialTextures::update_mips(std::span<SceneInstance const> instances, sce
         stats.mapped_tiles += current->texture.mapped_tiles;
         auto const resident = stream.mip(*current);
         stats.resident_mip = std::min(stats.resident_mip, resident);
+        stats.pressure_reduced += stats.memory_pressure && merged < resident;
         if (stream.pending) {
             ++stats.pending;
             stats.pending_bytes += pending_bytes(stream);
@@ -209,7 +250,7 @@ bool MaterialTextures::update_mips(std::span<SceneInstance const> instances, sce
             }
         }
     }
-    if (candidate != streams.end()) {
+    if (!stats.memory_pressure && candidate != streams.end()) {
         auto& stream = *candidate->second.stream;
         next_slot_ = candidate->first + 1U;
         if (promote(device_, stream, desired, static_cast<std::uint64_t>(budget_kib) * 1024U, stats)) {

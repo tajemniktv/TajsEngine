@@ -759,6 +759,13 @@ converged when the transfer budget limits a promotion.
 python tools/tajs.py benchmark motion --route verdant-trail --size 1920x1080 --frames 120 --warmups 16 --technique hard --interactive-publication --setting mip_streaming_enabled true --setting material_mip_upload_kib 4096
 ```
 
+Use `--route lab-chess --frames 60 --warmups 12` for the close-range
+chessboard sweep with terrain in the same scene.
+For interactive path transport use `--interactive-publication` and
+`--setting lighting_transport path`. Each pose measures one viewport
+update. The route reports its path phase and phase count. The endpoint
+finishes its first sample outside the timed interval for image readback.
+
 Add `--interactive-publication` to exercise viewport resource admission and
 background geometry cooking. The default uses deterministic capture publication.
 Compare `publication_ms` separately from draw times. The `geometry_cooking`

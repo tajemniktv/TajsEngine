@@ -170,8 +170,10 @@ std::array const schema{
                                      "Resolve visible triangles from stored IDs or shade them directly for comparison.", Group::Geometry),
     field<&Settings::gpu_frustum_culling>("gpu_frustum_culling", "GPU frustum culling", "Culls objects outside the camera frustum.",
                                           Group::Geometry),
-    field<&Settings::gpu_occlusion_culling>("gpu_occlusion_culling", "GPU occlusion culling",
-                                            "Rejects occluded camera draws against conservative current-frame depth.", Group::Geometry),
+    field<&Settings::gpu_occlusion_culling>(
+        "gpu_occlusion_culling", "GPU occlusion culling",
+        "Use previous depth to predict visible triangles and current depth to recover missed draws. Forward shading uses current depth.",
+        Group::Geometry),
     field<&Settings::wave_culling>("wave_culling", "Wave operations for culling",
                                    "Use wave operations to compact visible objects and clusters. Unsupported GPUs use scalar operations.",
                                    Group::Implementation),

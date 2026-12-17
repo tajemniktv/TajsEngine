@@ -820,12 +820,22 @@ void Renderer::prepare(Camera const& camera, FrameOptions const& requested) {
         auto& paging = mesh_selection_.status.paging;
         paging.uploads = paging.loads = paging.staging_bytes = 0;
     }
-    if (lod_source_ && (!mesh_window_ || mesh_selection_.retry_admission || mesh_cache_.cooks_ready())) {
+    // Terrain needs its own per-frame screen error check. A stationary
+    // terrain cut must not force a new static mesh selection or ray scene.
+    std::optional<TerrainLodSelection> terrain;
+    if (lod_source_ && mesh_window_ && terrain_lod_status_.chunks) {
+        terrain = select_terrain_lods(*lod_source_, camera, targets_.display_width_, targets_.display_height_,
+                                      requested.output == Output::PathReference);
+        terrain_lod_status_ = terrain->status;
+    }
+    if (lod_source_ && (!mesh_window_ || mesh_selection_.retry_admission || mesh_cache_.cooks_ready() ||
+                        (terrain && terrain->levels != terrain_levels_))) {
         auto const selection_begin = diagnostics::now();
         // Independent reference renders retain the authored geometry. Other
         // providers share one selected publication, including rays and shadows.
-        auto selection = select_terrain_lods(*lod_source_, camera, targets_.display_width_, targets_.display_height_,
-                                             requested.output == Output::PathReference);
+        auto selection = terrain ? std::move(*terrain)
+                                 : select_terrain_lods(*lod_source_, camera, targets_.display_width_, targets_.display_height_,
+                                                       requested.output == Output::PathReference);
         // Retry transient resource pressure against the same bounded view.
         // Fixed page/row caps cannot recover by republishing every frame.
         auto const& selection_camera = mesh_window_ ? mesh_window_->camera : camera;
@@ -874,7 +884,7 @@ void Renderer::prepare(Camera const& camera, FrameOptions const& requested) {
         meshes.status.paging.feedback_refresh = refresh;
         mesh_selection_ = std::move(meshes);
         // Terrain still evaluates its own screen error every frame.
-        if ((interactive_world_ || detail.gpu_geometry) && !mesh_window_ && !selection.status.chunks && needs_mesh_lods(detail)) {
+        if ((interactive_world_ || detail.gpu_geometry) && !mesh_window_ && needs_mesh_lods(detail)) {
             mesh_window_ = MeshLodWindow{camera,
                                          targets_.display_width_,
                                          targets_.display_height_,
@@ -1027,7 +1037,7 @@ void Renderer::draw(Camera const& camera, FrameOptions requested, FrameExecution
     }
     // Synchronous callers expect a whole batch. Editor hosts own submissions
     // and call record() once per update so input can interrupt a long sample.
-    bool const wait = execution == FrameExecution::Wait;
+    bool const wait = execution != FrameExecution::Queued;
     do {
         static_cast<void>(graphics_.begin());
         try {
@@ -1038,7 +1048,7 @@ void Renderer::draw(Camera const& camera, FrameOptions requested, FrameExecution
         }
         graphics_.submit(wait);
         collect_diagnostics();
-    } while (wait && last_plan_.executes(Stage::Reference) && history_.path_phase() != 0U);
+    } while (execution == FrameExecution::Wait && last_plan_.executes(Stage::Reference) && history_.path_phase() != 0U);
 }
 
 void Renderer::record(Camera const& camera, FrameOptions const& requested, Bounds const* selection,
@@ -1345,11 +1355,10 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
     frame.previous_view_projection = history_.previous_view();
     plan.previous_surface_available = plan.has_camera_depth() && previous_surface_valid_;
     if (options.depth_prediction != DepthPrediction::Off) {
-        auto const previous = latest_completed_frame();
-        if (!plan.previous_surface_available || !last_plan_.executes(Stage::DepthPyramid) || !previous ||
-            previous->frame_id != last_recorded_frame_id_ || previous->status != diagnostics::Status::Valid ||
-            previous->render_width != targets_.width_ || previous->render_height != targets_.height_ ||
-            previous->camera.projection_kind != camera.projection_kind || !last_plan_.effective.visibility_buffer()) {
+        // Both depth passes and their consumer share the ordered graphics
+        // queue. Diagnostics can lag several submissions behind the pyramid.
+        if (!plan.previous_surface_available || !last_plan_.executes(Stage::DepthPyramid) ||
+            last_camera_.projection_kind != camera.projection_kind || !last_plan_.effective.visibility_buffer()) {
             plan.disable_depth_prediction();
         }
     }

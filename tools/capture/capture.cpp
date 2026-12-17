@@ -106,6 +106,7 @@ std::vector<FrameOptions> capture_frames(const CaptureOptions& options, const sc
     if (!options.gpu_frustum_culling) {
         base.gpu_frustum_culling = false;
         base.gpu_occlusion_culling = false;
+        base.depth_prediction = DepthPrediction::Off;
         base.gpu_shadow_culling = false;
     }
     if (options.path_samples != 0) {
@@ -265,7 +266,7 @@ std::vector<std::optional<CameraPose>> read_route(CaptureOptions const& options)
 
 RouteSample draw_route_frame(Renderer& renderer, scene::Camera const& camera, FrameOptions const& frame) {
     auto const begin = std::chrono::steady_clock::now();
-    renderer.draw(camera, frame, FrameExecution::Wait);
+    renderer.draw(camera, frame, frame_uses_path_transport(frame) ? FrameExecution::WaitSingle : FrameExecution::Wait);
     auto const elapsed = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - begin);
     auto const completed = renderer.latest_completed_frame();
     if (!completed || completed->frame_id != renderer.last_recorded_frame_id() || completed->status != diagnostics::Status::Valid) {
@@ -284,6 +285,8 @@ RouteSample draw_route_frame(Renderer& renderer, scene::Camera const& camera, Fr
     return {.frame_id = completed->frame_id,
             .submission_id = completed->submission_id,
             .settings_identity = completed->render_settings_identity,
+            .path_phase = completed->path_phase,
+            .path_phase_count = completed->path_phase_count,
             .adapter_luid_low = completed->adapter_luid_low,
             .adapter_luid_high = completed->adapter_luid_high,
             .draw_wait_ms = elapsed.count(),
@@ -352,6 +355,15 @@ FrameReport capture_frame(Renderer& renderer, const scene::Camera& camera, scene
     report.shadow_requests.assign(shadow_schedule.begin(), shadow_schedule.end());
     if (stem.empty()) {
         return report;
+    }
+    // Route measurements cover one viewport update. Finish a partial
+    // endpoint outside the timed interval so readback has a full sample.
+    if (sample && reference && !renderer.path_samples()) {
+        for (unsigned i = 1; i < sample->path_phase_count && !renderer.path_samples(); ++i)
+            renderer.draw(camera, frame, FrameExecution::WaitSingle);
+        if (!renderer.path_samples())
+            throw std::runtime_error("Path endpoint did not finish its sampling sequence.");
+        report.samples_per_pixel = renderer.path_samples();
     }
     report.display += L".png";
     platform::write_png(report.display, options.width, options.height, renderer.capture());
@@ -439,8 +451,9 @@ CaptureReport capture_batch(const CaptureOptions& options, const std::filesystem
         }
         const auto camera_entity = world.camera_entity;
         const auto frames = capture_frames(options, opened.render_settings);
-        if (!route.empty() && (frames.size() != 1 || frame_uses_path_transport(frames.front()))) {
-            throw std::invalid_argument("Camera routes require composable lighting.");
+        if (!route.empty() && (frames.size() != 1 || frames.front().output == Output::PathReference ||
+                               (frame_uses_path_transport(frames.front()) && !options.interactive_publication))) {
+            throw std::invalid_argument("Camera routes require composable lighting or interactive path transport.");
         }
         auto const start = std::chrono::steady_clock::now();
         auto const uploads = options.interactive_publication

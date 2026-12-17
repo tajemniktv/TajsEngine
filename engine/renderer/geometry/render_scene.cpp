@@ -480,7 +480,9 @@ bool RenderScene::visibility_fits_budget(bool layers) const {
     if (visibility_geometry_ && visibility_geometry_->valid->load() && (!layers || visibility_layers_))
         return true;
     auto const bytes = visibility_bytes(layers);
-    if (!bytes || bytes > UINT32_MAX)
+    // Direct streams reference resident geometry. Their address table
+    // uses Device::upload, so there is no new local atlas to admit.
+    if (direct_streams_[layers] || !bytes || bytes > UINT32_MAX)
         return true;
     if (previous_visibility_ && previous_visibility_.use_count() == 1 && previous_visibility_->valid->load() &&
         previous_visibility_->buffer->GetDesc().Width >= bytes)

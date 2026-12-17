@@ -480,7 +480,7 @@ void MeshPageCache::select(scene::RenderWorldSnapshot const& world, scene::Camer
             local_box.min = page.bounds.min;
             local_box.max = page.bounds.max;
             auto const current = scene::mesh_bounds(local_box, transform);
-            proxy.bounds = turn_bounds(current, camera, turn_radians, gpu && turn_radians > 0 ? MeshLodWindow::translation_m : 0.F);
+            proxy.bounds = turn_bounds(current, camera, turn_radians, turn_radians > 0 ? MeshLodWindow::translation_m : 0.F);
             if (in_view(proxy.bounds, view_projection)) {
                 double scale;
                 if (gpu) {

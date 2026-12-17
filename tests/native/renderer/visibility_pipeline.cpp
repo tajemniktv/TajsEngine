@@ -711,6 +711,14 @@ TEST(RendererVisibilityPipelineGpu, PreviousDepthRecoversNewCoverage) {
     test::set_translation(world.sections[1], {0, 0, -6});
     compare(true);
 
+    // Ordered layers use their own draw list after opaque recovery.
+    auto glass = test::section(99);
+    glass.material.alpha_blend = true;
+    test::set_translation(glass, {0, 0, -2});
+    world.sections.push_back(glass);
+    compare(true);
+    EXPECT_TRUE(predicted.frame_plan().executes(Stage::ViewLayers));
+
     // Reuse a producer slot after a resize while its consumer can still be
     // pending. The old pyramid, view heap and arguments must survive it.
     auto queued = reference;
@@ -721,6 +729,7 @@ TEST(RendererVisibilityPipelineGpu, PreviousDepthRecoversNewCoverage) {
         predicted.draw(world.camera, queued, FrameExecution::Queued);
         EXPECT_EQ(predicted.frame_plan().effective.depth_prediction, DepthPrediction::Enabled);
         predicted.draw(world.camera, queued, FrameExecution::Queued);
+        EXPECT_EQ(predicted.frame_plan().effective.depth_prediction, DepthPrediction::Enabled);
         predicted.resize(width + 16 + i, height + 12 + i);
         predicted.draw(world.camera, queued);
         EXPECT_EQ(predicted.frame_plan().effective.depth_prediction, DepthPrediction::Off);

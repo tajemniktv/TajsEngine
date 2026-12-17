@@ -240,8 +240,8 @@ void check_render_pipeline_settings(std::filesystem::path const& root) {
         .values = scene::decode_render_settings(
             R"({"primary_visibility":"raster","opaque_shading":"visibility_buffer","gpu_occlusion_culling":true,"reconstruction_enabled":true,"reconstruction_method":"fsr","fsr_quality":"balanced","fsr_fallback":"taa","fsr_sharpness":0.75,"frame_generation":true,"descriptor_binding":"bounded"})")};
     auto const frame = renderer::frame_options(settings.values);
-    expect(frame.visibility_buffer() && frame.gpu_occlusion_culling && frame.fsr_quality == 3U && frame.fsr_sharpness == 0.75F &&
-               frame.temporal_antialiasing && frame.frame_generation,
+    expect(frame.visibility_buffer() && frame.gpu_occlusion_culling && frame.depth_prediction == renderer::DepthPrediction::Enabled &&
+               frame.fsr_quality == 3U && frame.fsr_sharpness == 0.75F && frame.temporal_antialiasing && frame.frame_generation,
            "Concrete visibility and reconstruction methods must reach the renderer, including the selected FSR fallback.");
 
     expect(scene::edit_render_setting(settings.values, "direct_light_sampling", "spatial_reservoir") &&

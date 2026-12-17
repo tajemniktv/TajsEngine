@@ -525,6 +525,12 @@ FrameOptions frame_options(scene::RenderSettings const& settings) {
             .paged_local_shadows = settings.paged_local_shadows,
             .gpu_frustum_culling = settings.gpu_frustum_culling,
             .gpu_occlusion_culling = settings.gpu_occlusion_culling,
+            .depth_prediction = settings.gpu_occlusion_culling && settings.gpu_frustum_culling &&
+                                        settings.opaque_shading == scene::OpaqueShading::VisibilityBuffer &&
+                                        settings.primary_visibility == scene::PrimaryVisibility::Raster &&
+                                        settings.lighting_transport == scene::LightingTransport::Composable
+                                    ? DepthPrediction::Enabled
+                                    : DepthPrediction::Off,
             .gpu_shadow_culling = settings.gpu_shadow_culling,
             .wave_culling = settings.wave_culling,
             .static_mesh_lod_error_pixels = settings.static_mesh_lod_enabled ? settings.static_mesh_lod_error_pixels : 0,
@@ -643,6 +649,7 @@ FramePlan plan_passes(FrameOptions requested, FrameAvailability const& published
         requested.paged_local_shadows = false;
         requested.gpu_frustum_culling = false;
         requested.gpu_occlusion_culling = false;
+        requested.depth_prediction = DepthPrediction::Off;
         requested.mesh_cluster_culling = false;
         if (requested.direct_light_sampling != scene::DirectLightSampling::Exhaustive)
             plan.direct_sampling_fallback = FrameFallback::ReferenceSampling;
@@ -845,8 +852,7 @@ FramePlan plan_passes(FrameOptions requested, FrameAvailability const& published
     plan.effective.mesh_cluster_culling &= uses_mesh_clusters(plan.effective);
     bool const culling = surfaces && !plan.effective.software_primary() && availability.has_instances && requested.gpu_frustum_culling;
     plan.effective.gpu_frustum_culling = culling;
-    if (culling && !integrating && plan.effective.gpu_occlusion_culling && plan.effective.visibility_buffer() &&
-        !availability.has_view_layers) {
+    if (culling && !integrating && plan.effective.gpu_occlusion_culling && plan.effective.visibility_buffer()) {
         plan.effective.depth_prediction = requested.depth_prediction;
     } else if (requested.depth_prediction != DepthPrediction::Off) {
         plan.depth_prediction_fallback = FrameFallback::DepthPredictionUnsupported;
@@ -1450,9 +1456,9 @@ std::wstring_view fallback_label(FrameFallback const fallback_reason) {
         case FrameFallback::MeshClustersUnavailable:
             return L"Mesh clusters require raster primary visibility and GPU camera culling.";
         case FrameFallback::DepthPredictionUnsupported:
-            return L"Depth prediction requires a visibility buffer with both camera culling passes and no view layers.";
+            return L"Depth prediction requires a visibility buffer with both camera culling passes and composable lighting.";
         case FrameFallback::DepthHistoryUnavailable:
-            return L"Depth prediction needs compatible completed depth history.";
+            return L"Depth prediction needs compatible previous visibility depth.";
         case FrameFallback::LightTrialUnavailable:
             return L"The direct-light comparison is incompatible with this view or scene.";
         case FrameFallback::SplitMaterialTrialUnavailable:

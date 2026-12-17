@@ -132,6 +132,19 @@ class MotionBenchmarkTests(unittest.TestCase):
         self.assertEqual(measured["reuse"]["frames"], 1)
         self.assertEqual(measured["reuse"]["payload_bytes"], 0)
 
+    def test_chess_path_route(self):
+        self.assertEqual(geometry_pose("lab-chess", 0), geometry_pose("lab-chess", 60))
+        self.assertAlmostEqual(geometry_pose("lab-chess", 15)[3], .56)
+        for frame in self.captures:
+            frame["transport"] = {"effective": "path"}
+            frame["stages"]["reference"] = frame["stages"].pop("lighting")
+            frame["route_sample"].update(path_phase=1, path_phase_count=4)
+        self.captures[0]["stages"]["reference"].update(executed=False, cached=True)
+        self.assertEqual(summarize(self.captures, self.poses, 1, "hard")["path_phase_counts"], [4])
+        self.captures[-1]["route_sample"]["path_phase"] = 4
+        with self.assertRaises(ValueError):
+            summarize(self.captures, self.poses, 1, "hard")
+
     def test_verdant_streaming_loop(self):
         origin = geometry_pose("verdant-trail", 0)
         self.assertEqual(origin, geometry_pose("verdant-trail", 120))

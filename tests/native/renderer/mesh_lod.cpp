@@ -257,6 +257,9 @@ TEST(RendererMeshLod, TurnWindowBoundsErrorAndRejectsChangedInputs) {
     moved.position.x += .07F;
     moved.position.z += .1F;
     moved.turn(.08F, .03F);
+    auto cpu_options = options;
+    cpu_options.gpu_geometry = false;
+    ASSERT_TRUE(window.covers(moved, 640, 480, cpu_options));
     ASSERT_TRUE(gpu.covers(moved, 640, 480, options));
     padded.bounds = renderer::turn_bounds(row.bounds, eye, gpu.turn_radians, gpu.translation_m);
     EXPECT_GE(renderer::mesh_projected_error(padded, eye, 640, 480, 1.F, gpu.turn_radians),

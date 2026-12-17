@@ -150,11 +150,11 @@ void write_residency(std::ostream& out, FrameReport const& report) {
         "         \"material_mips\": {{\"requested_kib\": {}, \"effective_kib\": {}, \"streamed\": {}, "
         "\"pinned\": {}, \"requests\": {}, \"shared\": {}, \"pending\": {}, \"deferred\": {}, \"stale\": {}, "
         "\"requested_mip\": {}, \"merged_mip\": {}, \"resident_mip\": {}, \"source_bytes\": {}, \"product_bytes\": {}, "
-        "\"uploaded_bytes\": {}, \"copied_bytes\": {}, \"mapped_tiles\": {}, \"reused_bytes\": {}, \"resident_bytes\": {}, \"pending_bytes\": {}}},\n",
+        "\"uploaded_bytes\": {}, \"copied_bytes\": {}, \"mapped_tiles\": {}, \"memory_pressure\": {}, \"pressure_reduced\": {}, \"reused_bytes\": {}, \"resident_bytes\": {}, \"pending_bytes\": {}}},\n",
         report.plan.requested.material_mip_upload_kib, report.plan.effective.material_mip_upload_kib, mips.streamed, mips.pinned,
         mips.requests, mips.shared, mips.pending, mips.deferred, mips.stale, mips.requested_mip, mips.merged_mip, mips.resident_mip,
-        mips.source_bytes, mips.product_bytes, mips.uploaded_bytes, mips.copied_bytes, mips.mapped_tiles, mips.reused_bytes,
-        mips.resident_bytes, mips.pending_bytes);
+        mips.source_bytes, mips.product_bytes, mips.uploaded_bytes, mips.copied_bytes, mips.mapped_tiles, mips.memory_pressure,
+        mips.pressure_reduced, mips.reused_bytes, mips.resident_bytes, mips.pending_bytes);
     auto const& atlas = report.ray_atlas_update;
     out << std::format("         \"ray_atlas_update\": {{\"action\": {}, \"reason\": {}, \"upload_bytes\": {}, \"gpu_copy_bytes\": {}, "
                        "\"capacity_bytes\": {}, \"overlap_bytes\": {}, \"retained_bytes\": {}, \"jobs\": {}}},\n",
@@ -314,12 +314,13 @@ void write_frame(std::ostream& out, const FrameReport& report) {
     out << std::format("\"contributions\": {{\"requested\": {},\n                           \"effective\": {}}},\n         ",
                        json_contributions(plan.requested), plan.available() ? json_contributions(plan.effective) : "null");
     if (auto const& sample = report.route_sample) {
-        out << std::format("\"route_sample\": {{\"frame_id\": {}, \"submission_id\": {}, \"settings_identity\": \"{}\", "
-                           "\"adapter_luid\": [{}, {}], \"draw_wait_ms\": {}, \"cpu_record_ms\": {}, \"gpu_ms\": {}, "
-                           "\"terrain_chunks\": {}, \"terrain_triangles\": {}, ",
-                           sample->frame_id, sample->submission_id, sample->settings_identity, sample->adapter_luid_low,
-                           sample->adapter_luid_high, sample->draw_wait_ms, sample->cpu_record_ms,
-                           sample->gpu_ms ? std::format("{}", *sample->gpu_ms) : "null", sample->terrain_chunks, sample->terrain_triangles);
+        out << std::format(
+            "\"route_sample\": {{\"frame_id\": {}, \"submission_id\": {}, \"settings_identity\": \"{}\", "
+            "\"path_phase\": {}, \"path_phase_count\": {}, \"adapter_luid\": [{}, {}], \"draw_wait_ms\": {}, \"cpu_record_ms\": {}, \"gpu_ms\": {}, "
+            "\"terrain_chunks\": {}, \"terrain_triangles\": {}, ",
+            sample->frame_id, sample->submission_id, sample->settings_identity, sample->path_phase, sample->path_phase_count,
+            sample->adapter_luid_low, sample->adapter_luid_high, sample->draw_wait_ms, sample->cpu_record_ms,
+            sample->gpu_ms ? std::format("{}", *sample->gpu_ms) : "null", sample->terrain_chunks, sample->terrain_triangles);
         out << std::format("\"detailed_gpu\": {}, \"details_truncated\": {}, \"gpu_details\": [", sample->detailed_gpu,
                            sample->details_truncated);
         for (unsigned i = 0; i < sample->gpu_details.size(); ++i) {

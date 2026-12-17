@@ -468,6 +468,10 @@ void MaterialTextures::publish(Publication publication) {
     mip_stats_.product_bytes += publication.traffic.product_bytes;
     mip_stats_.uploaded_bytes += publication.traffic.uploaded_bytes;
     mip_stats_.streamed = static_cast<unsigned>(publication.streams.size());
+    if (!mip_stats_.streamed) {
+        mip_stats_.memory_pressure = false;
+        mip_stats_.mapped_tiles = mip_stats_.pressure_reduced = 0;
+    }
     mip_stats_.pinned = mip_stats_.requests = mip_stats_.shared = mip_stats_.pending = mip_stats_.deferred = 0;
     mip_stats_.requested_mip = mip_stats_.merged_mip = mip_stats_.resident_mip = 0;
     mip_stats_.resident_bytes = mip_stats_.pending_bytes = 0;

@@ -10,6 +10,7 @@ import math
 from pathlib import Path
 import shutil
 import statistics
+import struct
 import subprocess
 import sys
 import tempfile
@@ -25,6 +26,7 @@ FIXTURES = {
 LAB = ROOT / "projects/Lab/Lab.tproject"
 GEOMETRY = {
     "hidden-alley": (LAB, "Content/HiddenAlley/ph_hidden_alley/ph_hidden_alley.tscene"),
+    "lab-chess": (LAB, "Content/Levels/Lab.tscene"),
     "verdant-trail": (LAB, "Content/VerdantTrail/verdant_trail/verdant_trail.tscene"),
     "moon": (LAB, "Content/Moon/ph_moon/ph_moon.tscene"),
 }
@@ -32,6 +34,9 @@ GEOMETRY = {
 
 def geometry_pose(name, step):
     """Reproduce the short turn, sweep wider, translate, cut back and repeat."""
+    if name == "lab-chess":
+        side = math.sin(math.tau * ((step % 60) / 60))
+        return [.92 + .08 * side, 23.49, -32.12 + .05 * side, .56 * side, -.56 + .1 * side]
     if name == "verdant-trail":
         # A continuous loop from the imported camera. Revisit the same
         # footprint after a lateral sweep to exercise mip eviction.
@@ -137,11 +142,20 @@ def summarize(captures, poses, warmups, technique):
     for index, (frame, pose_values) in enumerate(zip(captures, poses, strict=True)):
         camera = frame["camera"]
         actual = [*camera["position_m"], camera["yaw_rad"], camera["pitch_rad"]]
-        if not all(math.isclose(a, b, abs_tol=2e-6) for a, b in zip(actual, pose_values, strict=True)):
+        # Capture serializes native float poses. At larger world coordinates
+        # two decimal representations of one float can differ by micrometres.
+        if not all(math.isclose(a, b, abs_tol=2e-6) or struct.pack("f", a) == struct.pack("f", b)
+                   for a, b in zip(actual, pose_values, strict=True)):
             raise ValueError(f"Unexpected camera pose at frame {index}.")
         sample = frame["route_sample"]
+        path = frame.get("transport", {}).get("effective") == "path"
+        stage = "reference" if path else "lighting"
+        if path and not 0 <= sample["path_phase"] < sample["path_phase_count"]:
+            raise ValueError(f"Invalid interactive path phase at frame {index}.")
+        product = frame["stages"].get(stage, {})
+        cached_warmup = path and index < warmups and product.get("cached")
         if (sample["submission_id"] <= previous or frame["output"] != "lighting" or frame["technique"] != technique
-                or not frame["stages"]["lighting"]["executed"]):
+                or not (product.get("executed") or cached_warmup)):
             raise ValueError(f"Expected a fresh {technique} lighting submission at frame {index}.")
         previous = sample["submission_id"]
     frames = captures[warmups:]
@@ -195,6 +209,8 @@ def summarize(captures, poses, warmups, technique):
             "cpu_record_ms": distribution([samples[i]["cpu_record_ms"] for i in selected]),
             "draw_wait_ms": distribution([samples[i]["draw_wait_ms"] for i in selected]),
         }
+    result["path_phase_counts"] = sorted({frame["route_sample"]["path_phase_count"] for frame in frames
+                                         if frame.get("transport", {}).get("effective") == "path"})
     result["adapter_luid"] = samples[0]["adapter_luid"]
     result["provider_changes"] = [{"frame": i, "providers": frame["providers"]}
                                   for i, frame in enumerate(frames)
@@ -427,7 +443,7 @@ def main():
                         mesh_page_budget_kib="32768", mesh_cluster_culling="false", gpu_shadow_culling="true",
                         directional_shadow_pages="true", paged_local_shadows="true", shadow_updates="custom",
                         shadow_update_budget="0")
-        if args.route == "verdant-trail":
+        if args.route in ("verdant-trail", "lab-chess"):
             defaults.update(static_mesh_lod_error_pixels="0.5", mesh_cluster_culling="true",
                             gpu_frustum_culling="true", gpu_geometry="true", directional_shadow_pages="false")
         if args.geometry_pairs:
