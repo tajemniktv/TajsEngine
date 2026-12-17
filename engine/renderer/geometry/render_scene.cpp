@@ -1539,6 +1539,29 @@ void RenderScene::draw(ID3D12GraphicsCommandList& list, bool const use_culling, 
     draw_batches(list, batches_, {.indirect = use_culling}, !include_view_layers, &pipelines, nontriangles_only, recorded_draws);
 }
 
+std::shared_ptr<PageFeedback> RenderScene::watch_pages(std::span<assets::MeshAsset const* const> pages) const {
+    if (pages.empty())
+        return {};
+    std::unordered_set<assets::MeshAsset const*> missing(pages.begin(), pages.end());
+    auto                                         feedback = std::make_shared<PageFeedback>();
+    std::unordered_set<assets::MeshAsset const*> watched;
+    for (auto const& batch : batches_) {
+        // A shared singleton block cannot identify which mesh passed.
+        if (batch.submission_span != 1 || batch.first >= instances_.size() || !missing.contains(instances_[batch.first].mesh.get()))
+            continue;
+        watched.insert(instances_[batch.first].mesh.get());
+        for (unsigned i = 0; i < batch.block_count; ++i)
+            feedback->blocks.push_back(batch.first_block + i);
+    }
+    if (feedback->blocks.empty())
+        return {};
+    feedback->pages = watched.size();
+    std::ranges::sort(feedback->blocks);
+    if (feedback->blocks.back() - feedback->blocks.front() >= 16384U)
+        return {};
+    return feedback;
+}
+
 std::vector<ViewLayerDraw> RenderScene::view_layers(XMMATRIX const& camera_view, XMMATRIX const* clip) const {
     std::vector<ViewLayerDraw> layers;
     layers.reserve(view_layers_.size());

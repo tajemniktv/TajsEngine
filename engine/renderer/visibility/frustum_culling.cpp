@@ -309,6 +309,50 @@ void FrustumCulling::dispatch(ID3D12GraphicsCommandList& list, XMFLOAT4X4 const&
     recorded = true;
 }
 
+void FrustumCulling::record_feedback(ID3D12GraphicsCommandList& list, std::shared_ptr<PageFeedback> const& feedback,
+                                     SubmissionReadback const* counters) const {
+    if (!feedback || feedback->pending.load() || feedback->visible.load() || feedback->blocks.empty())
+        return;
+    auto const first = feedback->blocks.front(), last = feedback->blocks.back();
+    auto const bytes = (last - first + 1U) * sizeof(unsigned);
+    if (last >= layout_.blocks.size() || bytes > 64U * 1024U)
+        return;
+    // The existing indirect count prefix is one visibility result per
+    // block. Reuse an instrumented copy or copy just the watched interval.
+    bool const reuse = counters && counters->buffer && counters->blocks > last;
+    if (!reuse) {
+        if (!feedback->readback)
+            feedback->readback = graphics::create_buffer(device_.native(), bytes, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST,
+                                                         L"Mesh page feedback", graphics::MemorySubsystem::MeshPages);
+        auto const scope = gpu_detail(list, "Page visibility feedback");
+        auto&      source = *draw_arguments_.Get();
+        Device::transition(list, source, indirect_state, D3D12_RESOURCE_STATE_COPY_SOURCE);
+        list.CopyBufferRegion(feedback->readback.Get(), 0, &source, first * sizeof(unsigned), bytes);
+        Device::transition(list, source, D3D12_RESOURCE_STATE_COPY_SOURCE, indirect_state);
+    }
+    auto buffer = reuse ? counters->buffer : feedback->readback;
+    device_.observe_recording([feedback, buffer, first, bytes, reuse](auto const& submission) {
+        if (submission.complete() && submission.error == graphics::SubmissionError::None) {
+            void*             data = nullptr;
+            auto const        start = reuse ? first * sizeof(unsigned) : 0U;
+            D3D12_RANGE const range{start, start + bytes};
+            if (SUCCEEDED(buffer->Map(0, &range, &data))) {
+                auto const* counts = static_cast<unsigned const*>(data);
+                auto const  offset = reuse ? 0U : first;
+                feedback->visible.store(std::ranges::any_of(feedback->blocks, [&](unsigned i) { return counts[i - offset] != 0; }));
+                D3D12_RANGE const no_writes{};
+                buffer->Unmap(0, &no_writes);
+            } else {
+                feedback->orientation.reset();
+            }
+        } else {
+            feedback->orientation.reset();
+        }
+        feedback->pending.store(false);
+    });
+    feedback->pending.store(true);
+}
+
 SubmissionReadback FrustumCulling::copy_counts(ID3D12GraphicsCommandList& list, bool shadows) const {
     unsigned const views = shadows ? shadow_count_ : 1U;
     if (!views || layout_.blocks.empty())

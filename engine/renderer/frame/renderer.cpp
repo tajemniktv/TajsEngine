@@ -801,7 +801,8 @@ void Renderer::prepare(Camera const& camera, FrameOptions const& requested) {
         lod_source_ = scene_.snapshot_for_lods(camera);
         terrain_levels_.resize(lod_source_->sections.size());
     }
-    if (mesh_window_ && !mesh_window_->covers(camera, targets_.display_width_, targets_.display_height_, detail)) {
+    bool const refresh = mesh_selection_.feedback && mesh_selection_.feedback->visible.load();
+    if (mesh_window_ && (refresh || !mesh_window_->covers(camera, targets_.display_width_, targets_.display_height_, detail))) {
         mesh_window_.reset();
     }
     if (lod_source_ && mesh_window_ && !mesh_transfers_pending_) {
@@ -839,6 +840,9 @@ void Renderer::prepare(Camera const& camera, FrameOptions const& requested) {
         }
         mesh_transfers_pending_ = !meshes.uploads.empty();
         terrain_lod_status_ = selection.status;
+        meshes.feedback = scene_.watch_pages(meshes.watch);
+        meshes.status.paging.watched_pages = meshes.feedback ? meshes.feedback->pages : 0;
+        meshes.status.paging.feedback_refresh = refresh;
         mesh_selection_ = std::move(meshes);
         // Terrain still evaluates its own screen error every frame.
         if ((interactive_world_ || detail.gpu_geometry) && !mesh_window_ && !selection.status.chunks && needs_mesh_lods(detail)) {
@@ -1503,6 +1507,17 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
             // next prediction. Only the recovered depth reaches shading.
         }
     }
+    if (camera_culling_ && options.gpu_geometry && mesh_selection_.feedback && mesh_window_) {
+        auto const&      anchor = mesh_window_->camera;
+        bool const       turned = anchor.yaw != camera.yaw || anchor.pitch != camera.pitch || anchor.roll != camera.roll;
+        auto&            feedback = *mesh_selection_.feedback;
+        std::array const orientation{camera.yaw, camera.pitch, camera.roll};
+        if (turned && !feedback.pending.load() && feedback.orientation != orientation) {
+            feedback.orientation = orientation;
+            unsigned const slot_index = plan.executes(Stage::OcclusionCulling) ? 2U : 0U;
+            scene_.record_feedback(list, mesh_selection_.feedback, copies ? &(*copies)[slot_index].second : nullptr);
+        }
+    }
     if (begin_stage(Stage::Surface)) {
         draw_surfaces(list, plan, centered_inverse_projection);
     }
@@ -1736,6 +1751,7 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
                           .pixel_samples = phase.pixel_samples(),
                           .submission_counters = bool(copies),
                           .submissions = submissions};
+    mesh_selection_.status.paging.feedback_refresh = false;
     recorded->record_end_ticks = diagnostics::now();
     recorded->record_end_ns = graphics::diagnostics_nanoseconds();
     mesh_transfers_pending_ = false;

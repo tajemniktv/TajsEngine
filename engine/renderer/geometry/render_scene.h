@@ -97,6 +97,11 @@ public:
         submissions_ = {};
         return result;
     }
+    std::shared_ptr<PageFeedback> watch_pages(std::span<assets::MeshAsset const* const> pages) const;
+    void record_feedback(ID3D12GraphicsCommandList& list, std::shared_ptr<PageFeedback> const& feedback,
+                         SubmissionReadback const* counters) const {
+        culling_.record_feedback(list, feedback, counters);
+    }
     SubmissionReadback copy_submission_counts(ID3D12GraphicsCommandList& list, bool shadows) const {
         return culling_.copy_counts(list, shadows);
     }

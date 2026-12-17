@@ -1137,6 +1137,13 @@ would rebuild the entire placement table a second time.
 At admission, visible placements exceeding the pixel target take priority
 over speculative turn requests. Each page uses the maximum current error
 across placements separately from the expanded window used for prefetch.
+Interactive views with unfunded turn requests watch the pinned draws for
+those pages. A completed camera culling count can trigger readmission
+inside the turn window. The CPU rechecks current projected error and
+available memory. Each selection owns at most one outstanding copy of up
+to 64 KiB, shared with submission diagnostics when available. Canceled
+and superseded copies cannot publish pages. Ambiguous packed blocks and
+larger counter spans keep the bounded CPU turn policy.
 When all complete subtrees fit the detail budget, row limit, rounded backing
 limit and device admission, the renderer can retain the complete forest.
 Small meshes stay exact in that case. Camera translation and rotation then

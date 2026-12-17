@@ -1,6 +1,7 @@
 #include "engine/renderer/geometry/virtual_geometry.h"
 #include "engine/renderer/geometry/render_resources.h"
 #include "tests/support/graphics.h"
+#include "tests/support/gpu_gate.h"
 #include "tests/support/render_fixture.h"
 
 #include <algorithm>
@@ -330,6 +331,8 @@ TEST(RendererGeometryComparisonGpu, ResidentHierarchyMatchesCpuCuts) {
     device.wait_idle();
 }
 
+static void settle_pages(renderer::Renderer&, scene::Camera const&, renderer::FrameOptions const&);
+
 TEST(RendererGeometryComparisonGpu, VisiblePagesOutrankTurnPrefetch) {
     using namespace renderer;
     graphics::Device device(test::validation());
@@ -342,7 +345,8 @@ TEST(RendererGeometryComparisonGpu, VisiblePagesOutrankTurnPrefetch) {
     auto  center = peripheral;
     center.mesh = std::make_shared<assets::MeshAsset>(*peripheral.mesh);
     center.id = 99;
-    test::set_translation(center, {0, 0, 96});
+    world.camera.far_distance_m = 1000.F;
+    test::set_translation(center, {0, 0, 300});
     center.bounds = test::bounds(center);
     test::set_translation(peripheral, {30, 0, 0});
     peripheral.bounds = test::bounds(peripheral);
@@ -363,6 +367,36 @@ TEST(RendererGeometryComparisonGpu, VisiblePagesOutrankTurnPrefetch) {
     ASSERT_EQ(turn.status.paging.resident, 1U);
     EXPECT_EQ(*turn.choices.at(0).pages, *pinned.choices.at(0).pages);
     EXPECT_NE(*turn.choices.at(1).pages, *pinned.choices.at(1).pages);
+    Renderer viewer(device, test::shader_assets());
+    viewer.resize(width, height);
+    viewer.set_interactive_world(world, frame);
+    viewer.draw(world.camera, frame);
+    settle_pages(viewer, world.camera, frame);
+    ASSERT_GT(viewer.mesh_lods().paging.watched_pages, 0U);
+    // Turning within the cached window first draws a complete coarse
+    // replacement. Its completed GPU draw requests admission next frame.
+    auto moved = world.camera;
+    moved.yaw += .12F;
+    auto test_cut = cache.select(world, moved, width, height, frame, {}, MeshLodWindow::turn_radians);
+    ASSERT_EQ(test_cut.uploads.size(), 1U);
+    ASSERT_EQ(test_cut.uploads.front().source, 0U);
+    device.wait_idle();
+    test::run_with_gpu_held(device, [&] {
+        viewer.draw(moved, frame, FrameExecution::Queued);
+        viewer.prepare(moved, frame);
+        EXPECT_TRUE(viewer.mesh_page_uploads().empty());
+        EXPECT_FALSE(device.submission_complete(device.last_submission()));
+    });
+    device.wait_idle();
+    device.collect_diagnostics();
+    viewer.draw(moved, frame);
+    ASSERT_TRUE(viewer.latest_completed_frame()->workload.detail_pages.feedback_refresh);
+    ASSERT_EQ(viewer.mesh_page_uploads().size(), 1U);
+    EXPECT_EQ(viewer.mesh_page_uploads().front().source, 0U);
+    EXPECT_EQ(viewer.mesh_page_uploads().front().group, test_cut.uploads.front().group);
+    viewer.draw(moved, frame);
+    EXPECT_TRUE(viewer.mesh_page_uploads().empty());
+    EXPECT_FALSE(viewer.latest_completed_frame()->workload.detail_pages.feedback_refresh);
 }
 
 TEST(RendererGeometryComparisonGpu, StreamedHierarchyReplacesOnlyFundedPage) {

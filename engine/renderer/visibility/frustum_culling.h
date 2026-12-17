@@ -10,8 +10,10 @@
 #include <wrl/client.h>
 
 #include <array>
+#include <atomic>
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -21,6 +23,16 @@ class Device;
 
 namespace tajs::renderer {
 class DepthPyramid;
+// One camera publication owns the mapping. A completed submission can
+// only wake its own selection. The GPU never writes into a live page table.
+struct PageFeedback {
+    std::optional<std::array<float, 3>>    orientation;
+    std::size_t                            pages = 0;
+    std::vector<unsigned>                  blocks;
+    Microsoft::WRL::ComPtr<ID3D12Resource> readback;
+    std::atomic_bool                       pending = false;
+    std::atomic_bool                       visible = false;
+};
 struct SubmissionReadback {
     Microsoft::WRL::ComPtr<ID3D12Resource> buffer;
     unsigned                               blocks = 0;
@@ -62,6 +74,8 @@ public:
     void record_shadows(ID3D12GraphicsCommandList& list, std::span<CullingVolume const> views, FrameOptions const& options);
     [[nodiscard]] unsigned shadow_capacity() const { return layout_.shadow_capacity(); }
     [[nodiscard]] unsigned shadow_count() const { return shadow_count_; }
+    void record_feedback(ID3D12GraphicsCommandList& list, std::shared_ptr<PageFeedback> const& feedback,
+                         SubmissionReadback const* counters) const;
     SubmissionReadback copy_counts(ID3D12GraphicsCommandList& list, bool shadows) const;
     void draw(ID3D12GraphicsCommandList& list, CullingBatch const& batch, bool shadow = false, unsigned view = 0) const;
     // Explicit diagnostics only. Never read back indirect arguments in a normal frame.

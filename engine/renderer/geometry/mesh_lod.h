@@ -37,11 +37,15 @@ struct MeshChoice {
     bool operator==(MeshChoice const&) const = default;
 };
 
+struct PageFeedback;
 struct MeshLodSelection {
-    std::vector<MeshChoice>          choices;
-    MeshLodStatus                    status;
-    std::vector<MeshPageUploadRange> uploads;
-    bool                             retry_admission = false;
+    // Borrowed from immutable page choices until the block map is built.
+    std::vector<assets::MeshAsset const*> watch;
+    std::shared_ptr<PageFeedback>         feedback;
+    std::vector<MeshChoice>               choices;
+    MeshLodStatus                         status;
+    std::vector<MeshPageUploadRange>      uploads;
+    bool                                  retry_admission = false;
 };
 
 inline constexpr std::size_t mesh_page_row_limit = 4096;

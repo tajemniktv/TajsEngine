@@ -649,6 +649,11 @@ void MeshPageCache::select(scene::RenderWorldSnapshot const& world, scene::Camer
         auto const  level = entry.selected[request.page];
         if ((resources && !entry.published) || level == page.fallback_level()) {
             ++stats.over_budget;
+            // A missing page outside the current view can enter before the
+            // turn window expires. Watch its pinned draw only if fundable.
+            if (interactive && entry.gpu_geometry && entry.published && !stats.pending_sources && turn_radians > 0 &&
+                !entry.demand[request.page].current && page.bytes(0) <= budget)
+                result.watch.push_back(entry.published->at(request.page)->mesh.get());
             continue;
         }
         stats.resident_bytes += page.bytes(level);

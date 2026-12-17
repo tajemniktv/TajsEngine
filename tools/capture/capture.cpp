@@ -279,6 +279,8 @@ RouteSample draw_route_frame(Renderer& renderer, scene::Camera const& camera, Fr
         gpu_ms = static_cast<double>(gpu.ticks.back() - gpu.ticks.front()) * 1000.0 / static_cast<double>(gpu.frequency);
     }
     auto const& terrain = renderer.terrain_lods();
+    auto        lod = renderer.mesh_lods();
+    lod.paging = completed->workload.detail_pages;
     return {.frame_id = completed->frame_id,
             .submission_id = completed->submission_id,
             .settings_identity = completed->render_settings_identity,
@@ -289,7 +291,7 @@ RouteSample draw_route_frame(Renderer& renderer, scene::Camera const& camera, Fr
             .gpu_ms = gpu_ms,
             .terrain_chunks = terrain.chunks,
             .terrain_triangles = terrain.rendered_triangles,
-            .mesh_lod = renderer.mesh_lods(),
+            .mesh_lod = lod,
             .displacement = renderer.mesh_displacement(),
             .submissions = completed->workload.submissions,
             .detailed_gpu = completed->detailed_gpu,
