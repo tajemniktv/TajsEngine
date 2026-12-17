@@ -2,11 +2,107 @@
 import argparse
 from collections import Counter
 import hashlib
+import io
 import json
+import math
 from pathlib import Path
 import struct
 
 import project_catalog
+
+
+def affine(node, normalize=True):
+    # glTF column-major storage gives native row-vector order before reflecting Z.
+    if "matrix" in node:
+        matrix = node["matrix"]
+    else:
+        x, y, z, w = node.get("rotation", (0, 0, 0, 1))
+        k = 2 / (x*x + y*y + z*z + w*w) if normalize else 2
+        sx, sy, sz = node.get("scale", (1, 1, 1))
+        matrix = [
+            sx*(1-k*(y*y+z*z)), sx*k*(x*y+w*z), sx*k*(x*z-w*y), 0,
+            sy*k*(x*y-w*z), sy*(1-k*(x*x+z*z)), sy*k*(y*z+w*x), 0,
+            sz*k*(x*z+w*y), sz*k*(y*z-w*x), sz*(1-k*(x*x+y*y)), 0,
+            *node.get("translation", (0, 0, 0)), 1,
+        ]
+    signs = (1, 1, -1, 1)
+    return [v * signs[i//4] * signs[i%4] for i, v in enumerate(matrix)]
+
+
+def compose(local, parent):
+    return [sum(local[r*4+k] * parent[k*4+c] for k in range(4)) for r in range(4) for c in range(4)]
+
+
+def instance_transforms(gltf, attributes, stream):
+    channels = {}
+    for key in ("TRANSLATION", "ROTATION", "SCALE"):
+        if key not in attributes:
+            continue
+        accessor = gltf["accessors"][attributes[key]]
+        view = gltf["bufferViews"][accessor["bufferView"]]
+        fmt = struct.Struct("<4f" if key == "ROTATION" else "<3f")
+        if (view["buffer"] != 0 or accessor["componentType"] != 5126 or "sparse" in accessor
+                or accessor["type"] != ("VEC4" if key == "ROTATION" else "VEC3")):
+            raise ValueError("Only dense embedded float instance transforms are supported")
+        offset = accessor.get("byteOffset", 0)
+        stride = view.get("byteStride", fmt.size)
+        values = []
+        for i in range(accessor["count"]):
+            address = offset + i * stride
+            if address < 0 or address + fmt.size > view["byteLength"]:
+                raise ValueError("Out-of-range instance transform")
+            stream.seek(view.get("byteOffset", 0) + address)
+            values.append(fmt.unpack(stream.read(fmt.size)))
+        channels[key.lower()] = values
+    count = gltf["accessors"][next(iter(attributes.values()))]["count"]
+    for i in range(count):
+        yield affine({key: values[i] for key, values in channels.items()})
+
+
+def compare_transforms(gltf, entities, stream, normalize=True):
+    # Match the importer's depth-first expansion, checking parent links, names
+    # and mesh presence before treating an ordinal as correspondence.
+    identity = affine({})
+    entries = [(None, identity, False, None)]
+    pending = [(index, 0) for index in reversed(gltf["scenes"][gltf.get("scene", 0)].get("nodes", []))]
+    while pending:
+        index, parent = pending.pop()
+        node = gltf["nodes"][index]
+        current = len(entries)
+        instancing = node.get("extensions", {}).get("EXT_mesh_gpu_instancing")
+        entries.append((parent, affine(node, normalize), "mesh" in node and not instancing, node.get("name")))
+        if instancing:
+            for local in instance_transforms(gltf, instancing["attributes"], stream):
+                entries.append((current, local, True, None))
+        pending.extend((child, current) for child in reversed(node.get("children", [])))
+    if len(entries) != len(entities):
+        return {"hierarchy_error": "node count mismatch"}
+    source_world, native_world = [], {}
+    differences = []
+    maxima = dict(local_basis=0., local_translation=0., world_basis=0., world_translation=0.)
+    for i, ((parent, local, mesh, name), entity) in enumerate(zip(entries, entities, strict=True)):
+        parent_id = entity.get("parent")
+        if (parent_id != (entities[parent]["id"] if parent is not None else None)
+                or mesh != ("static_mesh" in entity.get("components", {}))
+                or (name and name.replace(":", "_") != entity["name"])):
+            return {"hierarchy_error": f"unexpected node correspondence at {i}"}
+        basis = entity.get("basis", [[1, 0, 0], [0, 1, 0], [0, 0, 1]])
+        native = [v for axis in basis for v in (*axis, 0)] + [*entity["position"], 1]
+        source_world.append(compose(local, source_world[parent] if parent is not None else identity))
+        world = compose(native, native_world[parent_id] if parent_id is not None else identity)
+        native_world[entity["id"]] = world
+        for space, expected, actual in (("local", local, native), ("world", source_world[i], world)):
+            for part, start, end in (("basis", 0, 12), ("translation", 12, 15)):
+                key = f"{space}_{part}"
+                errors = [abs(expected[j] - actual[j]) for j in range(start, end)]
+                error = max(errors)
+                if not all(map(math.isfinite, errors)):
+                    raise ValueError("Nonfinite transform")
+                maxima[key] = max(maxima[key], error)
+                if any(abs(expected[j] - actual[j]) > 1e-5 * max(1, abs(expected[j])) for j in range(start, end)):
+                    differences.append(dict(entity=entity["name"], id=entity["id"], field=key, error=error))
+    return dict(transforms_checked=len(entries), transform_differences=differences, max_abs_error=maxima)
+
 
 
 def glb_summary(path, entities):
@@ -39,6 +135,21 @@ def glb_summary(path, entities):
         if len(counts) != 1 or min(counts) <= 0:
             raise ValueError(f"Inconsistent instance accessors in {path}")
         instances += counts.pop()
+    binary = io.BytesIO()
+    if "EXT_mesh_gpu_instancing" in gltf.get("extensionsUsed", []):
+        with path.open("rb") as stream:
+            stream.seek(20 + length)
+            size, chunk = struct.unpack("<I4s", stream.read(8))
+            if chunk != b"BIN\0" or size > path.stat().st_size - stream.tell():
+                raise ValueError("Invalid binary chunk")
+            binary = io.BytesIO(stream.read(size))
+    transforms = compare_transforms(gltf, entities, binary)
+    if transforms.get("transform_differences"):
+        # cgltf_node_transform_local consumes authored quaternion coefficients
+        # directly. Keep the normalized comparison authoritative and isolate
+        # the effect of non-unit authored rotations without relaxing tolerance.
+        direct = compare_transforms(gltf, entities, binary, normalize=False)
+        transforms["unnormalized_node_comparison"] = direct
     imported = [e for e in entities if "static_mesh" in e.get("components", {})]
     names = Counter(n.get("name") for n in placed)
     occurrences = Counter(e.get("name") for e in imported)
@@ -54,7 +165,7 @@ def glb_summary(path, entities):
         checked += 1
         if any(abs(a - b) > 1e-5 * max(1, abs(a)) for a, b in zip((x, y, -z), position, strict=True)):
             mismatches.append(name)
-    return dict(default_scene_mesh_nodes=len(placed), expected_instances=instances,
+    return dict(**transforms, default_scene_mesh_nodes=len(placed), expected_instances=instances,
                 count_matches=instances == len(imported), named_positions_checked=checked,
                 local_position_differences=mismatches, animation_clips=len(gltf.get("animations", [])),
                 instancing_extension="EXT_mesh_gpu_instancing" in gltf.get("extensionsUsed", []))
