@@ -2765,25 +2765,49 @@ std::vector<std::vector<unsigned>> Renderer::capture_shadow_culling_counts() {
     return scene_.capture_shadow_counts();
 }
 
+std::vector<std::uint8_t> Renderer::read_visibility_identities() {
+    require_frame_products();
+    if (last_plan_.effective.depth_only || !last_plan_.effective.visibility_buffer() || !last_plan_.executes(Stage::DepthPrepass))
+        throw std::logic_error("The current frame has no visibility buffer.");
+    // A queued draw may still be in flight. Its readback orders completion
+    // before we validate the publication used for the row-to-ID mapping.
+    auto const bytes = graphics_.read_texture_2d(*targets_.visibility_buffer_.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    auto const completed = latest_completed_frame();
+    if (!completed || completed->frame_id != last_recorded_frame_id_ || completed->scene_revision != scene_revision_)
+        throw std::logic_error("Visibility IDs belong to a different publication.");
+
+    if (bytes.size() != static_cast<std::size_t>(targets_.width_) * targets_.height_ * 8U)
+        throw std::runtime_error("Unexpected visibility readback size.");
+    return bytes;
+}
+
+std::vector<Renderer::SourceHit> Renderer::capture_source_hits() {
+    auto const             bytes = read_visibility_identities();
+    auto const             rows = scene_.source_instances();
+    std::vector<SourceHit> hits(bytes.size() / 8U);
+    for (std::size_t i = 0; i < hits.size(); ++i) {
+        std::array<unsigned, 2> id{};
+        std::memcpy(id.data(), bytes.data() + 8U * i, 8U);
+        if (!id[0])
+            continue;
+        if (id[0] > rows.size())
+            throw std::runtime_error("Visibility identity exceeds the current publication.");
+        auto const& row = rows[id[0] - 1];
+        hits[i] = {row.id, row.foliage_owner, row.primitive, RenderScene::source_triangle(row, id[1] & 0x7fffffffU), bool(id[1] >> 31U)};
+    }
+    return hits;
+}
+
 SurfaceIdImage Renderer::capture_surface_ids() {
     require_frame_products();
     if (!includes(last_plan_.pass(Stage::Surface).writes, FrameProduct::SurfaceId) && !last_plan_.executes(Stage::ViewLayers)) {
         // Triangle visibility already stores the original source row. Only a
         // readback client needs the conversion to entity IDs on this path.
-        if (last_plan_.effective.depth_only || !last_plan_.effective.visibility_buffer() || !last_plan_.executes(Stage::DepthPrepass))
-            throw std::logic_error("The current frame has no surface IDs.");
-        // A queued draw may still be in flight. Its readback orders completion
-        // before we validate the publication used for the row-to-ID mapping.
-        auto const bytes = graphics_.read_texture_2d(*targets_.visibility_buffer_.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
-        auto const completed = latest_completed_frame();
-        if (!completed || completed->frame_id != last_recorded_frame_id_ || completed->scene_revision != scene_revision_)
-            throw std::logic_error("Visibility IDs belong to a different publication.");
+        auto const     bytes = read_visibility_identities();
         auto const     rows = scene_.source_instances();
         SurfaceIdImage image{.width = targets_.width_,
                              .height = targets_.height_,
                              .pixels = std::vector<scene::EntityId>(static_cast<std::size_t>(targets_.width_) * targets_.height_)};
-        if (bytes.size() != image.pixels.size() * 8U)
-            throw std::runtime_error("Unexpected visibility readback size.");
         for (std::size_t pixel = 0; pixel < image.pixels.size(); ++pixel) {
             std::uint32_t row;
             std::memcpy(&row, bytes.data() + 8U * pixel, sizeof(row));

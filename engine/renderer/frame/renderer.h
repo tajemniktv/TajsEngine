@@ -116,6 +116,14 @@ public:
         std::vector<std::uint8_t> depth, identities;
     };
     [[nodiscard]] VisibilityReadback capture_visibility();
+    struct SourceHit {
+        scene::EntityId entity = 0, foliage_owner = 0;
+        unsigned        primitive = 0, triangle = ~0U;
+        bool            front_face = false;
+        bool operator==(SourceHit const&) const = default;
+    };
+    // Row-major raster hits. Background has entity zero, simplified faces have triangle ~0U.
+    [[nodiscard]] std::vector<SourceHit> capture_source_hits();
     // Row-major 8x8 tiles. Each has a byte count and 15 analytic light slots.
     // 255 means evaluate the ordinary complete tree at each receiver.
     [[nodiscard]] std::vector<std::uint8_t> capture_receiver_lights();
@@ -155,6 +163,7 @@ public:
     [[nodiscard]] std::uint64_t last_recorded_frame_id() const { return last_recorded_frame_id_; }
 
 private:
+    std::vector<std::uint8_t> read_visibility_identities();
     [[nodiscard]] FrameAvailability availability(scene::Camera const& camera, FrameOptions const& requested) const;
     PipelinePreparation prepare_pipelines(FramePlan const& plan, bool wait);
     SceneUploadStats stage_world(scene::RenderWorldSnapshot world, FrameOptions const& request, FramePublication publication,

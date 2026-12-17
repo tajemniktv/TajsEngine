@@ -1335,6 +1335,101 @@ TEST(RendererVisibilityPipelineGpu, PageResidencyPreviewMatchesPublishedBacking)
     }
 }
 
+TEST(RendererVisibilityPipelineGpu, SourceFacesSurvivePageReordering) {
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    Renderer         view(device, test::shader_assets());
+    view.resize(512, 256);
+    auto world = scene::geometry_fixture("geo-relief");
+    world.camera.projection_kind = scene::CameraProjection::Orthographic;
+    world.camera.orthographic_width_m = 16;
+    world.camera.orthographic_height_m = 8;
+    auto& row = world.sections.front();
+    row.id = foreground_id;
+    row.foliage_owner = hidden_id;
+    row.primitive = 17;
+    auto frame = geometry_fixture_options(Output::SurfaceId);
+    view.set_capture_world(world, {&frame, 1});
+    view.draw(world.camera, frame);
+    auto const original = view.capture_source_hits();
+    ASSERT_EQ(original.size(), 512U * 256U);
+    for (auto const& hit : original) {
+        ASSERT_EQ(hit.entity, foreground_id);
+        ASSERT_EQ(hit.foliage_owner, hidden_id);
+        ASSERT_EQ(hit.primitive, 17U);
+        ASSERT_LT(hit.triangle, row.mesh->indices.size() / 3);
+    }
+    frame.gpu_geometry = frame.mesh_cluster_culling = frame.gpu_frustum_culling = true;
+    frame.mesh_page_budget_kib = 32768;
+    frame.output = Output::ClusterHeight;
+    for (float error : {.00001F, .5F, .00001F}) {
+        frame.static_mesh_lod_error_pixels = error;
+        view.set_capture_world(world, {&frame, 1});
+        view.draw(world.camera, frame, FrameExecution::Queued);
+        ASSERT_EQ(view.mesh_lods().paging.resident, 8U);
+        auto const hits = view.capture_source_hits();
+        ASSERT_EQ(hits.size(), original.size());
+        auto const levels = view.capture_linear(Output::ClusterHeight);
+        ASSERT_EQ(levels.pixels.size(), hits.size() * 4);
+        unsigned simplified = 0;
+        for (std::size_t i = 0; i < hits.size(); ++i) {
+            ASSERT_EQ(hits[i].triangle == ~0U, levels.pixels[i * 4 + 2] > 0) << i;
+            if (hits[i].triangle == ~0U) {
+                ++simplified;
+                ASSERT_EQ(hits[i].entity, foreground_id);
+                ASSERT_EQ(hits[i].foliage_owner, hidden_id);
+                ASSERT_EQ(hits[i].primitive, 17U);
+            } else {
+                ASSERT_EQ(hits[i], original[i]) << i;
+            }
+        }
+        EXPECT_EQ(simplified > 0, error == .5F);
+    }
+
+    // Cross page boundaries with only one refinement funded. Pinned
+    // replacements cannot inherit the prior detailed face mapping.
+    auto& camera = world.camera;
+    camera.orthographic_width_m = 4;
+    camera.orthographic_height_m = 2;
+    camera.position.x = -6;
+    frame.mesh_page_budget_kib = 256;
+    frame.output = Output::PageResidency;
+    view.set_capture_world(world, {&frame, 1});
+    Renderer exact(device, test::shader_assets());
+    exact.resize(512, 256);
+    auto control = geometry_fixture_options(Output::SurfaceId);
+    exact.set_capture_world(world, {&control, 1});
+    unsigned patches = 0, matched = 0, coarse = 0;
+    for (float x : {-6.F, 0.F, 6.F, 0.F, -6.F}) {
+        camera.position.x = x;
+        exact.camera_moved();
+        exact.draw(camera, control);
+        auto const source = exact.capture_source_hits();
+        view.camera_moved();
+        view.draw(camera, frame);
+        patches += view.mesh_lods().paging.preparation.page_patch;
+        auto const hits = view.capture_source_hits();
+        auto const backing = view.capture_linear(Output::PageResidency);
+        ASSERT_EQ(hits.size(), source.size());
+        ASSERT_EQ(backing.pixels.size(), hits.size() * 4);
+        for (std::size_t i = 0; i < hits.size(); ++i) {
+            ASSERT_EQ(hits[i].entity, foreground_id);
+            ASSERT_EQ(hits[i].foliage_owner, hidden_id);
+            ASSERT_EQ(hits[i].primitive, 17U);
+            if (backing.pixels[4 * i] == float(scene::PageResidency::Pinned)) {
+                ASSERT_EQ(hits[i].triangle, ~0U);
+                ++coarse;
+            } else if (hits[i].triangle != ~0U) {
+                ASSERT_EQ(hits[i], source[i]) << i;
+                ++matched;
+            }
+        }
+    }
+    EXPECT_GT(patches, 1U);
+    EXPECT_GT(matched, 0U);
+    EXPECT_GT(coarse, 0U);
+}
+
 TEST(RendererVisibilityPipelineGpu, WinningClusterPreview) {
     using namespace renderer;
     graphics::Device device(test::validation());

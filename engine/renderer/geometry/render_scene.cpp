@@ -363,6 +363,18 @@ bool coarse(SceneInstance const& section) {
 }
 } // namespace
 
+unsigned RenderScene::source_triangle(SceneInstance const& row, unsigned local) {
+    if (!row.mesh || local >= row.mesh->indices.size() / 3)
+        throw std::out_of_range("Triangle outside published mesh.");
+    if (row.source_triangles)
+        return row.source_triangles->at(local);
+    if (coarse(row) || row.mesh_page)
+        return ~0U;
+    // Dense repeated placements append a simplified cut to the original indices.
+    auto const count = static_cast<unsigned>(row.mesh->indices.size());
+    return local < terminal_indices(row.mesh_clusters.get(), count) / 3 ? local : ~0U;
+}
+
 bool RenderScene::has_back_receiver(std::span<SceneInstance const> sections) {
     return std::ranges::any_of(sections, [](SceneInstance const& instance) {
         auto const& material = instance.material;
@@ -668,8 +680,8 @@ ShadowSegmentResult ShadowSegmentView::trace(XMFLOAT3 receiver_m, XMFLOAT3 emitt
             return false;
         }
         auto const& triangle = acceleration->triangle(hit);
-        auto const  source_triangle =
-            section.source_triangles ? section.source_triangles->at(triangle.source_triangle) : triangle.source_triangle;
+        auto const  face = RenderScene::source_triangle(section, triangle.source_triangle);
+        auto const  source_triangle = face == ~0U ? std::nullopt : std::optional{face};
         auto const& m = section.material;
         if (m.alpha_blend || m.alpha_cutoff > 0) {
             // GPU texture sampling and stochastic coverage have no exact CPU

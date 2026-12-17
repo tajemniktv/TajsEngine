@@ -43,6 +43,8 @@ struct GeometryDrawCounts {
 
 class RenderScene {
 public:
+    // Exact evaluated input face, or ~0U for a simplified replacement.
+    static unsigned source_triangle(SceneInstance const& row, unsigned local);
     static bool has_back_receiver(std::span<SceneInstance const> sections);
     RenderScene(RenderResources& resources, std::filesystem::path const& assets, graphics::DescriptorHeap const& srvs,
                 unsigned material_capacity, scene::RayGeometryMode ray_geometry_mode, scene::RayBuildSettings ray_build = {});

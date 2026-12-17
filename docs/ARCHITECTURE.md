@@ -1130,6 +1130,13 @@ A missed check takes the ordinary admission path without waiting. The
 cache drops spare backing on pressure, disabled paging or source expiration
 during selection. Path Reference never requests this backing.
 
+Raster visibility stores a publication row and a triangle local to its
+draw mesh. For cross-publication comparisons, `capture_source_hits()`
+resolves the completed frame to the full entity and foliage owner IDs,
+section primitive, evaluated input triangle and facing. A simplified
+triangle without exact correspondence has the value `~0U`. A background
+hit has entity zero. The same face mapping serves shadow segment queries.
+
 **TajsGeometry GPU detail** is an opt-in indexed visibility-buffer path.
 It requires paging, cluster and frustum culling and a compatible raster view.
 Secondary ray consumers use the original source placement when the camera
