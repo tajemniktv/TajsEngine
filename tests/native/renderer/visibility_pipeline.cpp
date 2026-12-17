@@ -1054,6 +1054,79 @@ TEST(RendererVisibilityPipelineGpu, UniformVertexTailPreservesShading) {
     device.wait_idle();
 }
 
+TEST(RendererVisibilityPipelineGpu, SpatialInstanceHierarchyPreservesLaneOrder) {
+    using namespace renderer;
+    graphics::Device   device(test::validation());
+    RenderResources    resources(device);
+    FrustumCulling     culling(device, test::shader_assets());
+    constexpr unsigned n = 4096 + 275;
+    for (unsigned variant : {0U, 1U, 2U}) {
+        SCOPED_TRACE(variant);
+        bool const                  pair = variant == 1;
+        bool const                  mixed_roles = variant != 2;
+        unsigned const              ranges = pair ? 2U : 1U;
+        std::array<CullingBatch, 1> batches{{{.first = 0, .count = n, .index_count = ranges * 3, .command_count = ranges}}};
+        std::vector<CullingCommand> commands{{0, n, 3, 0, 0, 0, 0, pair ? 1U : ~0U}};
+        if (pair)
+            commands.push_back({n, n, 3, 0, 3, 0, 0, ~0U, 1.F});
+        // Alternate distant clusters within every wave. Neither the 4096-row
+        // parent nor a consecutive 64-row bound could reject either side.
+        std::vector<CullingBounds> boxes;
+        for (unsigned j = 0; j < ranges; ++j) {
+            for (unsigned i = 0; i < n; ++i) {
+                float x = i % 2 ? 8.F : -8.F;
+                boxes.push_back({{x - .1F, -.1F, .1F}, {x + .1F, .1F, .2F}, mixed_roles && i % 17 == 0 ? 2U : 1U});
+            }
+        }
+        auto layout = IndirectDrawLayout::prepare(batches, commands, boxes.size(), n);
+        auto hierarchy = boxes;
+        layout.append_parents(hierarchy);
+        for (auto const& block : layout.blocks) {
+            auto const root = block.parent_bounds;
+            ASSERT_LT(root + 2, hierarchy.size());
+            EXPECT_LT(hierarchy[root].min.x, 0.F);
+            EXPECT_GT(hierarchy[root].max.x, 0.F);
+            EXPECT_LT(hierarchy[root + 1].max.x, 0.F);
+            EXPECT_GT(hierarchy[root + 2].min.x, 0.F);
+            EXPECT_EQ(hierarchy[root + 1].casts_shadows, 0x55555555U);
+            EXPECT_EQ(hierarchy[root + 2].casts_shadows, 0x55555555U);
+        }
+        auto publication = culling.prepare(boxes, batches, std::move(commands), n);
+        culling.publish(std::move(publication));
+        for (bool wave : {false, true}) {
+            if (wave && !device.capabilities().wave_operations)
+                continue;
+            auto frame = geometry_fixture_options(Output::SurfaceId);
+            frame.gpu_frustum_culling = true;
+            frame.wave_culling = wave;
+            auto const plan = make_frame_plan(frame, {.has_instances = true, .wave_operations = device.capabilities().wave_operations});
+            ASSERT_EQ(culling.poll_pipeline(resources, plan, true).state, PipelinePreparation::State::Ready);
+            for (float shift : {8.F, 0.F, -8.F, 16.F, 8.F}) {
+                DirectX::XMFLOAT4X4 projection;
+                DirectX::XMStoreFloat4x4(&projection, DirectX::XMMatrixIdentity());
+                SCOPED_TRACE(wave);
+                SCOPED_TRACE(shift);
+                bool const enclosed = shift == 16.F;
+                projection._41 = enclosed ? 0.F : shift;
+                projection._44 = enclosed ? 16.F : (shift > 0 ? .5F : 1.F);
+                culling.record(device.begin(), projection, plan.effective);
+                device.submit(true);
+                auto const decisions = culling.capture_decisions();
+                ASSERT_EQ(decisions.rows.size(), boxes.size());
+                for (unsigned j = 0; j < ranges; ++j) {
+                    for (unsigned i = 0; i < n; ++i) {
+                        auto const& row = decisions.rows[j * n + i];
+                        bool const  selected = !pair || j == unsigned(projection._44 >= 1.F);
+                        bool const  visible = enclosed || (i % 2 ? shift < 0 : shift > 0);
+                        ASSERT_EQ(row.source_row, i);
+                        ASSERT_EQ(row.submitted, selected && visible && (!mixed_roles || i % 17 != 0)) << i;
+                    }
+                }
+            }
+        }
+    }
+}
+
 TEST(RendererVisibilityPipelineGpu, CrossPagePackedAndPairSelection) {
     using namespace renderer;
     graphics::Device device(test::validation());

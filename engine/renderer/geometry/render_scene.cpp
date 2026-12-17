@@ -1113,13 +1113,54 @@ std::optional<ScenePublication> RenderScene::replace_pages(std::span<MeshChoice 
             auto const& next = b.pages->at(j);
             if (old == next)
                 continue;
-            if (!next->resource || meshes_.contains(next->mesh.get()) || old->mesh->shading != next->mesh->shading ||
+            if (!next->resource || (old->mesh != next->mesh && meshes_.contains(next->mesh.get())) ||
+                old->mesh->shading != next->mesh->shading ||
                 replacements.try_emplace(old->mesh.get(), next.get()).first->second != next.get())
                 return std::nullopt;
             ++expected;
         }
     }
     if (!expected)
+        return std::nullopt;
+    // A lens or error change can leave every physical page intact.
+    // Replace only the command thresholds. No vertex/index bindings,
+    // instance runs, culling bounds or visibility headers have changed.
+    if (std::ranges::all_of(replacements, [](auto const& pair) { return pair.first == pair.second->mesh.get(); })) {
+        std::vector<FrustumCulling::ThresholdUpdate> updates;
+        std::size_t                                  matched = 0;
+        for (auto const& [source, page] : replacements) {
+            auto const found = page_placements_.find(source);
+            if (found == page_placements_.end() || !page->clusters || meshes_.at(source) != page->resource)
+                return std::nullopt;
+            for (auto range : found->second) {
+                auto const batch = std::ranges::lower_bound(batches_, range.first, {}, &CullingBatch::first);
+                if (batch == batches_.end() || batch->first != range.first || batch->count != range.count)
+                    return std::nullopt;
+                matched += range.count;
+                // Single-command terminal fallback has no refinement.
+                if (batch->command_count == 1)
+                    continue;
+                if (batch->command_count != page->clusters->clusters.size())
+                    return std::nullopt;
+                for (unsigned j = 0; j < batch->command_count; ++j) {
+                    auto const threshold = page->clusters->clusters[j].refine_below_w;
+                    if (threshold > 0)
+                        updates.push_back({batch->first_command + j, threshold});
+                }
+            }
+        }
+        if (matched != expected)
+            return std::nullopt;
+        culling_.update_thresholds(updates);
+        for (auto const& [source, page] : replacements)
+            for (auto range : page_placements_.at(source))
+                for (auto& row : std::span(instances_).subspan(range.first, range.count))
+                    row.mesh_clusters = page->clusters;
+        return ScenePublication{
+            .stats = {.meshes_in_use = static_cast<unsigned>(meshes_.size())}, .radiance_changed = true, .temporal_changed = true};
+    }
+    // Mixed topology and metadata changes still need a full publication.
+    if (std::ranges::any_of(replacements, [](auto const& pair) { return pair.first == pair.second->mesh.get(); }))
         return std::nullopt;
     resources_.prune();
     MeshMap staged;
@@ -2296,7 +2337,8 @@ void RenderScene::draw_batches(ID3D12GraphicsCommandList& list, std::span<Cullin
         // rejection for isolated tiny meshes, never a shared command stream,
         // prediction, cluster, occlusion or shadow-caster filtering.
         bool const fallback = visibility.indirect && !visibility.shadow && direct_singletons_ && triangles && batch.submission_span == 1 &&
-                              batch.command_count == 1 && batch.count == 1 && batch.index_count <= 96;
+                              batch.command_count == 1 && batch.count == 1 && batch.index_count <= 96 &&
+                              (!instance.mesh_clusters || instance.mesh_clusters->page_parent == ~0U);
         bool const indirect = visibility.indirect && !fallback;
         if (indirect && batch.submission_span == 0)
             continue;

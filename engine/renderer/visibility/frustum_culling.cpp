@@ -175,6 +175,23 @@ PipelinePreparation FrustumCulling::poll_pipeline(RenderResources& resources, Fr
         worker ? &(wave ? cache.wave_culling : cache.scalar_culling) : nullptr);
 }
 
+void FrustumCulling::update_thresholds(std::span<ThresholdUpdate const> updates) {
+    if (updates.empty())
+        return;
+    // The old command table may still be read by a queued frame. Complete
+    // the replacement before changing either the GPU or CPU view of it.
+    auto next = layout_.commands;
+    for (auto const& update : updates)
+        next.at(update.command).refine_below_w = update.refine_below_w;
+    if (next == layout_.commands)
+        return;
+    auto            replacement = device_.upload(std::as_bytes(std::span(next)));
+    ID3D12Resource* old[]{commands_.Get()};
+    device_.defer_release(old);
+    commands_ = std::move(replacement);
+    layout_.commands = std::move(next);
+}
+
 FrustumCulling::Publication FrustumCulling::prepare(std::span<CullingBounds const> bounds, std::span<CullingBatch> batches,
                                                     std::vector<CullingCommand> commands, std::size_t source_count,
                                                     ID3D12Resource* generated_bounds) {
@@ -195,7 +212,9 @@ FrustumCulling::Publication FrustumCulling::prepare(std::span<CullingBounds cons
         } else {
             if (std::ranges::any_of(next.layout.blocks, [](auto const& block) { return block.row_count >= 128; })) {
                 std::vector<CullingBounds> grouped;
-                grouped.reserve(bounds.size() + next.layout.regular_blocks);
+                // Two children per 64 placements, plus one partial chunk
+                // per eligible block (at least 256 original rows each).
+                grouped.reserve(bounds.size() + next.layout.regular_blocks + 2 * (bounds.size() / 64 + bounds.size() / 256));
                 grouped.assign(bounds.begin(), bounds.end());
                 next.layout.append_parents(grouped);
                 next.bounds = device_.upload(std::as_bytes(std::span(grouped)));

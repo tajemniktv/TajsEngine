@@ -79,6 +79,12 @@ public:
         wave_.job.retry();
     }
 
+    struct ThresholdUpdate {
+        unsigned command;
+        float    refine_below_w;
+    };
+    void update_thresholds(std::span<ThresholdUpdate const> updates);
+
     Publication prepare(std::span<CullingBounds const> bounds, std::span<CullingBatch> batches, std::vector<CullingCommand> commands,
                         std::size_t source_count, ID3D12Resource* generated_bounds = nullptr);
     [[nodiscard]] std::array<ID3D12Resource*, 4> retired_resources(Publication const& publication) const;

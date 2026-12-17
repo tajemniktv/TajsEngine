@@ -1239,6 +1239,69 @@ TEST(RendererMeshLodGpu, ExactInteractiveForestUsesStableSourceStreams) {
     device.wait_idle();
 }
 
+TEST(RendererMeshLodGpu, ResidentThresholdPublication) {
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    Renderer         viewer(device, test::shader_assets());
+    viewer.resize(512, 256);
+    auto  world = scene::geometry_fixture("geo-relief");
+    auto& camera = world.camera;
+    camera.projection_kind = scene::CameraProjection::Orthographic;
+    camera.orthographic_width_m = 16;
+    camera.orthographic_height_m = 8;
+    auto frame = geometry_fixture_options(Output::VertexNormal);
+    frame.gpu_geometry = frame.mesh_cluster_culling = frame.gpu_frustum_culling = true;
+    frame.static_mesh_lod_error_pixels = .00001F;
+    frame.mesh_page_budget_kib = 32768;
+    viewer.set_capture_world(world, {&frame, 1});
+    viewer.draw(camera, frame);
+    ASSERT_TRUE(viewer.mesh_lods().paging.fully_resident);
+    auto const original = viewer.capture_source_hits();
+    auto const normals = viewer.capture_linear(Output::VertexNormal);
+    auto const count = [&] {
+        auto const decisions = viewer.capture_culling_decisions();
+        return std::ranges::count(decisions.rows, true, &CullingDecision::submitted);
+    };
+    auto const allocations = [&] { return device.gpu_memory_snapshot().subsystem(graphics::MemorySubsystem::MeshPages).allocation_count; };
+    auto const baseline = allocations();
+    EXPECT_EQ(count(), 512);
+    auto const check = [&] {
+        auto const& pages = viewer.mesh_lods().paging;
+        EXPECT_TRUE(pages.fully_resident);
+        EXPECT_TRUE(pages.preparation.page_patch);
+        EXPECT_EQ(pages.preparation.assemble_ms, 0.);
+        EXPECT_EQ(pages.uploads, 0U);
+        EXPECT_EQ(pages.staging_bytes, 0U);
+        EXPECT_EQ(allocations(), baseline);
+    };
+    device.wait_idle();
+    test::run_with_gpu_held(device, [&] {
+        viewer.draw(camera, frame, FrameExecution::Queued);
+        auto const pending = device.last_submission();
+        frame.static_mesh_lod_error_pixels = 128.F;
+        viewer.prepare(camera, frame);
+        check();
+        EXPECT_FALSE(device.submission_complete(pending));
+    });
+    viewer.draw(camera, frame);
+    EXPECT_EQ(count(), 1);
+    for (float error : {.5F, .00001F}) {
+        frame.static_mesh_lod_error_pixels = error;
+        viewer.draw(camera, frame);
+        check();
+        EXPECT_EQ(viewer.mesh_lods().paging.visibility.header_bytes, 0U);
+        EXPECT_EQ(viewer.mesh_lods().paging.visibility.payload_bytes, 0U);
+        EXPECT_EQ(count(), error == .5F ? 380 : 512);
+    }
+    EXPECT_EQ(viewer.capture_source_hits(), original);
+    EXPECT_EQ(viewer.capture_linear(Output::VertexNormal).pixels, normals.pixels);
+    camera.orthographic_width_m = 32;
+    camera.orthographic_height_m = 16;
+    viewer.draw(camera, frame);
+    check();
+    EXPECT_EQ(count(), 512);
+}
+
 TEST(RendererMeshLodGpu, CrossPageCarrierReplacementPeak) {
     using namespace renderer;
     graphics::Device device(test::validation());

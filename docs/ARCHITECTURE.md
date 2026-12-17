@@ -1249,6 +1249,14 @@ indirect and direct submission replaces the whole affected slice. Adjacent
 instances selecting the same range can share an indexed draw without
 changing the order of coverage tests.
 
+Large instance blocks retain source order. Spatial bounds carry membership
+masks so the GPU can reject distant subsets without renumbering placements.
+A fully enclosed block can emit a single draw only for an unconditional
+camera range with every placement eligible and no occlusion or prediction
+work. When only projected error thresholds change on resident pages, the
+renderer replaces the indirect command table and retires its previous
+version after the GPU fence. Geometry and visibility bindings stay intact.
+
 After funding detail ranges, the page budget may also fund an opaque
 coverage index stream for repeated meshes. It merges only bit-identical
 positions in the visibility ID and shadow passes, preserving corner order

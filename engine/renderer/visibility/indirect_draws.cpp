@@ -152,6 +152,63 @@ IndirectDrawLayout IndirectDrawLayout::prepare(std::span<CullingBatch> batches, 
     return result;
 }
 
+namespace {
+// A 64-lane chunk preserves original instance order. Partition by its longest
+// axis and store membership instead of permuting placement or draw IDs.
+// The two internal boxes carry the low and high halves of the left-child
+// mask in their role words. Real eligibility always comes from leaf rows.
+void append_spatial_children(std::vector<CullingBounds>& bounds, CullingBlock const& block, CullingCommand const& first) {
+    static_assert(IndirectDrawLayout::block_rows == 64U * 64U);
+    auto const stride = block.command_count;
+    auto const placements = block.row_count / stride;
+    for (unsigned offset = 0; offset < placements; offset += 64) {
+        auto const n = std::min(64U, placements - offset);
+        auto const begin = first.first + block.first_row / stride + offset;
+        auto       empty = [] {
+            auto hi = std::numeric_limits<float>::max();
+            return CullingBounds{{hi, hi, hi}, {-hi, -hi, -hi}, 0U};
+        };
+        auto include = [](CullingBounds& box, CullingBounds const& child) {
+            using namespace DirectX;
+            XMStoreFloat3(&box.min, XMVectorMin(XMLoadFloat3(&box.min), XMLoadFloat3(&child.min)));
+            XMStoreFloat3(&box.max, XMVectorMax(XMLoadFloat3(&box.max), XMLoadFloat3(&child.max)));
+        };
+        CullingBounds extent = empty();
+        for (unsigned i = 0; i < n; ++i) {
+            include(extent, bounds[begin + i]);
+            if (stride == 2)
+                include(extent, bounds[begin + i + first.count]);
+        }
+        auto     size = DirectX::XMVectorSubtract(DirectX::XMLoadFloat3(&extent.max), DirectX::XMLoadFloat3(&extent.min));
+        unsigned axis = DirectX::XMVectorGetY(size) > DirectX::XMVectorGetX(size) ? 1U : 0U;
+        if (DirectX::XMVectorGetZ(size) > DirectX::XMVectorGetByIndex(size, axis))
+            axis = 2;
+        auto center = [axis](CullingBounds const& box) {
+            return DirectX::XMVectorGetByIndex(DirectX::XMLoadFloat3(&box.min), axis) * .5F +
+                   DirectX::XMVectorGetByIndex(DirectX::XMLoadFloat3(&box.max), axis) * .5F;
+        };
+        float const   pivot = center(extent);
+        CullingBounds halves[]{empty(), empty()};
+        for (unsigned i = 0; i < n; ++i) {
+            bool  left = center(bounds[begin + i]) < pivot;
+            auto& half = halves[left ? 0 : 1];
+            include(half, bounds[begin + i]);
+            if (stride == 2)
+                include(half, bounds[begin + i + first.count]);
+            if (left)
+                halves[i / 32].casts_shadows |= 1U << (i % 32);
+        }
+        for (auto& half : halves) {
+            if (half.min.x > half.max.x) {
+                half.min = extent.min;
+                half.max = extent.max;
+            }
+            bounds.push_back(half);
+        }
+    }
+}
+} // namespace
+
 void IndirectDrawLayout::append_parents(std::vector<CullingBounds>& bounds) {
     if (bounds.size() != row_count())
         throw std::invalid_argument("Group bounds require the original culling rows.");
@@ -160,12 +217,14 @@ void IndirectDrawLayout::append_parents(std::vector<CullingBounds>& bounds) {
         // its own projection. Never change instance or primitive order.
         if (block.row_count < 128)
             continue;
+        bool camera_eligible = block.command_count == 1;
         auto lo = DirectX::XMVectorReplicate(std::numeric_limits<float>::max());
         auto hi = DirectX::XMVectorNegate(lo);
         for (unsigned i = 0; i < block.row_count; ++i) {
             unsigned const row = block.first_row + i;
             auto const&    command = commands[block.first_command + (block.command_count ? row % block.command_count : i)];
             auto const&    child = bounds[command.first + (block.command_count ? row / block.command_count : 0)];
+            camera_eligible &= (child.casts_shadows & 2U) == 0;
             lo = DirectX::XMVectorMin(lo, DirectX::XMLoadFloat3(&child.min));
             hi = DirectX::XMVectorMax(hi, DirectX::XMLoadFloat3(&child.max));
         }
@@ -175,6 +234,15 @@ void IndirectDrawLayout::append_parents(std::vector<CullingBounds>& bounds) {
         DirectX::XMStoreFloat3(&parent.max, hi);
         // Keep camera and shadow eligibility on the original children.
         parent.casts_shadows = 1U;
+        auto const& first = commands[block.first_command];
+        // Only unconditional camera ranges can bypass the per-placement tests.
+        if (camera_eligible && first.parent == ~0U && first.refine_below_w == 0.F)
+            parent.casts_shadows |= 8U;
+        bool const pair = block.command_count == 2 && first.parent == block.first_command + 1 && commands[first.parent].parent == ~0U;
+        if ((block.command_count == 1 || pair) && block.row_count >= 256U * block.command_count) {
+            parent.casts_shadows |= 4U;
+            append_spatial_children(bounds, block, first);
+        }
     }
 }
 

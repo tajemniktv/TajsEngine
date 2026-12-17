@@ -283,7 +283,30 @@ bool visible(Bounds box, uint view)
     return inside_volume(box, view) && depth_visible(box);
 }
 
-groupshared uint reject_group;
+// One lane computes the surviving membership for each 64-placement
+// chunk. A block never contains more than 4096 placement rows.
+groupshared uint2 spatial_masks[64];
+// Only independent, camera-eligible placements can be accepted together.
+bool fully_inside_camera(Bounds box)
+{
+    if ((box.casts_shadows & 8u) == 0u || shadow_views != 0u || occlusion_enabled != 0u || predicate_offset != 0u)
+        return false;
+    [unroll]
+    for (uint i = 0u; i < 6u; ++i)
+    {
+        const float4 plane = planes[i];
+        const float4 nearest = float4(lerp(box.maximum, box.minimum, step(float3(0.0), plane.xyz)), 1.0);
+        if (dot(plane, nearest) <= 1e-6 * dot(abs(plane), abs(nearest)))
+            return false;
+    }
+    return true;
+}
+groupshared uint group_result;
+bool spatial_candidate(bool grouped, uint chunk, uint lane)
+{
+    if (!grouped) return true;
+    return (spatial_masks[chunk / 64u][lane / 32u] & (1u << (lane % 32u))) != 0u;
+}
 [numthreads(64, 1, 1)]
 void CullInstances(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
 {
@@ -317,19 +340,47 @@ void CullInstances(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
     const Block block = blocks[work];
     // One conservative test for the entire spatial range before any
     // per-instance decisions. All lanes take the same branch.
+    bool grouped = false;
     if (block.row_count >= 128u && block.parent_bounds != 0xffffffffu)
     {
         if (lane == 0u)
-            reject_group = inside_volume(bounds[block.parent_bounds], group.y) ? 0u : 1u;
+        {
+            const Bounds parent = bounds[block.parent_bounds];
+            group_result = inside_volume(parent, group.y) ? 0u : 1u;
+            if (fully_inside_camera(parent))
+                group_result = 2u;
+        }
         GroupMemoryBarrierWithGroupSync();
-        if (reject_group != 0u)
+        if (group_result != 0u)
         {
             if (lane == 0u)
             {
-                draw_arguments.Store(base + work * 4u, 0u);
-                draw_arguments.Store(base + (block_count + work) * 4u, block.row_count);
+                const bool accepted_block = group_result == 2u;
+                if (accepted_block)
+                {
+                    const Command first = commands[block.first_command];
+                    emit_draw(base, block.first_argument, first.index_count, block.row_count, first, first.source_first + block.first_row);
+                }
+                draw_arguments.Store(base + work * 4u, accepted_block ? 1u : 0u);
+                draw_arguments.Store(base + (block_count + work) * 4u, accepted_block ? 0u : block.row_count);
             }
             return;
+        }
+        grouped = (bounds[block.parent_bounds].casts_shadows & 4u) != 0u;
+        if (grouped)
+        {
+            if (lane * 64u * block.command_count < block.row_count)
+            {
+                const uint address = block.parent_bounds + 1u + lane * 2u;
+                Bounds left = bounds[address];
+                Bounds right = bounds[address + 1u];
+                const uint2 membership = uint2(left.casts_shadows, right.casts_shadows);
+                left.casts_shadows = 1u;
+                right.casts_shadows = 1u;
+                spatial_masks[lane] = (inside_volume(left, group.y) ? membership : uint2(0u, 0u)) |
+                    (inside_volume(right, group.y) ? ~membership : uint2(0u, 0u));
+            }
+            GroupMemoryBarrierWithGroupSync();
         }
     }
     uint draws = 0u;
@@ -372,7 +423,7 @@ void CullInstances(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
             const uint instance = block.first_row / 2u + chunk + lane;
             bool fine = false;
             bool pass = false;
-            if (chunk + lane < block.row_count / 2u)
+            if (chunk + lane < block.row_count / 2u && spatial_candidate(grouped, chunk, lane))
             {
                 fine = refines(coarse, instance, group.y);
                 pass = visible(bounds[(fine ? exact.first : coarse.first) + instance], group.y);
@@ -409,7 +460,7 @@ void CullInstances(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
         const uint instance = row / block.command_count;
         const Command first = commands[block.first_command + cluster];
         bool pass = false;
-        if (chunk + lane < block.row_count)
+        if (chunk + lane < block.row_count && spatial_candidate(grouped, chunk, lane))
         {
             pass = selected_group(first, instance, group.y) && visible(bounds[first.first + instance], group.y);
         }
