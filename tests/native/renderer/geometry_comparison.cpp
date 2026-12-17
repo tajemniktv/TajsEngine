@@ -908,6 +908,145 @@ static void settle_pages(renderer::Renderer& viewer, scene::Camera const& camera
     ASSERT_EQ(viewer.mesh_lods().paging.pending_sources, 0U);
 }
 
+TEST(RendererGeometryComparisonGpu, LiveReliefHierarchyCut) {
+    using namespace renderer;
+    graphics::Device   device(test::validation());
+    Renderer           viewer(device, test::shader_assets()), reference(device, test::shader_assets());
+    constexpr unsigned w = 512, h = 256;
+    viewer.resize(w, h);
+    reference.resize(w, h);
+    auto  world = scene::geometry_fixture("geo-relief");
+    auto& camera = world.camera;
+    camera.projection_kind = scene::CameraProjection::Orthographic;
+    camera.orthographic_width_m = 16;
+    camera.orthographic_height_m = 8;
+    auto const  geometry = assets::cook_virtual_geometry(world.sections.front().mesh);
+    auto const& groups = geometry.groups;
+    auto        frame = geometry_fixture_options(Output::PageResidency);
+    frame.gpu_geometry = frame.mesh_cluster_culling = frame.gpu_frustum_culling = true;
+    frame.static_mesh_lod_error_pixels = .00001F;
+    frame.mesh_page_budget_kib = 32768;
+    viewer.set_interactive_world(world, frame);
+    viewer.draw(camera, frame);
+    ASSERT_NO_FATAL_FAILURE(settle_pages(viewer, camera, frame));
+    // This orthographic fixture exposes every source triangle. Infer the partition
+    // from winners, independently of the renderer's page splitter and command offsets.
+    auto const            hits = viewer.capture_source_hits();
+    auto const            initial = viewer.capture_linear(Output::PageResidency);
+    std::vector<unsigned> face_page(world.sections.front().mesh->indices.size() / 3);
+    ASSERT_EQ(initial.pixels.size(), hits.size() * 4);
+    for (std::size_t i = 0; i < hits.size(); ++i) {
+        ASSERT_LT(hits[i].triangle, face_page.size());
+        auto& page = face_page[hits[i].triangle];
+        auto  id = static_cast<unsigned>(initial.pixels[i * 4 + 1]);
+        ASSERT_GE(id, 1U);
+        ASSERT_LE(id, 8U);
+        ASSERT_TRUE(!page || page == id);
+        page = id;
+    }
+    ASSERT_EQ(std::ranges::count(face_page, 0U), 0);
+    std::vector<unsigned> owner(groups.size());
+    for (unsigned i = 0; i < groups.size(); ++i) {
+        auto const& g = groups[i];
+        if (!g.error_m) {
+            for (auto face : std::span(geometry.source_triangles).subspan(g.first_index / 3, g.index_count / 3)) {
+                auto page = face_page.at(face);
+                ASSERT_TRUE(!owner[i] || owner[i] == page);
+                owner[i] = page;
+            }
+        }
+        ASSERT_NE(owner[i], 0U);
+        if (g.parent != ~0U) {
+            auto& parent = owner.at(g.parent);
+            parent = !parent || parent == owner[i] ? owner[i] : ~0U;
+        }
+    }
+    // Match the conservative placement bound used for shared GPU draws.
+    auto const focal =
+        geometry_focal_pixels(camera, w, h) * geometry_transform_scale(DirectX::XMLoadFloat4x4(&world.sections.front().transform));
+    // Detail pages concatenate cooked groups in source order.
+    std::array<unsigned, 9> cursor{};
+    std::vector<unsigned>   offset(groups.size());
+    for (unsigned i = 0; i < groups.size(); ++i)
+        if (owner[i] != ~0U) {
+            offset[i] = cursor[owner[i]];
+            cursor[owner[i]] += groups[i].index_count;
+        }
+    auto const control = geometry_fixture_options(Output::Depth);
+    for (float error : {.5F, .00001F}) {
+        for (unsigned budget : {32768U, 256U, 1U, 32768U}) {
+            SCOPED_TRACE(error);
+            SCOPED_TRACE(budget);
+            frame.static_mesh_lod_error_pixels = error;
+            frame.mesh_page_budget_kib = budget;
+            viewer.draw(camera, frame);
+            ASSERT_TRUE(viewer.frame_plan().effective.gpu_geometry);
+            ASSERT_EQ(viewer.mesh_lods().paging.pages, 8U);
+            auto const              image = viewer.capture_linear(Output::PageResidency);
+            std::array<unsigned, 9> state{};
+            for (std::size_t i = 0; i < image.pixels.size(); i += 4) {
+                auto id = static_cast<unsigned>(image.pixels[i + 1]);
+                ASSERT_GE(id, 1U);
+                ASSERT_LE(id, 8U);
+                auto backing = static_cast<unsigned>(image.pixels[i]);
+                ASSERT_TRUE(backing == unsigned(scene::PageResidency::Pinned) || backing == unsigned(scene::PageResidency::Detail));
+                ASSERT_TRUE(!state[id] || state[id] == backing);
+                state[id] = backing;
+            }
+            ASSERT_EQ(std::ranges::count(state, unsigned(scene::PageResidency::Detail)), viewer.mesh_lods().paging.resident);
+            ASSERT_EQ(viewer.mesh_lods().paging.resident, budget == 32768 ? 8U : budget == 256 ? 1U : 0U);
+            ASSERT_EQ(std::ranges::count(state, 0U), 1);
+            std::vector<unsigned char> resident(groups.size(), 1);
+            for (unsigned i = 0; i < groups.size(); ++i) {
+                auto const parent = groups[i].parent;
+                if (owner[i] != ~0U && parent != ~0U && owner[parent] == owner[i] &&
+                    state[owner[i]] == unsigned(scene::PageResidency::Pinned))
+                    resident[i] = 0;
+            }
+            auto const cut = assets::select_geometry_cut(geometry, {0, 0, 0, 1}, focal, error, resident);
+            auto       mesh = std::make_shared<assets::MeshAsset>(*geometry.mesh);
+            mesh->indices.clear();
+            std::array<unsigned, 9> triangles{};
+            unsigned                parents = 0;
+            for (auto i : cut) {
+                ASSERT_NE(owner[i], ~0U);
+                auto const& g = groups[i];
+                auto        indices = std::span(geometry.mesh->indices).subspan(g.first_index, g.index_count);
+                mesh->indices.insert(mesh->indices.end(), indices.begin(), indices.end());
+                triangles[owner[i]] += g.index_count / 3;
+                parents += g.error_m > 0 && state[owner[i]] == unsigned(scene::PageResidency::Detail);
+            }
+            auto cpu = world;
+            cpu.sections.front().mesh = mesh;
+            reference.set_capture_world(cpu, {&control, 1});
+            reference.draw(camera, control);
+            EXPECT_EQ(viewer.capture_linear(Output::Depth).pixels, reference.capture_linear(Output::Depth).pixels);
+            using Range = std::array<unsigned, 3>;
+            std::vector<Range> expected_ranges, actual_ranges;
+            for (auto i : cut)
+                if (state[owner[i]] == unsigned(scene::PageResidency::Detail))
+                    expected_ranges.push_back({owner[i], offset[i], groups[i].index_count});
+            std::array<unsigned, 9> submitted{};
+            for (auto const& d : viewer.capture_culling_decisions().rows) {
+                ASSERT_LT(d.source_row, 8U);
+                if (!d.submitted)
+                    continue;
+                submitted[d.source_row + 1] += d.index_count / 3;
+                if (state[d.source_row + 1] == unsigned(scene::PageResidency::Detail))
+                    actual_ranges.push_back({d.source_row + 1, d.first_index, d.index_count});
+            }
+            EXPECT_EQ(submitted, triangles);
+            std::ranges::sort(expected_ranges);
+            std::ranges::sort(actual_ranges);
+            EXPECT_EQ(actual_ranges, expected_ranges);
+            if (error == .5F && budget == 32768)
+                EXPECT_GT(parents, 0U);
+            std::cout << "error=" << error << " budget=" << budget << " groups=" << cut.size() << " detail parents=" << parents
+                      << " triangles=" << mesh->indices.size() / 3 << '\n';
+        }
+    }
+}
+
 TEST(RendererGeometryComparisonGpu, InteractiveReliefBudgetRecovery) {
     using namespace renderer;
     graphics::Device device(test::validation());
