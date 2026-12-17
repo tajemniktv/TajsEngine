@@ -376,7 +376,7 @@ tajs_shader("${shader_renderer_dir}/transport/gpu_bvh.slang" BuildCompressedBvh 
 tajs_shader("${shader_renderer_dir}/transport/gpu_bvh.slang" BuildCompactBvh compute)
 tajs_shader("${shader_renderer_dir}/geometry/particle-instances.slang" GenerateParticleInstances compute)
 tajs_shader("${shader_renderer_dir}/geometry/particle-instances.slang" ParticleSurfaceHistory compute)
-tajs_shader("${shader_renderer_dir}/visibility/depth-pyramid.slang" CopyCameraDepth compute)
+tajs_shader("${shader_renderer_dir}/visibility/depth-pyramid.slang" BuildCameraDepthBase compute)
 tajs_shader("${shader_renderer_dir}/visibility/depth-pyramid.slang" ReduceCameraDepth compute)
 tajs_shader("${shader_frame_dir}/material_preview.slang" MaterialPreview fragment)
 tajs_shader("${shader_frame_dir}/sky_preview.slang" SkyPreview fragment)

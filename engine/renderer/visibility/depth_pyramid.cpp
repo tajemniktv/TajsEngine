@@ -22,7 +22,7 @@ namespace {
 using graphics::check;
 using graphics::Device;
 using Microsoft::WRL::ComPtr;
-constexpr unsigned maximum_mips = 15U;
+constexpr unsigned maximum_mips = 14U;
 constexpr auto     sampled = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
 
 void mip_transition(ID3D12GraphicsCommandList& list, ID3D12Resource& resource, unsigned mip, D3D12_RESOURCE_STATES before,
@@ -74,7 +74,7 @@ PipelinePreparation DepthPyramid::poll_pipelines(RenderResources& resources, boo
         pipelines_.cancel();
         return {};
     }
-    if (copy_ && reduce_)
+    if (base_ && reduce_)
         return {};
     auto* const worker = resources.pipeline_worker();
     return pipelines_.poll(
@@ -82,7 +82,7 @@ PipelinePreparation DepthPyramid::poll_pipelines(RenderResources& resources, boo
         [assets = assets_, root = root_, device = ComPtr<ID3D12Device>(&graphics_.native()),
          warm = worker && graphics_.diagnostics_status().gpu_validation](std::stop_token cancel) {
             NativePipelines      products;
-            constexpr std::array files{"CopyCameraDepth.dxil", "ReduceCameraDepth.dxil"};
+            constexpr std::array files{"BuildCameraDepthBase.dxil", "ReduceCameraDepth.dxil"};
             for (std::size_t i = 0; i < files.size() && !cancel.stop_requested(); ++i) {
                 auto const                        shader = graphics::load_shader(assets / files[i]);
                 D3D12_COMPUTE_PIPELINE_STATE_DESC desc{};
@@ -96,7 +96,7 @@ PipelinePreparation DepthPyramid::poll_pipelines(RenderResources& resources, boo
             return products;
         },
         [&](NativePipelines products) {
-            copy_ = std::move(products[0]);
+            base_ = std::move(products[0]);
             reduce_ = std::move(products[1]);
         },
         worker ? &resources.compute_pipelines(assets_).depth_pyramid : nullptr);
@@ -108,7 +108,7 @@ void DepthPyramid::reset() {
         graphics_.defer_release(retired);
         pyramid_.Reset();
         depth_.Reset();
-        width_ = height_ = padded_width_ = padded_height_ = mip_count_ = 0;
+        width_ = height_ = mip_count_ = 0;
     }
 }
 
@@ -123,8 +123,8 @@ bool DepthPyramid::prepare(ID3D12Resource& depth, unsigned const width, unsigned
         return true;
     }
     reset();
-    auto const                padded_width = std::bit_ceil(width);
-    auto const                padded_height = std::bit_ceil(height);
+    auto const                padded_width = std::bit_ceil((width + 1U) / 2U);
+    auto const                padded_height = std::bit_ceil((height + 1U) / 2U);
     auto const                mip_count = static_cast<unsigned>(std::bit_width(std::max(padded_width, padded_height)));
     D3D12_RESOURCE_DESC const desc{.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D,
                                    .Alignment = 0U,
@@ -163,8 +163,6 @@ bool DepthPyramid::prepare(ID3D12Resource& depth, unsigned const width, unsigned
     depth_ = &depth;
     width_ = width;
     height_ = height;
-    padded_width_ = padded_width;
-    padded_height_ = padded_height;
     mip_count_ = mip_count;
     views_.begin_frame(graphics_.command_slot());
     return true;
@@ -179,17 +177,17 @@ void DepthPyramid::record(ID3D12GraphicsCommandList& list, ID3D12Resource& depth
     list.SetComputeRootSignature(root_.Get());
     Device::transition(list, depth, frame_layout::sampled_depth, frame_layout::sampled_depth | sampled);
     // The texture has power-of-two backing, but queries shift clamped
-    // viewport coordinates. Only ceil(viewport / 2^mip) can be addressed.
+    // viewport coordinates. Only ceil(viewport / 2^(mip+1)) can be addressed.
     unsigned source_width = width_, source_height = height_;
     for (unsigned mip = 0U; mip < mip_count_; ++mip) {
-        auto const       width = mip ? (source_width + 1U) / 2U : source_width;
-        auto const       height = mip ? (source_height + 1U) / 2U : source_height;
+        auto const       width = (source_width + 1U) / 2U;
+        auto const       height = (source_height + 1U) / 2U;
         auto const       scope = gpu_detail(list, [&] { return std::format("Mip {} ({}x{})", mip, width, height); });
         std::array const dimensions{source_width, source_height, width, height};
         source_width = width;
         source_height = height;
         mip_transition(list, *pyramid_.Get(), mip, sampled, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-        list.SetPipelineState(mip == 0U ? copy_.Get() : reduce_.Get());
+        list.SetPipelineState(mip == 0U ? base_.Get() : reduce_.Get());
         list.SetComputeRoot32BitConstants(0U, 4U, dimensions.data(), 0U);
         list.SetComputeRootDescriptorTable(1U, views_.gpu(mip == 0U ? 0U : 2U + 2U * (mip - 1U)));
         list.SetComputeRootDescriptorTable(2U, views_.gpu(3U + 2U * mip));

@@ -11,8 +11,8 @@ class Device;
 }
 
 namespace tajs::renderer {
-// Conservative standard-Z maximum depth. The power-of-two padding contains far
-// depth, so odd viewport edges and empty pixels can never become occluders.
+// Conservative standard-Z maximum depth. Mip zero covers 2x2 camera pixels.
+// Odd edges duplicate the last live sample. Queries never read padding.
 class DepthPyramid {
 public:
     DepthPyramid(graphics::Device& graphics, std::filesystem::path const& assets);
@@ -29,8 +29,6 @@ public:
     [[nodiscard]] D3D12_GPU_DESCRIPTOR_HANDLE view() const { return views_.gpu(1U); }
     [[nodiscard]] unsigned width() const { return width_; }
     [[nodiscard]] unsigned height() const { return height_; }
-    [[nodiscard]] unsigned padded_width() const { return padded_width_; }
-    [[nodiscard]] unsigned padded_height() const { return padded_height_; }
     [[nodiscard]] unsigned mip_count() const { return mip_count_; }
 
 private:
@@ -40,8 +38,8 @@ private:
     PipelineJob<NativePipelines>                pipelines_;
     graphics::DescriptorHeap                    views_;
     Microsoft::WRL::ComPtr<ID3D12RootSignature> root_;
-    Microsoft::WRL::ComPtr<ID3D12PipelineState> copy_, reduce_;
+    Microsoft::WRL::ComPtr<ID3D12PipelineState> base_, reduce_;
     Microsoft::WRL::ComPtr<ID3D12Resource>      depth_, pyramid_;
-    unsigned                                    width_ = 0U, height_ = 0U, padded_width_ = 0U, padded_height_ = 0U, mip_count_ = 0U;
+    unsigned                                    width_ = 0U, height_ = 0U, mip_count_ = 0U;
 };
 } // namespace tajs::renderer

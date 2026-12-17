@@ -1648,6 +1648,10 @@ Post-depth occlusion requires a consuming geometry pass, depth prediction
 or explicit measurement. With composable visibility-buffer shading and
 frustum culling, the occlusion switch requests previous-depth prediction.
 The current pyramid retests every candidate before conditional ordered replay.
+Its first level stores the farthest depth of each 2×2 camera region. The
+two-pixel guard on projected bounds makes finer levels redundant. Clamp
+bounds in camera pixels before converting to pyramid coordinates and
+retain partial edge cells at every reduction.
 Transparent layers run after recovery. Graphics queue order protects the
 previous pyramid independently of diagnostic readback. Direct visibility
 streams reuse local geometry and upload a small address table. Only the

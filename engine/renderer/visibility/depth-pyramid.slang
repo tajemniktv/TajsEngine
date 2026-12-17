@@ -7,29 +7,30 @@ cbuffer DepthDimensions : register(b0)
 Texture2D<float> source_depth : register(t0);
 RWTexture2D<float> target_depth : register(u0);
 
-[numthreads(8, 8, 1)]
-void CopyCameraDepth(uint3 id : SV_DispatchThreadID)
+void reduce_depth(uint2 pixel, bool camera)
 {
-    if (any(id.xy >= target_size))
-    {
+    if (any(pixel >= target_size))
         return;
-    }
-    const float camera_depth = source_depth.Load(int3(id.xy, 0));
-    target_depth[id.xy] = isfinite(camera_depth) ? saturate(camera_depth) : 1.0;
+
+    const uint2 a = pixel * 2u;
+    const uint2 b = min(a + 1u, source_size - 1u);
+    float4 samples = float4(source_depth.Load(int3(a, 0)), source_depth.Load(int3(b.x, a.y, 0)),
+            source_depth.Load(int3(a.x, b.y, 0)), source_depth.Load(int3(b, 0)));
+    // A nonfinite camera sample must keep the entire cell visible.
+    // Later levels consume only sanitized depths.
+    if (camera)
+        samples = all(isfinite(samples)) ? saturate(samples) : 1.0;
+    target_depth[pixel] = max(max(samples.x, samples.y), max(samples.z, samples.w));
+}
+
+[numthreads(8, 8, 1)]
+void BuildCameraDepthBase(uint3 id : SV_DispatchThreadID)
+{
+    reduce_depth(id.xy, true);
 }
 
 [numthreads(8, 8, 1)]
 void ReduceCameraDepth(uint3 id : SV_DispatchThreadID)
 {
-    if (any(id.xy >= target_size))
-    {
-        return;
-    }
-    // Duplicate the last live sample at odd edges. The maximum is
-    // unchanged and no load can reach uninitialized backing texels.
-    const uint2 a = id.xy * 2u;
-    const uint2 b = min(a + 1u, source_size - 1u);
-    const float maximum = max(max(source_depth.Load(int3(a, 0)), source_depth.Load(int3(b.x, a.y, 0))),
-            max(source_depth.Load(int3(a.x, b.y, 0)), source_depth.Load(int3(b, 0))));
-    target_depth[id.xy] = maximum;
+    reduce_depth(id.xy, false);
 }

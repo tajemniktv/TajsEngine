@@ -129,8 +129,11 @@ bool depth_visible(Bounds box)
     }
     // Cover pixel-center/raster rounding and the entire AABB projection. Any
     // uncovered pixel has depth 1 and prevents rejection; no subpixel discard.
-    const uint2 first = uint2(clamp(floor(minimum) - 2.0, 0.0, float2(viewport_size - 1u)));
-    const uint2 last = uint2(clamp(ceil(maximum) + 2.0, 0.0, float2(viewport_size - 1u)));
+    // The guard covers at least three pixels on any axis of length >= 3,
+    // so the old full-resolution level could never satisfy the 2x2 test.
+    // Smaller viewports reduce to a single cell containing all pixels.
+    const uint2 first = uint2(clamp(floor(minimum) - 2.0, 0.0, float2(viewport_size - 1u))) >> 1u;
+    const uint2 last = uint2(clamp(ceil(maximum) + 2.0, 0.0, float2(viewport_size - 1u))) >> 1u;
     uint mip = 0u;
     while (mip + 1u < pyramid_mips && any((last >> mip) - (first >> mip) > 1u))
     {

@@ -175,6 +175,51 @@ TEST(RendererVisibilityPipelineGpu, CompletePredictionSkipsReplay) {
     }
 }
 
+TEST(RendererVisibilityPipelineGpu, CompactDepthHistoryAdmission) {
+    graphics::Device device(test::validation());
+    Renderer         view(device, test::shader_assets());
+    view.resize(1920, 1080);
+    auto world = scene::geometry_fixture("geo-partial", 129);
+    auto frame = geometry_fixture_options(Output::SurfaceId);
+    view.set_capture_world(world, {&frame, 1});
+    view.draw(world.camera, frame);
+    auto const truth = view.capture_visibility();
+    device.wait_idle();
+    auto const bytes = [&] { return device.gpu_memory_snapshot().subsystem(graphics::MemorySubsystem::Visibility).allocated_bytes; };
+    auto const before = bytes();
+    // 1024 squared R32 with mip chain fits this allowance. The previous
+    // 2048 squared history needed over 16 MiB for the base alone.
+    constexpr auto budget = 8U * 1024U * 1024U;
+    device.set_optional_growth_limit(budget);
+    frame.gpu_occlusion_culling = true;
+    frame.depth_prediction = DepthPrediction::Enabled;
+    view.draw(world.camera, frame);
+    ASSERT_TRUE(view.frame_plan().executes(Stage::DepthPyramid));
+    EXPECT_GT(bytes(), before);
+    EXPECT_LE(bytes(), before + budget);
+    view.draw(world.camera, frame);
+    ASSERT_EQ(view.frame_plan().effective.depth_prediction, DepthPrediction::Enabled);
+    auto const warm = view.capture_visibility();
+    EXPECT_EQ(warm.depth, truth.depth);
+    EXPECT_EQ(warm.identities, truth.identities);
+    // Extremely small viewports still need at least one valid mip.
+    for (auto extent : {1U, 2U, 3U, 5U, 17U}) {
+        view.resize(extent, 1U);
+        frame.gpu_occlusion_culling = false;
+        frame.depth_prediction = DepthPrediction::Off;
+        view.draw(world.camera, frame);
+        auto const tiny = view.capture_visibility();
+        frame.gpu_occlusion_culling = true;
+        frame.depth_prediction = DepthPrediction::Enabled;
+        view.draw(world.camera, frame);
+        view.draw(world.camera, frame);
+        ASSERT_EQ(view.frame_plan().effective.depth_prediction, DepthPrediction::Enabled);
+        auto const result = view.capture_visibility();
+        EXPECT_EQ(result.depth, tiny.depth);
+        EXPECT_EQ(result.identities, tiny.identities);
+    }
+}
+
 TEST(RendererVisibilityPipelineGpu, CullingDecisionGrid) {
     graphics::Device device(test::validation());
     Renderer         view(device, test::shader_assets());
