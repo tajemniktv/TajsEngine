@@ -935,8 +935,8 @@ FrameAvailability Renderer::availability(Camera const& camera, FrameOptions cons
             .perspective_camera = camera.projection_kind == scene::CameraProjection::Perspective,
             .presentation_inputs = fsr_.inputs_ready(),
             .has_nontriangles = scene_.has_nontriangles(),
-            .visibility_addressable = !atlas || scene_.visibility_bytes() <= UINT32_MAX,
-            .visibility_fits_budget = !atlas || scene_.visibility_fits_budget(),
+            .visibility_addressable = !atlas || scene_.visibility_bytes(frame_uses_path_transport(requested)) <= UINT32_MAX,
+            .visibility_fits_budget = !atlas || scene_.visibility_fits_budget(frame_uses_path_transport(requested)),
             .has_medium_interfaces = scene_.has_medium_interfaces() || camera.medium_absorption.x > 0.F ||
                                      camera.medium_absorption.y > 0.F || camera.medium_absorption.z > 0.F ||
                                      camera.medium_scattering.x > 0.F || camera.medium_scattering.y > 0.F ||
@@ -1382,7 +1382,7 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
     visibility_upload = {};
     if (plan.executes(Stage::DepthPrepass) && options.visibility_buffer()) {
         targets_.prepare_visibility();
-        scene_.prepare_visibility(list, visibility_upload);
+        scene_.prepare_visibility(list, visibility_upload, plan.integrates_paths());
     }
     surface_instances_address_ = plan.has_camera_depth() ? scene_.surface_instances(graphics_.command_slot()) : 0;
     auto& slot = frame_slots_[graphics_.command_slot()];

@@ -72,9 +72,9 @@ public:
         return material_textures_.update_mips(instances_, camera, width, height, budget_kib);
     }
     [[nodiscard]] scene::WorldChangeHistory const& changes() const { return changes_; }
-    [[nodiscard]] std::uint64_t visibility_bytes() const;
-    [[nodiscard]] bool visibility_fits_budget() const;
-    void prepare_visibility(ID3D12GraphicsCommandList& list, VisibilityUpload& upload);
+    [[nodiscard]] std::uint64_t visibility_bytes(bool layers) const;
+    [[nodiscard]] bool visibility_fits_budget(bool layers) const;
+    void prepare_visibility(ID3D12GraphicsCommandList& list, VisibilityUpload& upload, bool layers);
     [[nodiscard]] bool has_density_fields() const { return has_density_fields_; }
     [[nodiscard]] bool has_absorption_spectra() const { return has_absorption_spectra_; }
     [[nodiscard]] unsigned prepare_path_data(ID3D12GraphicsCommandList& list, bool sample_emitters, PathMediaTables media);
@@ -192,9 +192,10 @@ private:
     bool                                            has_density_fields_ = false;
     bool                                            has_absorption_spectra_ = false;
     using MeshMap = std::unordered_map<assets::MeshAsset const*, std::shared_ptr<RenderMesh>>;
-    MeshMap                              meshes_;
-    mutable std::optional<std::uint64_t> visibility_bytes_;
-    [[nodiscard]] std::vector<std::shared_ptr<assets::MeshAsset const>> visibility_sources() const;
+    MeshMap                                             meshes_;
+    mutable std::array<std::optional<std::uint64_t>, 2> visibility_bytes_{};
+    bool                                                visibility_layers_ = false;
+    [[nodiscard]] std::vector<std::shared_ptr<assets::MeshAsset const>> visibility_sources(bool layers) const;
     void invalidate_visibility(bool retain);
     void publish_changes(scene::WorldChanges& changes, ShadowSystem& shadows, float near_distance, bool reset_atlas,
                          std::span<scene::Bounds const> overflow_casters);

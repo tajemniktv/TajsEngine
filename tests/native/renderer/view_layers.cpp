@@ -61,7 +61,7 @@ void verify_ordered_layers(renderer::Renderer& renderer) {
     auto const mesh = quad();
     // Deliberately publish nearest first. Draw order follows camera depth, not document order.
     world.sections = {layer(3, mesh, -2, {0, 1, 0}, 0.25F, true), layer(1, mesh, 0, {1, 0, 0}, 1, false),
-                      layer(2, mesh, -1, {0, 0, 1}, 0.5F, true)};
+                      layer(2, quad(), -1, {0, 0, 1}, 0.5F, true)};
     renderer::FrameOptions frame;
     frame.ambient_occlusion = false;
     auto const draw = [&] {
@@ -69,6 +69,7 @@ void verify_ordered_layers(renderer::Renderer& renderer) {
         renderer.draw(world.camera, frame);
     };
     draw();
+    EXPECT_EQ(renderer.mesh_lods().paging.visibility.header_bytes, 24U);
     require_color(renderer, {0.375F, 0.25F, 0.375F}, "Two ordered alpha layers must compose over the opaque receiver in linear light.");
     require(renderer.frame_plan().executes(renderer::Stage::ViewLayers), "A blended scene must execute its view-layer pass.");
     require(renderer.capture_surface_ids().pixels[center] == 3, "Picking must select the nearest covered transparent layer.");
@@ -83,6 +84,7 @@ void verify_ordered_layers(renderer::Renderer& renderer) {
     frame.gpu_frustum_culling = false;
     draw();
     EXPECT_EQ(draws(), 3U);
+    EXPECT_EQ(renderer.mesh_lods().paging.visibility.header_bytes, 0U);
     auto const original = renderer.capture_linear();
     auto const ids = renderer.capture_surface_ids();
     frame.gpu_frustum_culling = true;
@@ -103,6 +105,7 @@ void verify_ordered_layers(renderer::Renderer& renderer) {
 
     world.sections.front().material.alpha_blend = false;
     draw();
+    EXPECT_EQ(renderer.mesh_lods().paging.visibility.header_bytes, 48U);
     require_color(renderer, {0, 0, 1}, "Disabling blend mode must move the row back to opaque camera batches without a mesh edit.");
     world.sections.front().material.alpha_blend = true;
     near_layer.material.opacity = 0.25F;

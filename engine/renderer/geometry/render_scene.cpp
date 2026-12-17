@@ -425,12 +425,14 @@ unsigned RenderScene::prepare_path_data(ID3D12GraphicsCommandList& list, bool sa
     return count;
 }
 
-std::vector<std::shared_ptr<assets::MeshAsset const>> RenderScene::visibility_sources() const {
+std::vector<std::shared_ptr<assets::MeshAsset const>> RenderScene::visibility_sources(bool layers) const {
     std::vector<std::shared_ptr<assets::MeshAsset const>> sources;
     sources.reserve(meshes_.size());
     std::unordered_set<assets::MeshAsset const*> camera_meshes;
     for (auto const& row : instances_) {
-        if (!row.shadow_only)
+        // Match draw_batches. Ordered layers use their own vertex streams.
+        // Raster path integration can instead resolve those same triangles.
+        if (!row.shadow_only && (layers || !view_layer(row)))
             camera_meshes.insert(row.mesh.get());
     }
     for (auto const& [source, mesh] : meshes_) {
@@ -440,21 +442,22 @@ std::vector<std::shared_ptr<assets::MeshAsset const>> RenderScene::visibility_so
     return sources;
 }
 
-std::uint64_t RenderScene::visibility_bytes() const {
-    if (!visibility_bytes_) {
+std::uint64_t RenderScene::visibility_bytes(bool layers) const {
+    auto& cached = visibility_bytes_[layers];
+    if (!cached) {
         std::uint64_t bytes = 0;
-        for (auto const& source : visibility_sources())
+        for (auto const& source : visibility_sources(layers))
             bytes +=
                 PackedVisibilityGeometry::required_bytes(*source, meshes_.at(source.get())->vertex_view.StrideInBytes == vertex_prefix);
-        visibility_bytes_ = bytes;
+        cached = bytes;
     }
-    return *visibility_bytes_;
+    return *cached;
 }
 
-bool RenderScene::visibility_fits_budget() const {
-    if (visibility_geometry_ && visibility_geometry_->valid->load())
+bool RenderScene::visibility_fits_budget(bool layers) const {
+    if (visibility_geometry_ && visibility_geometry_->valid->load() && (!layers || visibility_layers_))
         return true;
-    auto const bytes = visibility_bytes();
+    auto const bytes = visibility_bytes(layers);
     if (!bytes || bytes > UINT32_MAX)
         return true;
     if (previous_visibility_ && previous_visibility_.use_count() == 1 && previous_visibility_->valid->load() &&
@@ -463,12 +466,17 @@ bool RenderScene::visibility_fits_budget() const {
     return graphics::plan_admission(graphics_.video_memory_budget(), UINT64_MAX, {bytes}).growth != 0;
 }
 
-void RenderScene::prepare_visibility(ID3D12GraphicsCommandList& list, VisibilityUpload& upload) {
+void RenderScene::prepare_visibility(ID3D12GraphicsCommandList& list, VisibilityUpload& upload, bool layers) {
     // Publication invalidates the atlas whenever the mesh source set changes.
-    if (visibility_geometry_ && visibility_geometry_->valid->load()) {
+    if (visibility_geometry_ && visibility_geometry_->valid->load() && (!layers || visibility_layers_))
         return;
+    auto const sources = visibility_sources(layers);
+    if (visibility_geometry_) {
+        ID3D12Resource* retired[]{visibility_geometry_->buffer.Get()};
+        graphics_.defer_release(retired);
+        invalidate_visibility(false);
+        ++surface_revision_;
     }
-    auto const sources = visibility_sources();
     if (sources.empty()) {
         return;
     }
@@ -484,6 +492,7 @@ void RenderScene::prepare_visibility(ID3D12GraphicsCommandList& list, Visibility
                                                           .Flags = D3D12_BUFFER_SRV_FLAG_RAW}};
     graphics_.native().CreateShaderResourceView(next->buffer.Get(), &view, srvs_.cpu(visibility_geometry_srv));
     visibility_geometry_ = std::move(next);
+    visibility_layers_ = layers;
     ++surface_revision_;
 }
 
@@ -1025,10 +1034,12 @@ std::optional<ScenePublication> RenderScene::replace_pages(std::span<MeshChoice 
     culling_.publish(std::move(*prepared));
     meshes_ = std::move(meshes);
     // Each replaced page has one payload even if many placements use it.
-    if (visibility_bytes_) {
+    for (auto& cached : visibility_bytes_) {
+        if (!cached)
+            continue;
         for (auto const& [old, page] : replacements) {
-            *visibility_bytes_ -= PackedVisibilityGeometry::required_bytes(*old);
-            *visibility_bytes_ += PackedVisibilityGeometry::required_bytes(*page->mesh);
+            *cached -= PackedVisibilityGeometry::required_bytes(*old);
+            *cached += PackedVisibilityGeometry::required_bytes(*page->mesh);
         }
     }
     batches_ = std::move(batches);
@@ -1147,11 +1158,18 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     // without changing the authored geometry or invalidating temporal data.
     bool const bindings_changed = new_meshes != meshes_;
     bool const roles_changed = !std::ranges::equal(instances_, sections, {}, &SceneInstance::shadow_only, &SceneInstance::shadow_only);
-    bool const visibility_sources_changed =
-        visibility_geometry_ &&
-        (roles_changed || (bindings_changed && (new_meshes.size() != meshes_.size() || std::ranges::any_of(meshes_, [&](auto const& item) {
-                                                    return !new_meshes.contains(item.first);
-                                                }))));
+    // Compare the sources actually used for reconstruction. Reordering
+    // placements or replacing a layer-only mesh cannot invalidate opaque data.
+    bool const visibility_sources_changed = visibility_geometry_ && [&] {
+        auto const& atlas = *visibility_geometry_->atlas;
+        if (bindings_changed &&
+            std::ranges::any_of(atlas.sources(), [&](auto const& source) { return !new_meshes.contains(source.get()); }))
+            return true;
+        return std::ranges::any_of(sections, [&](auto const& row) {
+            return row.mesh->topology == assets::MeshTopology::Triangles &&
+                   (generated || (!row.shadow_only && (visibility_layers_ || !view_layer(row)))) && !atlas.contains(*row.mesh);
+        });
+    }();
     stats.mesh_uploads = static_cast<unsigned>(new_mesh_sources.size());
     stats.meshes_in_use = static_cast<unsigned>(new_meshes.size());
     auto changes = scene::compare_world_sections(instances_, sections);
@@ -1528,7 +1546,7 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     unsupported_reflection_lobes_ = unsupported_reflection_lobes;
     material_textures_.publish(std::move(textures));
     meshes_ = std::move(new_meshes);
-    visibility_bytes_.reset();
+    visibility_bytes_ = {};
     if (lights_changed) {
         auto const unshadowed_directionals = std::ranges::count_if(std::span(lights).subspan(1), [](AnalyticLight const& light) {
             return light.kind == 0U && light.shadows != 0U && light.shadow_slice == no_local_shadow_slice;

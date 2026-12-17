@@ -137,7 +137,17 @@ std::vector<SampledTexture> upload_textures(Device& device, std::span<SampledTex
 
     // Keep complete mip chains together. Rebase the device footprints on
     // aligned texture boundaries, retaining only this submission's resources.
-    constexpr std::uint64_t staging_target = 128U * 1024U * 1024U;
+    constexpr std::uint64_t max_batch = 128U * 1024U * 1024U;
+    auto                    staging_target = max_batch;
+    // Every queue slot can still hold staging. Leave half of the remaining
+    // headroom for frame targets and scene publication. A larger individual
+    // texture still submits alone with all its authored mips.
+    if (total_bytes > max_batch) {
+        if (auto budget = device.video_memory_budget(); budget && budget->budget_bytes) {
+            auto const free = budget->budget_bytes - std::min(budget->usage_bytes, budget->budget_bytes);
+            staging_target = std::clamp<std::uint64_t>(free / (2U * CommandQueue::slot_count), 16U * 1024U * 1024U, max_batch);
+        }
+    }
     for (std::size_t first = 0; first < textures.size();) {
         auto const base = staged[first].layouts[0].Offset;
         auto const boundary = [&](std::size_t end) { return end == textures.size() ? total_bytes : staged[end].layouts[0].Offset; };
