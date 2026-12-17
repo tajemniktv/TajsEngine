@@ -38,7 +38,8 @@ struct CullConstants {
     unsigned                         mip_count;
     XMFLOAT4X4                       view_projection;
     std::array<unsigned, 2U>         viewport;
-    std::array<unsigned, 2U>         pyramid;
+    unsigned                         predicate_offset;
+    unsigned                         recovery;
     unsigned                         block_count;
     unsigned                         view_bytes;
     unsigned                         shadow_views;
@@ -49,7 +50,13 @@ constexpr unsigned constant_count = sizeof(CullConstants) / sizeof(unsigned);
 static_assert(constant_count == 52U);
 static_assert(constant_count + 5U * 2U + 1U <= 64U);
 
-ComPtr<ID3D12Resource> allocate_arguments(Device& device, unsigned bytes, wchar_t const* name) {
+// Keep the aligned predicate outside the packed indirect commands and
+// diagnostic copies. Every camera allocation can alternate prediction modes.
+constexpr std::uint64_t predicate_offset(IndirectDrawLayout const& layout) {
+    return (std::uint64_t{layout.camera_bytes} + 7U) & ~std::uint64_t{7};
+}
+
+ComPtr<ID3D12Resource> allocate_arguments(Device& device, std::uint64_t bytes, wchar_t const* name) {
     return graphics::create_buffer(device.native(), bytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON, name,
                                    graphics::MemorySubsystem::Visibility, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
 }
@@ -189,7 +196,7 @@ FrustumCulling::Publication FrustumCulling::prepare(std::span<CullingBounds cons
         next.commands =
             next.layout.commands == layout_.commands ? commands_ : device_.upload(std::as_bytes(std::span(next.layout.commands)));
         next.draw_arguments =
-            next.resized ? allocate_arguments(device_, next.layout.camera_bytes, L"Camera indirect ranges") : draw_arguments_;
+            next.resized ? allocate_arguments(device_, predicate_offset(next.layout) + 8U, L"Camera indirect ranges") : draw_arguments_;
     }
     return next;
 }
@@ -291,7 +298,11 @@ void FrustumCulling::dispatch(ID3D12GraphicsCommandList& list, XMFLOAT4X4 const&
                                 .mip_count = depth ? depth->mip_count() : 0U,
                                 .view_projection = depth_projection ? *depth_projection : view_projection,
                                 .viewport = {depth ? depth->width() : 0U, depth ? depth->height() : 0U},
-                                .pyramid = {depth ? depth->padded_width() : 0U, depth ? depth->padded_height() : 0U},
+                                .predicate_offset = !shadows && options.depth_prediction == DepthPrediction::Enabled &&
+                                                            predicate_offset(layout_) <= UINT_MAX - 7U
+                                                        ? static_cast<unsigned>(predicate_offset(layout_))
+                                                        : 0U,
+                                .recovery = depth_projection ? 0U : 1U,
                                 .block_count = static_cast<unsigned>(layout_.blocks.size()),
                                 .view_bytes = layout_.view_bytes,
                                 .shadow_views = shadows ? shadow_count_ : 0U,
@@ -399,6 +410,11 @@ void SubmissionReadback::collect(GeometrySubmissions& result) const {
     D3D12_RANGE const no_writes{};
     buffer->Unmap(0, &no_writes);
     result.gpu_counts_valid = true;
+}
+
+void FrustumCulling::predicate_recovery(ID3D12GraphicsCommandList& list) const {
+    if (recorded_ && draw_arguments_ && !layout_.blocks.empty() && predicate_offset(layout_) <= UINT_MAX - 7U)
+        list.SetPredication(draw_arguments_.Get(), predicate_offset(layout_), D3D12_PREDICATION_OP_EQUAL_ZERO);
 }
 
 void FrustumCulling::draw(ID3D12GraphicsCommandList& list, CullingBatch const& batch, bool shadow, unsigned view) const {

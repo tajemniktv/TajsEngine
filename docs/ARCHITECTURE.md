@@ -1364,8 +1364,12 @@ device without wave operations selects scalar masks.
 
 The opt-in camera prediction experiment projects current bounds into the
 previous completed view. It draws a provisional depth buffer, tests every
-candidate against that current depth and redraws survivors in original
-order. Only the recovered depth and primitive identities reach shading.
+candidate against that current depth and preserves original draw order.
+If every candidate was submitted, the first pass already owns the exact
+depth and primitive identities. A GPU predicate skips both recovery clears
+and draws in that case. Any first-pass rejection requires ordered replay
+to preserve equal-depth winners. Explicit prediction measurement retains
+both passes for comparison. No CPU readback decides whether to redraw.
 A cut, resize or missing completed view uses the current-frame path.
 The extra draw can cost more than it saves on sparse scenes.
 
@@ -1558,7 +1562,7 @@ and display read the plan's selected output product.
 
 | Boundary | Producer and handoff |
 | --- | --- |
-| Coverage | The camera pass writes depth unless a prepass supplied it. With prediction, the prepass supplies provisional depth to the pyramid. The current-frame retest alone publishes recovered depth and primitive identity. |
+| Coverage | The camera pass writes depth unless a prepass supplied it. With prediction, the prepass supplies provisional depth to the pyramid. Recovery publishes the complete first pass or the ordered replay after current-frame retesting. |
 | Surface | One primary provider supplies the guides. Visibility resolve reads the winning triangles without replaying compacted geometry. Native points and lines still need their own coverage. |
 | Direct lighting | Shadow owners supply visibility. Unshadowed lighting uses unit visibility without a texture. A visibility diagnostic can request the constant image explicitly. A visible sky initializes the HDR target. With the background hidden, surface lighting initializes it to black before shading. |
 | Indirect lighting | Lighting supplies eligible receiver responses together with base radiance. Composition consumes the active estimates and replaces their covered shares. The immutable opaque result seeds ordered view layers, which publish final color and picking IDs. |
@@ -1639,7 +1643,7 @@ depth-tested draw.
 Post-depth occlusion requires a consuming geometry pass, depth prediction
 or explicit measurement. With composable visibility-buffer shading and
 frustum culling, the occlusion switch requests previous-depth prediction.
-The current pyramid retests every candidate before an ordered redraw.
+The current pyramid retests every candidate before conditional ordered replay.
 Transparent layers run after recovery. Graphics queue order protects the
 previous pyramid independently of diagnostic readback. Direct visibility
 streams reuse local geometry and upload a small address table. Only the

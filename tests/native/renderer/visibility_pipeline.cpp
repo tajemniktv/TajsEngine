@@ -766,6 +766,9 @@ TEST(RendererVisibilityPipelineGpu, CameraDisocclusionRecoversWinningRow) {
     frame.depth_prediction = DepthPrediction::Measure;
     test::publish(direct, world, false);
     test::publish(predicted, world, false);
+    Renderer production(device, test::shader_assets(), resources);
+    production.resize(640, 360);
+    test::publish(production, world, false);
     // Only the camera moves. A cold start and an explicit cut must both
     // ignore stale predictions, even when the previous pyramid still exists.
     for (bool wave : {false, true}) {
@@ -774,13 +777,22 @@ TEST(RendererVisibilityPipelineGpu, CameraDisocclusionRecoversWinningRow) {
         for (float x : {0.F, 0.F, 6.F, 6.F, 3.F, 0.F, 0.F, -6.F, -6.F, 0.F}) {
             SCOPED_TRACE(testing::Message() << "wave=" << wave << " step=" << step);
             bool const cut = step == 0 || step == 9;
-            if (cut)
+            if (cut) {
                 predicted.reset_surface_history();
+                production.reset_surface_history();
+            }
             world.camera.position = {x, 0, -6};
             world.camera.yaw = -std::atan(x / 10.F);
             direct.draw(world.camera, reference);
             predicted.draw(world.camera, frame);
+            auto enabled = frame;
+            enabled.depth_prediction = DepthPrediction::Enabled;
+            production.draw(world.camera, enabled);
+            ASSERT_EQ(production.frame_plan().effective.depth_prediction, cut ? DepthPrediction::Off : DepthPrediction::Enabled);
             auto const truth = direct.capture_visibility();
+            auto const result = production.capture_visibility();
+            ASSERT_EQ(result.depth, truth.depth);
+            ASSERT_EQ(result.identities, truth.identities);
             auto const actual = predicted.capture_visibility();
             ASSERT_EQ(actual.depth, truth.depth);
             ASSERT_EQ(actual.identities, truth.identities);

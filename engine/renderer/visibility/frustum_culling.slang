@@ -48,7 +48,8 @@ cbuffer Cull : register(b0)
     uint pyramid_mips;
     row_major float4x4 view_projection;
     uint2 viewport_size;
-    uint2 pyramid_size;
+    uint predicate_offset;
+    uint recovery;
     uint block_count;
     uint view_bytes;
     uint shadow_views;
@@ -247,6 +248,28 @@ bool selected_group(Command cmd, uint instance, uint view)
     return refines(commands[cmd.parent], instance, view);
 }
 
+// Each block owns its rejection word across the two dispatches. Consume
+// the previous count before replacing it. The intervening indirect read
+// and UAV transitions make the first dispatch visible to recovery.
+void store_rejections(uint base, uint index, uint rejected)
+{
+    const uint address = base + (block_count + index) * 4u;
+    if (predicate_offset != 0u)
+    {
+        if (recovery == 0u)
+        {
+            if (index == 0u)
+                draw_arguments.Store2(predicate_offset, uint2(0u, 0u));
+        }
+        else if (draw_arguments.Load(address) != 0u)
+        {
+            uint unused;
+            draw_arguments.InterlockedOr(predicate_offset, 1u, unused);
+        }
+    }
+    draw_arguments.Store(address, rejected);
+}
+
 bool visible(Bounds box, uint view)
 {
     return inside_volume(box, view) && depth_visible(box);
@@ -272,7 +295,7 @@ void CullInstances(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
                 emit_draw(base, block.first_argument, command.index_count, 1u, command, command.source_first);
             }
             draw_arguments.Store(base + index * 4u, pass ? 1u : 0u);
-            draw_arguments.Store(base + (block_count + index) * 4u, pass ? 0u : 1u);
+            store_rejections(base, index, pass ? 0u : 1u);
         }
         return;
     }
@@ -290,7 +313,7 @@ void CullInstances(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
             if (lane == 0u)
             {
                 draw_arguments.Store(base + work * 4u, 0u);
-                draw_arguments.Store(base + (block_count + work) * 4u, block.row_count);
+                store_rejections(base, work, block.row_count);
             }
             return;
         }
@@ -314,7 +337,7 @@ void CullInstances(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
         if (lane == 0u)
         {
             draw_arguments.Store(base + work * 4u, draws);
-            draw_arguments.Store(base + (block_count + work) * 4u, block.row_count - draws);
+            store_rejections(base, work, block.row_count - draws);
         }
         return;
     }
@@ -352,7 +375,7 @@ void CullInstances(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
         if (lane == 0u)
         {
             draw_arguments.Store(base + work * 4u, draws);
-            draw_arguments.Store(base + (block_count + work) * 4u, block.row_count - accepted);
+            store_rejections(base, work, block.row_count - accepted);
         }
         return;
     }
@@ -423,6 +446,6 @@ void CullInstances(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
     if (lane == 0u)
     {
         draw_arguments.Store(base + work * 4u, draws);
-        draw_arguments.Store(base + (block_count + work) * 4u, block.row_count - accepted);
+        store_rejections(base, work, block.row_count - accepted);
     }
 }

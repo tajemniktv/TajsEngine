@@ -96,6 +96,7 @@ public:
     void record_feedback(ID3D12GraphicsCommandList& list, std::shared_ptr<PageFeedback> const& feedback,
                          SubmissionReadback const* counters) const;
     SubmissionReadback copy_counts(ID3D12GraphicsCommandList& list, bool shadows) const;
+    void predicate_recovery(ID3D12GraphicsCommandList& list) const;
     void draw(ID3D12GraphicsCommandList& list, CullingBatch const& batch, bool shadow = false, unsigned view = 0) const;
     // Explicit diagnostics only. Never read back indirect arguments in a normal frame.
     [[nodiscard]] std::vector<unsigned> capture_counts();

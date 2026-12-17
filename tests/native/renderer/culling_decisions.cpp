@@ -1,4 +1,5 @@
 #include "tests/support/graphics.h"
+#include "engine/graphics/diagnostics/pipeline_statistics.h"
 #include "engine/platform/png.h"
 #include "engine/renderer/frame/renderer.h"
 #include "engine/scene/geometry_fixture.h"
@@ -95,6 +96,45 @@ TEST(RendererVisibilityPipelineGpu, OrderedInstancedBlockRecovery) {
     frame.gpu_frustum_culling = frame.gpu_occlusion_culling = false;
     view.draw(world.camera, frame);
     EXPECT_EQ(exposed.pixels, view.capture_surface_ids().pixels);
+}
+
+TEST(RendererVisibilityPipelineGpu, CompletePredictionSkipsReplay) {
+    graphics::Device             device(test::validation());
+    graphics::PipelineStatistics queries(device);
+    Renderer                     view(device, test::shader_assets());
+    view.resize(384, 216);
+    auto frame = geometry_fixture_options(Output::SurfaceId);
+    frame.gpu_occlusion_culling = true;
+    frame.depth_prediction = DepthPrediction::Enabled;
+    // Include a partial last block and an unaligned end of argument data.
+    auto world = scene::geometry_fixture("geo-grid", IndirectDrawLayout::block_rows + 257U);
+    view.set_capture_world(world, {&frame, 1});
+    auto measure = [&] {
+        view.prepare(world.camera, frame);
+        auto& list = device.begin();
+        queries.begin(list);
+        view.record(world.camera, frame);
+        queries.end(list);
+        device.submit(true);
+        view.collect_diagnostics();
+        return queries.result().IAPrimitives;
+    };
+    for (bool wave : {false, true}) {
+        frame.wave_culling = wave;
+        view.reset_surface_history();
+        auto const cold = measure();
+        ASSERT_GT(cold, 0U);
+        auto const truth = view.capture_visibility();
+        EXPECT_EQ(measure(), cold);
+        ASSERT_EQ(view.frame_plan().effective.depth_prediction, DepthPrediction::Enabled);
+        auto const result = view.capture_visibility();
+        EXPECT_EQ(result.depth, truth.depth);
+        EXPECT_EQ(result.identities, truth.identities);
+        frame.depth_prediction = DepthPrediction::Measure;
+        EXPECT_EQ(measure(), cold + 12U * world.sections.size());
+        EXPECT_EQ(view.capture_depth_prediction().predicted, world.sections.size());
+        frame.depth_prediction = DepthPrediction::Enabled;
+    }
 }
 
 TEST(RendererVisibilityPipelineGpu, CullingDecisionGrid) {
