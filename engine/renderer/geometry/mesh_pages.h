@@ -78,20 +78,24 @@ public:
 
 private:
     struct Entry {
-        std::shared_ptr<assets::MeshAsset const>     original;
-        assets::MeshPageHierarchy                    hierarchy;
-        std::vector<double>                          projected_scale;
-        std::vector<std::uint8_t>                    resident;
-        std::vector<std::uint8_t>                    selected;
-        std::shared_ptr<assets::MeshAsset const>     assembled;
-        std::shared_ptr<assets::ClusteredMesh const> clustered;
-        unsigned                                     level = 0;
-        bool                                         seen = false;
-        std::size_t                                  source_order = 0;
-        std::size_t                                  instances = 0;
-        bool                                         clusters = false;
-        MeshPageSet                                  pinned;
-        std::shared_ptr<MeshPageSet const>           published;
+        std::shared_ptr<assets::MeshAsset const>        original;
+        assets::MeshPageHierarchy                       hierarchy;
+        std::vector<std::vector<assets::GeometryGroup>> page_groups;
+        bool                                            gpu_geometry = false;
+        float                                           projection_scale = 0;
+        float                                           published_scale = 0;
+        std::vector<double>                             projected_scale;
+        std::vector<std::uint8_t>                       resident;
+        std::vector<std::uint8_t>                       selected;
+        std::shared_ptr<assets::MeshAsset const>        assembled;
+        std::shared_ptr<assets::ClusteredMesh const>    clustered;
+        unsigned                                        level = 0;
+        bool                                            seen = false;
+        std::size_t                                     source_order = 0;
+        std::size_t                                     instances = 0;
+        bool                                            clusters = false;
+        MeshPageSet                                     pinned;
+        std::shared_ptr<MeshPageSet const>              published;
     };
     void publish(Entry& entry, RenderResources& resources, bool clusters, MeshLodSelection& result, std::size_t& alive,
                  std::size_t& growth);

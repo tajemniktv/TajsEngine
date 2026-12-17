@@ -126,6 +126,7 @@ struct RenderSettings {
     bool                   terrain_cell_proxies = false;
     bool                   mesh_cluster_culling = false;
     bool                   mesh_paging_enabled = false;
+    bool                   gpu_geometry = false;
     unsigned               mesh_page_budget_kib = 32768;
     bool                   mip_streaming_enabled = false;
     unsigned               material_mip_upload_kib = 4096;

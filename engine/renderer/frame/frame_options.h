@@ -156,6 +156,7 @@ struct FrameOptions {
     float                    static_mesh_lod_error_pixels = 0;
     bool                     terrain_cell_proxies = false;
     bool                     mesh_cluster_culling = false;
+    bool                     gpu_geometry = false;
     unsigned                 mesh_page_budget_kib = 0;
     unsigned                 material_mip_upload_kib = 0;
     scene::PrimaryVisibility primary_visibility = scene::PrimaryVisibility::Raster;

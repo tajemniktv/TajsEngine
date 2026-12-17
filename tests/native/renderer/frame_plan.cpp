@@ -1095,6 +1095,29 @@ TEST(RendererFramePlan, MergedIndirectDrawsReportVisibleBounds) {
     EXPECT_THROW(static_cast<void>(layout.counts(data, true, rows)), std::invalid_argument);
 }
 
+TEST(RendererFramePlan, GeometryHierarchyRequiresPagedRasterVisibility) {
+    FrameOptions options;
+    options.gpu_geometry = options.mesh_cluster_culling = options.gpu_frustum_culling = true;
+    options.mesh_page_budget_kib = 4096;
+    options.opaque_shading = tajs::scene::OpaqueShading::VisibilityBuffer;
+    options.technique = Technique::Off;
+    options.ambient_occlusion = false;
+    FrameAvailability world{.has_instances = true};
+    ASSERT_TRUE(make_frame_plan(options, world).effective.gpu_geometry);
+    for (auto flag : {&FrameOptions::mesh_cluster_culling, &FrameOptions::gpu_frustum_culling}) {
+        auto disabled = options;
+        disabled.*flag = false;
+        auto const plan = make_frame_plan(disabled, world);
+        EXPECT_TRUE(plan.requested.gpu_geometry);
+        EXPECT_FALSE(plan.effective.gpu_geometry);
+    }
+    options.mesh_page_budget_kib = 0;
+    EXPECT_FALSE(make_frame_plan(options, world).effective.gpu_geometry);
+    options.mesh_page_budget_kib = 4096;
+    options.output = Output::PathReference;
+    EXPECT_FALSE(make_frame_plan(options, world).effective.gpu_geometry);
+}
+
 TEST(RendererFramePlan, WaveCulling) {
     FrameOptions options;
     options.output = Output::SurfaceId;

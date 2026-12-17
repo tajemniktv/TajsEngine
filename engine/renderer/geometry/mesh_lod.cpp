@@ -15,9 +15,10 @@ bool needs_mesh_lods(FrameOptions const& options) {
 
 bool MeshLodWindow::covers(scene::Camera const& next, unsigned w, unsigned h, FrameOptions const& options) const {
     // The sum of Euler deltas bounds the total rotation angle.
-    return width == w && height == h && needs_mesh_lods(options) && options.static_mesh_lod_error_pixels == error_pixels &&
-           options.mesh_page_budget_kib == budget_kib && uses_mesh_clusters(options) == clusters && camera.position.x == next.position.x &&
-           camera.position.y == next.position.y && camera.position.z == next.position.z && camera.near_distance_m == next.near_distance_m &&
+    return gpu_geometry == options.gpu_geometry && width == w && height == h && needs_mesh_lods(options) &&
+           options.static_mesh_lod_error_pixels == error_pixels && options.mesh_page_budget_kib == budget_kib &&
+           uses_mesh_clusters(options) == clusters && camera.position.x == next.position.x && camera.position.y == next.position.y &&
+           camera.position.z == next.position.z && camera.near_distance_m == next.near_distance_m &&
            camera.far_distance_m == next.far_distance_m && camera.projection_kind == next.projection_kind &&
            camera.vertical_fov_degrees == next.vertical_fov_degrees && camera.aspect_ratio == next.aspect_ratio &&
            camera.orthographic_width_m == next.orthographic_width_m && camera.orthographic_height_m == next.orthographic_height_m &&

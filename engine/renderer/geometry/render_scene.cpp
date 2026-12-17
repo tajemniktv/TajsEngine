@@ -1,4 +1,5 @@
 #include "engine/renderer/geometry/render_scene.h"
+#include "engine/renderer/geometry/virtual_geometry.h"
 #include "engine/assets/mesh_detail.h"
 #include "engine/assets/terrain.h"
 #include "engine/core/log.h"
@@ -68,17 +69,6 @@ bool view_layer(SceneInstance const& instance) { return instance.material.alpha_
 std::uint32_t sidedness(SceneInstance const& instance) {
     // Mode 2 uses the geometry's outward normals on both sides.
     return instance.authored_outward_normals ? 2U : (instance.material.double_sided ? 1U : 0U);
-}
-
-// The prefix before the first replacement contains one complete surface,
-// including any coarse terminals forced by missing fine data.
-unsigned terminal_indices(assets::ClusteredMesh const* mesh, unsigned full_count) {
-    if (mesh) {
-        for (auto const& group : mesh->clusters)
-            if (group.parent != ~0U)
-                full_count = std::min(full_count, mesh->clusters.at(group.parent).first_index);
-    }
-    return full_count;
 }
 
 void visibility_commands(std::span<SceneInstance const> sections, std::span<CullingBatch> batches, std::vector<CullingBounds>& bounds,

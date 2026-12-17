@@ -523,6 +523,7 @@ FrameOptions frame_options(scene::RenderSettings const& settings) {
             .static_mesh_lod_error_pixels = settings.static_mesh_lod_enabled ? settings.static_mesh_lod_error_pixels : 0,
             .terrain_cell_proxies = settings.terrain_cell_proxies,
             .mesh_cluster_culling = settings.mesh_cluster_culling,
+            .gpu_geometry = settings.gpu_geometry,
             .mesh_page_budget_kib = settings.mesh_paging_enabled ? settings.mesh_page_budget_kib : 0,
             .material_mip_upload_kib = settings.mip_streaming_enabled ? settings.material_mip_upload_kib : 0,
             .primary_visibility = settings.primary_visibility,
@@ -611,6 +612,8 @@ FrameOptions resolve_work_limits(FrameOptions requested) {
         requested.static_mesh_lod_error_pixels = 0;
         requested.mesh_page_budget_kib = 0;
     }
+    requested.gpu_geometry &= requested.mesh_page_budget_kib && uses_mesh_clusters(requested) && requested.gpu_frustum_culling &&
+                              requested.visibility_buffer() && !requested.path_transport;
     requested.shadow_update_budget = std::min(requested.shadow_update_budget, scene::RenderSettings::max_shadow_updates_per_frame);
     requested.probe_updates_per_frame =
         std::clamp(requested.probe_updates_per_frame, 1U, scene::RenderSettings::max_probe_updates_per_frame);
@@ -1052,8 +1055,8 @@ FramePlan make_frame_plan(FrameOptions request, FrameAvailability const& availab
     bool const changed_layout = request.ray_build.traversal != plan.effective.ray_build.traversal ||
                                 request.ray_build.effective_order() != plan.effective.ray_build.order;
     bool const report_layout = changed_layout || (request.ray_build.gpu_binary && !plan.effective.ray_build.gpu_binary);
-    bool const needs_publication =
-        report_layout || plan.effective.ray_build.asynchronous || (availability.interactive_materials && request.material_mip_upload_kib);
+    bool const needs_publication = plan.effective.gpu_geometry || report_layout || plan.effective.ray_build.asynchronous ||
+                                   (availability.interactive_materials && request.material_mip_upload_kib);
     plan.effective.material_mip_upload_kib = 0;
     if (!needs_publication) {
         return plan;
@@ -1061,6 +1064,7 @@ FramePlan make_frame_plan(FrameOptions request, FrameAvailability const& availab
     auto const publication = complete ? publication_for(plan)
                                       : frame_publication(request, availability.has_back_transmission,
                                                           availability.has_shadow_casting_sun || availability.has_local_shadow_lights);
+    plan.effective.gpu_geometry &= !publication.ray_scene && plan.effective.mesh_cluster_culling;
     plan.effective.ray_build.asynchronous &= publication.defer_rays;
     if (availability.interactive_materials) {
         plan.effective.material_mip_upload_kib = publication.mip_upload_kib;

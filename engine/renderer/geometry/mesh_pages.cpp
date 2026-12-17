@@ -1,6 +1,7 @@
 #include "engine/renderer/geometry/mesh_pages.h"
 
 #include "engine/renderer/geometry/mesh_lod.h"
+#include "engine/renderer/geometry/virtual_geometry.h"
 #include "engine/renderer/geometry/render_resources.h"
 #include "engine/renderer/geometry/terrain_lod.h"
 #include "engine/scene/document.h"
@@ -36,11 +37,91 @@ std::size_t draw_bytes(MeshPageDraw const& draw) {
            (draw.source_triangles ? draw.source_triangles->size() * sizeof(unsigned) : 0U);
 }
 
-std::shared_ptr<MeshPageDraw> cook_page(assets::MeshPageHierarchy const& hierarchy, std::size_t group, std::uint8_t level, bool clustered) {
+// Split the forest at complete subtrees. Each root is the pinned
+// replacement for all the finer commands in one independently funded page.
+assets::MeshPageHierarchy hierarchy_pages(std::shared_ptr<assets::MeshAsset const> const&  source,
+                                          std::vector<std::vector<assets::GeometryGroup>>& pages) {
+    auto const                cooked = assets::cook_virtual_geometry(source);
+    auto const&               groups = cooked.groups;
+    assets::MeshPageHierarchy result;
+    result.source = source;
+    constexpr unsigned  target = 4096;
+    std::vector<size_t> triangles(groups.size());
+    for (unsigned i = 0; i < groups.size(); ++i) {
+        auto const& group = groups[i];
+        if (!group.error_m)
+            triangles[i] = group.index_count / 3;
+        if (group.parent != ~0U)
+            triangles[group.parent] += triangles[i];
+    }
+    std::vector<unsigned> owner(groups.size(), ~0U), local(groups.size());
+    for (auto i = groups.size(); i-- > 0;) {
+        if (triangles[i] > target)
+            continue;
+        auto const parent = groups[i].parent;
+        if (parent == ~0U || owner[parent] == ~0U) {
+            owner[i] = static_cast<unsigned>(pages.size());
+            pages.emplace_back();
+        } else
+            owner[i] = owner[parent];
+    }
+    std::vector<std::vector<unsigned>> nodes(pages.size());
+    for (unsigned i = 0; i < groups.size(); ++i) {
+        if (owner[i] == ~0U)
+            continue;
+        auto& list = nodes[owner[i]];
+        local[i] = static_cast<unsigned>(list.size());
+        list.push_back(i);
+    }
+    std::vector<unsigned> seen(source->vertices.size(), ~0U);
+    for (unsigned page = 0; page < nodes.size(); ++page) {
+        auto const  root = nodes[page].back();
+        auto const& coarse = groups[root];
+        auto&       output = result.pages.emplace_back();
+        auto const  start = static_cast<unsigned>(result.fine_indices.size());
+        output.bounds = {coarse.min, coarse.max, start, 0, 0};
+        for (auto id : nodes[page]) {
+            auto g = groups[id];
+            if (id != root)
+                g.parent = local[g.parent];
+            else
+                g.parent = ~0U;
+            auto const indices = std::span(cooked.mesh->indices).subspan(g.first_index, g.index_count);
+            auto const faces = std::span(cooked.source_triangles).subspan(g.first_index / 3, g.index_count / 3);
+            g.first_index = output.bounds.index_count;
+            output.bounds.index_count += g.index_count;
+            for (auto v : indices)
+                output.bounds.vertex_count += std::exchange(seen[v], page) != page;
+            result.fine_indices.insert(result.fine_indices.end(), indices.begin(), indices.end());
+            result.source_triangles.insert(result.source_triangles.end(), faces.begin(), faces.end());
+            pages[page].push_back(g);
+            if (id == root && coarse.error_m > 0) {
+                auto& reduction = output.reductions.emplace_back();
+                reduction.indices.assign(indices.begin(), indices.end());
+                for (auto v : indices)
+                    reduction.vertex_count += std::exchange(seen[v], ~0U) != ~0U;
+                reduction.error_m = coarse.error_m;
+            }
+        }
+    }
+    return result;
+}
+
+std::shared_ptr<MeshPageDraw> cook_page(assets::MeshPageHierarchy const& hierarchy, std::size_t group, std::uint8_t level, bool clustered,
+                                        std::vector<assets::GeometryGroup> const* groups, float scale) {
     auto draw = std::make_shared<MeshPageDraw>();
     draw->level = level;
     draw->mesh = assets::compact_mesh_page(hierarchy, group, level);
     std::vector<unsigned> order;
+    if (groups && !level) {
+        auto const&             b = hierarchy.pages[group].bounds;
+        auto const              faces = std::span(hierarchy.source_triangles).subspan(b.first_index / 3, b.index_count / 3);
+        assets::VirtualGeometry page{draw->mesh, *groups, {faces.begin(), faces.end()}};
+        auto                    selection = resident_geometry(page, scale, 1.F);
+        draw->clusters = std::make_shared<assets::ClusteredMesh const>(std::move(selection.draws));
+        draw->source_triangles = std::make_shared<std::vector<unsigned> const>(std::move(selection.source_triangles));
+        return draw;
+    }
     if (clustered && assets::static_mesh_candidate(*draw->mesh)) {
         draw->clusters = std::make_shared<assets::ClusteredMesh const>(assets::build_mesh_clusters(draw->mesh, level ? nullptr : &order));
         draw->mesh = draw->clusters->mesh;
@@ -139,6 +220,7 @@ void MeshPageCache::publish(Entry& entry, RenderResources& resources, bool clust
         return;
     }
     bool const reuse = entry.published && entry.clusters == clusters;
+    bool const reproject = entry.gpu_geometry && entry.published_scale != entry.projection_scale;
     if (!reuse) {
         // Check the whole pinned set before creating any resources. A mesh
         // larger than the cap must not allocate a partial set every frame.
@@ -174,6 +256,20 @@ void MeshPageCache::publish(Entry& entry, RenderResources& resources, bool clust
         }
         if (current) {
             committed += bytes;
+            if (reproject && !level && current->clusters) {
+                // In-flight draws keep the old thresholds. Only the command
+                // metadata depends on the lens, transform and pixel target.
+                auto        draw = std::make_shared<MeshPageDraw>(*current);
+                auto        metadata = std::make_shared<assets::ClusteredMesh>(*current->clusters);
+                auto const& groups = entry.page_groups.at(group);
+                for (std::size_t i = 0; i < metadata->clusters.size(); ++i) {
+                    auto& cluster = metadata->clusters[i];
+                    if (cluster.refine_below_w > 0.F)
+                        cluster.refine_below_w = groups.at(i).error_m * entry.projection_scale;
+                }
+                draw->clusters = std::move(metadata);
+                return draw;
+            }
             return current;
         }
         if (alive + added > 2 * backing_limit - bytes) {
@@ -187,7 +283,8 @@ void MeshPageCache::publish(Entry& entry, RenderResources& resources, bool clust
             fail(MeshPageFallback::Admission);
             return {};
         }
-        auto page = cook_page(hierarchy, group, level, clusters);
+        auto page = cook_page(hierarchy, group, level, clusters, entry.gpu_geometry ? &entry.page_groups.at(group) : nullptr,
+                              entry.projection_scale);
         page->committed_bytes = bytes;
         pending.push_back({page, std::move(buffer), group, {}});
         committed += bytes;
@@ -221,6 +318,7 @@ void MeshPageCache::publish(Entry& entry, RenderResources& resources, bool clust
     if (!pending.empty()) {
         upload_pages(resources, pending, entry.source_order, result);
     }
+    entry.published_scale = entry.projection_scale;
     stats.page_rows += count * entry.instances;
     stats.committed_bytes += committed;
     alive += added;
@@ -256,9 +354,13 @@ void MeshPageCache::select(scene::RenderWorldSnapshot const& world, scene::Camer
         if (!mesh_lod_candidate(section) || section.mesh->indices.size() < 3U * 1024U) {
             continue;
         }
-        auto& entry = entries_[section.mesh.get()];
+        auto&      entry = entries_[section.mesh.get()];
+        bool const gpu = resources && options.gpu_geometry && uses_mesh_clusters(options);
+        if (entry.gpu_geometry != gpu)
+            entry = Entry{};
         if (!entry.original) {
-            entry.hierarchy = assets::build_mesh_pages(section.mesh);
+            entry.gpu_geometry = gpu;
+            entry.hierarchy = gpu ? hierarchy_pages(section.mesh, entry.page_groups) : assets::build_mesh_pages(section.mesh);
             entry.original = section.mesh;
             for (auto const& page : entry.hierarchy.pages) {
                 entry.resident.push_back(page.fallback_level());
@@ -268,6 +370,7 @@ void MeshPageCache::select(scene::RenderWorldSnapshot const& world, scene::Camer
         if (!entry.seen) {
             entry.seen = true;
             entry.instances = 0;
+            entry.projection_scale = gpu ? std::numeric_limits<float>::epsilon() : 0.F;
             entry.source_order = order.size();
             order.push_back(&entry);
             entry.projected_scale.assign(pages.size(), 0.);
@@ -276,6 +379,17 @@ void MeshPageCache::select(scene::RenderWorldSnapshot const& world, scene::Camer
         ++entry.instances;
         proxy.transform = section.transform;
         auto const transform = XMLoadFloat4x4(&section.transform);
+        if (gpu) {
+            auto const  projection = camera.projection(float(width) / float(height));
+            float const focal = .5F * std::max(float(width) * std::abs(XMVectorGetX(projection.r[0])),
+                                               float(height) * std::abs(XMVectorGetY(projection.r[1])));
+            // Frobenius norm bounds the scale even with shear. Shared
+            // instances use the most demanding transform, but evaluate
+            // their own nearest depth on GPU.
+            auto const norm = XMVector3Dot(transform.r[0], transform.r[0]) + XMVector3Dot(transform.r[1], transform.r[1]) +
+                              XMVector3Dot(transform.r[2], transform.r[2]);
+            entry.projection_scale = std::max(entry.projection_scale, focal * std::sqrt(XMVectorGetX(norm)) / float(threshold));
+        }
         for (std::size_t i = 0; i < pages.size(); ++i) {
             auto const& page = pages[i];
             if (page.reductions.empty()) {
@@ -442,7 +556,7 @@ void MeshPageCache::select(scene::RenderWorldSnapshot const& world, scene::Camer
         status.source_triangles += section.mesh->indices.size() / 3;
         if (entry.published) {
             for (auto const& page : *entry.published) {
-                status.rendered_triangles += page->mesh->indices.size() / 3;
+                status.rendered_triangles += terminal_indices(page->clusters.get(), static_cast<unsigned>(page->mesh->indices.size())) / 3;
                 status.cluster_instances += page->clusters ? page->clusters->clusters.size() : 0;
             }
         } else {

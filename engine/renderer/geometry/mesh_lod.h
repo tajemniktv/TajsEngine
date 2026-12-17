@@ -52,6 +52,7 @@ struct MeshLodWindow {
     float                  error_pixels;
     unsigned               budget_kib;
     bool                   clusters;
+    bool                   gpu_geometry = false;
 
     bool covers(scene::Camera const& next, unsigned w, unsigned h, FrameOptions const& options) const;
 };

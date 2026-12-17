@@ -188,6 +188,9 @@ std::array const schema{
                                            "Cull triangle groups in static meshes during raster camera culling.", Group::Geometry),
     field<&Settings::mesh_paging_enabled>("mesh_paging_enabled", "Mesh detail paging",
                                           "Stream fine pages of large meshes within the selected geometry budget.", Group::Geometry),
+    field<&Settings::gpu_geometry>(
+        "gpu_geometry", "TajsGeometry GPU detail",
+        "Select hierarchical detail within resident pages for raster views. Requires mesh paging and cluster culling.", Group::Geometry),
     field<&Settings::mesh_page_budget_kib>("mesh_page_budget_kib", "Detail page budget",
                                            "Fine geometry for large static meshes. Uses the LOD error or 1 px.", Group::Geometry, "KiB",
                                            core::SettingRange{1, 1048576}),

@@ -1,4 +1,5 @@
 #include "engine/renderer/geometry/virtual_geometry.h"
+#include "engine/renderer/geometry/render_resources.h"
 #include "tests/support/graphics.h"
 #include "tests/support/render_fixture.h"
 
@@ -324,6 +325,94 @@ TEST(RendererGeometryComparisonGpu, ResidentHierarchyMatchesCpuCuts) {
     ASSERT_EQ(gpu.capture_culling_counts(), std::vector<unsigned>{1U});
     EXPECT_EQ(gpu.capture_surface_ids().pixels, reference.capture_surface_ids().pixels);
     EXPECT_EQ(gpu.capture_linear().pixels, reference.capture_linear().pixels);
+    device.wait_idle();
+}
+
+TEST(RendererGeometryComparisonGpu, StreamedHierarchyReplacesOnlyFundedPage) {
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    RenderResources  resources(device);
+    MeshLodCache     cache(&resources);
+    auto             world = textured_grid();
+    world.camera.position.z = -24.F;
+    FrameOptions frame;
+    frame.gpu_geometry = frame.mesh_cluster_culling = frame.gpu_frustum_culling = true;
+    frame.opaque_shading = scene::OpaqueShading::VisibilityBuffer;
+    frame.technique = Technique::Off;
+    frame.static_mesh_lod_error_pixels = .001F;
+    frame.mesh_page_budget_kib = 1;
+    auto       select = [&] { return cache.select(world, world.camera, width, height, frame); };
+    auto const pinned = select();
+    ASSERT_TRUE(pinned.choices.at(0).pages);
+    auto const& initial = *pinned.choices[0].pages;
+    ASSERT_GT(initial.size(), 1U);
+    EXPECT_EQ(pinned.status.paging.resident, 0U);
+    auto const requests = pinned.status.paging.requested;
+    ASSERT_EQ(requests, initial.size());
+    frame.mesh_page_budget_kib = static_cast<unsigned>((pinned.status.paging.requested_bytes / requests + 1023) / 1024);
+    auto const promoted = select();
+    ASSERT_EQ(promoted.uploads.size(), 1U);
+    ASSERT_EQ(promoted.status.paging.resident, 1U);
+    auto const  promoted_index = promoted.uploads.front().group;
+    auto const& detailed = *promoted.choices[0].pages;
+    for (size_t i = 0; i < initial.size(); ++i) {
+        if (i == promoted_index) {
+            ASSERT_NE(initial[i]->resource, detailed[i]->resource);
+            ASSERT_TRUE(detailed[i]->clusters);
+            EXPECT_GT(detailed[i]->clusters->clusters.back().refine_below_w, 0.F);
+        } else
+            EXPECT_EQ(initial[i], detailed[i]);
+    }
+    EXPECT_TRUE(select().uploads.empty());
+    frame.static_mesh_lod_error_pixels *= 2.F;
+    auto const changed = select();
+    EXPECT_TRUE(changed.uploads.empty());
+    auto const& current = changed.choices.front().pages->at(promoted_index);
+    auto const& old = detailed[promoted_index];
+    ASSERT_EQ(current->resource, old->resource);
+    EXPECT_FLOAT_EQ(current->clusters->clusters.back().refine_below_w, .5F * old->clusters->clusters.back().refine_below_w);
+    frame.mesh_page_budget_kib = 1;
+    auto const evicted = select();
+    EXPECT_TRUE(evicted.uploads.empty());
+    EXPECT_EQ(*evicted.choices.front().pages, initial);
+    EXPECT_TRUE(detailed[promoted_index]->resource);
+    device.wait_idle();
+}
+
+TEST(RendererGeometryComparisonGpu, StreamedHierarchyViewport) {
+    graphics::Device   device(test::validation());
+    renderer::Renderer gpu(device, test::shader_assets()), reference(device, test::shader_assets());
+    gpu.resize(width, height);
+    reference.resize(width, height);
+    auto world = textured_grid();
+    world.camera.position.z = -24.F;
+    renderer::FrameOptions frame;
+    frame.opaque_shading = scene::OpaqueShading::VisibilityBuffer;
+    frame.technique = renderer::Technique::Off;
+    frame.ambient_occlusion = false;
+    frame.capture_guides = true;
+    frame.capture_occlusion_counts = true;
+    frame.gpu_frustum_culling = true;
+    reference.set_interactive_world(world, frame);
+    reference.draw(world.camera, frame);
+    frame.gpu_geometry = frame.mesh_cluster_culling = true;
+    frame.static_mesh_lod_error_pixels = .001F;
+    frame.mesh_page_budget_kib = 16384;
+    gpu.set_interactive_world(world, frame);
+    gpu.draw(world.camera, frame);
+    ASSERT_TRUE(gpu.frame_plan().effective.gpu_geometry);
+    ASSERT_GT(gpu.mesh_lods().paging.resident, 1U);
+    auto const counts = gpu.capture_culling_counts();
+    ASSERT_GT(counts.size(), 512U);
+    EXPECT_EQ(std::ranges::count(counts, 1U), 512);
+    EXPECT_EQ(gpu.capture_surface_ids().pixels, reference.capture_surface_ids().pixels);
+    EXPECT_EQ(relative_rgb_error(gpu.capture_linear(), reference.capture_linear()), 0.);
+    frame.mesh_page_budget_kib = 1;
+    gpu.draw(world.camera, frame);
+    EXPECT_EQ(gpu.mesh_lods().paging.resident, 0U);
+    EXPECT_EQ(gpu.capture_surface_ids().pixels, reference.capture_surface_ids().pixels);
+    frame.output = renderer::Output::PathReference;
+    EXPECT_FALSE(renderer::resolve_work_limits(frame).gpu_geometry);
     device.wait_idle();
 }
 

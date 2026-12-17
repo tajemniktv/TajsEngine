@@ -73,6 +73,12 @@ std::string ProjectRenderPlan::inactive_reason(std::string_view key) const {
             }
             break;
         case Group::Geometry:
+            if (key == "gpu_geometry") {
+                if (rays || path)
+                    return "Requires a raster view without software ray consumers.";
+                if (!s.mesh_paging_enabled || !s.mesh_cluster_culling || !s.gpu_frustum_culling || !final.effective.visibility_buffer())
+                    return "Enable mesh paging, cluster and frustum culling, and visibility-buffer shading.";
+            }
             if (key == "mip_streaming_enabled" && rays) {
                 return "Final uses software rays and requires full geometry and textures.";
             }

@@ -163,6 +163,7 @@ std::uint64_t settings_identity(FramePlan const& plan, bool instrumented, bool d
         mix(o.wave_culling);
         mix(o.static_mesh_lod_error_pixels);
         mix(o.mesh_cluster_culling);
+        mix(o.gpu_geometry);
         mix(o.mesh_page_budget_kib);
         mix(o.material_mip_upload_kib);
         mix(o.visibility_buffer());
@@ -675,9 +676,10 @@ SceneUploadStats Renderer::stage_world(scene::RenderWorldSnapshot world, FrameOp
     auto const                                displacement = displacement_cache_.apply(world);
     std::optional<scene::RenderWorldSnapshot> source;
     TerrainLodSelection                       selection;
-    auto const                                options = resolve_work_limits(request);
+    auto                                      options = resolve_work_limits(request);
+    options.gpu_geometry &= !publication.ray_scene;
     auto meshes = mesh_cache_.select(world, world.camera, targets_.display_width_, targets_.display_height_, options,
-                                     mesh_selection_.choices, interactive ? MeshLodWindow::turn_radians : 0.F);
+                                     mesh_selection_.choices, (interactive || options.gpu_geometry) ? MeshLodWindow::turn_radians : 0.F);
     if (!meshes.choices.empty() ||
         std::ranges::any_of(world.sections, [](auto const& section) { return section.terrain_lods != nullptr; })) {
         source = world;
@@ -743,12 +745,13 @@ void Renderer::prepare(Camera const& camera, FrameOptions const& requested) {
     }
     if (targets_.display_width_ == 0U || targets_.display_height_ == 0U)
         return;
-    auto const detail = resolve_work_limits(requested);
+    auto       detail = resolve_work_limits(requested);
     auto const publication =
         frame_publication(requested, scene_.has_back_transmission(), shadows_.has_shadow_casting_sun() || scene_.has_local_shadow_lights());
     if (scene_.has_gpu_particles() && publication.ray_scene) {
         static_cast<void>(stage_world(scene_.snapshot_for_lods(camera), requested, {.ray_scene = true}, false));
     }
+    detail.gpu_geometry &= !lod_ray_queries_ && !publication.ray_scene;
     auto const mip_budget = interactive_world_ && !lod_ray_queries_ ? publication.mip_upload_kib : 0U;
     if (!lod_source_ && needs_mesh_lods(detail) && scene_.has_instances()) {
         lod_source_ = scene_.snapshot_for_lods(camera);
@@ -770,8 +773,9 @@ void Renderer::prepare(Camera const& camera, FrameOptions const& requested) {
         // Retry transient resource pressure against the same bounded view.
         // Fixed page/row caps cannot recover by republishing every frame.
         auto const& selection_camera = mesh_window_ ? mesh_window_->camera : camera;
-        auto        meshes = mesh_cache_.select(*lod_source_, selection_camera, targets_.display_width_, targets_.display_height_, detail,
-                                                mesh_selection_.choices, interactive_world_ ? MeshLodWindow::turn_radians : 0.F);
+        auto        meshes =
+            mesh_cache_.select(*lod_source_, selection_camera, targets_.display_width_, targets_.display_height_, detail,
+                               mesh_selection_.choices, (interactive_world_ || detail.gpu_geometry) ? MeshLodWindow::turn_radians : 0.F);
         if (selection.levels != terrain_levels_ || meshes.choices != mesh_selection_.choices) {
             auto world = *lod_source_;
             world.camera = camera;
@@ -793,13 +797,14 @@ void Renderer::prepare(Camera const& camera, FrameOptions const& requested) {
         terrain_lod_status_ = selection.status;
         mesh_selection_ = std::move(meshes);
         // Terrain still evaluates its own screen error every frame.
-        if (interactive_world_ && !mesh_window_ && !selection.status.chunks && needs_mesh_lods(detail)) {
+        if ((interactive_world_ || detail.gpu_geometry) && !mesh_window_ && !selection.status.chunks && needs_mesh_lods(detail)) {
             mesh_window_ = MeshLodWindow{camera,
                                          targets_.display_width_,
                                          targets_.display_height_,
                                          detail.static_mesh_lod_error_pixels,
                                          detail.mesh_page_budget_kib,
-                                         uses_mesh_clusters(detail)};
+                                         uses_mesh_clusters(detail),
+                                         detail.gpu_geometry};
         }
         if (selection.status.chunks == 0 && !needs_mesh_lods(detail)) {
             lod_source_.reset();

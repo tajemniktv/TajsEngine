@@ -1111,7 +1111,18 @@ Coarsening requires 15% headroom. The threshold is the configured LOD error
 or one pixel. A budget miss can exceed that target. If a full set of coarse
 pages cannot be admitted, draw the original mesh.
 
-Interactive mesh selection can cover a range of camera rotations at one
+**TajsGeometry GPU detail** is an opt-in indexed visibility-buffer path.
+It requires paging, cluster and frustum culling and a raster view without
+software ray consumers. The CPU admits complete subtrees with pinned roots.
+A funded page contains its alternative levels in one immutable allocation.
+The GPU compares projected error against the camera for each instance and
+draws a group only when its parent needs refinement and the group does not.
+Shadow draws and command overflow use the finest resident cut. The CPU
+triangle estimate counts that cut, while GPU counts describe selection.
+Lens and error changes can replace selection metadata without replacing
+unchanged vertex or index buffers. Path Reference bypasses this hierarchy.
+
+Interactive mesh selection and GPU detail in all hosts can cover a range of camera rotations at one
 position. Expanded bounds and projected error account for that range, so
 a small turn can retain the same geometry for visibility and shadows. This
 may request more detail within the same page budget. Changing the source,

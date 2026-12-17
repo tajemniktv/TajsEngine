@@ -2,11 +2,23 @@
 
 #include "engine/assets/mesh_detail.h"
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
 #include <stdexcept>
 
 namespace tajs::renderer {
+// The prefix before the first replacement contains one complete surface,
+// including any coarse terminals forced by missing fine data.
+inline unsigned terminal_indices(assets::ClusteredMesh const* mesh, unsigned full_count) {
+    if (mesh) {
+        for (auto const& group : mesh->clusters)
+            if (group.parent != ~0U)
+                full_count = std::min(full_count, mesh->clusters.at(group.parent).first_index);
+    }
+    return full_count;
+}
+
 // A publication retains its cooked group IDs even if residency changes the
 // local command order. All terminal groups precede the coarser alternatives
 // so a single conventional draw can cover the entire resident surface.

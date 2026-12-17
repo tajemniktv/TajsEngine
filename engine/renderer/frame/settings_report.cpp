@@ -378,6 +378,7 @@ Json frame_settings(FrameOptions const& frame, FramePlan const* resolved) {
         {"static_mesh_lod_error_pixels", frame.static_mesh_lod_error_pixels},
         {"terrain_cell_proxies", frame.terrain_cell_proxies},
         {"mesh_cluster_culling", frame.mesh_cluster_culling},
+        {"gpu_geometry", frame.gpu_geometry},
         {"mesh_paging_enabled", frame.mesh_page_budget_kib > 0},
         {"mesh_page_budget_kib", frame.mesh_page_budget_kib},
         {"mip_streaming_enabled", frame.material_mip_upload_kib > 0},
