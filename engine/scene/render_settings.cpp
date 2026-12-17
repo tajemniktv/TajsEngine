@@ -328,7 +328,7 @@ std::array const schema{
                                        core::SettingRange{1, Settings::max_path_bounces}),
     field<&Settings::path_samples_per_frame>(
         "path_samples_per_frame", "Samples per pixel per frame",
-        "Target rate from 0.01 to 32. Large batches refine over several frames. Raster batches share one primary hit.",
+        "Target rate from 0.01 to 32. Below one, interactive lighting traces a coarse preview and refines it over a square grid of frames.",
         Group::PathTransport, "SPP/frame", core::SettingRange{Settings::min_path_samples_per_frame, Settings::max_path_samples_per_frame}),
     field<&Settings::path_adaptive_budget>(
         "path_adaptive_budget", "Adaptive path budget",
@@ -343,7 +343,8 @@ std::array const schema{
         "Mix direct samples of emitting triangles with reflected paths in vacuum. Uses the same bounce limit.", Group::PathTransport),
     field<&Settings::direct_light_sampling>(
         "direct_light_sampling", "Direct light sampling",
-        "Reservoir samples eight analytic lights at the first hit. Reuse includes the previous sample's light. "
+        "Reservoir draws eight candidates at the first surface reached before scattering, including through null interfaces. "
+        "Reuse can include the previous sample's light. Tables with eight or fewer rows are evaluated exhaustively. "
         "In Final path lighting, Spatial reservoir draws eight candidates from lights in range at each primary and secondary opaque hit "
         "and checks visibility anew. Path Reference always evaluates every eligible analytic light.",
         Group::PathTransport),

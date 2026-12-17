@@ -1050,7 +1050,7 @@ void Renderer::draw(Camera const& camera, FrameOptions requested, FrameExecution
     do {
         static_cast<void>(graphics_.begin());
         try {
-            record_frame(camera, requested, selection, overlay, false);
+            record_frame(camera, requested, selection, overlay, false, execution);
         } catch (...) {
             graphics_.cancel_recording();
             throw;
@@ -1062,10 +1062,10 @@ void Renderer::draw(Camera const& camera, FrameOptions requested, FrameExecution
 
 void Renderer::record(Camera const& camera, FrameOptions const& requested, Bounds const* selection,
                       std::span<OverlayTriangle const> overlay) {
-    record_frame(camera, requested, selection, overlay, interactive_world_);
+    record_frame(camera, requested, selection, overlay, interactive_world_, FrameExecution::Queued);
 }
 void Renderer::record_frame(Camera const& camera, FrameOptions const& requested, Bounds const* selection,
-                            std::span<OverlayTriangle const> overlay, bool allow_sky_reuse) {
+                            std::span<OverlayTriangle const> overlay, bool allow_sky_reuse, FrameExecution execution) {
     TAJS_PROFILE_SCOPE_CATEGORY("Renderer.Record", diagnostics::Category::Render);
     auto const begin_ticks = diagnostics::now();
     auto const begin_ns = graphics::diagnostics_nanoseconds();
@@ -1249,7 +1249,7 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
         XMFLOAT4X4 stable_view_projection{};
         XMStoreFloat4x4(&stable_view_projection, camera_view * projection);
         history_.begin_path(stable_view_projection, camera, options, plan.path_uses_surface());
-        phase = history_.schedule_path(options, diagnostic_state_->path_timing);
+        phase = history_.schedule_path(options, diagnostic_state_->path_timing, execution);
         plan.set_reference_cached(phase.samples == 0U, phase.count > 1U);
     }
     bool const temporal = plan.executes(Stage::Reconstruction);

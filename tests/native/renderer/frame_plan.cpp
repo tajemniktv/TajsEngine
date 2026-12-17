@@ -2320,6 +2320,36 @@ TEST(RendererFramePlan, SecondaryTrialsAreOptionalAndIsolated) {
     EXPECT_FALSE(make_frame_plan(frame, ready).effective.secondary.active());
 }
 
+TEST(RendererFramePlan, FractionalInteractiveRateBoundsEveryCameraCut) {
+    FrameOptions options;
+    options.output = Output::Lighting;
+    options.path_transport = true;
+    options.reference_bounces = 2;
+    options.reference_samples_per_frame = .125F;
+    PathSchedule schedule;
+    for (unsigned cut = 0; cut < 12; ++cut) {
+        schedule.reset();
+        auto const first = schedule.next(160, 90, options);
+        ASSERT_EQ(first.index, 0U);
+        ASSERT_EQ(first.count, 9U);
+        ASSERT_EQ(first.pixel_samples(), 1620U);
+        schedule.finish(first);
+    }
+    std::uint64_t total = 1620;
+    for (unsigned index = 1; index < 9; ++index) {
+        auto const next = schedule.next(160, 90, options);
+        ASSERT_EQ(next.index, index);
+        ASSERT_LE(next.pixel_samples(), 1800U);
+        total += next.pixel_samples();
+        schedule.finish(next);
+    }
+    EXPECT_EQ(total, 14400U);
+    EXPECT_EQ(schedule.samples(), 1U);
+    schedule.reset();
+    options.output = Output::PathReference;
+    EXPECT_EQ(schedule.next(160, 90, options).pixel_samples(), 14400U);
+}
+
 TEST(RendererFramePlan, FractionalCreditAndTargetChangeDuringRefinement) {
     FrameOptions options;
     options.reference_bounces = 4;

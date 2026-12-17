@@ -170,7 +170,7 @@ private:
     void draw_lighting(ID3D12GraphicsCommandList& list, FramePlan const& plan, D3D12_GPU_VIRTUAL_ADDRESS constants,
                        DiagnosticBuffer const* receiver);
     void record_frame(scene::Camera const& camera, FrameOptions const& requested, scene::Bounds const* selection,
-                      std::span<OverlayTriangle const> overlay, bool allow_sky_reuse);
+                      std::span<OverlayTriangle const> overlay, bool allow_sky_reuse, FrameExecution execution);
     void draw_sky(ID3D12GraphicsCommandList& list, DirectX::XMMATRIX const& centered_inverse_projection) const;
     void draw_reflections(ID3D12GraphicsCommandList& list, DirectX::XMMATRIX const& view_projection, FramePlan const& plan, bool instrument,
                           bool secondary) const;

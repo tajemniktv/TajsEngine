@@ -1899,14 +1899,18 @@ accumulation.
 
 **Direct light sampling** defaults to evaluating every eligible analytic
 light. For more than eight light records, a reservoir can select a single
-shadow query from eight candidates at a primary hit in vacuum. Reuse
+light connection from eight candidates at the first surface, including
+after null interfaces. The selected connection still evaluates optical
+boundaries and medium attenuation. A deterministic opaque blocker ends
+a straight connection immediately. Blended coverage and transmission
+retain ordered intersection handling. Reuse
 proposes the previous winner plus seven fresh draws. The estimator accounts
 for both proposals and re-evaluates radiance and visibility at the current
 hit. Only the light index persists, in the private path history alpha
 channel. Camera or scene edits discard it with the path history. This can
 increase noise for small, strongly occluded or sharply specular sources.
 Both primary-only methods use the complete list for subsequent bounces
-and participating media.
+and volume scattering events.
 
 **Spatial reservoir** draws eight candidates at each opaque primary and
 secondary hit in Final path lighting. It counts and selects lights in the
@@ -2026,7 +2030,12 @@ random streams and primary surfaces stay at the full view resolution.
 The first phase fills a coarse preview. Later phases replace only the
 pixels they trace. Accumulation, proposal history and linear capture advance
 only after a complete batch. A camera or scene change discards partial work.
-Interactive hosts submit one phase per update. A positive phase target in
+Interactive hosts submit one phase per update. For interactive path lighting
+below one sample per pixel, each phase also fits the requested fraction of
+the view rounded up to whole pixels, even after camera cuts. Square grids
+can undershoot the target. At 160×90, one eighth uses nine phases with at
+most 1,620 pixel samples each. Path Reference keeps its full-batch cadence
+subject to the usual work ceiling. A positive phase target in
 milliseconds lets Final path lighting adapt the next batch from the newest
 completed measurement for that view and history generation. The scheduler
 keeps the active grid fixed and adjusts the next batch within bounded

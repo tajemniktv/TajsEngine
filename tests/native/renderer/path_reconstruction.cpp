@@ -99,6 +99,21 @@ void verify_reconstruction(renderer::Renderer& renderer, graphics::Device& devic
     frame.reference_samples_per_frame = 1.F;
     renderer.draw(world.camera, frame);
     auto const raw = renderer.capture_linear(renderer::Output::PathReference);
+    renderer.reset_surface_history();
+    frame.reference_samples_per_frame = .125F;
+    for (auto const& camera : {moved, world.camera}) {
+        renderer.draw(camera, frame, renderer::FrameExecution::WaitSingle);
+        ASSERT_EQ(renderer.path_phase(), 1U);
+        ASSERT_EQ(renderer.path_samples(), 0U);
+    }
+    // At 41x31 the largest 3x3 phase has 154 pixels and fits the 159 pixel ceiling.
+    for (unsigned phase = 1; phase < 9; ++phase) {
+        renderer.draw(world.camera, frame, renderer::FrameExecution::WaitSingle);
+        ASSERT_EQ(renderer.path_phase(), (phase + 1U) % 9U);
+    }
+    ASSERT_EQ(renderer.path_samples(), 1U);
+    ASSERT_EQ(renderer.capture_linear(renderer::Output::PathReference).pixels, raw.pixels);
+    frame.reference_samples_per_frame = 1.F;
     auto const raw_display = renderer.capture();
     frame.reference_denoise = true;
     renderer.draw(world.camera, frame);

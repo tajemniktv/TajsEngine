@@ -2,6 +2,7 @@ module path_medium;
 
 import frame.frame_data;
 import materials.pbr;
+import materials.material_layers;
 import materials.material_sampling;
 import transport.path_dielectric;
 import transport.path_volume;
@@ -79,6 +80,9 @@ public float3 path_medium_extinction(PathMedium medium)
 
 public float3 path_medium_transmittance(PathMedium medium, float3 origin, float3 direction, float maximum)
 {
+    // Vacuum has no density or spectral work, including on infinite segments.
+    if (medium.explicit_extinction && medium.absorption_curve == 0u && !any(medium.extinction > 0.0))
+        return 1.0;
     const float distance = density_segment(medium.density_field, origin, direction, maximum, unbounded_light_distance).x;
     if (medium.absorption_curve != 0u)
     {
@@ -112,6 +116,21 @@ public void path_set_current_medium(inout PathMedium media[path_medium_capacity]
     {
         background = medium;
     }
+}
+
+// Coverage was resolved during traversal. A null interface changes only
+// the medium, so do not sample its paint, normal maps or surface lobes.
+public RaySurfaceMaterial path_hit_material(RayHit hit, float3 view, bool emission = true)
+{
+    const GpuMaterialLayers layers = ray_materials[hit.instance].layers;
+    [branch] if (material_is_null_interface(layers))
+    {
+        RaySurfaceMaterial result = {};
+        result.geometric_normal = hit.geometric_normal;
+        evaluate_medium_interface(result.pbr, layers, advanced_materials[hit.instance]);
+        return result;
+    }
+    return ray_surface_material(hit, view, false, emission);
 }
 
 // Named participating media do not prescribe refractive indices. Keep any
@@ -172,7 +191,7 @@ public float3 medium_light_connection(float3 origin, float3 direction, float max
         {
             return count > 0u && !current.explicit_extinction && maximum == unbounded_light_distance ? float3(0.0) : weight;
         }
-        const RaySurfaceMaterial source = ray_surface_material(hit, -direction);
+        const RaySurfaceMaterial source = path_hit_material(hit, -direction, false);
         const PbrSurface material = source.pbr;
         const bool closed = path_legacy_closed(material);
         const bool exiting = closed && !hit.front_face;

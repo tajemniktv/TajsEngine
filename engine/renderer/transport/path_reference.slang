@@ -37,7 +37,7 @@ static const uint path_max_samples_per_frame = 32u;
 float3 path_direct_lighting<let medium_transport : bool>(RayHit hit, RaySurfaceMaterial material, PathBoundary boundary,
         PathMedium incident_medium, PathMedium opposite_medium, PathMedium media[path_medium_capacity],
         uint medium_count, PathMedium background, float3 view, float bias, uint coverage_seed,
-        bool initial_segment, bool primary_leg, inout uint winner)
+        bool primary_leg, inout uint winner)
 {
     float3 result = 0.0;
     // Only the camera receiver is decomposed. Light transported through
@@ -51,7 +51,9 @@ float3 path_direct_lighting<let medium_transport : bool>(RayHit hit, RaySurfaceM
     resample_direct_lights(samples, material.geometric_normal, coverage_seed, false, (composable_controls & 64u) != 0u, winner);
 #else
     const uint mode = (path_options.z >> 26u) & 3u;
-    if (initial_segment && mode != 0u && (!medium_transport || !path_complex_transport()))
+    // Null interfaces preserve the primary receiver. Propose only a row,
+    // then evaluate its full boundary response and medium connection below.
+    if (primary_leg && mode != 0u)
         resample_direct_lights(samples, material.geometric_normal, coverage_seed, mode == 2u, false, winner);
 #endif
     AnalyticLightSample candidate;
@@ -68,7 +70,7 @@ float3 path_direct_lighting<let medium_transport : bool>(RayHit hit, RaySurfaceM
         const float3 origin = shadow_ray_origin(hit.position, material.geometric_normal, outgoing, bias);
         const float maximum = shadow_ray_maximum(candidate.distance, bias);
         const bool shadows = composable_shadows_enabled() && candidate.light.shadows != 0u;
-        if (!medium_transport || !path_complex_transport())
+        if (!medium_transport)
         {
             // Ordinary opaque scenes need only material-aware binary visibility,
             // not nearest-hit material evaluation and copied medium stacks.
@@ -173,7 +175,9 @@ float3 path_sample<let optical_surface : bool, let medium_transport : bool>(floa
                     primary_leg ? visible_range : float2(0.0, unbounded_light_distance));
             if (found)
             {
-                material = ray_surface_material(hit, -direction, false, !primary_leg || surface_emission_enabled());
+                const bool emission = !primary_leg || surface_emission_enabled();
+                material = medium_transport ? path_hit_material(hit, -direction, emission) :
+                        ray_surface_material(hit, -direction, false, emission);
             }
         }
         first_segment = false;
@@ -344,7 +348,7 @@ float3 path_sample<let optical_surface : bool, let medium_transport : bool>(floa
             material.pbr.transmission = 0.0;
         }
         radiance += throughput * path_direct_lighting<medium_transport>(hit, material, boundary, incident_medium, opposite_medium,
-                media, medium_count, background, view, bias, random_state, initial_segment, primary_leg, winner);
+                media, medium_count, background, view, bias, random_state, primary_leg, winner);
         if (bounce + 1u == bounce_limit)
         {
             break;

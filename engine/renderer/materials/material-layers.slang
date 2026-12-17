@@ -219,6 +219,18 @@ public float3 painted_normal(SurfacePaint paint, float3 base, float3 lower, floa
     return base;
 }
 
+public void evaluate_medium_interface(inout PbrSurface result, GpuMaterialLayers layers, GpuAdvancedMaterial advanced)
+{
+    result.null_interface = material_is_null_interface(layers);
+    result.medium_interface = (uint(layers.diffuse_transmission.w) & 32u) != 0u;
+    result.medium_inside_absorption = advanced.medium_inside_absorption.rgb;
+    result.medium_inside_scattering = advanced.medium_inside_scattering.rgb;
+    result.medium_inside_anisotropy = advanced.medium_inside_absorption.w;
+    result.medium_outside_absorption = advanced.medium_outside_absorption.rgb;
+    result.medium_outside_scattering = advanced.medium_outside_scattering.rgb;
+    result.medium_outside_anisotropy = advanced.medium_outside_absorption.w;
+}
+
 public PbrSurface evaluate_layers(GpuMaterialLayers layers, float3 base_color, float roughness,
         float metallic,
         float3 normal, float3 coat_normal, LayerCoordinates coordinates, uint source_row, float4 tangent,
@@ -283,14 +295,7 @@ public PbrSurface evaluate_layers(GpuMaterialLayers layers, float3 base_color, f
     result.scatter_volume = layers.transmission.y > 0.0;
     result.interface_ior = advanced.medium_inside_scattering.w;
     result.interface_thin = (uint(layers.diffuse_transmission.w) & 8u) != 0u;
-    result.null_interface = material_is_null_interface(layers);
-    result.medium_interface = (uint(layers.diffuse_transmission.w) & 32u) != 0u;
-    result.medium_inside_absorption = advanced.medium_inside_absorption.rgb;
-    result.medium_inside_scattering = advanced.medium_inside_scattering.rgb;
-    result.medium_inside_anisotropy = advanced.medium_inside_absorption.w;
-    result.medium_outside_absorption = advanced.medium_outside_absorption.rgb;
-    result.medium_outside_scattering = advanced.medium_outside_scattering.rgb;
-    result.medium_outside_anisotropy = advanced.medium_outside_absorption.w;
+    evaluate_medium_interface(result, layers, advanced);
     if (result.interface_ior > 0.0)
     {
         result.ior = result.interface_ior;

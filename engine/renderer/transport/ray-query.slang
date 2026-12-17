@@ -933,6 +933,12 @@ bool ray_walk_scene(RaySegment world, float maximum, bool optical_boundaries, bo
         if (ray_walk_mesh(world, node.left_or_first, optical_boundaries, opaque_only, skip_null, shadow_query, visible_range,
                 ignore_occluders, candidate))
         {
+            // Keep the triangle loop specialized for ordered hits. Once a
+            // deterministic opaque placement blocks the straight connection,
+            // skip the rest of the scene. Blended coverage needs segment order.
+            if (shadow_query && !ray_material_has_connection_boundary(ray_materials[candidate.instance].layers) &&
+                    !material_is_blended(ray_materials[candidate.instance].layers))
+                return true;
             hit = true;
         }
     }
@@ -1108,6 +1114,8 @@ public float4 ray_unpack_tangent(uint code)
     return float4(normalize(tangent), (code & 0x80000000u) != 0u ? -1.0 : 1.0);
 }
 
+// A connection returns only the instance for opaque blockers. All
+// boundary hits and ordinary nearest queries reconstruct the full hit.
 public bool ray_nearest(float3 origin, float3 direction, float minimum, float maximum,
         out RayHit hit,
         bool optical_boundaries = false, uint coverage_seed = 0u, bool opaque_only = false, bool skip_null = false, bool shadow_query = false,
@@ -1124,6 +1132,11 @@ public bool ray_nearest(float3 origin, float3 direction, float minimum, float ma
         return false;
     }
 
+    if (shadow_query && !ray_material_has_connection_boundary(ray_materials[candidate.instance].layers))
+    {
+        hit.instance = candidate.instance;
+        return true;
+    }
     const RayGpuInstance instance = ray_instances[candidate.instance];
     const RayGeometryTriangle triangle = ray_triangle(candidate.triangle, instance.geometry_layout);
     float3 local_normal = cross(triangle.b - triangle.a, triangle.c - triangle.a);

@@ -205,6 +205,20 @@ TEST(RendererDirectLightHardware, MatchedGpuBudget) {
         std::cout << scene::direct_light_sampling_names[static_cast<unsigned>(mode)] << " both states GPU ms " << total << ", deviation % "
                   << 100 * (total / control - 1) << '\n';
     }
+
+    // Force optical transport without stochastic scattering. Every pixel
+    // still reaches the receiver and can reuse its first sample's row.
+    initial.camera.medium_absorption = {.01F, .02F, .03F};
+    test::publish(viewer, initial, true);
+    frame.reproject_light_proposals = true;
+    auto const optical = draw(ReservoirReuse, 0, 2);
+    ASSERT_TRUE(optical->plan.complex_path_transport);
+    EXPECT_FALSE(optical->plan.effective.reproject_light_proposals);
+    EXPECT_EQ(optical->plan.direct_sampling_fallback, renderer::FrameFallback::None);
+    ASSERT_EQ(optical->ray_counters.status, diagnostics::Status::Valid);
+    EXPECT_EQ(optical->ray_counters.values[15], side * side * 2U * 8U);
+    EXPECT_EQ(optical->ray_counters.values[16], side * side);
+    EXPECT_EQ(optical->ray_counters.values[17], side * side * 2U);
 }
 constexpr unsigned poses = 5;
 

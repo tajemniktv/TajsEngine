@@ -42,7 +42,8 @@ public:
         reset_timing();
     }
 
-    [[nodiscard]] PathPhase next(unsigned width, unsigned height, FrameOptions const& options, PathPhaseTiming timing = {}) {
+    [[nodiscard]] PathPhase next(unsigned width, unsigned height, FrameOptions const& options, PathPhaseTiming timing = {},
+                                 FrameExecution execution = FrameExecution::Queued) {
         bool const adaptive = options.path_phase_target_ms > 0;
         if (adaptive != adaptive_) {
             // A fixed capture must never inherit an interactive phase grid.
@@ -71,7 +72,14 @@ public:
             // visited. A new measurement only affects the next complete grid.
             if (adaptive)
                 adjust_budget(options.path_phase_target_ms, timing);
-            auto const pixels = budget_ / (batch_ * options.reference_bounces);
+            auto pixels = budget_ / (batch_ * options.reference_bounces);
+            // A camera cut resets credit. Bound the very first interactive
+            // preview spatially so repeated cuts cannot bypass a subpixel rate.
+            if (execution != FrameExecution::Wait && options.path_transport && options.output == Output::Lighting &&
+                options.reference_samples_per_frame < 1.F) {
+                auto const target = std::ceil(double(width) * height * options.reference_samples_per_frame);
+                pixels = std::min(pixels, std::max(1U, static_cast<unsigned>(target)));
+            }
             stride_ = 1U;
             while (extent(width, 0) * extent(height, 0) > pixels)
                 ++stride_;
