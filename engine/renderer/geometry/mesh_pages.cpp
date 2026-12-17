@@ -52,95 +52,24 @@ std::size_t draw_bytes(MeshPageDraw const& draw) {
            (draw.source_triangles ? draw.source_triangles->size() * sizeof(unsigned) : 0U);
 }
 
-// Split the forest at complete subtrees. Each root is the pinned
-// replacement for all the finer commands in one independently funded page.
-assets::MeshPageHierarchy hierarchy_pages(std::shared_ptr<assets::MeshAsset const> const&  source,
-                                          std::vector<std::vector<assets::GeometryGroup>>& pages,
-                                          assets::DerivedDataOptions const&                options) {
-    auto const                cooked = assets::virtual_geometry_product(source, options);
-    auto const&               groups = cooked.groups;
-    assets::MeshPageHierarchy result;
-    result.source = source;
-    constexpr unsigned  target = 4096;
-    std::vector<size_t> triangles(groups.size());
-    for (unsigned i = 0; i < groups.size(); ++i) {
-        auto const& group = groups[i];
-        if (!group.error_m)
-            triangles[i] = group.index_count / 3;
-        if (group.parent != ~0U)
-            triangles[group.parent] += triangles[i];
-    }
-    std::vector<unsigned> owner(groups.size(), ~0U), local(groups.size());
-    auto const            page_limit = source->indices.size() / (3U * page_min_triangles);
-    for (auto i = groups.size(); i-- > 0;) {
-        if (triangles[i] > target)
-            continue;
-        auto const parent = groups[i].parent;
-        if (parent == ~0U || owner[parent] == ~0U) {
-            // Each root needs a draw row per instance. The count can only
-            // grow, so reject fragmented forests before copying page payloads.
-            if (pages.size() == page_limit) {
-                pages.clear();
-                return result;
-            }
-            owner[i] = static_cast<unsigned>(pages.size());
-            pages.emplace_back();
-        } else
-            owner[i] = owner[parent];
-    }
-    std::vector<std::vector<unsigned>> nodes(pages.size());
-    for (unsigned i = 0; i < groups.size(); ++i) {
-        if (owner[i] == ~0U)
-            continue;
-        auto& list = nodes[owner[i]];
-        local[i] = static_cast<unsigned>(list.size());
-        list.push_back(i);
-    }
-    std::vector<unsigned> seen(source->vertices.size(), ~0U);
-    for (unsigned page = 0; page < nodes.size(); ++page) {
-        auto const  root = nodes[page].back();
-        auto const& coarse = groups[root];
-        auto&       output = result.pages.emplace_back();
-        auto const  start = static_cast<unsigned>(result.fine_indices.size());
-        output.bounds = {coarse.min, coarse.max, start, 0, 0};
-        for (auto id : nodes[page]) {
-            auto g = groups[id];
-            if (id != root)
-                g.parent = local[g.parent];
-            else
-                g.parent = ~0U;
-            auto const indices = std::span(cooked.mesh->indices).subspan(g.first_index, g.index_count);
-            auto const faces = std::span(cooked.source_triangles).subspan(g.first_index / 3, g.index_count / 3);
-            g.first_index = output.bounds.index_count;
-            output.bounds.index_count += g.index_count;
-            for (auto v : indices)
-                output.bounds.vertex_count += std::exchange(seen[v], page) != page;
-            result.fine_indices.insert(result.fine_indices.end(), indices.begin(), indices.end());
-            result.source_triangles.insert(result.source_triangles.end(), faces.begin(), faces.end());
-            pages[page].push_back(g);
-            if (id == root && coarse.error_m > 0) {
-                auto& reduction = output.reductions.emplace_back();
-                reduction.indices.assign(indices.begin(), indices.end());
-                for (auto v : indices)
-                    reduction.vertex_count += std::exchange(seen[v], ~0U) != ~0U;
-                reduction.error_m = coarse.error_m;
-            }
-        }
-    }
-    return result;
+assets::MeshPageHierarchy hierarchy_pages(std::shared_ptr<assets::MeshAsset const> const& source,
+                                          assets::DerivedDataOptions const&               options) {
+    return assets::partition_virtual_geometry(source, assets::virtual_geometry_product(source, options),
+                                              source->indices.size() / (3U * page_min_triangles));
 }
 
 std::shared_ptr<MeshPageDraw> cook_page(assets::MeshPageHierarchy const& hierarchy, std::size_t group, std::uint8_t level, bool clustered,
-                                        std::vector<assets::GeometryGroup> const* groups, float scale) {
+                                        float scale) {
     auto draw = std::make_shared<MeshPageDraw>();
     draw->level = level;
     draw->pinned = level == hierarchy.pages[group].fallback_level();
     draw->mesh = assets::compact_mesh_page(hierarchy, group, level);
     std::vector<unsigned> order;
-    if (groups && !level) {
+    auto const&           groups = hierarchy.pages[group].groups;
+    if (!groups.empty() && !level) {
         auto const&             b = hierarchy.pages[group].bounds;
         auto const              faces = std::span(hierarchy.source_triangles).subspan(b.first_index / 3, b.index_count / 3);
-        assets::VirtualGeometry page{draw->mesh, *groups, {faces.begin(), faces.end()}};
+        assets::VirtualGeometry page{draw->mesh, groups, {faces.begin(), faces.end()}};
         auto                    selection = resident_geometry(page, scale, 1.F);
         draw->clusters = std::make_shared<assets::ClusteredMesh const>(std::move(selection.draws));
         draw->source_triangles = std::make_shared<std::vector<unsigned> const>(std::move(selection.source_triangles));
@@ -232,11 +161,7 @@ void MeshPageCache::retire_unused(RenderResources& resources) {
 }
 
 struct MeshPageCache::Cook {
-    struct Product {
-        assets::MeshPageHierarchy                       hierarchy;
-        std::vector<std::vector<assets::GeometryGroup>> groups;
-    };
-    std::future<Product> result;
+    std::future<assets::MeshPageHierarchy> result;
 };
 
 // Poll only bounded tickets, never the scene. Publish one complete batch per
@@ -303,8 +228,7 @@ void MeshPageCache::publish(Entry& entry, RenderResources& resources, bool clust
                                              std::shared_ptr<MeshPageDraw const> const& current) -> std::shared_ptr<MeshPageDraw const> {
         bool const pinned_range = level == hierarchy.pages[group].fallback_level();
         if (pinned_range && group && !current) {
-            auto page = cook_page(hierarchy, group, level, clusters, entry.gpu_geometry ? &entry.page_groups.at(group) : nullptr,
-                                  entry.projection_scale);
+            auto page = cook_page(hierarchy, group, level, clusters, entry.projection_scale);
             pending.push_back({page, pending.front().buffer, entry.source_order, group});
             return page;
         }
@@ -322,7 +246,7 @@ void MeshPageCache::publish(Entry& entry, RenderResources& resources, bool clust
                 // metadata depends on the lens, transform and pixel target.
                 auto        draw = std::make_shared<MeshPageDraw>(*current);
                 auto        metadata = std::make_shared<assets::ClusteredMesh>(*current->clusters);
-                auto const& groups = entry.page_groups.at(group);
+                auto const& groups = hierarchy.pages.at(group).groups;
                 for (std::size_t i = 0; i < metadata->clusters.size(); ++i) {
                     auto& cluster = metadata->clusters[i];
                     if (cluster.refine_below_w > 0.F)
@@ -378,8 +302,7 @@ void MeshPageCache::publish(Entry& entry, RenderResources& resources, bool clust
             return {};
         }
         if (!page) {
-            page = cook_page(hierarchy, group, level, clusters, entry.gpu_geometry ? &entry.page_groups.at(group) : nullptr,
-                             entry.projection_scale);
+            page = cook_page(hierarchy, group, level, clusters, entry.projection_scale);
             if (cacheable) {
                 auto const&           data = *page->clusters;
                 auto const            payload = page->mesh->vertices.capacity() * sizeof(assets::MeshVertex) +
@@ -511,9 +434,7 @@ void MeshPageCache::select(scene::RenderWorldSnapshot const& world, scene::Camer
         }
         if (!entry.hierarchy.source && !entry.seen) {
             if (deferred && entry.cook && collecting) {
-                auto product = std::exchange(entry.cook, {})->result.get();
-                entry.hierarchy = std::move(product.hierarchy);
-                entry.page_groups = std::move(product.groups);
+                entry.hierarchy = std::exchange(entry.cook, {})->result.get();
             } else if (deferred) {
                 // A pending entry still owns the source and draws it exactly.
                 // Workers never retain the renderer, device or mutable cache.
@@ -522,12 +443,12 @@ void MeshPageCache::select(scene::RenderWorldSnapshot const& world, scene::Camer
                 auto const bytes = assets::mesh_geometry_bytes(*section.mesh);
                 if (collecting && !retry_queue_ && batch_.size() < source_limit &&
                     (batch_.empty() || (queued_bytes < input_limit && bytes <= input_limit - queued_bytes))) {
-                    auto                                ticket = std::make_shared<Cook>();
-                    std::packaged_task<Cook::Product()> task(
+                    auto                                            ticket = std::make_shared<Cook>();
+                    std::packaged_task<assets::MeshPageHierarchy()> task(
                         [weak = std::weak_ptr(ticket), mesh = std::weak_ptr(section.mesh), cache = assets::derived_data_options()] {
-                            Cook::Product product;
+                            assets::MeshPageHierarchy product;
                             if (auto source = mesh.lock(); source && !weak.expired())
-                                product.hierarchy = hierarchy_pages(source, product.groups, cache);
+                                product = hierarchy_pages(source, cache);
                             return product;
                         });
                     ticket->result = task.get_future();
@@ -542,8 +463,8 @@ void MeshPageCache::select(scene::RenderWorldSnapshot const& world, scene::Camer
                 continue;
             } else {
                 entry.cook.reset();
-                entry.hierarchy = gpu ? hierarchy_pages(section.mesh, entry.page_groups, assets::derived_data_options())
-                                      : assets::build_mesh_pages(section.mesh);
+                entry.hierarchy =
+                    gpu ? hierarchy_pages(section.mesh, assets::derived_data_options()) : assets::build_mesh_pages(section.mesh);
             }
             for (auto const& page : entry.hierarchy.pages) {
                 entry.resident.push_back(page.fallback_level());
@@ -631,10 +552,13 @@ void MeshPageCache::select(scene::RenderWorldSnapshot const& world, scene::Camer
         if (hierarchy.source != entry->original) {
             status.derived_bytes += assets::mesh_geometry_bytes(*hierarchy.source);
         }
+        status.derived_bytes +=
+            hierarchy.ancestors.size() * sizeof(assets::GeometryGroup) + hierarchy.ancestor_indices.size() * sizeof(unsigned);
         status.derived_bytes += (hierarchy.fine_indices.size() + hierarchy.source_triangles.size()) * sizeof(unsigned);
         for (std::size_t i = 0; i < hierarchy.pages.size(); ++i) {
             auto const& page = hierarchy.pages[i];
-            auto const  pinned = page.fallback_level();
+            status.derived_bytes += page.groups.size() * sizeof(assets::GeometryGroup);
+            auto const pinned = page.fallback_level();
             entry->selected[i] = pinned;
             if (!pinned) {
                 continue;

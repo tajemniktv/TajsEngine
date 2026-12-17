@@ -123,13 +123,12 @@ private:
     std::vector<std::weak_ptr<Cook>> batch_;
     bool                             retry_queue_ = false;
     struct Entry {
-        std::shared_ptr<Cook>                           cook;
-        std::shared_ptr<assets::MeshAsset const>        original;
-        assets::MeshPageHierarchy                       hierarchy;
-        std::vector<std::vector<assets::GeometryGroup>> page_groups;
-        bool                                            gpu_geometry = false;
-        float                                           projection_scale = 0;
-        float                                           published_scale = 0;
+        std::shared_ptr<Cook>                    cook;
+        std::shared_ptr<assets::MeshAsset const> original;
+        assets::MeshPageHierarchy                hierarchy;
+        bool                                     gpu_geometry = false;
+        float                                    projection_scale = 0;
+        float                                    published_scale = 0;
         struct Demand {
             double window = 0;
             double current = 0;

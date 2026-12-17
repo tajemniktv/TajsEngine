@@ -162,6 +162,61 @@ TEST(RendererMeshLod, ThinShellPreservesOpposingFacesUntilTheirFootprintFits) {
     EXPECT_TRUE(std::ranges::any_of(sheet_geometry.groups, [](auto const& g) { return g.error_m > 0 && g.error_m < .499F; }));
 }
 
+TEST(RendererMeshLod, PartitionPreservesCrossPageForest) {
+    auto const source = grid(128);
+    auto const cooked = assets::cook_virtual_geometry(source);
+    auto const result = assets::partition_virtual_geometry(source, cooked, 32);
+    ASSERT_GT(result.pages.size(), 1U);
+    ASSERT_GT(result.ancestors.size(), 1U);
+    // Identify each original group by its complete oriented triangle stream.
+    // Check the edge to its parent independently of either local numbering.
+    using Indices = std::vector<unsigned>;
+    auto key = [](std::span<unsigned const> indices, assets::GeometryGroup const& group) {
+        auto range = indices.subspan(group.first_index, group.index_count);
+        return Indices(range.begin(), range.end());
+    };
+    std::map<Indices, unsigned> original;
+    for (unsigned i = 0; i < cooked.groups.size(); ++i)
+        ASSERT_TRUE(original.emplace(key(cooked.mesh->indices, cooked.groups[i]), i).second);
+    auto ancestor = [&](unsigned i) { return i == ~0U ? ~0U : original.at(key(result.ancestor_indices, result.ancestors.at(i))); };
+    std::set<unsigned> seen;
+    for (unsigned i = 0; i < result.ancestors.size(); ++i) {
+        auto const id = ancestor(i);
+        ASSERT_TRUE(seen.insert(id).second);
+        EXPECT_EQ(ancestor(result.ancestors[i].parent), cooked.groups[id].parent);
+        EXPECT_EQ(result.ancestors[i].error_m, cooked.groups[id].error_m);
+    }
+    for (auto const& page : result.pages) {
+        auto stream = std::span(result.fine_indices).subspan(page.bounds.first_index, page.bounds.index_count);
+        auto group_id = [&](unsigned i) { return original.at(key(stream, page.groups.at(i))); };
+        ASSERT_FALSE(page.groups.empty());
+        for (unsigned i = 0; i < page.groups.size(); ++i) {
+            auto const id = group_id(i);
+            ASSERT_TRUE(seen.insert(id).second);
+            auto const parent = page.groups[i].parent;
+            EXPECT_EQ(parent == ~0U ? ancestor(page.parent) : group_id(parent), cooked.groups[id].parent);
+            EXPECT_EQ(page.groups[i].error_m, cooked.groups[id].error_m);
+        }
+        ASSERT_EQ(page.groups.back().parent, ~0U);
+        if (page.fallback_level())
+            EXPECT_EQ(page.reductions.back().indices, key(stream, page.groups.back()));
+    }
+    EXPECT_EQ(seen.size(), cooked.groups.size());
+    EXPECT_EQ(result.fine_indices.size() + result.ancestor_indices.size(), cooked.mesh->indices.size());
+    auto const denied = assets::partition_virtual_geometry(source, cooked, result.pages.size() - 1);
+    EXPECT_EQ(denied.source, source);
+    EXPECT_TRUE(denied.pages.empty());
+    EXPECT_TRUE(denied.ancestors.empty());
+    EXPECT_TRUE(denied.ancestor_indices.empty());
+    EXPECT_TRUE(denied.fine_indices.empty());
+    auto malformed = cooked;
+    malformed.groups.front().parent = 0;
+    EXPECT_THROW((void)assets::partition_virtual_geometry(source, malformed, 32), std::invalid_argument);
+    malformed.groups.front() = cooked.groups.front();
+    malformed.groups.front().first_index = ~0U;
+    EXPECT_THROW((void)assets::partition_virtual_geometry(source, malformed, 32), std::invalid_argument);
+}
+
 TEST(RendererMeshLod, VirtualGeometryPreservesCoverageAcrossResidencyCuts) {
     auto const  source = grid();
     auto const  geometry = assets::cook_virtual_geometry(source);

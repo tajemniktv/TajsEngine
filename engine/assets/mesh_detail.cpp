@@ -499,6 +499,102 @@ std::vector<unsigned> select_geometry_cut(VirtualGeometry const& geometry, Direc
     return cut;
 }
 
+MeshPageHierarchy partition_virtual_geometry(std::shared_ptr<MeshAsset const> const& source, VirtualGeometry const& cooked,
+                                             std::size_t page_limit) {
+    if (!source || (!cooked.groups.empty() && (!cooked.mesh || cooked.mesh->vertices.size() != source->vertices.size() ||
+                                               cooked.source_triangles.size() != cooked.mesh->indices.size() / 3)))
+        throw std::invalid_argument("Page partition requires the original mesh and matching cooked forest.");
+    auto const&       groups = cooked.groups;
+    MeshPageHierarchy result;
+    auto&             pages = result.pages;
+    result.source = source;
+    constexpr unsigned  target = 4096;
+    std::vector<size_t> triangles(groups.size());
+    for (unsigned i = 0; i < groups.size(); ++i) {
+        auto const& group = groups[i];
+        if (!group.error_m)
+            triangles[i] = group.index_count / 3;
+        if (group.first_index % 3 || !group.index_count || group.index_count % 3 ||
+            std::size_t(group.first_index) + group.index_count > cooked.mesh->indices.size())
+            throw std::invalid_argument("Invalid cooked triangle range.");
+        if (group.parent != ~0U) {
+            if (group.parent <= i || group.parent >= groups.size())
+                throw std::invalid_argument("Invalid cooked parent order.");
+            triangles[group.parent] += triangles[i];
+        }
+    }
+    std::vector<unsigned> owner(groups.size(), ~0U), local(groups.size());
+
+    for (auto i = groups.size(); i-- > 0;) {
+        if (triangles[i] > target)
+            continue;
+        auto const parent = groups[i].parent;
+        if (parent == ~0U || owner[parent] == ~0U) {
+            // Each root needs a draw row per instance. The count can only
+            // grow, so reject fragmented forests before copying page payloads.
+            if (pages.size() == page_limit) {
+                pages.clear();
+                return result;
+            }
+            owner[i] = static_cast<unsigned>(pages.size());
+            pages.emplace_back();
+        } else
+            owner[i] = owner[parent];
+    }
+    std::vector<std::vector<unsigned>> nodes(pages.size());
+    for (unsigned i = 0; i < groups.size(); ++i) {
+        if (owner[i] == ~0U) {
+            local[i] = static_cast<unsigned>(result.ancestors.size());
+            auto group = groups[i];
+            auto indices = std::span(cooked.mesh->indices).subspan(group.first_index, group.index_count);
+            group.first_index = static_cast<unsigned>(result.ancestor_indices.size());
+            result.ancestor_indices.insert(result.ancestor_indices.end(), indices.begin(), indices.end());
+            result.ancestors.push_back(group);
+            continue;
+        }
+        auto& list = nodes[owner[i]];
+        local[i] = static_cast<unsigned>(list.size());
+        list.push_back(i);
+    }
+    for (auto& ancestor : result.ancestors)
+        if (ancestor.parent != ~0U)
+            ancestor.parent = local[ancestor.parent];
+    std::vector<unsigned> seen(source->vertices.size(), ~0U);
+    for (unsigned page = 0; page < nodes.size(); ++page) {
+        auto const  root = nodes[page].back();
+        auto const& coarse = groups[root];
+        auto&       output = pages[page];
+        if (coarse.parent != ~0U)
+            output.parent = local[coarse.parent];
+        auto const start = static_cast<unsigned>(result.fine_indices.size());
+        output.bounds = {coarse.min, coarse.max, start, 0, 0};
+        for (auto id : nodes[page]) {
+            auto g = groups[id];
+            if (id != root)
+                g.parent = local[g.parent];
+            else
+                g.parent = ~0U;
+            auto const indices = std::span(cooked.mesh->indices).subspan(g.first_index, g.index_count);
+            auto const faces = std::span(cooked.source_triangles).subspan(g.first_index / 3, g.index_count / 3);
+            g.first_index = output.bounds.index_count;
+            output.bounds.index_count += g.index_count;
+            for (auto v : indices)
+                output.bounds.vertex_count += std::exchange(seen.at(v), page) != page;
+            result.fine_indices.insert(result.fine_indices.end(), indices.begin(), indices.end());
+            result.source_triangles.insert(result.source_triangles.end(), faces.begin(), faces.end());
+            output.groups.push_back(g);
+            if (id == root && coarse.error_m > 0) {
+                auto& reduction = output.reductions.emplace_back();
+                reduction.indices.assign(indices.begin(), indices.end());
+                for (auto v : indices)
+                    reduction.vertex_count += std::exchange(seen[v], ~0U) != ~0U;
+                reduction.error_m = coarse.error_m;
+            }
+        }
+    }
+    return result;
+}
+
 MeshPageHierarchy build_mesh_pages(std::shared_ptr<MeshAsset const> source) {
     check_source(source);
     MeshPageHierarchy hierarchy;
@@ -545,7 +641,7 @@ MeshPageHierarchy build_mesh_pages(std::shared_ptr<MeshAsset const> source) {
             }
             local.indices.push_back(owners[index]);
         }
-        MeshPage              page{.bounds = group, .reductions = {}};
+        MeshPage              page{.bounds = group, .groups = {}, .reductions = {}};
         std::vector<unsigned> coarse(group.index_count);
         std::size_t           previous = group.index_count;
         for (auto divisor : {2U, 4U}) {
