@@ -691,7 +691,7 @@ void RenderScene::upload_meshes(std::span<SceneInstance const* const> sources, M
         }
         first = end;
     }
-    auto const buffers = graphics::upload_static_buffers(graphics_, requests);
+    auto const buffers = graphics::upload_fresh_buffers(graphics_, requests);
     for (auto const& group : groups) {
         unsigned first_index = 0;
         int      base_vertex = 0;

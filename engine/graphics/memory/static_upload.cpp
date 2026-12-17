@@ -108,4 +108,38 @@ std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>> upload_static_buffers(Device
     device.submit(false);
     return buffers;
 }
+std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>> upload_fresh_buffers(Device& device, std::span<StaticBufferUpload const> requests,
+                                                                         std::size_t staging_target) {
+    if (!staging_target)
+        throw std::invalid_argument("Fresh uploads require a nonzero staging target.");
+    std::vector<std::size_t> ends;
+    std::size_t              used = 0;
+    for (std::size_t i = 0; i < requests.size(); ++i) {
+        auto const& request = requests[i];
+        if (request.destination || request.predecessor || request.offset || request.bytes.empty())
+            throw std::invalid_argument("Fresh uploads require independent nonempty buffers.");
+        auto bytes = request.bytes.size();
+        for (auto const range : request.additional) {
+            if (range.size() > std::numeric_limits<std::size_t>::max() - bytes)
+                throw std::length_error("Static buffer size overflow.");
+            bytes += range.size();
+        }
+        if (used && (used >= staging_target || bytes > staging_target - used)) {
+            ends.push_back(i);
+            used = 0;
+        }
+        used += bytes;
+    }
+    if (ends.empty())
+        return upload_static_buffers(device, requests);
+    ends.push_back(requests.size());
+    std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>> result;
+    result.reserve(requests.size());
+    for (auto end : ends) {
+        auto batch = upload_static_buffers(device, requests.subspan(result.size(), end - result.size()));
+        for (auto& buffer : batch)
+            result.push_back(std::move(buffer));
+    }
+    return result;
+}
 } // namespace tajs::graphics

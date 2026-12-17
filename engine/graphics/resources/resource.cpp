@@ -5,6 +5,8 @@
 #include "engine/graphics/diagnostics/resource_events.h"
 #include "engine/graphics/memory/admission.h"
 #include "engine/graphics/diagnostics/options.h"
+#include "engine/graphics/diagnostics/device_removed.h"
+#include <format>
 
 #include <stdexcept>
 
@@ -19,6 +21,11 @@ Microsoft::WRL::ComPtr<ID3D12Resource> allocate_native(ID3D12Device& device, D3D
     auto const                             hr = allocate_resource(device, desc, heap, state, clear, name, subsystem, mode, resource);
     if (mode != AllocationMode::Required && hr == E_OUTOFMEMORY) {
         return {};
+    }
+    if (FAILED(hr)) {
+        auto const context = std::format("{} (width {}, height {}, heap {}, HRESULT 0x{:08X})", operation, desc.Width, desc.Height,
+                                         static_cast<unsigned>(heap), static_cast<unsigned>(hr));
+        check_device_removed(device, context.c_str());
     }
     check(hr, operation);
     if (name != nullptr) {

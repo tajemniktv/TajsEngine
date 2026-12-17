@@ -125,6 +125,18 @@ void run(const std::filesystem::path& assets_dir, graphics::ValidationMode valid
     require(reused.reusable_capacity_bytes <= 16 * 1024 * 1024 * graphics::CommandQueue::slot_count,
             "Reusable staging capacity must remain bounded.");
 
+    auto             joined = upload;
+    std::array const extra{upload.bytes.first(128)};
+    joined.additional = extra;
+    std::array const fresh{upload, upload, joined, upload};
+    auto const       parts = graphics::upload_fresh_buffers(device, fresh, 512);
+    ASSERT_EQ(parts.size(), 4U);
+    for (unsigned i = 0; i < parts.size(); ++i)
+        EXPECT_EQ(parts[i]->GetDesc().Width, i == 2 ? 384U : 256U);
+    EXPECT_EQ(device.upload_staging_stats().reuses, reused.reuses + 3);
+    joined.predecessor = parts[0].Get();
+    EXPECT_THROW(graphics::upload_fresh_buffers(device, std::span(&joined, 1), 512), std::invalid_argument);
+
     std::vector<std::byte>             large_bytes(17 * 1024 * 1024);
     const graphics::StaticBufferUpload large_upload{large_bytes, D3D12_RESOURCE_STATE_COPY_SOURCE, L"Transient upload test"};
     graphics::upload_static_buffers(device, std::span(&large_upload, 1));

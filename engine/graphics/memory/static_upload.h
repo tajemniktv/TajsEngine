@@ -30,4 +30,8 @@ struct StaticBufferUpload {
 
 // Enqueues one ordered copy batch on the direct queue and returns destinations in request order.
 std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>> upload_static_buffers(Device& device, std::span<StaticBufferUpload const> requests);
+// Publish fresh, independent destinations only after every submission succeeds.
+// A single indivisible destination larger than the staging target runs alone.
+std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>> upload_fresh_buffers(Device& device, std::span<StaticBufferUpload const> requests,
+                                                                         std::size_t staging_target = 128U * 1024U * 1024U);
 } // namespace tajs::graphics
