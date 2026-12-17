@@ -871,7 +871,7 @@ TEST(RendererVisibilityPipelineGpu, UniformVertexTailPreservesShading) {
     sheet.material.base_color_texture.image = texture(false, false);
     sheet.material.base_color_texture.texcoord = 1U;
     auto mesh = std::make_shared<assets::MeshAsset>(*sloped_sheet());
-    mesh->vertices.resize(4096, mesh->vertices.front());
+    mesh->vertices.resize(24576, mesh->vertices.front());
     for (auto& vertex : mesh->vertices) {
         vertex.uv1 = {0.31F, 0.67F};
         vertex.color = {0.9F, 0.25F, 0.6F, 1.F};
@@ -892,6 +892,11 @@ TEST(RendererVisibilityPipelineGpu, UniformVertexTailPreservesShading) {
             test::publish(view, world, false);
             view.draw(world.camera, frame);
             EXPECT_EQ(view.frame_plan().effective.opaque_shading, mode);
+            if (mode == scene::OpaqueShading::VisibilityBuffer && device.capabilities().direct_heap_indexing) {
+                EXPECT_EQ(view.mesh_lods().paging.visibility.header_bytes, 32U);
+                EXPECT_EQ(view.mesh_lods().paging.visibility.resident_views, 2U);
+                EXPECT_EQ(view.mesh_lods().paging.visibility.payload_bytes, 0U);
+            }
             EXPECT_GT(std::ranges::count(view.capture_surface_ids().pixels, foreground_id), 0);
             return view.capture_linear().pixels;
         };

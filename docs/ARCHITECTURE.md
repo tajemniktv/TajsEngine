@@ -1116,11 +1116,25 @@ allocations so eviction never requires copying the pinned ranges.
 
 **TajsGeometry GPU detail** is an opt-in indexed visibility-buffer path.
 It requires paging, cluster and frustum culling and a raster view without
-software ray consumers. If the unique camera meshes exceed the 32-bit
-visibility atlas address range or there is insufficient local memory for a
-new atlas, the frame planner reports `visibility_address_limit` or
-`visibility_budget` and uses indexed forward shading with the selected
-geometry. These frames do not qualify visibility-buffer performance.
+software ray consumers. Geometry owns residency and the mapping from a
+durable source and placement to physical streams. Consumers own their
+projection, error tolerance and validity requirements. Camera rejection
+cannot evict required caster or secondary geometry. Future TajsShadows
+and TajsGI consumers should reuse the stream mapping and publish their
+own demand and change footprints. A physical descriptor slot is never a
+geometry identity or a cache key.
+
+On devices with direct heap indexing, large static sets can reconstruct
+visibility from the same immutable buffers used for indexed drawing.
+The view owns a small stream table and fence-versioned raw descriptors.
+Meshes in one pool share descriptors. Replacing a physical binding or
+introducing a new receiver invalidates the table. Ordered layers use their
+own vertex streams except where raster path transport includes them in
+primary visibility. Small sets, deformation and descriptor-limited views
+use a packed atlas. If the required representation exceeds the 32-bit
+address range or available local memory, the planner reports
+`visibility_address_limit` or `visibility_budget` and uses indexed forward
+shading. These frames do not qualify visibility-buffer performance.
 
 Static triangle streams can store a single secondary UV and vertex color
 when every vertex has bit-identical values for both. The indexed draw

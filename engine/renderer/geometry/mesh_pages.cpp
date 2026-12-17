@@ -167,7 +167,8 @@ void upload_pages(RenderResources& resources, std::span<PendingMeshPage const> p
             offset += bytes;
         } while (i < pending.size() && pending[i].buffer.Get() == buffer);
         uploads.push_back({.bytes = streams[first],
-                           .final_state = D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER | D3D12_RESOURCE_STATE_INDEX_BUFFER,
+                           .final_state = D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER | D3D12_RESOURCE_STATE_INDEX_BUFFER |
+                                          D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
                            .name = L"Indexed mesh page",
                            .subsystem = page_group,
                            .destination = buffer,

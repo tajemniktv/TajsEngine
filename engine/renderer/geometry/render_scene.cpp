@@ -42,11 +42,11 @@ std::array<graphics::StaticBufferUpload, 2U> mesh_uploads(std::span<Vertex const
         throw std::length_error("A mesh exceeds the D3D12 vertex or index view limit.");
     }
     return {{{.bytes = vertex_bytes,
-              .final_state = D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER,
+              .final_state = D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
               .name = L"Mesh vertices",
               .subsystem = graphics::MemorySubsystem::Geometry},
              {.bytes = index_bytes,
-              .final_state = D3D12_RESOURCE_STATE_INDEX_BUFFER,
+              .final_state = D3D12_RESOURCE_STATE_INDEX_BUFFER | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
               .name = L"Mesh indices",
               .subsystem = graphics::MemorySubsystem::Geometry}}};
 }
@@ -446,10 +446,30 @@ std::uint64_t RenderScene::visibility_bytes(bool layers) const {
     auto& cached = visibility_bytes_[layers];
     if (!cached) {
         std::uint64_t bytes = 0;
-        for (auto const& source : visibility_sources(layers))
+        auto const    sources = visibility_sources(layers);
+        bool          direct = extended_bindings_ && graphics_.capabilities().direct_heap_indexing;
+        // Count immutable pools once. Reserve two views per independently
+        // replaceable stream even when several pages share pinned backing today.
+        if (direct && sources.size() > geometry_descriptor_count / 2) {
+            std::unordered_set<ID3D12Resource*> pools;
+            std::size_t                         independent = 0;
+            for (auto const& source : sources) {
+                auto const& mesh = *meshes_.at(source.get());
+                if (mesh.pooled) {
+                    pools.insert(mesh.vertices.Get());
+                    pools.insert(mesh.indices.Get());
+                } else
+                    ++independent;
+            }
+            direct = pools.size() + 2 * independent <= geometry_descriptor_count;
+        }
+        for (auto const& source : sources) {
+            direct &= !source->deformation_active;
             bytes +=
                 PackedVisibilityGeometry::required_bytes(*source, meshes_.at(source.get())->vertex_view.StrideInBytes == vertex_prefix);
-        cached = bytes;
+        }
+        direct_streams_[layers] = direct && bytes >= 1024U * 1024U;
+        cached = direct_streams_[layers] ? sources.size() * sizeof(PackedVisibilityGeometry::Stream) : bytes;
     }
     return *cached;
 }
@@ -466,10 +486,54 @@ bool RenderScene::visibility_fits_budget(bool layers) const {
     return graphics::plan_admission(graphics_.video_memory_budget(), UINT64_MAX, {bytes}).growth != 0;
 }
 
+std::shared_ptr<RenderVisibilityGeometry const>
+RenderScene::bind_geometry_streams(std::span<std::shared_ptr<assets::MeshAsset const> const> sources, VisibilityUpload& upload) {
+    std::vector<PackedVisibilityGeometry::Stream> streams;
+    streams.reserve(sources.size());
+    unsigned                                      next = material_texture_srv + MaterialTextures::extended_capacity;
+    std::unordered_map<ID3D12Resource*, unsigned> slots;
+    auto                                          bind = [&](ID3D12Resource* resource) {
+        auto [it, inserted] = slots.try_emplace(resource, next);
+        if (!inserted)
+            return it->second;
+        if (slots.size() > geometry_descriptor_count)
+            throw std::logic_error("Resident geometry exceeded admitted descriptors.");
+        auto const                            slot = next++;
+        D3D12_SHADER_RESOURCE_VIEW_DESC const view{.Format = DXGI_FORMAT_R32_TYPELESS,
+                                                   .ViewDimension = D3D12_SRV_DIMENSION_BUFFER,
+                                                   .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+                                                   .Buffer = {.FirstElement = 0U,
+                                                              .NumElements = static_cast<unsigned>(resource->GetDesc().Width / 4U),
+                                                              .StructureByteStride = 0U,
+                                                              .Flags = D3D12_BUFFER_SRV_FLAG_RAW}};
+        graphics_.native().CreateShaderResourceView(resource, &view, srvs_.cpu(slot));
+        return slot;
+    };
+    for (auto const& source : sources) {
+        auto const& mesh = *meshes_.at(source.get());
+        auto const  stride = mesh.vertex_view.StrideInBytes;
+        auto const  vertex = static_cast<unsigned>(mesh.vertex_view.BufferLocation - mesh.vertices->GetGPUVirtualAddress()) +
+                             static_cast<unsigned>(mesh.base_vertex) * stride;
+        auto const  index =
+            static_cast<unsigned>(mesh.index_view.BufferLocation - mesh.indices->GetGPUVirtualAddress()) + mesh.first_index * 4U;
+        auto const vertices = bind(mesh.vertices.Get());
+        auto const indices = mesh.vertices == mesh.indices ? vertices : bind(mesh.indices.Get());
+        streams.push_back({vertex, index, static_cast<unsigned>(source->indices.size() / 3U), stride | 0x80000000U, vertices, indices,
+                           vertex + static_cast<unsigned>(source->vertices.size()) * stride});
+    }
+    auto atlas = std::make_shared<PackedVisibilityGeometry const>(sources, std::span(streams));
+    auto buffer = graphics_.upload(atlas->headers());
+    upload = {sources.size(), 0, atlas->size(), false, static_cast<unsigned>(slots.size())};
+    return std::make_shared<RenderVisibilityGeometry const>(
+        RenderVisibilityGeometry{.atlas = std::move(atlas), .buffer = std::move(buffer)});
+}
+
 void RenderScene::prepare_visibility(ID3D12GraphicsCommandList& list, VisibilityUpload& upload, bool layers) {
     // Publication invalidates the atlas whenever the mesh source set changes.
-    if (visibility_geometry_ && visibility_geometry_->valid->load() && (!layers || visibility_layers_))
+    if (visibility_geometry_ && visibility_geometry_->valid->load() && (!layers || visibility_layers_)) {
+        upload.resident_views = resident_views_;
         return;
+    }
     auto const sources = visibility_sources(layers);
     if (visibility_geometry_) {
         ID3D12Resource* retired[]{visibility_geometry_->buffer.Get()};
@@ -480,9 +544,14 @@ void RenderScene::prepare_visibility(ID3D12GraphicsCommandList& list, Visibility
     if (sources.empty()) {
         return;
     }
+    static_cast<void>(visibility_bytes(layers));
+    if (direct_streams_[layers])
+        previous_visibility_.reset();
     auto next =
-        resources_.visibility_geometry(list, sources, std::move(previous_visibility_),
-                                       std::ranges::any_of(instances_, [](auto const& row) { return row.mesh_page != 0; }), &upload);
+        direct_streams_[layers]
+            ? bind_geometry_streams(sources, upload)
+            : resources_.visibility_geometry(list, sources, std::move(previous_visibility_),
+                                             std::ranges::any_of(instances_, [](auto const& row) { return row.mesh_page != 0; }), &upload);
     D3D12_SHADER_RESOURCE_VIEW_DESC const view{.Format = DXGI_FORMAT_R32_TYPELESS,
                                                .ViewDimension = D3D12_SRV_DIMENSION_BUFFER,
                                                .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
@@ -493,6 +562,7 @@ void RenderScene::prepare_visibility(ID3D12GraphicsCommandList& list, Visibility
     graphics_.native().CreateShaderResourceView(next->buffer.Get(), &view, srvs_.cpu(visibility_geometry_srv));
     visibility_geometry_ = std::move(next);
     visibility_layers_ = layers;
+    resident_views_ = upload.resident_views;
     ++surface_revision_;
 }
 
@@ -885,7 +955,7 @@ bool RenderScene::complete_ray_builds(bool wait, SceneUploadStats& stats) {
 void RenderScene::invalidate_visibility(bool retain) {
     // The retiring fence retains the allocation. Reuse its ranges only
     // on this direct queue and only if no other view owns the generation.
-    if (retain)
+    if (retain && !visibility_geometry_->atlas->direct())
         previous_visibility_ = std::move(visibility_geometry_);
     else
         visibility_geometry_.reset();
@@ -1034,8 +1104,9 @@ std::optional<ScenePublication> RenderScene::replace_pages(std::span<MeshChoice 
     culling_.publish(std::move(*prepared));
     meshes_ = std::move(meshes);
     // Each replaced page has one payload even if many placements use it.
-    for (auto& cached : visibility_bytes_) {
-        if (!cached)
+    for (std::size_t i = 0; i < visibility_bytes_.size(); ++i) {
+        auto& cached = visibility_bytes_[i];
+        if (!cached || direct_streams_[i])
             continue;
         for (auto const& [old, page] : replacements) {
             *cached -= PackedVisibilityGeometry::required_bytes(*old);
@@ -1162,8 +1233,10 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     // placements or replacing a layer-only mesh cannot invalidate opaque data.
     bool const visibility_sources_changed = visibility_geometry_ && [&] {
         auto const& atlas = *visibility_geometry_->atlas;
-        if (bindings_changed &&
-            std::ranges::any_of(atlas.sources(), [&](auto const& source) { return !new_meshes.contains(source.get()); }))
+        if (bindings_changed && std::ranges::any_of(atlas.sources(), [&](auto const& source) {
+                auto const it = new_meshes.find(source.get());
+                return it == new_meshes.end() || (atlas.direct() && it->second != meshes_.at(source.get()));
+            }))
             return true;
         return std::ranges::any_of(sections, [&](auto const& row) {
             return row.mesh->topology == assets::MeshTopology::Triangles &&

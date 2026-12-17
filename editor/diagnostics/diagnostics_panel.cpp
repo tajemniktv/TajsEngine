@@ -959,9 +959,11 @@ void gpu_rows(Readouts& rows, DiagnosticsView const& state) {
     if (frame->plan.effective.visibility_buffer()) {
         auto const& upload = detail.visibility;
         row(rows, L"Visibility geometry",
-            upload.header_bytes ? std::format(L"{} · {} meshes · {} payload · {} headers", upload.patched ? L"Patch" : L"Build",
-                                              upload.meshes, bytes(upload.payload_bytes), bytes(upload.header_bytes))
-                                : L"Reused");
+            upload.resident_views ? std::format(L"Resident · {} views · {}", upload.resident_views,
+                                                upload.header_bytes ? bytes(upload.header_bytes) + L" headers" : std::wstring(L"Reused"))
+            : upload.header_bytes ? std::format(L"{} · {} meshes · {} payload · {} headers", upload.patched ? L"Patch" : L"Build",
+                                                upload.meshes, bytes(upload.payload_bytes), bytes(upload.header_bytes))
+                                  : L"Reused");
     }
     auto const& mips = frame->workload.material_mips;
     if (mips.streamed || frame->plan.requested.material_mip_upload_kib) {

@@ -32,6 +32,19 @@ static_assert(offsetof(assets::MeshVertex, color) == 56U);
 static_assert(sizeof(assets::MeshVertex) == 72U);
 } // namespace
 
+PackedVisibilityGeometry::PackedVisibilityGeometry(std::span<std::shared_ptr<assets::MeshAsset const> const> sources,
+                                                   std::span<Stream const>                                   streams)
+    : direct_(true), sources_(sources.begin(), sources.end()) {
+    static_assert(sizeof(Stream) == 32);
+    if (streams.size() != sources.size() || streams.size_bytes() > UINT32_MAX)
+        throw std::invalid_argument("Invalid resident geometry table.");
+    auto const data = std::as_bytes(streams);
+    headers_.assign(data.begin(), data.end());
+    size_ = headers_.size();
+    for (std::size_t i = 0; i < sources.size(); ++i)
+        offsets_.emplace(sources[i].get(), static_cast<unsigned>(i * sizeof(Stream)));
+}
+
 std::uint64_t PackedVisibilityGeometry::required_bytes(assets::MeshAsset const& mesh, bool broadcast) {
     auto const prior = mesh.deformation_active && mesh.previous_pose_valid;
     return sizeof(GeometryHeader) +
@@ -148,6 +161,8 @@ PackedVisibilityGeometry::PackedVisibilityGeometry(std::span<std::shared_ptr<ass
 
 // CPU materialization for byte-level validation of the GPU layout.
 std::vector<std::byte> PackedVisibilityGeometry::bytes() const {
+    if (direct_)
+        return headers_;
     std::vector<std::byte> packed;
     packed.resize(size_);
     std::ranges::copy(headers_, packed.begin());
@@ -169,7 +184,7 @@ std::vector<std::byte> PackedVisibilityGeometry::bytes() const {
 bool PackedVisibilityGeometry::broadcast(assets::MeshAsset const& mesh) const {
     GeometryHeader header;
     std::memcpy(&header, headers_.data() + offset(mesh), sizeof(header));
-    return header.vertex_stride == vertex_prefix;
+    return (header.vertex_stride & 0x7fffffffU) == vertex_prefix;
 }
 
 std::uint32_t PackedVisibilityGeometry::payload_offset(assets::MeshAsset const& mesh) const {

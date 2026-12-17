@@ -607,7 +607,11 @@ Renderer::Renderer(Device& graphics, std::filesystem::path const& assets, std::s
       material_capacity_(MaterialTextures::capacity_for(graphics, descriptor_binding)),
       rtvs_(graphics.native(), D3D12_DESCRIPTOR_HEAP_TYPE_RTV, frame_rtv_count),
       dsvs_(graphics.native(), D3D12_DESCRIPTOR_HEAP_TYPE_DSV, frame_dsv_count),
-      srvs_(graphics.native(), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, material_texture_srv + material_capacity_,
+      srvs_(graphics.native(), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
+            material_texture_srv + material_capacity_ +
+                ((material_capacity_ > MaterialTextures::tier1_capacity && graphics.capabilities().direct_heap_indexing)
+                     ? geometry_descriptor_count
+                     : 0U),
             D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, nullptr, graphics::CommandQueue::slot_count,
             graphics.capabilities().gpu_descriptor_copy),
       material_samplers_(graphics.native(), D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER, material_sampler_count,

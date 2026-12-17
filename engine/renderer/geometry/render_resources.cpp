@@ -408,9 +408,9 @@ RenderResources::visibility_geometry(ID3D12GraphicsCommandList&                 
             throw std::logic_error("Visibility requires published geometry.");
         append(mesh->vertices.Get(), mesh->vertex_view.BufferLocation + static_cast<UINT64>(mesh->base_vertex) * sizeof(assets::MeshVertex),
                source->vertices.size() * mesh->vertex_view.StrideInBytes + (atlas->broadcast(*source) ? vertex_tail : 0U),
-               D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER);
+               D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
         append(mesh->indices.Get(), mesh->index_view.BufferLocation + static_cast<UINT64>(mesh->first_index) * sizeof(unsigned),
-               source->indices.size() * sizeof(unsigned), D3D12_RESOURCE_STATE_INDEX_BUFFER);
+               source->indices.size() * sizeof(unsigned), D3D12_RESOURCE_STATE_INDEX_BUFFER | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
         if (source->deformation_active && source->previous_pose_valid) {
             append(mesh->previous_vertices.Get(), mesh->previous_vertex_view.BufferLocation,
                    source->previous_positions.size() * sizeof(DirectX::XMFLOAT3), D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER);

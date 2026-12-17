@@ -172,6 +172,7 @@ def summarize(captures, poses, warmups, technique):
         if active:
             result["geometry_cpu_ms"][key] = distribution(active)
     uploads = [sample["visibility_upload"] for sample in samples]
+    result["resident_geometry_views"] = distribution([upload["resident_views"] for upload in uploads])
     result["visibility_uploads"] = {}
     for mode in ("build", "patch", "reuse"):
         selected = [i for i, upload in enumerate(uploads)

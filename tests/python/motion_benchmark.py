@@ -21,7 +21,7 @@ class MotionBenchmarkTests(unittest.TestCase):
                 "route_sample": {"submission_id": i + 1, "gpu_ms": ms, "cpu_record_ms": 1, "draw_wait_ms": ms + 1,
                                  "geometry_sections": {"paged": i, "small": 2}, "page_patch": i == 2,
                                  "geometry_cpu_ms": {"select": 0.1, "assemble": 0, "publish": 0},
-                                 "visibility_upload": {"meshes": 0, "header_bytes": 0, "payload_bytes": 0, "patched": False},
+                                 "visibility_upload": {"meshes": 0, "header_bytes": 0, "payload_bytes": 0, "patched": False, "resident_views": 0},
                                  "adapter_luid": [0, 1], "terrain_chunks": 4, "terrain_triangles": 100},
                 "stages": {"lighting": {"executed": True, "milliseconds": 1},
                            "shadow": {"executed": i != 1, "milliseconds": 0.5 if i != 1 else None}},

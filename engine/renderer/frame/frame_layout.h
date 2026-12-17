@@ -107,6 +107,9 @@ constexpr unsigned specular_response_srv = path_phase_srv + 1;
 constexpr unsigned reflection_source_srv = specular_response_srv + 1;
 constexpr unsigned atmosphere_srv = reflection_source_srv + 1;
 constexpr unsigned material_texture_srv = atmosphere_srv + 3;
+// Two raw views per independently addressed static stream. Material
+// descriptors retain their existing indices in every frame-slot heap.
+constexpr unsigned geometry_descriptor_count = 16384;
 constexpr unsigned pass_constant_count = 16;
 
 constexpr bool diffuse_inputs(FrameOptions const& frame) { return frame.uses_screen_diffuse() || frame.diffuse_view(); }

@@ -53,6 +53,7 @@ struct VisibilityUpload {
     std::size_t payload_bytes = 0;
     std::size_t header_bytes = 0;
     bool        patched = false;
+    unsigned    resident_views = 0;
 };
 
 struct MeshPreparation {

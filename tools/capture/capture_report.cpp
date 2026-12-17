@@ -364,8 +364,9 @@ void write_frame(std::ostream& out, const FrameReport& report) {
         out << std::format(R"("geometry_cpu_ms": {{"select": {}, "assemble": {}, "publish": {}}}, )", prep.select_ms, prep.assemble_ms,
                            prep.publish_ms);
         auto const& upload = pages.visibility;
-        out << std::format(R"("visibility_upload": {{"meshes": {}, "payload_bytes": {}, "header_bytes": {}, "patched": {}}}, )",
-                           upload.meshes, upload.payload_bytes, upload.header_bytes, upload.patched);
+        out << std::format(
+            R"("visibility_upload": {{"meshes": {}, "payload_bytes": {}, "header_bytes": {}, "patched": {}, "resident_views": {}}}, )",
+            upload.meshes, upload.payload_bytes, upload.header_bytes, upload.patched, upload.resident_views);
         out << std::format("\"mesh_lod\": {{\"eligible_sections\": {}, \"coarsened_sections\": {}, \"source_triangles\": {}, "
                            "\"rendered_triangles\": {}, \"derived_bytes\": {}, \"cluster_instances\": {}, \"maximum_error_pixels\": {}}}, ",
                            lod.eligible_sections, lod.coarsened_sections, lod.source_triangles, lod.rendered_triangles, lod.derived_bytes,

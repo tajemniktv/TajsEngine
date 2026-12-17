@@ -32,17 +32,17 @@ Texture2D<uint2> visibility_identity : register(t135);
 StructuredBuffer<SurfaceInstance> visibility_history : register(t138);
 Texture2D<float> visibility_depth : register(t142);
 
-Vertex visibility_vertex(uint4 geometry, uint index, VisibilityInstance instance)
+Vertex visibility_vertex(ByteAddressBuffer stream, uint4 geometry, uint index, VisibilityInstance instance)
 {
     const uint address = geometry.x + index * geometry.w;
     const uint tail = geometry.w == 48u ? geometry.y - 24u : address + 48u;
     Vertex result = {};
-    result.position = asfloat(visibility_geometry.Load3(address));
-    result.normal = asfloat(visibility_geometry.Load3(address + 12u));
-    result.uv = asfloat(visibility_geometry.Load2(address + 24u));
-    result.tangent = asfloat(visibility_geometry.Load4(address + 32u));
-    result.uv1 = asfloat(visibility_geometry.Load2(tail));
-    result.color = asfloat(visibility_geometry.Load4(tail + 8u));
+    result.position = asfloat(stream.Load3(address));
+    result.normal = asfloat(stream.Load3(address + 12u));
+    result.uv = asfloat(stream.Load2(address + 24u));
+    result.tangent = asfloat(stream.Load4(address + 32u));
+    result.uv1 = asfloat(stream.Load2(tail));
+    result.color = asfloat(stream.Load4(tail + 8u));
     result.axis_x = instance.axis_x;
     result.axis_y = instance.axis_y;
     result.axis_z = instance.axis_z;
@@ -99,10 +99,28 @@ public bool reconstruct_visibility(float4 pixel, out RasterSurface input,
     {
         return false;
     }
-    const uint3 indices = visibility_geometry.Load3(geometry.y + primitive * 12u);
-    const Vertex va = visibility_vertex(geometry, indices.x, instance);
-    const Vertex vb = visibility_vertex(geometry, indices.y, instance);
-    const Vertex vc = visibility_vertex(geometry, indices.z, instance);
+    uint3 indices;
+    Vertex va, vb, vc;
+#ifdef TAJS_DIRECT_MATERIAL_BINDINGS
+    if ((geometry.w & 0x80000000u) != 0u)
+    {
+        const uint3 streams = visibility_geometry.Load3(history.geometry_offset + 16u);
+        ByteAddressBuffer vertices = ResourceDescriptorHeap[NonUniformResourceIndex(streams.x)];
+        ByteAddressBuffer triangles = ResourceDescriptorHeap[NonUniformResourceIndex(streams.y)];
+        indices = triangles.Load3(geometry.y + primitive * 12u);
+        const uint4 layout = uint4(geometry.x, streams.z + 24u, geometry.z, geometry.w & 0x7fffffffu);
+        va = visibility_vertex(vertices, layout, indices.x, instance);
+        vb = visibility_vertex(vertices, layout, indices.y, instance);
+        vc = visibility_vertex(vertices, layout, indices.z, instance);
+    }
+    else
+#endif
+    {
+        indices = visibility_geometry.Load3(geometry.y + primitive * 12u);
+        va = visibility_vertex(visibility_geometry, geometry, indices.x, instance);
+        vb = visibility_vertex(visibility_geometry, geometry, indices.y, instance);
+        vc = visibility_vertex(visibility_geometry, geometry, indices.z, instance);
+    }
     const Surface a = instance_surface(va);
     const Surface b = instance_surface(vb);
     const Surface c = instance_surface(vc);

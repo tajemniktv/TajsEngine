@@ -194,7 +194,11 @@ private:
     using MeshMap = std::unordered_map<assets::MeshAsset const*, std::shared_ptr<RenderMesh>>;
     MeshMap                                             meshes_;
     mutable std::array<std::optional<std::uint64_t>, 2> visibility_bytes_{};
-    bool                                                visibility_layers_ = false;
+    mutable std::array<bool, 2>                         direct_streams_{};
+    [[nodiscard]] std::shared_ptr<RenderVisibilityGeometry const>
+    bind_geometry_streams(std::span<std::shared_ptr<assets::MeshAsset const> const> sources, VisibilityUpload& upload);
+    bool     visibility_layers_ = false;
+    unsigned resident_views_ = 0;
     [[nodiscard]] std::vector<std::shared_ptr<assets::MeshAsset const>> visibility_sources(bool layers) const;
     void invalidate_visibility(bool retain);
     void publish_changes(scene::WorldChanges& changes, ShadowSystem& shadows, float near_distance, bool reset_atlas,

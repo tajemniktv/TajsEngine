@@ -11,6 +11,12 @@ namespace tajs::renderer {
 // the indexed raster stream's stride and preserves its primitive order.
 class PackedVisibilityGeometry {
 public:
+    struct Stream {
+        unsigned vertex_offset, index_offset, triangles, stride;
+        unsigned vertices, indices, tail_offset, reserved = 0;
+    };
+    PackedVisibilityGeometry(std::span<std::shared_ptr<assets::MeshAsset const> const> sources, std::span<Stream const> streams);
+    [[nodiscard]] bool direct() const { return direct_; }
     using BroadcastSet = std::unordered_set<assets::MeshAsset const*>;
     [[nodiscard]] static std::uint64_t required_bytes(assets::MeshAsset const& mesh, bool broadcast = false);
     [[nodiscard]] bool broadcast(assets::MeshAsset const& mesh) const;
@@ -28,6 +34,7 @@ public:
     [[nodiscard]] std::vector<std::byte> bytes() const;
 
 private:
+    bool                                                        direct_ = false;
     bool                                                        reuse_ = false;
     std::vector<std::shared_ptr<assets::MeshAsset const>>       sources_;
     std::unordered_map<assets::MeshAsset const*, std::uint32_t> offsets_;
