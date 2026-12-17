@@ -908,6 +908,105 @@ static void settle_pages(renderer::Renderer& viewer, scene::Camera const& camera
     ASSERT_EQ(viewer.mesh_lods().paging.pending_sources, 0U);
 }
 
+TEST(RendererGeometryComparisonGpu, InteractiveReliefBudgetRecovery) {
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    Renderer         viewer(device, test::shader_assets()), source(device, test::shader_assets());
+    viewer.resize(512, 256);
+    source.resize(512, 256);
+    auto world = scene::geometry_fixture("geo-relief");
+    world.camera.projection_kind = scene::CameraProjection::Orthographic;
+    world.camera.orthographic_width_m = 16;
+    world.camera.orthographic_height_m = 8;
+    auto frame = geometry_fixture_options(Output::PageResidency);
+    source.set_interactive_world(world, frame);
+    source.draw(world.camera, frame);
+    auto const exact = source.capture_source_hits();
+    auto const depth = source.capture_linear(Output::Depth);
+    ASSERT_EQ(exact.size(), 512U * 256U);
+    frame.gpu_geometry = frame.mesh_cluster_culling = frame.gpu_frustum_culling = true;
+    frame.static_mesh_lod_error_pixels = .00001F;
+    frame.mesh_page_budget_kib = 32768;
+    viewer.set_interactive_world(world, frame);
+    for (unsigned budget : {32768U, 1U, 256U, 32768U}) {
+        SCOPED_TRACE(budget);
+        bool const transition = frame.mesh_page_budget_kib != budget;
+        frame.mesh_page_budget_kib = budget;
+        viewer.draw(world.camera, frame);
+        ASSERT_NO_FATAL_FAILURE(settle_pages(viewer, world.camera, frame));
+        auto const& pages = viewer.mesh_lods().paging;
+        ASSERT_TRUE(viewer.frame_plan().effective.gpu_geometry);
+        ASSERT_TRUE(viewer.frame_plan().effective.visibility_buffer());
+        ASSERT_EQ(pages.pages, 8U);
+        ASSERT_LE(pages.resident_bytes, budget * 1024U);
+        if (transition)
+            ASSERT_TRUE(pages.preparation.page_patch);
+        auto const hits = viewer.capture_source_hits();
+        auto const backing = viewer.capture_linear(Output::PageResidency);
+        auto const actual = viewer.capture_linear(Output::Depth);
+        ASSERT_EQ(hits.size(), exact.size());
+        ASSERT_EQ(backing.pixels.size(), hits.size() * 4);
+        ASSERT_EQ(actual.pixels.size(), depth.pixels.size());
+        unsigned pinned = 0;
+        float    worst = 0;
+        for (std::size_t i = 0; i < hits.size(); ++i) {
+            ASSERT_EQ(hits[i].entity, 1U);
+            ASSERT_EQ(hits[i].primitive, exact[i].primitive);
+            if (backing.pixels[i * 4] == float(scene::PageResidency::Pinned)) {
+                ++pinned;
+                ASSERT_EQ(hits[i].triangle, ~0U);
+            } else {
+                ASSERT_EQ(hits[i], exact[i]) << i;
+            }
+            float delta = std::abs(actual.pixels[i * 4] - depth.pixels[i * 4]);
+            ASSERT_TRUE(std::isfinite(delta));
+            worst = std::max(worst, delta);
+        }
+        std::cout << "budget=" << budget << " resident=" << pages.resident << " pinned=" << pinned << " depth=" << worst
+                  << " patch=" << pages.preparation.page_patch << '\n';
+        // Fixture-specific regression limit for device depth on this fixed projection.
+        EXPECT_LE(worst, .00005F);
+        if (budget == 32768) {
+            EXPECT_EQ(pages.resident, 8U);
+            EXPECT_EQ(pinned, 0U);
+            EXPECT_EQ(actual.pixels, depth.pixels);
+        } else if (budget == 1) {
+            EXPECT_EQ(pages.resident, 0U);
+            EXPECT_EQ(pinned, hits.size());
+        } else {
+            EXPECT_EQ(pages.resident, 1U);
+            EXPECT_EQ(pinned, 7 * hits.size() / 8);
+        }
+    }
+    // Withdraw a moving view's detail request before it draws, while the
+    // previous cut is still referenced by an unfinished submission.
+    device.wait_idle();
+    test::run_with_gpu_held(device, [&] {
+        viewer.draw(world.camera, frame, FrameExecution::Queued);
+        auto const pending = device.last_submission();
+        auto       other = world.camera;
+        other.position.x = 6;
+        auto constrained = frame;
+        constrained.mesh_page_budget_kib = 1;
+        viewer.camera_moved();
+        viewer.prepare(other, constrained);
+        EXPECT_EQ(viewer.mesh_lods().paging.resident, 0U);
+        EXPECT_TRUE(viewer.mesh_lods().paging.preparation.page_patch);
+        constrained.mesh_page_budget_kib = 256;
+        viewer.prepare(other, constrained);
+        EXPECT_EQ(viewer.mesh_lods().paging.resident, 1U);
+        EXPECT_EQ(viewer.mesh_lods().paging.recycled_buffers, 0U);
+        viewer.camera_moved();
+        viewer.prepare(world.camera, frame);
+        EXPECT_TRUE(viewer.mesh_lods().paging.preparation.page_patch);
+        EXPECT_EQ(viewer.mesh_lods().paging.resident, 8U);
+        EXPECT_FALSE(device.submission_complete(pending));
+    });
+    viewer.draw(world.camera, frame);
+    EXPECT_EQ(viewer.capture_linear(Output::Depth).pixels, depth.pixels);
+    EXPECT_EQ(viewer.capture_source_hits(), exact);
+}
+
 TEST(RendererGeometryComparisonGpu, StreamedHierarchyViewport) {
     graphics::Device   device(test::validation());
     renderer::Renderer gpu(device, test::shader_assets()), reference(device, test::shader_assets());
