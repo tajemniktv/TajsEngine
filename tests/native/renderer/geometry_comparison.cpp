@@ -672,6 +672,43 @@ TEST(RendererGeometryComparisonGpu, ReferenceReplacesCoarsePagesWithAuthoredTria
     EXPECT_GT(viewport.mesh_lods().paging.over_budget, 0U);
 }
 
+TEST(RendererGeometryComparisonGpu, ShadowOnlySingletonCannotBypassCameraFilter) {
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    Renderer         viewer(device, test::shader_assets());
+    viewer.resize(width, height);
+    auto world = test::world();
+    world.camera.position = {0, 0, -6};
+    auto const mesh = test::section(1).mesh;
+    ASSERT_LE(mesh->indices.size(), 96U);
+    for (unsigned id : {1U, 2U, 3U}) {
+        auto& row = world.sections.emplace_back(test::section(id));
+        row.mesh = mesh;
+        row.shadow_only = id == 1;
+        test::set_translation(row, {id == 1 ? 0.F : id == 2 ? -1.F : 1.F, 0, 0});
+        row.bounds = test::bounds(row);
+    }
+    FrameOptions frame;
+    frame.technique = Technique::Off;
+    frame.opaque_shading = scene::OpaqueShading::VisibilityBuffer;
+    frame.capture_guides = true;
+    frame.gpu_frustum_culling = false;
+    viewer.set_interactive_world(world, frame);
+    viewer.draw(world.camera, frame);
+    auto const expected = viewer.capture_surface_ids().pixels;
+    EXPECT_EQ(std::ranges::count(expected, 1U), 0);
+    EXPECT_GT(std::ranges::count(expected, 2U), 0);
+    frame.gpu_frustum_culling = true;
+    viewer.draw(world.camera, frame);
+    auto const completed = viewer.latest_completed_frame();
+    ASSERT_TRUE(completed);
+    auto const& draws = completed->workload.submissions[static_cast<unsigned>(Stage::DepthPrepass)];
+    EXPECT_EQ(draws.direct_fallbacks, 0U);
+    EXPECT_EQ(draws.batches, 1U);
+    EXPECT_EQ(viewer.capture_surface_ids().pixels, expected);
+    device.wait_idle();
+}
+
 TEST(RendererGeometryComparisonGpu, RepeatedOpaqueMeshesShareCommandsAndPreserveRows) {
     using namespace renderer;
     graphics::Device device(test::validation());
@@ -757,6 +794,9 @@ TEST(RendererGeometryComparisonGpu, CameraPageReplacementPreservesSourceShadow) 
         gpu.draw(world.camera, frame);
         settle_pages(gpu, world.camera, frame);
         ASSERT_GT(gpu.mesh_lods().paging.resident, 1U);
+        auto const completed = gpu.latest_completed_frame();
+        ASSERT_TRUE(completed);
+        EXPECT_EQ(completed->workload.submissions[static_cast<unsigned>(Stage::DepthPrepass)].batches, gpu.mesh_lods().paging.page_rows);
         EXPECT_FALSE(gpu.frame_plan().executes(Stage::LocalShadows));
         EXPECT_EQ(gpu.local_shadow_pages().updated_pages, 0U);
         auto const counts = gpu.capture_culling_counts();

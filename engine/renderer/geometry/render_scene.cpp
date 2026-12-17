@@ -1752,7 +1752,13 @@ void RenderScene::draw_batches(ID3D12GraphicsCommandList& list, std::span<Cullin
         bool const  triangles = instance.mesh->topology == assets::MeshTopology::Triangles;
         if ((!pipelines && !triangles) || (nontriangles_only && triangles))
             continue;
-        if (!visibility.shadow && !visibility.indirect && instance.shadow_only)
+        // An unmerged batch has one camera role by construction. Reject
+        // before the direct singleton fallback can bypass the GPU role test.
+        // Pooled submissions can mix roles, and instanced rows can differ
+        // in shadow participation even when the mesh is shared.
+        if (!visibility.shadow && instance.shadow_only && (!visibility.indirect || batch.submission_span == 1))
+            continue;
+        if (visibility.shadow && visibility.indirect && batch.submission_span == 1 && batch.count == 1 && !instance.casts_shadows)
             continue;
         if (opaque_only && view_layer(instance)) {
             continue;
