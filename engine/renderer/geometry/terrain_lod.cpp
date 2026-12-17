@@ -101,15 +101,20 @@ scene::Bounds turn_bounds(scene::Bounds box, scene::Camera const& camera, float 
     return box;
 }
 
-TerrainLodSelection select_terrain_lods(scene::RenderWorldSnapshot const& world, scene::Camera const& camera, unsigned width,
-                                        unsigned height, bool full_resolution) {
+TerrainLodLayout::TerrainLodLayout(scene::RenderWorldSnapshot const& world) {
+    for (std::size_t index = 0; index < world.sections.size(); ++index)
+        if (world.sections[index].terrain_lods)
+            rows_.push_back(index);
+}
+
+TerrainLodSelection TerrainLodLayout::select(scene::RenderWorldSnapshot const& world, scene::Camera const& camera, unsigned width,
+                                             unsigned height, bool full_resolution) const {
     TerrainLodSelection result;
-    result.levels.resize(world.sections.size());
-    for (std::size_t index = 0U; index < world.sections.size(); ++index) {
-        auto const& section = world.sections[index];
-        if (!section.terrain_lods) {
-            continue;
-        }
+    result.levels.reserve(rows_.size());
+    for (auto index : rows_) {
+        auto const& section = world.sections.at(index);
+        if (!section.terrain_lods)
+            throw std::invalid_argument("Terrain layout no longer matches the source.");
         auto const& levels = section.terrain_lods->levels;
         if (levels.empty() || !levels.front().mesh) {
             throw std::invalid_argument("Terrain publication requires a full-resolution source mesh.");
@@ -123,7 +128,7 @@ TerrainLodSelection select_terrain_lods(scene::RenderWorldSnapshot const& world,
                 }
             }
         }
-        result.levels[index] = chosen;
+        result.levels.push_back(chosen);
         ++result.status.chunks;
         result.status.coarsened_chunks += chosen != 0U;
         result.status.full_resolution_triangles += levels.front().mesh->indices.size() / 3U;
@@ -132,17 +137,14 @@ TerrainLodSelection select_terrain_lods(scene::RenderWorldSnapshot const& world,
     return result;
 }
 
-void apply_terrain_lods(scene::RenderWorldSnapshot& world, std::span<unsigned const> levels) {
-    if (levels.size() != world.sections.size()) {
-        throw std::invalid_argument("Terrain LOD selections must match their publication's section identities.");
-    }
-    for (std::size_t index = 0U; index < world.sections.size(); ++index) {
-        auto& section = world.sections[index];
-        if (section.terrain_lods) {
-            section.mesh = section.terrain_lods->levels.at(levels[index]).mesh;
-        } else if (levels[index] != 0U) {
-            throw std::invalid_argument("A non-terrain section cannot select a terrain LOD.");
-        }
+void TerrainLodLayout::apply(scene::RenderWorldSnapshot& world, std::span<unsigned const> levels) const {
+    if (levels.size() != rows_.size())
+        throw std::invalid_argument("Terrain LOD selections must match the terrain layout.");
+    for (std::size_t i = 0; i < rows_.size(); ++i) {
+        auto& section = world.sections.at(rows_[i]);
+        if (!section.terrain_lods)
+            throw std::invalid_argument("Terrain layout no longer matches the source.");
+        section.mesh = section.terrain_lods->levels.at(levels[i]).mesh;
     }
 }
 } // namespace tajs::renderer

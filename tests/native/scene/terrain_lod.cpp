@@ -122,20 +122,21 @@ scene::RenderWorldSnapshot terrain_world() {
 }
 
 void selection() {
-    auto          world = terrain_world();
-    scene::Camera near{.position = {0, 24, -24}, .pitch = -.785398F};
-    scene::Camera far{.position = {0, 2000, -2000}, .pitch = -.785398F, .far_distance_m = 10'000};
-    auto const    close = renderer::select_terrain_lods(world, near, 800U, 600U);
-    auto const    distant = renderer::select_terrain_lods(world, far, 800U, 600U);
+    auto                             world = terrain_world();
+    scene::Camera                    near{.position = {0, 24, -24}, .pitch = -.785398F};
+    scene::Camera                    far{.position = {0, 2000, -2000}, .pitch = -.785398F, .far_distance_m = 10'000};
+    renderer::TerrainLodLayout const layout(world);
+    auto const                       close = layout.select(world, near, 800U, 600U);
+    auto const                       distant = layout.select(world, far, 800U, 600U);
     require(distant.status.chunks == 12U && distant.status.coarsened_chunks > 0U &&
                 distant.status.rendered_triangles < close.status.rendered_triangles &&
                 distant.status.full_resolution_triangles == 32U * 24U * 2U,
             "Camera distance must select real reduced topology while retaining the authored fine triangle count.");
-    auto const full = renderer::select_terrain_lods(world, far, 800U, 600U, true);
+    auto const full = layout.select(world, far, 800U, 600U, true);
     require(full.status.coarsened_chunks == 0U && full.status.rendered_triangles == full.status.full_resolution_triangles,
             "Independent full-resolution/reference requests must override camera LOD.");
     auto selected = world;
-    renderer::apply_terrain_lods(selected, distant.levels);
+    layout.apply(selected, distant.levels);
     for (std::size_t index = 0U; index < selected.sections.size(); ++index) {
         auto const& original = world.sections[index];
         auto const& section = selected.sections[index];
@@ -147,7 +148,7 @@ void selection() {
     for (auto& section : world.sections) {
         section.terrain_lod_error_pixels = 0;
     }
-    auto const disabled = renderer::select_terrain_lods(world, far, 800U, 600U);
+    auto const disabled = layout.select(world, far, 800U, 600U);
     require(disabled.status.coarsened_chunks == 0U, "An authored zero pixel budget must explicitly disable LOD.");
 }
 
@@ -535,6 +536,36 @@ void native_and_history(std::filesystem::path const& root) {
 TEST(SceneTerrainLod, ProjectionBounds) { projection_bounds(); }
 
 TEST(SceneTerrainLod, Selection) { selection(); }
+
+TEST(SceneTerrainLod, SparseSourceRows) {
+    auto const terrain = terrain_world();
+    auto       mixed = terrain;
+    auto       mesh = terrain.sections.front();
+    mesh.terrain_lods.reset();
+    mixed.sections.assign(4096, mesh);
+    scene::Camera const              far{.position = {0, 2000, -2000}, .pitch = -.785398F, .far_distance_m = 10'000};
+    renderer::TerrainLodLayout const empty(mixed);
+    ASSERT_EQ(empty.size(), 0U);
+    EXPECT_TRUE(empty.select(mixed, far, 800, 600).levels.empty());
+    for (std::size_t i = 0; i < terrain.sections.size(); ++i)
+        mixed.sections[1 + 300 * i] = terrain.sections[i];
+    renderer::TerrainLodLayout const sparse(mixed);
+    ASSERT_EQ(sparse.size(), terrain.sections.size());
+    auto const reference = renderer::TerrainLodLayout(terrain).select(terrain, far, 800, 600);
+    auto const actual = sparse.select(mixed, far, 800, 600);
+    ASSERT_EQ(actual.levels, reference.levels);
+    ASSERT_GT(actual.status.coarsened_chunks, 0U);
+    sparse.apply(mixed, actual.levels);
+    for (std::size_t i = 0; i < terrain.sections.size(); ++i) {
+        auto const row = 1 + 300 * i;
+        EXPECT_EQ(mixed.sections[row].mesh, terrain.sections[i].terrain_lods->levels[reference.levels[i]].mesh);
+        EXPECT_EQ(mixed.sections[row - 1].mesh, mesh.mesh);
+        EXPECT_EQ(mixed.sections[row + 1].mesh, mesh.mesh);
+    }
+    EXPECT_THROW(sparse.apply(mixed, {}), std::invalid_argument);
+    mixed.sections[1] = mesh;
+    EXPECT_THROW((void)sparse.select(mixed, far, 800, 600), std::invalid_argument);
+}
 
 TEST(SceneTerrainLod, NativeAndHistory) {
     tajs::test::TestDirectory temp;

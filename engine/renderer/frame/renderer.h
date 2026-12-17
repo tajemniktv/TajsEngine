@@ -238,6 +238,7 @@ private:
     // Authoring/collision snapshots stay full resolution. Only the renderer's
     // transactional publication substitutes camera-selected meshes.
     std::optional<scene::RenderWorldSnapshot> lod_source_;
+    TerrainLodLayout                          terrain_layout_;
     std::vector<unsigned>                     terrain_levels_;
     TerrainLodStatus                          terrain_lod_status_{};
     MeshLodCache                              mesh_cache_{resources_.get()};

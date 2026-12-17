@@ -811,8 +811,8 @@ SceneUploadStats Renderer::stage_world(scene::RenderWorldSnapshot world, FrameOp
     auto meshes =
         mesh_cache_.select(world, world.camera, targets_.display_width_, targets_.display_height_, options, mesh_selection_.choices,
                            (interactive || options.gpu_geometry) ? MeshLodWindow::turn_radians : 0.F, interactive, publication.ray_scene);
-    if (!meshes.choices.empty() ||
-        std::ranges::any_of(world.sections, [](auto const& section) { return section.terrain_lods != nullptr; })) {
+    TerrainLodLayout terrain_layout(world);
+    if (!meshes.choices.empty() || terrain_layout.size()) {
         patch_source = world.animation_layout && lod_source_ && lod_source_->animation_layout == world.animation_layout &&
                        lod_source_->sections.size() == world.sections.size();
         if (patch_source) {
@@ -828,9 +828,9 @@ SceneUploadStats Renderer::stage_world(scene::RenderWorldSnapshot world, FrameOp
         } else {
             source = world;
         }
-        selection = select_terrain_lods(world, world.camera, targets_.display_width_, targets_.display_height_,
-                                        options.output == Output::PathReference);
-        apply_terrain_lods(world, selection.levels);
+        selection = terrain_layout.select(world, world.camera, targets_.display_width_, targets_.display_height_,
+                                          options.output == Output::PathReference);
+        terrain_layout.apply(world, selection.levels);
         publish_mesh_choices(world, meshes, options.gpu_geometry);
     }
     auto const stats =
@@ -845,6 +845,7 @@ SceneUploadStats Renderer::stage_world(scene::RenderWorldSnapshot world, FrameOp
         source->sections = std::move(rows);
     }
     lod_source_ = std::move(source);
+    terrain_layout_ = std::move(terrain_layout);
     displacement_status_ = displacement;
     terrain_levels_ = std::move(selection.levels);
     terrain_lod_status_ = selection.status;
@@ -920,7 +921,8 @@ void Renderer::prepare(Camera const& camera, FrameOptions const& requested) {
     auto const mip_budget = interactive_world_ && !lod_ray_queries_ ? publication.mip_upload_kib : 0U;
     if (!lod_source_ && needs_mesh_lods(detail) && scene_.has_instances()) {
         lod_source_ = scene_.snapshot_for_lods(camera);
-        terrain_levels_.resize(lod_source_->sections.size());
+        terrain_layout_ = TerrainLodLayout(*lod_source_);
+        terrain_levels_.resize(terrain_layout_.size());
     }
     bool const refresh = mesh_selection_.feedback && mesh_selection_.feedback->visible.load();
     if (mesh_window_ && (refresh || !mesh_window_->covers(camera, targets_.display_width_, targets_.display_height_, detail))) {
@@ -935,8 +937,8 @@ void Renderer::prepare(Camera const& camera, FrameOptions const& requested) {
     // terrain cut must not force a new static mesh selection or ray scene.
     std::optional<TerrainLodSelection> terrain;
     if (lod_source_ && mesh_window_ && terrain_lod_status_.chunks) {
-        terrain = select_terrain_lods(*lod_source_, camera, targets_.display_width_, targets_.display_height_,
-                                      requested.output == Output::PathReference);
+        terrain = terrain_layout_.select(*lod_source_, camera, targets_.display_width_, targets_.display_height_,
+                                         requested.output == Output::PathReference);
         terrain_lod_status_ = terrain->status;
     }
     if (lod_source_ && (!mesh_window_ || mesh_selection_.retry_admission || mesh_cache_.cooks_ready() ||
@@ -945,8 +947,8 @@ void Renderer::prepare(Camera const& camera, FrameOptions const& requested) {
         // Independent reference renders retain the authored geometry. Other
         // providers share one selected publication, including rays and shadows.
         auto selection = terrain ? std::move(*terrain)
-                                 : select_terrain_lods(*lod_source_, camera, targets_.display_width_, targets_.display_height_,
-                                                       requested.output == Output::PathReference);
+                                 : terrain_layout_.select(*lod_source_, camera, targets_.display_width_, targets_.display_height_,
+                                                          requested.output == Output::PathReference);
         // Retry transient resource pressure against the same bounded view.
         // Fixed page/row caps cannot recover by republishing every frame.
         auto const& selection_camera = mesh_window_ ? mesh_window_->camera : camera;
@@ -969,7 +971,7 @@ void Renderer::prepare(Camera const& camera, FrameOptions const& requested) {
             } else {
                 auto world = *lod_source_;
                 world.camera = camera;
-                apply_terrain_lods(world, selection.levels);
+                terrain_layout_.apply(world, selection.levels);
                 publish_mesh_choices(world, meshes, detail.gpu_geometry);
                 auto const assembled = diagnostics::now();
                 timings.assemble_ms = diagnostics::milliseconds(selection_end, assembled);
@@ -1006,6 +1008,7 @@ void Renderer::prepare(Camera const& camera, FrameOptions const& requested) {
         }
         if (selection.status.chunks == 0 && !needs_mesh_lods(detail)) {
             lod_source_.reset();
+            terrain_layout_ = {};
             terrain_levels_.clear();
         }
     }

@@ -85,9 +85,10 @@ void run(graphics::Device& device, std::filesystem::path const& shaders) {
         for (auto const extent : {std::array{129U, 97U}, std::array{193U, 113U}}) {
             actual.resize(extent[0], extent[1]);
             control.resize(extent[0], extent[1]);
-            auto const expected = renderer::select_terrain_lods(world, camera, extent[0], extent[1]);
-            auto       explicit_world = world;
-            renderer::apply_terrain_lods(explicit_world, expected.levels);
+            renderer::TerrainLodLayout const layout(world);
+            auto const                       expected = layout.select(world, camera, extent[0], extent[1]);
+            auto                             explicit_world = world;
+            layout.apply(explicit_world, expected.levels);
             for (auto& section : explicit_world.sections) {
                 section.terrain_lods.reset();
             }
