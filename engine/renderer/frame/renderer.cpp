@@ -2902,9 +2902,10 @@ platform::LinearImage Renderer::capture_linear(Output const output) {
     }
     if (output == Output::Lighting && last_plan_.executes(Stage::Upscaling))
         return graphics::read_hdr_texture(graphics_, *fsr_.output(), sampled);
-    if (attribute_output(output)) {
+    if (attribute_output(output) || output == Output::BaseColor || output == Output::Roughness || output == Output::Metallic ||
+        output == Output::Emission) {
         if (last_plan_.effective.output != output || !last_plan_.executes(Stage::Materials))
-            throw std::logic_error("The current frame has no requested vertex attribute.");
+            throw std::logic_error("The current frame has no requested material or vertex preview.");
         return graphics::read_hdr_texture(graphics_, *targets_.material_preview_.Get(), sampled);
     }
     if (output == Output::Normals) {

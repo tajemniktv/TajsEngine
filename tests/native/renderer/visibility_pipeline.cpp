@@ -1335,6 +1335,110 @@ TEST(RendererVisibilityPipelineGpu, PageResidencyPreviewMatchesPublishedBacking)
     }
 }
 
+TEST(RendererVisibilityPipelineGpu, PagedMaterialAndTopologyEdits) {
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    Renderer         view(device, test::shader_assets());
+    view.resize(512, 128);
+    auto world = scene::geometry_fixture("geo-relief");
+    world.camera.projection_kind = scene::CameraProjection::Orthographic;
+    world.camera.orthographic_width_m = 32;
+    world.camera.orthographic_height_m = 8;
+    world.sections.push_back(world.sections.front());
+    for (unsigned i = 0; i < 2; ++i) {
+        auto& row = world.sections[i];
+        row.id = i ? hidden_id : foreground_id;
+        row.primitive = 17 + i;
+        row.material.base_color = i ? DirectX::XMFLOAT3{0, 1, 0} : DirectX::XMFLOAT3{1, 0, 0};
+        test::set_translation(row, {i ? 8.F : -8.F, 0, 0});
+        row.bounds = test::bounds(row);
+    }
+    world.bounds.min.x = world.sections.front().bounds.min.x;
+    world.bounds.max.x = world.sections.back().bounds.max.x;
+    auto frame = geometry_fixture_options(Output::BaseColor);
+    frame.gpu_geometry = frame.mesh_cluster_culling = frame.gpu_frustum_culling = true;
+    frame.static_mesh_lod_error_pixels = .00001F;
+    frame.mesh_page_budget_kib = 32768;
+    auto publish = [&] {
+        auto const stats = view.set_capture_world(world, {&frame, 1});
+        view.draw(world.camera, frame);
+        EXPECT_TRUE(view.frame_plan().effective.gpu_geometry);
+        return stats;
+    };
+    publish();
+    auto const original = view.capture_source_hits();
+    ASSERT_EQ(original.size(), 512U * 128U);
+    auto check = [&](unsigned channel, bool cube) {
+        auto const hits = view.capture_source_hits();
+        auto const colors = view.capture_linear(Output::BaseColor);
+        ASSERT_EQ(hits.size(), original.size());
+        ASSERT_EQ(colors.pixels.size(), hits.size() * 4);
+        unsigned left = 0;
+        for (std::size_t i = 0; i < hits.size(); ++i) {
+            bool const right = i % 512 >= 256;
+            if (!right && cube && !hits[i].entity)
+                continue;
+            if (right || !cube)
+                ASSERT_EQ(hits[i], original[i]) << i;
+            else
+                ASSERT_LT(hits[i].triangle, 12U);
+            ASSERT_EQ(hits[i].entity, right ? hidden_id : foreground_id);
+            ASSERT_EQ(hits[i].primitive, right ? 18U : 17U);
+            for (unsigned c = 0; c < 3; ++c)
+                ASSERT_NEAR(colors.pixels[i * 4 + c], c == (right ? 1U : channel) ? 1.F : 0.F, .001F) << i;
+            left += !right;
+        }
+        EXPECT_EQ(left, cube ? 256U : 32768U);
+    };
+    check(0, false);
+    world.sections.front().material.base_color = {0, 0, 1};
+    auto const edited = publish();
+    EXPECT_EQ(edited.mesh_uploads, 0U);
+    EXPECT_EQ(edited.texture_uploads, 0U);
+    EXPECT_EQ(edited.instance_bytes, 8U * sizeof(InstanceData));
+    check(2, false);
+    std::swap(world.sections[0], world.sections[1]);
+    EXPECT_EQ(publish().mesh_uploads, 0U);
+    check(2, false);
+    auto& left = world.sections.back();
+    left.material.roughness = .25F;
+    left.material.metallic = .75F;
+    left.material.emission = {4.F, 2.F, .5F};
+    for (auto output : {Output::Roughness, Output::Metallic, Output::Emission}) {
+        SCOPED_TRACE(static_cast<int>(output));
+        frame.output = output;
+        auto const stats = publish();
+        EXPECT_EQ(stats.mesh_uploads, 0U);
+        EXPECT_EQ(stats.instance_bytes, output == Output::Roughness ? 8U * sizeof(InstanceData) : 0U);
+        EXPECT_THROW(static_cast<void>(view.capture_linear(Output::BaseColor)), std::logic_error);
+        auto const preview = view.capture_linear(output);
+        auto const hits = view.capture_source_hits();
+        ASSERT_EQ(hits.size(), original.size());
+        ASSERT_EQ(preview.pixels.size(), hits.size() * 4);
+        for (std::size_t i = 0; i < hits.size(); ++i) {
+            ASSERT_EQ(hits[i], original[i]);
+            auto const& material = world.sections[i % 512 < 256 ? 1 : 0].material;
+            auto const  value = output == Output::Roughness ? material.roughness : material.metallic;
+            auto const  rgb = output == Output::Emission ? material.emission : DirectX::XMFLOAT3{value, value, value};
+            ASSERT_NEAR(preview.pixels[i * 4], rgb.x, .001F);
+            ASSERT_NEAR(preview.pixels[i * 4 + 1], rgb.y, .001F);
+            ASSERT_NEAR(preview.pixels[i * 4 + 2], rgb.z, .001F);
+        }
+    }
+    frame.output = Output::BaseColor;
+    auto const prior = left;
+    left.mesh = scene::geometry_fixture("geo-cube").sections.front().mesh;
+    left.bounds = test::bounds(left);
+    left.material.double_sided = true;
+    auto const replaced = publish();
+    EXPECT_EQ(replaced.mesh_uploads, 1U);
+    check(2, true);
+    left = prior;
+    publish();
+    check(2, false);
+    EXPECT_EQ(publish().instance_bytes, 0U);
+}
+
 TEST(RendererVisibilityPipelineGpu, SourceFacesSurvivePageReordering) {
     using namespace renderer;
     graphics::Device device(test::validation());
