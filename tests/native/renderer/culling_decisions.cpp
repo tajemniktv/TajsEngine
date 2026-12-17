@@ -60,6 +60,25 @@ TEST(RendererVisibilityPipelineGpu, CullingDecisionGrid) {
     }
     test::TestDirectory evidence;
     platform::write_png(evidence.path() / "frustum.png", grid.width, grid.height, grid.rgba);
+    auto const baseline = view.capture_visibility();
+    frame.gpu_occlusion_culling = true;
+    frame.depth_prediction = DepthPrediction::Enabled;
+    view.draw(world.camera, frame);
+    EXPECT_FALSE(view.capture_culling_decisions().prediction_measured);
+    frame.depth_prediction = DepthPrediction::Measure;
+    view.draw(world.camera, frame);
+    auto const measured = view.capture_culling_decisions();
+    ASSERT_TRUE(measured.prediction_measured);
+    auto const summary = measured.counts();
+    EXPECT_GT(summary.repeated, 0U);
+    EXPECT_EQ(summary.final_visible, summary.repeated + summary.recovered);
+    EXPECT_EQ(summary.candidates, world.sections.size());
+    auto const result = view.capture_visibility();
+    EXPECT_EQ(result.identities, baseline.identities);
+    EXPECT_EQ(result.depth, baseline.depth);
+    frame.depth_prediction = DepthPrediction::Enabled;
+    view.draw(world.camera, frame);
+    EXPECT_FALSE(view.capture_culling_decisions().prediction_measured);
     view.resize(160, 90);
     EXPECT_THROW((void)view.capture_culling_decisions(), std::logic_error);
 }

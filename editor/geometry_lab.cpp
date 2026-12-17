@@ -20,7 +20,7 @@ void inspect_geometry_fixtures(platform::Window& owner, std::filesystem::path co
                                std::shared_ptr<renderer::RenderResources> const& resources) {
     using namespace std::chrono;
     using renderer::Output;
-    bool                       gpu = false;
+    bool                       gpu = false, hiz = false;
     bool                       bounds = false, advance = false, paused = false;
     unsigned                   pose = 0;
     scene::RenderWorldSnapshot world;
@@ -117,7 +117,16 @@ void inspect_geometry_fixtures(platform::Window& owner, std::filesystem::path co
             gpu = !gpu;
             publish = true;
         }
+        if (window.take_key('H')) {
+            hiz = !hiz;
+            publish = true;
+        }
         auto options = renderer::geometry_fixture_options(output);
+        if (hiz) {
+            options.gpu_occlusion_culling = true;
+            // Keep the first-pass argument copy out of ordinary frames.
+            options.depth_prediction = request_grid ? renderer::DepthPrediction::Measure : renderer::DepthPrediction::Enabled;
+        }
         if (gpu) {
             options.gpu_geometry = true;
             options.mesh_cluster_culling = true;
@@ -135,8 +144,8 @@ void inspect_geometry_fixtures(platform::Window& owner, std::filesystem::path co
             title =
                 L"Geometry fixtures  |  " + std::wstring(name.begin(), name.end()) + L"  |  " +
                 std::wstring(renderer::outputs[static_cast<unsigned>(output)].name) +
-                (gpu ? L"  |  TajsGeometry requested" : L"  |  Source") +
-                L"  |  Tab Next   V Depth/ID   Shift+1–9 Geometry   G GPU   C Culling   M Motion   B Bounds   Space Pause   N Step   RMB Look   WASD QE Move   R Reset   Esc Close";
+                (gpu ? L"  |  TajsGeometry requested" : L"  |  Source") + (hiz ? L"  |  Hi-Z requested" : L"  |  Frustum") +
+                L"  |  H Hi-Z   Tab Next   V Depth/ID   Shift+1–9 Geometry   G GPU   C Culling   M Motion   B Bounds   Space Pause   N Step   RMB Look   WASD QE Move   R Reset   Esc Close";
             window.title(title);
         }
         if (window.take_key('R') || reset) {
@@ -167,7 +176,7 @@ void inspect_geometry_fixtures(platform::Window& owner, std::filesystem::path co
         }
         // Keep the last motion field intact while paused. Re-rendering an
         // unchanged pose would replace it with a stationary history pair.
-        bool const hold = paused && !redraw && drawn_size.cx == size.cx && drawn_size.cy == size.cy;
+        bool const hold = paused && !(hiz && request_grid) && !redraw && drawn_size.cx == size.cx && drawn_size.cy == size.cy;
         if (hold && !overlay_dirty && !request_grid) {
             if (toggle)
                 show_pose();
@@ -220,9 +229,15 @@ void inspect_geometry_fixtures(platform::Window& owner, std::filesystem::path co
                 present();
                 frozen = true;
                 frozen_size = size;
-                window.title(L"Culling snapshot  |  " + std::to_wstring(decisions.counts().final_visible) + L" submitted of " +
-                             std::to_wstring(panel.total) + L" candidates  |  Showing first " + std::to_wstring(panel.shown) +
-                             L"  |  Green submitted, gray omitted  |  C Resume   Esc Close");
+                auto const         counts = decisions.counts();
+                std::wstring const legend =
+                    decisions.prediction_measured
+                        ? L"  |  Cyan both " + std::to_wstring(counts.repeated) + L", blue recovered " + std::to_wstring(counts.recovered) +
+                              L", orange first only " + std::to_wstring(counts.predicted - counts.repeated) + L", gray neither"
+                        : std::wstring(hiz ? L"  |  Prediction unavailable" : L"") + L"  |  Green submitted, gray omitted";
+                window.title(L"Culling snapshot  |  " + std::to_wstring(counts.final_visible) + L" submitted of " +
+                             std::to_wstring(panel.total) + L" candidates  |  Showing first " + std::to_wstring(panel.shown) + legend +
+                             L"  |  C Resume   Esc Close");
             }
         } catch (...) {
             if (device.is_recording())
