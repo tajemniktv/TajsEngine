@@ -999,6 +999,142 @@ TEST(RendererGeometryComparisonGpu, CrossPageCommandOverflow) {
     EXPECT_EQ(viewer.capture_source_hits(), exact);
 }
 
+using CutRange = std::array<unsigned, 3>;
+
+// The CPU control draws one concatenated index buffer. Translate its
+// winning triangle back to a page row and page-local primitive.
+static void check_cut_winners(renderer::Renderer& viewer, renderer::Renderer& reference, std::span<CutRange const> ranges) {
+    using namespace renderer;
+    std::vector<std::array<unsigned, 2>> faces;
+    for (auto const& [row, first, count] : ranges) {
+        ASSERT_EQ(count % 3, 0U);
+        for (unsigned i = 0; i < count; i += 3)
+            faces.push_back({row + 1, (first + i) / 3});
+    }
+    auto const expected = reference.capture_linear(Output::VisibilityRow);
+    auto const actual = viewer.capture_linear(Output::VisibilityRow);
+    ASSERT_EQ(actual.pixels.size(), expected.pixels.size());
+    unsigned covered = 0;
+    for (std::size_t i = 0; i < actual.pixels.size(); i += 4) {
+        if (expected.pixels[i] == 0.F) {
+            ASSERT_EQ(actual.pixels[i], 0.F);
+            continue;
+        }
+        ++covered;
+        auto const face = static_cast<unsigned>(expected.pixels[i + 1]);
+        ASSERT_LT(face, faces.size());
+        ASSERT_EQ(actual.pixels[i], float(faces[face][0])) << i / 4;
+        ASSERT_EQ(actual.pixels[i + 1], float(faces[face][1])) << i / 4;
+        ASSERT_EQ(actual.pixels[i + 2], expected.pixels[i + 2]) << i / 4;
+    }
+    EXPECT_GT(covered, 0U);
+}
+
+// Compare the global cut to GPU draws as near and far subtrees exchange
+// sides of a single pixel-error threshold. All bounds stay in the frustum.
+static void check_mixed_cut(renderer::Renderer& viewer, renderer::Renderer& reference, scene::RenderWorldSnapshot world,
+                            renderer::FrameOptions frame, assets::VirtualGeometry const& geometry, std::span<unsigned const> owner,
+                            std::span<unsigned const> offset, std::span<unsigned const> cursor) {
+    using namespace renderer;
+    using namespace DirectX;
+    auto const& groups = geometry.groups;
+    auto&       camera = world.camera;
+    camera.projection_kind = scene::CameraProjection::Perspective;
+    constexpr unsigned w = 512, h = 256;
+    auto const         transform = XMLoadFloat4x4(&world.sections.front().transform);
+    float const        focal = geometry_focal_pixels(camera, w, h) * geometry_transform_scale(transform);
+    auto const         pose = [&](float yaw) {
+        camera.yaw = yaw;
+        camera.position = {-18.F * std::sin(yaw), 0, -18.F * std::cos(yaw)};
+        XMFLOAT4 clip{};
+        XMStoreFloat4(&clip, XMMatrixTranspose(transform * camera.view() * camera.projection(float(w) / h)).r[3]);
+        return clip;
+    };
+    auto const                 start = pose(.65F);
+    std::vector<float>         thresholds;
+    std::vector<unsigned>      upper_offset(groups.size());
+    std::array<unsigned, 9>    pinned_count{};
+    unsigned                   upper_indices = 0;
+    std::vector<unsigned char> pinned(groups.size(), 1);
+    for (unsigned i = 0; i < groups.size(); ++i) {
+        auto const& g = groups[i];
+        if (owner[i] != ~0U) {
+            if (g.parent != ~0U && owner[g.parent] == owner[i])
+                pinned[i] = 0;
+            else
+                pinned_count[owner[i]] = g.index_count;
+            continue;
+        }
+        upper_offset[i] = upper_indices;
+        upper_indices += g.index_count;
+        if (g.parent != ~0U) {
+            auto const nearest = start.x * g.min.x + start.z * g.min.z + start.w;
+            thresholds.push_back(g.error_m * focal / nearest);
+        }
+    }
+    ASSERT_EQ(thresholds.size(), 2U);
+    frame.static_mesh_lod_error_pixels = (thresholds.front() + thresholds.back()) * .5F;
+    auto control = geometry_fixture_options(Output::VisibilityRow);
+    for (unsigned budget : {32768U, 1U}) {
+        unsigned first_parent = ~0U;
+        frame.mesh_page_budget_kib = budget;
+        for (float yaw : {.65F, 0.F, -.65F, .65F}) {
+            SCOPED_TRACE(yaw);
+            SCOPED_TRACE(budget);
+            auto const clip = pose(yaw);
+            viewer.camera_moved();
+            viewer.draw(camera, frame);
+            ASSERT_EQ(viewer.mesh_lods().paging.resident, budget == 1 ? 0U : 8U);
+            ASSERT_TRUE(viewer.frame_plan().effective.gpu_geometry);
+            auto const cut =
+                assets::select_geometry_cut(geometry, clip, focal, frame.static_mesh_lod_error_pixels,
+                                            budget == 1 ? std::span<unsigned char const>(pinned) : std::span<unsigned char const>{});
+            auto mesh = std::make_shared<assets::MeshAsset>(*geometry.mesh);
+            mesh->indices.clear();
+            std::vector<CutRange> expected, actual;
+            unsigned              upper = 0;
+            for (auto i : cut) {
+                auto const& g = groups[i];
+                auto const  indices = std::span(geometry.mesh->indices).subspan(g.first_index, g.index_count);
+                mesh->indices.insert(mesh->indices.end(), indices.begin(), indices.end());
+                if (owner[i] == ~0U) {
+                    ++upper;
+                    expected.push_back({0, (budget == 1 ? pinned_count[1] : cursor[1]) + upper_offset[i], g.index_count});
+                } else
+                    expected.push_back({owner[i] - 1, budget == 1 ? 0 : offset[i], g.index_count});
+            }
+            for (auto const& d : viewer.capture_culling_decisions().rows)
+                if (d.submitted)
+                    actual.push_back({d.source_row, d.first_index, d.index_count});
+            auto cpu = world;
+            cpu.sections.front().mesh = mesh;
+            reference.set_capture_world(cpu, {&control, 1});
+            reference.draw(camera, control);
+            EXPECT_EQ(viewer.capture_linear(Output::Depth).pixels, reference.capture_linear(Output::Depth).pixels);
+            ASSERT_NO_FATAL_FAILURE(check_cut_winners(viewer, reference, expected));
+            std::ranges::sort(expected);
+            std::ranges::sort(actual);
+            ASSERT_EQ(actual, expected);
+            std::cout << "mixed yaw=" << yaw << " budget=" << budget << " upper=" << upper << " groups=" << cut.size()
+                      << " error=" << frame.static_mesh_lod_error_pixels << '\n';
+            if (yaw == 0) {
+                EXPECT_EQ(upper, 2U);
+                EXPECT_EQ(upper, cut.size());
+            } else {
+                ASSERT_EQ(upper, 1U);
+                ASSERT_LT(upper, cut.size());
+                auto const selected = *std::ranges::find_if(cut, [&](auto i) { return owner[i] == ~0U; });
+                if (first_parent == ~0U)
+                    first_parent = selected;
+                if (yaw > 0)
+                    EXPECT_EQ(selected, first_parent);
+                else
+                    EXPECT_NE(selected, first_parent);
+            }
+        }
+    }
+}
+
 TEST(RendererGeometryComparisonGpu, LiveReliefHierarchyCut) {
     using namespace renderer;
     graphics::Device   device(test::validation());
@@ -1063,7 +1199,7 @@ TEST(RendererGeometryComparisonGpu, LiveReliefHierarchyCut) {
             offset[i] = cursor[owner[i]];
             cursor[owner[i]] += groups[i].index_count;
         }
-    auto const control = geometry_fixture_options(Output::Depth);
+    auto const control = geometry_fixture_options(Output::VisibilityRow);
     for (float error : {.5F, .00001F}) {
         for (unsigned budget : {32768U, 256U, 1U, 32768U}) {
             SCOPED_TRACE(error);
@@ -1112,19 +1248,19 @@ TEST(RendererGeometryComparisonGpu, LiveReliefHierarchyCut) {
             reference.set_capture_world(cpu, {&control, 1});
             reference.draw(camera, control);
             EXPECT_EQ(viewer.capture_linear(Output::Depth).pixels, reference.capture_linear(Output::Depth).pixels);
-            using Range = std::array<unsigned, 3>;
-            std::vector<Range> expected_ranges, actual_ranges;
-            for (auto i : cut)
-                if (state[owner[i]] == unsigned(scene::PageResidency::Detail))
-                    expected_ranges.push_back({owner[i], offset[i], groups[i].index_count});
+            std::vector<CutRange> expected_ranges, actual_ranges;
+            for (auto i : cut) {
+                bool const detail = state[owner[i]] == unsigned(scene::PageResidency::Detail);
+                expected_ranges.push_back({owner[i] - 1, detail ? offset[i] : 0, groups[i].index_count});
+            }
+            ASSERT_NO_FATAL_FAILURE(check_cut_winners(viewer, reference, expected_ranges));
             std::array<unsigned, 9> submitted{};
             for (auto const& d : viewer.capture_culling_decisions().rows) {
                 ASSERT_LT(d.source_row, 8U);
                 if (!d.submitted)
                     continue;
                 submitted[d.source_row + 1] += d.index_count / 3;
-                if (state[d.source_row + 1] == unsigned(scene::PageResidency::Detail))
-                    actual_ranges.push_back({d.source_row + 1, d.first_index, d.index_count});
+                actual_ranges.push_back({d.source_row, d.first_index, d.index_count});
             }
             EXPECT_EQ(submitted, triangles);
             std::ranges::sort(expected_ranges);
@@ -1137,6 +1273,7 @@ TEST(RendererGeometryComparisonGpu, LiveReliefHierarchyCut) {
         }
     }
 
+    ASSERT_NO_FATAL_FAILURE(check_mixed_cut(viewer, reference, world, frame, geometry, owner, offset, cursor));
     // Force the cut above the page frontier. With all eight page roots
     // available the upper replacement must be identical at either budget.
     ASSERT_GT(std::ranges::count(owner, ~0U), 0);
