@@ -15,6 +15,8 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
+#include <thread>
 #include <cmath>
 #include <cstring>
 #include <iostream>
@@ -1038,6 +1040,126 @@ TEST(RendererVisibilityPipelineGpu, Contracts) {
     verify_modes(device, tajs::test::shader_assets());
     device.wait_idle();
     std::cout << "Visibility identities, gradients, motion and conservative current-depth culling passed.\n";
+}
+
+TEST(RendererVisibilityPipelineGpu, ReliefDetailTransitions) {
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    auto             world = scene::geometry_fixture("geo-relief");
+    world.camera.projection_kind = scene::CameraProjection::Orthographic;
+    world.camera.orthographic_width_m = 16;
+    world.camera.orthographic_height_m = 8;
+    constexpr unsigned w = 512, h = 256;
+    auto               options = geometry_fixture_options(Output::VertexNormal);
+    options.gpu_geometry = options.mesh_cluster_culling = true;
+    options.mesh_page_budget_kib = 32768;
+    options.static_mesh_lod_error_pixels = .5F;
+    auto measure = [&](Renderer& view, char const* phase) {
+        auto const                           image = view.capture_linear(Output::VertexNormal);
+        auto const                           visibility = view.capture_visibility();
+        std::vector<std::array<unsigned, 2>> ids(w * h);
+        require(visibility.identities.size() == ids.size() * sizeof(ids[0]), "Invalid visibility dimensions");
+        std::memcpy(ids.data(), visibility.identities.data(), visibility.identities.size());
+        float    boundary = 0, interior = 0;
+        unsigned edges = 0;
+        for (unsigned i = 0; i < w * h; ++i) {
+            require(ids[i][0] != 0, "Hole in relief");
+            unsigned const x = i % w, y = i / w;
+            bool const     edge = (x && ids[i - 1][0] != ids[i][0]) || (y && ids[i - w][0] != ids[i][0]) ||
+                                  (x + 1 < w && ids[i + 1][0] != ids[i][0]) || (y + 1 < h && ids[i + w][0] != ids[i][0]);
+            edges += edge;
+            float const u = (float(x) + .5F) / w, v = 1.F - (float(y) + .5F) / h;
+            float const dx = .06F * std::cos(12 * u) * std::cos(16 * v), dy = -.16F * std::sin(12 * u) * std::sin(16 * v);
+            float const n = 1.F / std::sqrt(1 + dx * dx + dy * dy);
+            std::array  expected{dx * n, dy * n, -n};
+            for (unsigned c = 0; c < 3; ++c) {
+                auto&       worst = edge ? boundary : interior;
+                float const actual = image.pixels[i * 4 + c];
+                require(std::isfinite(actual), "Nonfinite normal");
+                worst = std::max(worst, std::abs(expected[c] - actual));
+            }
+        }
+        std::ranges::sort(ids);
+        auto const  triangles = std::unique(ids.begin(), ids.end()) - ids.begin();
+        auto const& pages = view.mesh_lods().paging;
+        std::cout << "relief " << phase << " resident=" << pages.resident << " pending=" << pages.pending_sources
+                  << " visible_triangles=" << triangles << " boundary_pixels=" << edges << " boundary_error=" << boundary
+                  << " interior_error=" << interior << '\n';
+        // The source-detail bound remains independent of the simplified LOD.
+        if (pages.resident) {
+            EXPECT_GT(edges, 0U);
+            EXPECT_LT(boundary, .002F);
+        }
+        EXPECT_LT(interior, .003F);
+        return std::pair{triangles, image.pixels};
+    };
+    Renderer interactive(device, test::shader_assets());
+    interactive.resize(w, h);
+    interactive.set_interactive_world(world, options);
+    interactive.draw(world.camera, options);
+    measure(interactive, "first");
+    auto const deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (interactive.mesh_lods().paging.pending_sources && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        interactive.draw(world.camera, options);
+    }
+    ASSERT_EQ(interactive.mesh_lods().paging.pending_sources, 0U);
+    ASSERT_GT(interactive.mesh_lods().paging.resident, 1U);
+    auto const settled = measure(interactive, "settled");
+    Renderer   pinned(device, test::shader_assets());
+    pinned.resize(w, h);
+    pinned.set_capture_world(world, {&options, 1});
+    pinned.draw(world.camera, options);
+    ASSERT_GT(pinned.mesh_lods().paging.resident, 1U);
+    auto const fixed = measure(pinned, "fixed");
+    EXPECT_TRUE(fixed == settled);
+    options.static_mesh_lod_error_pixels = .00001F;
+    pinned.set_capture_world(world, {&options, 1});
+    pinned.draw(world.camera, options);
+    auto const fine = measure(pinned, "fine");
+    EXPECT_EQ(fine.first, 32768);
+    EXPECT_LT(fixed.first, fine.first);
+}
+
+TEST(RendererVisibilityPipelineGpu, MirroredChartSeam) {
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    Renderer         view(device, test::shader_assets());
+    auto             world = scene::geometry_fixture("geo-seam");
+    world.camera.projection_kind = scene::CameraProjection::Orthographic;
+    world.camera.orthographic_width_m = 16;
+    world.camera.orthographic_height_m = 8;
+    constexpr unsigned w = 512, h = 256;
+    view.resize(w, h);
+    for (float error : {0.F, .5F, .00001F}) {
+        SCOPED_TRACE(error);
+        for (auto output : {Output::Uv0, Output::Tangent}) {
+            auto frame = geometry_fixture_options(output);
+            frame.static_mesh_lod_error_pixels = error;
+            frame.gpu_geometry = frame.mesh_cluster_culling = error > 0;
+            frame.mesh_page_budget_kib = error > 0 ? 32768U : 0U;
+            view.set_capture_world(world, {&frame, 1});
+            view.draw(world.camera, frame);
+            if (error > 0) {
+                ASSERT_TRUE(view.frame_plan().effective.gpu_geometry);
+                ASSERT_GT(view.mesh_lods().paging.resident, 1U);
+            }
+            auto const image = view.capture_linear(output);
+            for (unsigned y = 0; y < h; ++y)
+                for (unsigned x = 0; x < w; ++x) {
+                    float const u = (float(x) + .5F) / w;
+                    bool const  right = x >= w / 2;
+                    auto const* pixel = image.pixels.data() + 4 * (y * w + x);
+                    if (output == Output::Uv0) {
+                        ASSERT_NEAR(pixel[0], right ? 1.5F - u : u, .0006F) << x << "," << y;
+                        ASSERT_NEAR(pixel[1], 1.F - (float(y) + .5F) / h, .0006F);
+                    } else {
+                        ASSERT_GT(pixel[0] * (right ? -1.F : 1.F), .99F);
+                        ASSERT_NEAR(pixel[3], right ? 1.F : -1.F, 1.e-6F);
+                    }
+                }
+        }
+    }
 }
 
 TEST(RendererVisibilityPipelineGpu, GeometryAttributeCapture) {

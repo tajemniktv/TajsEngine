@@ -33,7 +33,7 @@ CONTROLS = {
     "cornell": None, "material": None, "energy": None, "penumbra": None,
     "studio": None, "courtyard": None, "indoor": None, "outdoor": None, "dynamic": "indoor", "streaming": "outdoor",
 }
-GEOMETRY = ("geo-cube", "geo-sphere", "geo-grid", "geo-corridor", "geo-overlap", "geo-mirrored", "geo-masked", "geo-cutout", "geo-relief", "geo-relief-route")
+GEOMETRY = ("geo-cube", "geo-sphere", "geo-grid", "geo-corridor", "geo-overlap", "geo-mirrored", "geo-masked", "geo-cutout", "geo-seam", "geo-relief", "geo-relief-route")
 for geometry in GEOMETRY:
     CONTROLS[geometry + "-z"] = None
     CONTROLS[geometry] = geometry + "-z"
@@ -173,7 +173,7 @@ def validate(data, config, diagnostic):
                     raise ValueError(f"{name}: unexpected direct contributions")
     if diagnostic:
         counts = rows[-1]["counters"]
-        if name in ("geo-relief", "geo-relief-z") and config["geometry_policy"] == "gpu":
+        if name in ("geo-relief", "geo-relief-z","geo-seam","geo-seam-z") and config["geometry_policy"] == "gpu":
             if (not counts["detail_pages_resident"] or not counts["geometry.depth_prepass.indirect"]
                     or counts["geometry.depth_prepass.direct_fallbacks"]):
                 raise ValueError(f"{name}: expected resident pages and indirect geometry without direct fallback")

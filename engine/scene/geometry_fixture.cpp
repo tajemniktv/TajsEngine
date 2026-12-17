@@ -11,7 +11,7 @@ namespace tajs::scene {
 namespace {
 // A continuous height field spanning several frusta. Its analytic gradients
 // provide a normal and tangent control independent of the mesh simplifier.
-std::shared_ptr<assets::MeshAsset const> relief() {
+std::shared_ptr<assets::MeshAsset const> relief(bool split) {
     constexpr unsigned side = 128;
     auto               mesh = std::make_shared<assets::MeshAsset>();
     mesh->min = {-8, -4, -.08F};
@@ -29,6 +29,26 @@ std::shared_ptr<assets::MeshAsset const> relief() {
             if (x < side && y < side) {
                 unsigned const i = y * (side + 1) + x;
                 mesh->indices.insert(mesh->indices.end(), {i, i + side + 1, i + 1, i + 1, i + side + 1, i + side + 2});
+            }
+        }
+    }
+    if (split) {
+        // Duplicate the central column so no primitive interpolates across
+        // the jump from U=.5 to U=1. The right chart reverses its U axis.
+        constexpr unsigned stride = side + 1;
+        unsigned const     base = static_cast<unsigned>(mesh->vertices.size());
+        for (unsigned y = 0; y <= side; ++y) {
+            auto center = mesh->vertices[y * stride + side / 2];
+            mesh->vertices.push_back(center);
+            for (unsigned x = side / 2; x <= side; ++x) {
+                auto& v = mesh->vertices[x == side / 2 ? base + y : y * stride + x];
+                v.uv.x = 1.5F - v.uv.x;
+                v.tangent = {-v.tangent.x, 0, -v.tangent.z, 1};
+            }
+            if (y < side) {
+                auto* cell = mesh->indices.data() + 6 * (y * side + side / 2);
+                cell[0] = base + y;
+                cell[1] = cell[4] = base + y + 1;
             }
         }
     }
@@ -95,12 +115,15 @@ RenderWorldSnapshot geometry_fixture(std::string_view name, unsigned count) {
     world.sections.reserve(corridor ? count * 4U : count);
     auto const kind = name == "geo-sphere" ? assets::PrimitiveKind::Sphere : assets::PrimitiveKind::Box;
     bool const sheet = name == "geo-masked" || name == "geo-cutout";
-    auto const mesh = name == "geo-relief" ? relief() : sheet ? striped_sheet(name == "geo-masked") : assets::primitive_mesh(kind);
+    bool const height_field = name == "geo-relief" || name == "geo-seam";
+    auto const mesh = height_field ? relief(name == "geo-seam")
+                      : sheet      ? striped_sheet(name == "geo-masked")
+                                   : assets::primitive_mesh(kind);
     auto const place = [&](XMFLOAT3 center, XMFLOAT3 size) {
         auto& row = world.sections.emplace_back();
         row.id = static_cast<EntityId>(world.sections.size());
         row.mesh = mesh;
-        row.authored_outward_normals = name != "geo-relief" && !sheet && assets::primitive_descriptor(kind).legacy_winding;
+        row.authored_outward_normals = !height_field && !sheet && assets::primitive_descriptor(kind).legacy_winding;
         row.casts_shadows = false;
         auto const transform = XMMatrixScalingFromVector(XMLoadFloat3(&size)) * XMMatrixTranslationFromVector(XMLoadFloat3(&center));
         XMStoreFloat4x4(&row.transform, transform);

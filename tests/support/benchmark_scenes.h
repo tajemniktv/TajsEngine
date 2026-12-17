@@ -438,7 +438,7 @@ inline void verify(Fixture const& fixture, platform::LinearImage const& image) {
             }
         }
         require(covered > 0, "Empty geometry capture.");
-        if (name == "geo-relief")
+        if (name == "geo-relief" || name == "geo-seam")
             require(covered == count, "Missing coverage on continuous relief.");
         return;
     }
