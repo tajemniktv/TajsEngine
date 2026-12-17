@@ -6,6 +6,7 @@ import json
 import platform
 from pathlib import Path
 import subprocess
+import tempfile
 import time
 
 from lab import ROOT, build_fingerprint, sha256, snapshot
@@ -68,11 +69,21 @@ def measure(report, args, settings):
         raise ValueError("Incomplete scene-linear image")
     if image.count(b"\x00", len(image) - pixels) == pixels:
         issues.add("black direct-only image")
+    result["gpu_detail_frames"] = sum(
+        frame["effective_settings"]["gpu_geometry"] and
+        any(frame["route_sample"]["geometry_sections"][key] for key in ("paged", "dense"))
+        for frame in frames[args.warmup:])
     result.update(camera=camera, local_memory=memory, allocations=committed["total"],
                   first_frame=frames[0]["route_sample"], resident_meshes=report["resident_meshes"],
                   shadow_work=frames[-1]["shadow_work"], quality_issues=sorted(issues),
                   linear_sha256=hashlib.sha256(image).hexdigest())
     return result
+
+
+def check_device_failure(log):
+    text = log.read_bytes().lower()
+    if any(token in text for token in (b"graphics device removed", b"0x887a0005", b"0x887a0006", b"0x887a0007")):
+        raise RuntimeError(f"GPU device failure, stopping survey before retry. See {log}")
 
 
 def capture(args, project, directory, settings, scenes, scene=None):
@@ -86,8 +97,13 @@ def capture(args, project, directory, settings, scenes, scene=None):
         command.append("--benchmark-sun")
     if scene is None:
         command.append("--all-scenes")
-    with (directory / "capture.log").open("wb") as log:
-        subprocess.run(command, stdout=log, stderr=subprocess.STDOUT, check=True, timeout=args.timeout)
+    log_path = directory / "capture.log"
+    try:
+        with log_path.open("wb") as log:
+            subprocess.run(command, stdout=log, stderr=subprocess.STDOUT, check=True, timeout=args.timeout)
+    except subprocess.SubprocessError:
+        check_device_failure(log_path)
+        raise
     report = json.loads(path.read_text(encoding="utf-8"))
     if (report.get("benchmark_sun", False) != args.benchmark_sun or report["schema_version"] != 1 or report["status"] != "success"
             or report["resolution"] != SIZE or report["timing_scope"] != "camera_route"):
@@ -110,6 +126,8 @@ def main():
     parser.add_argument("--exe", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--technique", choices=("hard", "filtered"), default="hard")
+    parser.add_argument("--geometry-policy", choices=("source", "gpu"), default="source",
+                        help="Use exact source geometry or GPU detail at 0.5 pixels with a 32 MiB page budget.")
     parser.add_argument("--benchmark-sun", action="store_true", help="Replace analytic lights with one fixed shadow-casting sun.")
     parser.add_argument("--compare", type=Path, help="Prior lab.json from the same project, rig and sampling configuration.")
     parser.add_argument("--runs", type=int, default=2)
@@ -125,8 +143,23 @@ def main():
     if args.out.is_relative_to(source.parent):
         parser.error("Output must be outside the project.")
     args.out.mkdir(parents=True)
-    project, scenes = snapshot(source, args.out / "project")
-    settings = dict(SETTINGS, shadow_method=args.technique)
+    with tempfile.TemporaryDirectory(dir=args.out) as scratch:
+        project, scenes = snapshot(source, Path(scratch) / "project", include_sources=False)
+        return survey(args, project, scenes)
+
+
+def survey_settings(technique, policy):
+    gpu = policy == "gpu"
+    settings = dict(SETTINGS, shadow_method=technique, gpu_geometry=gpu,
+                    mesh_cluster_culling=True, gpu_frustum_culling=True)
+    if gpu:
+        settings.update(static_mesh_lod_enabled=True, static_mesh_lod_error_pixels=0.5,
+                        mesh_paging_enabled=True, mesh_page_budget_kib=32768)
+    return settings
+
+
+def survey(args, project, scenes):
+    settings = survey_settings(args.technique, args.geometry_policy)
     configure(args.exe, project, settings)
     (args.out / "route.json").write_text(json.dumps([None] * (args.warmup + args.frames)), encoding="utf-8")
     outputs = []
@@ -183,6 +216,8 @@ def main():
         # eligibility for direct-light comparisons separately from integrity.
         summary["eligible_scenes"] = [s for s in scenes if s not in summary["changed_images"]
                                       and all(not r["results"][s].get("quality_issues", True) for r in outputs)]
+        summary["gpu_detail_scenes"] = [s for s in summary["eligible_scenes"]
+                                        if all(r["results"][s]["gpu_detail_frames"] == args.frames for r in outputs)]
         summary["valid"] = False
         (args.out / "lab.json").write_text(json.dumps(summary, indent=2, allow_nan=False), encoding="utf-8")
         print(f"Run {run + 1}: {entry['seconds']:.1f}s, {sum('error' in r for r in results.values())} errors, "

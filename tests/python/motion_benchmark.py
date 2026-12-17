@@ -2,9 +2,11 @@
 
 from pathlib import Path
 import sys
+import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools" / "benchmarks"))
+from lab_direct import check_device_failure, survey_settings
 from motion import cooking_metrics, distribution, endpoint_error, geometry_pose, geometry_settings, pair_statistics, pose, spikes, summarize
 
 
@@ -33,6 +35,31 @@ class MotionBenchmarkTests(unittest.TestCase):
                 "gpu_geometry": role, "mesh_paging_enabled": role,
                 "mesh_cluster_culling": role, "static_mesh_lod_enabled": role,
             })
+
+    def test_lab_device_loss_stops_individual_retries(self):
+        with tempfile.TemporaryDirectory() as root:
+            log = Path(root) / "capture.log"
+            log.write_bytes(b"Invalid project")
+            check_device_failure(log)
+            for message in (b"Create GPU buffer failed (HRESULT 0x887A0005).", b"Graphics device removed."):
+                log.write_bytes(message)
+                with self.assertRaises(RuntimeError):
+                    check_device_failure(log)
+
+    def test_lab_survey_only_changes_detail_policy(self):
+        gpu = survey_settings("hard", "gpu")
+        source = survey_settings("hard", "source")
+        self.assertEqual({key for key in gpu if gpu[key] != source.get(key)}, {
+            "gpu_geometry", "mesh_paging_enabled", "mesh_page_budget_kib",
+            "static_mesh_lod_enabled", "static_mesh_lod_error_pixels",
+        })
+        for key in ("mesh_cluster_culling", "gpu_frustum_culling"):
+            self.assertTrue(source[key])
+        for key in ("gpu_geometry", "static_mesh_lod_enabled", "mesh_paging_enabled"):
+            self.assertFalse(source[key])
+            self.assertTrue(gpu[key])
+        self.assertEqual(gpu["mesh_page_budget_kib"], 32768)
+        self.assertEqual(gpu["static_mesh_lod_error_pixels"], 0.5)
 
     def test_pairs_keep_signed_deltas_and_run_variance(self):
         def run(value):

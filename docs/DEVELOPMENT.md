@@ -480,8 +480,14 @@ No percentile is derived by adding other percentiles. The memory check
 compares both peak tracked allocations and sampled DXGI local usage with
 the device budget. They overlap and must never be added together.
 
-Lab runs a separate offscreen survey of every Scene, retaining the project
-and its assets in an isolated snapshot. Inspect `lab.json` for repeat
+Lab runs a separate offscreen survey of every Scene using a temporary copy
+of the project database and asset packs. The default `--geometry-policy source`
+uses full source detail. Use `--geometry-policy gpu` to request TajsGeometry
+at 0.5 pixels with a 32 MiB page budget. Both enable cluster and frustum
+culling. In `lab.json`, `gpu_detail_scenes` lists eligible scenes with paged or
+dense placements in every measured frame. This measures routing. A placement
+may still be off camera or resolve to full detail. Check `geometry_sections` for
+the remaining placements and inspect the report for repeat
 differences, black images, fallback decisions, memory and timing outliers.
 Unlit or empty views provide no evidence for illuminated receiver performance.
 The optional `--benchmark-sun` comparison replaces the extracted analytic
