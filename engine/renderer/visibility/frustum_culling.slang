@@ -30,6 +30,7 @@ struct Block
     uint first_row;
     uint row_count;
     uint first_argument;
+    uint parent_bounds;
 };
 
 struct Volume
@@ -251,6 +252,7 @@ bool visible(Bounds box, uint view)
     return inside_volume(box, view) && depth_visible(box);
 }
 
+groupshared uint reject_group;
 [numthreads(64, 1, 1)]
 void CullInstances(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
 {
@@ -276,6 +278,23 @@ void CullInstances(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
     }
 
     const Block block = blocks[work];
+    // One conservative test for the entire spatial range before any
+    // per-instance decisions. All lanes take the same branch.
+    if (block.row_count >= 128u && block.parent_bounds != 0xffffffffu)
+    {
+        if (lane == 0u)
+            reject_group = inside_volume(bounds[block.parent_bounds], group.y) ? 0u : 1u;
+        GroupMemoryBarrierWithGroupSync();
+        if (reject_group != 0u)
+        {
+            if (lane == 0u)
+            {
+                draw_arguments.Store(base + work * 4u, 0u);
+                draw_arguments.Store(base + (block_count + work) * 4u, block.row_count);
+            }
+            return;
+        }
+    }
     uint draws = 0u;
     uint accepted = 0u;
     if (block.command_count == 0u)

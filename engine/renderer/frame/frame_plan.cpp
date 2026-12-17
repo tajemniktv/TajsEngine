@@ -416,10 +416,12 @@ Product schedule_coverage(FramePlan& plan, bool depth_prepass) {
     auto const frustum_geometry = Product::RasterScene | (culling ? Product::VisibleInstances : Product::None);
     bool const prediction = plan.effective.depth_prediction != DepthPrediction::Off;
     auto const coverage = Product::CameraDepth | (plan.effective.visibility_buffer() ? Product::PrimitiveVisibility : Product::None);
-    if (prediction)
+    bool const ordered = plan.effective.depth_prediction == DepthPrediction::OrderedPrefix;
+    bool const history = prediction && !ordered;
+    if (history)
         plan.published = plan.published | Product::PreviousDepthPyramid;
     if (culling) {
-        schedule(plan, Stage::Culling, Product::RasterScene | (prediction ? Product::PreviousDepthPyramid : Product::None),
+        schedule(plan, Stage::Culling, Product::RasterScene | (history ? Product::PreviousDepthPyramid : Product::None),
                  Product::VisibleInstances);
     }
     if (depth_prepass) {
@@ -427,7 +429,8 @@ Product schedule_coverage(FramePlan& plan, bool depth_prepass) {
     }
     if (plan.effective.gpu_occlusion_culling) {
         schedule(plan, Stage::DepthPyramid, prediction ? Product::PredictedDepth : Product::CameraDepth, Product::DepthPyramid);
-        schedule(plan, Stage::OcclusionCulling, Product::RasterScene | Product::DepthPyramid,
+        schedule(plan, Stage::OcclusionCulling,
+                 Product::RasterScene | Product::DepthPyramid | (ordered ? Product::PredictedDepth : Product::None),
                  Product::OcclusionVisibleInstances | (prediction ? coverage : Product::None));
     }
     return plan.effective.gpu_occlusion_culling ? Product::RasterScene | Product::OcclusionVisibleInstances : frustum_geometry;
@@ -1036,13 +1039,18 @@ FrameAvailability publication_inputs(FrameOptions const& request, bool has_back_
 FramePublication publication_for(FramePlan const& plan) {
     auto const& request = plan.requested;
     // Include reusable products. The next update must still have its inputs.
-    bool const rays =
-        std::ranges::any_of(plan.passes, [](FramePass const& stage) { return stage.required && includes(stage.reads, Product::RayScene); });
+    std::array<bool, static_cast<unsigned>(Stage::Count)> readers{};
+    for (size_t i = 0; i < readers.size(); ++i)
+        readers[i] = plan.passes[i].required && includes(plan.passes[i].reads, Product::RayScene);
+    bool const rays = std::ranges::contains(readers, true);
     bool const interactive = request.output == Output::Lighting && request.indirect_debug == IndirectDebug::None;
     return {.ray_scene = rays,
             .defer_rays = rays && interactive && request.ray_build.asynchronous && !request.software_primary() && !plan.integrates_paths(),
             .terrain_cell_proxies = plan.effective.terrain_cell_proxies,
-            .mip_upload_kib = interactive && !rays ? request.material_mip_upload_kib : 0U};
+            .mip_upload_kib = interactive && !rays ? request.material_mip_upload_kib : 0U,
+            .ray_readers = readers,
+            .directional_casters = plan.pass(Stage::Shadow).required,
+            .local_casters = plan.pass(Stage::LocalShadows).required};
 }
 } // namespace
 
@@ -1077,7 +1085,8 @@ FramePlan make_frame_plan(FrameOptions request, FrameAvailability const& availab
     auto const publication = complete ? publication_for(plan)
                                       : frame_publication(request, availability.has_back_transmission,
                                                           availability.has_shadow_casting_sun || availability.has_local_shadow_lights);
-    plan.effective.gpu_geometry &= !publication.ray_scene && plan.effective.mesh_cluster_culling;
+    plan.effective.gpu_geometry &=
+        publication.permits_camera_cut() && plan.effective.mesh_cluster_culling && plan.effective.visibility_buffer();
     plan.effective.ray_build.asynchronous &= publication.defer_rays;
     if (availability.interactive_materials) {
         plan.effective.material_mip_upload_kib = publication.mip_upload_kib;

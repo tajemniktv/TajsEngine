@@ -15,7 +15,7 @@ namespace tajs::renderer {
 // viewport update, even if sampling spans multiple submissions.
 enum class FrameExecution { Wait, Queued, WaitSingle };
 // Native experiment. Only the diagnostic variant snapshots the first command list.
-enum class DepthPrediction { Off, Enabled, Measure };
+enum class DepthPrediction { Off, Enabled, Measure, OrderedPrefix };
 
 using Technique = scene::ShadowMethod;
 

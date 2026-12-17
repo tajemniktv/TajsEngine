@@ -17,7 +17,7 @@ static_assert(sizeof(IdentityDraw) == 24U && offsetof(IdentityDraw, arguments) =
 
 constexpr unsigned draw_stride(bool identity) { return identity ? sizeof(IdentityDraw) : sizeof(Argument); }
 static_assert(sizeof(CullingBounds) == 32U && offsetof(CullingBounds, casts_shadows) == 24U);
-static_assert(sizeof(CullingBlock) == 20U && offsetof(CullingBlock, first_argument) == 16U);
+static_assert(sizeof(CullingBlock) == 24U && offsetof(CullingBlock, first_argument) == 16U);
 static_assert(sizeof(CullingCommand) == 36U && offsetof(CullingCommand, first_index) == 16U);
 static_assert(sizeof(CullingVolume) == 112U);
 
@@ -146,6 +146,32 @@ IndirectDrawLayout IndirectDrawLayout::prepare(std::span<CullingBatch> batches, 
     result.view_bytes = static_cast<unsigned>(header + row * sizeof(Argument));
     result.camera_bytes = static_cast<unsigned>(camera_bytes);
     return result;
+}
+
+void IndirectDrawLayout::append_parents(std::vector<CullingBounds>& bounds) {
+    if (bounds.size() != row_count())
+        throw std::invalid_argument("Group bounds require the original culling rows.");
+    for (auto& block : std::span(blocks).first(regular_blocks)) {
+        // A parent must eliminate at least two iterations to amortize
+        // its own projection. Never change instance or primitive order.
+        if (block.row_count < 128)
+            continue;
+        auto lo = DirectX::XMVectorReplicate(std::numeric_limits<float>::max());
+        auto hi = DirectX::XMVectorNegate(lo);
+        for (unsigned i = 0; i < block.row_count; ++i) {
+            unsigned const row = block.first_row + i;
+            auto const&    command = commands[block.first_command + (block.command_count ? row % block.command_count : i)];
+            auto const&    child = bounds[command.first + (block.command_count ? row / block.command_count : 0)];
+            lo = DirectX::XMVectorMin(lo, DirectX::XMLoadFloat3(&child.min));
+            hi = DirectX::XMVectorMax(hi, DirectX::XMLoadFloat3(&child.max));
+        }
+        block.parent_bounds = static_cast<unsigned>(bounds.size());
+        auto& parent = bounds.emplace_back();
+        DirectX::XMStoreFloat3(&parent.min, lo);
+        DirectX::XMStoreFloat3(&parent.max, hi);
+        // Keep camera and shadow eligibility on the original children.
+        parent.casts_shadows = 1U;
+    }
 }
 
 unsigned IndirectDrawLayout::argument_offset(unsigned block, bool identity) const {

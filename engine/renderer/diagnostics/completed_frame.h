@@ -21,7 +21,7 @@ namespace tajs::renderer {
 struct GeometryInterval {
     Stage         stage;
     std::string   label;
-    std::uint64_t primitives = 0, vertex_invocations = 0, clip_input = 0, clip_output = 0, pixel_invocations = 0;
+    std::uint64_t primitives = 0, vertex_invocations = 0, clip_input = 0, clip_output = 0, pixel_invocations = 0, passing_samples = 0;
 };
 
 struct GpuDetail {

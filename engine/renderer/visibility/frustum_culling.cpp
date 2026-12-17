@@ -175,7 +175,15 @@ FrustumCulling::Publication FrustumCulling::prepare(std::span<CullingBounds cons
                 throw std::invalid_argument("Generated culling bounds must cover the exact command rows.");
             next.bounds = generated_bounds;
         } else {
-            next.bounds = device_.upload(std::as_bytes(bounds));
+            if (std::ranges::any_of(next.layout.blocks, [](auto const& block) { return block.row_count >= 128; })) {
+                std::vector<CullingBounds> grouped;
+                grouped.reserve(bounds.size() + next.layout.regular_blocks);
+                grouped.assign(bounds.begin(), bounds.end());
+                next.layout.append_parents(grouped);
+                next.bounds = device_.upload(std::as_bytes(std::span(grouped)));
+            } else {
+                next.bounds = device_.upload(std::as_bytes(bounds));
+            }
         }
         next.blocks = device_.upload(std::as_bytes(std::span(next.layout.blocks)));
         next.commands = device_.upload(std::as_bytes(std::span(next.layout.commands)));

@@ -8,16 +8,24 @@ namespace tajs::renderer {
 // The recording callback owns the heap and readback through retirement.
 struct GeometryQueries {
     graphics::PipelineStatistics  queries;
+    graphics::OcclusionQueries    coverage;
     std::vector<GeometryInterval> intervals;
 
-    GeometryQueries(graphics::Device& device, unsigned capacity) : queries(device, capacity) { intervals.reserve(capacity); }
-    void resolve(ID3D12GraphicsCommandList& list) const { queries.resolve(list, static_cast<unsigned>(intervals.size())); }
+    GeometryQueries(graphics::Device& device, unsigned capacity) : queries(device, capacity), coverage(device, capacity) {
+        intervals.reserve(capacity);
+    }
+    void resolve(ID3D12GraphicsCommandList& list) const {
+        queries.resolve(list, static_cast<unsigned>(intervals.size()));
+        coverage.resolve(list, static_cast<unsigned>(intervals.size()));
+    }
     void publish(CompletedRenderFrame& frame) {
         std::vector<D3D12_QUERY_DATA_PIPELINE_STATISTICS> data(intervals.size());
-        if (!queries.read(data))
+        std::vector<std::uint64_t>                        samples(intervals.size());
+        if (!queries.read(data) || !coverage.read(samples))
             return;
         for (size_t i = 0; i < data.size(); ++i) {
             auto& interval = intervals[i];
+            interval.passing_samples = samples[i];
             interval.primitives = data[i].IAPrimitives;
             interval.vertex_invocations = data[i].VSInvocations;
             interval.clip_input = data[i].CInvocations;
@@ -36,12 +44,15 @@ public:
             index_ = static_cast<unsigned>(owner_->intervals.size());
             owner_->intervals.push_back({stage, label()});
             owner_->queries.begin(list_, index_);
+            owner_->coverage.begin(list_, index_);
         }
     }
     GeometryQueryScope(GeometryQueryScope const&) = delete;
     ~GeometryQueryScope() {
-        if (owner_)
+        if (owner_) {
+            owner_->coverage.close(list_, index_);
             owner_->queries.close(list_, index_);
+        }
     }
 
 private:

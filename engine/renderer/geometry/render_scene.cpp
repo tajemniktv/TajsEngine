@@ -863,6 +863,8 @@ bool RenderScene::prepare_ray_meshes(MeshMap const& meshes, bool defer_rays, Sce
             continue;
         }
         auto& build = mesh->ray_build(ray_build_.build);
+        if (!build.blas && !build.pending)
+            build.blas = resources_.find_rigid_blas(*source, ray_build_.build);
         if (build.blas) {
             continue;
         }
@@ -917,6 +919,7 @@ std::vector<RayInstanceInput> RenderScene::ray_placements(std::span<SceneInstanc
                 ++stats.ray_blas_builds;
             }
         }
+        resources_.remember_rigid_blas(mesh.source, blas, instance.mesh_page || instance.static_mesh_lod);
         placements.push_back({.blas = blas,
                               .local_to_world = instance.transform,
                               .key = instance.id,
@@ -1814,6 +1817,17 @@ void RenderScene::reset_surface_history() {
     previous_particles_.reset();
     previous_surfaces_.clear();
     previous_surface_revision_ = 0U;
+}
+
+void RenderScene::draw_ordered_depth(ID3D12GraphicsCommandList& list, bool recovery) const {
+    // Split only at a submission boundary. A pooled leader can issue
+    // multiple adjacent rows, and its followers must never be resubmitted.
+    // With strict LESS all ties belong to the earliest surviving primitive.
+    auto const  batches = std::span(batches_);
+    std::size_t split = 0;
+    while (split < (batches.size() + 1) / 2)
+        split += batches[split].submission_span;
+    draw_batches(list, recovery ? batches.subspan(split) : batches.first(split), {.indirect = true}, true);
 }
 
 void RenderScene::draw(ID3D12GraphicsCommandList& list, bool const use_culling, bool const include_view_layers) const {

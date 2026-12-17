@@ -159,7 +159,7 @@ private:
     SceneUploadStats accept_publication(ScenePublication const& publication);
     SceneUploadStats publish_world(scene::RenderWorldSnapshot world, bool ray_queries, bool defer_rays, bool stream_materials);
     void bind_view(ID3D12GraphicsCommandList& list, D3D12_GPU_VIRTUAL_ADDRESS constants, bool ray_diagnostics = false) const;
-    void draw_camera_depth(ID3D12GraphicsCommandList& list, FramePlan const& plan);
+    void draw_camera_depth(ID3D12GraphicsCommandList& list, FramePlan const& plan, bool recovery = false);
     void draw_surfaces(ID3D12GraphicsCommandList& list, FramePlan const& plan, DirectX::XMMATRIX const& centered_inverse_projection);
     void require_frame_products() const;
     void finish_surface_frame(DirectX::XMFLOAT4X4 const& view_projection);

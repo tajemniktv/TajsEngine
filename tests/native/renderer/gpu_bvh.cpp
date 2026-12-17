@@ -786,6 +786,50 @@ void check_atlas_payload(graphics::Device& device, RenderRayGeometry const& boun
     }
 }
 
+TEST(RendererGpuBvhGpu, RigidDetailRevisitsReuseAtlas) {
+    auto const       shaders = test::shader_assets();
+    graphics::Device device(test::validation());
+    auto const       budget = device.video_memory_budget();
+    if (!budget || budget->budget_bytes <= budget->usage_bytes + (8U << 20))
+        GTEST_SKIP() << "Insufficient measured memory for optional detail retention";
+    RenderResources resources(device);
+    RayAtlasRequest request{.kind = RayAtlasKind::Unified,
+                            .settings = {.traversal = scene::RayTraversalMethod::Compressed8, .split_triangles = true, .gpu_binary = true},
+                            .shaders = shaders};
+    std::shared_ptr<RayBuildQueue::AtlasTicket> ticket;
+    auto                                        first = make_mesh(113);
+    auto                                        second = make_mesh(211);
+    auto const                                  shared = build_mesh(*make_mesh(1031));
+    std::vector<RayInstanceInput>               placements{{.blas = shared}, {.blas = build_mesh(*first)}, {.blas = build_mesh(*second)}};
+    resources.remember_rigid_blas(first, placements[1].blas, true);
+    resources.remember_rigid_blas(second, placements[2].blas, true);
+    EXPECT_FALSE(resources.find_rigid_blas(*first, scene::RayBuildMethod::BinnedSah));
+    auto initial = resources.ray_geometry(placements, ticket, request);
+    ASSERT_TRUE(initial.buffers);
+    request.previous = initial.buffers.get();
+    placements[1].blas = build_mesh(*make_mesh(59));
+    placements[2].blas = build_mesh(*make_mesh(107));
+    auto next = resources.ray_geometry(placements, ticket, request);
+    ASSERT_TRUE(next.buffers);
+    ASSERT_EQ(next.update.retained_bytes, (113U + 211U) * sizeof(RayGeometryTriangle));
+    request.previous = next.buffers.get();
+    initial.buffers.reset();
+    resources.prune();
+    placements[1].blas = resources.find_rigid_blas(*first, request.settings.build);
+    placements[2].blas = resources.find_rigid_blas(*second, request.settings.build);
+    ASSERT_TRUE(placements[1].blas && placements[2].blas);
+    auto back = resources.ray_geometry(placements, ticket, request);
+    ASSERT_EQ(back.buffers, next.buffers);
+    EXPECT_EQ(back.update.action, RayAtlasAction::Reuse);
+    EXPECT_EQ(back.update.upload_bytes + back.update.gpu_copy_bytes, 0U);
+    ASSERT_NO_FATAL_FAILURE(check_atlas_payload(device, *back.buffers));
+    device.set_optional_growth_limit(0);
+    placements[1].blas = build_mesh(*make_mesh(73));
+    placements[2].blas = build_mesh(*make_mesh(137));
+    auto constrained = resources.ray_geometry(placements, ticket, request);
+    EXPECT_EQ(constrained.update.retained_bytes, 0U);
+}
+
 TEST(RendererGpuBvhGpu, RigidAtlasRangeTransfers) {
     auto const shaders = test::shader_assets();
     for (auto method : {scene::RayTraversalMethod::Binary, scene::RayTraversalMethod::Compressed8}) {

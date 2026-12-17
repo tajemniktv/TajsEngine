@@ -1,6 +1,7 @@
 #include "engine/renderer/geometry/mesh_lod.h"
 
 #include "engine/renderer/geometry/terrain_lod.h"
+#include "engine/renderer/geometry/vertex_stream.h"
 #include "engine/scene/document.h"
 #include "engine/assets/virtual_geometry_product.h"
 #include "engine/renderer/geometry/render_resources.h"
@@ -11,6 +12,7 @@
 #include <bit>
 #include <cmath>
 #include <stdexcept>
+#include <unordered_set>
 
 namespace tajs::renderer {
 float geometry_transform_scale(DirectX::FXMMATRIX transform) {
@@ -247,9 +249,77 @@ bool MeshLodCache::select_instances(scene::RenderWorldSnapshot const& world, sce
     return true;
 }
 
+namespace {
+// Bound projection for every camera rotation. At a visible endpoint
+// z >= distance / secant and |(x,y)/z| <= tan(diagonal half FOV).
+// The other endpoint can be up to error closer in depth. Bounding the
+// finite difference avoids approximating large displacements by a derivative.
+double radial_error(scene::EvaluatedStaticMeshSection const& section, scene::Camera const& camera, unsigned width, unsigned height,
+                    float local_error) {
+    using namespace DirectX;
+    if (!width || !height)
+        return std::numeric_limits<double>::infinity();
+    auto const   eye = XMLoadFloat3(&camera.position);
+    auto const   closest = XMVectorClamp(eye, XMLoadFloat3(&section.bounds.min), XMLoadFloat3(&section.bounds.max));
+    double const distance = XMVectorGetX(XMVector3Length(closest - eye)) - MeshLodWindow::translation_m;
+    XMFLOAT4X4   p{};
+    XMStoreFloat4x4(&p, camera.projection(static_cast<float>(width) / height));
+    double const focal = .5 * std::max(width * std::abs(p._11), height * std::abs(p._22));
+    double const error = double(local_error) * geometry_transform_scale(XMLoadFloat4x4(&section.transform));
+    if (camera.projection_kind == scene::CameraProjection::Orthographic)
+        return focal * error;
+    double const secant = std::hypot(1., 1. / p._11, 1. / p._22);
+    double const depth = distance / secant - error;
+    return depth > camera.near_distance_m ? focal * secant * error / depth : std::numeric_limits<double>::infinity();
+}
+
+// An exact indexed source is a complete cut. For small interactive worlds,
+// publishing thousands of individually rounded page resources and BLASes
+// would cost more than keeping the entire immutable source set available.
+// Count shared meshes once and never borrow space from the pinned fallback.
+bool exact_sources_fit(scene::RenderWorldSnapshot const& world, FrameOptions const& options, RenderResources& resources) {
+    auto& device = resources.device();
+    if (!device.optional_resources_enabled())
+        return false;
+    auto const budget = std::min<std::size_t>(mesh_page_backing_limit, std::size_t{options.mesh_page_budget_kib} * 1024);
+    std::unordered_set<assets::MeshAsset const*> seen;
+    std::size_t                                  minimum = 0;
+    bool                                         pageable = false;
+    for (auto const& row : world.sections) {
+        if (!mesh_lod_candidate(row) || !seen.insert(row.mesh.get()).second)
+            continue;
+        pageable |= row.mesh->indices.size() >= 3U * page_min_triangles;
+        minimum += row.mesh->vertices.size() * vertex_prefix + row.mesh->indices.size() * sizeof(unsigned);
+        if (minimum > budget)
+            return false;
+    }
+    if (!pageable)
+        return false;
+    // Match RenderScene's broadcast layout. Account for independent VB
+    // and IB alignment even when the uploader can pool several sources.
+    constexpr auto rounded = [](std::size_t bytes) {
+        constexpr std::size_t alignment = D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT;
+        return (bytes + alignment - 1) & ~(alignment - 1);
+    };
+    std::size_t remaining = budget, growth = 0;
+    for (auto const* mesh : seen) {
+        auto const count = mesh->vertices.size();
+        bool const packed = count >= 4096 && uniform_vertex_tail(mesh->vertices);
+        auto const bytes = rounded(packed ? count * vertex_prefix + vertex_tail : count * sizeof(assets::MeshVertex)) +
+                           rounded(mesh->indices.size() * sizeof(unsigned));
+        if (bytes > remaining)
+            return false;
+        remaining -= bytes;
+        if (uses_mesh_clusters(options) || !resources.find_mesh(*mesh))
+            growth += bytes;
+    }
+    return !growth || graphics::plan_admission(device.video_memory_budget(), device.optional_growth_limit(), {growth}).growth;
+}
+}
+
 MeshLodSelection MeshLodCache::select(scene::RenderWorldSnapshot const& world, scene::Camera const& camera, unsigned width, unsigned height,
                                       FrameOptions const& options, std::span<MeshChoice const> previous, float turn_radians,
-                                      bool interactive) {
+                                      bool interactive, bool ray_scene) {
     MeshLodSelection result;
     if (!needs_mesh_lods(options)) {
         instance_sources_.clear();
@@ -268,7 +338,13 @@ MeshLodSelection MeshLodCache::select(scene::RenderWorldSnapshot const& world, s
         return result;
     }
     instance_sources_.clear();
-    pages_.select(world, camera, width, height, options, result, resources_, turn_radians, interactive);
+    if (interactive && resources_ && !options.gpu_geometry && options.mesh_page_budget_kib && width && height &&
+        exact_sources_fit(world, options, *resources_)) {
+        pages_ = {};
+        status.paging.fully_resident = true;
+    } else {
+        pages_.select(world, camera, width, height, options, result, resources_, turn_radians, interactive);
+    }
     bool const fixed_casters = options.gpu_geometry && maps_shadows(options.technique) &&
                                std::ranges::any_of(world.lights, [](auto const& light) { return light.properties.shadows; });
     if (fixed_casters) {
@@ -312,21 +388,23 @@ MeshLodSelection MeshLodCache::select(scene::RenderWorldSnapshot const& world, s
         if (levels.size() > 1 && !status.paging.fully_resident && options.static_mesh_lod_error_pixels > 0) {
             proxy.transform = section.transform;
             proxy.bounds = turn_bounds(section.bounds, camera, turn_radians, turn_radians > 0 ? MeshLodWindow::translation_m : 0.F);
-            double const scale = mesh_projected_error(proxy, camera, width, height, 1.F, turn_radians);
+            bool const   radial = interactive && ray_scene && !options.mesh_page_budget_kib;
+            double const scale = radial ? 1. : mesh_projected_error(proxy, camera, width, height, 1.F, turn_radians);
+            auto const   projected = [&](float e) { return radial ? radial_error(section, camera, width, height, e) : scale * e; };
             bool const   known = index < previous.size() && previous[index].source == choice.source && previous[index].id == choice.id &&
                                  previous[index].primitive == choice.primitive;
             for (unsigned level = 1; std::isfinite(scale) && level < levels.size(); ++level) {
                 // Require room to spare before coarsening. Refinement is
                 // immediate when the requested budget would be exceeded.
                 double const fraction = known && previous[index].level < level ? .85 : 1.;
-                if (scale * levels[level].error_m > options.static_mesh_lod_error_pixels * fraction) {
+                if (projected(levels[level].error_m) > options.static_mesh_lod_error_pixels * fraction) {
                     break;
                 }
                 choice.level = level;
             }
             if (choice.level != 0) {
                 ++status.coarsened_sections;
-                status.maximum_error_pixels = std::max(status.maximum_error_pixels, scale * levels[choice.level].error_m);
+                status.maximum_error_pixels = std::max(status.maximum_error_pixels, projected(levels[choice.level].error_m));
             }
         }
         choice.mesh = levels[choice.level].mesh;

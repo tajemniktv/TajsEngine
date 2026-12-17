@@ -87,6 +87,7 @@ public:
     D3D12_GPU_VIRTUAL_ADDRESS surface_instances(unsigned frame_slot);
     void finish_surface_frame();
     void reset_surface_history();
+    void draw_ordered_depth(ID3D12GraphicsCommandList& list, bool recovery) const;
     void draw(ID3D12GraphicsCommandList& list, bool use_culling, bool include_view_layers = false) const;
     void draw(ID3D12GraphicsCommandList& list, bool use_culling, PrimitivePipelines const& pipelines, bool include_view_layers = false,
               bool nontriangles_only = false, GeometryDrawCounts* recorded_draws = nullptr) const;

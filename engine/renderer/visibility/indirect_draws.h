@@ -55,6 +55,7 @@ struct CullingBlock {
     unsigned first_row;
     unsigned row_count;
     unsigned first_argument;
+    unsigned parent_bounds = ~0U;
 };
 
 // The visibility pass consumes one extra root constant before each draw.
@@ -90,6 +91,9 @@ struct IndirectDrawLayout {
 
     static IndirectDrawLayout prepare(std::span<CullingBatch> batches, std::vector<CullingCommand> commands, std::size_t bounds_count,
                                       std::size_t source_count);
+    // Append conservative spatial parents after the original row table.
+    // Generated bounds cannot use host-computed parents.
+    void append_parents(std::vector<CullingBounds>& bounds);
     [[nodiscard]] unsigned shadow_capacity() const { return view_bytes ? shadow_budget / view_bytes : 0U; }
     [[nodiscard]] unsigned count_offset(unsigned block) const { return block * sizeof(unsigned); }
     [[nodiscard]] unsigned argument_offset(unsigned block, bool identity) const;

@@ -180,7 +180,7 @@ def summarize(captures, poses, warmups, technique):
     result["geometry_intervals"] = [
         {"stage": stage, "label": label,
          **{key: distribution([row[key] for row in rows])
-            for key in ("primitives", "vertex_invocations", "clip_input", "clip_output", "pixel_invocations")}}
+            for key in ("primitives", "vertex_invocations", "clip_input", "clip_output", "pixel_invocations", "passing_samples")}}
         for (stage, label), rows in intervals.items()
     ]
     result["geometry_sections"] = {

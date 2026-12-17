@@ -1088,6 +1088,56 @@ TEST(RendererMeshLodGpu, SharedPageRangesAndAdmission) {
     device.wait_idle();
 }
 
+TEST(RendererMeshLod, InteractiveRayDetailIsRotationInvariant) {
+    renderer::MeshLodCache cache;
+    auto                   world = test::world();
+    auto                   row = test::section(7);
+    row.mesh = grid();
+    row.bounds = test::bounds(row);
+    world.sections = {row};
+    renderer::FrameOptions frame;
+    frame.static_mesh_lod_error_pixels = 8.F;
+    world.camera.position = {0, 0, -200};
+    auto select = [&] { return cache.select(world, world.camera, 640, 480, frame, {}, renderer::MeshLodWindow::turn_radians, true, true); };
+    auto distant = select();
+    ASSERT_GT(distant.choices.at(0).level, 0U);
+    world.camera.yaw = 3.14F;
+    EXPECT_EQ(select().choices.at(0).mesh, distant.choices.at(0).mesh);
+    world.camera.position = row.bounds.min;
+    EXPECT_EQ(select().choices.at(0).level, 0U);
+}
+
+TEST(RendererMeshLodGpu, ExactInteractiveForestUsesStableSourceStreams) {
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    RenderResources  resources(device);
+    MeshLodCache     cache(&resources);
+    auto             world = test::world();
+    world.camera.position = {0, 0, -25};
+    auto row = test::section(7);
+    row.mesh = grid();
+    row.bounds = test::bounds(row);
+    world.sections = {row, row};
+    world.sections.back().id = 8;
+    FrameOptions frame;
+    frame.mesh_page_budget_kib = 1024;
+    frame.static_mesh_lod_error_pixels = .000001F;
+    auto select = [&] { return cache.select(world, world.camera, 640, 480, frame, {}, MeshLodWindow::turn_radians, true); };
+    auto exact = select();
+    ASSERT_TRUE(exact.status.paging.fully_resident);
+    EXPECT_EQ(exact.choices.front().mesh, row.mesh);
+    EXPECT_FALSE(exact.choices.front().pages);
+    EXPECT_TRUE(exact.uploads.empty());
+    world.camera.position.z = 25;
+    EXPECT_EQ(select().choices, exact.choices);
+    frame.mesh_page_budget_kib = 1;
+    auto bounded = select();
+    EXPECT_FALSE(bounded.status.paging.fully_resident);
+    EXPECT_TRUE(bounded.choices.front().pages);
+    EXPECT_EQ(select().choices, bounded.choices);
+    device.wait_idle();
+}
+
 TEST(RendererMeshLodGpu, IndexedPagesRetireBehindTheQueuedFrame) {
     using namespace renderer;
     graphics::Device device(test::validation());

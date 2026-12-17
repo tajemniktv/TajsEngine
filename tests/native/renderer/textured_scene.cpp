@@ -12,6 +12,8 @@
 #include "tools/capture/source_model.h"
 #include "engine/renderer/materials/material_textures.h"
 #include "engine/graphics/diagnostics/options.h"
+#include "engine/graphics/diagnostics/pipeline_statistics.h"
+#include "engine/graphics/diagnostics/gpu_timestamps.h"
 
 #include <algorithm>
 #include <array>
@@ -480,6 +482,7 @@ TEST(RendererTexturedSceneGpu, PackedStaticGeometry) {
                 if (!indirect || i != 1)
                     expected += world.sections[i].mesh->indices.size() / 3;
             EXPECT_EQ(primary->primitives, expected);
+            EXPECT_GT(primary->passing_samples, 0U);
             EXPECT_GT(primary->vertex_invocations, 0U);
             EXPECT_EQ(depth.batches, 4U);
             EXPECT_EQ(depth.bindings, 1U);
@@ -514,6 +517,142 @@ TEST(RendererTexturedSceneGpu, PackedStaticGeometry) {
     ASSERT_TRUE(retained);
     EXPECT_EQ(retained->vertex_view.BufferLocation, pool);
     compare(true);
+}
+
+TEST(RendererTexturedSceneGpu, OcclusionQueryCostAndCoverage) {
+    using namespace tajs;
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    if (!device.timestamp_frequency() || !graphics::graphics_diagnostics_options().gpu_timestamps)
+        GTEST_SKIP() << "Direct queue GPU timestamps unavailable.";
+    struct RestoreOptions {
+        graphics::GraphicsDiagnosticsOptions saved = graphics::graphics_diagnostics_options();
+        ~RestoreOptions() { graphics::configure_graphics_diagnostics(saved); }
+    } restore;
+    auto collection = restore.saved;
+    collection.submission_counters = collection.detailed_gpu = collection.ray_counters = false;
+    graphics::configure_graphics_diagnostics(collection);
+    constexpr unsigned         samples = 21;
+    graphics::GpuTimestamps    timer(device, 1);
+    graphics::OcclusionQueries queries(device, 256);
+    auto                       finish = [&](ID3D12GraphicsCommandList& list) {
+        timer.stamp(list, 1);
+        timer.resolve(list);
+        device.submit(true);
+        std::array<double, 1> elapsed{};
+        std::array<bool, 1>   valid{};
+        timer.read(elapsed, valid);
+        require(valid[0], "GPU query qualification requires valid timestamps");
+        return elapsed[0];
+    };
+    // Empty intervals isolate begin/end and batched resolution. They exclude
+    // proxy rasterization, traversal, indirect compaction and CPU readback.
+    for (unsigned count : {0U, 1U, 16U, 256U}) {
+        std::array<double, samples> times{};
+        std::vector<std::uint64_t>  results(count);
+        for (unsigned i = 0; i < samples + 4; ++i) {
+            auto& list = device.begin();
+            timer.stamp(list, 0);
+            for (unsigned q = 0; q < count; ++q) {
+                queries.begin(list, q);
+                queries.close(list, q);
+            }
+            queries.resolve(list, count);
+            auto const elapsed = finish(list);
+            if (count) {
+                ASSERT_TRUE(queries.read(results));
+                ASSERT_TRUE(std::ranges::all_of(results, [](auto n) { return n == 0; }));
+            }
+            if (i >= 4)
+                times[i - 4] = elapsed;
+        }
+        std::ranges::sort(times);
+        std::cout << "Empty occlusion intervals=" << count << " gpu_median_ms=" << times[10] << " p95_ms=" << times[19] << '\n';
+    }
+    auto world = test::world();
+    world.camera.position = {0, 0, -6};
+    world.camera.projection_kind = scene::CameraProjection::Orthographic;
+    world.camera.orthographic_width_m = 12.F;
+    world.camera.orthographic_height_m = 8.F;
+    auto wall = test::section(1);
+    test::set_scale(wall, {14.F, 10.F, .2F});
+    world.sections = {wall};
+    auto sphere = test::section(2, assets::PrimitiveKind::Sphere);
+    for (unsigned i = 0; i < 60; ++i) {
+        sphere.id = i + 2;
+        test::set_translation(sphere, {float(i % 10) - 4.5F, float(i / 10) - 2.5F, 2.F});
+        world.sections.push_back(sphere);
+    }
+    Renderer view(device, test::shader_assets());
+    view.resize(768, 512);
+    for (bool covered : {false, true}) {
+        test::set_translation(world.sections.front(), {covered ? 0.F : 30.F, 0, 0});
+        test::publish(view, world, false);
+        FrameOptions frame{.technique = Technique::Off, .ambient_occlusion = false};
+        frame.opaque_shading = scene::OpaqueShading::VisibilityBuffer;
+        frame.gpu_frustum_culling = true;
+        frame.gpu_occlusion_culling = false;
+        view.draw(world.camera, frame);
+        auto const reference = view.capture_visibility();
+        for (auto method : {DepthPrediction::Off, DepthPrediction::Enabled, DepthPrediction::OrderedPrefix}) {
+            frame.depth_prediction = method;
+            frame.gpu_occlusion_culling = method != DepthPrediction::Off;
+            // Keep the measured renderer identical. Only the outer query
+            // and its resolve differ between adjacent alternating samples.
+            std::array<std::array<double, samples>, 2> times{};
+            std::uint64_t                              passed = 0;
+            for (unsigned i = 0; i < samples + 4; ++i) {
+                for (unsigned j = 0; j < 2; ++j) {
+                    unsigned const q = (i + j) % 2;
+                    view.prepare(world.camera, frame);
+                    auto& list = device.begin();
+                    timer.stamp(list, 0);
+                    if (q)
+                        queries.begin(list);
+                    view.record(world.camera, frame);
+                    if (q)
+                        queries.end(list);
+                    auto const elapsed = finish(list);
+                    view.collect_diagnostics();
+                    if (q)
+                        passed = queries.result();
+                    if (i >= 4) {
+                        ASSERT_EQ(view.frame_plan().effective.depth_prediction, method);
+                        times[q][i - 4] = elapsed;
+                    }
+                }
+            }
+            EXPECT_GT(passed, 0U);
+            auto const actual = view.capture_visibility();
+            EXPECT_EQ(reference.depth, actual.depth);
+            EXPECT_EQ(reference.identities, actual.identities);
+            for (auto& series : times)
+                std::ranges::sort(series);
+            // Collect individual depth pass queries outside the timing runs.
+            collection.submission_counters = true;
+            graphics::configure_graphics_diagnostics(collection);
+            view.draw(world.camera, frame);
+            auto const completed = view.latest_completed_frame();
+            ASSERT_TRUE(completed);
+            std::uint64_t primary = 0, recovered = 0;
+            for (auto const& interval : completed->geometry_intervals) {
+                if (interval.stage == Stage::DepthPrepass)
+                    primary += interval.passing_samples;
+                if (interval.stage == Stage::OcclusionCulling)
+                    recovered += interval.passing_samples;
+            }
+            ASSERT_GT(primary + recovered, 0U);
+            collection.submission_counters = false;
+            graphics::configure_graphics_diagnostics(collection);
+            std::cout << "Camera occlusion covered=" << covered << " method="
+                      << (method == DepthPrediction::Off       ? "frustum"
+                          : method == DepthPrediction::Enabled ? "previous"
+                                                               : "prefix")
+                      << " gpu_median_ms=" << times[0][10] << " p95_ms=" << times[0][19] << " queried_median_ms=" << times[1][10]
+                      << " queried_p95_ms=" << times[1][19] << " frame_samples=" << passed << " primary_samples=" << primary
+                      << " recovery_samples=" << recovered << '\n';
+        }
+    }
 }
 
 TEST(RendererTexturedSceneGpu, SharedMaterialMipRanges) {

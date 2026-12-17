@@ -493,6 +493,7 @@ void gpu_intervals(Readouts& rows, DiagnosticsView const& state, renderer::Compl
                                     interval.vertex_invocations));
                     rows.back().indent = 2;
                     row(rows, L"Pixel shader", std::format(L"{} invocations", interval.pixel_invocations));
+                    row(rows, L"Hardware occlusion", std::format(L"{} passing samples", interval.passing_samples));
                     rows.back().indent = 3;
                     row(rows, L"Clipper", std::format(L"{} in · {} out", interval.clip_input, interval.clip_output));
                     rows.back().indent = 3;

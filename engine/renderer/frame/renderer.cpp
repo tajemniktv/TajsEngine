@@ -725,10 +725,10 @@ SceneUploadStats Renderer::stage_world(scene::RenderWorldSnapshot world, FrameOp
     std::optional<scene::RenderWorldSnapshot> source;
     TerrainLodSelection                       selection;
     auto                                      options = resolve_work_limits(request);
-    options.gpu_geometry &= !publication.ray_scene;
+    options.gpu_geometry &= publication.permits_camera_cut();
     auto meshes =
         mesh_cache_.select(world, world.camera, targets_.display_width_, targets_.display_height_, options, mesh_selection_.choices,
-                           (interactive || options.gpu_geometry) ? MeshLodWindow::turn_radians : 0.F, interactive);
+                           (interactive || options.gpu_geometry) ? MeshLodWindow::turn_radians : 0.F, interactive, publication.ray_scene);
     if (!meshes.choices.empty() ||
         std::ranges::any_of(world.sections, [](auto const& section) { return section.terrain_lods != nullptr; })) {
         source = world;
@@ -805,7 +805,7 @@ void Renderer::prepare(Camera const& camera, FrameOptions const& requested) {
     if (scene_.has_gpu_particles() && publication.ray_scene) {
         static_cast<void>(stage_world(scene_.snapshot_for_lods(camera), requested, {.ray_scene = true}, false));
     }
-    detail.gpu_geometry &= !lod_ray_queries_ && !publication.ray_scene;
+    detail.gpu_geometry &= !lod_ray_queries_ && publication.permits_camera_cut();
     auto const mip_budget = interactive_world_ && !lod_ray_queries_ ? publication.mip_upload_kib : 0U;
     if (!lod_source_ && needs_mesh_lods(detail) && scene_.has_instances()) {
         lod_source_ = scene_.snapshot_for_lods(camera);
@@ -841,7 +841,7 @@ void Renderer::prepare(Camera const& camera, FrameOptions const& requested) {
         auto const& selection_camera = mesh_window_ ? mesh_window_->camera : camera;
         auto        meshes = mesh_cache_.select(
             *lod_source_, selection_camera, targets_.display_width_, targets_.display_height_, detail, mesh_selection_.choices,
-            (interactive_world_ || detail.gpu_geometry) ? MeshLodWindow::turn_radians : 0.F, interactive_world_);
+            (interactive_world_ || detail.gpu_geometry) ? MeshLodWindow::turn_radians : 0.F, interactive_world_, lod_ray_queries_);
         auto const selection_end = diagnostics::now();
         auto&      timings = meshes.status.paging.preparation;
         timings.select_ms = diagnostics::milliseconds(selection_begin, selection_end);
@@ -1354,7 +1354,7 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
     frame.ambient_controls = {options.ao_radius, options.ao_intensity, 0.0F, 0.0F};
     frame.previous_view_projection = history_.previous_view();
     plan.previous_surface_available = plan.has_camera_depth() && previous_surface_valid_;
-    if (options.depth_prediction != DepthPrediction::Off) {
+    if (options.depth_prediction != DepthPrediction::Off && options.depth_prediction != DepthPrediction::OrderedPrefix) {
         // Both depth passes and their consumer share the ordered graphics
         // queue. Diagnostics can lag several submissions behind the pyramid.
         if (!plan.previous_surface_available || !last_plan_.executes(Stage::DepthPyramid) ||
@@ -1502,11 +1502,12 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
     camera_culling_ = begin_stage(Stage::Culling);
     bool const  predict = options.depth_prediction != DepthPrediction::Off;
     auto* const identity = options.visibility_buffer() ? pipelines_.identity_draws_.Get() : nullptr;
+    bool const  history_prediction = predict && options.depth_prediction != DepthPrediction::OrderedPrefix;
     if (camera_culling_) {
         // The current frustum owns eligibility. Project this publication's
         // bounds through the matrix that produced the previous depth.
-        scene_.cull(list, frame.view_projection, options, predict ? &depth_pyramid_ : nullptr, identity,
-                    predict ? &previous_surface_view_ : nullptr);
+        scene_.cull(list, frame.view_projection, options, history_prediction ? &depth_pyramid_ : nullptr, identity,
+                    history_prediction ? &previous_surface_view_ : nullptr);
         if (copies)
             (*copies)[0] = {Stage::Culling, scene_.copy_submission_counts(list, false)};
     }
@@ -1534,9 +1535,9 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
         depth_pyramid_.record(list, *targets_.view_depth_.Get());
     }
     if (begin_stage(Stage::OcclusionCulling)) {
-        // All rows, including rejected predictions, are retested against
-        // current depth. Rebuild the winners in original order so equal
-        // depths, alpha holes and primitive identity match unculled draws.
+        // Retest against current depth. History prediction can reject rows
+        // anywhere, so its recovery must replay winners in order. A strict
+        // prefix already has the right tie order and only needs the suffix.
         scene_.cull(list, frame.view_projection, options, &depth_pyramid_, predict ? identity : nullptr);
         if (copies)
             (*copies)[2] = {Stage::OcclusionCulling, scene_.copy_submission_counts(list, false)};
@@ -1545,7 +1546,7 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
         if (predict) {
             Device::transition(list, *targets_.view_depth_.Get(), sampled_depth, D3D12_RESOURCE_STATE_DEPTH_WRITE);
             GeometryQueryScope query(geometry.get(), list, Stage::OcclusionCulling, [] { return "Recovered depth"; });
-            draw_camera_depth(list, plan);
+            draw_camera_depth(list, plan, true);
             // The provisional pyramid remains a conservative subset for the
             // next prediction. Only the recovered depth reaches shading.
         }
@@ -1928,7 +1929,9 @@ void Renderer::finish_surface_frame(XMFLOAT4X4 const& view_projection) {
     previous_surface_valid_ = true;
 }
 
-void Renderer::draw_camera_depth(ID3D12GraphicsCommandList& list, FramePlan const& plan) {
+void Renderer::draw_camera_depth(ID3D12GraphicsCommandList& list, FramePlan const& plan, bool recovery) {
+    bool const ordered = plan.effective.depth_prediction == DepthPrediction::OrderedPrefix;
+    bool const preserve = ordered && recovery;
     viewport(list, targets_.width_, targets_.height_);
     auto const depth = dsvs_.cpu(1U);
     auto const visibility = rtvs_.cpu(visibility_buffer_rtv);
@@ -1936,10 +1939,12 @@ void Renderer::draw_camera_depth(ID3D12GraphicsCommandList& list, FramePlan cons
     if (identity) {
         Device::transition(list, *targets_.visibility_buffer_.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
                            D3D12_RESOURCE_STATE_RENDER_TARGET);
-        list.ClearRenderTargetView(visibility, empty_background.data(), 0U, nullptr);
+        if (!preserve)
+            list.ClearRenderTargetView(visibility, empty_background.data(), 0U, nullptr);
     }
     list.OMSetRenderTargets(identity ? 1U : 0U, identity ? &visibility : nullptr, FALSE, &depth);
-    list.ClearDepthStencilView(depth, D3D12_CLEAR_FLAG_DEPTH, 1.0F, 0U, 0U, nullptr);
+    if (!preserve)
+        list.ClearDepthStencilView(depth, D3D12_CLEAR_FLAG_DEPTH, 1.0F, 0U, 0U, nullptr);
     list.SetGraphicsRootShaderResourceView(surface_instances_root, surface_instances_address_);
     list.SetPipelineState(identity ? pipelines_.visibility_identity_pipeline_.Get() : pipelines_.visibility_depth_pipeline_.Get());
     if (identity) {
@@ -1949,7 +1954,10 @@ void Renderer::draw_camera_depth(ID3D12GraphicsCommandList& list, FramePlan cons
         list.SetGraphicsRoot32BitConstant(primitive_base_root, 0U, 0U);
         {
             auto const detail = gpu_detail(list, "Depth and triangle ID geometry");
-            scene_.draw(list, camera_culling_, plan.integrates_paths());
+            if (ordered)
+                scene_.draw_ordered_depth(list, recovery);
+            else
+                scene_.draw(list, camera_culling_, plan.integrates_paths());
         }
     } else {
         {

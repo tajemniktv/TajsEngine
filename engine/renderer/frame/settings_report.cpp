@@ -324,7 +324,7 @@ Json frame_settings(FrameOptions const& frame, FramePlan const* resolved) {
     std::wstring_view const output = outputs.at(index(frame.output)).file_stem;
     // Camera clipping and particle extraction are consumed before frame
     // planning. They stay in the authored record and the evaluated camera/scene.
-    static constexpr std::array prediction_names{"off", "enabled", "measure"};
+    static constexpr std::array prediction_names{"off", "enabled", "measure", "ordered_prefix"};
     static constexpr std::array light_trials{"none", "receiver_clusters", "uniform_all_hits", "world_all_hits"};
     Json                        settings{
         {"output", std::string(output.begin(), output.end())},

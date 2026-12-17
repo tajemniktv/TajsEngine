@@ -633,6 +633,36 @@ void MeshPageCache::select(scene::RenderWorldSnapshot const& world, scene::Camer
         entry.selected[request.page] = selected;
         payload += page.bytes(selected);
     }
+    // A funded GPU subtree already contains its coarse cut. Keep it
+    // resident on turns away from detail when no fresh allocation is
+    // needed. Never let speculative retention compete with admission,
+    // a reduced budget, a changed source or an under-pressure device.
+    if (interactive && resources && options.gpu_geometry && !complete && payload < budget && stats.fallback == MeshPageFallback::None &&
+        !stats.pending_sources &&
+        std::ranges::all_of(
+            order, [](auto* entry) { return entry->published && entry->clusters; }) &&
+        std::ranges::all_of(requests, [](auto const& request) { return request.entry->resident[request.page] == request.desired; })) {
+        auto&      device = resources->device();
+        auto const memory = device.video_memory_budget();
+        if (memory && memory->budget_bytes > memory->usage_bytes && memory->budget_bytes - memory->usage_bytes >= backing_limit &&
+            device.optional_resources_enabled()) {
+            for (auto* entry : order) {
+                for (std::size_t i = 0; i < entry->resident.size(); ++i) {
+                    if (entry->resident[i] != 0 || !entry->selected[i])
+                        continue;
+                    auto const bytes = entry->hierarchy.pages[i].bytes(0);
+                    if (bytes > budget - payload)
+                        continue;
+                    entry->selected[i] = 0;
+                    payload += bytes;
+                    ++stats.retained;
+                    requests.push_back({entry, i, 0, 0., false});
+                    ++stats.requested;
+                    stats.requested_bytes += bytes;
+                }
+            }
+        }
+    }
     if (resources && !order.empty()) {
         std::size_t alive = resources->device().gpu_memory_snapshot().subsystem(page_group).allocated_bytes;
         std::size_t growth = 0;

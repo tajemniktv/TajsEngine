@@ -338,6 +338,17 @@ struct FramePublication {
     bool     defer_rays = false;
     bool     terrain_cell_proxies = false;
     unsigned mip_upload_kib = 0;
+
+    // Consumers of an immutable publication, including cached products.
+    // Camera rejection never removes a caster or a probe's offscreen input.
+    std::array<bool, static_cast<unsigned>(Stage::Count)> ray_readers{};
+    bool                                                  directional_casters = false, local_casters = false;
+    [[nodiscard]] bool requires_rays(Stage stage) const { return ray_readers.at(static_cast<unsigned>(stage)); }
+    [[nodiscard]] bool permits_camera_cut() const {
+        // Ray instance roots still index the published mesh rows. The
+        // camera cannot select a different cut until those IDs decouple.
+        return !ray_scene;
+    }
 };
 [[nodiscard]] FramePublication frame_publication(FrameOptions const& request, bool has_back_transmission = true,
                                                  bool has_shadow_lights = true);

@@ -111,6 +111,136 @@ double median(Series values) {
     return values[samples / 2];
 }
 
+// Bake the actual mesh's orthographic coverage, then share a single cutout
+// across placements. No view-dependent shading is stored in the bake.
+TEST(RendererGeometryComparisonGpu, FoliageImpostorQualification) {
+    graphics::Device device(test::validation());
+    if (!device.timestamp_frequency() || !graphics::graphics_diagnostics_options().gpu_timestamps)
+        GTEST_SKIP() << "Direct queue timestamps are required.";
+    auto leaves = std::make_shared<assets::MeshAsset>();
+    leaves->min = {-1, -1, -.4F};
+    leaves->max = {1, 1, .4F};
+    constexpr unsigned leaf_count = 192;
+    for (unsigned leaf = 0; leaf < leaf_count; ++leaf) {
+        float const a = 2.399963F * float(leaf);
+        float const r = .77F * std::sqrt((float(leaf) + .5F) / float(leaf_count));
+        float const x = r * std::cos(a), y = r * std::sin(a), z = .34F * std::sin(7.F * a);
+        float const c = std::cos(a * 3), s = std::sin(a * 3);
+        auto const  first = static_cast<unsigned>(leaves->vertices.size());
+        for (unsigned i = 0; i < 8; ++i) {
+            float const u = .15F * std::cos(float(i) * .78539816F), v = .053F * std::sin(float(i) * .78539816F);
+            leaves->vertices.push_back(
+                {.position = {x + c * u - s * v, y + s * u + c * v, z}, .normal = {0, 0, -1}, .uv = {0, 0}, .tangent = {1, 0, 0, -1}});
+            if (i >= 2)
+                leaves->indices.insert(leaves->indices.end(), {first, first + i, first + i - 1});
+        }
+    }
+    renderer::FrameOptions options{.technique = renderer::Technique::Off, .ambient_occlusion = false};
+    options.opaque_shading = scene::OpaqueShading::VisibilityBuffer;
+    options.gpu_occlusion_culling = false;
+    auto plant = test::section(27);
+    plant.mesh = leaves;
+    plant.material.double_sided = true;
+    plant.material.base_color = {.06F, .58F, .08F};
+    auto               mask = std::make_shared<assets::ImageAsset>();
+    constexpr unsigned side = 256;
+    {
+        renderer::Renderer bake(device, test::shader_assets());
+        bake.resize(side, side);
+        auto world = test::world();
+        world.sections = {plant};
+        world.camera.position = {0, 0, -3};
+        world.camera.projection_kind = scene::CameraProjection::Orthographic;
+        world.camera.orthographic_width_m = world.camera.orthographic_height_m = 2;
+        test::publish(bake, world, false);
+        bake.draw(world.camera, options);
+        auto const ids = bake.capture_surface_ids();
+        auto const covered = std::ranges::count(ids.pixels, plant.id);
+        ASSERT_GT(covered, side * side / 10);
+        ASSERT_LT(covered, side * side * 9 / 10);
+        mask->encoded.resize(18);
+        mask->encoded[2] = 2;
+        mask->encoded[13] = mask->encoded[15] = 1;
+        mask->encoded[16] = 32;
+        mask->encoded[17] = 0x28;
+        for (auto id : ids.pixels)
+            mask->encoded.insert(mask->encoded.end(), {255, 255, 255, static_cast<std::uint8_t>(id == plant.id ? 255 : 0)});
+    }
+    auto card = std::make_shared<assets::MeshAsset>();
+    card->min = {-1, -1, 0};
+    card->max = {1, 1, 0};
+    card->texcoord_mask = 1;
+    for (unsigned i = 0; i < 4; ++i) {
+        float const u = float(i % 2), v = float(i / 2);
+        card->vertices.push_back({.position = {2 * u - 1, 1 - 2 * v, 0}, .normal = {0, 0, -1}, .uv = {u, v}, .tangent = {1, 0, 0, -1}});
+    }
+    card->indices = {0, 1, 2, 2, 1, 3};
+    auto impostor = plant;
+    impostor.mesh = card;
+    impostor.material.base_color_texture.image = mask;
+    impostor.material.alpha_cutoff = .5F;
+    auto exact_world = test::world(), card_world = exact_world;
+    for (unsigned i = 0; i < 117; ++i) {
+        plant.id = impostor.id = 100U + i;
+        test::set_translation(plant, {2.1F * (float(i % 13) - 6), 2.1F * (float(i / 13) - 4), 0});
+        impostor.transform = plant.transform;
+        exact_world.sections.push_back(plant);
+        card_world.sections.push_back(impostor);
+    }
+    renderer::Renderer exact(device, test::shader_assets()), proxy(device, test::shader_assets());
+    exact.resize(width, height);
+    proxy.resize(width, height);
+    test::publish(exact, exact_world, false);
+    test::publish(proxy, card_world, false);
+    struct Pose {
+        float distance, yaw;
+    };
+    for (auto const pose : {Pose{5, 0}, Pose{24, 0}, Pose{24, .55F}}) {
+        auto camera = exact_world.camera;
+        camera.position = {-pose.distance * std::sin(pose.yaw), 0, -pose.distance * std::cos(pose.yaw)};
+        camera.yaw = pose.yaw;
+        std::array<Series, 2> timings{};
+        constexpr unsigned    warmup = 5;
+        for (unsigned pair = 0; pair < warmup + samples; ++pair) {
+            for (unsigned order = 0; order < 2; ++order) {
+                auto const variant = (pair + order) % 2;
+                auto&      view = variant ? proxy : exact;
+                view.draw(camera, options);
+                auto frame = view.latest_completed_frame();
+                ASSERT_TRUE(frame && frame->frame_id == view.last_recorded_frame_id() && frame->scene_gpu_ms());
+                ASSERT_TRUE(frame->plan.effective.visibility_buffer());
+                if (pair >= warmup)
+                    timings[variant][pair - warmup] = *frame->scene_gpu_ms();
+            }
+        }
+        auto const reference = exact.capture_linear(), actual = proxy.capture_linear();
+        auto const original = exact.capture_surface_ids(), replacement = proxy.capture_surface_ids();
+        unsigned   mismatch = 0, covered = 0, proxy_covered = 0;
+        double     energy = 0, error = 0;
+        for (std::size_t i = 0; i < original.pixels.size(); ++i) {
+            auto       plant_id = [](auto id) { return id >= 100 && id < 217; };
+            bool const a = plant_id(original.pixels[i]), b = plant_id(replacement.pixels[i]);
+            covered += a;
+            proxy_covered += b;
+            mismatch += a != b;
+            if (!a && !b)
+                continue;
+            for (unsigned channel = 0; channel < 3; ++channel) {
+                double const ref = reference.pixels[4 * i + channel], delta = actual.pixels[4 * i + channel] - ref;
+                energy += ref * ref;
+                error += delta * delta;
+            }
+        }
+        ASSERT_GT(covered, 0U);
+        ASSERT_GT(proxy_covered, 0U);
+        ASSERT_GT(energy, 0.);
+        ASSERT_TRUE(std::isfinite(error));
+        std::cout << "Foliage distance=" << pose.distance << " yaw=" << pose.yaw << " exact_median_ms=" << median(timings[0])
+                  << " card_median_ms=" << median(timings[1]) << " covered_px=" << covered << " card_px=" << proxy_covered
+                  << " coverage_xor_px=" << mismatch << " relative_rgb_rmse=" << std::sqrt(error / energy) << '\n';
+    }
+}
+
 TEST(RendererGeometryComparisonGpu, ScalarAndWaveFrustumMasks) {
     graphics::Device device(test::validation());
     if (!device.capabilities().wave_operations || !device.timestamp_frequency() ||

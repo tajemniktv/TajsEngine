@@ -24,6 +24,24 @@ std::size_t RenderTextureKeyHash::operator()(RenderTextureKey const& key) const 
            (static_cast<std::size_t>(key.compression) << 2) ^ (key.mipmaps ? 1U : 0U);
 }
 
+std::shared_ptr<RayBlas const> RenderResources::find_rigid_blas(assets::MeshAsset const& source, scene::RayBuildMethod method) const {
+    auto const it = rigid_sources_.find(&source);
+    if (it == rigid_sources_.end() || it->second.source.expired())
+        return {};
+    return it->second.builds.at(static_cast<size_t>(method)).lock();
+}
+
+void RenderResources::remember_rigid_blas(std::shared_ptr<assets::MeshAsset const> const& source,
+                                          std::shared_ptr<RayBlas const> const& blas, bool detail) {
+    if (!blas || source->deformation_active || blas->refit_count())
+        return;
+    auto& entry = rigid_sources_[source.get()];
+    if (entry.source.expired())
+        entry = RigidSource{.source = source, .builds = {}};
+    entry.detail |= detail;
+    entry.builds.at(static_cast<size_t>(blas->build_method())) = blas;
+}
+
 std::shared_ptr<RenderMesh> RenderResources::find_mesh(assets::MeshAsset const& source) const {
     auto const found = meshes_.find(&source);
     return found == meshes_.end() ? nullptr : found->second.lock();
@@ -99,6 +117,58 @@ RayBuildQueue& RenderResources::ray_build_queue() {
     return *ray_build_queue_;
 }
 
+// Keep recently displaced rigid LODs in the same immutable atlas. Only
+// current placements enter the TLAS. Revisit a cut by rebinding roots.
+void RenderResources::retain_rigid_detail(RayAtlasInput& input, PackedRayGeometry const& prior, scene::RayBuildMethod method,
+                                          bool paged) const {
+    if (!device_.optional_resources_enabled())
+        return;
+    size_t active = 0, shared = 0;
+    for (auto const& mesh : input.meshes) {
+        active += mesh->triangles().size_bytes();
+        if (prior.contains(*mesh))
+            ++shared;
+    }
+    if (!shared)
+        return;
+    // Leave single equal-sized edits to the range patch path.
+    if (prior.meshes().size() == input.meshes.size() && shared + 1 == input.meshes.size()) {
+        auto const& old = *std::ranges::find_if(prior.meshes(), [&](auto const& m) { return !input.included.contains(m.get()); });
+        auto const& incoming = *std::ranges::find_if(input.meshes, [&](auto const& m) { return !prior.contains(*m); });
+        if (old->triangles().size() == incoming->triangles().size())
+            return;
+    }
+    // Budget the incoming payload plus node and transient build headroom.
+    auto const budget = device_.video_memory_budget();
+    if (!budget || budget->budget_bytes <= budget->usage_bytes)
+        return;
+    auto const available = budget->budget_bytes - budget->usage_bytes;
+    size_t     spare = std::min<size_t>(16U * 1024U * 1024U, active / 2);
+    if (!spare || available < 3 * (active + spare) || device_.optional_growth_limit() < spare)
+        return;
+    std::unordered_set<RayBlas const*> live;
+    bool                               detail = paged;
+    for (auto const& [key, entry] : rigid_sources_) {
+        if (entry.source.expired())
+            continue;
+        if (auto mesh = entry.builds.at(static_cast<size_t>(method)).lock()) {
+            live.insert(mesh.get());
+            detail |= entry.detail && (input.included.contains(mesh.get()) || prior.contains(*mesh));
+        }
+    }
+    if (!detail)
+        return;
+    for (auto const& mesh : prior.meshes()) {
+        if (!live.contains(mesh.get()) || input.included.contains(mesh.get()))
+            continue;
+        auto const bytes = mesh->triangles().size_bytes();
+        if (bytes > spare)
+            continue;
+        input.include(mesh);
+        spare -= bytes;
+    }
+}
+
 RayGeometryBinding RenderResources::ray_geometry(std::span<RayInstanceInput const> const      placements,
                                                  std::shared_ptr<RayBuildQueue::AtlasTicket>& ticket, RayAtlasRequest const& request) {
     auto const& [kind, settings, shaders, previous, defer, range_updates] = request;
@@ -125,7 +195,8 @@ RayGeometryBinding RenderResources::ray_geometry(std::span<RayInstanceInput cons
     auto       capacity = [](RenderRayGeometry const& bound) {
         return bound.atlas->triangles().size_bytes() + bound.node_count * sizeof(RayBvhNode);
     };
-    auto slack = [&](PackedRayGeometry const& atlas) {
+    constexpr size_t spare_limit = 16U * 1024U * 1024U;
+    auto             slack = [&](PackedRayGeometry const& atlas) {
         if (atlas.meshes().size() == 1U)
             return std::size_t{};
         std::unordered_set<RayBlas const*> used;
@@ -142,7 +213,7 @@ RayGeometryBinding RenderResources::ray_geometry(std::span<RayInstanceInput cons
             (resident->gpu_built || resident->compressed) == (gpu_requested && gpu_bvh_supported(*resident->atlas)) &&
             std::ranges::all_of(placements, [&](auto const& input) { return !needed(input) || resident->atlas->contains(*input.blas); })) {
             auto const unused = slack(*resident->atlas);
-            if ((paged && unused != 0U) ||
+            if ((paged && unused && (!rigid || unused > spare_limit || unused > resident->atlas->triangles().size_bytes() / 3U)) ||
                 (partitioned && rigid && resident->rigid && unused > resident->atlas->triangles().size_bytes() / 2U)) {
                 reason = RayAtlasReason::Fragmentation;
                 continue;
@@ -215,6 +286,8 @@ RayGeometryBinding RenderResources::ray_geometry(std::span<RayInstanceInput cons
                 input.include(row.blas);
             }
         }
+        if (!defer && reason == RayAtlasReason::None && compatible && rigid)
+            retain_rigid_detail(input, *previous->atlas, settings.build, paged);
         // Unpaged CPU atlases can serve overlapping views. A page cache
         // pins coarse meshes independently of the current ray representation.
         if (!deformed && !gpu_requested && !paged) {
@@ -447,6 +520,9 @@ RenderResources::visibility_geometry(ID3D12GraphicsCommandList&                 
 void RenderResources::prune() {
     auto const expired = [](auto const& item) { return item.second.expired(); };
     std::erase_if(meshes_, expired);
+    std::erase_if(rigid_sources_, [](auto const& item) {
+        return item.second.source.expired() || std::ranges::all_of(item.second.builds, [](auto const& weak) { return weak.expired(); });
+    });
     std::erase_if(textures_, expired);
     std::erase_if(streams_, expired);
     std::erase_if(environments_, expired);

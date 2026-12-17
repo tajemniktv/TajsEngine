@@ -1040,6 +1040,22 @@ TEST(RendererFramePlan, PackedCommandsKeepSourceOrderAndPrimitiveDomains) {
     EXPECT_THROW(static_cast<void>(layout.counts(data, false)), std::runtime_error);
 }
 
+TEST(RendererFramePlan, SpatialParentsEncloseInstanceMajorRanges) {
+    std::vector<CullingBatch>  batches{{.first = 0, .count = 128, .index_count = 6, .command_count = 2}};
+    auto                       layout = IndirectDrawLayout::prepare(batches, {{0, 128, 3, 0, 0}, {128, 128, 3, 0, 3}}, 256, 128);
+    std::vector<CullingBounds> boxes(256);
+    for (unsigned i = 0; i < 256; ++i) {
+        auto x = static_cast<float>(i);
+        boxes[i] = {{x, -x, 0}, {x + 1, 0, 1}, i % 2};
+    }
+    layout.append_parents(boxes);
+    ASSERT_EQ(boxes.size(), 257U);
+    EXPECT_EQ(layout.blocks.front().parent_bounds, 256U);
+    EXPECT_EQ(boxes.back().min.y, -255.F);
+    EXPECT_EQ(boxes.back().max.x, 256.F);
+    EXPECT_EQ(layout.row_count(), 256U);
+}
+
 TEST(RendererFramePlan, PackedCommandsSplitAtCapacityAndPreserveLocalClusterBases) {
     constexpr unsigned          size = IndirectDrawLayout::block_rows + 2U;
     std::vector<CullingBatch>   batches;
@@ -1095,6 +1111,35 @@ TEST(RendererFramePlan, MergedIndirectDrawsReportVisibleBounds) {
     EXPECT_THROW(static_cast<void>(layout.counts(data, true, rows)), std::invalid_argument);
 }
 
+TEST(RendererFramePlan, IndependentGeometryDemand) {
+    FrameOptions frame;
+    frame.technique = Technique::Hard;
+    frame.ambient_occlusion = false;
+    frame.diffuse_indirect = tajs::scene::DiffuseIndirect::Off;
+    frame.mesh_page_budget_kib = 4096;
+    frame.opaque_shading = tajs::scene::OpaqueShading::VisibilityBuffer;
+    frame.gpu_geometry = frame.mesh_cluster_culling = frame.gpu_frustum_culling = true;
+    auto mapped = frame_publication(frame);
+    EXPECT_TRUE(mapped.directional_casters);
+    EXPECT_TRUE(mapped.permits_camera_cut());
+    EXPECT_FALSE(mapped.requires_rays(Stage::Probes));
+    frame.diffuse_indirect = tajs::scene::DiffuseIndirect::Probes;
+    auto probes = frame_publication(frame);
+    EXPECT_TRUE(probes.directional_casters);
+    EXPECT_TRUE(probes.requires_rays(Stage::Probes));
+    EXPECT_FALSE(probes.permits_camera_cut());
+    EXPECT_FALSE(probes.requires_rays(Stage::Reference));
+    frame.technique = Technique::Off;
+    auto unshadowed = frame_publication(frame);
+    EXPECT_FALSE(unshadowed.directional_casters);
+    EXPECT_FALSE(unshadowed.local_casters);
+    EXPECT_TRUE(unshadowed.requires_rays(Stage::Probes));
+    frame.output = Output::PathReference;
+    auto reference = frame_publication(frame);
+    EXPECT_TRUE(reference.requires_rays(Stage::Reference));
+    EXPECT_FALSE(reference.requires_rays(Stage::Probes));
+}
+
 TEST(RendererFramePlan, GeometryHierarchyRequiresPagedRasterVisibility) {
     FrameOptions options;
     options.gpu_geometry = options.mesh_cluster_culling = options.gpu_frustum_culling = true;
@@ -1108,6 +1153,7 @@ TEST(RendererFramePlan, GeometryHierarchyRequiresPagedRasterVisibility) {
     auto const oversized = make_frame_plan(options, world);
     EXPECT_TRUE(oversized.requested.visibility_buffer());
     EXPECT_FALSE(oversized.effective.visibility_buffer());
+    EXPECT_FALSE(oversized.effective.gpu_geometry);
     EXPECT_EQ(oversized.opaque_shading.fallback, FrameFallback::VisibilityAddressLimit);
     EXPECT_EQ(oversized.opaque_shading.effective, Provider::ForwardSurfaces);
     EXPECT_TRUE(oversized.available());

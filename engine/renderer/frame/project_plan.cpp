@@ -74,8 +74,16 @@ std::string ProjectRenderPlan::inactive_reason(std::string_view key) const {
             break;
         case Group::Geometry:
             if (key == "gpu_geometry") {
-                if (rays || path)
-                    return "Requires a raster view without software ray consumers.";
+                if (publication.requires_rays(Stage::Reference) || path)
+                    return "Path transport requires stable geometry for secondary rays.";
+                if (publication.requires_rays(Stage::Probes))
+                    return "Probes need offscreen geometry. Their ray atlas still shares the camera mesh rows.";
+                if (publication.requires_rays(Stage::Reflections))
+                    return "Software reflections require a stable ray atlas across camera detail changes.";
+                if (publication.requires_rays(Stage::Occlusion))
+                    return "Ray-traced ambient occlusion requires matching receiver and ray geometry.";
+                if (!publication.permits_camera_cut())
+                    return "Software ray visibility requires matching raster and ray geometry.";
                 if (!s.mesh_paging_enabled || !s.mesh_cluster_culling || !s.gpu_frustum_culling || !final.effective.visibility_buffer())
                     return "Enable mesh paging, cluster and frustum culling, and visibility-buffer shading.";
             }

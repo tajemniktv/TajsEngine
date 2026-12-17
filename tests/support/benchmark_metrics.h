@@ -17,6 +17,8 @@ namespace tajs::test::benchmark {
 [[nodiscard]] nlohmann::json metrics(renderer::Renderer& view, bool diagnostic);
 
 class DiagnosticPrimitives : private graphics::PipelineStatistics {
+    using PipelineStatistics = graphics::PipelineStatistics;
+
 public:
     using PipelineStatistics::PipelineStatistics;
     using PipelineStatistics::begin;

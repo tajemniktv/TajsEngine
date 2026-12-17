@@ -1222,6 +1222,19 @@ one immutable GPU allocation and retire together.
 Unfunded sources stay exact. Camera motion can reuse this
 publication across positions while projection or source edits invalidate it.
 
+Interactive unpaged ray views select static mesh levels using distance to
+the world bounds and the projection's diagonal field of view. This covers
+any rotation at the current eye position plus the translation allowance.
+Offscreen placements stay available for secondary rays. Distance changes
+can still change the selected level and require new atlas membership.
+
+Interactive CPU paging can keep exact source streams when the aligned
+vertex and index buffers of all unique eligible meshes fit the page
+budget and device admission succeeds. This avoids changing ray geometry
+on camera turns. GPU detail can retain already backed subtrees after
+current demand is satisfied, subject to the page budget and device headroom.
+Source changes and current demand take priority over retention.
+
 Interactive mesh selection covers bounded camera rotation and translation.
 GPU detail uses the same limits in all hosts. Bounds
 include both the farthest corner's angular displacement and the camera's
@@ -1325,7 +1338,22 @@ order. Only the recovered depth and primitive identities reach shading.
 A cut, resize or missing completed view uses the current-frame path.
 The extra draw can cost more than it saves on sparse scenes.
 
+Large ordered batches with host bounds can reject a whole range against
+the frustum before testing individual bounds. This preserves primitive
+order and leaves depth rejection to the individual tests. The ordered
+prefix experiment draws a contiguous prefix once, builds current depth,
+then draws only surviving suffix batches against that depth. Strict depth
+ties keep their original winner. Hardware occlusion queries count passing
+samples in diagnostic runs and never gate production draws.
+
 ### Software ray geometry
+
+The ray cache indexes rigid geometry by immutable source and builder
+using weak references. A compatible atlas can keep previously used
+detail up to half the active triangle bytes, capped at 16 MiB and
+subject to memory headroom. Retained triangles have no live placement
+until requested again. A new source or incompatible layout may still
+require an atlas rebuild.
 
 TajsBVH builds one mesh hierarchy (BLAS) per immutable source and builder.
 The top-level hierarchy (TLAS) indexes placements. Either builder can use a

@@ -332,10 +332,10 @@ void write_frame(std::ostream& out, const FrameReport& report) {
         out << "], \"geometry_intervals\": [";
         for (auto const& interval : sample->geometry_intervals) {
             out << std::format(
-                "{}{{\"stage\":\"{}\",\"label\":{},\"primitives\":{},\"vertex_invocations\":{},\"clip_input\":{},\"clip_output\":{},\"pixel_invocations\":{}}}",
+                "{}{{\"stage\":\"{}\",\"label\":{},\"primitives\":{},\"vertex_invocations\":{},\"clip_input\":{},\"clip_output\":{},\"pixel_invocations\":{},\"passing_samples\":{}}}",
                 &interval == &sample->geometry_intervals.front() ? "" : ",", renderer::stages[static_cast<unsigned>(interval.stage)].key,
                 json_string(interval.label), interval.primitives, interval.vertex_invocations, interval.clip_input, interval.clip_output,
-                interval.pixel_invocations);
+                interval.pixel_invocations, interval.passing_samples);
         }
         out << "], \"geometry_submissions\": {";
         bool comma = false;

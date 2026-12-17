@@ -333,6 +333,15 @@ Pass `--scale-scene` for the optional culling comparison. Use
 For performance comparisons use the same Release binary configuration, adapter,
 inputs and warmups, with graphics validation disabled.
 
+### Geometry experiments
+
+Use the native test filter with `PreviousDepthCompleteFrameCost`,
+`OcclusionQueryCostAndCoverage` or `FoliageImpostorQualification`.
+Compare whole GPU frames with and without query instrumentation.
+Passing samples include overdraw. For foliage, check coverage disagreement
+and linear color error at every angle before interpreting speedups.
+The card fixture is a synthetic control and does not change imported assets.
+
 ### Profiling shader workloads
 
 Run `python tools/tajs.py benchmark render --profile-shaders` for controlled

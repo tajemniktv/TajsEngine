@@ -131,6 +131,11 @@ public:
 
     [[nodiscard]] graphics::Device& device() const { return device_; }
     [[nodiscard]] FramePipelineWorker* pipeline_worker() const { return pipeline_worker_.get(); }
+    // The source and its BLAS are owned by the LOD cache and live ray
+    // atlases respectively. Never pin raster buffers just to reuse a BLAS.
+    [[nodiscard]] std::shared_ptr<RayBlas const> find_rigid_blas(assets::MeshAsset const& source, scene::RayBuildMethod method) const;
+    void remember_rigid_blas(std::shared_ptr<assets::MeshAsset const> const& source, std::shared_ptr<RayBlas const> const& blas,
+                             bool detail);
     [[nodiscard]] std::shared_ptr<RenderMesh> find_mesh(assets::MeshAsset const& source) const;
     [[nodiscard]] std::shared_ptr<RenderMesh> remember_mesh(std::shared_ptr<assets::MeshAsset const> source,
                                                             Microsoft::WRL::ComPtr<ID3D12Resource>   vertices,
@@ -169,8 +174,15 @@ private:
     std::map<std::pair<std::filesystem::path, unsigned>, FramePipelineCache>  frame_pipelines_;
     std::map<std::filesystem::path, std::shared_ptr<GpuBvhBuilder>>           gpu_bvh_builders_;
 
-    graphics::Device&                                                                              device_;
-    std::shared_ptr<FramePipelineWorker>                                                           pipeline_worker_;
+    graphics::Device&                    device_;
+    std::shared_ptr<FramePipelineWorker> pipeline_worker_;
+    void retain_rigid_detail(RayAtlasInput& input, PackedRayGeometry const& prior, scene::RayBuildMethod method, bool paged) const;
+    struct RigidSource {
+        std::weak_ptr<assets::MeshAsset const>                                  source;
+        std::array<std::weak_ptr<RayBlas const>, scene::ray_build_names.size()> builds;
+        bool                                                                    detail = false;
+    };
+    std::unordered_map<assets::MeshAsset const*, RigidSource>                                      rigid_sources_;
     std::unordered_map<assets::MeshAsset const*, std::weak_ptr<RenderMesh>>                        meshes_;
     std::unordered_map<RenderTextureKey, std::weak_ptr<RenderTexture const>, RenderTextureKeyHash> textures_;
     std::unordered_map<RenderTextureKey, std::weak_ptr<MaterialMipStream>, RenderTextureKeyHash>   streams_;

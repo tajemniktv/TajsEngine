@@ -740,6 +740,49 @@ TEST(RendererVisibilityPipelineGpu, PreviousDepthRecoversNewCoverage) {
     }
 }
 
+TEST(RendererVisibilityPipelineGpu, OrderedPrefixRetainsEqualDepthAndMaskedCoverage) {
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    auto             resources = std::make_shared<RenderResources>(device);
+    Renderer         direct(device, test::shader_assets(), resources);
+    Renderer         ordered(device, test::shader_assets(), resources);
+    auto             world = test::world();
+    world.camera.position = {0, 0, -6};
+    auto front = test::section(foreground_id);
+    front.mesh = sloped_sheet();
+    front.material.double_sided = true;
+    front.material.base_color_texture.image = texture(false, true);
+    front.material.alpha_cutoff = .5F;
+    auto back = test::section(hidden_id);
+    back.mesh = sloped_sheet();
+    back.material.double_sided = true;
+    world.sections = {front, back};
+    for (auto* view : {&direct, &ordered}) {
+        view->resize(width, height);
+        test::publish(*view, world, false);
+    }
+    FrameOptions frame{.technique = Technique::Hard, .ambient_occlusion = false};
+    frame.opaque_shading = scene::OpaqueShading::VisibilityBuffer;
+    frame.gpu_frustum_culling = true;
+    auto split = frame;
+    split.gpu_occlusion_culling = true;
+    split.depth_prediction = DepthPrediction::OrderedPrefix;
+    for (auto x : {0.F, .35F, -.15F}) {
+        world.camera.position.x = x;
+        direct.draw(world.camera, frame);
+        ordered.draw(world.camera, split);
+        ASSERT_EQ(ordered.frame_plan().effective.depth_prediction, DepthPrediction::OrderedPrefix);
+        auto exact = direct.capture_visibility();
+        auto actual = ordered.capture_visibility();
+        EXPECT_EQ(actual.depth, exact.depth);
+        EXPECT_EQ(actual.identities, exact.identities);
+        compare_ids(direct, ordered);
+        test::require_close_images(
+            ordered.capture_linear(), direct.capture_linear(), 3,
+            [](float a, float b) { return .0001F * std::max({1.F, std::abs(a), std::abs(b)}); }, "Ordered prefix lighting");
+    }
+}
+
 TEST(RendererVisibilityPipelineGpu, PreviousDepthCompleteFrameCost) {
     using namespace renderer;
     graphics::Device device(test::validation());
@@ -788,6 +831,10 @@ TEST(RendererVisibilityPipelineGpu, PreviousDepthCompleteFrameCost) {
     base.mesh_cluster_culling = base.gpu_frustum_culling = base.gpu_occlusion_culling = true;
     auto experiment = base;
     experiment.depth_prediction = DepthPrediction::Enabled;
+    auto ordered = experiment;
+    ordered.depth_prediction = DepthPrediction::OrderedPrefix;
+    Renderer incremental(device, test::shader_assets(), resources);
+    incremental.resize(384, 256);
     struct Scene {
         unsigned panels;
         bool     covered;
@@ -796,6 +843,7 @@ TEST(RendererVisibilityPipelineGpu, PreviousDepthCompleteFrameCost) {
         world.sections.resize(panels + 1U);
         world.camera.position.x = 0;
         test::set_translation(world.sections.front(), {covered ? 0.F : 30.F, 0, 0});
+        test::publish(incremental, world, false);
         for (auto* view : {&control, &candidate}) {
             test::publish(*view, world, false);
             // The baseline no longer builds an unused pyramid. Seed the
@@ -835,11 +883,15 @@ TEST(RendererVisibilityPipelineGpu, PreviousDepthCompleteFrameCost) {
             auto const predicted = candidate.capture_visibility();
             ASSERT_EQ(predicted.depth, exact.depth);
             ASSERT_EQ(source_ids(predicted.identities), exact.identities);
+            incremental.draw(world.camera, ordered);
+            auto const prefix = incremental.capture_visibility();
+            ASSERT_EQ(prefix.depth, exact.depth);
+            ASSERT_EQ(source_ids(prefix.identities), exact.identities);
             compare_ids(control, candidate);
         }
         control.draw(world.camera, base);
         constexpr unsigned          samples = 61;
-        std::array<double, samples> current{}, predicted{};
+        std::array<double, samples> current{}, predicted{}, prefix_ms{};
         auto const                  measure = [&](Renderer& view, FrameOptions frame) {
             view.draw(world.camera, frame);
             auto const completed = view.latest_completed_frame();
@@ -851,11 +903,13 @@ TEST(RendererVisibilityPipelineGpu, PreviousDepthCompleteFrameCost) {
         for (unsigned i = 0; i < samples; ++i) {
             world.camera.position.x = .015F * float(i % 5U);
             if (i % 2U) {
+                prefix_ms[i] = measure(incremental, ordered);
                 current[i] = measure(control, base);
                 predicted[i] = measure(candidate, experiment);
             } else {
                 predicted[i] = measure(candidate, experiment);
                 current[i] = measure(control, base);
+                prefix_ms[i] = measure(incremental, ordered);
             }
         }
         compare_ids(control, candidate);
@@ -864,6 +918,7 @@ TEST(RendererVisibilityPipelineGpu, PreviousDepthCompleteFrameCost) {
                   << " frustum=" << frustum_count << " rejected=" << frustum_count - counts.predicted << " recovered=" << counts.recovered
                   << " repeated=" << counts.repeated << " current_median_ms=" << test::percentile(current, .5)
                   << " previous_median_ms=" << test::percentile(predicted, .5) << " current_p95_ms=" << test::percentile(current, .95)
+                  << " ordered_median_ms=" << test::percentile(prefix_ms, .5) << " ordered_p95_ms=" << test::percentile(prefix_ms, .95)
                   << " previous_p95_ms=" << test::percentile(predicted, .95) << '\n';
     }
 }
