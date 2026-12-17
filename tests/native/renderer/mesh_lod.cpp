@@ -7,6 +7,7 @@
 #include "engine/renderer/geometry/render_resources.h"
 #include "engine/assets/mesh_detail.h"
 #include "engine/assets/virtual_geometry_product.h"
+#include "engine/scene/geometry_fixture.h"
 #include <fstream>
 
 #include <algorithm>
@@ -1236,6 +1237,104 @@ TEST(RendererMeshLodGpu, ExactInteractiveForestUsesStableSourceStreams) {
     EXPECT_TRUE(bounded.choices.front().pages);
     EXPECT_EQ(select().choices, bounded.choices);
     device.wait_idle();
+}
+
+TEST(RendererMeshLodGpu, CrossPageCarrierReplacementPeak) {
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    Renderer         viewer(device, test::shader_assets());
+    viewer.resize(512, 256);
+    auto world = scene::geometry_fixture("geo-relief");
+    world.camera.projection_kind = scene::CameraProjection::Orthographic;
+    world.camera.orthographic_width_m = 16;
+    world.camera.orthographic_height_m = 8;
+    auto const source = world.sections.front().mesh;
+    auto const forest = assets::partition_virtual_geometry(source, assets::cook_virtual_geometry(source), 32);
+    ASSERT_EQ(forest.pages.size(), 8U);
+    ASSERT_FALSE(forest.ancestor_indices.empty());
+
+    // Reconstruct packed sizes from unique source vertices, independently of
+    // page byte estimates. Only the first page carries the upper forest.
+    auto rounded = [](std::size_t size) {
+        constexpr auto alignment = D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT;
+        return (size + alignment - 1) / alignment * alignment;
+    };
+    std::size_t pinned = 0, detail = 0, pinned_upper = 0, detail_upper = 0, detail_backing = 0;
+    for (auto const& page : forest.pages) {
+        ASSERT_EQ(page.fallback_level(), 1U);
+        auto payload = [&](std::span<unsigned const> indices, std::size_t& upper) {
+            std::set<unsigned> vertices(indices.begin(), indices.end());
+            auto const         local = vertices.size() * sizeof(assets::MeshVertex) + indices.size_bytes();
+            if (&page == &forest.pages.front()) {
+                auto const count = vertices.size();
+                vertices.insert(forest.ancestor_indices.begin(), forest.ancestor_indices.end());
+                upper = (vertices.size() - count) * sizeof(assets::MeshVertex) + forest.ancestor_indices.size() * sizeof(unsigned);
+                return local + upper;
+            }
+            return local;
+        };
+        pinned += payload(page.reductions.back().indices, pinned_upper);
+        auto const bytes = payload(std::span(forest.fine_indices).subspan(page.bounds.first_index, page.bounds.index_count), detail_upper);
+        detail += bytes;
+        detail_backing += rounded(bytes);
+    }
+    auto const committed = rounded(pinned) + detail_backing;
+    auto       memory = [&] { return device.gpu_memory_snapshot().subsystem(graphics::MemorySubsystem::MeshPages); };
+    auto       frame = geometry_fixture_options(Output::SurfaceId);
+    frame.gpu_geometry = frame.mesh_cluster_culling = frame.gpu_frustum_culling = true;
+    frame.static_mesh_lod_error_pixels = .00001F;
+    frame.mesh_page_budget_kib = 32768;
+    viewer.set_capture_world(world, {&frame, 1});
+    viewer.draw(world.camera, frame);
+    auto check_full = [&](MeshPageStatus const& pages) {
+        EXPECT_EQ(pages.resident, forest.pages.size());
+        EXPECT_EQ(pages.pinned_bytes, pinned);
+        EXPECT_EQ(pages.resident_bytes, detail);
+        EXPECT_EQ(pages.ancestor_bytes, pinned_upper + detail_upper);
+        EXPECT_EQ(pages.committed_bytes, committed);
+        EXPECT_EQ(pages.allocation_slack_bytes, committed - pinned - detail);
+    };
+    check_full(viewer.mesh_lods().paging);
+    device.wait_idle();
+    ASSERT_EQ(memory().allocated_bytes, committed);
+    test::run_with_gpu_held(device, [&] {
+        viewer.draw(world.camera, frame, FrameExecution::Queued);
+        auto const queued = device.last_submission();
+        frame.mesh_page_budget_kib = 1;
+        viewer.prepare(world.camera, frame);
+        auto const& reduced = viewer.mesh_lods().paging;
+        EXPECT_EQ(reduced.committed_bytes, rounded(pinned));
+        EXPECT_EQ(reduced.pinned_bytes, pinned);
+        EXPECT_EQ(reduced.ancestor_bytes, pinned_upper);
+        EXPECT_EQ(reduced.resident_bytes, 0U);
+        EXPECT_EQ(reduced.allocation_slack_bytes, rounded(pinned) - pinned);
+        EXPECT_EQ(memory().pending_retirement_bytes, detail_backing);
+        // Change the threshold to force fresh immutable detail commands and
+        // streams while the GPU still holds the previous allocation set.
+        frame.mesh_page_budget_kib = 32768;
+        frame.static_mesh_lod_error_pixels = .5F;
+        viewer.prepare(world.camera, frame);
+        auto const& restored = viewer.mesh_lods().paging;
+        check_full(restored);
+        EXPECT_EQ(restored.staging_bytes, detail);
+        auto const overlap = memory();
+        EXPECT_FALSE(device.submission_complete(queued));
+        // Both the old detail and the intermediate pinned draw have
+        // deferred references. The pinned buffer is also part of the new
+        // publication, so only old detail adds to the live allocation total.
+        EXPECT_EQ(overlap.pending_retirement_bytes, detail_backing + rounded(pinned));
+        EXPECT_EQ(overlap.allocated_bytes - overlap.pending_retirement_bytes, detail_backing);
+        EXPECT_EQ(overlap.allocated_bytes, committed + detail_backing);
+        EXPECT_EQ(overlap.peak_allocated_bytes, overlap.allocated_bytes);
+        EXPECT_EQ(restored.peak_bytes, overlap.peak_allocated_bytes);
+        std::cout << "carrier pinned=" << pinned << " detail=" << detail << " upper=" << restored.ancestor_bytes
+                  << " slack=" << restored.allocation_slack_bytes << " retiring=" << overlap.pending_retirement_bytes
+                  << " peak=" << overlap.peak_allocated_bytes << '\n';
+    });
+    viewer.draw(world.camera, frame);
+    device.wait_idle();
+    EXPECT_EQ(memory().pending_retirement_bytes, 0U);
+    EXPECT_EQ(memory().allocated_bytes, committed);
 }
 
 TEST(RendererMeshLodGpu, IndexedPagesRetireBehindTheQueuedFrame) {

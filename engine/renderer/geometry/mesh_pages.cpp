@@ -386,7 +386,25 @@ void MeshPageCache::publish(Entry& entry, RenderResources& resources, bool clust
         uploads.push_back(std::move(page));
     entry.published_scale = entry.projection_scale;
     stats.page_rows += count * entry.instances;
+    // Account once per source, including permanently pinned pages hidden
+    // by resident detail. Do not charge placement multiplicity or spares.
     stats.committed_bytes += committed;
+    stats.pinned_bytes += pinned_bytes;
+    std::size_t payload = pinned_bytes;
+    for (std::size_t i = 0; i < count; ++i)
+        if (next[i] != pinned[i])
+            payload += hierarchy.pages[i].bytes(next[i]->level);
+    if (payload > committed)
+        throw std::logic_error("Page payload exceeds admitted backing.");
+    stats.allocation_slack_bytes += committed - payload;
+    auto const& carrier = hierarchy.pages.front();
+    if (carrier.ancestor_indices) {
+        auto const indices = carrier.ancestor_indices * sizeof(unsigned);
+        stats.ancestor_bytes +=
+            indices + sizeof(assets::MeshVertex) * (carrier.fallback_level() ? carrier.pinned_extra_vertices : carrier.fine_extra_vertices);
+        if (next.front() != pinned.front())
+            stats.ancestor_bytes += indices + sizeof(assets::MeshVertex) * carrier.fine_extra_vertices;
+    }
     // Pinned ranges share a single backing owned by their first page.
     stats.reserved_tiles += pinned.front()->reserved_tiles;
     for (std::size_t i = 0; i < count; ++i)

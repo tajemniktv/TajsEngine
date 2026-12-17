@@ -75,19 +75,24 @@ struct GeometryRouting {
 };
 inline constexpr std::size_t page_min_triangles = 1024;
 struct MeshPageStatus {
-    MeshPreparation            preparation;
-    GeometryRouting            routing;
-    VisibilityUpload           visibility{};
-    std::size_t                pending_sources = 0;
-    std::size_t                watched_pages = 0;
-    bool                       feedback_refresh = false;
-    bool                       fully_resident = false;
-    std::size_t                pages = 0;
-    std::size_t                requested = 0;
-    std::size_t                resident = 0;
-    std::size_t                over_budget = 0;
-    std::size_t                resident_bytes = 0;
-    std::size_t                fallback_bytes = 0;
+    MeshPreparation  preparation;
+    GeometryRouting  routing;
+    VisibilityUpload visibility{};
+    std::size_t      pending_sources = 0;
+    std::size_t      watched_pages = 0;
+    bool             feedback_refresh = false;
+    bool             fully_resident = false;
+    std::size_t      pages = 0;
+    std::size_t      requested = 0;
+    std::size_t      resident = 0;
+    std::size_t      over_budget = 0;
+    std::size_t      resident_bytes = 0;
+    std::size_t      fallback_bytes = 0; // Requested fallback indices only.
+    // Bytes of the active publication. Ancestors are a subset, counted in
+    // both allocations when the first detail page and pinned page coexist.
+    std::size_t                pinned_bytes = 0;
+    std::size_t                ancestor_bytes = 0;
+    std::size_t                allocation_slack_bytes = 0;
     std::size_t                loads = 0;
     std::size_t                degraded = 0; // Partially funded, still above requested detail level.
     std::size_t                retained = 0; // Detail kept in the hysteresis band.

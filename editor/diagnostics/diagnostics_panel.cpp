@@ -954,9 +954,14 @@ void gpu_rows(Readouts& rows, DiagnosticsView const& state) {
             std::format(L"{} / {} resident · {} uploaded · {} retained", detail.resident, detail.requested, detail.uploads,
                         detail.retained));
         row(rows, L"Sparse buffer tiles", std::format(L"{} · {}", detail.reserved_tiles, bytes(detail.reserved_tiles * 65536ULL)));
-        row(rows, L"Page memory",
-            std::format(L"{} allocated · {} staged · {}", bytes(detail.committed_bytes), bytes(detail.staging_bytes),
-                        wide(renderer::mesh_page_fallback_name(detail.fallback))));
+        row(rows, L"Page payload", std::format(L"{} pinned · {} detail", bytes(detail.pinned_bytes), bytes(detail.resident_bytes)));
+        if (detail.ancestor_bytes)
+            row(rows, L"Included upper ranges", bytes(detail.ancestor_bytes));
+        row(rows, L"Page allocations",
+            std::format(L"{} active · {} alignment slack · {} spare", bytes(detail.committed_bytes), bytes(detail.allocation_slack_bytes),
+                        bytes(detail.spare_bytes)));
+        row(rows, L"Page uploads",
+            std::format(L"{} staged · {}", bytes(detail.staging_bytes), wide(renderer::mesh_page_fallback_name(detail.fallback))));
     }
     if (frame->plan.effective.visibility_buffer()) {
         auto const& upload = detail.visibility;
@@ -1140,6 +1145,8 @@ void memory(Readouts& rows, DiagnosticsView const& state) {
             auto const& stats = memory->subsystems[index];
             if (stats.allocation_count != 0U) {
                 row(rows, wide(graphics::memory_subsystem_names[index]), allocation(stats));
+                if (index == static_cast<std::size_t>(graphics::MemorySubsystem::MeshPages))
+                    row(rows, L"Mesh pages held by fences", bytes(stats.pending_retirement_bytes));
             }
         }
     } else {

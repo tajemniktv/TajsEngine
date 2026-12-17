@@ -134,12 +134,14 @@ void write_residency(std::ostream& out, FrameReport const& report) {
         "         \"mesh_residency\": {{\"error_px\": {}, \"levels\": [{}, {}, {}], "
         "\"requested\": {}, \"resident\": {}, \"retained\": {}, \"degraded\": {}, \"over_budget\": {}, "
         "\"requested_bytes\": {}, \"resident_bytes\": {}, \"fallback_bytes\": {}, \"committed_bytes\": {}, \"reserved_tiles\": {}, "
+        "\"pinned_bytes\": {}, \"ancestor_bytes\": {}, \"allocation_slack_bytes\": {}, \"spare_bytes\": {}, "
         "\"staging_bytes\": {}, \"device_peak_bytes\": {}, \"page_rows\": {}, \"uploads\": {}, "
         "\"device_denied\": {}, \"row_denied\": {}, \"backing_denied\": {}, \"fallback\": {}, \"ranges\": [",
         pages.target_error_pixels, pages.level_counts[0], pages.level_counts[1], pages.level_counts[2], pages.requested, pages.resident,
         pages.retained, pages.degraded, pages.over_budget, pages.requested_bytes, pages.resident_bytes, pages.fallback_bytes,
-        pages.committed_bytes, pages.reserved_tiles, pages.staging_bytes, pages.peak_bytes, pages.page_rows, pages.uploads,
-        pages.device_denied, pages.row_denied, pages.backing_denied, json_string(mesh_page_fallback_name(pages.fallback)));
+        pages.committed_bytes, pages.reserved_tiles, pages.pinned_bytes, pages.ancestor_bytes, pages.allocation_slack_bytes,
+        pages.spare_bytes, pages.staging_bytes, pages.peak_bytes, pages.page_rows, pages.uploads, pages.device_denied, pages.row_denied,
+        pages.backing_denied, json_string(mesh_page_fallback_name(pages.fallback)));
     bool first = true;
     for (auto const& range : report.page_uploads) {
         out << std::format("{}{{\"source\": {}, \"group\": {}, \"level\": {}, \"staging_offset\": {}, \"bytes\": {}}}", first ? "" : ", ",

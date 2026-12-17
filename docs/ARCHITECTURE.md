@@ -1218,6 +1218,14 @@ across the page batches. The renderer admits cross-page links only when
 the whole set of commands fits. Otherwise all sibling pages draw their
 terminal ranges together.
 Direct draws exclude the upper ranges so a fallback cannot draw both cuts.
+
+Page allocation bytes sum pinned payload, resident detail and alignment
+slack once per source. Upper ranges are included in those payloads wherever
+stored. The device ledger also covers live replacements and spare backing.
+Fence-held bytes are a subset of live allocations and may still belong to
+the active publication. Adding them to active bytes double-counts shared
+backing. The ledger peak measures allocation overlap, separate from sampled
+DXGI residency.
 The GPU compares projected error against the camera for each instance and
 draws a group only when its parent needs refinement and the group does not.
 Mapped shadows use one fixed authored caster per paged or LOD-varying casting section.

@@ -128,6 +128,7 @@ Json memory(graphics::Device& device) {
         auto const  name = graphics::memory_subsystem_names[i];
         bytes[std::format("allocated.{}", name)] = allocation.allocated_bytes;
         bytes[std::format("peak_allocated.{}", name)] = allocation.peak_allocated_bytes;
+        bytes[std::format("pending_retirement.{}", name)] = allocation.pending_retirement_bytes;
     }
     if (snapshot.local) {
         bytes["dxgi_local_budget"] = snapshot.local->current.budget_bytes;

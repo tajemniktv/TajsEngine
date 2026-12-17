@@ -415,6 +415,14 @@ void run(bool present) {
             row["counters"]["detail_resident_bytes"] = pages.resident_bytes;
             row["counters"]["detail_fallback_bytes"] = pages.fallback_bytes;
             row["counters"]["detail_committed_bytes"] = pages.committed_bytes;
+            row["counters"]["detail_pinned_bytes"] = pages.pinned_bytes;
+            row["counters"]["detail_ancestor_bytes"] = pages.ancestor_bytes;
+            row["counters"]["detail_allocation_slack_bytes"] = pages.allocation_slack_bytes;
+            if (pages.committed_bytes) {
+                require(pages.committed_bytes == pages.pinned_bytes + pages.resident_bytes + pages.allocation_slack_bytes,
+                        "Page allocation accounting mismatch.");
+                require(pages.ancestor_bytes <= pages.pinned_bytes + pages.resident_bytes, "Ancestor ranges exceed page payload.");
+            }
             row["counters"]["detail_peak_bytes"] = pages.peak_bytes;
             row["counters"]["detail_over_budget"] = pages.over_budget;
             if (relief_route && request.geometry == "gpu")
