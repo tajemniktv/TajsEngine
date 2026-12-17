@@ -11,9 +11,8 @@ namespace tajs::test::route {
 // emitter behind the camera. The last step exposes newly visible receivers.
 inline constexpr std::array<float, 6> travel{-.45F, -.2F, 0.F, .3F, .6F, 1.5F};
 
-inline std::shared_ptr<assets::MeshAsset const> panel() {
-    auto               mesh = std::make_shared<assets::MeshAsset>();
-    constexpr unsigned side = 48;
+inline std::shared_ptr<assets::MeshAsset const> panel(unsigned side = 48) {
+    auto mesh = std::make_shared<assets::MeshAsset>();
     mesh->min = {-8, -4, -.08F};
     mesh->max = {8, 4, .08F};
     for (unsigned y = 0; y <= side; ++y) {

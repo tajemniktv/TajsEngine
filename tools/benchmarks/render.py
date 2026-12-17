@@ -69,13 +69,13 @@ def sources(exe):
 
 def request(args, name):
     width, height = REFERENCE.get(name, args.size)
-    return dict(schema=VERSION, fixture=name, width=width, height=height, warmup=args.warmup,
+    return dict(schema=VERSION, fixture=name, geometry_policy=args.geometry_policy, width=width, height=height, warmup=args.warmup,
                 frames=args.frames, present=args.present or name == "clear")
 
 
 def validate(data, config, diagnostic):
     name = config["fixture"]
-    for field in ("fixture", "schema", "present"):
+    for field in ("fixture", "schema", "present", "geometry_policy"):
         if data[field] != config[field]:
             raise ValueError(f"{name}: native {field} differs from request")
     hw = data["hardware"]
@@ -103,8 +103,17 @@ def validate(data, config, diagnostic):
                 "present" in row["cpu_ms"]) != config["present"]:
             raise ValueError(f"{name}: missing or unexpected CPU boundary")
         gpu = row["gpu_ms"]
-        if name.endswith("-depth") and not {"depth_prepass", "depth_pyramid", "occlusion_culling"} <= gpu.keys():
-            raise ValueError("Missing depth prepass or occlusion work")
+        if name.endswith("-depth"):
+            if "depth_prepass" not in gpu:
+                raise ValueError("Missing depth prepass")
+            # Triangle-only visibility writes the winning IDs during depth.
+            # Only the forward fixture consumes a separate occlusion list.
+            occlusion = {"depth_pyramid", "occlusion_culling"}
+            if config["geometry_policy"] == "fixture":
+                if not occlusion <= gpu.keys():
+                    raise ValueError("Missing forward occlusion work")
+            elif occlusion.intersection(gpu):
+                raise ValueError("Unused occlusion work in visibility-buffer trial")
         if name == "directional-cpu" and "culling" in gpu:
             raise ValueError("Unexpected GPU camera culling")
         if name.endswith("-raster") and "receiver_lights" in gpu:
@@ -115,6 +124,10 @@ def validate(data, config, diagnostic):
             raise ValueError(f"{name}: invalid allocation ledger")
         if name != "clear":
             decision = data["settings"][row["settings_index"]]
+            if config["geometry_policy"] != "fixture":
+                effective = decision["effective_settings"]
+                if effective["gpu_geometry"] != (config["geometry_policy"] == "gpu"):
+                    raise ValueError(f"{name}: geometry policy did not execute")
             if decision["denied_resources"] or decision["fallback_reasons"]:
                 raise ValueError(f"{name}: unexpected provider fallback {decision['fallback_reasons']}")
             if name in ("directional", "directional-diffuse", "directional-specular", "textured", "layered"):
@@ -410,6 +423,8 @@ def main():
     parser.add_argument("--exe", type=Path, required=True, help=argparse.SUPPRESS)
     parser.add_argument("--preset", required=True, help=argparse.SUPPRESS)
     parser.add_argument("--fixture", action="append", choices=CONTROLS, help="Repeat to select cases. Default: full suite.")
+    parser.add_argument("--geometry-policy", choices=("fixture", "source", "gpu"), default="fixture",
+                        help="Use authored source or TajsGeometry with matched raster visibility-buffer shading.")
     parser.add_argument("--list", action="store_true", help="List fixture IDs, dimensions and controls.")
     parser.add_argument("--out", type=Path, default=ROOT / ".codex/temp/benchmarks")
     parser.add_argument("--compare", type=Path, help="Compare against a compatible render.json and its PFMs.")
@@ -422,6 +437,12 @@ def main():
     parser.add_argument("--profile-shaders", action="store_true",
                         help="Measure controlled workload deltas, split material timings and Cornell path counts.")
     args = parser.parse_args()
+    if args.geometry_policy != "fixture":
+        eligible = {"unlit", "pbr", "directional", "geometry", "geometry-depth", "geometry-split-depth",
+                    "geometry-degenerate-depth", "coverage", "textured", "layered", "shadow-static", "shadow-moving",
+                    "indoor", "outdoor", "dynamic", "streaming", "direct-1080", "direct-split"}
+        if not args.fixture or not set(args.fixture) <= eligible or args.profile_shaders or args.qualify_direct:
+            parser.error("Geometry trials require explicit raster fixtures without qualification or profiling overrides.")
     if args.profile_shaders:
         if args.fixture or args.qualify_direct:
             parser.error("Shader profiling uses its own fixed fixture set.")

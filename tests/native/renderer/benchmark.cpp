@@ -100,6 +100,7 @@ struct Request {
     std::string name;
     unsigned    width, height, warmup, frames;
     bool        diagnostic;
+    std::string geometry = "fixture";
 };
 
 Request load(bool present) {
@@ -108,13 +109,20 @@ Request load(bool present) {
     if (root.empty() || !std::filesystem::exists(path))
         return {present ? "clear" : "directional", 320, 180, 2, 3, false};
     auto const data = json::parse(std::ifstream(path));
-    Request    request{data.at("fixture").get<std::string>(), data.at("width").get<unsigned>(),  data.at("height").get<unsigned>(),
-                       data.at("warmup").get<unsigned>(),     data.at("frames").get<unsigned>(), data.at("diagnostic").get<bool>()};
+    Request    request{data.at("fixture").get<std::string>(),
+                       data.at("width").get<unsigned>(),
+                       data.at("height").get<unsigned>(),
+                       data.at("warmup").get<unsigned>(),
+                       data.at("frames").get<unsigned>(),
+                       data.at("diagnostic").get<bool>(),
+                       data.value("geometry_policy", std::string("fixture"))};
     require(data.at("schema") == 1 && data.at("present") == present, "Benchmark request version or presentation mode mismatch.");
     require(request.width && request.height && request.width <= 8192 && request.height <= 8192 && request.warmup <= 10000 &&
                 request.frames && request.frames <= 10000,
             "Invalid benchmark dimensions or frame counts.");
     require((request.name == "clear" && present) || std::ranges::find(names, request.name) != names.end(), "Unknown renderer benchmark.");
+    require(request.geometry == "fixture" || ((request.geometry == "source" || request.geometry == "gpu") && request.name != "clear"),
+            "Unsupported geometry policy.");
     return request;
 }
 
@@ -146,6 +154,28 @@ void run(bool present) {
     std::optional<DiagnosticPrimitives> statistics;
     if (request.name != "clear") {
         fixture.emplace(make_fixture(request.name));
+        if (request.geometry != "fixture") {
+            auto& frame = fixture->frame;
+            require(frame.primary_visibility == scene::PrimaryVisibility::Raster && frame.output != renderer::Output::PathReference,
+                    "Geometry trials require raster visibility.");
+            frame.opaque_shading = scene::OpaqueShading::VisibilityBuffer;
+            frame.gpu_frustum_culling = true;
+            frame.gpu_geometry = request.geometry == "gpu";
+            frame.mesh_cluster_culling = frame.gpu_geometry;
+            // One complete GPU subtree exceeds the ordinary 16 KiB streaming
+            // budget. Increase density identically on both sides of this trial.
+            if (request.name == "streaming") {
+                fixture->world.sections.front().mesh = route::panel(128);
+                frame.mesh_page_budget_kib = 256;
+            }
+            if (!frame.gpu_geometry) {
+                frame.mesh_page_budget_kib = 0;
+                frame.static_mesh_lod_error_pixels = 0;
+            } else if (!frame.mesh_page_budget_kib) {
+                frame.mesh_page_budget_kib = 32768;
+                frame.static_mesh_lod_error_pixels = .5F;
+            }
+        }
         viewer.emplace(device, shader_assets());
         viewer->resize(request.width, request.height);
         if (request.diagnostic)
@@ -155,6 +185,7 @@ void run(bool present) {
     auto const     ready = now();
     json           report{{"schema", 1},
                           {"fixture", request.name},
+                          {"geometry_policy", request.geometry},
                           {"diagnostic", request.diagnostic},
                           {"present", present},
                           {"configuration", TAJS_BENCH_CONFIG},
@@ -184,10 +215,19 @@ void run(bool present) {
         if (fixture) {
             if (changing && i >= 2) {
                 pose(*fixture, index);
+                if (request.name == "streaming" && request.geometry != "fixture") {
+                    // Cross the dense panel in both directions. The original
+                    // short route can keep the same subtree in view throughout.
+                    constexpr std::array<float, 6> travel{-6.F, -3.F, 0.F, 6.F, 3.F, 0.F};
+                    fixture->world.camera.position.x = travel[(index % period) / 2];
+                    fixture->world.camera.yaw = 0;
+                }
                 if (request.name != "shadow-moving")
                     viewer->camera_moved();
             }
-            if (!i || (changing && i >= 2 && request.name != "streaming"))
+            if (!i && request.geometry != "fixture" && request.name == "streaming")
+                viewer->set_capture_world(fixture->world, std::span(&fixture->frame, 1));
+            else if (!i || (changing && i >= 2 && request.name != "streaming"))
                 viewer->set_interactive_world(fixture->world, fixture->frame);
             viewer->prepare(fixture->world.camera, fixture->frame);
         }
@@ -258,6 +298,9 @@ void run(bool present) {
             if (i == 0 || report["frames"].back().at("settings_id") != frame->render_settings_identity) {
                 decisions.push_back(settings(*frame));
             }
+            row["counters"]["detail_page_loads"] = pages.loads;
+            row["counters"]["detail_page_staging_bytes"] = pages.staging_bytes;
+            row["counters"]["detail_pages_resident"] = pages.resident;
             row["counters"]["authored_lights"] = fixture->world.lights.size();
             row["counters"]["authored_triangles"] =
                 std::accumulate(fixture->world.sections.begin(), fixture->world.sections.end(), std::size_t{},
@@ -299,7 +342,8 @@ void run(bool present) {
             platform::write_pfm(output.path() / (i + 1 == count ? "final.pfm" : std::format("pose-{}.pfm", index)), image);
         }
     }
-    require(request.name != "streaming" || streamed, "The measured route never streamed mesh pages.");
+    require(request.name != "streaming" || (request.geometry == "source" ? !streamed : streamed),
+            "Unexpected mesh streaming activity for the selected geometry policy.");
     require(request.name != "shadow-moving" || caster_redrawn, "Moving caster failed to invalidate shadows.");
     std::ofstream file(output.path() / "samples.json");
     file.exceptions(std::ios::failbit | std::ios::badbit);

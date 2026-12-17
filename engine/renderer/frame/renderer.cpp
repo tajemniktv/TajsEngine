@@ -784,6 +784,7 @@ void Renderer::resize(unsigned const width, unsigned const height) {
 
 void Renderer::prepare(Camera const& camera, FrameOptions const& requested) {
     TAJS_PROFILE_SCOPE_CATEGORY("Renderer.Prepare", diagnostics::Category::Render);
+    mesh_selection_.status.preparation = {};
     if (requested.descriptor_binding != descriptor_binding_) {
         throw std::invalid_argument("Descriptor binding changes require recreating the renderer before scene publication.");
     }
@@ -811,6 +812,7 @@ void Renderer::prepare(Camera const& camera, FrameOptions const& requested) {
         paging.uploads = paging.loads = paging.staging_bytes = 0;
     }
     if (lod_source_ && (!mesh_window_ || mesh_selection_.retry_admission || mesh_cache_.cooks_ready())) {
+        auto const selection_begin = diagnostics::now();
         // Independent reference renders retain the authored geometry. Other
         // providers share one selected publication, including rays and shadows.
         auto selection = select_terrain_lods(*lod_source_, camera, targets_.display_width_, targets_.display_height_,
@@ -821,12 +823,18 @@ void Renderer::prepare(Camera const& camera, FrameOptions const& requested) {
         auto        meshes = mesh_cache_.select(
             *lod_source_, selection_camera, targets_.display_width_, targets_.display_height_, detail, mesh_selection_.choices,
             (interactive_world_ || detail.gpu_geometry) ? MeshLodWindow::turn_radians : 0.F, interactive_world_);
+        auto const selection_end = diagnostics::now();
+        auto&      timings = meshes.status.preparation;
+        timings.select_ms = diagnostics::milliseconds(selection_begin, selection_end);
         if (selection.levels != terrain_levels_ || meshes.choices != mesh_selection_.choices) {
             auto world = *lod_source_;
             world.camera = camera;
             apply_terrain_lods(world, selection.levels);
             publish_mesh_choices(world, meshes, detail.gpu_geometry);
+            auto const assembled = diagnostics::now();
+            timings.assemble_ms = diagnostics::milliseconds(selection_end, assembled);
             static_cast<void>(publish_world(std::move(world), lod_ray_queries_, defer_rays_ && publication.defer_rays, mip_budget != 0U));
+            timings.publish_ms = diagnostics::milliseconds(assembled, diagnostics::now());
             terrain_levels_ = std::move(selection.levels);
         }
         // A Scene can publish the selected pages before draw preparation.

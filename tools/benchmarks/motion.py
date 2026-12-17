@@ -161,6 +161,11 @@ def summarize(captures, poses, warmups, technique):
             for key in ("primitives", "vertex_invocations", "clip_input", "clip_output")}}
         for (stage, label), rows in intervals.items()
     ]
+    result["geometry_cpu_ms"] = {}
+    for key in ("select", "assemble", "publish"):
+        active = [sample["geometry_cpu_ms"][key] for sample in samples if sample["geometry_cpu_ms"][key] != 0]
+        if active:
+            result["geometry_cpu_ms"][key] = distribution(active)
     uploads = [sample["visibility_upload"] for sample in samples]
     result["visibility_uploads"] = {}
     for mode in ("build", "patch", "reuse"):

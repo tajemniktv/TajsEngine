@@ -540,7 +540,18 @@ python tools/tajs.py benchmark render --fixture directional --fixture directiona
 python tools/tajs.py benchmark render --fixture directional-depth --fixture geometry-depth --fixture directional-cpu
 python tools/tajs.py benchmark render --out .codex/temp/baseline
 python tools/tajs.py benchmark render --fixture streaming --compare $previousRenderJson
+python tools/tajs.py benchmark render --geometry-policy source --size 1920x1080 --fixture geometry --fixture streaming
+python tools/tajs.py benchmark render --geometry-policy gpu --size 1920x1080 --fixture geometry --fixture streaming
 ```
+
+For matched geometry trials, select the same raster fixtures with
+`--geometry-policy source` and `--geometry-policy gpu`. Both use visibility-buffer
+shading and GPU frustum culling. Source keeps authored triangles. GPU requests
+cluster selection with 0.5 px error and a 32 MiB page budget. The streaming
+trial uses the same 128×128 panel and wider traversal on both sides, with
+0.002 px error and 256 KiB on the GPU side to force page replacement. The
+ordinary streaming fixture retains its 48×48 panel and 16 KiB budget.
+Use `--compare` only for repeats of the same policy.
 
 With no selection the suite runs every [fixture](../tests/support/benchmark_scenes.h).
 The clear case opens a window and presents a cleared back buffer. Scene cases

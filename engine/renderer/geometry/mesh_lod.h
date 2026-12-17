@@ -8,18 +8,24 @@
 #include <unordered_map>
 
 namespace tajs::renderer {
+struct MeshPreparation {
+    double select_ms = 0;
+    double assemble_ms = 0;
+    double publish_ms = 0;
+};
 struct MeshLodStatus {
-    bool           resident_instances = false;
-    std::size_t    replacement_bytes = 0;
-    std::size_t    coverage_index_bytes = 0;
-    MeshPageStatus paging;
-    std::size_t    eligible_sections = 0;
-    std::size_t    coarsened_sections = 0;
-    std::size_t    source_triangles = 0;
-    std::size_t    rendered_triangles = 0;
-    std::size_t    derived_bytes = 0;
-    std::size_t    cluster_instances = 0;
-    double         maximum_error_pixels = 0;
+    MeshPreparation preparation;
+    bool            resident_instances = false;
+    std::size_t     replacement_bytes = 0;
+    std::size_t     coverage_index_bytes = 0;
+    MeshPageStatus  paging;
+    std::size_t     eligible_sections = 0;
+    std::size_t     coarsened_sections = 0;
+    std::size_t     source_triangles = 0;
+    std::size_t     rendered_triangles = 0;
+    std::size_t     derived_bytes = 0;
+    std::size_t     cluster_instances = 0;
+    double          maximum_error_pixels = 0;
 };
 
 struct MeshChoice {
