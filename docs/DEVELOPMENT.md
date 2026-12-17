@@ -733,6 +733,14 @@ compares GPU hierarchy selection with a CPU-selected indexed control.
 python tools/tajs.py benchmark motion --route hidden-alley --size 1920x1080 --frames 115 --warmups 20 --technique soft
 ```
 
+Use `--instrumentation timing` for stage timings without detailed queries
+or draw and ray counters. Replay the same route with `--instrumentation geometry`
+for pipeline statistics. The `geometry_intervals` distributions count only
+executed depth and shadow draws. Cached projections have no sample. Submitted
+primitives include clipped work, and clipper output does not measure pixel
+coverage. Keep these diagnostic timings separate from ordinary measurements.
+The default `project` mode inherits the fixture's diagnostics settings.
+
 Use `--setting KEY VALUE` repeatedly to change private fixture copies.
 Use `--technique` for shadows (default `hard`). Add `--compare PATH_TO_MOTION_JSON`
 to compare final linear RGB against a previous run with identical assets, poses

@@ -472,7 +472,9 @@ void gpu_intervals(Readouts& rows, DiagnosticsView const& state, renderer::Compl
             }
             rows.back().indent = 1;
             auto const stats = shader_stat_rows(state.shader_stats, frame, stage);
-            if (!details.roots[index].empty() || !stats.empty()) {
+            auto const has_geometry =
+                std::ranges::any_of(frame.geometry_intervals, [stage](auto const& interval) { return interval.stage == stage; });
+            if (!details.roots[index].empty() || !stats.empty() || has_geometry) {
                 auto const stage_id = std::string("detail.") + renderer::stages[index].key;
                 rows.back().group = stage_id;
                 if (state.collapsed_groups.contains(stage_id))
@@ -482,6 +484,17 @@ void gpu_intervals(Readouts& rows, DiagnosticsView const& state, renderer::Compl
                     rows.back().indent = 2;
                 }
                 details.append(rows, state, frame, details.roots[index], stage_id, 2U);
+                for (auto const& interval : frame.geometry_intervals) {
+                    if (interval.stage != stage)
+                        continue;
+                    bool const shadow = stage == renderer::Stage::Shadow || stage == renderer::Stage::LocalShadows;
+                    row(rows, wide(interval.label),
+                        std::format(L"{} {} · {} VS invocations", interval.primitives, shadow ? L"triangles" : L"primitives",
+                                    interval.vertex_invocations));
+                    rows.back().indent = 2;
+                    row(rows, L"Clipper", std::format(L"{} in · {} out", interval.clip_input, interval.clip_output));
+                    rows.back().indent = 3;
+                }
             }
             auto const& draws = work.submissions[index];
             if (draws.batches || draws.direct || draws.indirect) {

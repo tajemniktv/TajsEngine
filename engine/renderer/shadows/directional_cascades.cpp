@@ -3,6 +3,7 @@
 #include "engine/graphics/resources/resource.h"
 #include "engine/graphics/memory/admission.h"
 #include "engine/renderer/diagnostics/gpu_detail.h"
+#include "engine/renderer/diagnostics/geometry_queries.h"
 #include "engine/renderer/shadows/local_shadow_maps.h"
 #include "engine/renderer/frame/frame_layout.h"
 #include "engine/renderer/geometry/render_scene.h"
@@ -397,7 +398,8 @@ void DirectionalCascades::append_dirty_views(std::vector<CullingVolume>& volumes
     }
 }
 
-void DirectionalCascades::record(ID3D12GraphicsCommandList& list, RenderScene const& scene, ID3D12PipelineState& pipeline) const {
+void DirectionalCascades::record(ID3D12GraphicsCommandList& list, RenderScene const& scene, ID3D12PipelineState& pipeline,
+                                 GeometryQueries* queries) const {
     if (ready()) {
         return;
     }
@@ -413,6 +415,7 @@ void DirectionalCascades::record(ID3D12GraphicsCommandList& list, RenderScene co
         list.OMSetRenderTargets(0, nullptr, FALSE, &depth);
         list.ClearDepthStencilView(depth, D3D12_CLEAR_FLAG_DEPTH, 1, 0, 0, nullptr);
         list.SetGraphicsRoot32BitConstants(2, pass_constant_count, &plan_[index].view_projection, 0);
+        GeometryQueryScope query(queries, list, Stage::Shadow, [&] { return std::format("Cascade {}", index); });
         scene.draw_shadows(list, view_indices_[index]);
     }
     for (unsigned index = 0; index < pages_.active.size(); ++index) {
@@ -429,6 +432,7 @@ void DirectionalCascades::record(ID3D12GraphicsCommandList& list, RenderScene co
                               static_cast<LONG>(y + directional_page_extent)};
         list.ClearDepthStencilView(depth, D3D12_CLEAR_FLAG_DEPTH, 1, 0, 1, &rect);
         list.SetGraphicsRoot32BitConstants(2, pass_constant_count, &pages_.active[index].view_projection, 0);
+        GeometryQueryScope query(queries, list, Stage::Shadow, [&] { return std::format("Detail page {}", index); });
         scene.draw_shadows(list, page_views_[index]);
     }
     Device::transition(list, *depth_.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE, readable);

@@ -57,8 +57,9 @@ struct RouteSample {
     renderer::MeshLodStatus                                                                  mesh_lod{};
     renderer::MeshDisplacementStatus                                                         displacement{};
     std::array<renderer::GeometrySubmissions, static_cast<unsigned>(renderer::Stage::Count)> submissions{};
-    bool                             detailed_gpu = false, details_truncated = false;
-    std::vector<renderer::GpuDetail> gpu_details;
+    bool                                    detailed_gpu = false, details_truncated = false;
+    std::vector<renderer::GpuDetail>        gpu_details;
+    std::vector<renderer::GeometryInterval> geometry_intervals;
 };
 
 struct FrameReport {

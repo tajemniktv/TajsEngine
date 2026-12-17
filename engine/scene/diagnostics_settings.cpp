@@ -48,7 +48,7 @@ std::array const schema{
                                       Group::Collection),
     field<&Settings::submission_counters>(
         "submission_counters", "GPU draw counts",
-        "Reads compacted command and rejected bound counts after GPU completion. Adds diagnostic copies to culling passes.",
+        "Collects draw counts, submitted primitives, vertex invocations and clipping per depth and shadow view. Adds GPU queries and copies.",
         Group::Collection),
     field<&Settings::ray_counters>("ray_counters", "Instrumented rays",
                                    "Requests an instrumented shader variant. Its results are not an ordinary performance baseline.",

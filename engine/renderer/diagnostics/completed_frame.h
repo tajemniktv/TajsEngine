@@ -18,6 +18,12 @@
 #include <vector>
 
 namespace tajs::renderer {
+struct GeometryInterval {
+    Stage         stage;
+    std::string   label;
+    std::uint64_t primitives = 0, vertex_invocations = 0, clip_input = 0, clip_output = 0;
+};
+
 struct GpuDetail {
     Stage       stage = Stage::Count;
     std::string label;
@@ -92,6 +98,7 @@ struct CompletedRenderFrame {
     graphics::GpuTimestampResult        gpu;
     bool                                detailed_gpu = false, details_truncated = false;
     std::vector<GpuDetail>              gpu_details;
+    std::vector<GeometryInterval>       geometry_intervals;
     RayCounterResult                    ray_counters;
     std::optional<ShadowReceiverSample> shadow_receiver{};
     RenderWorkload                      workload;

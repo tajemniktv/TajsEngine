@@ -472,6 +472,15 @@ TEST(RendererTexturedSceneGpu, PackedStaticGeometry) {
         if (world.sections.size() == 4) {
             auto const& stats = finished->workload.submissions;
             auto const& depth = stats[static_cast<unsigned>(Stage::DepthPrepass)];
+            auto const& intervals = finished->geometry_intervals;
+            auto const  primary = std::ranges::find(intervals, Stage::DepthPrepass, &GeometryInterval::stage);
+            ASSERT_NE(primary, intervals.end());
+            std::uint64_t expected = 0;
+            for (unsigned i = 0; i < world.sections.size(); ++i)
+                if (!indirect || i != 1)
+                    expected += world.sections[i].mesh->indices.size() / 3;
+            EXPECT_EQ(primary->primitives, expected);
+            EXPECT_GT(primary->vertex_invocations, 0U);
             EXPECT_EQ(depth.batches, 4U);
             EXPECT_EQ(depth.bindings, 1U);
             EXPECT_EQ(depth.indirect, indirect ? 1U : 0U);

@@ -326,6 +326,13 @@ void write_frame(std::ostream& out, const FrameReport& report) {
                                renderer::stages[static_cast<unsigned>(d.stage)].key, json_string(d.label),
                                d.parent == ~0U ? "null" : std::to_string(d.parent), d.valid ? std::format("{}", d.milliseconds) : "null");
         }
+        out << "], \"geometry_intervals\": [";
+        for (auto const& interval : sample->geometry_intervals) {
+            out << std::format(
+                "{}{{\"stage\":\"{}\",\"label\":{},\"primitives\":{},\"vertex_invocations\":{},\"clip_input\":{},\"clip_output\":{}}}",
+                &interval == &sample->geometry_intervals.front() ? "" : ",", renderer::stages[static_cast<unsigned>(interval.stage)].key,
+                json_string(interval.label), interval.primitives, interval.vertex_invocations, interval.clip_input, interval.clip_output);
+        }
         out << "], \"geometry_submissions\": {";
         bool comma = false;
         for (unsigned i = 0; i < sample->submissions.size(); ++i) {

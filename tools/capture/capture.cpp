@@ -294,7 +294,8 @@ RouteSample draw_route_frame(Renderer& renderer, scene::Camera const& camera, Fr
             .submissions = completed->workload.submissions,
             .detailed_gpu = completed->detailed_gpu,
             .details_truncated = completed->details_truncated,
-            .gpu_details = completed->gpu_details};
+            .gpu_details = completed->gpu_details,
+            .geometry_intervals = completed->geometry_intervals};
 }
 
 FrameReport capture_frame(Renderer& renderer, const scene::Camera& camera, scene::EntityId camera_entity, FrameOptions frame,

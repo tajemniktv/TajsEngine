@@ -34,6 +34,16 @@ class MotionBenchmarkTests(unittest.TestCase):
         self.assertEqual(summary["gpu_stage_ms"]["shadow"]["count"], 1)
         self.assertEqual(distribution(range(1, 101))["p95"], 95)
 
+    def test_projection_statistics_exclude_warmup_and_cached_frames(self):
+        for i in (0, 2):
+            self.captures[i]["route_sample"]["geometry_intervals"] = [
+                {"stage": "shadow", "label": "Cascade 1", "primitives": 100 + i,
+                 "vertex_invocations": 50, "clip_input": 100, "clip_output": 0}]
+        interval, = summarize(self.captures, self.poses, 1, "hard")["geometry_intervals"]
+        self.assertEqual(interval["primitives"]["count"], 1)
+        self.assertEqual(interval["primitives"]["p50"], 102)
+        self.assertEqual(interval["clip_output"]["p50"], 0)
+
     def test_visibility_traffic_separates_patches_and_reuse(self):
         self.captures[0]["route_sample"]["visibility_upload"].update(meshes=8, header_bytes=192, payload_bytes=4096)
         self.captures[2]["route_sample"]["visibility_upload"].update(meshes=1, header_bytes=192, payload_bytes=512, patched=True)

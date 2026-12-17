@@ -3,6 +3,7 @@
 #include "engine/graphics/d3d12/device.h"
 #include "engine/graphics/resources/resource.h"
 #include "engine/renderer/diagnostics/gpu_detail.h"
+#include "engine/renderer/diagnostics/geometry_queries.h"
 #include "engine/renderer/frame/frame_layout.h"
 #include "engine/renderer/geometry/render_scene.h"
 
@@ -337,7 +338,7 @@ void ShadowSystem::finish_frame(bool const directional, bool const local) {
 }
 
 void ShadowSystem::record_directional(ID3D12GraphicsCommandList& list, RenderScene const& scene, ID3D12PipelineState& pipeline,
-                                      ID3D12PipelineState& cascade_pipeline) const {
+                                      ID3D12PipelineState& cascade_pipeline, GeometryQueries* queries) const {
     if (!directional_ready_) {
         auto const scope = gpu_detail(list, "Sun base map");
         Device::transition(list, *shadow_.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_DEPTH_WRITE);
@@ -346,13 +347,15 @@ void ShadowSystem::record_directional(ID3D12GraphicsCommandList& list, RenderSce
         list.OMSetRenderTargets(0U, nullptr, FALSE, &depth);
         list.ClearDepthStencilView(depth, D3D12_CLEAR_FLAG_DEPTH, 1.0F, 0U, 0U, nullptr);
         list.SetPipelineState(&pipeline);
+        GeometryQueryScope query(queries, list, Stage::Shadow, [] { return "Sun base map"; });
         scene.draw_shadows(list, 0U);
         Device::transition(list, *shadow_.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
     }
-    cascades_.record(list, scene, cascade_pipeline);
+    cascades_.record(list, scene, cascade_pipeline, queries);
 }
 
-void ShadowSystem::record_local(ID3D12GraphicsCommandList& list, RenderScene const& scene, ID3D12PipelineState& pipeline) {
+void ShadowSystem::record_local(ID3D12GraphicsCommandList& list, RenderScene const& scene, ID3D12PipelineState& pipeline,
+                                GeometryQueries* queries) {
     local_shadows_.begin_depth(list);
     viewport(list, LocalShadowMaps::extent, LocalShadowMaps::extent);
     list.SetPipelineState(&pipeline);
@@ -368,15 +371,18 @@ void ShadowSystem::record_local(ID3D12GraphicsCommandList& list, RenderScene con
             return light ? std::format("Light {} from slice {}", light, slice) : std::format("Preview light from slice {}", slice);
         });
         for (auto const& update : run) {
-            auto const  index = update.slice;
-            auto const  projection_scope = gpu_detail(list, [&] {
+            auto const         index = update.slice;
+            auto const         projection_scope = gpu_detail(list, [&] {
                 constexpr std::array faces{"+X", "-X", "+Y", "-Y", "+Z", "-Z"};
                 auto const           face = local_owners_[index].face;
                 bool const           cube = face || (index + 1U < local_owners_.size() && local_owners_[index + 1U].face == 1U);
                 return cube ? std::format("Face {} (slice {})", faces.at(face), index) : std::format("Projection {}", index);
             });
-            auto const& region = update.region;
-            auto const  depth = local_shadows_.dsv(index);
+            GeometryQueryScope query(queries, list, Stage::LocalShadows, [&] {
+                return std::format("Light {} slice {} face {}", local_owners_[index].light, index, local_owners_[index].face);
+            });
+            auto const&        region = update.region;
+            auto const         depth = local_shadows_.dsv(index);
             list.OMSetRenderTargets(0U, nullptr, FALSE, &depth);
             list.SetGraphicsRoot32BitConstants(2U, pass_constant_count, &matrices[index], 0U);
             if (!region) {

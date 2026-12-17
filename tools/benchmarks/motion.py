@@ -104,6 +104,16 @@ def summarize(captures, poses, warmups, technique):
         executed = [frame["stages"][stage] for frame in frames if frame["stages"][stage]["executed"]]
         if executed:
             result["gpu_stage_ms"][stage] = distribution([s["milliseconds"] for s in executed])
+    intervals = {}
+    for sample in samples:
+        for record in sample.get("geometry_intervals", []):
+            intervals.setdefault((record["stage"], record["label"]), []).append(record)
+    result["geometry_intervals"] = [
+        {"stage": stage, "label": label,
+         **{key: distribution([row[key] for row in rows])
+            for key in ("primitives", "vertex_invocations", "clip_input", "clip_output")}}
+        for (stage, label), rows in intervals.items()
+    ]
     uploads = [sample["visibility_upload"] for sample in samples]
     result["visibility_uploads"] = {}
     for mode in ("build", "patch", "reuse"):
@@ -142,7 +152,7 @@ def asset_digest(directory):
 def run_route(args, output, name, project, relative_scene):
     directory = output / name
     directory.mkdir()
-    if not args.setting:
+    if not args.setting and args.instrumentation == "project":
         return measure_route(args, directory, name, project, relative_scene)
     # Keep multi-GiB private Lab snapshots only for the lifetime of the capture.
     scratch_dir = tempfile.TemporaryDirectory(dir=directory) if name in GEOMETRY else nullcontext(directory)
@@ -156,7 +166,12 @@ def run_route(args, output, name, project, relative_scene):
             shutil.copytree(project.parent, root)
             project = root / project.name
         command = [str(args.exe), "--project", str(project)]
-        for key, value in args.setting:
+        if args.instrumentation != "project":
+            diagnostics = {"enabled": True, "gpu_timestamps": True, "ray_counters": False,
+                           "submission_counters": args.instrumentation == "geometry", "detailed_gpu": False}
+            for key, value in diagnostics.items():
+                command.extend(["--set-diagnostics-setting", key, str(value).lower()])
+        for key, value in args.setting or []:
             command.extend(["--set-render-setting", key, value])
         subprocess.run(command, timeout=args.timeout, check=True)
         return measure_route(args, directory, name, project, relative_scene)
@@ -178,6 +193,14 @@ def measure_route(args, directory, name, project, relative_scene):
     if digest != asset_digest(project.parent) or settings != sha256(project):
         raise ValueError(f"{name} inputs changed during capture.")
     summary = summarize(report["captures"], poses, args.warmups, args.technique)
+    if args.instrumentation == "timing":
+        for frame in report["captures"]:
+            sample = frame["route_sample"]
+            if sample["detailed_gpu"] or sample.get("geometry_intervals") or any(
+                    stage["gpu_commands"] is not None for stage in sample["geometry_submissions"].values()):
+                raise ValueError("Unexpected GPU instrumentation during timing run.")
+    if args.instrumentation == "geometry" and not summary["geometry_intervals"]:
+        raise ValueError("No pipeline statistics were recorded for the measured route.")
     if name in GEOMETRY:
         summary["scene_manifest"] = sha256(scene)
         summary["route_version"] = 1
@@ -228,6 +251,8 @@ def main():
     parser.add_argument("--technique", choices=("hard", "filtered", "soft", "ray", "near_rays_far_maps", "off"), default="hard")
     parser.add_argument("--setting", nargs=2, action="append", metavar=("KEY", "VALUE"),
                         help="Override a render setting in private fixture copies. Repeat as needed.")
+    parser.add_argument("--instrumentation", choices=("project", "timing", "geometry"), default="project",
+                        help="Use project diagnostics, stage timings only, or an instrumented geometry replay.")
     parser.add_argument("--compare", type=Path, help="Compare final linear images to a previous motion.json")
     parser.add_argument("--timeout", type=int, default=600, help="Seconds per process")
     args = parser.parse_args()
@@ -257,6 +282,7 @@ def main():
     output = Path(tempfile.mkdtemp(prefix="motion-", dir=args.out.resolve()))
     build = build_fingerprint(args.exe, assets)
     report = {
+        "instrumentation": args.instrumentation,
         "schema_version": 1, "utc": datetime.now(timezone.utc).isoformat(), "executable": str(args.exe), **build,
         "timing_scope": "Offscreen, one synchronous draw per pose. GPU from first to last stage timestamp. "
                         "CPU record excludes preparation. Draw wait includes preparation, submission and GPU completion. "

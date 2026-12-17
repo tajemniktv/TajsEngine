@@ -13,6 +13,7 @@
 #include <vector>
 
 namespace tajs::renderer {
+struct GeometryQueries;
 class RenderScene;
 
 // One update unit is one projection, even for a point light's six faces.
@@ -78,8 +79,8 @@ public:
     std::span<CullingVolume const> prepare_updates(bool directional, bool local, unsigned budget = 0, bool deferred_view_rays = false);
     void finish_frame(bool directional, bool local);
     void record_directional(ID3D12GraphicsCommandList& list, RenderScene const& scene, ID3D12PipelineState& pipeline,
-                            ID3D12PipelineState& cascade_pipeline) const;
-    void record_local(ID3D12GraphicsCommandList& list, RenderScene const& scene, ID3D12PipelineState& pipeline);
+                            ID3D12PipelineState& cascade_pipeline, GeometryQueries* queries) const;
+    void record_local(ID3D12GraphicsCommandList& list, RenderScene const& scene, ID3D12PipelineState& pipeline, GeometryQueries* queries);
 
 private:
     struct LocalUpdate {

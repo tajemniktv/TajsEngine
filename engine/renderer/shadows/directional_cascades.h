@@ -14,6 +14,7 @@
 #include <vector>
 
 namespace tajs::renderer {
+struct GeometryQueries;
 class RenderScene;
 
 struct DirectionalCascade {
@@ -65,7 +66,7 @@ public:
     void invalidate();
     bool ready() const;
     void append_dirty_views(std::vector<CullingVolume>& volumes);
-    void record(ID3D12GraphicsCommandList& list, RenderScene const& scene, ID3D12PipelineState& pipeline) const;
+    void record(ID3D12GraphicsCommandList& list, RenderScene const& scene, ID3D12PipelineState& pipeline, GeometryQueries* queries) const;
     void finish_update();
 
 private:

@@ -1,6 +1,7 @@
 #include "engine/renderer/frame/renderer.h"
 #include "engine/renderer/frame/capture_refinement.h"
 #include "engine/renderer/diagnostics/gpu_detail.h"
+#include "engine/renderer/diagnostics/geometry_queries.h"
 #include "engine/renderer/frame/frame_layout.h"
 #include "engine/renderer/emitters/lights.h"
 
@@ -1401,13 +1402,17 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
     // no references to a subsequently republished scene or reused slot.
     using Copies = std::array<std::pair<Stage, SubmissionReadback>, 3>;
     auto copies = collection.submission_counters ? std::make_shared<Copies>() : nullptr;
-    graphics_.observe_recording([recorded, details, timestamps = slot.timestamps, counters, receiver, copies,
+    auto geometry =
+        copies && (dirty || plan.executes(Stage::DepthPrepass)) ? std::make_shared<GeometryQueries>(graphics_, dirty + 2U) : nullptr;
+    graphics_.observe_recording([recorded, details, geometry, timestamps = slot.timestamps, counters, receiver, copies,
                                  destination = diagnostic_state_, interrupted = interrupted_](auto const& submission) {
         if (!submission.complete() || submission.error != graphics::SubmissionError::None)
             interrupted->store(true);
         if (copies && submission.complete() && submission.error == graphics::SubmissionError::None)
             for (auto const& [stage, copy] : *copies)
                 copy.collect(recorded->workload.submissions[static_cast<unsigned>(stage)]);
+        if (geometry && submission.complete() && submission.error == graphics::SubmissionError::None)
+            geometry->publish(*recorded);
         complete_render_frame(recorded, details, timestamps, counters, receiver, destination, submission);
     });
     record_publication_pending(*recorded);
@@ -1463,14 +1468,16 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
         (*copies)[1] = {Stage::ShadowCulling, scene_.copy_submission_counts(list, true)};
     bind_view(list, slot.constants->GetGPUVirtualAddress());
     if (begin_stage(Stage::Shadow)) {
-        shadows_.record_directional(list, scene_, *pipelines_.shadow_pipeline_.Get(), *pipelines_.local_shadow_pipeline_.Get());
+        shadows_.record_directional(list, scene_, *pipelines_.shadow_pipeline_.Get(), *pipelines_.local_shadow_pipeline_.Get(),
+                                    geometry.get());
     }
     if (begin_stage(Stage::LocalShadows)) {
-        shadows_.record_local(list, scene_, *pipelines_.local_shadow_pipeline_.Get());
+        shadows_.record_local(list, scene_, *pipelines_.local_shadow_pipeline_.Get(), geometry.get());
         plan.shadow_work = shadows_.local_page_stats();
         recorded->plan.shadow_work = plan.shadow_work;
     }
     if (begin_stage(Stage::DepthPrepass)) {
+        GeometryQueryScope query(geometry.get(), list, Stage::DepthPrepass, [] { return "Camera depth"; });
         draw_camera_depth(list, plan);
     }
     if (begin_stage(Stage::DepthPyramid)) {
@@ -1487,6 +1494,7 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
         bind_view(list, slot.constants->GetGPUVirtualAddress());
         if (predict) {
             Device::transition(list, *targets_.view_depth_.Get(), sampled_depth, D3D12_RESOURCE_STATE_DEPTH_WRITE);
+            GeometryQueryScope query(geometry.get(), list, Stage::OcclusionCulling, [] { return "Recovered depth"; });
             draw_camera_depth(list, plan);
             // The provisional pyramid remains a conservative subset for the
             // next prediction. Only the recovered depth reaches shading.
@@ -1693,6 +1701,8 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
         Device::transition(list, *targets_.view_depth_.Get(), sampled_depth, D3D12_RESOURCE_STATE_DEPTH_WRITE);
     }
     slot.timestamps->resolve(list);
+    if (geometry)
+        geometry->resolve(list);
     if (details)
         details->resolve(list);
     shadows_.finish_frame(plan.executes(Stage::Shadow), plan.executes(Stage::LocalShadows));
