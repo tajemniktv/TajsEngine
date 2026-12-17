@@ -1005,12 +1005,30 @@ void RenderScene::invalidate_visibility(bool retain) {
     graphics_.native().CreateShaderResourceView(nullptr, &view, srvs_.cpu(visibility_geometry_srv));
 }
 
+namespace {
+FrustumCulling::Publication prepare_draw_ranges(FrustumCulling& culling, std::span<SceneInstance const> sections, ID3D12Resource* generated,
+                                                std::vector<CullingBatch>& batches, std::vector<CullingBatch>& shadow_batches) {
+    std::vector<CullingBounds>  culling_bounds;
+    std::vector<CullingCommand> commands;
+    visibility_commands(sections, batches, culling_bounds, commands);
+    auto publication = culling.prepare(culling_bounds, batches, std::move(commands), sections.size(), generated);
+    // Direct and shadow fallbacks use only terminal groups.
+    // Residency may make a coarse group terminal.
+    // Shadow batches must inherit the same exact range.
+    for (auto& batch : batches)
+        if (batch.command_count > 1)
+            batch.index_count = terminal_indices(sections[batch.first].mesh_clusters.get(), batch.index_count);
+    shadow_batches = caster_batches(batches, sections);
+
+    return publication;
+}
+
+} // namespace
+
 FrustumCulling::Publication RenderScene::prepare_batches(std::span<SceneInstance const> sections, MeshMap const& meshes,
                                                          ID3D12Resource* generated, std::vector<CullingBatch>& batches,
                                                          std::vector<CullingBatch>& shadow_batches) {
-    std::vector<CullingBounds>  culling_bounds;
-    std::vector<CullingCommand> commands;
-    std::size_t                 first = 0U;
+    std::size_t first = 0U;
     while (first < sections.size()) {
         std::size_t end = first + 1U;
         auto const& instance = sections[first];
@@ -1026,17 +1044,7 @@ FrustumCulling::Publication RenderScene::prepare_batches(std::span<SceneInstance
                            .pool = mesh->pooled && !view_layer(instance) ? mesh->vertex_view.BufferLocation : 0U});
         first = end;
     }
-    visibility_commands(sections, batches, culling_bounds, commands);
-    auto publication = culling_.prepare(culling_bounds, batches, std::move(commands), sections.size(), generated);
-    // Direct and shadow fallbacks use only terminal groups.
-    // Residency may make a coarse group terminal.
-    // Shadow batches must inherit the same exact range.
-    for (auto& batch : batches)
-        if (batch.command_count > 1)
-            batch.index_count = terminal_indices(sections[batch.first].mesh_clusters.get(), batch.index_count);
-    shadow_batches = caster_batches(batches, sections);
-
-    return publication;
+    return prepare_draw_ranges(culling_, sections, generated, batches, shadow_batches);
 }
 
 std::optional<ScenePublication> RenderScene::replace_pages(std::span<MeshChoice const> previous, std::span<MeshChoice const> current,
@@ -1071,15 +1079,15 @@ std::optional<ScenePublication> RenderScene::replace_pages(std::span<MeshChoice 
     if (!expected)
         return std::nullopt;
     resources_.prune();
-    auto                         meshes = meshes_;
+    MeshMap staged;
+    staged.reserve(replacements.size());
     std::vector<ID3D12Resource*> retiring;
     for (auto [source, next] : replacements) {
-        auto const it = meshes.find(source);
-        if (it == meshes.end() || it->second->pooled || it->second->indices != it->second->vertices ||
-            !meshes.emplace(next->mesh.get(), next->resource).second)
+        auto const it = meshes_.find(source);
+        if (it == meshes_.end() || it->second->pooled || it->second->indices != it->second->vertices ||
+            !staged.emplace(next->mesh.get(), next->resource).second)
             return std::nullopt;
-        retiring.push_back(meshes.at(source)->vertices.Get());
-        meshes.erase(source);
+        retiring.push_back(it->second->vertices.Get());
     }
 
     // Stage only changed rows. No material, transform, texture, light or
@@ -1093,11 +1101,15 @@ std::optional<ScenePublication> RenderScene::replace_pages(std::span<MeshChoice 
         if (found == page_placements_.end())
             return std::nullopt;
         for (auto const range : found->second) {
+            auto const first_edit = edits.size();
             for (auto& row : std::span(instances_).subspan(range.first, range.count)) {
                 if (row.mesh.get() != source || !row.mesh_page || row.shadow_only || view_layer(row))
                     return std::nullopt;
                 auto& next = edits.emplace_back(&row, row).second;
                 replacement->apply_to(next);
+                // New position-only indices can split an opaque/masked run.
+                if (!same_mesh(edits[first_edit].second, next))
+                    return std::nullopt;
                 auto const delta = scene::compare_world_sections(std::span(&row, 1), std::span(&next, 1));
                 if (delta.membership)
                     return std::nullopt;
@@ -1135,7 +1147,26 @@ std::optional<ScenePublication> RenderScene::replace_pages(std::span<MeshChoice 
     };
     exchange();
     try {
-        prepared = prepare_batches(instances_, meshes, nullptr, batches, shadows);
+        // One-to-one replacements preserve instance runs. Start from full
+        // index counts because the previous cut may have used a terminal prefix.
+        batches.reserve(batches_.size());
+        for (auto const& old : batches_) {
+            auto const&  instance = instances_[old.first];
+            CullingBatch batch{.first = old.first,
+                               .count = old.count,
+                               .index_count = static_cast<unsigned>(instance.mesh->indices.size()),
+                               .first_index = old.first_index,
+                               .base_vertex = old.base_vertex,
+                               .pool = old.pool};
+            if (auto it = staged.find(instance.mesh.get()); it != staged.end()) {
+                auto const& mesh = *it->second;
+                batch.first_index = mesh.first_index;
+                batch.base_vertex = mesh.base_vertex;
+                batch.pool = mesh.pooled ? mesh.vertex_view.BufferLocation : 0U;
+            }
+            batches.push_back(batch);
+        }
+        prepared = prepare_draw_ranges(culling_, instances_, nullptr, batches, shadows);
         auto const buffers = culling_.retired_resources(*prepared);
         retiring.insert(retiring.end(), buffers.begin(), buffers.end());
         if (visibility_geometry_)
@@ -1148,7 +1179,6 @@ std::optional<ScenePublication> RenderScene::replace_pages(std::span<MeshChoice 
     if (visibility_geometry_)
         invalidate_visibility(true);
     culling_.publish(std::move(*prepared));
-    meshes_ = std::move(meshes);
     // Each replaced page has one payload even if many placements use it.
     for (std::size_t i = 0; i < visibility_bytes_.size(); ++i) {
         auto& cached = visibility_bytes_[i];
@@ -1164,6 +1194,10 @@ std::optional<ScenePublication> RenderScene::replace_pages(std::span<MeshChoice 
     // All targets are distinct and absent from the old mesh table. No
     // ranges move and reinsertion cannot grow the original table.
     for (auto const& [source, replacement] : replacements) {
+        auto mesh = meshes_.extract(source);
+        mesh.key() = replacement->mesh.get();
+        mesh.mapped() = replacement->resource;
+        meshes_.insert(std::move(mesh));
         auto node = page_placements_.extract(source);
         node.key() = replacement->mesh.get();
         page_placements_.insert(std::move(node));
