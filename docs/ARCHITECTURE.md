@@ -1113,6 +1113,12 @@ for offscreen consumers. A scene with no eligible static detail and no
 pending page cooks reuses its mesh selection across camera poses. Terrain
 selection and GPU visibility still evaluate the current view.
 
+Every selected section retains its evaluated surface key (entity, foliage
+owner, primitive and source page) and its source mesh, including sections
+that draw unchanged. Publication validates the entire selection before
+expanding any section. Terrain owns its selected level within the source
+chunk. Physical page and caster rows never replace that source identity.
+
 An optional **Detail page budget** selects [indexed pages](../engine/renderer/geometry/mesh_pages.cpp)
 for eligible sections of at least 1,024 triangles. Each group has a pinned
 coarse level and can refine through intermediate levels with locked seams.
@@ -1146,6 +1152,9 @@ It requires paging, cluster and frustum culling and a compatible raster view.
 Secondary ray consumers use the original source placement when the camera
 selects a reduced mesh or a page hierarchy. Camera rows have no BLAS or
 emissive sampling weight. A source may serve both rays and shadow maps.
+One-to-one camera page replacements and threshold edits preserve live ray
+placements and emitter slots when the source stays pinned. Changes to row
+count or consumer roles require a new publication.
 Source residency costs memory even when all camera pages are rejected,
 and instance row changes can still update the TLAS.
 Geometry owns residency and the mapping from a

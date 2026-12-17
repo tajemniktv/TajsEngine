@@ -832,7 +832,11 @@ void MeshPageCache::select(scene::RenderWorldSnapshot const& world, scene::Camer
                 ++stats.routing.admission;
         }
         auto const& mesh = resources ? section.mesh : entry.clustered ? entry.clustered->mesh : entry.assembled;
-        result.choices[i] = {section.mesh.get(), section.id, section.primitive, entry.level, mesh, entry.clustered, entry.published};
+        auto&       choice = result.choices[i];
+        choice.level = entry.level;
+        choice.mesh = mesh;
+        choice.clusters = entry.clustered;
+        choice.pages = entry.published;
         ++status.eligible_sections;
         status.coarsened_sections += entry.level != 0;
         status.source_triangles += section.mesh->indices.size() / 3;

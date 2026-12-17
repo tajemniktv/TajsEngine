@@ -1843,14 +1843,19 @@ TEST(RendererGeometryComparisonGpu, RaySourceSurvivesCameraPageTransitions) {
     frame.diffuse_indirect = scene::DiffuseIndirect::Probes;
     viewport.set_capture_world(world, {&frame, 1});
     bool initial = true;
-    for (unsigned budget : {1U, 32768U, 1U}) {
+    for (auto [budget, error] : {std::pair{1U, .001F}, {32768U, .001F}, {32768U, 128.F}, {32768U, .001F}, {1U, .001F}}) {
+        frame.static_mesh_lod_error_pixels = error;
         frame.mesh_page_budget_kib = budget;
         viewport.draw(world.camera, frame);
         ASSERT_TRUE(viewport.frame_plan().effective.gpu_geometry);
         auto const completed = viewport.latest_completed_frame();
         ASSERT_TRUE(completed);
-        if (!initial)
+        if (!initial) {
             EXPECT_EQ(completed->geometry_updates.repacks, 0U);
+            EXPECT_EQ(completed->geometry_updates.upload_bytes, 0U);
+            EXPECT_TRUE(viewport.mesh_lods().paging.preparation.page_patch);
+            EXPECT_EQ(viewport.mesh_lods().paging.preparation.assemble_ms, 0.);
+        }
         initial = false;
         auto layouts = viewport.ray_mesh_layouts();
         ASSERT_EQ(layouts.size(), 1U);

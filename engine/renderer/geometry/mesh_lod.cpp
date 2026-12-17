@@ -244,7 +244,8 @@ bool MeshLodCache::select_instances(scene::RenderWorldSnapshot const& world, sce
         status.source_triangles += row.mesh->indices.size() / 3;
         auto const& entry = instance_sources_.at(row.mesh.get());
         if (entry.draws && lookup.at(row.mesh.get()) != SIZE_MAX) {
-            result.choices[i] = {row.mesh.get(), row.id, row.primitive, 0, entry.draws->mesh, entry.draws};
+            result.choices[i].mesh = entry.draws->mesh;
+            result.choices[i].clusters = entry.draws;
             status.cluster_instances += 2;
             ++status.paging.routing.dense;
         } else if (entry.draws)
@@ -339,7 +340,13 @@ MeshLodSelection MeshLodCache::select(scene::RenderWorldSnapshot const& world, s
         pair.second.seen = false;
     }
     auto& status = result.status;
-    result.choices.resize(world.sections.size());
+    result.choices.reserve(world.sections.size());
+    for (auto const& section : world.sections) {
+        auto& choice = result.choices.emplace_back();
+        choice.source = section.mesh.get();
+        choice.key = section.surface_key();
+        choice.terrain = section.terrain_lods.get();
+    }
     auto const pin_ray_sources = [&] {
         if (ray_scene && options.gpu_geometry) {
             for (auto& choice : result.choices)
@@ -394,7 +401,7 @@ MeshLodSelection MeshLodCache::select(scene::RenderWorldSnapshot const& world, s
         // change the row layout of an otherwise stable GPU publication.
         if (resources_ && options.gpu_geometry && section.mesh->indices.size() < 3U * page_min_triangles) {
             ++status.paging.routing.small_meshes;
-            result.choices[index] = {section.mesh.get(), section.id, section.primitive, 0, section.mesh, {}};
+            result.choices[index].mesh = section.mesh;
             status.rendered_triangles += section.mesh->indices.size() / 3;
             continue;
         }
@@ -425,9 +432,6 @@ MeshLodSelection MeshLodCache::select(scene::RenderWorldSnapshot const& world, s
             entry.lods.levels.push_back({section.mesh, 0.F});
         auto const& levels = entry.lods.levels;
         auto&       choice = result.choices[index];
-        choice.source = section.mesh.get();
-        choice.id = section.id;
-        choice.primitive = section.primitive;
         choice.source_caster = fixed_casters && section.casts_shadows && levels.size() > 1;
         if (fixed && levels.size() > 1) {
             // Frobenius norm conservatively covers nonuniform scale and shear.
@@ -448,8 +452,7 @@ MeshLodSelection MeshLodCache::select(scene::RenderWorldSnapshot const& world, s
             bool const   radial = interactive && ray_scene && !options.mesh_page_budget_kib;
             double const scale = radial ? 1. : mesh_projected_error(proxy, camera, width, height, 1.F, turn_radians);
             auto const   projected = [&](float e) { return radial ? radial_error(section, camera, width, height, e) : scale * e; };
-            bool const   known = index < previous.size() && previous[index].source == choice.source && previous[index].id == choice.id &&
-                                 previous[index].primitive == choice.primitive;
+            bool const   known = index < previous.size() && previous[index].source == choice.source && previous[index].key == choice.key;
             for (unsigned level = 1; std::isfinite(scale) && level < levels.size(); ++level) {
                 // Require room to spare before coarsening. Refinement is
                 // immediate when the requested budget would be exceeded.
@@ -516,7 +519,14 @@ void apply_mesh_lods(scene::RenderWorldSnapshot& world, std::span<MeshChoice con
         throw std::invalid_argument("Mesh LOD selections must match their publication.");
     }
     std::size_t rows = choices.size();
-    for (auto const& choice : choices) {
+    // Validate the entire publication before moving any section. Terrain
+    // selects its physical mesh separately within the same chunk.
+    for (std::size_t index = 0; index < choices.size(); ++index) {
+        auto const& choice = choices[index];
+        auto const& section = world.sections[index];
+        if (choice.key != section.surface_key() || choice.terrain != section.terrain_lods.get() ||
+            (!choice.terrain && choice.source != section.mesh.get()))
+            throw std::invalid_argument("Mesh LOD selection belongs to a different section.");
         rows += choice.source_caster;
         if (choice.pages) {
             rows += choice.pages->size() - 1;
@@ -534,9 +544,6 @@ void apply_mesh_lods(scene::RenderWorldSnapshot& world, std::span<MeshChoice con
             if (paging)
                 expanded.push_back(std::move(section));
             continue;
-        }
-        if (choice.source != section.mesh.get() || choice.id != section.id || choice.primitive != section.primitive) {
-            throw std::invalid_argument("Mesh LOD selection belongs to a different section.");
         }
         if (choice.source_caster) {
             expanded.emplace_back(section).shadow_only = true;

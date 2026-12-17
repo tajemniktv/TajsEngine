@@ -24,9 +24,10 @@ struct MeshLodStatus {
 };
 
 struct MeshChoice {
-    assets::MeshAsset const*                     source = nullptr;
-    scene::EntityId                              id = 0;
-    unsigned                                     primitive = 0;
+    assets::MeshAsset const* source = nullptr;
+    // Every section has a logical owner, even when it needs no replacement.
+    scene::EvaluatedSurfaceKey                   key{};
+    assets::TerrainChunkGeometry const*          terrain = nullptr;
     unsigned                                     level = 0;
     std::shared_ptr<assets::MeshAsset const>     mesh;
     std::shared_ptr<assets::ClusteredMesh const> clusters;

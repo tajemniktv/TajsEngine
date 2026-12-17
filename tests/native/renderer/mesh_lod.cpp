@@ -62,6 +62,44 @@ TEST(RendererMeshLod, ProjectionBoundsRadialMotionAtViewportCorner) {
     EXPECT_NEAR(renderer::geometry_focal_pixels(camera, 1000, 1000), 500.F, .01F);
 }
 
+TEST(RendererMeshLod, ExactSectionsRetainLogicalOwners) {
+    auto world = scene::geometry_fixture("geo-grid", 4);
+    ASSERT_EQ(world.sections.size(), 4U);
+    auto& first = world.sections.front();
+    first.mesh = grid(16);
+    first.bounds = test::bounds(first);
+    auto& last = world.sections.back();
+    last.material.alpha_blend = true;
+    last.foliage_owner = 33;
+    last.mesh_page = 5;
+    renderer::FrameOptions frame;
+    frame.static_mesh_lod_error_pixels = 2.F;
+    renderer::MeshLodCache cache;
+    auto                   selection = cache.select(world, world.camera, 640, 480, frame);
+    ASSERT_EQ(selection.choices.size(), world.sections.size());
+    for (std::size_t i = 0; i < world.sections.size(); ++i) {
+        EXPECT_EQ(selection.choices[i].source, world.sections[i].mesh.get());
+        EXPECT_EQ(selection.choices[i].key, world.sections[i].surface_key());
+    }
+    ASSERT_FALSE(selection.choices.back().mesh);
+    for (auto change : {0, 1, 2}) {
+        auto  stale = world;
+        auto& row = stale.sections.back();
+        if (change == 0)
+            ++row.foliage_owner;
+        if (change == 1)
+            ++row.mesh_page;
+        if (change == 2)
+            row.mesh = first.mesh;
+        EXPECT_THROW(renderer::apply_mesh_lods(stale, selection.choices), std::invalid_argument);
+        EXPECT_EQ(stale.sections.front().mesh, first.mesh);
+    }
+    auto published = world;
+    renderer::apply_mesh_lods(published, selection.choices);
+    EXPECT_EQ(published.sections.back().mesh, last.mesh);
+    EXPECT_EQ(published.sections.back().surface_key(), last.surface_key());
+}
+
 TEST(RendererMeshLod, WholeMeshFallbackKeepsOneCasterAcrossLodChanges) {
     auto world = test::world();
     world.lights.front().properties.shadows = true;

@@ -1092,9 +1092,12 @@ FrustumCulling::Publication RenderScene::prepare_batches(std::span<SceneInstance
 
 std::optional<ScenePublication> RenderScene::replace_pages(std::span<MeshChoice const> previous, std::span<MeshChoice const> current,
                                                            ShadowSystem& shadow_system, float near_distance) {
-    if (previous.size() != current.size() || particles_ || path_data_ || mesh_light_count_ || ray_build_pending_ ||
-        rays_.prepared_acceleration())
+    if (previous.size() != current.size() || particles_ || ray_build_pending_)
         return std::nullopt;
+
+    // Camera pages have empty ray placements and no emitter entries. A
+    // one-for-one change leaves the pinned source and its material slot live.
+    bool const retained_consumers = path_data_ || mesh_light_count_ || rays_.prepared_acceleration();
 
     // Page sets are immutable. Repeated instances share the same old and new
     // mesh addresses. Require a one-to-one substitution to preserve row order.
@@ -1105,8 +1108,8 @@ std::optional<ScenePublication> RenderScene::replace_pages(std::span<MeshChoice 
         auto const& b = current[i];
         if (a == b)
             continue;
-        if (!a.pages || !b.pages || a.source != b.source || a.id != b.id || a.primitive != b.primitive ||
-            a.source_caster != b.source_caster || a.pages->size() != b.pages->size())
+        if (!a.pages || !b.pages || a.source != b.source || a.key != b.key || a.terrain != b.terrain ||
+            a.source_caster != b.source_caster || (retained_consumers && !a.source_caster) || a.pages->size() != b.pages->size())
             return std::nullopt;
         for (std::size_t j = 0; j < a.pages->size(); ++j) {
             auto const& old = a.pages->at(j);
@@ -1122,6 +1125,17 @@ std::optional<ScenePublication> RenderScene::replace_pages(std::span<MeshChoice 
     }
     if (!expected)
         return std::nullopt;
+    if (retained_consumers) {
+        for (auto const& [source, replacement] : replacements) {
+            auto const found = page_placements_.find(source);
+            if (found == page_placements_.end())
+                return std::nullopt;
+            for (auto range : found->second)
+                for (auto const& row : std::span(instances_).subspan(range.first, range.count))
+                    if (!row.camera_only || row.shadow_only || row.casts_shadows || row.mesh.get() != source)
+                        return std::nullopt;
+        }
+    }
     // A lens or error change can leave every physical page intact.
     // Replace only the command thresholds. No vertex/index bindings,
     // instance runs, culling bounds or visibility headers have changed.
