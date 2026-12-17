@@ -527,9 +527,33 @@ TEST(RendererVisibilityPipelineGpu, StreamingAtlasReplacesOnlyChangedPayload) {
     auto       initial = resources->visibility_geometry(device.begin(), first, {}, true);
     auto const address = initial->buffer->GetGPUVirtualAddress();
     auto const offset = initial->atlas->payload_offset(*a);
+    auto const original = initial->atlas->bytes();
+    auto       before = graphics::create_buffer(device.native(), original.size(), D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST);
+    auto&      first_list = device.recording_list();
+    auto&      source = *initial->buffer.Get();
+    graphics::Device::transition(first_list, source, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    first_list.CopyBufferRegion(before.Get(), 0, &source, 0, original.size());
+    graphics::Device::transition(first_list, source, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+
+    // Keep the first reader pending through eviction and reuse of its address.
+    struct Gate {
+        Microsoft::WRL::ComPtr<ID3D12Fence> fence;
+        ~Gate() {
+            if (fence)
+                fence->Signal(1);
+        }
+    } gate;
+    graphics::check(device.native().CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&gate.fence)), "Create atlas reader gate");
+    device.enqueue_wait(*gate.fence.Get(), 1);
     device.submit(false);
-    auto patched = resources->visibility_geometry(device.begin(), next, std::move(initial), true);
+    auto const reader = device.last_submission();
+    auto*      second = device.try_begin_frame();
+    ASSERT_NE(second, nullptr);
+    auto patched = resources->visibility_geometry(*second, next, std::move(initial), true);
     device.submit(false);
+    EXPECT_FALSE(device.submission_complete(reader));
+    graphics::check(gate.fence->Signal(1), "Release atlas reader");
+    gate.fence.Reset();
     ASSERT_EQ(patched->buffer->GetGPUVirtualAddress(), address);
     EXPECT_EQ(patched->atlas->payload_offset(*a), offset);
     EXPECT_EQ(patched->copied_meshes, 1U);
@@ -547,6 +571,9 @@ TEST(RendererVisibilityPipelineGpu, StreamingAtlasReplacesOnlyChangedPayload) {
     EXPECT_EQ(std::memcmp(data, expected.data(), expected.size()), 0);
     constexpr D3D12_RANGE no_write{};
     readback->Unmap(0, &no_write);
+    graphics::check(before->Map(0, nullptr, &data), "Read back pending atlas generation");
+    EXPECT_EQ(std::memcmp(data, original.data(), original.size()), 0);
+    before->Unmap(0, &no_write);
 
     auto shared = resources->visibility_geometry(device.begin(), first, patched, true);
     device.submit(true);
