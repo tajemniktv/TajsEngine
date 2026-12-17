@@ -416,6 +416,53 @@ TEST(RendererGeometryComparisonGpu, StreamedHierarchyViewport) {
     device.wait_idle();
 }
 
+TEST(RendererGeometryComparisonGpu, RepeatedOpaqueMeshesShareCommandsAndPreserveRows) {
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    Renderer         control(device, test::shader_assets()), grouped(device, test::shader_assets());
+    auto             world = test::world();
+    world.camera.position = {0, 0, -12};
+    auto const first = test::section(1).mesh;
+    auto       second = std::make_shared<assets::MeshAsset>(*first);
+    for (unsigned i = 0; i < 32; ++i) {
+        auto& row = world.sections.emplace_back(test::section(i + 1));
+        row.mesh = i % 2 ? second : first;
+        row.material.base_color = {float(i) / 32.F, .3F, .9F};
+        test::set_scale(row, {i % 3 ? 1.F : -1.F, 1.F, 1.F});
+        test::set_translation(row, {(float(i % 8) - 3.5F) * 1.4F, (float(i / 8) - 1.5F) * 1.4F, 0});
+        row.bounds = test::bounds(row);
+    }
+    FrameOptions frame;
+    frame.opaque_shading = scene::OpaqueShading::VisibilityBuffer;
+    frame.technique = Technique::Off;
+    frame.ambient_occlusion = false;
+    frame.mesh_page_budget_kib = 1024;
+    frame.mesh_cluster_culling = frame.gpu_frustum_culling = frame.capture_guides = true;
+    control.resize(width, height);
+    grouped.resize(width, height);
+    for (int step = 0; step < 2; ++step) {
+        auto& moved = world.sections[3];
+        moved.transform._42 += .1F;
+        moved.bounds = test::bounds(moved);
+        frame.gpu_geometry = false;
+        control.set_interactive_world(world, frame);
+        control.draw(world.camera, frame);
+        frame.gpu_geometry = true;
+        grouped.set_interactive_world(world, frame);
+        grouped.draw(world.camera, frame);
+        auto const completed = grouped.latest_completed_frame();
+        ASSERT_TRUE(completed);
+        EXPECT_EQ(completed->workload.submissions[static_cast<unsigned>(Stage::DepthPrepass)].batches, 2U);
+        auto const ids = grouped.capture_surface_ids().pixels;
+        EXPECT_EQ(ids, control.capture_surface_ids().pixels);
+        for (unsigned id = 1; id <= 32; ++id)
+            EXPECT_GT(std::ranges::count(ids, id), 0);
+        EXPECT_EQ(grouped.capture_linear().pixels, control.capture_linear().pixels);
+        EXPECT_EQ(grouped.capture_linear(Output::MotionVectors).pixels, control.capture_linear(Output::MotionVectors).pixels);
+    }
+    device.wait_idle();
+}
+
 TEST(RendererGeometryComparisonGpu, CameraPageReplacementPreservesSourceShadow) {
     using namespace renderer;
     graphics::Device device(test::validation());

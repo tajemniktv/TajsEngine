@@ -20,6 +20,7 @@
 #include <numbers>
 #include <stdexcept>
 #include <utility>
+#include <unordered_map>
 #include <type_traits>
 
 namespace tajs::renderer {
@@ -43,6 +44,47 @@ constexpr float solar_disc_solid_angle_sr = std::numbers::pi_v<float> * solar_di
 std::mutex                                              completed_history_mutex;
 std::deque<std::shared_ptr<CompletedRenderFrame const>> completed_history;
 std::uint64_t                                           completion_sequence = 0;
+
+// Group repeated indexed placements before uploading instance rows. The
+// order of first appearance determines the bins, never the pointer value.
+// Layered surfaces retain their relative order. Durable surface keys and
+// previous transforms travel with the rows, including mirrored instances.
+void publish_mesh_choices(scene::RenderWorldSnapshot& world, MeshLodSelection const& selection, bool gpu_geometry) {
+    apply_mesh_lods(world, selection.choices);
+    auto& rows = world.sections;
+    if (!gpu_geometry || rows.size() < 2)
+        return;
+
+    std::unordered_map<assets::MeshAsset const*, std::size_t> camera, casters;
+    std::vector<std::size_t>                                  starts, destination;
+    destination.reserve(rows.size());
+    for (auto const& row : rows) {
+        auto group = starts.size();
+        if (row.mesh && row.mesh->topology == assets::MeshTopology::Triangles && !row.material.alpha_blend &&
+            row.material.transmission <= 0.F && !row.mesh->deformation_active) {
+            auto& bins = row.shadow_only ? casters : camera;
+            group = bins.try_emplace(row.mesh.get(), group).first->second;
+        }
+        if (group == starts.size())
+            starts.push_back(0);
+        ++starts[group];
+        destination.push_back(group);
+    }
+    if (starts.size() == rows.size())
+        return;
+    std::size_t offset = 0;
+    for (auto& count : starts)
+        offset += std::exchange(count, offset);
+    for (auto& index : destination)
+        index = starts[index]++;
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+        while (destination[i] != i) {
+            auto const target = destination[i];
+            std::swap(rows[i], rows[target]);
+            std::swap(destination[i], destination[target]);
+        }
+    }
+}
 
 std::uint64_t camera_identity(Camera const& camera) {
     // Hash each semantic component, never object padding or a transient pointer.
@@ -686,7 +728,7 @@ SceneUploadStats Renderer::stage_world(scene::RenderWorldSnapshot world, FrameOp
         selection = select_terrain_lods(world, world.camera, targets_.display_width_, targets_.display_height_,
                                         options.output == Output::PathReference);
         apply_terrain_lods(world, selection.levels);
-        apply_mesh_lods(world, meshes.choices);
+        publish_mesh_choices(world, meshes, options.gpu_geometry);
     }
     auto const stats =
         publish_world(std::move(world), publication.ray_scene, publication.defer_rays, interactive && publication.mip_upload_kib != 0U);
@@ -780,7 +822,7 @@ void Renderer::prepare(Camera const& camera, FrameOptions const& requested) {
             auto world = *lod_source_;
             world.camera = camera;
             apply_terrain_lods(world, selection.levels);
-            apply_mesh_lods(world, meshes.choices);
+            publish_mesh_choices(world, meshes, detail.gpu_geometry);
             static_cast<void>(publish_world(std::move(world), lod_ray_queries_, defer_rays_ && publication.defer_rays, mip_budget != 0U));
             terrain_levels_ = std::move(selection.levels);
         }
