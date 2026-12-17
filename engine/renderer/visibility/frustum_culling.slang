@@ -18,6 +18,8 @@ struct Command
     uint first_index;
     uint index_base;
     int vertex_base;
+    uint parent;
+    float refine_below_w;
 };
 
 struct Block
@@ -205,6 +207,30 @@ void emit_draw(uint base, uint offset, uint indices, uint instances, Command fir
     draw_arguments.Store(address + 16u, source);
 }
 
+// Use current frustum planes even when the depth pyramid uses the previous view.
+// Parent boxes contain descendants and thresholds increase up the tree, so
+// testing the immediate parent is sufficient for an all-resident cut.
+bool refines(Command cmd, uint instance)
+{
+    if (cmd.refine_below_w == 0.0)
+        return false;
+    if (shadow_views != 0u)
+        return true;
+    const Bounds box = bounds[cmd.first + instance];
+    const float4 w = (planes[0] + planes[1]) * 0.5;
+    const float3 nearest = lerp(box.maximum, box.minimum, step(float3(0.0), w.xyz));
+    return dot(w, float4(nearest, 1.0)) < cmd.refine_below_w;
+}
+
+bool selected_group(Command cmd, uint instance)
+{
+    if (cmd.refine_below_w < 0.0 || refines(cmd, instance))
+        return false;
+    if (cmd.parent == 0xffffffffu)
+        return true;
+    return refines(commands[cmd.parent], instance);
+}
+
 bool visible(Bounds box, uint view)
 {
     return inside_volume(box, view) && depth_visible(box);
@@ -268,7 +294,7 @@ void CullInstances(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
         bool pass = false;
         if (chunk + lane < block.row_count)
         {
-            pass = visible(bounds[first.first + instance], group.y);
+            pass = selected_group(first, instance) && visible(bounds[first.first + instance], group.y);
         }
         const uint2 bits = group_mask(pass, lane);
         accepted += countbits(bits.x) + countbits(bits.y);

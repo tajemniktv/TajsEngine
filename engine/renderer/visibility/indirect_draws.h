@@ -41,6 +41,8 @@ struct CullingCommand {
     unsigned first_index;
     unsigned index_base = 0;
     int      vertex_base = 0;
+    unsigned parent = ~0U;
+    float    refine_below_w = 0.F;
 };
 
 // One group owns a bounded range of instance-major (instance, cluster) pairs.

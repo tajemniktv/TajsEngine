@@ -1,3 +1,4 @@
+#include "engine/renderer/geometry/virtual_geometry.h"
 #include "tests/support/graphics.h"
 #include "tests/support/render_fixture.h"
 
@@ -213,6 +214,94 @@ TEST(RendererGeometryComparisonGpu, ClusteredVisibilityResolvesOriginalTriangles
             reference = counts;
         if (frame == 1)
             EXPECT_EQ(counts, reference);
+    }
+    device.wait_idle();
+}
+
+TEST(RendererGeometryComparisonGpu, ResidentHierarchyMatchesCpuCuts) {
+    using namespace DirectX;
+    graphics::Device   device(test::validation());
+    renderer::Renderer gpu(device, test::shader_assets()), reference(device, test::shader_assets());
+    gpu.resize(width, height);
+    reference.resize(width, height);
+    auto       world = textured_grid();
+    auto&      row = world.sections.front();
+    auto const geometry = assets::cook_virtual_geometry(row.mesh);
+    ASSERT_GT(geometry.groups.back().error_m, 0.F);
+    auto const             projection = world.camera.projection(float(width) / height);
+    auto const             focal = XMVectorGetY(projection.r[1]) * height * .5F;
+    renderer::FrameOptions options;
+    options.opaque_shading = scene::OpaqueShading::VisibilityBuffer;
+    options.capture_guides = true;
+    options.gpu_frustum_culling = options.capture_occlusion_counts = true;
+    options.mesh_cluster_culling = options.gpu_occlusion_culling = options.gpu_shadow_culling = options.ambient_occlusion = false;
+    options.technique = renderer::Technique::Off;
+    std::vector<unsigned char> resident(geometry.groups.size(), 1);
+    for (unsigned trial = 0; trial < 4; ++trial) {
+        auto const tolerance = trial == 1 ? 1.F : 0.F;
+        resident.front() = trial == 2 ? 0 : 1;
+        row.mesh_clusters = std::make_shared<assets::ClusteredMesh>(renderer::resident_geometry(geometry, focal, tolerance, resident));
+        row.mesh = geometry.mesh;
+        test::publish(gpu, world, false);
+        for (float distance : {24.F, 80.F, 200.F}) {
+            world.camera.position.z = -distance;
+            auto const vp = world.camera.view() * projection;
+            XMFLOAT4   w{};
+            XMStoreFloat4(&w, XMMatrixTranspose(vp).r[3]);
+            auto const cut = assets::select_geometry_cut(geometry, w, focal, tolerance, resident);
+            if (trial == 2) {
+                ASSERT_EQ(std::ranges::count(cut, geometry.groups.front().parent), 1);
+                ASSERT_EQ(std::ranges::count(cut, 0U), 0);
+            }
+            std::vector<unsigned> expected(geometry.groups.size());
+            auto                  mesh = std::make_shared<assets::MeshAsset>();
+            mesh->vertices = row.mesh->vertices;
+            mesh->min = row.mesh->min;
+            mesh->max = row.mesh->max;
+            mesh->texcoord_mask = 1;
+            for (auto i : cut) {
+                expected[i] = 1;
+                auto const& group = geometry.groups[i];
+                auto        indices = std::span(row.mesh->indices).subspan(group.first_index, group.index_count);
+                mesh->indices.insert(mesh->indices.end(), indices.begin(), indices.end());
+            }
+            auto control = world;
+            control.sections.front().mesh_clusters.reset();
+            control.sections.front().mesh = mesh;
+            test::publish(reference, control, false);
+            reference.draw(world.camera, options);
+            for (bool wave : {false, true}) {
+                options.wave_culling = wave;
+                gpu.draw(world.camera, options);
+                ASSERT_TRUE(gpu.frame_plan().effective.visibility_buffer());
+                ASSERT_EQ(gpu.capture_culling_counts(), expected);
+                EXPECT_EQ(gpu.capture_surface_ids().pixels, reference.capture_surface_ids().pixels);
+                EXPECT_EQ(gpu.capture_linear().pixels, reference.capture_linear().pixels);
+            }
+            // Compare against a preselected static cut. This isolates the GPU
+            // cost of selection and compaction, excluding CPU rebuilds and I/O.
+            if (trial < 2 && device.timestamp_frequency() && graphics::graphics_diagnostics_options().gpu_timestamps) {
+                options.capture_occlusion_counts = false;
+                Series selected{}, baked{};
+                for (unsigned n = 0; n < samples + 5; ++n) {
+                    for (unsigned j = 0; j < 2; ++j) {
+                        bool const candidate = (n + j) % 2 == 0;
+                        auto&      viewer = candidate ? gpu : reference;
+                        viewer.draw(world.camera, options);
+                        auto const frame = viewer.latest_completed_frame();
+                        ASSERT_TRUE(frame);
+                        ASSERT_EQ(frame->frame_id, viewer.last_recorded_frame_id());
+                        ASSERT_TRUE(frame->scene_gpu_ms());
+                        if (n >= 5)
+                            (candidate ? selected : baked)[n - 5] = *frame->scene_gpu_ms();
+                    }
+                }
+                std::cout << "resident GPU ms=" << median(selected) << " baked GPU ms=" << median(baked) << " ";
+                options.capture_occlusion_counts = true;
+            }
+            std::cout << "group cut distance=" << distance << " trial=" << trial << " groups=" << cut.size()
+                      << " triangles=" << mesh->indices.size() / 3 << '\n';
+        }
     }
     device.wait_idle();
 }

@@ -262,6 +262,138 @@ ClusteredMesh build_mesh_clusters(std::shared_ptr<MeshAsset const> source, std::
     return {compact(*source, indices), std::move(clusters)};
 }
 
+VirtualGeometry cook_virtual_geometry(std::shared_ptr<MeshAsset const> source) {
+    check_source(source);
+    if (!static_mesh_candidate(*source))
+        return {};
+    VirtualGeometry result;
+    auto            mesh = derived_mesh(*source);
+    mesh->vertices = source->vertices;
+    std::vector<unsigned> indices;
+    auto const            leaves = partition(*source, 64U, 124U, indices, &result.source_triangles);
+    mesh->indices = std::move(indices);
+    mesh->min = source->min;
+    mesh->max = source->max;
+    for (auto const& leaf : leaves)
+        result.groups.push_back({leaf.min, leaf.max, 0.F, ~0U, leaf.first_index, leaf.index_count});
+
+    // Count corners in the current cut, including terminal roots. Removing
+    // the local group reveals vertices shared with any external neighbour,
+    // even for non-manifold input. Former internal borders can collapse.
+    auto const            seams = lock_seams(*source);
+    std::vector<unsigned> uses(mesh->vertices.size());
+    std::vector<unsigned> remap(mesh->vertices.size(), ~0U);
+    for (auto index : mesh->indices)
+        ++uses[index];
+
+    std::size_t begin = 0;
+    while (result.groups.size() - begin > 1) {
+        auto const end = result.groups.size();
+        // The spatial partition emits neighbours in traversal order. Balance
+        // the runs across the level so a trailing singleton is never stranded.
+        auto const runs = (end - begin + 3) / 4;
+        auto const level = begin;
+        for (std::size_t run = 1; run <= runs; ++run) {
+            auto const            stop = level + (end - level) * run / runs;
+            auto const&           first = result.groups[begin];
+            GeometryGroup         parent{first.min, first.max};
+            MeshAsset             local;
+            std::vector<unsigned> global;
+            for (auto const& child : std::span(result.groups).subspan(begin, stop - begin)) {
+                parent.min = {std::min(parent.min.x, child.min.x), std::min(parent.min.y, child.min.y),
+                              std::min(parent.min.z, child.min.z)};
+                parent.max = {std::max(parent.max.x, child.max.x), std::max(parent.max.y, child.max.y),
+                              std::max(parent.max.z, child.max.z)};
+                parent.error_m = std::max(parent.error_m, child.error_m);
+                for (auto vertex : std::span(mesh->indices).subspan(child.first_index, child.index_count)) {
+                    --uses[vertex];
+                    if (remap[vertex] == ~0U) {
+                        remap[vertex] = static_cast<unsigned>(global.size());
+                        global.push_back(vertex);
+                        local.vertices.push_back(mesh->vertices[vertex]);
+                    }
+                    local.indices.push_back(remap[vertex]);
+                }
+            }
+            std::vector<unsigned char> locks;
+            locks.reserve(global.size());
+            for (auto vertex : global) {
+                remap[vertex] = ~0U;
+                locks.push_back(uses[vertex] ? meshopt_SimplifyVertex_Lock : seams[vertex]);
+            }
+            std::vector<unsigned> coarse(local.indices.size());
+            float                 error = 0;
+            auto const            count = simplify(local, locks, local.indices.size() / 6 * 3, coarse, error);
+            // A positive floor distinguishes exact leaves from zero-cost planar reductions.
+            parent.error_m += std::max(error, std::numeric_limits<float>::epsilon());
+            if (count < 3 || count > local.indices.size() * 9 / 10 || !std::isfinite(parent.error_m) || error < 0.F) {
+                for (auto vertex : local.indices)
+                    ++uses[global[vertex]];
+                begin = stop;
+                continue;
+            }
+            if (mesh->indices.size() + count > std::numeric_limits<unsigned>::max())
+                throw std::overflow_error("Virtual geometry exceeds indexed draw addressing.");
+            parent.first_index = static_cast<unsigned>(mesh->indices.size());
+            parent.index_count = static_cast<unsigned>(count);
+            meshopt_optimizeVertexCache(coarse.data(), coarse.data(), count, local.vertices.size());
+            for (auto index : std::span(coarse).first(count)) {
+                mesh->indices.push_back(global[index]);
+                ++uses[global[index]];
+            }
+            for (; begin < stop; ++begin)
+                result.groups[begin].parent = static_cast<unsigned>(result.groups.size());
+            result.groups.push_back(parent);
+        }
+    }
+    result.source_triangles.resize(mesh->indices.size() / 3, ~0U);
+    result.mesh = std::move(mesh);
+    return result;
+}
+
+std::vector<unsigned> select_geometry_cut(VirtualGeometry const& geometry, DirectX::XMFLOAT4 const& clip_w, float pixels_per_unit,
+                                          float error_pixels, std::span<unsigned char const> resident) {
+    auto const& groups = geometry.groups;
+    if ((!resident.empty() && resident.size() != groups.size()) || !(pixels_per_unit > 0) || !std::isfinite(pixels_per_unit) ||
+        !(error_pixels >= 0) || !std::isfinite(error_pixels))
+        throw std::invalid_argument("Invalid virtual geometry selection inputs.");
+
+    // A replacement is atomic across siblings. Determine eligibility before
+    // walking roots down so resident grandchildren cannot bypass missing data.
+    enum class State { Leaf, Ready, Blocked, Omitted, Refined };
+    std::vector<State> states(groups.size(), State::Leaf);
+    for (unsigned i = 0; i < groups.size(); ++i) {
+        auto const parent = groups[i].parent;
+        bool const missing = !resident.empty() && !resident[i];
+        if (parent == ~0U) {
+            if (missing)
+                throw std::invalid_argument("Virtual geometry requires resident roots.");
+        } else {
+            if (parent <= i || parent >= groups.size())
+                throw std::invalid_argument("Invalid virtual geometry parent order.");
+            if (states[parent] != State::Blocked)
+                states[parent] = missing ? State::Blocked : State::Ready;
+        }
+    }
+
+    std::vector<unsigned> cut;
+    for (auto i = groups.size(); i-- > 0;) {
+        auto const& g = groups[i];
+        if (g.parent != ~0U && states[g.parent] != State::Refined) {
+            states[i] = State::Omitted;
+            continue;
+        }
+        float const nearest = clip_w.x * (clip_w.x >= 0 ? g.min.x : g.max.x) + clip_w.y * (clip_w.y >= 0 ? g.min.y : g.max.y) +
+                              clip_w.z * (clip_w.z >= 0 ? g.min.z : g.max.z) + clip_w.w;
+        if (states[i] == State::Ready && !(error_pixels > 0 && nearest > 0 && g.error_m * pixels_per_unit <= nearest * error_pixels))
+            states[i] = State::Refined;
+        else
+            cut.push_back(static_cast<unsigned>(i));
+    }
+    std::ranges::reverse(cut);
+    return cut;
+}
+
 MeshPageHierarchy build_mesh_pages(std::shared_ptr<MeshAsset const> source) {
     check_source(source);
     MeshPageHierarchy hierarchy;

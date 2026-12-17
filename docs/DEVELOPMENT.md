@@ -721,6 +721,18 @@ python tools/tajs.py benchmark motion --preset development
 python tools/tajs.py benchmark motion --preset development --technique near_rays_far_maps --setting diffuse_indirect screen_space
 ```
 
+For imported Lab geometry, select `--route hidden-alley` or `--route moon`.
+These offscreen routes use private database and pack copies, so allow free
+space for the packs. Each 256-frame cycle turns, translates and cuts back.
+Use 115 frames for the initial Hidden Alley sweep or 24 for the short Moon
+turn. These exercise the configured renderer. The separate native
+`RendererGeometryComparisonGpu.ResidentHierarchyMatchesCpuCuts` fixture
+compares GPU hierarchy selection with a CPU-selected indexed control.
+
+```powershell
+python tools/tajs.py benchmark motion --route hidden-alley --size 1920x1080 --frames 115 --warmups 20 --technique soft
+```
+
 Use `--setting KEY VALUE` repeatedly to change private fixture copies.
 Use `--technique` for shadows (default `hard`). Add `--compare PATH_TO_MOTION_JSON`
 to compare final linear RGB against a previous run with identical assets, poses

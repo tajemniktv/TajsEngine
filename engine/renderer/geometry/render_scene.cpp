@@ -46,7 +46,9 @@ std::array<graphics::StaticBufferUpload, 2U> mesh_uploads(std::span<Vertex const
               .subsystem = graphics::MemorySubsystem::Geometry}}};
 }
 
-bool same_mesh(SceneInstance const& left, SceneInstance const& right) { return left.mesh == right.mesh; }
+bool same_mesh(SceneInstance const& left, SceneInstance const& right) {
+    return left.mesh == right.mesh && left.mesh_clusters == right.mesh_clusters;
+}
 
 bool continuous_pose(std::shared_ptr<assets::MeshAsset const> const& previous, std::shared_ptr<assets::MeshAsset const> const& current) {
     return previous == current ||
@@ -83,6 +85,8 @@ void visibility_commands(std::span<SceneInstance const> sections, std::span<Cull
         auto const& clustered = rows.front().mesh_clusters;
         auto const  count = clustered ? clustered->clusters.size() : 0U;
         if (count < 2 || count - 1 > extra_rows / batch.count) {
+            if (count && std::ranges::any_of(clustered->clusters, [](auto const& c) { return c.parent != ~0U; }))
+                throw std::length_error("Resident hierarchy exceeds indirect capacity. Publish the source mesh instead.");
             commands.push_back({static_cast<unsigned>(bounds.size()), batch.count, batch.index_count, batch.first, 0U});
             for (auto const& row : rows) {
                 bounds.push_back({row.bounds.min, row.bounds.max, row.casts_shadows ? 1U : 0U});
@@ -99,6 +103,12 @@ void visibility_commands(std::span<SceneInstance const> sections, std::span<Cull
             }
             end += cluster.index_count;
             commands.push_back({static_cast<unsigned>(bounds.size()), batch.count, cluster.index_count, batch.first, cluster.first_index});
+            if (cluster.parent != ~0U) {
+                if (cluster.parent >= count || batch.first_command + cluster.parent < commands.size())
+                    throw std::invalid_argument("Invalid replacement group parent.");
+                commands.back().parent = batch.first_command + cluster.parent;
+            }
+            commands.back().refine_below_w = cluster.refine_below_w;
             local_box.min = cluster.min;
             local_box.max = cluster.max;
             for (auto const& row : rows) {
@@ -924,7 +934,10 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     bool const layer_flags_changed = !std::ranges::equal(instances_, sections, {}, view_layer, view_layer);
     bool const caster_flags_changed =
         !std::ranges::equal(instances_, sections, {}, &SceneInstance::casts_shadows, &SceneInstance::casts_shadows);
-    bool const                  batches_changed = geometry_changed || layer_flags_changed || caster_flags_changed || bindings_changed;
+    // Residency and projected error policy can change without replacing vertex/index storage.
+    bool const selection_changed =
+        !std::ranges::equal(instances_, sections, {}, &SceneInstance::mesh_clusters, &SceneInstance::mesh_clusters);
+    bool const batches_changed = geometry_changed || layer_flags_changed || caster_flags_changed || bindings_changed || selection_changed;
     std::vector<CullingBounds>  culling_bounds;
     std::vector<CullingCommand> commands;
     std::vector<CullingBatch>   batches;
@@ -948,16 +961,13 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
         visibility_commands(sections, batches, culling_bounds, commands);
     }
     std::vector<CullingBatch> shadow_batches;
-    if (batches_changed) {
-        shadow_batches = caster_batches(batches, sections);
-    }
-    std::vector<unsigned> view_layers;
-    bool                  refractive_layers = false;
-    bool                  blended_refractive_layers = false;
-    bool                  explicit_optical_interfaces = false;
-    bool                  extended_material = false;
-    bool                  unsupported_reflection_lobes = false;
-    NonTriangleTopologies nontriangles;
+    std::vector<unsigned>     view_layers;
+    bool                      refractive_layers = false;
+    bool                      blended_refractive_layers = false;
+    bool                      explicit_optical_interfaces = false;
+    bool                      extended_material = false;
+    bool                      unsupported_reflection_lobes = false;
+    NonTriangleTopologies     nontriangles;
     view_layers.reserve(sections.size());
     for (unsigned row = 0U; row < sections.size(); ++row) {
         auto const& instance = sections[row];
@@ -1111,6 +1121,17 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     if (batches_changed) {
         culling_publication =
             culling_.prepare(culling_bounds, batches, std::move(commands), sections.size(), generated ? generated->bounds.Get() : nullptr);
+        // Compute direct fallback ranges once after building the full indirect
+        // layout. All exact leaves precede the first parent in a cooked mesh.
+        // Shadow batches must inherit the same exact range.
+        for (auto& batch : batches) {
+            if (auto const& clustered = sections[batch.first].mesh_clusters; clustered) {
+                for (auto const& group : clustered->clusters)
+                    if (group.parent != ~0U)
+                        batch.index_count = std::min(batch.index_count, clustered->clusters.at(group.parent).first_index);
+            }
+        }
+        shadow_batches = caster_batches(batches, sections);
     }
     std::optional<decltype(previous_surfaces_)> still_present;
     if (surfaces_changed && !previous_surfaces_.empty()) {
@@ -1258,8 +1279,8 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
         }
     }
     environment_ = std::move(pending_environment);
-    bool const radiance_changed = geometry_changed || materials_changed || stats.instance_bytes != 0U || lights_changed ||
-                                  environment_changed || caster_flags_changed;
+    bool const radiance_changed = geometry_changed || selection_changed || materials_changed || stats.instance_bytes != 0U ||
+                                  lights_changed || environment_changed || caster_flags_changed;
     // A view that excluded rays cannot borrow a previous publication,
     // even if its geometry is identical. Invalidation retains the backing
     // storage and lets a later admitted publication reuse compatible data.

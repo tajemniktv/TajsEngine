@@ -1,6 +1,7 @@
-"""Measure completed offscreen frames along the Hillside and Cornell camera routes."""
+"""Measure completed offscreen frames on generated fixtures or imported Lab geometry."""
 
 import argparse
+from contextlib import nullcontext
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -12,13 +13,50 @@ import subprocess
 import sys
 import tempfile
 
-from lab import ROOT, build_fingerprint, capture, image_size, read_pfm, rgb_error, sha256
+from lab import ROOT, build_fingerprint, capture, image_size, read_pfm, rgb_error, sha256, snapshot
 
 
 FIXTURES = {
     "hillside": (ROOT / "cmake-build-clang-development/tests/hillside/Hillside.tproject", "Content/Scenes/Main.tscene"),
     "cornell": (ROOT / "cmake-build-clang-development/tests/rendering/Lab.tproject", "Content/Levels/Cornell.tscene"),
 }
+
+LAB = ROOT / "projects/Lab/Lab.tproject"
+GEOMETRY = {
+    "hidden-alley": (LAB, "Content/HiddenAlley/ph_hidden_alley/ph_hidden_alley.tscene"),
+    "moon": (LAB, "Content/Moon/ph_moon/ph_moon.tscene"),
+}
+
+
+def geometry_pose(name, step):
+    """Reproduce the short turn, sweep wider, translate, cut back and repeat."""
+    i = step % 256
+    if name == "hidden-alley":
+        x, y, z, yaw, pitch = -0.072, 1.3, -4.425, 0., 0.
+        short = min(i, 65)
+        yaw += .004 * (30 - abs(short % 60 - 30))
+        wide = min(max(i - 65, 0), 50)
+    elif name == "moon":
+        x, y, z, yaw, pitch = 16.505, -1.430, -7.075, -1.0786, -.01917
+        yaw += .004 * min(i, 24)
+        wide = min(max(i - 24, 0), 91)
+    else:
+        raise ValueError(f"Unknown geometry fixture {name}")
+    # Return through the same positions, then teleport back at the loop boundary.
+    x += .01 * max(0, 70 - abs(i - 185))
+    return [x, y, z, yaw + wide * .011, pitch + wide * .002]
+
+
+def spikes(values):
+    result = {}
+    for limit in (16.67, 33.33, 50, 100):
+        count = longest = streak = 0
+        for value in values:
+            streak = streak + 1 if value > limit else 0
+            longest = max(longest, streak)
+            count += value > limit
+        result[str(limit)] = {"frames": count, "longest_run": longest}
+    return result
 
 
 def pose(name, t):
@@ -57,6 +95,10 @@ def summarize(captures, poses, warmups, technique):
               for key in ("gpu_ms", "cpu_record_ms", "draw_wait_ms")}
     if result["gpu_ms"]["p50"] <= 0:
         raise ValueError("GPU timestamps did not resolve the workload.")
+    result["spikes_ms"] = {key: spikes([sample[key] for sample in samples])
+                           for key in ("gpu_ms", "cpu_record_ms", "draw_wait_ms")}
+    worst = max(range(len(samples)), key=lambda i: samples[i]["draw_wait_ms"])
+    result["worst_draw"] = {"step": worst + 1, "pose": poses[warmups + worst], "sample": samples[worst]}
     result["gpu_stage_ms"] = {}
     for stage in frames[0]["stages"]:
         executed = [frame["stages"][stage] for frame in frames if frame["stages"][stage]["executed"]]
@@ -85,17 +127,32 @@ def asset_digest(directory):
 def run_route(args, output, name, project, relative_scene):
     directory = output / name
     directory.mkdir()
-    if args.setting:
-        # Use the engine's settings parser on a private copy. Never edit the checked-in projects.
-        root = directory / "project"
-        shutil.copytree(project.parent, root)
-        project = root / project.name
+    if not args.setting:
+        return measure_route(args, directory, name, project, relative_scene)
+    # Keep multi-GiB private Lab snapshots only for the lifetime of the capture.
+    scratch_dir = tempfile.TemporaryDirectory(dir=directory) if name in GEOMETRY else nullcontext(directory)
+    with scratch_dir as scratch:
+        root = Path(scratch) / "project"
+        if name in GEOMETRY:
+            project, scenes = snapshot(project, root, include_sources=False)
+            if relative_scene not in scenes:
+                raise ValueError(f"Missing imported scene {relative_scene}")
+        else:
+            shutil.copytree(project.parent, root)
+            project = root / project.name
         command = [str(args.exe), "--project", str(project)]
         for key, value in args.setting:
             command.extend(["--set-render-setting", key, value])
         subprocess.run(command, timeout=args.timeout, check=True)
+        return measure_route(args, directory, name, project, relative_scene)
+
+
+def measure_route(args, directory, name, project, relative_scene):
     scene = project.parent / relative_scene
-    poses = [pose(name, 0)] * args.warmups + [pose(name, (i + 1) / args.frames) for i in range(args.frames)]
+    if name in GEOMETRY:
+        poses = [geometry_pose(name, 0)] * args.warmups + [geometry_pose(name, i + 1) for i in range(args.frames)]
+    else:
+        poses = [pose(name, 0)] * args.warmups + [pose(name, (i + 1) / args.frames) for i in range(args.frames)]
     route = directory / "route.json"
     route.write_text(json.dumps(poses, allow_nan=False) + "\n", encoding="utf-8")
     digest = asset_digest(project.parent)
@@ -106,6 +163,14 @@ def run_route(args, output, name, project, relative_scene):
     if digest != asset_digest(project.parent) or settings != sha256(project):
         raise ValueError(f"{name} inputs changed during capture.")
     summary = summarize(report["captures"], poses, args.warmups, args.technique)
+    if name in GEOMETRY:
+        summary["scene_manifest"] = sha256(scene)
+        summary["route_version"] = 1
+        extent = list(map(int, args.size.split("x")))
+        for frame in report["captures"]:
+            sizes = frame["upscaling"]
+            if sizes["render_size"] != extent or sizes["display_size"] != extent or sizes["provider"]:
+                raise ValueError(f"{name} requires native resolution.")
     if name == "hillside" and not summary["terrain_chunks"]["min"]:
         raise ValueError("Hillside did not exercise terrain LOD selection.")
     pfm = Path(final["artifacts"]["linear"])
@@ -125,7 +190,7 @@ def run_route(args, output, name, project, relative_scene):
         prior = json.loads(args.compare.read_text(encoding="utf-8"))
         baseline = prior["routes"][name]
         if (prior["size"] != args.size or baseline["route_sha256"] != summary["route_sha256"]
-                or baseline["assets_sha256"] != digest):
+                or baseline["assets_sha256"] != digest or baseline.get("scene_manifest") != summary.get("scene_manifest")):
             raise ValueError(f"Different size, camera route or assets in {args.compare} for {name}.")
         reference = Path(baseline["final_capture"]["artifacts"]["linear"])
         if sha256(reference) != baseline["linear_sha256"]:
@@ -136,6 +201,8 @@ def run_route(args, output, name, project, relative_scene):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--route", choices=(*FIXTURES, *GEOMETRY),
+                        help="Default runs Hillside and Cornell. Imported Lab routes loop every 256 draws.")
     parser.add_argument("--exe", type=Path, default=ROOT / "cmake-build-clang-development/TajsEngine.exe",
                         help="Override the executable selected by tools/tajs.py benchmark motion --preset")
     parser.add_argument("--hillside", type=Path, help="Use an existing project instead of generating Hillside")
@@ -153,7 +220,19 @@ def main():
         parser.error("Use at least two frames, nonnegative warmups, at most 4096 total draws and a positive timeout.")
     if any(key == "shadow_method" for key, _ in args.setting or []):
         parser.error("Use --technique to choose the shadow method.")
-    if any(args.out.resolve().is_relative_to(project.parent) for project, _ in FIXTURES.values()):
+    fixtures = {**FIXTURES, **GEOMETRY}
+    if args.route in GEOMETRY:
+        if not LAB.exists():
+            parser.error(f"Missing imported Lab project at {LAB}")
+        defaults = dict(primary_visibility="raster", opaque_shading="visibility_buffer", lighting_transport="composable",
+                        reconstruction_enabled="false", frame_generation="false", geometry_detail="custom",
+                        static_mesh_lod_enabled="true", static_mesh_lod_error_pixels="5", mesh_paging_enabled="true",
+                        mesh_page_budget_kib="32768", mesh_cluster_culling="false", gpu_shadow_culling="true",
+                        directional_shadow_pages="true", paged_local_shadows="true", shadow_updates="custom",
+                        shadow_update_budget="0")
+        defaults.update(args.setting or [])
+        args.setting = list(defaults.items())
+    if any(args.out.resolve().is_relative_to(project.parent) for project, _ in fixtures.values()):
         parser.error("Choose --out outside the source fixture projects.")
     args.exe = args.exe.resolve()
     assets = args.exe.parent / "assets"
@@ -171,7 +250,8 @@ def main():
         "settings": args.setting, "compare": str(args.compare.resolve()) if args.compare else None, "routes": {},
     }
     try:
-        for name, (project, scene) in FIXTURES.items():
+        for name in ([args.route] if args.route else FIXTURES):
+            project, scene = fixtures[name]
             if name == "hillside":
                 if args.hillside:
                     project = args.hillside.resolve()

@@ -14,7 +14,7 @@ class RendererBenchmarkTests(unittest.TestCase):
     def setUp(self):
         self.config = dict(schema=1, fixture="streaming", width=320, height=180, warmup=12, frames=12, present=False)
         hardware = dict.fromkeys(HARDWARE_KEYS, False)
-        hardware.update(driver="v1", adapter="fixture", ray_counters=False)
+        hardware.update(driver="v1", adapter="fixture", ray_counters=False, submission_counters=False, detailed_gpu=False)
         frames = []
         for i, phase in enumerate(["cold", "warm"] + ["warmup"] * 12 + ["changing"] * 12):
             frames.append({
@@ -45,7 +45,7 @@ class RendererBenchmarkTests(unittest.TestCase):
             validate(self.data, self.config, False)
 
     def test_diagnostics_and_fallback_cannot_enter_ordinary_timings(self):
-        for field in ("api_validation", "gpu_validation", "ray_counters"):
+        for field in ("api_validation", "gpu_validation", "ray_counters", "submission_counters", "detailed_gpu"):
             with self.subTest(field=field), self.assertRaises(ValueError):
                 data = copy.deepcopy(self.data)
                 data["hardware"][field] = True

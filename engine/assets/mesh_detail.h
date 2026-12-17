@@ -2,6 +2,8 @@
 
 #include "engine/assets/mesh_asset.h"
 
+#include <span>
+
 namespace tajs::assets {
 struct StaticMeshLevel {
     std::shared_ptr<MeshAsset const> mesh;
@@ -19,12 +21,36 @@ struct MeshCluster {
     unsigned          first_index = 0;
     unsigned          index_count = 0;
     unsigned          vertex_count = 0;
+    // Resident hierarchy trial. Ordinary clusters are independent exact leaves.
+    unsigned parent = ~0U;
+    float    refine_below_w = 0.F;
 };
 
 struct ClusteredMesh {
     std::shared_ptr<MeshAsset const> mesh;
     std::vector<MeshCluster>         clusters;
 };
+
+// Indexed replacement forest, leaves first. Siblings form a contiguous
+// run and switch together. Each parent encloses its full source subtree.
+struct GeometryGroup {
+    DirectX::XMFLOAT3 min{}, max{};
+    float             error_m = 0;
+    unsigned          parent = ~0U;
+    unsigned          first_index = 0, index_count = 0;
+};
+
+struct VirtualGeometry {
+    std::shared_ptr<MeshAsset const> mesh;
+    std::vector<GeometryGroup>       groups;
+    // Indexed by triangle in the combined stream. Simplified faces have no exact correspondence.
+    std::vector<unsigned> source_triangles;
+};
+
+VirtualGeometry cook_virtual_geometry(std::shared_ptr<MeshAsset const> source);
+// clip_w maps local homogeneous positions to clip W. Empty residency means fully resident.
+std::vector<unsigned> select_geometry_cut(VirtualGeometry const& geometry, DirectX::XMFLOAT4 const& clip_w, float pixels_per_unit,
+                                          float error_pixels, std::span<unsigned char const> resident = {});
 
 bool static_mesh_candidate(MeshAsset const& mesh);
 std::size_t mesh_geometry_bytes(MeshAsset const& mesh);

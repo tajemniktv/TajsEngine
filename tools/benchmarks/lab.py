@@ -9,6 +9,7 @@ import math
 from pathlib import Path
 import re
 import statistics
+import shutil
 import sqlite3
 from contextlib import closing
 import subprocess
@@ -18,6 +19,21 @@ import time
 
 
 ROOT = Path(__file__).resolve().parents[2]
+
+
+def snapshot(source, root, *, include_sources=True):
+    root.mkdir()
+    project = root / source.name
+    with closing(sqlite3.connect(source.as_uri() + "?mode=ro", uri=True)) as db, \
+            closing(sqlite3.connect(project)) as target:
+        db.backup(target)
+        scenes = dict(target.execute("select path, manifest from assets where path like '%.tscene' order by path"))
+    if not scenes:
+        raise ValueError(f"No scenes in {source}")
+    for folder in (("Packs", "Content") if include_sources else ("Packs",)):
+        if (source.parent / folder).exists():
+            shutil.copytree(source.parent / folder, root / folder)
+    return project, scenes
 
 
 def sha256(path):

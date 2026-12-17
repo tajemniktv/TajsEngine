@@ -5,6 +5,7 @@
 #include "engine/renderer/geometry/mesh_lod.h"
 #include "engine/renderer/geometry/terrain_lod.h"
 #include "engine/renderer/geometry/render_resources.h"
+#include "engine/assets/mesh_detail.h"
 
 #include <algorithm>
 #include <array>
@@ -45,6 +46,68 @@ std::shared_ptr<assets::MeshAsset const> grid() {
         }
     }
     return mesh;
+}
+
+TEST(RendererMeshLod, VirtualGeometryPreservesCoverageAcrossResidencyCuts) {
+    auto const  source = grid();
+    auto const  geometry = assets::cook_virtual_geometry(source);
+    auto const& groups = geometry.groups;
+    ASSERT_TRUE(geometry.mesh);
+    DirectX::XMFLOAT4 const w{0, 0, 0, 1};
+    auto const              exact = assets::select_geometry_cut(geometry, w, 1, 0);
+    auto const              roots = assets::select_geometry_cut(geometry, w, 1, 1e6F);
+    ASSERT_FALSE(roots.empty());
+    ASSERT_LT(roots.size(), exact.size());
+    EXPECT_EQ(assets::select_geometry_cut(geometry, {0, 0, 0, 0}, 1, 1e6F), exact);
+    std::set<unsigned> faces;
+    for (auto leaf : exact) {
+        auto const& group = groups[leaf];
+        EXPECT_EQ(group.error_m, 0.F);
+        for (auto i = group.first_index; i < group.first_index + group.index_count; i += 3) {
+            unsigned const face = geometry.source_triangles.at(i / 3);
+            ASSERT_LT(face, source->indices.size() / 3);
+            ASSERT_TRUE(faces.insert(face).second);
+            for (unsigned j = 0; j < 3; ++j)
+                EXPECT_EQ(geometry.mesh->indices.at(i + j), source->indices[face * 3 + j]);
+        }
+    }
+    EXPECT_EQ(faces.size(), source->indices.size() / 3);
+    std::vector<unsigned char> resident(groups.size(), 1);
+    for (unsigned i = 0; i < groups.size(); ++i) {
+        resident[i] = 0;
+        if (groups[i].parent == ~0U) {
+            EXPECT_THROW(assets::select_geometry_cut(geometry, w, 1, 0, resident), std::invalid_argument);
+        } else {
+            auto const cut = assets::select_geometry_cut(geometry, w, 1, 0, resident);
+            ASSERT_TRUE(std::ranges::is_sorted(cut));
+            std::set<unsigned> selected(cut.begin(), cut.end());
+            EXPECT_EQ(selected.size(), cut.size());
+            EXPECT_TRUE(selected.contains(groups[i].parent));
+            EXPECT_FALSE(selected.contains(i));
+            for (auto leaf : exact) {
+                unsigned hits = 0;
+                for (auto node = leaf; node != ~0U; node = groups.at(node).parent)
+                    hits += selected.contains(node);
+                ASSERT_EQ(hits, 1U);
+            }
+            // Every interior edge of the mixed-resolution grid must still
+            // have two incidences. Only the original perimeter is open.
+            std::map<std::pair<unsigned, unsigned>, unsigned> edges;
+            for (auto node : cut) {
+                auto const& group = groups[node];
+                for (auto t = group.first_index; t < group.first_index + group.index_count; t += 3)
+                    for (unsigned j = 0; j < 3; ++j)
+                        ++edges[std::minmax(geometry.mesh->indices.at(t + j), geometry.mesh->indices.at(t + (j + 1) % 3))];
+            }
+            for (auto const& [edge, count] : edges) {
+                auto const a = source->vertices[edge.first].position;
+                auto const b = source->vertices[edge.second].position;
+                bool const boundary = (a.x == b.x && std::abs(a.x) == 8.F) || (a.y == b.y && std::abs(a.y) == 8.F);
+                ASSERT_EQ(count, boundary ? 1U : 2U);
+            }
+        }
+        resident[i] = 1;
+    }
 }
 
 TEST(RendererMeshLod, TurnWindowBoundsErrorAndRejectsChangedInputs) {

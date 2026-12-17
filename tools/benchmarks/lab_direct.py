@@ -1,17 +1,14 @@
 """Measure all project scenes using native static camera routes and direct lighting only."""
 
 import argparse
-from contextlib import closing
 import hashlib
 import json
 import platform
 from pathlib import Path
-import shutil
-import sqlite3
 import subprocess
 import time
 
-from lab import ROOT, build_fingerprint, sha256
+from lab import ROOT, build_fingerprint, sha256, snapshot
 from motion import summarize
 
 
@@ -26,21 +23,6 @@ SETTINGS = dict(primary_visibility="raster", opaque_shading="visibility_buffer",
                 eye_adaptation=False, exposure_ev=0, geometry_detail="custom",
                 static_mesh_lod_enabled=False, terrain_cell_proxies=False,
                 mesh_paging_enabled=False, mip_streaming_enabled=False)
-
-
-def snapshot(source, root):
-    root.mkdir()
-    project = root / source.name
-    with closing(sqlite3.connect(source.as_uri() + "?mode=ro", uri=True)) as db, \
-            closing(sqlite3.connect(project)) as target:
-        db.backup(target)
-        scenes = dict(target.execute("select path, manifest from assets where path like '%.tscene' order by path"))
-    if not scenes:
-        raise ValueError(f"No scenes in {source}")
-    for folder in ("Packs", "Content"):
-        if (source.parent / folder).exists():
-            shutil.copytree(source.parent / folder, root / folder)
-    return project, scenes
 
 
 def configure(exe, project, settings):

@@ -17,7 +17,7 @@ static_assert(sizeof(IdentityDraw) == 24U && offsetof(IdentityDraw, arguments) =
 constexpr unsigned draw_stride(bool identity) { return identity ? sizeof(IdentityDraw) : sizeof(Argument); }
 static_assert(sizeof(CullingBounds) == 28U && offsetof(CullingBounds, casts_shadows) == 24U);
 static_assert(sizeof(CullingBlock) == 20U && offsetof(CullingBlock, first_argument) == 16U);
-static_assert(sizeof(CullingCommand) == 28U && offsetof(CullingCommand, first_index) == 16U);
+static_assert(sizeof(CullingCommand) == 36U && offsetof(CullingCommand, first_index) == 16U);
 static_assert(sizeof(CullingVolume) == 96U);
 
 template <typename T> T read(std::span<std::byte const> data, std::size_t offset) {
@@ -73,9 +73,12 @@ IndirectDrawLayout IndirectDrawLayout::prepare(std::span<CullingBatch> batches, 
         if (rows > 1) {
             batch.first_block = static_cast<unsigned>(result.blocks.size());
             auto const base = static_cast<unsigned>(row) - rows;
-            for (unsigned first = 0; first < rows; first += block_rows) {
-                result.blocks.push_back(
-                    {batch.first_command, batch.command_count, first, std::min(block_rows, rows - first), base + first});
+            // Keep replacement tests parallel even for a single dense instance.
+            bool const hierarchy = std::ranges::any_of(std::span(result.commands).subspan(command, batch.command_count),
+                                                       [](auto const& c) { return c.parent != ~0U; });
+            auto const limit = hierarchy ? 64U : block_rows;
+            for (unsigned first = 0; first < rows; first += limit) {
+                result.blocks.push_back({batch.first_command, batch.command_count, first, std::min(limit, rows - first), base + first});
             }
             batch.block_count = static_cast<unsigned>(result.blocks.size()) - batch.first_block;
         }

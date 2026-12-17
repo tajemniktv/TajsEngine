@@ -5,7 +5,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools" / "benchmarks"))
-from motion import distribution, pose, summarize
+from motion import distribution, geometry_pose, pose, spikes, summarize
 
 
 class MotionBenchmarkTests(unittest.TestCase):
@@ -25,11 +25,26 @@ class MotionBenchmarkTests(unittest.TestCase):
 
     def test_excludes_warmup_and_cached_passes(self):
         summary = summarize(self.captures, self.poses, 1, "hard")
+        self.assertEqual(summary["worst_draw"]["step"], 2)
+        self.assertEqual(summary["spikes_ms"]["gpu_ms"]["50"]["frames"], 0)
         self.assertEqual(summary["gpu_ms"]["p50"], 3)
         self.assertEqual(summary["gpu_ms"]["p95"], 4)
         self.assertEqual(summary["draw_wait_ms"]["p50"], 4)
         self.assertEqual(summary["gpu_stage_ms"]["shadow"]["count"], 1)
         self.assertEqual(distribution(range(1, 101))["p95"], 95)
+
+    def test_geometry_route_turns_translate_and_cut(self):
+        self.assertAlmostEqual(geometry_pose("hidden-alley", 30)[3], .12)
+        self.assertAlmostEqual(geometry_pose("hidden-alley", 65)[3], .02)
+        self.assertAlmostEqual(geometry_pose("hidden-alley", 115)[3], .57)
+        self.assertAlmostEqual(geometry_pose("moon", 24)[3], -1.0786 + .096)
+        for name in ("moon", "hidden-alley"):
+            self.assertNotEqual(geometry_pose(name, 115)[0], geometry_pose(name, 185)[0])
+            self.assertEqual(geometry_pose(name, 115), geometry_pose(name, 255))
+            self.assertEqual(geometry_pose(name, 0), geometry_pose(name, 256))
+
+    def test_spike_streaks_exclude_equal_threshold(self):
+        self.assertEqual(spikes([51, 52, 50, 60])["50"], {"frames": 3, "longest_run": 2})
 
     def test_rejects_missing_timing_and_reused_submission(self):
         for key, invalid in (("gpu_ms", None), ("gpu_ms", float("nan")), ("submission_id", 2)):
