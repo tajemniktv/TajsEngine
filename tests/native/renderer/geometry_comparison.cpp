@@ -921,6 +921,73 @@ TEST(RendererGeometryComparisonGpu, CameraPagePatchMatchesFreshPublication) {
     device.wait_idle();
 }
 
+TEST(RendererGeometryComparisonGpu, PagePatchPreservesUnchangedMotionHistory) {
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    Renderer         viewer(device, test::shader_assets());
+    viewer.resize(512, 256);
+    auto world = scene::geometry_fixture("geo-relief");
+    world.camera.projection_kind = scene::CameraProjection::Orthographic;
+    world.camera.orthographic_width_m = 16;
+    world.camera.orthographic_height_m = 8;
+    auto& marker = world.sections.emplace_back(test::section(2));
+    test::set_translation(marker, {0, 0, -1});
+    marker.casts_shadows = false;
+    marker.bounds = test::bounds(marker);
+    world.bounds.min.z = marker.bounds.min.z;
+    auto frame = geometry_fixture_options(Output::MotionVectors);
+    frame.gpu_geometry = frame.mesh_cluster_culling = frame.gpu_frustum_culling = true;
+    frame.static_mesh_lod_error_pixels = .00001F;
+    frame.mesh_page_budget_kib = 1;
+    viewer.set_capture_world(world, {&frame, 1});
+    auto check = [&](bool marker_valid, bool pages_valid) {
+        viewer.draw(world.camera, frame);
+        auto const ids = viewer.capture_linear(Output::SurfaceId);
+        auto const motion = viewer.capture_linear(Output::MotionVectors);
+        ASSERT_EQ(ids.pixels.size(), motion.pixels.size());
+        unsigned markers = 0, relief = 0;
+        for (std::size_t i = 0; i < ids.pixels.size(); i += 4) {
+            bool const is_marker = ids.pixels[i] == 2.F;
+            if (is_marker)
+                ++markers;
+            else {
+                ASSERT_EQ(ids.pixels[i], 1.F);
+                ++relief;
+            }
+            ASSERT_EQ(motion.pixels[i + 3] > .5F, is_marker ? marker_valid : pages_valid);
+        }
+        EXPECT_GT(markers, 0U);
+        EXPECT_GT(relief, 0U);
+    };
+    auto change = [&](unsigned budget) {
+        frame.mesh_page_budget_kib = budget;
+        viewer.prepare(world.camera, frame);
+        ASSERT_TRUE(viewer.mesh_lods().paging.preparation.page_patch);
+    };
+    check(false, false);
+    check(true, true);
+    change(32768);
+    check(true, false);
+    check(true, true);
+    // Two changes before a completed frame cannot restore stale history.
+    change(1);
+    change(32768);
+    check(true, false);
+    check(true, true);
+    change(1);
+    viewer.reset_surface_history();
+    check(false, false);
+    check(true, true);
+    // A replacement world invalidates any queued row indices.
+    change(32768);
+    auto cube = scene::geometry_fixture("geo-cube");
+    viewer.set_capture_world(cube, {&frame, 1});
+    viewer.draw(cube.camera, frame);
+    viewer.draw(cube.camera, frame);
+    auto const steady = viewer.capture_linear(Output::MotionVectors);
+    EXPECT_GT(steady.pixels[(128U * 512U + 256U) * 4U + 3U], .5F);
+}
+
 TEST(RendererGeometryComparisonGpu, RaySourceSurvivesCameraPageTransitions) {
     using namespace renderer;
     graphics::Device device(test::validation());

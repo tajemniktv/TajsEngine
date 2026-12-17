@@ -272,5 +272,8 @@ private:
     std::array<SurfaceSlot, graphics::CommandQueue::slot_count>     surface_slots_;
     std::uint64_t                                                   surface_revision_ = 1;
     std::uint64_t                                                   previous_surface_revision_ = 0;
+    // A single row-preserving page patch can complete history by restoring
+    // just the erased keys. Empty means the full rebuild path is required.
+    std::vector<std::size_t> pending_surface_rows_;
 };
 } // namespace tajs::renderer

@@ -1114,6 +1114,15 @@ std::optional<ScenePublication> RenderScene::replace_pages(std::span<MeshChoice 
     }
     if (edits.size() != expected)
         return std::nullopt;
+    // Avoid a second full instance walk and rebuilding every map node.
+    // The old table must cover each unique row. Unfinished revisions and
+    // duplicate or anonymous surface keys use the full history path.
+    std::vector<std::size_t> changed_rows;
+    if (previous_surface_revision_ == surface_revision_ && previous_surfaces_.size() == instances_.size()) {
+        changed_rows.reserve(edits.size());
+        for (auto const& edit : edits)
+            changed_rows.push_back(static_cast<std::size_t>(edit.first - instances_.data()));
+    }
     std::vector<CullingBatch>                  batches, shadows;
     std::optional<FrustumCulling::Publication> prepared;
     static_assert(std::is_nothrow_swappable_v<SceneInstance>);
@@ -1149,6 +1158,7 @@ std::optional<ScenePublication> RenderScene::replace_pages(std::span<MeshChoice 
     }
     batches_ = std::move(batches);
     shadow_batches_ = std::move(shadows);
+    pending_surface_rows_ = std::move(changed_rows);
     for (auto& [row, old] : edits)
         previous_surfaces_.erase(row->surface_key());
     ++surface_revision_;
@@ -1799,6 +1809,7 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     has_absorption_spectra_ = std::ranges::any_of(
         sections, [](auto const& row) { return row.material.medium_inside_spectrum || row.material.medium_outside_spectrum; });
     animation_layout_ = std::move(world.animation_layout);
+    pending_surface_rows_.clear();
     instances_ = std::move(sections);
     if (bool(particles_) != bool(generated))
         reset_surface_history();
@@ -1916,6 +1927,15 @@ void RenderScene::finish_surface_frame() {
     if (previous_surface_revision_ == surface_revision_) {
         return;
     }
+    if (!pending_surface_rows_.empty()) {
+        for (auto const row : pending_surface_rows_) {
+            auto const& instance = instances_[row];
+            previous_surfaces_.emplace(instance.surface_key(), PreviousSurface{.mesh = instance.mesh, .transform = instance.transform});
+        }
+        pending_surface_rows_.clear();
+        previous_surface_revision_ = surface_revision_;
+        return;
+    }
     decltype(previous_surfaces_) next;
     next.reserve(instances_.size());
     for (auto const& instance : instances_) {
@@ -1931,6 +1951,7 @@ void RenderScene::finish_surface_frame() {
 void RenderScene::reset_surface_history() {
     previous_particles_.reset();
     previous_surfaces_.clear();
+    pending_surface_rows_.clear();
     previous_surface_revision_ = 0U;
 }
 
