@@ -33,7 +33,7 @@ CONTROLS = {
     "cornell": None, "material": None, "energy": None, "penumbra": None,
     "studio": None, "courtyard": None, "indoor": None, "outdoor": None, "dynamic": "indoor", "streaming": "outdoor",
 }
-GEOMETRY = ("geo-cube", "geo-sphere", "geo-grid", "geo-corridor", "geo-overlap", "geo-mirrored")
+GEOMETRY = ("geo-cube", "geo-sphere", "geo-grid", "geo-corridor", "geo-overlap", "geo-mirrored", "geo-relief")
 for geometry in GEOMETRY:
     CONTROLS[geometry + "-z"] = None
     CONTROLS[geometry] = geometry + "-z"
@@ -142,6 +142,10 @@ def validate(data, config, diagnostic):
                     raise ValueError(f"{name}: unexpected direct contributions")
     if diagnostic:
         counts = rows[-1]["counters"]
+        if name in ("geo-relief", "geo-relief-z") and config["geometry_policy"] == "gpu":
+            if (not counts["detail_pages_resident"] or not counts["geometry.depth_prepass.indirect"]
+                    or counts["geometry.depth_prepass.direct_fallbacks"]):
+                raise ValueError(f"{name}: expected resident pages and indirect geometry without direct fallback")
         if name in REFERENCE and not counts.get("Ray.NearestQueries"):
             raise ValueError(f"{name}: no measured ray queries")
         if name.startswith(("directional", "point", "geometry")) or name in ("pbr", "coverage", "unlit"):
@@ -214,7 +218,7 @@ def measure(args, output, config, assets):
     size = [config["width"], config["height"]]
     result = {"size": size, "control": CONTROLS[name], "runs": args.runs, "raw": [], "images": {}, "replay": []}
     if name.startswith("geo-"):
-        result["channels"] = ["depth"] * 3 if name.endswith("-z") else ["row_plus_one", "primitive", "front_face"]
+        result["channels"] = ["depth"] * 3 if name.endswith("-z") else ["entity", "page_primitive", "front_face"]
     runs, setup = [], []
     expected = None
     for i in range(args.runs + int(name != "clear")):

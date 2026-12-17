@@ -2722,6 +2722,12 @@ platform::LinearImage Renderer::capture_linear(Output const output) {
         auto const count = static_cast<std::size_t>(targets_.width_) * targets_.height_;
         if (bytes.size() != count * (depth ? 4U : 8U))
             throw std::runtime_error("Unexpected geometry readback size.");
+        auto const rows = scene_.source_instances();
+        if (!depth) {
+            auto const completed = latest_completed_frame();
+            if (!completed || completed->frame_id != last_recorded_frame_id_ || completed->scene_revision != scene_revision_)
+                throw std::logic_error("Visibility IDs belong to a different publication.");
+        }
         platform::LinearImage image{targets_.width_, targets_.height_, std::vector<float>(count * 4U, 1.F)};
         for (std::size_t i = 0; i < count; ++i) {
             auto* rgb = image.pixels.data() + i * 4U;
@@ -2729,13 +2735,18 @@ platform::LinearImage Renderer::capture_linear(Output const output) {
                 std::memcpy(rgb, bytes.data() + i * 4U, 4U);
                 rgb[1] = rgb[2] = rgb[0];
             } else {
-                // Raw triangle visibility in RGB. Entity picking uses capture_surface_ids.
+                // Multiple page rows can represent one entity. Primitive indices remain page-local.
                 std::array<unsigned, 2> id{};
                 std::memcpy(id.data(), bytes.data() + i * 8U, 8U);
                 auto const primitive = id[1] & 0x7fffffffU;
-                if (id[0] > (1U << 24U) || primitive > (1U << 24U))
+                if (id[0] > rows.size())
+                    throw std::runtime_error("Visibility row outside current publication.");
+                if (id[0] && (!rows[id[0] - 1].mesh || primitive >= rows[id[0] - 1].mesh->indices.size() / 3))
+                    throw std::runtime_error("Primitive outside published mesh.");
+                auto const entity = id[0] ? rows[id[0] - 1].id : 0;
+                if (entity > (1U << 24U) || primitive > (1U << 24U))
                     throw std::overflow_error("Use raw visibility readback for IDs outside exact float range.");
-                rgb[0] = static_cast<float>(id[0]);
+                rgb[0] = static_cast<float>(entity);
                 rgb[1] = static_cast<float>(primitive);
                 rgb[2] = static_cast<float>(id[1] >> 31U);
             }

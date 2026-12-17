@@ -8,6 +8,34 @@
 #include <stdexcept>
 
 namespace tajs::scene {
+namespace {
+// A continuous height field spanning several frusta. Its analytic gradients
+// provide a normal and tangent control independent of the mesh simplifier.
+std::shared_ptr<assets::MeshAsset const> relief() {
+    constexpr unsigned side = 128;
+    auto               mesh = std::make_shared<assets::MeshAsset>();
+    mesh->min = {-8, -4, -.08F};
+    mesh->max = {8, 4, .08F};
+    for (unsigned y = 0; y <= side; ++y) {
+        for (unsigned x = 0; x <= side; ++x) {
+            float const u = float(x) / side, v = float(y) / side;
+            float const z = .08F * std::sin(12 * u) * std::cos(16 * v);
+            float const dx = .06F * std::cos(12 * u) * std::cos(16 * v);
+            float const dy = -.16F * std::sin(12 * u) * std::sin(16 * v);
+            float const n = 1.F / std::sqrt(1 + dx * dx + dy * dy);
+            float const t = 1.F / std::sqrt(1 + dx * dx);
+            mesh->vertices.push_back(
+                {.position = {16 * u - 8, 8 * v - 4, z}, .normal = {dx * n, dy * n, -n}, .uv = {u, v}, .tangent = {t, 0, dx * t, -1}});
+            if (x < side && y < side) {
+                unsigned const i = y * (side + 1) + x;
+                mesh->indices.insert(mesh->indices.end(), {i, i + side + 1, i + 1, i + 1, i + side + 1, i + side + 2});
+            }
+        }
+    }
+    return mesh;
+}
+} // namespace
+
 RenderWorldSnapshot geometry_fixture(std::string_view name, unsigned count) {
     using namespace DirectX;
     if (std::ranges::find(geometry_fixture_names, name) == geometry_fixture_names.end())
@@ -28,12 +56,12 @@ RenderWorldSnapshot geometry_fixture(std::string_view name, unsigned count) {
     world.camera.vertical_fov_degrees = 50;
     world.sections.reserve(corridor ? count * 4U : count);
     auto const kind = name == "geo-sphere" ? assets::PrimitiveKind::Sphere : assets::PrimitiveKind::Box;
-    auto const mesh = assets::primitive_mesh(kind);
+    auto const mesh = name == "geo-relief" ? relief() : assets::primitive_mesh(kind);
     auto const place = [&](XMFLOAT3 center, XMFLOAT3 size) {
         auto& row = world.sections.emplace_back();
         row.id = static_cast<EntityId>(world.sections.size());
         row.mesh = mesh;
-        row.authored_outward_normals = assets::primitive_descriptor(kind).legacy_winding;
+        row.authored_outward_normals = name != "geo-relief" && assets::primitive_descriptor(kind).legacy_winding;
         row.casts_shadows = false;
         auto const transform = XMMatrixScalingFromVector(XMLoadFloat3(&size)) * XMMatrixTranslationFromVector(XMLoadFloat3(&center));
         XMStoreFloat4x4(&row.transform, transform);

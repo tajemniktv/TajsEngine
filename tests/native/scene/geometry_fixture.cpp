@@ -35,20 +35,25 @@ TEST(SceneGeometryFixtureCpu, SharedMeshAndStablePlacements) {
 }
 
 TEST(SceneGeometryFixtureCpu, EnginePrimitiveAttributesAndWinding) {
-    for (auto const name : {"geo-cube", "geo-sphere"}) {
+    for (auto const name : {"geo-cube", "geo-sphere", "geo-relief"}) {
         auto const  world = geometry_fixture(name);
         auto const& row = world.sections.at(0);
         auto const& mesh = *row.mesh;
         bool const  cube = std::string_view(name) == "geo-cube";
+        bool const  relief = std::string_view(name) == "geo-relief";
         EXPECT_EQ(row.authored_outward_normals, cube);
-        ASSERT_EQ(mesh.indices.size(), cube ? 36U : 960U * 3U);
+        ASSERT_EQ(mesh.indices.size(), cube ? 36U : relief ? 128U * 128U * 6U : 960U * 3U);
         for (auto const& v : mesh.vertices) {
             auto const normal = XMLoadFloat3(&v.normal);
             auto const tangent = XMLoadFloat4(&v.tangent);
             EXPECT_NEAR(XMVectorGetX(XMVector3Length(normal)), 1.F, 1.e-5F);
             EXPECT_NEAR(XMVectorGetX(XMVector3Length(tangent)), 1.F, 1.e-5F);
             EXPECT_NEAR(XMVectorGetX(XMVector3Dot(normal, tangent)), 0.F, 1.e-5F);
-            EXPECT_NEAR(XMVectorGetX(XMVector3Dot(normal, XMLoadFloat3(&v.position))), .5F, 1.e-5F);
+            if (relief) {
+                EXPECT_LT(v.normal.z, 0.F);
+                EXPECT_LE(std::abs(v.position.z), .08F);
+            } else
+                EXPECT_NEAR(XMVectorGetX(XMVector3Dot(normal, XMLoadFloat3(&v.position))), .5F, 1.e-5F);
             EXPECT_EQ(std::abs(v.tangent.w), 1.F);
             EXPECT_TRUE(v.uv.x >= 0 && v.uv.x <= 1 && v.uv.y >= 0 && v.uv.y <= 1);
         }

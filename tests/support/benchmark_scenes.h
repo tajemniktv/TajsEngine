@@ -391,6 +391,8 @@ inline void verify(Fixture const& fixture, platform::LinearImage const& image) {
             }
         }
         require(covered > 0, "Empty geometry capture.");
+        if (name == "geo-relief")
+            require(covered == count, "Missing coverage on continuous relief.");
         return;
     }
     std::size_t lit = 0, warm = 0;
