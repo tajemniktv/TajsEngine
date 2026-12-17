@@ -2426,7 +2426,16 @@ void Renderer::draw_view_layers(ID3D12GraphicsCommandList& list, FrameOptions co
     list.SetGraphicsRoot32BitConstants(2U, pass_constant_count, parameters.data(), 0U);
     auto& kernels = pipelines_.layer_kernels(options);
     for (auto const layer : layers) {
-        auto const layer_scope = gpu_detail(list, [&] { return std::format("Layer row {}", layer.row); });
+        auto const layer_scope = gpu_detail(list, [&] {
+            auto const& instance = scene_.source_instances()[layer.row];
+            auto const& material = instance.material;
+            auto const  kind = layer.kind == ViewLayerKind::Refraction          ? "Refraction"
+                               : layer.kind == ViewLayerKind::BlendedRefraction ? "Blended refraction"
+                                                                                : "Blend";
+            return std::format("{} · entity {} · row {} · {} indices · opacity {:.3f}{} · {}", kind, instance.id, layer.row,
+                               instance.mesh->indices.size(), material.opacity, material.base_color_texture.image ? " × texture" : "",
+                               instance.authored_outward_normals || material.double_sided ? "two-sided" : "one-sided");
+        });
         auto*      layer_pipeline = layer.kind == ViewLayerKind::Refraction ? kernels.refractive.Get() : kernels.ordered.Get();
         if (layer.kind == ViewLayerKind::BlendedRefraction) {
             // Partial coverage must not publish occluding depth. Snapshot the
