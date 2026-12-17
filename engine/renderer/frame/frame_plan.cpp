@@ -207,9 +207,11 @@ void choose_providers(FramePlan& plan, FrameNeeds const& needs, FrameAvailabilit
     plan.effective.primary_visibility =
         plan.primary.effective == Provider::SoftwarePrimary ? scene::PrimaryVisibility::SoftwareRay : scene::PrimaryVisibility::Raster;
     if (plan.primary.effective == Provider::HardwareRaster) {
-        if (plan.effective.visibility_buffer() && !availability.visibility_addressable) {
+        if (plan.effective.visibility_buffer() && (!availability.visibility_addressable || !availability.visibility_fits_budget)) {
             plan.effective.opaque_shading = scene::OpaqueShading::ForwardControl;
-            plan.opaque_shading = {Provider::VisibilityBufferSurfaces, Provider::ForwardSurfaces, FrameFallback::VisibilityAddressLimit};
+            plan.opaque_shading = {Provider::VisibilityBufferSurfaces, Provider::ForwardSurfaces,
+                                   availability.visibility_addressable ? FrameFallback::VisibilityBudget
+                                                                       : FrameFallback::VisibilityAddressLimit};
         } else {
             plan.opaque_shading =
                 unchanged(plan.effective.visibility_buffer() ? Provider::VisibilityBufferSurfaces : Provider::ForwardSurfaces);
@@ -1403,6 +1405,8 @@ std::wstring_view fallback_label(FrameFallback const fallback_reason) {
             return L"Reference and diagnostic outputs bypass temporal reconstruction and frame generation";
         case FrameFallback::PresentationUnavailable:
             return L"Frame generation inputs are unavailable";
+        case FrameFallback::VisibilityBudget:
+            return L"Visibility geometry exceeds the available local memory budget";
         case FrameFallback::VisibilityAddressLimit:
             return L"Visibility geometry exceeds the 32-bit atlas address space";
         case FrameFallback::InsufficientProbeBudget:

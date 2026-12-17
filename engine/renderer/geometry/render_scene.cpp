@@ -1,5 +1,6 @@
 #include "engine/renderer/geometry/render_scene.h"
 #include "engine/renderer/geometry/mesh_lod.h"
+#include "engine/renderer/geometry/vertex_stream.h"
 #include "engine/renderer/geometry/virtual_geometry.h"
 #include "engine/renderer/visibility/clip_bounds.h"
 #include "engine/assets/mesh_detail.h"
@@ -48,6 +49,21 @@ std::array<graphics::StaticBufferUpload, 2U> mesh_uploads(std::span<Vertex const
               .final_state = D3D12_RESOURCE_STATE_INDEX_BUFFER,
               .name = L"Mesh indices",
               .subsystem = graphics::MemorySubsystem::Geometry}}};
+}
+
+void bind_vertex_streams(ID3D12GraphicsCommandList& list, RenderMesh const& mesh) {
+    auto const& vertex = mesh.vertex_view;
+    // Bind whole records even when the last vertex is addressed. For
+    // broadcast streams the final prefix and shared tail form one record.
+    auto attributes = vertex;
+    if (vertex.StrideInBytes == vertex_prefix) {
+        attributes.BufferLocation += vertex.SizeInBytes - vertex_prefix;
+        attributes.SizeInBytes = sizeof(Vertex);
+        attributes.StrideInBytes = 0U;
+    }
+    D3D12_VERTEX_BUFFER_VIEW const streams[]{mesh.previous_vertex_view, attributes};
+    list.IASetVertexBuffers(0U, 1U, &vertex);
+    list.IASetVertexBuffers(2U, 2U, streams);
 }
 
 bool position_coverage(SceneInstance const& row) {
@@ -424,14 +440,27 @@ std::vector<std::shared_ptr<assets::MeshAsset const>> RenderScene::visibility_so
     return sources;
 }
 
-bool RenderScene::visibility_addressable() const {
-    if (!visibility_addressable_) {
+std::uint64_t RenderScene::visibility_bytes() const {
+    if (!visibility_bytes_) {
         std::uint64_t bytes = 0;
         for (auto const& source : visibility_sources())
-            bytes += PackedVisibilityGeometry::required_bytes(*source);
-        visibility_addressable_ = bytes <= UINT32_MAX;
+            bytes +=
+                PackedVisibilityGeometry::required_bytes(*source, meshes_.at(source.get())->vertex_view.StrideInBytes == vertex_prefix);
+        visibility_bytes_ = bytes;
     }
-    return *visibility_addressable_;
+    return *visibility_bytes_;
+}
+
+bool RenderScene::visibility_fits_budget() const {
+    if (visibility_geometry_ && visibility_geometry_->valid->load())
+        return true;
+    auto const bytes = visibility_bytes();
+    if (!bytes || bytes > UINT32_MAX)
+        return true;
+    if (previous_visibility_ && previous_visibility_.use_count() == 1 && previous_visibility_->valid->load() &&
+        previous_visibility_->buffer->GetDesc().Width >= bytes)
+        return true;
+    return graphics::plan_admission(graphics_.video_memory_budget(), UINT64_MAX, {bytes}).growth != 0;
 }
 
 void RenderScene::prepare_visibility(ID3D12GraphicsCommandList& list, VisibilityUpload& upload) {
@@ -645,6 +674,9 @@ void RenderScene::upload_meshes(std::span<SceneInstance const* const> sources, M
     auto const            eligible = [](assets::MeshAsset const& mesh) {
         return !mesh.deformation_active && mesh.topology == assets::MeshTopology::Triangles;
     };
+    // Avoid fragmenting small pooled draws. Each qualifying stream saves
+    // at least one default-heap allocation unit.
+    auto const candidate = [&](assets::MeshAsset const& mesh) { return eligible(mesh) && mesh.vertices.size() >= 4096; };
     struct Group {
         std::size_t first, end, upload;
     };
@@ -675,12 +707,15 @@ void RenderScene::upload_meshes(std::span<SceneInstance const* const> sources, M
             }
             indices.push_back(std::as_bytes(std::span(*stream)));
             buffers[1].additional = std::span(indices).last(1);
+        } else if (candidate(source) && uniform_vertex_tail(source.vertices)) {
+            buffers[0].packed_size = source.vertices.size() * vertex_prefix + vertex_tail;
+            buffers[0].pack = pack_uniform_vertices;
         } else if (eligible(source)) {
             while (end < sources.size() && bytes < pool_limit && !coverage(sources[end]) && eligible(*sources[end]->mesh)) {
                 auto const& next = *sources[end]->mesh;
                 auto const  v = std::as_bytes(std::span(next.vertices));
                 auto const  i = std::as_bytes(std::span(next.indices));
-                if (v.size() + i.size() > pool_limit - bytes) {
+                if (v.size() + i.size() > pool_limit - bytes || (candidate(next) && uniform_vertex_tail(next.vertices))) {
                     break;
                 }
                 vertices.push_back(v);
@@ -716,6 +751,11 @@ void RenderScene::upload_meshes(std::span<SceneInstance const* const> sources, M
             auto const  previous =
                 source->deformation_active && source->previous_pose_valid ? buffers[offset + 2U] : ComPtr<ID3D12Resource>{};
             auto mesh = resources_.remember_mesh(source, buffers[offset], buffers[offset + 1U], previous);
+            if (requests[offset].pack) {
+                mesh->vertex_view.StrideInBytes = vertex_prefix;
+                mesh->vertex_view.SizeInBytes -= vertex_tail;
+                mesh->previous_vertex_view = mesh->vertex_view;
+            }
             if (sources[row]->mesh_clusters && sources[row]->mesh_clusters->position_indices) {
                 mesh->index_view.SizeInBytes = static_cast<UINT>(source->indices.size() * sizeof(unsigned));
                 mesh->coverage_view = mesh->index_view;
@@ -984,7 +1024,13 @@ std::optional<ScenePublication> RenderScene::replace_pages(std::span<MeshChoice 
         invalidate_visibility(true);
     culling_.publish(std::move(*prepared));
     meshes_ = std::move(meshes);
-    visibility_addressable_.reset();
+    // Each replaced page has one payload even if many placements use it.
+    if (visibility_bytes_) {
+        for (auto const& [old, page] : replacements) {
+            *visibility_bytes_ -= PackedVisibilityGeometry::required_bytes(*old);
+            *visibility_bytes_ += PackedVisibilityGeometry::required_bytes(*page->mesh);
+        }
+    }
     batches_ = std::move(batches);
     shadow_batches_ = std::move(shadows);
     for (auto& [row, old] : edits)
@@ -1482,7 +1528,7 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     unsupported_reflection_lobes_ = unsupported_reflection_lobes;
     material_textures_.publish(std::move(textures));
     meshes_ = std::move(new_meshes);
-    visibility_addressable_.reset();
+    visibility_bytes_.reset();
     if (lights_changed) {
         auto const unshadowed_directionals = std::ranges::count_if(std::span(lights).subspan(1), [](AnalyticLight const& light) {
             return light.kind == 0U && light.shadows != 0U && light.shadow_slice == no_local_shadow_slice;
@@ -1733,8 +1779,7 @@ void RenderScene::draw_view_layer(ID3D12GraphicsCommandList& list, unsigned cons
                                                  .SizeInBytes = static_cast<UINT>(instances_.size() * sizeof(InstanceData)),
                                                  .StrideInBytes = graphics::d3d_uint<sizeof(InstanceData)>()};
     list.IASetVertexBuffers(1U, 1U, &instance_view);
-    list.IASetVertexBuffers(0U, 1U, &mesh->vertex_view);
-    list.IASetVertexBuffers(2U, 1U, &mesh->previous_vertex_view);
+    bind_vertex_streams(list, *mesh);
     list.IASetIndexBuffer(&mesh->index_view);
     list.SetPipelineState(pipelines[static_cast<unsigned>(instance.mesh->topology)]);
     list.IASetPrimitiveTopology(primitive_topology(instance.mesh->topology));
@@ -1791,8 +1836,7 @@ void RenderScene::draw_batches(ID3D12GraphicsCommandList& list, std::span<Cullin
             continue;
         if (!batch.pool || batch.pool != bound_pool) {
             auto const& mesh = meshes_.at(instance.mesh.get());
-            list.IASetVertexBuffers(0U, 1U, &mesh->vertex_view);
-            list.IASetVertexBuffers(2U, 1U, &mesh->previous_vertex_view);
+            bind_vertex_streams(list, *mesh);
             // Only the visibility ID pass and shadow maps use the
             // triangle-only overload. Resolve reads original attributes.
             bool const positions = !pipelines && mesh->coverage_view.SizeInBytes && position_coverage(instance);

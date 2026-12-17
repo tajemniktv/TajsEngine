@@ -26,6 +26,10 @@ struct StaticBufferUpload {
     // Append borrowed spans after bytes in the same staging range. All
     // source ranges are consumed synchronously before command submission.
     std::span<std::span<std::byte const> const> additional{};
+    // Optional direct packing into mapped upload memory for immutable streams.
+    std::size_t packed_size = 0;
+    void (*pack)(std::span<std::byte> destination, std::span<std::byte const> source) noexcept = nullptr;
+    [[nodiscard]] std::size_t primary_bytes() const { return pack ? packed_size : bytes.size(); }
 };
 
 // Enqueues one ordered copy batch on the direct queue and returns destinations in request order.

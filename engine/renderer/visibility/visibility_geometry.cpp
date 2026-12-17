@@ -1,10 +1,12 @@
 #include "engine/renderer/visibility/visibility_geometry.h"
 
+#include "engine/renderer/geometry/vertex_stream.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <memory>
 #include <stdexcept>
 
 namespace tajs::renderer {
@@ -30,14 +32,16 @@ static_assert(offsetof(assets::MeshVertex, color) == 56U);
 static_assert(sizeof(assets::MeshVertex) == 72U);
 } // namespace
 
-std::uint64_t PackedVisibilityGeometry::required_bytes(assets::MeshAsset const& mesh) {
+std::uint64_t PackedVisibilityGeometry::required_bytes(assets::MeshAsset const& mesh, bool broadcast) {
     auto const prior = mesh.deformation_active && mesh.previous_pose_valid;
-    return sizeof(GeometryHeader) + std::span(mesh.vertices).size_bytes() + std::span(mesh.indices).size_bytes() +
-           (prior ? std::span(mesh.previous_positions).size_bytes() : 0U);
+    return sizeof(GeometryHeader) +
+           (broadcast ? mesh.vertices.size() * vertex_prefix + vertex_tail : std::span(mesh.vertices).size_bytes()) +
+           std::span(mesh.indices).size_bytes() + (prior ? std::span(mesh.previous_positions).size_bytes() : 0U);
 }
 
 PackedVisibilityGeometry::PackedVisibilityGeometry(std::span<std::shared_ptr<assets::MeshAsset const> const> const meshes,
-                                                   PackedVisibilityGeometry const* previous, std::size_t capacity) {
+                                                   PackedVisibilityGeometry const* previous, std::size_t capacity,
+                                                   BroadcastSet const& uniform) {
     std::vector<std::uint32_t> lengths;
     std::uint64_t              total = 0U;
     for (auto const& mesh : meshes) {
@@ -57,7 +61,7 @@ PackedVisibilityGeometry::PackedVisibilityGeometry(std::span<std::shared_ptr<ass
                       }))) {
             throw std::invalid_argument("Packed visibility history requires one finite previous position per vertex.");
         }
-        auto const size = required_bytes(*mesh);
+        auto const size = required_bytes(*mesh, uniform.contains(mesh.get()));
         if (size > std::numeric_limits<std::uint32_t>::max() - total) {
             throw std::length_error("Visibility geometry exceeds its 32-bit byte address space.");
         }
@@ -81,7 +85,8 @@ PackedVisibilityGeometry::PackedVisibilityGeometry(std::span<std::shared_ptr<ass
         for (std::size_t i = 0; i < sources_.size(); ++i) {
             // If the header table grows into the first payload, relocate
             // that payload just like a newly admitted page.
-            if (previous->contains(*sources_[i]) && previous->payload_offset(*sources_[i]) >= cursor) {
+            if (previous->contains(*sources_[i]) && previous->broadcast(*sources_[i]) == uniform.contains(sources_[i].get()) &&
+                previous->payload_offset(*sources_[i]) >= cursor) {
                 positions[i] = previous->payload_offset(*sources_[i]);
                 live.push_back({positions[i], positions[i] + lengths[i]});
             } else {
@@ -122,20 +127,21 @@ PackedVisibilityGeometry::PackedVisibilityGeometry(std::span<std::shared_ptr<ass
         auto const& mesh = sources_[i];
         if (reuse_)
             cursor = positions[i];
-        auto const vertex_bytes = std::as_bytes(std::span(mesh->vertices));
+        bool const shared = uniform.contains(mesh.get());
+        auto const stride = static_cast<unsigned>(shared ? vertex_prefix : sizeof(assets::MeshVertex));
+        auto const vertex_size = mesh->vertices.size() * stride + (shared ? vertex_tail : 0U);
         auto const index_bytes = std::as_bytes(std::span(mesh->indices));
 
         bool const           prior = mesh->deformation_active && mesh->previous_pose_valid;
-        GeometryHeader const header{
-            .vertices = cursor,
-            .indices = cursor + static_cast<std::uint32_t>(vertex_bytes.size()),
-            .triangles = static_cast<std::uint32_t>(mesh->indices.size() / 3U),
-            .vertex_stride = static_cast<std::uint32_t>(sizeof(assets::MeshVertex)),
-            .previous_vertices = cursor + static_cast<std::uint32_t>(prior ? vertex_bytes.size() + index_bytes.size() : 0U),
-            .previous_stride = static_cast<std::uint32_t>(prior ? sizeof(DirectX::XMFLOAT3) : sizeof(assets::MeshVertex))};
-        auto const header_bytes = std::as_bytes(std::span(&header, 1U));
+        GeometryHeader const header{.vertices = cursor,
+                                    .indices = cursor + static_cast<std::uint32_t>(vertex_size),
+                                    .triangles = static_cast<std::uint32_t>(mesh->indices.size() / 3U),
+                                    .vertex_stride = stride,
+                                    .previous_vertices = cursor + static_cast<std::uint32_t>(prior ? vertex_size + index_bytes.size() : 0U),
+                                    .previous_stride = static_cast<std::uint32_t>(prior ? sizeof(DirectX::XMFLOAT3) : stride)};
+        auto const           header_bytes = std::as_bytes(std::span(&header, 1U));
         headers_.insert(headers_.end(), header_bytes.begin(), header_bytes.end());
-        cursor += static_cast<std::uint32_t>(vertex_bytes.size() + index_bytes.size() +
+        cursor += static_cast<std::uint32_t>(vertex_size + index_bytes.size() +
                                              (prior ? mesh->previous_positions.size() * sizeof(DirectX::XMFLOAT3) : 0U));
     }
 }
@@ -147,12 +153,23 @@ std::vector<std::byte> PackedVisibilityGeometry::bytes() const {
     std::ranges::copy(headers_, packed.begin());
     for (auto const& mesh : sources_) {
         auto destination = packed.begin() + payload_offset(*mesh);
-        destination = std::ranges::copy(std::as_bytes(std::span(mesh->vertices)), destination).out;
+        if (broadcast(*mesh)) {
+            auto const count = mesh->vertices.size() * vertex_prefix + vertex_tail;
+            pack_uniform_vertices({std::to_address(destination), count}, std::as_bytes(std::span(mesh->vertices)));
+            destination += count;
+        } else
+            destination = std::ranges::copy(std::as_bytes(std::span(mesh->vertices)), destination).out;
         destination = std::ranges::copy(std::as_bytes(std::span(mesh->indices)), destination).out;
         if (mesh->deformation_active && mesh->previous_pose_valid)
             std::ranges::copy(std::as_bytes(std::span(mesh->previous_positions)), destination);
     }
     return packed;
+}
+
+bool PackedVisibilityGeometry::broadcast(assets::MeshAsset const& mesh) const {
+    GeometryHeader header;
+    std::memcpy(&header, headers_.data() + offset(mesh), sizeof(header));
+    return header.vertex_stride == vertex_prefix;
 }
 
 std::uint32_t PackedVisibilityGeometry::payload_offset(assets::MeshAsset const& mesh) const {

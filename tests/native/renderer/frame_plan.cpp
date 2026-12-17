@@ -1113,6 +1113,9 @@ TEST(RendererFramePlan, GeometryHierarchyRequiresPagedRasterVisibility) {
     EXPECT_TRUE(oversized.available());
     EXPECT_TRUE(std::ranges::contains(oversized.fallback_reasons(), FrameFallback::VisibilityAddressLimit));
     world.visibility_addressable = true;
+    world.visibility_fits_budget = false;
+    EXPECT_EQ(make_frame_plan(options, world).opaque_shading.fallback, FrameFallback::VisibilityBudget);
+    world.visibility_fits_budget = true;
     EXPECT_TRUE(make_frame_plan(options, world).effective.visibility_buffer());
     for (auto flag : {&FrameOptions::mesh_cluster_culling, &FrameOptions::gpu_frustum_culling}) {
         auto disabled = options;

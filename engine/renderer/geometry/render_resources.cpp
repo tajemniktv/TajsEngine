@@ -1,4 +1,5 @@
 #include "engine/renderer/geometry/render_resources.h"
+#include "engine/renderer/geometry/vertex_stream.h"
 #include "engine/renderer/geometry/mesh_pages.h"
 
 #include "engine/graphics/d3d12/device.h"
@@ -357,8 +358,12 @@ RenderResources::visibility_geometry(ID3D12GraphicsCommandList&                 
     }
     if (!streaming || previous.use_count() != 1 || !previous->valid->load())
         previous.reset();
+    PackedVisibilityGeometry::BroadcastSet uniform;
+    for (auto const& source : meshes)
+        if (auto mesh = find_mesh(*source); mesh && mesh->vertex_view.StrideInBytes == vertex_prefix)
+            uniform.insert(source.get());
     auto       atlas = std::make_shared<PackedVisibilityGeometry const>(meshes, previous ? previous->atlas.get() : nullptr,
-                                                                        previous ? previous->buffer->GetDesc().Width : 0U);
+                                                                        previous ? previous->buffer->GetDesc().Width : 0U, uniform);
     auto const reuse = atlas->reuses_buffer();
     Microsoft::WRL::ComPtr<ID3D12Resource> buffer;
     if (reuse) {
@@ -393,7 +398,8 @@ RenderResources::visibility_geometry(ID3D12GraphicsCommandList&                 
         copied += bytes;
     };
     for (auto const& source : atlas->sources()) {
-        if (reuse && previous->atlas->contains(*source) && previous->atlas->payload_offset(*source) == atlas->payload_offset(*source))
+        if (reuse && previous->atlas->contains(*source) && previous->atlas->broadcast(*source) == atlas->broadcast(*source) &&
+            previous->atlas->payload_offset(*source) == atlas->payload_offset(*source))
             continue;
         ++changed;
         cursor = atlas->payload_offset(*source);
@@ -401,7 +407,8 @@ RenderResources::visibility_geometry(ID3D12GraphicsCommandList&                 
         if (!mesh)
             throw std::logic_error("Visibility requires published geometry.");
         append(mesh->vertices.Get(), mesh->vertex_view.BufferLocation + static_cast<UINT64>(mesh->base_vertex) * sizeof(assets::MeshVertex),
-               source->vertices.size() * sizeof(assets::MeshVertex), D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER);
+               source->vertices.size() * mesh->vertex_view.StrideInBytes + (atlas->broadcast(*source) ? vertex_tail : 0U),
+               D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER);
         append(mesh->indices.Get(), mesh->index_view.BufferLocation + static_cast<UINT64>(mesh->first_index) * sizeof(unsigned),
                source->indices.size() * sizeof(unsigned), D3D12_RESOURCE_STATE_INDEX_BUFFER);
         if (source->deformation_active && source->previous_pose_valid) {

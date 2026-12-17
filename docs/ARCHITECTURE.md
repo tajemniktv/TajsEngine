@@ -1117,9 +1117,18 @@ allocations so eviction never requires copying the pinned ranges.
 **TajsGeometry GPU detail** is an opt-in indexed visibility-buffer path.
 It requires paging, cluster and frustum culling and a raster view without
 software ray consumers. If the unique camera meshes exceed the 32-bit
-visibility atlas address range, the frame planner reports
-`visibility_address_limit` and uses indexed forward shading with the selected
+visibility atlas address range or there is insufficient local memory for a
+new atlas, the frame planner reports `visibility_address_limit` or
+`visibility_budget` and uses indexed forward shading with the selected
 geometry. These frames do not qualify visibility-buffer performance.
+
+Static triangle streams can store a single secondary UV and vertex color
+when every vertex has bit-identical values for both. The indexed draw
+broadcasts that record. The visibility atlas stores it after the vertex
+prefixes and decodes it using the stream stride. Original vertex indices,
+triangle order and previous positions are preserved. Deformation and
+nonuniform attributes retain the complete vertex records.
+
 The CPU admits complete subtrees with pinned roots.
 Outside the dense instance path, sources below 1,024 triangles and forests
 averaging fewer than 1,024 source triangles per page keep their original

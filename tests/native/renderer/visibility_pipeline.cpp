@@ -859,6 +859,53 @@ TEST(RendererVisibilityPipelineGpu, PreviousDepthCompleteFrameCost) {
     }
 }
 
+TEST(RendererVisibilityPipelineGpu, UniformVertexTailPreservesShading) {
+    graphics::Device   device(test::validation());
+    auto               resources = std::make_shared<renderer::RenderResources>(device);
+    renderer::Renderer view(device, test::shader_assets(), resources);
+    view.resize(width, height);
+    auto world = test::world();
+    world.camera.position = {0, 0, -6};
+    auto sheet = test::section(foreground_id);
+    sheet.authored_outward_normals = false;
+    sheet.material.base_color_texture.image = texture(false, false);
+    sheet.material.base_color_texture.texcoord = 1U;
+    auto mesh = std::make_shared<assets::MeshAsset>(*sloped_sheet());
+    mesh->vertices.resize(4096, mesh->vertices.front());
+    for (auto& vertex : mesh->vertices) {
+        vertex.uv1 = {0.31F, 0.67F};
+        vertex.color = {0.9F, 0.25F, 0.6F, 1.F};
+    }
+    auto control = std::make_shared<assets::MeshAsset>(*mesh);
+    // Only the unused vertex differs. A one-bit change must prevent broadcasting.
+    control->vertices.back().color.x = std::nextafter(0.9F, 1.F);
+    renderer::FrameOptions frame;
+    frame.technique = renderer::Technique::Off;
+    frame.ambient_occlusion = false;
+    frame.diffuse_indirect = scene::DiffuseIndirect::Off;
+    frame.specular_indirect = scene::SpecularIndirect::Off;
+    for (auto mode : {scene::OpaqueShading::ForwardControl, scene::OpaqueShading::VisibilityBuffer}) {
+        frame.opaque_shading = mode;
+        auto draw = [&](auto const& source) {
+            sheet.mesh = source;
+            world.sections = {sheet};
+            test::publish(view, world, false);
+            view.draw(world.camera, frame);
+            EXPECT_EQ(view.frame_plan().effective.opaque_shading, mode);
+            EXPECT_GT(std::ranges::count(view.capture_surface_ids().pixels, foreground_id), 0);
+            return view.capture_linear().pixels;
+        };
+        auto expected = draw(control);
+        ASSERT_TRUE(resources->find_mesh(*control));
+        EXPECT_EQ(resources->find_mesh(*control)->vertex_view.StrideInBytes, 72U);
+        auto actual = draw(mesh);
+        ASSERT_TRUE(resources->find_mesh(*mesh));
+        EXPECT_EQ(resources->find_mesh(*mesh)->vertex_view.StrideInBytes, 48U);
+        EXPECT_TRUE(expected == actual);
+    }
+    device.wait_idle();
+}
+
 TEST(RendererVisibilityPipelineGpu, OriginalRowsAcrossIndirectBlocks) {
     graphics::Device   device(test::validation());
     auto               resources = std::make_shared<renderer::RenderResources>(device);

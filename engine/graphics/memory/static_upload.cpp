@@ -28,7 +28,9 @@ std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>> upload_static_buffers(Device
             }
             bytes += count;
         };
-        append(request.bytes.size());
+        if (request.pack && !request.packed_size)
+            throw std::invalid_argument("A packed upload requires a destination length.");
+        append(request.primary_bytes());
         for (auto const range : request.additional) {
             append(range.size());
         }
@@ -71,7 +73,11 @@ std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>> upload_static_buffers(Device
     check(staging->Map(0U, &no_read, &mapped), "Map static upload arena");
     auto* output = static_cast<std::byte*>(mapped);
     for (auto const& request : requests) {
-        output = std::ranges::copy(request.bytes, output).out;
+        if (request.pack) {
+            request.pack({output, request.packed_size}, request.bytes);
+            output += request.packed_size;
+        } else
+            output = std::ranges::copy(request.bytes, output).out;
         for (auto const range : request.additional) {
             output = std::ranges::copy(range, output).out;
         }
@@ -118,7 +124,7 @@ std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>> upload_fresh_buffers(Device&
         auto const& request = requests[i];
         if (request.destination || request.predecessor || request.offset || request.bytes.empty())
             throw std::invalid_argument("Fresh uploads require independent nonempty buffers.");
-        auto bytes = request.bytes.size();
+        auto bytes = request.primary_bytes();
         for (auto const range : request.additional) {
             if (range.size() > std::numeric_limits<std::size_t>::max() - bytes)
                 throw std::length_error("Static buffer size overflow.");

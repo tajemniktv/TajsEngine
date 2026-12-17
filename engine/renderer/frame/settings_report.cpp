@@ -104,6 +104,8 @@ std::string_view fallback_id(FrameFallback fallback) {
             return "unsupported_gpu_layout";
         case FrameFallback::CpuNodeBuild:
             return "cpu_node_build";
+        case FrameFallback::VisibilityBudget:
+            return "visibility_budget";
         case FrameFallback::VisibilityAddressLimit:
             return "visibility_address_limit";
         case FrameFallback::InsufficientProbeBudget:

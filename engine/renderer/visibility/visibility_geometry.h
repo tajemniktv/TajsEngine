@@ -4,15 +4,19 @@
 
 #include <span>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace tajs::renderer {
-// One immutable address map for a visibility generation. The buffer retains the native indexed
-// vertex layout and primitive order; no ray acceleration structure is required.
+// One immutable address map per visibility generation. Each header describes
+// the indexed raster stream's stride and preserves its primitive order.
 class PackedVisibilityGeometry {
 public:
-    [[nodiscard]] static std::uint64_t required_bytes(assets::MeshAsset const& mesh);
+    using BroadcastSet = std::unordered_set<assets::MeshAsset const*>;
+    [[nodiscard]] static std::uint64_t required_bytes(assets::MeshAsset const& mesh, bool broadcast = false);
+    [[nodiscard]] bool broadcast(assets::MeshAsset const& mesh) const;
     explicit PackedVisibilityGeometry(std::span<std::shared_ptr<assets::MeshAsset const> const> meshes,
-                                      PackedVisibilityGeometry const* previous = nullptr, std::size_t capacity = 0);
+                                      PackedVisibilityGeometry const* previous = nullptr, std::size_t capacity = 0,
+                                      BroadcastSet const& uniform = {});
     [[nodiscard]] bool reuses_buffer() const { return reuse_; }
     [[nodiscard]] std::uint32_t payload_offset(assets::MeshAsset const& mesh) const;
 

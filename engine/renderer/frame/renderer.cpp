@@ -912,7 +912,9 @@ void Renderer::prepare(Camera const& camera, FrameOptions const& requested) {
     }
 }
 
-FrameAvailability Renderer::availability(Camera const& camera) const {
+FrameAvailability Renderer::availability(Camera const& camera, FrameOptions const& requested) const {
+    bool const atlas = requested.opaque_shading == scene::OpaqueShading::VisibilityBuffer && requested.output != Output::ShadowMap &&
+                       requested.output != Output::PathReference;
     auto const ray_scene = !scene_.ray_ready()         ? RaySceneStatus::Unavailable
                            : scene_.has_ray_geometry() ? RaySceneStatus::Populated
                                                        : RaySceneStatus::Empty;
@@ -933,7 +935,8 @@ FrameAvailability Renderer::availability(Camera const& camera) const {
             .perspective_camera = camera.projection_kind == scene::CameraProjection::Perspective,
             .presentation_inputs = fsr_.inputs_ready(),
             .has_nontriangles = scene_.has_nontriangles(),
-            .visibility_addressable = scene_.visibility_addressable(),
+            .visibility_addressable = !atlas || scene_.visibility_bytes() <= UINT32_MAX,
+            .visibility_fits_budget = !atlas || scene_.visibility_fits_budget(),
             .has_medium_interfaces = scene_.has_medium_interfaces() || camera.medium_absorption.x > 0.F ||
                                      camera.medium_absorption.y > 0.F || camera.medium_absorption.z > 0.F ||
                                      camera.medium_scattering.x > 0.F || camera.medium_scattering.y > 0.F ||
@@ -1000,7 +1003,7 @@ PipelinePreparation Renderer::prepare_pipelines(FramePlan const& plan, bool wait
 }
 
 PipelinePreparation Renderer::poll_pipelines(Camera const& camera, FrameOptions const& requested) {
-    return prepare_pipelines(make_frame_plan(requested, availability(camera)), resources_->pipeline_worker() == nullptr);
+    return prepare_pipelines(make_frame_plan(requested, availability(camera, requested)), resources_->pipeline_worker() == nullptr);
 }
 
 void Renderer::draw(Camera const& camera, FrameOptions requested, FrameExecution const execution, Bounds const* selection,
@@ -1013,7 +1016,7 @@ void Renderer::draw(Camera const& camera, FrameOptions requested, FrameExecution
     }
     prepare(camera, requested);
     if (resources_->pipeline_worker()) {
-        auto const preparation = prepare_pipelines(make_frame_plan(requested, availability(camera)), true);
+        auto const preparation = prepare_pipelines(make_frame_plan(requested, availability(camera, requested)), true);
         if (preparation.state == PipelinePreparation::State::Failed)
             throw std::runtime_error(std::string(preparation.detail));
     }
@@ -1093,7 +1096,7 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
     graphics::GpuEventScope scene_marker(list, "Renderer.Scene", recorded->frame_id);
     // Admission may only narrow the available providers. Always replay the
     // original view request, retaining all prior denials for this recording.
-    auto const initial_availability = availability(camera);
+    auto const initial_availability = availability(camera, requested);
     auto       frame_availability = initial_availability;
     auto       plan = make_frame_plan(requested, frame_availability);
     auto const prepared_guides = plan.guide_mask();

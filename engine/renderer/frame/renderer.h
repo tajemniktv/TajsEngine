@@ -152,7 +152,7 @@ public:
     [[nodiscard]] std::uint64_t last_recorded_frame_id() const { return last_recorded_frame_id_; }
 
 private:
-    [[nodiscard]] FrameAvailability availability(scene::Camera const& camera) const;
+    [[nodiscard]] FrameAvailability availability(scene::Camera const& camera, FrameOptions const& requested) const;
     PipelinePreparation prepare_pipelines(FramePlan const& plan, bool wait);
     SceneUploadStats stage_world(scene::RenderWorldSnapshot world, FrameOptions const& request, FramePublication publication,
                                  bool interactive);
