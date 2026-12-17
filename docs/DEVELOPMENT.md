@@ -616,6 +616,16 @@ trial uses the same 128×128 panel and wider traversal on both sides, with
 ordinary streaming fixture retains its 48×48 panel and 16 KiB budget.
 Use `--compare` only for repeats of the same policy.
 
+For geometry ID fixtures, `--geometry-culling` accepts `frustum`, `ordered`
+(first submission range followed by Hi-Z recovery) or `history` (previous
+depth prediction with ordered replay of survivors). History needs a cold
+frame to build its pyramid. Use `--geometry-instances 8192` with `geo-grid`,
+`geo-overlap` and `geo-occluded` to exercise multiple indirect blocks.
+Equal-size overlap leaves the conservative border open. The wider front
+box in `geo-occluded` covers the rear layers and their border. Compare
+the diagnostic IA primitive counts alongside ordinary GPU timings.
+The culling dispatch tests the full table even when a draw uses a subset.
+
 With no selection the suite runs every [fixture](../tests/support/benchmark_scenes.h).
 The clear case opens a window and presents a cleared back buffer. Scene cases
 run offscreen by default. Add `--present` to copy the renderer preview to the

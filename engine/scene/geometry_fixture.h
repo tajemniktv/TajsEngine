@@ -6,9 +6,9 @@
 #include <string_view>
 
 namespace tajs::scene {
-inline constexpr std::array<std::string_view, 14> geometry_fixture_names{
-    "geo-cube",   "geo-sphere", "geo-grid", "geo-corridor", "geo-overlap", "geo-mirrored", "geo-relief",
-    "geo-masked", "geo-cutout", "geo-seam", "geo-deform",   "geo-rigid",   "geo-morph",    "geo-skin"};
+inline constexpr std::array<std::string_view, 15> geometry_fixture_names{
+    "geo-cube",   "geo-sphere", "geo-grid",   "geo-corridor", "geo-overlap", "geo-mirrored", "geo-relief",  "geo-masked",
+    "geo-cutout", "geo-seam",   "geo-deform", "geo-rigid",    "geo-morph",   "geo-skin",     "geo-occluded"};
 [[nodiscard]] constexpr bool animated_geometry_fixture(std::string_view name) {
     return name == "geo-deform" || name == "geo-rigid" || name == "geo-morph" || name == "geo-skin";
 }

@@ -101,6 +101,8 @@ struct Request {
     unsigned    width, height, warmup, frames;
     bool        diagnostic;
     std::string geometry = "fixture";
+    std::string culling = "fixture";
+    unsigned    instances = 0;
 };
 
 Request load(bool present) {
@@ -115,7 +117,15 @@ Request load(bool present) {
                        data.at("warmup").get<unsigned>(),
                        data.at("frames").get<unsigned>(),
                        data.at("diagnostic").get<bool>(),
-                       data.value("geometry_policy", std::string("fixture"))};
+                       data.value("geometry_policy", std::string("fixture")),
+                       data.value("geometry_culling", std::string("fixture")),
+                       data.value("geometry_instances", 0U)};
+    require(!request.instances || request.name == "geo-grid" || request.name == "geo-overlap" || request.name == "geo-occluded",
+            "Instance counts require grid or overlap.");
+    require(request.culling == "fixture" ||
+                (request.name.starts_with("geo-") && !request.name.ends_with("-z") &&
+                 (request.culling == "frustum" || request.culling == "history" || request.culling == "ordered")),
+            "Invalid geometry culling trial.");
     require(data.at("schema") == 1 && data.at("present") == present, "Benchmark request version or presentation mode mismatch.");
     require(request.width && request.height && request.width <= 8192 && request.height <= 8192 && request.warmup <= 10000 &&
                 request.frames && request.frames <= 10000,
@@ -137,15 +147,22 @@ void verify_geometry_work(renderer::CompletedRenderFrame const& frame, bool dept
     auto const  visible = plan.executes(Stage::Culling) ? P::VisibleInstances : P::None;
     auto const  coverage = depth ? P::CameraDepth : P::CameraDepth | P::PrimitiveVisibility;
     auto const  output = depth ? P::CameraDepth : P::SurfaceId;
-    auto const  allowed = P::RasterScene | visible | coverage | output | P::DisplayImage;
+    auto const  prediction = plan.effective.depth_prediction;
+    bool const  predicted = prediction != DepthPrediction::Off;
+    bool const  hiz = plan.effective.gpu_occlusion_culling;
+    auto const  allowed = P::RasterScene | visible | coverage | output | P::DisplayImage |
+                          (hiz ? P::DepthPyramid | P::OcclusionVisibleInstances : P::None) | (predicted ? P::PredictedDepth : P::None) |
+                          (prediction == DepthPrediction::Enabled ? P::PreviousDepthPyramid : P::None);
     for (unsigned i = 0; i < static_cast<unsigned>(Stage::Count); ++i) {
         auto const  stage = static_cast<Stage>(i);
         auto const& pass = plan.pass(stage);
-        auto const  expected = stage == Stage::Culling             ? visible
-                               : stage == Stage::DepthPrepass      ? coverage
-                               : stage == Stage::Surface && !depth ? P::SurfaceId
-                               : stage == Stage::Preview           ? P::DisplayImage
-                                                                   : P::None;
+        auto const  expected = stage == Stage::Culling                   ? visible
+                               : stage == Stage::DepthPrepass            ? (predicted ? P::PredictedDepth : coverage)
+                               : stage == Stage::DepthPyramid && hiz     ? P::DepthPyramid
+                               : stage == Stage::OcclusionCulling && hiz ? P::OcclusionVisibleInstances | (predicted ? coverage : P::None)
+                               : stage == Stage::Surface && !depth       ? P::SurfaceId
+                               : stage == Stage::Preview                 ? P::DisplayImage
+                                                                         : P::None;
         require(pass.required == (expected != P::None) && pass.execute == pass.required && pass.writes == expected &&
                     includes(allowed, pass.reads),
                 std::format("Unexpected geometry pass or dependency: {}", stages[i].key));
@@ -198,7 +215,15 @@ void run(bool present) {
     std::optional<DiagnosticPrimitives> statistics;
     bool const                          relief_route = request.name.starts_with("geo-relief-route");
     if (request.name != "clear") {
-        fixture.emplace(make_fixture(request.name));
+        fixture.emplace(make_fixture(request.name, request.instances));
+        if (request.culling != "fixture") {
+            auto& frame = fixture->frame;
+            frame.gpu_frustum_culling = true;
+            frame.gpu_occlusion_culling = request.culling != "frustum";
+            frame.depth_prediction = request.culling == "ordered"   ? renderer::DepthPrediction::OrderedPrefix
+                                     : request.culling == "history" ? renderer::DepthPrediction::Enabled
+                                                                    : renderer::DepthPrediction::Off;
+        }
         if (request.geometry != "fixture") {
             auto& frame = fixture->frame;
             require(frame.primary_visibility == scene::PrimaryVisibility::Raster && frame.output != renderer::Output::PathReference,
@@ -235,6 +260,8 @@ void run(bool present) {
     json           report{{"schema", 1},
                           {"fixture", request.name},
                           {"geometry_policy", request.geometry},
+                          {"geometry_culling", request.culling},
+                          {"geometry_instances", request.instances},
                           {"diagnostic", request.diagnostic},
                           {"present", present},
                           {"configuration", TAJS_BENCH_CONFIG},
@@ -344,10 +371,18 @@ void run(bool present) {
             streamed |= measured && pages.loads && pages.staging_bytes;
             caster_redrawn |= measured && frame->plan.executes(renderer::Stage::Shadow);
             row = metrics(*viewer, request.diagnostic);
-            if (request.name.starts_with("geo-"))
+            if (request.name.starts_with("geo-")) {
+                auto const& effective = frame->plan.effective;
+                auto const  expected = request.culling == "ordered"             ? renderer::DepthPrediction::OrderedPrefix
+                                       : request.culling == "history" && i != 0 ? renderer::DepthPrediction::Enabled
+                                                                                : renderer::DepthPrediction::Off;
+                require(effective.gpu_frustum_culling && effective.depth_prediction == expected &&
+                            effective.gpu_occlusion_culling == (request.culling == "ordered" || request.culling == "history"),
+                        "Unexpected geometry culling method.");
                 verify_geometry_work(*frame, request.name.ends_with("-z"),
                                      i == 0 && (request.name == "geo-cutout" || request.name == "geo-cutout-z"),
                                      !i || frame->scene_revision != last_revision, row["counters"]);
+            }
             last_revision = frame->scene_revision;
             if (statistics)
                 row["counters"].update(statistics->read());

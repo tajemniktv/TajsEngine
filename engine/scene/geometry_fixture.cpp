@@ -133,7 +133,7 @@ RenderWorldSnapshot geometry_fixture(std::string_view name, unsigned count) {
         throw std::invalid_argument("Unknown geometry fixture");
     bool const grid = name == "geo-grid";
     bool const corridor = name == "geo-corridor";
-    bool const overlap = name == "geo-overlap";
+    bool const overlap = name == "geo-overlap" || name == "geo-occluded";
     if (count && !grid && !corridor && !overlap)
         throw std::invalid_argument("Fixed geometry fixture does not accept a count");
     if (!count)
@@ -201,8 +201,12 @@ RenderWorldSnapshot geometry_fixture(std::string_view name, unsigned count) {
         // Orthographic layers leave screen coverage invariant with depth.
         world.camera.projection_kind = CameraProjection::Orthographic;
         world.camera.far_distance_m = float(count) + 4.F;
-        for (unsigned i = 0; i < count; ++i)
-            place({0, 0, float(i)}, {1, 1, .1F});
+        // An equal footprint leaves the conservative Hi-Z border open.
+        // The wider front layer covers that border in the occluded control.
+        for (unsigned i = 0; i < count; ++i) {
+            float const side = i == 0 && name == "geo-occluded" ? 4.F : 1.F;
+            place({0, 0, float(i)}, {side, side, .1F});
+        }
     } else if (name == "geo-mirrored") {
         place({-.55F, 0, 0}, {.8F, 1.2F, .5F});
         place({.55F, 0, 0}, {-.8F, 1.2F, .5F});

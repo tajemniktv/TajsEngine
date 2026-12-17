@@ -309,11 +309,11 @@ inline std::string_view geometry_name(std::string_view name) {
     return found == scene::geometry_fixture_names.end() ? std::string_view{} : *found;
 }
 
-inline Fixture make_fixture(std::string_view name) {
+inline Fixture make_fixture(std::string_view name, unsigned instances = 0) {
     if (auto const geometry = geometry_name(name); !geometry.empty()) {
         auto const output = name.ends_with("-z") ? renderer::Output::Depth : renderer::Output::SurfaceId;
         bool const grid_motion = geometry == "geo-grid-motion";
-        auto       world = grid_motion ? scene::geometry_fixture("geo-grid", 4096) : scene::geometry_fixture(geometry);
+        auto       world = grid_motion ? scene::geometry_fixture("geo-grid", 4096) : scene::geometry_fixture(geometry, instances);
         if (grid_motion) {
             world.animation_layout = std::make_shared<scene::AnimationLayout const>(scene::AnimationLayout{{1040, 1041, 3056}});
             world.bounds.min.z -= .15F;
@@ -422,13 +422,13 @@ inline void verify(Fixture const& fixture, platform::LinearImage const& image) {
             covered += hit;
             if (depth) {
                 require(rgb[0] >= 0 && rgb[0] <= 1 && rgb[1] == rgb[0] && rgb[2] == rgb[0], "Invalid geometry depth.");
-                if (hit && name == "geo-overlap") {
+                if (hit && (name == "geo-overlap" || name == "geo-occluded")) {
                     auto const nearest = (1.95F - camera.near_distance_m) / (camera.far_distance_m - camera.near_distance_m);
                     require(std::abs(rgb[0] - nearest) < 1.e-5F, "Depth did not select the nearest layer.");
                 }
             } else if (hit) {
-                if (name == "geo-relief")
-                    require(rgb[0] == 1, "Offscreen geometry reached the relief route.");
+                if (name == "geo-relief" || name == "geo-occluded")
+                    require(rgb[0] == 1, "Unexpected surface behind the front mesh.");
                 require(rgb[0] >= 1 && rgb[0] <= fixture.world.sections.size() && std::floor(rgb[0]) == rgb[0] && std::isfinite(rgb[1]) &&
                             rgb[1] >= 0 && std::floor(rgb[1]) == rgb[1] && (rgb[2] == 0 || rgb[2] == 1),
                         "Invalid geometry visibility record.");
@@ -479,6 +479,8 @@ inline void verify(Fixture const& fixture, platform::LinearImage const& image) {
             }
         }
         require(covered > 0, "Empty geometry capture.");
+        if (name == "geo-occluded")
+            require(covered == count, "Missing coverage on front box.");
         if (name == "geo-relief" || name == "geo-seam")
             require(covered == count, "Missing coverage on continuous relief.");
         return;

@@ -33,7 +33,7 @@ CONTROLS = {
     "cornell": None, "material": None, "energy": None, "penumbra": None,
     "studio": None, "courtyard": None, "indoor": None, "outdoor": None, "dynamic": "indoor", "streaming": "outdoor",
 }
-GEOMETRY = ("geo-cube", "geo-sphere", "geo-grid", "geo-grid-motion", "geo-corridor", "geo-overlap", "geo-mirrored", "geo-masked", "geo-cutout", "geo-seam", "geo-rigid", "geo-morph", "geo-skin", "geo-deform", "geo-relief", "geo-relief-route", "geo-relief-route-shared", "geo-relief-route-distinct")
+GEOMETRY = ("geo-cube", "geo-sphere", "geo-grid", "geo-grid-motion", "geo-corridor", "geo-overlap", "geo-occluded", "geo-mirrored", "geo-masked", "geo-cutout", "geo-seam", "geo-rigid", "geo-morph", "geo-skin", "geo-deform", "geo-relief", "geo-relief-route", "geo-relief-route-shared", "geo-relief-route-distinct")
 for geometry in GEOMETRY:
     CONTROLS[geometry + "-z"] = None
     CONTROLS[geometry] = geometry + "-z"
@@ -75,13 +75,14 @@ def sources(exe):
 
 def request(args, name):
     width, height = REFERENCE.get(name, args.size)
-    return dict(schema=VERSION, fixture=name, geometry_policy=args.geometry_policy, width=width, height=height, warmup=args.warmup,
+    return dict(schema=VERSION, fixture=name, geometry_policy=args.geometry_policy,
+                geometry_culling=args.geometry_culling, geometry_instances=args.geometry_instances, width=width, height=height, warmup=args.warmup,
                 frames=args.frames, present=args.present or name == "clear")
 
 
 def validate(data, config, diagnostic):
     name = config["fixture"]
-    for field in ("fixture", "schema", "present", "geometry_policy"):
+    for field in ("fixture", "schema", "present", "geometry_policy", "geometry_culling", "geometry_instances"):
         if data[field] != config[field]:
             raise ValueError(f"{name}: native {field} differs from request")
     hw = data["hardware"]
@@ -176,7 +177,19 @@ def validate(data, config, diagnostic):
                 effective = decision["effective_settings"]
                 if effective["gpu_geometry"] != (config["geometry_policy"] == "gpu"):
                     raise ValueError(f"{name}: geometry policy did not execute")
-            if decision["denied_resources"] or decision["fallback_reasons"]:
+            trial = config["geometry_culling"]
+            cold = trial == "history" and i == 0
+            if config["geometry_instances"] and row["counters"]["authored_sections"] != config["geometry_instances"]:
+                raise ValueError(f"{name}: wrong instance count")
+            if trial != "fixture":
+                effective = decision["effective_settings"]
+                hiz = trial != "frustum"
+                method = {"ordered": "ordered_prefix", "history": "enabled", "frustum": "off"}[trial]
+                if (not effective["gpu_frustum_culling"] or effective["gpu_occlusion_culling"] != hiz
+                        or effective["depth_prediction"] != ("off" if cold else method)
+                        or "culling" not in gpu or any((key in gpu) != hiz for key in ("depth_pyramid", "occlusion_culling"))):
+                    raise ValueError(f"{name} frame {i}: culling trial did not execute as requested")
+            if decision["denied_resources"] or decision["fallback_reasons"] != (["depth_history_unavailable"] if cold else []):
                 raise ValueError(f"{name}: unexpected provider fallback {decision['fallback_reasons']}")
             if name in ("directional", "directional-diffuse", "directional-specular", "textured", "layered"):
                 effective = decision["effective_settings"]
@@ -500,6 +513,9 @@ def main():
     parser.add_argument("--geometry-policy", choices=("fixture", "source", "gpu"), default="fixture",
                         help="Use authored source or TajsGeometry with matched raster visibility-buffer shading.")
     parser.add_argument("--list", action="store_true", help="List fixture IDs, dimensions and controls.")
+    parser.add_argument("--geometry-culling", choices=("fixture", "frustum", "history", "ordered"), default="fixture",
+                        help="Override culling on native geometry ID fixtures.")
+    parser.add_argument("--geometry-instances", type=int, default=0, help="Override geo-grid or geo-overlap placement count.")
     parser.add_argument("--out", type=Path, default=ROOT / ".codex/temp/benchmarks")
     parser.add_argument("--compare", type=Path, help="Compare against a compatible render.json and its PFMs.")
     parser.add_argument("--size", type=image_size, default=None, help="16:9 raster and presentation dimensions.")
@@ -511,6 +527,11 @@ def main():
     parser.add_argument("--profile-shaders", action="store_true",
                         help="Measure controlled workload deltas, split material timings and Cornell path counts.")
     args = parser.parse_args()
+    if args.geometry_instances and (not 1 <= args.geometry_instances <= 131072 or not args.fixture
+                                    or not set(args.fixture) <= {"geo-grid", "geo-overlap", "geo-occluded"}):
+        parser.error("Use 1–131072 instances with explicit geo-grid, geo-overlap or geo-occluded fixtures.")
+    if args.geometry_culling != "fixture" and (not args.fixture or not set(args.fixture) <= set(GEOMETRY)):
+        parser.error("Culling trials require explicit geometry ID fixtures.")
     if args.geometry_policy != "fixture":
         eligible = {"unlit", "pbr", "directional", "geometry", "geometry-depth", "geometry-split-depth",
                     "geometry-degenerate-depth", "coverage", "textured", "layered", "shadow-static", "shadow-moving",
