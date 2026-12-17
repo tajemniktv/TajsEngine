@@ -395,6 +395,29 @@ inline void verify(Fixture const& fixture, platform::LinearImage const& image) {
                     require(rgb[1] < fixture.world.sections[std::size_t(rgb[0]) - 1].mesh->indices.size() / 3,
                             "Primitive outside source mesh.");
             }
+            if (name == "geo-mirrored") {
+                // Fold both boxes onto positive X. Their near faces span
+                // [0.15, 0.95] m and the inner side extends back to 2.25 m.
+                double const focal = extent * 1.5;
+                double const x = double(i % image.width) + .5 - image.width * .5;
+                double const y = std::abs(double(i / image.width) + .5 - image.height * .5);
+                double const u = std::abs(x);
+                double const edge =
+                    std::max({.15 * focal / 2.25 - u, u - .95 * focal / 1.75, y - .6 * focal / 1.75, (y - 4. * u) / std::sqrt(17.)});
+                require(std::abs(edge) <= .5 || hit == (edge < 0), "Mirrored box silhouette changed.");
+                if (!hit)
+                    continue;
+                if (depth) {
+                    double const z = std::max(1.75, .15 * focal / u);
+                    double const expected =
+                        (1. - camera.near_distance_m / z) / (1. - double(camera.near_distance_m) / camera.far_distance_m);
+                    require(std::abs(rgb[0] - expected) < 1.e-5, "Incorrect mirrored box depth.");
+                } else {
+                    // The box has inward triangle winding and authored outward normals.
+                    // Raw raster front-face parity flips under the negative X scale.
+                    require(rgb[0] == (x < 0 ? 1.F : 2.F) && rgb[2] == (x < 0 ? 0.F : 1.F), "Incorrect mirrored identity or winding.");
+                }
+            }
             if (name == "geo-cube") {
                 auto const x = std::abs(double(i % image.width) + .5 - image.width * .5);
                 auto const y = std::abs(double(i / image.width) + .5 - image.height * .5);
