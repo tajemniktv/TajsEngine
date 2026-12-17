@@ -76,7 +76,7 @@ public:
     MeshLodSelection select(scene::RenderWorldSnapshot const& world, scene::Camera const& camera, unsigned width, unsigned height,
                             FrameOptions const& options, std::span<MeshChoice const> previous = {}, float turn_radians = 0.F,
                             bool interactive = false);
-    bool cooks_ready() const { return pages_.cooks_ready(); }
+    bool cooks_ready() const;
 
 private:
     struct InstanceSource {
@@ -86,8 +86,10 @@ private:
         bool                                         checked_coverage = false, published = false;
         std::shared_ptr<std::vector<unsigned> const> position_indices;
     };
+    struct InstanceCook;
+    std::shared_ptr<InstanceCook> instance_cook_;
     bool select_instances(scene::RenderWorldSnapshot const& world, scene::Camera const& camera, unsigned width, unsigned height,
-                          FrameOptions const& options, MeshLodSelection& result);
+                          FrameOptions const& options, MeshLodSelection& result, bool interactive);
     std::unordered_map<assets::MeshAsset const*, InstanceSource> instance_sources_;
     struct Entry {
         assets::StaticMeshLods                                    lods;

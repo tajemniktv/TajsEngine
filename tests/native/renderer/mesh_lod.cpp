@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <chrono>
 #include <cmath>
 #include <iostream>
 #include <map>
@@ -654,7 +655,15 @@ TEST(RendererMeshLodGpu, RepeatedSourceSelectsNearAndFarCutsWithoutRepublication
     Renderer viewer(device, test::shader_assets(), resources);
     viewer.resize(640, 480);
     viewer.set_interactive_world(world, frame);
-    viewer.draw(world.camera, frame);
+    ASSERT_EQ(viewer.mesh_lods().paging.pending_sources, 1U);
+    EXPECT_EQ(viewer.mesh_lods().replacement_bytes, 0U);
+    auto const deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    do {
+        viewer.draw(world.camera, frame);
+    } while (viewer.mesh_lods().paging.pending_sources && std::chrono::steady_clock::now() < deadline);
+    ASSERT_EQ(viewer.mesh_lods().paging.pending_sources, 0U);
+    EXPECT_EQ(viewer.mesh_lods().replacement_bytes, selection.status.replacement_bytes);
+    EXPECT_EQ(viewer.mesh_lods().coverage_index_bytes, selection.status.coverage_index_bytes);
     EXPECT_EQ(viewer.capture_culling_counts(), (std::vector<unsigned>{1U, 1U}));
     world.camera.position.z -= threshold;
     viewer.draw(world.camera, frame);

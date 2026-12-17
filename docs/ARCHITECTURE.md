@@ -1130,7 +1130,11 @@ remain owned by the current asset. Interactive page hierarchies cook on the back
 polls batches of up to four sources and 32 MiB of input per viewport.
 A larger source runs alone. The viewport draws original meshes until a
 batch completes. Removing a source drops its ticket. Workers never publish
-GPU resources. Captures and dense repeated-instance cuts cook synchronously.
+GPU resources. Captures cook synchronously for deterministic output.
+Dense repeated-instance views instead queue one job for the admitted
+unique sources, bounded by the backing limit. They publish replacements
+together to avoid rebuilding placement tables for each completed mesh.
+Coverage index construction remains part of render-thread admission.
 At admission, visible placements exceeding the pixel target take priority
 over speculative turn requests. Each page uses the maximum current error
 across placements separately from the expanded window used for prefetch.

@@ -7,7 +7,10 @@
 #include "engine/graphics/d3d12/device.h"
 #include "engine/graphics/memory/admission.h"
 
+#include "engine/core/tasks.h"
+
 #include <algorithm>
+#include <chrono>
 #include <bit>
 #include <cmath>
 #include <stdexcept>
@@ -81,12 +84,20 @@ std::shared_ptr<std::vector<unsigned> const> position_indices(assets::MeshAsset 
 }
 } // namespace
 
+struct MeshLodCache::InstanceCook {
+    std::vector<std::weak_ptr<assets::MeshAsset const>> inputs;
+    std::future<std::vector<InstanceSource>>            result;
+    bool ready() const { return !result.valid() || result.wait_for(std::chrono::seconds(0)) == std::future_status::ready; }
+};
+
+bool MeshLodCache::cooks_ready() const { return instance_cook_ ? instance_cook_->ready() : pages_.cooks_ready(); }
+
 // Repeated placements can exhaust the page-row budget even when their
 // unique geometry fits easily. Collapse the forest into two complete cuts
 // per source. Only alternative indices count against the detail budget.
 // Overflow in the indirect layout always retains the exact prefix.
 bool MeshLodCache::select_instances(scene::RenderWorldSnapshot const& world, scene::Camera const& camera, unsigned width, unsigned height,
-                                    FrameOptions const& options, MeshLodSelection& result) {
+                                    FrameOptions const& options, MeshLodSelection& result, bool interactive) {
     if (!resources_ || !options.gpu_geometry || !options.mesh_page_budget_kib || !width || !height ||
         world.sections.size() <= mesh_page_row_limit || !resources_->device().optional_resources_enabled())
         return false;
@@ -130,37 +141,86 @@ bool MeshLodCache::select_instances(scene::RenderWorldSnapshot const& world, sce
     auto&       status = result.status;
     status.resident_instances = true;
     std::erase_if(instance_sources_, [&](auto const& item) { return !lookup.contains(item.first); });
-    for (auto const& item : order) {
-        auto const& source = item.source;
-        auto&       entry = instance_sources_[source.get()];
-        if (!entry.source) {
-            entry.source = source;
-            auto const  cooked = assets::virtual_geometry_product(source, cache);
-            std::size_t count = 0;
-            for (auto const& group : cooked.groups) {
-                if (group.parent == ~0U) {
-                    count += group.index_count;
-                    entry.error = std::max(entry.error, group.error_m);
-                }
-            }
-            if (count && count < source->indices.size() && count + source->indices.size() <= UINT32_MAX) {
-                auto mesh = std::make_shared<assets::MeshAsset>(*source);
-                mesh->indices.reserve(source->indices.size() + count);
-                for (auto const& group : cooked.groups) {
-                    if (group.parent != ~0U)
-                        continue;
-                    auto indices = std::span(cooked.mesh->indices).subspan(group.first_index, group.index_count);
-                    mesh->indices.insert(mesh->indices.end(), indices.begin(), indices.end());
-                }
-                auto const exact = static_cast<unsigned>(source->indices.size());
-                auto       draws = std::make_shared<assets::ClusteredMesh>();
-                draws->mesh = std::move(mesh);
-                draws->clusters = {{source->min, source->max, 0, exact, 0, 1},
-                                   {source->min, source->max, exact, static_cast<unsigned>(count)}};
-                draws->clusters.back().shadow_error_m = entry.error;
-                entry.draws = std::move(draws);
+    auto const cook = [cache](auto const& source) {
+        InstanceSource entry;
+        entry.source = source;
+        auto const  cooked = assets::virtual_geometry_product(source, cache);
+        std::size_t count = 0;
+        for (auto const& group : cooked.groups) {
+            if (group.parent == ~0U) {
+                count += group.index_count;
+                entry.error = std::max(entry.error, group.error_m);
             }
         }
+        if (count && count < source->indices.size() && count + source->indices.size() <= UINT32_MAX) {
+            auto mesh = std::make_shared<assets::MeshAsset>(*source);
+            mesh->indices.reserve(source->indices.size() + count);
+            for (auto const& group : cooked.groups) {
+                if (group.parent != ~0U)
+                    continue;
+                auto indices = std::span(cooked.mesh->indices).subspan(group.first_index, group.index_count);
+                mesh->indices.insert(mesh->indices.end(), indices.begin(), indices.end());
+            }
+            auto const exact = static_cast<unsigned>(source->indices.size());
+            auto       draws = std::make_shared<assets::ClusteredMesh>();
+            draws->mesh = std::move(mesh);
+            draws->clusters = {{source->min, source->max, 0, exact, 0, 1}, {source->min, source->max, exact, static_cast<unsigned>(count)}};
+            draws->clusters.back().shadow_error_m = entry.error;
+            entry.draws = std::move(draws);
+        }
+
+        return entry;
+    };
+    // Prepare the unique geometry in one bounded job. Publishing each
+    // finished source separately would invalidate every placement table.
+    if (!interactive)
+        instance_cook_.reset();
+    if (instance_cook_) {
+        auto const& inputs = instance_cook_->inputs;
+        if (std::ranges::any_of(inputs,
+                                [&](auto const& input) {
+                                    auto source = input.lock();
+                                    return !source || !lookup.contains(source.get());
+                                }) ||
+            !instance_cook_->result.valid()) {
+            instance_cook_.reset();
+        } else if (instance_cook_->ready()) {
+            for (auto& built : std::exchange(instance_cook_, {})->result.get()) {
+                auto const key = built.source.get();
+                instance_sources_.emplace(key, std::move(built));
+            }
+        }
+    }
+    if (interactive && instance_sources_.size() < order.size()) {
+        status.paging.pending_sources = order.size() - instance_sources_.size();
+        if (!instance_cook_) {
+            auto job = std::make_shared<InstanceCook>();
+            for (auto const& item : order)
+                if (!instance_sources_.contains(item.source.get()))
+                    job->inputs.emplace_back(item.source);
+            std::packaged_task<std::vector<InstanceSource>()> task([weak = std::weak_ptr(job), inputs = job->inputs, cook] {
+                std::vector<InstanceSource> output;
+                for (auto const& input : inputs) {
+                    auto source = input.lock();
+                    if (!source || weak.expired())
+                        break;
+                    output.push_back(cook(source));
+                }
+                return output;
+            });
+            job->result = task.get_future();
+            if (!core::try_schedule(core::Priority::Background, [task = std::move(task)]() mutable noexcept { task(); }))
+                job->result = {};
+            instance_cook_ = std::move(job);
+        }
+    }
+    for (auto const& item : order) {
+        auto const& source = item.source;
+        if (interactive && !instance_sources_.contains(source.get()))
+            continue;
+        auto& entry = instance_sources_[source.get()];
+        if (!entry.source)
+            entry = cook(source);
         if (!entry.draws)
             continue;
         status.derived_bytes += assets::mesh_geometry_bytes(*entry.draws->mesh);
@@ -181,6 +241,8 @@ bool MeshLodCache::select_instances(scene::RenderWorldSnapshot const& world, sce
     // Reserve replacements first. Coverage streams only use leftover
     // budget and are shared across camera and shadow projections.
     for (auto const& item : order) {
+        if (!instance_sources_.contains(item.source.get()))
+            continue;
         auto& entry = instance_sources_.at(item.source.get());
         if (!entry.draws || lookup.at(item.source.get()) == SIZE_MAX)
             continue;
@@ -213,7 +275,10 @@ bool MeshLodCache::select_instances(scene::RenderWorldSnapshot const& world, sce
             continue;
         ++status.eligible_sections;
         status.source_triangles += row.mesh->indices.size() / 3;
-        auto const& entry = instance_sources_.at(row.mesh.get());
+        auto const found = instance_sources_.find(row.mesh.get());
+        if (found == instance_sources_.end())
+            continue;
+        auto const& entry = found->second;
         if (entry.draws && lookup.at(row.mesh.get()) != SIZE_MAX) {
             result.choices[i] = {row.mesh.get(), row.id, row.primitive, 0, entry.draws->mesh, entry.draws};
             status.cluster_instances += 2;
@@ -228,6 +293,7 @@ MeshLodSelection MeshLodCache::select(scene::RenderWorldSnapshot const& world, s
                                       bool interactive) {
     MeshLodSelection result;
     if (!needs_mesh_lods(options)) {
+        instance_cook_.reset();
         instance_sources_.clear();
         entries_.clear();
         pages_ = {};
@@ -238,11 +304,12 @@ MeshLodSelection MeshLodCache::select(scene::RenderWorldSnapshot const& world, s
     }
     auto& status = result.status;
     result.choices.resize(world.sections.size());
-    if (select_instances(world, camera, width, height, options, result)) {
+    if (select_instances(world, camera, width, height, options, result, interactive)) {
         entries_.clear();
         pages_ = {};
         return result;
     }
+    instance_cook_.reset();
     instance_sources_.clear();
     pages_.select(world, camera, width, height, options, result, resources_, turn_radians, interactive);
     bool const fixed_casters = options.gpu_geometry && maps_shadows(options.technique) &&
