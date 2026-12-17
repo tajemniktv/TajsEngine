@@ -1,5 +1,7 @@
 #include "engine/assets/mesh_detail.h"
 #include "engine/assets/mesh_pages.h"
+#include "engine/assets/virtual_geometry_product.h"
+#include <cstring>
 
 #include "engine/core/tasks.h"
 #include <meshoptimizer.h>
@@ -349,6 +351,81 @@ VirtualGeometry cook_virtual_geometry(std::shared_ptr<MeshAsset const> source) {
     result.source_triangles.resize(mesh->indices.size() / 3, ~0U);
     result.mesh = std::move(mesh);
     return result;
+}
+
+VirtualGeometry virtual_geometry_product(std::shared_ptr<MeshAsset const> source, DerivedDataOptions const& options) {
+    if (!source || !options.enabled || !static_mesh_candidate(*source))
+        return cook_virtual_geometry(std::move(source));
+
+    // The cook reads native vertex attributes and triangle order. Bump
+    // builder_version for changes to grouping, weights or seam rules.
+    static_assert(sizeof(GeometryGroup) == 40 && sizeof(MeshVertex) == 72);
+    auto bytes = [](auto const& values) {
+        return std::span(reinterpret_cast<std::uint8_t const*>(values.data()), values.size() * sizeof(values.front()));
+    };
+    constexpr std::array<std::string_view, 1> layout{"MeshVertex72/GeometryGroup40/64v124t/fanout4"};
+    DerivedDataKey                            key{.product = "TajsGeometry",
+                                                  .product_version = 1,
+                                                  .builder_version = MESHOPTIMIZER_VERSION,
+                                                  .input = bytes(source->vertices),
+                                                  .settings = bytes(source->indices),
+                                                  .dependency_versions = layout};
+    VirtualGeometry                           built;
+    auto                                      encode = [&] {
+        built = cook_virtual_geometry(source);
+        std::array                counts{static_cast<unsigned>(built.groups.size()), static_cast<unsigned>(built.mesh->indices.size())};
+        std::vector<std::uint8_t> data;
+        for (auto part : {bytes(counts), bytes(built.groups), bytes(built.mesh->indices), bytes(built.source_triangles)})
+            data.insert(data.end(), part.begin(), part.end());
+        return data;
+    };
+    auto data = derived_bytes(key, options, encode);
+    if (built.mesh)
+        return built;
+
+    auto decode = [&]() -> VirtualGeometry {
+        std::array<unsigned, 2> counts{};
+        if (data.size() < sizeof(counts))
+            return {};
+        std::memcpy(counts.data(), data.data(), sizeof(counts));
+        auto const [groups, indices] = counts;
+        if (!groups || indices < source->indices.size() || indices % 3 ||
+            sizeof(counts) + groups * sizeof(GeometryGroup) + (std::size_t(indices) + indices / 3) * sizeof(unsigned) != data.size())
+            return {};
+        auto            mesh = derived_mesh(*source);
+        VirtualGeometry result;
+        auto            cursor = data.data() + sizeof(counts);
+        auto            read = [&](auto& target, unsigned count) {
+            target.resize(count);
+            auto const length = count * sizeof(target.front());
+            std::memcpy(target.data(), cursor, length);
+            cursor += length;
+        };
+        read(result.groups, groups);
+        read(mesh->indices, indices);
+        read(result.source_triangles, indices / 3);
+        unsigned first = 0;
+        for (unsigned i = 0; i < groups; ++i) {
+            auto const& group = result.groups[i];
+            if (group.first_index != first || !group.index_count || group.index_count % 3 || group.index_count > indices - first ||
+                !std::isfinite(group.error_m) || group.error_m < 0 ||
+                (group.parent != ~0U &&
+                 (group.parent <= i || group.parent >= groups || result.groups[group.parent].error_m < group.error_m)))
+                return {};
+            first += group.index_count;
+        }
+        if (first != indices || std::ranges::any_of(mesh->indices, [&](unsigned i) { return i >= source->vertices.size(); }) ||
+            std::ranges::any_of(result.source_triangles, [&](unsigned face) { return face != ~0U && face >= source->indices.size() / 3; }))
+            return {};
+        mesh->vertices = source->vertices;
+        result.mesh = std::move(mesh);
+        return result;
+    };
+    auto result = decode();
+    if (result.mesh)
+        return result;
+    static_cast<void>(derived_bytes(key, options, encode, true));
+    return built;
 }
 
 std::vector<unsigned> select_geometry_cut(VirtualGeometry const& geometry, DirectX::XMFLOAT4 const& clip_w, float pixels_per_unit,

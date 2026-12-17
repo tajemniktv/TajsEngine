@@ -1,4 +1,5 @@
 #include "engine/renderer/geometry/mesh_pages.h"
+#include "engine/assets/virtual_geometry_product.h"
 
 #include "engine/renderer/geometry/mesh_lod.h"
 #include "engine/renderer/geometry/virtual_geometry.h"
@@ -40,7 +41,7 @@ std::size_t draw_bytes(MeshPageDraw const& draw) {
 // replacement for all the finer commands in one independently funded page.
 assets::MeshPageHierarchy hierarchy_pages(std::shared_ptr<assets::MeshAsset const> const&  source,
                                           std::vector<std::vector<assets::GeometryGroup>>& pages) {
-    auto const                cooked = assets::cook_virtual_geometry(source);
+    auto const                cooked = assets::virtual_geometry_product(source, assets::derived_data_options());
     auto const&               groups = cooked.groups;
     assets::MeshPageHierarchy result;
     result.source = source;

@@ -6,6 +6,8 @@
 #include "engine/renderer/geometry/terrain_lod.h"
 #include "engine/renderer/geometry/render_resources.h"
 #include "engine/assets/mesh_detail.h"
+#include "engine/assets/virtual_geometry_product.h"
+#include <fstream>
 
 #include <algorithm>
 #include <array>
@@ -84,6 +86,38 @@ TEST(RendererMeshLod, WholeMeshFallbackKeepsOneCasterAcrossLodChanges) {
     frame.technique = renderer::Technique::Hard;
     section.casts_shadows = false;
     EXPECT_EQ(publish(100.F).sections.size(), 1U);
+}
+
+TEST(RendererMeshLod, GeometryProductTracksTopologyAndAttributesAndRecoversCorruption) {
+    test::TestDirectory              dir;
+    assets::DerivedDataOptions const cache{.directory = dir.path() / "products"};
+    auto                             source = grid();
+    auto const                       first = assets::virtual_geometry_product(source, cache);
+    auto const                       used = assets::derived_data_usage(cache);
+    ASSERT_GT(used, 0U);
+    auto renamed = std::make_shared<assets::MeshAsset>(*source);
+    renamed->source_mesh_name = "Other owner";
+    auto const second = assets::virtual_geometry_product(renamed, cache);
+    EXPECT_EQ(assets::derived_data_usage(cache), used);
+    EXPECT_EQ(second.mesh->source_mesh_name, renamed->source_mesh_name);
+    EXPECT_EQ(second.mesh->indices, first.mesh->indices);
+    EXPECT_EQ(second.source_triangles, first.source_triangles);
+    EXPECT_TRUE(std::ranges::equal(std::as_bytes(std::span(second.groups)), std::as_bytes(std::span(first.groups))));
+    for (auto const& entry : std::filesystem::directory_iterator(cache.directory)) {
+        if (entry.is_regular_file() && entry.file_size() == used)
+            std::ofstream(entry.path(), std::ios::binary | std::ios::trunc) << "corrupt";
+    }
+    ASSERT_LT(assets::derived_data_usage(cache), used);
+    auto recovered = assets::virtual_geometry_product(source, cache);
+    EXPECT_EQ(recovered.mesh->indices, first.mesh->indices);
+    EXPECT_EQ(assets::derived_data_usage(cache), used);
+    renamed->vertices.front().uv.x += .25F;
+    static_cast<void>(assets::virtual_geometry_product(renamed, cache));
+    auto const changed = assets::derived_data_usage(cache);
+    EXPECT_GT(changed, used);
+    std::swap(renamed->indices[1], renamed->indices[2]);
+    static_cast<void>(assets::virtual_geometry_product(renamed, cache));
+    EXPECT_GT(assets::derived_data_usage(cache), changed);
 }
 
 TEST(RendererMeshLod, VirtualGeometryPreservesCoverageAcrossResidencyCuts) {

@@ -1114,6 +1114,9 @@ pages cannot be admitted, draw the original mesh.
 **TajsGeometry GPU detail** is an opt-in indexed visibility-buffer path.
 It requires paging, cluster and frustum culling and a raster view without
 software ray consumers. The CPU admits complete subtrees with pinned roots.
+The derived-data cache keys grouping and simplification by vertex attributes,
+triangle order, layout and builder version. Source vertices and asset names
+remain owned by the current asset. Cold hierarchy cooking is synchronous.
 A funded page contains its alternative levels in one immutable allocation.
 The GPU compares projected error against the camera for each instance and
 draws a group only when its parent needs refinement and the group does not.
