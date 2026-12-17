@@ -1,4 +1,5 @@
 #include "tests/support/primary_cases.h"
+#include "engine/renderer/visibility/frustum_culling.h"
 #include "tests/support/frame_measurement.h"
 #include "tests/support/graphics.h"
 #include "tests/support/render_fixture.h"
@@ -976,6 +977,33 @@ TEST(RendererVisibilityPipelineGpu, UniformVertexTailPreservesShading) {
         EXPECT_TRUE(expected == actual);
     }
     device.wait_idle();
+}
+
+TEST(RendererVisibilityPipelineGpu, CullingPublicationRetainsUnchangedTables) {
+    graphics::Device         device(test::validation());
+    renderer::FrustumCulling culling(device, test::shader_assets());
+    auto                     prepare = [&](float x, int vertex) {
+        renderer::CullingBounds bounds{{x, 0, 0}, {x + 1, 1, 1}, 1};
+        renderer::CullingBatch  batch{.first = 0, .count = 1, .index_count = 3, .base_vertex = vertex};
+        return culling.prepare({&bounds, 1}, {&batch, 1}, {{0, 1, 3, 0, 0}}, 1);
+    };
+    auto initial = prepare(0, 0);
+    culling.publish(initial);
+    auto moved = prepare(2, 0);
+    EXPECT_NE(initial.bounds.Get(), moved.bounds.Get());
+    EXPECT_EQ(initial.blocks.Get(), moved.blocks.Get());
+    EXPECT_EQ(initial.commands.Get(), moved.commands.Get());
+    EXPECT_EQ(initial.draw_arguments.Get(), moved.draw_arguments.Get());
+    EXPECT_EQ(culling.retired_resources(moved), (std::array<ID3D12Resource*, 4>{initial.bounds.Get(), nullptr, nullptr, nullptr}));
+    culling.publish(moved);
+    auto relocated = prepare(2, 3);
+    EXPECT_NE(moved.commands.Get(), relocated.commands.Get());
+    EXPECT_EQ(culling.retired_resources(relocated),
+              (std::array<ID3D12Resource*, 4>{moved.bounds.Get(), nullptr, moved.commands.Get(), nullptr}));
+    culling.publish(relocated);
+    auto empty = culling.prepare({}, {}, {}, 0);
+    EXPECT_EQ(culling.retired_resources(empty), (std::array<ID3D12Resource*, 4>{relocated.bounds.Get(), relocated.blocks.Get(),
+                                                                                relocated.commands.Get(), relocated.draw_arguments.Get()}));
 }
 
 TEST(RendererVisibilityPipelineGpu, OriginalRowsAcrossIndirectBlocks) {

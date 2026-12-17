@@ -185,8 +185,9 @@ FrustumCulling::Publication FrustumCulling::prepare(std::span<CullingBounds cons
                 next.bounds = device_.upload(std::as_bytes(bounds));
             }
         }
-        next.blocks = device_.upload(std::as_bytes(std::span(next.layout.blocks)));
-        next.commands = device_.upload(std::as_bytes(std::span(next.layout.commands)));
+        next.blocks = next.layout.blocks == layout_.blocks ? blocks_ : device_.upload(std::as_bytes(std::span(next.layout.blocks)));
+        next.commands =
+            next.layout.commands == layout_.commands ? commands_ : device_.upload(std::as_bytes(std::span(next.layout.commands)));
         next.draw_arguments =
             next.resized ? allocate_arguments(device_, next.layout.camera_bytes, L"Camera indirect ranges") : draw_arguments_;
     }
@@ -194,7 +195,9 @@ FrustumCulling::Publication FrustumCulling::prepare(std::span<CullingBounds cons
 }
 
 std::array<ID3D12Resource*, 4U> FrustumCulling::retired_resources(Publication const& publication) const {
-    return {bounds_.Get(), blocks_.Get(), commands_.Get(), publication.resized ? draw_arguments_.Get() : nullptr};
+    auto replaced = [](Buffer const& current, Buffer const& next) { return current.Get() == next.Get() ? nullptr : current.Get(); };
+    return {replaced(bounds_, publication.bounds), replaced(blocks_, publication.blocks), replaced(commands_, publication.commands),
+            replaced(draw_arguments_, publication.draw_arguments)};
 }
 
 void FrustumCulling::publish(Publication publication) {

@@ -35,6 +35,7 @@ struct CullingBatch {
 };
 
 struct CullingCommand {
+    bool operator==(CullingCommand const&) const = default;
     unsigned first;
     unsigned count;
     unsigned index_count;
@@ -50,6 +51,7 @@ struct CullingCommand {
 // A zero command_count denotes independent packed singleton meshes, one per row.
 // The table of bounds is cluster-major so all instances share index ranges.
 struct CullingBlock {
+    bool operator==(CullingBlock const&) const = default;
     unsigned first_command;
     unsigned command_count;
     unsigned first_row;
