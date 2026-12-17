@@ -20,6 +20,7 @@ struct MeshLodStatus {
     std::size_t    derived_bytes = 0;
     std::size_t    cluster_instances = 0;
     double         maximum_error_pixels = 0;
+    double         maximum_error_m = 0;
 };
 
 struct MeshChoice {
@@ -70,6 +71,7 @@ struct MeshLodWindow {
     bool                   gpu_geometry = false;
     bool                   mapped_shadows = false;
     bool                   view_independent = false;
+    float                  path_mesh_error_m = 0;
 
     bool covers(scene::Camera const& next, unsigned w, unsigned h, FrameOptions const& options) const;
 };

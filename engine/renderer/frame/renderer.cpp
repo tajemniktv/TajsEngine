@@ -206,6 +206,7 @@ std::uint64_t settings_identity(FramePlan const& plan, bool instrumented, bool d
         mix(o.gpu_shadow_culling);
         mix(o.wave_culling);
         mix(o.static_mesh_lod_error_pixels);
+        mix(o.path_mesh_error_m);
         mix(o.mesh_cluster_culling);
         mix(o.gpu_geometry);
         mix(o.mesh_page_budget_kib);
@@ -899,7 +900,8 @@ void Renderer::prepare(Camera const& camera, FrameOptions const& requested) {
                                          uses_mesh_clusters(detail),
                                          detail.gpu_geometry,
                                          maps_shadows(detail.technique),
-                                         mesh_selection_.status.resident_instances || mesh_selection_.status.paging.fully_resident};
+                                         mesh_selection_.status.resident_instances || mesh_selection_.status.paging.fully_resident,
+                                         detail.path_mesh_error_m};
         } else if (mesh_window_) {
             mesh_window_->view_independent = mesh_selection_.status.resident_instances || mesh_selection_.status.paging.fully_resident;
         }

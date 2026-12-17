@@ -1227,6 +1227,15 @@ one immutable GPU allocation and retire together.
 Unfunded sources stay exact. Camera motion can reuse this
 publication across positions while projection or source edits invalidate it.
 
+World-space path LOD is an optional placement-level error budget in
+metres. A conservative transform norm scales each source simplification
+error. The selected triangles serve both primary and secondary path hits.
+This replaces static screen-space selection and detail paging for that
+view. Camera turns, translation and projection changes cannot change the
+level. A close approach can reveal the chosen approximation. Terrain and
+animated geometry retain their own update rules. Path Reference ignores
+the setting and uses the original source.
+
 Interactive unpaged ray views select static mesh levels using distance to
 the world bounds and the projection's diagonal field of view. This covers
 any rotation at the current eye position plus the translation allowance.

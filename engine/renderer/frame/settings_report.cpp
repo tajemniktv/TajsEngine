@@ -378,6 +378,8 @@ Json frame_settings(FrameOptions const& frame, FramePlan const* resolved) {
         {"gpu_occlusion_culling", frame.gpu_occlusion_culling},
         {"gpu_shadow_culling", frame.gpu_shadow_culling},
         {"wave_culling", frame.wave_culling},
+        {"path_fixed_lod", frame.path_mesh_error_m > 0},
+        {"path_mesh_error_m", frame.path_mesh_error_m},
         {"static_mesh_lod_enabled", frame.static_mesh_lod_error_pixels > 0},
         {"static_mesh_lod_error_pixels", frame.static_mesh_lod_error_pixels},
         {"terrain_cell_proxies", frame.terrain_cell_proxies},

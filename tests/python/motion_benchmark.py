@@ -7,7 +7,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools" / "benchmarks"))
 from lab_direct import check_device_failure, survey_settings
-from motion import linear_grid, verify_extent, atlas_metrics, check_limits, configuration_trace, cooking_metrics, distribution, endpoint_error, geometry_pose, geometry_settings, pair_statistics, pose, spikes, summarize
+from motion import transport_rates, linear_grid, verify_extent, atlas_metrics, check_limits, configuration_trace, cooking_metrics, distribution, endpoint_error, geometry_pose, geometry_settings, pair_statistics, pose, spikes, summarize
 
 
 class QualificationTests(unittest.TestCase):
@@ -32,6 +32,21 @@ class QualificationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             configuration_trace([dict(frame, effective_settings={})])
 
+    def test_throughput_uses_actual_phase_work_and_valid_queries(self):
+        def draw(ms, count, queries):
+            return {"transport": {"effective": "path"}, "route_sample": {
+                "pixel_samples": count, "gpu_ms": ms, "ray_instrumented": queries is not None, "ray_queries": queries}}
+        frames = [draw(1, 1500, 1000), draw(3, 500, 3000)]
+        result = transport_rates(frames, "rays")
+        self.assertEqual(result["msamples_per_second"], .5)
+        self.assertEqual(result["rays_per_second"], 1000000)
+        with self.assertRaises(ValueError):
+            transport_rates(frames, "timing")
+        frames[1]["route_sample"]["ray_queries"] = None
+        with self.assertRaises(ValueError):
+            transport_rates(frames, "rays")
+        self.assertIsNone(transport_rates([draw(1, 123, None)], "timing")["rays_per_second"])
+
     def test_comparison_resamples_linear_rgb_at_pixel_centers(self):
         image = [0, 1, 4, 4, 2, 0]
         self.assertIs(linear_grid(image, "2x1", "2x1"), image)
@@ -47,10 +62,10 @@ class QualificationTests(unittest.TestCase):
             verify_extent(frame, [640, 360])
 
     def test_limits_fail_on_tails_memory_and_repacks(self):
-        result = {"atlas": {"repacks": 1}, "draw_wait_ms": {"p95": 7, "max": 80},
+        result = {"atlas": {"repacks": 1, "publications": 2}, "draw_wait_ms": {"p95": 7, "max": 80},
                   "local_memory": {"sampled_peak_usage_bytes": 100},
                   "committed_resources": {"peak_allocated_bytes": 70}}
-        limits = dict(repacks=1, p95_ms=7, worst_ms=80, peak_bytes=100, peak_committed_bytes=70)
+        limits = dict(publications=2, repacks=1, p95_ms=7, worst_ms=80, peak_bytes=100, peak_committed_bytes=70)
         check_limits(result, limits)
         for key in limits:
             with self.subTest(key=key), self.assertRaises(ValueError):

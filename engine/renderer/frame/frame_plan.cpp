@@ -537,6 +537,7 @@ FrameOptions frame_options(scene::RenderSettings const& settings) {
             .gpu_shadow_culling = settings.gpu_shadow_culling,
             .wave_culling = settings.wave_culling,
             .static_mesh_lod_error_pixels = settings.static_mesh_lod_enabled ? settings.static_mesh_lod_error_pixels : 0,
+            .path_mesh_error_m = settings.path_fixed_lod ? settings.path_mesh_error_m : 0.F,
             .terrain_cell_proxies = settings.terrain_cell_proxies,
             .mesh_cluster_culling = settings.mesh_cluster_culling,
             .gpu_geometry = settings.gpu_geometry,
@@ -636,7 +637,9 @@ FrameOptions resolve_work_limits(FrameOptions requested) {
     if (requested.output != Output::Lighting || requested.path_transport) {
         requested.indirect_ray_budget = 0;
     }
-    if (requested.output == Output::PathReference) {
+    if (requested.output != Output::Lighting || !requested.path_transport)
+        requested.path_mesh_error_m = 0;
+    if (requested.output == Output::PathReference || requested.path_mesh_error_m > 0) {
         requested.static_mesh_lod_error_pixels = 0;
         requested.mesh_page_budget_kib = 0;
     }

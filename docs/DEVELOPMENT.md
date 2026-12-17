@@ -333,6 +333,16 @@ Pass `--scale-scene` for the optional culling comparison. Use
 For performance comparisons use the same Release binary configuration, adapter,
 inputs and warmups, with graphics validation disabled.
 
+### Path scaling
+
+Use `python tools/tajs.py benchmark motion --route cornell --path-sweep 128 --size 160x90 --frames 24 --warmups 6 --instrumentation timing`.
+Repeat with `--instrumentation rays` separately to collect nearest and any-hit
+query counts. Throughput divides actual pixel samples or queries by the
+sum of scene GPU intervals. The reference stays native. Lower resolution
+outputs use pixel-centred bilinear interpolation in linear RGB for comparison.
+The reported sample rate is per draw. The endpoint accumulates all draws,
+including warmup, with the same camera and seed.
+
 ### Motion regression limits
 
 For a single motion route, pass `--limits limits.json`. Use the following
@@ -793,6 +803,21 @@ For interactive path transport use `--interactive-publication` and
 `--setting lighting_transport path`. Each pose measures one viewport
 update. The route reports its path phase and phase count. The endpoint
 finishes its first sample outside the timed interval for image readback.
+
+To isolate static mesh republication in Hidden Alley, run the two commands
+sequentially on the same adapter. The second keeps the authored paging
+controls but overrides them for path integration. Use the first report as
+`--compare` input for the second. The supplied limits guard this route on the RX 5700 XT against a return of
+multi-second stalls and atlas replacements. They are provisional regression
+thresholds, separate from the direct-lighting frame budget. The deliberately
+small path grid isolates
+changes in publication cost. Do not compare it to native display throughput.
+
+```powershell
+$motion = @("benchmark","motion","--preset","development","--route","hidden-alley","--interactive-publication","--instrumentation","timing","--size","640x360","--warmups","12","--frames","256","--setting","lighting_transport","path","--setting","gpu_geometry","false","--setting","static_mesh_lod_error_pixels","0.5","--setting","mesh_paging_enabled","true","--setting","path_width","160","--setting","path_height","90","--setting","path_max_bounces","2","--setting","path_seed","42","--setting","path_samples_per_frame","0.125")
+python tools/tajs.py @motion
+python tools/tajs.py @motion --setting path_fixed_lod true --setting path_mesh_error_m 0.001 --limits tests/fixtures/rendering/hidden-alley-path-limits.json --compare "path/to/first/motion.json"
+```
 
 Add `--interactive-publication` to exercise viewport resource admission and
 background geometry cooking. The default uses deterministic capture publication.

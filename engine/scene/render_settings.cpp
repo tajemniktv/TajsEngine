@@ -86,6 +86,8 @@ template <class T> Choices choices() {
 // Dependencies belong to the schema. Filtered controls and inactivity
 // reporting must identify the same switch, including cross-group settings.
 constexpr std::string_view enable_key(Group group, std::string_view key) {
+    if (key == "path_mesh_error_m")
+        return "path_fixed_lod";
     if (key == "static_mesh_lod_error_pixels")
         return "static_mesh_lod_enabled";
     if (key == "mesh_page_budget_kib")
@@ -296,6 +298,14 @@ std::array const schema{
     field<&Settings::path_sample_limit>("path_sample_limit", "Target samples per pixel",
                                         "Finite accumulation target. Continuous views ignore this target. Captures always use it.",
                                         Group::PathTransport, "SPP", core::SettingRange{1, Settings::max_path_samples}),
+    field<&Settings::path_fixed_lod>(
+        "path_fixed_lod", "World-space path LOD",
+        "Use one static mesh level per placement for all path rays. Replaces screen-space LOD and paging. Reference stays exact.",
+        Group::PathTransport),
+    field<&Settings::path_mesh_error_m>(
+        "path_mesh_error_m", "Path mesh error",
+        "Maximum estimated world-space simplification error. Large tolerances can expose silhouette changes up close.",
+        Group::PathTransport, "m", core::SettingRange{0.000001, 100}),
     field<&Settings::path_width>("path_width", "Internal width",
                                  "Base path width before scaling. Zero follows the output. Final width is capped at output width.",
                                  Group::PathTransport, "px", core::SettingRange{0, 16384}),

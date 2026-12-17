@@ -323,6 +323,8 @@ void write_frame(std::ostream& out, const FrameReport& report) {
             sample->frame_id, sample->submission_id, sample->settings_identity, sample->path_phase, sample->path_phase_count,
             sample->adapter_luid_low, sample->adapter_luid_high, sample->draw_wait_ms, sample->cpu_record_ms,
             sample->gpu_ms ? std::format("{}", *sample->gpu_ms) : "null", sample->terrain_chunks, sample->terrain_triangles);
+        out << std::format(R"("pixel_samples": {}, "ray_instrumented": {}, "ray_queries": {}, )", sample->pixel_samples,
+                           sample->ray_instrumented, sample->ray_queries ? std::to_string(*sample->ray_queries) : "null");
         auto const& updates = sample->geometry_updates;
         out << std::format(R"("geometry_updates": {{"publications": {}, "repacks": {}, "upload_bytes": {}, "peak_overlap_bytes": {}}}, )",
                            updates.publications, updates.repacks, updates.upload_bytes, updates.peak_overlap_bytes);
@@ -375,11 +377,12 @@ void write_frame(std::ostream& out, const FrameReport& report) {
         out << std::format(
             R"("visibility_upload": {{"meshes": {}, "payload_bytes": {}, "header_bytes": {}, "patched": {}, "resident_views": {}}}, )",
             upload.meshes, upload.payload_bytes, upload.header_bytes, upload.patched, upload.resident_views);
-        out << std::format("\"mesh_lod\": {{\"eligible_sections\": {}, \"coarsened_sections\": {}, \"source_triangles\": {}, "
-                           "\"rendered_triangles\": {}, \"derived_bytes\": {}, \"cluster_instances\": {}, \"maximum_error_pixels\": {}}}, ",
-                           lod.eligible_sections, lod.coarsened_sections, lod.source_triangles, lod.rendered_triangles, lod.derived_bytes,
-                           lod.cluster_instances,
-                           std::isfinite(lod.maximum_error_pixels) ? std::format("{}", lod.maximum_error_pixels) : "null");
+        out << std::format(
+            "\"mesh_lod\": {{\"eligible_sections\": {}, \"coarsened_sections\": {}, \"source_triangles\": {}, "
+            "\"rendered_triangles\": {}, \"derived_bytes\": {}, \"cluster_instances\": {}, \"maximum_error_pixels\": {}, \"maximum_error_m\": {}}}, ",
+            lod.eligible_sections, lod.coarsened_sections, lod.source_triangles, lod.rendered_triangles, lod.derived_bytes,
+            lod.cluster_instances, std::isfinite(lod.maximum_error_pixels) ? std::format("{}", lod.maximum_error_pixels) : "null",
+            lod.maximum_error_m);
         out << std::format(
             "\"detail_pages\": {{\"watched_pages\": {}, \"feedback_refresh\": {}, \"fully_resident\": {}, \"pending_sources\": {}, \"pages\": {}, \"requested\": {}, \"resident\": {}, \"over_budget\": {}, "
             "\"resident_bytes\": {}, \"fallback_index_bytes\": {}, \"loads\": {}}}, ",

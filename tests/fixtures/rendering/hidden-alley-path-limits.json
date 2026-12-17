@@ -1,0 +1,8 @@
+{
+  "repacks": 0,
+  "publications": 0,
+  "p95_ms": 750,
+  "worst_ms": 1000,
+  "peak_bytes": 6500000000,
+  "peak_committed_bytes": 6500000000
+}

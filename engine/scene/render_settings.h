@@ -124,6 +124,8 @@ struct RenderSettings {
     bool                   wave_culling = true;
     bool                   static_mesh_lod_enabled = false;
     float                  static_mesh_lod_error_pixels = 1;
+    bool                   path_fixed_lod = false;
+    float                  path_mesh_error_m = .001F;
     bool                   terrain_cell_proxies = false;
     bool                   mesh_cluster_culling = false;
     bool                   mesh_paging_enabled = false;

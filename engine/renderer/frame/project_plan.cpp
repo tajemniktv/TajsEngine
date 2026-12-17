@@ -73,6 +73,10 @@ std::string ProjectRenderPlan::inactive_reason(std::string_view key) const {
             }
             break;
         case Group::Geometry:
+            if (path && s.path_fixed_lod &&
+                (key == "static_mesh_lod_enabled" || key == "static_mesh_lod_error_pixels" || key == "mesh_paging_enabled" ||
+                 key == "mesh_page_budget_kib"))
+                return "World-space path LOD replaces camera-dependent selection.";
             if (key == "gpu_geometry") {
                 if (publication.requires_rays(Stage::Reference) || path)
                     return "Path transport requires stable geometry for secondary rays.";

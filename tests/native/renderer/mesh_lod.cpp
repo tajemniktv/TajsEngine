@@ -1088,6 +1088,40 @@ TEST(RendererMeshLodGpu, SharedPageRangesAndAdmission) {
     device.wait_idle();
 }
 
+TEST(RendererMeshLod, FixedPathCutIsIndependentOfProjectionAndCamera) {
+    renderer::MeshLodCache cache;
+    auto                   world = test::world();
+    auto                   row = test::section(7);
+    row.mesh = grid();
+    row.bounds = test::bounds(row);
+    world.sections = {row};
+    renderer::FrameOptions authored;
+    authored.path_transport = true;
+    authored.path_mesh_error_m = 1.F;
+    authored.static_mesh_lod_error_pixels = .1F;
+    authored.mesh_page_budget_kib = 8192;
+    auto frame = renderer::resolve_work_limits(authored);
+    ASSERT_EQ(frame.mesh_page_budget_kib, 0U);
+    EXPECT_EQ(frame.static_mesh_lod_error_pixels, 0.F);
+    auto a = cache.select(world, world.camera, 640, 480, frame, {}, 0.F, true, true);
+    ASSERT_GT(a.choices.at(0).level, 0U);
+    EXPECT_LE(a.status.maximum_error_m, frame.path_mesh_error_m);
+    world.camera.position = {500, 300, -40};
+    world.camera.yaw = 2.F;
+    world.camera.vertical_fov_degrees = 35;
+    auto b = cache.select(world, world.camera, 1920, 1080, frame, a.choices, 0.F, true, true);
+    EXPECT_EQ(a.choices, b.choices);
+    authored.output = renderer::Output::PathReference;
+    auto exact = renderer::resolve_work_limits(authored);
+    EXPECT_EQ(exact.path_mesh_error_m, 0.F);
+    EXPECT_FALSE(renderer::needs_mesh_lods(exact));
+    authored.output = renderer::Output::Lighting;
+    authored.path_transport = false;
+    auto raster = renderer::resolve_work_limits(authored);
+    EXPECT_EQ(raster.path_mesh_error_m, 0.F);
+    EXPECT_EQ(raster.mesh_page_budget_kib, 8192U);
+}
+
 TEST(RendererMeshLod, InteractiveRayDetailIsRotationInvariant) {
     renderer::MeshLodCache cache;
     auto                   world = test::world();

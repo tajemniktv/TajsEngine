@@ -282,7 +282,14 @@ RouteSample draw_route_frame(Renderer& renderer, scene::Camera const& camera, Fr
     auto const& terrain = renderer.terrain_lods();
     auto        lod = renderer.mesh_lods();
     lod.paging = completed->workload.detail_pages;
-    return {.geometry_updates = completed->geometry_updates,
+    auto const&                  counters = completed->ray_counters;
+    std::optional<std::uint64_t> queries;
+    if (counters.instrumented && counters.status == diagnostics::Status::Valid && !counters.overflow)
+        queries = std::uint64_t{counters.values[0]} + counters.values[1];
+    return {.pixel_samples = completed->workload.pixel_samples,
+            .ray_instrumented = counters.instrumented,
+            .ray_queries = queries,
+            .geometry_updates = completed->geometry_updates,
             .frame_id = completed->frame_id,
             .submission_id = completed->submission_id,
             .settings_identity = completed->render_settings_identity,

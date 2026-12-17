@@ -38,11 +38,15 @@ float geometry_focal_pixels(scene::Camera const& camera, unsigned width, unsigne
 }
 
 bool needs_mesh_lods(FrameOptions const& options) {
-    return options.output != Output::PathReference &&
-           (options.static_mesh_lod_error_pixels > 0 || uses_mesh_clusters(options) || options.mesh_page_budget_kib > 0);
+    return options.output != Output::PathReference && (options.path_mesh_error_m > 0 || options.static_mesh_lod_error_pixels > 0 ||
+                                                       uses_mesh_clusters(options) || options.mesh_page_budget_kib > 0);
 }
 
 bool MeshLodWindow::covers(scene::Camera const& next, unsigned w, unsigned h, FrameOptions const& options) const {
+    if (path_mesh_error_m != options.path_mesh_error_m)
+        return false;
+    if (path_mesh_error_m > 0)
+        return needs_mesh_lods(options) && uses_mesh_clusters(options) == clusters;
     float const distance = translation_m;
     // The sum of Euler deltas bounds the total rotation angle.
     return gpu_geometry == options.gpu_geometry && (!gpu_geometry || mapped_shadows == maps_shadows(options.technique)) && width == w &&
@@ -338,15 +342,18 @@ MeshLodSelection MeshLodCache::select(scene::RenderWorldSnapshot const& world, s
                 choice.source_caster |= choice.pages || (choice.mesh && choice.mesh.get() != choice.source);
         }
     };
-    if (select_instances(world, camera, width, height, options, result)) {
+    bool const fixed = options.path_mesh_error_m > 0;
+    if (!fixed && select_instances(world, camera, width, height, options, result)) {
         pin_ray_sources();
         entries_.clear();
         pages_ = {};
         return result;
     }
     instance_sources_.clear();
-    if (interactive && resources_ && !options.gpu_geometry && options.mesh_page_budget_kib && width && height &&
-        exact_sources_fit(world, options, *resources_)) {
+    if (fixed) {
+        pages_ = {};
+    } else if (interactive && resources_ && !options.gpu_geometry && options.mesh_page_budget_kib && width && height &&
+               exact_sources_fit(world, options, *resources_)) {
         pages_ = {};
         status.paging.fully_resident = true;
     } else {
@@ -380,7 +387,7 @@ MeshLodSelection MeshLodCache::select(scene::RenderWorldSnapshot const& world, s
         }
         auto& entry = entries_[section.mesh.get()];
         entry.seen = true;
-        if (!entry.generated && !status.paging.fully_resident && options.static_mesh_lod_error_pixels > 0) {
+        if (!entry.generated && !status.paging.fully_resident && (fixed || options.static_mesh_lod_error_pixels > 0)) {
             entry.lods = assets::build_static_mesh_lods(section.mesh);
             entry.generated = true;
         } else if (entry.lods.levels.empty()) {
@@ -392,7 +399,20 @@ MeshLodSelection MeshLodCache::select(scene::RenderWorldSnapshot const& world, s
         choice.id = section.id;
         choice.primitive = section.primitive;
         choice.source_caster = fixed_casters && section.casts_shadows && levels.size() > 1;
-        if (levels.size() > 1 && !status.paging.fully_resident && options.static_mesh_lod_error_pixels > 0) {
+        if (fixed && levels.size() > 1) {
+            // Frobenius norm conservatively covers nonuniform scale and shear.
+            double const scale = geometry_transform_scale(DirectX::XMLoadFloat4x4(&section.transform));
+            for (unsigned level = 1; level < levels.size(); ++level) {
+                double const error = scale * levels[level].error_m;
+                if (!std::isfinite(error) || error > options.path_mesh_error_m)
+                    break;
+                choice.level = level;
+            }
+            if (choice.level) {
+                ++status.coarsened_sections;
+                status.maximum_error_m = std::max(status.maximum_error_m, scale * levels[choice.level].error_m);
+            }
+        } else if (levels.size() > 1 && !status.paging.fully_resident && options.static_mesh_lod_error_pixels > 0) {
             proxy.transform = section.transform;
             proxy.bounds = turn_bounds(section.bounds, camera, turn_radians, turn_radians > 0 ? MeshLodWindow::translation_m : 0.F);
             bool const   radial = interactive && ray_scene && !options.mesh_page_budget_kib;

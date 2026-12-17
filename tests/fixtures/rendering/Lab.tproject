@@ -83,6 +83,8 @@
     "path_continuous": false,
     "path_denoise": false,
     "path_height": 0,
+    "path_fixed_lod": false,
+    "path_mesh_error_m": 0.001,
     "path_max_bounces": 3,
     "path_restart_at_target": false,
     "path_sample_limit": 256,

@@ -331,6 +331,60 @@ def paired_geometry(args, directory, name, project, relative_scene):
     return {"control_method": args.geometry_control, "pairs": pairs, "statistics": pair_statistics(pairs)}
 
 
+def path_sweep(args, directory, project, relative_scene):
+    """Fixed-camera sampling study. Every trial is a fresh native renderer."""
+    scene = project.parent / relative_scene
+    def ray_diagnostics(enabled):
+        subprocess.run([args.exe, "--project", project, "--set-diagnostics-setting", "ray_counters",
+                        str(enabled).lower()], check=True, timeout=args.timeout)
+
+    # Reference always uses the ordinary shader. A counter variant may
+    # change register pressure or floating-point results on a given driver.
+    if args.instrumentation == "rays":
+        ray_diagnostics(False)
+    reference, _, frame = capture(args.exe, scene, directory / "reference", args.size, ["--linear"],
+                                  ["--path-samples", str(args.path_sweep)], args.timeout)
+    if (frame["output"] != "path-reference" or frame["samples_per_pixel"] != args.path_sweep
+            or not reference["build"]["commit"]):
+        raise ValueError("Incomplete path sweep reference.")
+    if args.instrumentation == "rays":
+        ray_diagnostics(True)
+    camera = frame["camera"]
+    pose_values = [*camera["position_m"], camera["yaw_rad"], camera["pitch_rad"]]
+    image = Path(frame["artifacts"]["linear"])
+    exact = read_pfm(image, args.size)
+    if max(exact) == min(exact):
+        raise ValueError("Uniform path reference.")
+    result = {"reference": dict(reference, configuration=configuration_trace([frame]),
+                                camera=camera, spp=args.path_sweep, sha256=sha256(image)), "trials": []}
+    for scale, spp in ((1, 1), (.5, 1), (.5, 2), (1, 2)):
+        folder = directory / f"scale-{scale}-spp-{spp}"
+        folder.mkdir()
+        subprocess.run([args.exe, "--project", project, "--set-render-setting", "path_scale", str(scale),
+                        "--set-render-setting", "path_samples_per_frame", str(spp)], check=True, timeout=args.timeout)
+        poses = [pose_values] * (args.frames + args.warmups)
+        trial = measure_route(args, folder, "cornell", project, relative_scene, poses)
+        for state in trial["configuration_trace"]:
+            settings = state["configuration"]["effective_settings"]
+            if (settings["path_seed"] != frame["effective_settings"]["path_seed"]
+                    or settings["path_max_bounces"] != frame["reference_bounces"]
+                    or settings["path_scale"] != scale or settings["path_samples_per_frame"] != spp):
+                raise ValueError("Path sweep diverged from the fixed seed, bounce count or sampling controls.")
+        w, h = map(int, trial["linear_size"].split("x"))
+        if trial["throughput"]["pixel_samples"] != w * h * spp * args.frames:
+            raise ValueError("Path sweep pixel sample count does not match the selected grid and rate.")
+        raw = read_pfm(Path(trial["final_capture"]["artifacts"]["linear"]), trial["linear_size"])
+        trial["endpoint_difference"] = endpoint_error(exact, linear_grid(raw, trial["linear_size"], args.size), args.size)
+        trial["comparison_grid"] = {"size": args.size, "filter": "none" if scale == 1 else "bilinear_linear_rgb"}
+        end = json.loads(Path(trial["final_capture"]["capture_report"]).read_text(encoding="utf-8"))["scenes"][0]["captures"][-1]
+        if end["camera"] != camera or end["samples_per_pixel"] != (args.frames + args.warmups) * spp:
+            raise ValueError("Endpoint camera or accumulated samples changed during the path sweep.")
+        trial.update(scale=scale, samples_per_frame=spp, accumulated_spp=end["samples_per_pixel"])
+        result["trials"].append(trial)
+        (folder / "summary.json").write_text(json.dumps(trial, allow_nan=False, indent=2), encoding="utf-8")
+    return result
+
+
 def run_route(args, output, name, project, relative_scene):
     directory = output / name
     directory.mkdir()
@@ -349,13 +403,15 @@ def run_route(args, output, name, project, relative_scene):
             project = root / project.name
         command = [str(args.exe), "--project", str(project)]
         if args.instrumentation != "project":
-            diagnostics = {"enabled": True, "gpu_timestamps": True, "ray_counters": False,
+            diagnostics = {"enabled": True, "gpu_timestamps": True, "ray_counters": args.instrumentation == "rays",
                            "submission_counters": args.instrumentation == "geometry", "detailed_gpu": False}
             for key, value in diagnostics.items():
                 command.extend(["--set-diagnostics-setting", key, str(value).lower()])
         for key, value in args.setting or []:
             command.extend(["--set-render-setting", key, value])
         subprocess.run(command, timeout=args.timeout, check=True)
+        if args.path_sweep:
+            return path_sweep(args, directory, project, relative_scene)
         if args.geometry_pairs:
             return paired_geometry(args, directory, name, project, relative_scene)
         return measure_route(args, directory, name, project, relative_scene)
@@ -387,6 +443,27 @@ def configuration_trace(captures):
     return trace
 
 
+def transport_rates(frames, instrumentation):
+    samples = [frame["route_sample"] for frame in frames]
+    elapsed = sum(s["gpu_ms"] for s in samples)
+    if not elapsed > 0:
+        raise ValueError("No elapsed GPU time for throughput.")
+    counts = [s["pixel_samples"] for s in samples]
+    if any(f["transport"]["effective"] == "path" and n <= 0 for f, n in zip(frames, counts, strict=True)):
+        raise ValueError("An active path submission reported no pixel samples.")
+    recorded = [s["ray_instrumented"] for s in samples]
+    if instrumentation in ("timing", "geometry") and any(recorded):
+        raise ValueError("Unexpected ray instrumentation.")
+    queries = [s["ray_queries"] for s in samples]
+    valid = all(recorded) and all(q is not None for q in queries)
+    if instrumentation == "rays" and not valid:
+        raise ValueError("Missing or overflowed ray counters.")
+    return {"scope": "sum of scene GPU intervals", "gpu_ms": elapsed,
+            "pixel_samples": sum(counts), "msamples_per_second": sum(counts) / (1000 * elapsed),
+            "ray_instrumented": any(recorded), "ray_queries": sum(queries) if valid else None,
+            "rays_per_second": sum(queries) * 1000 / elapsed if valid else None}
+
+
 def atlas_metrics(captures, warmups):
     events = []
     for index, frame in enumerate(captures):
@@ -401,7 +478,7 @@ def atlas_metrics(captures, warmups):
 
 
 def check_limits(result, limits):
-    metrics = {"repacks": result["atlas"]["repacks"], "p95_ms": result["draw_wait_ms"]["p95"],
+    metrics = {"publications": result["atlas"]["publications"], "repacks": result["atlas"]["repacks"], "p95_ms": result["draw_wait_ms"]["p95"],
                "worst_ms": result["draw_wait_ms"]["max"],
                "peak_bytes": result["local_memory"]["sampled_peak_usage_bytes"],
                "peak_committed_bytes": result["committed_resources"]["peak_allocated_bytes"]}
@@ -418,9 +495,11 @@ def check_limits(result, limits):
         raise ValueError(", ".join(failures))
 
 
-def measure_route(args, directory, name, project, relative_scene):
+def measure_route(args, directory, name, project, relative_scene, fixed_poses=None):
     scene = project.parent / relative_scene
-    if name in GEOMETRY:
+    if fixed_poses is not None:
+        poses = fixed_poses
+    elif name in GEOMETRY:
         poses = [geometry_pose(name, 0)] * args.warmups + [geometry_pose(name, i + 1) for i in range(args.frames)]
     else:
         poses = [pose(name, 0)] * args.warmups + [pose(name, (i + 1) / args.frames) for i in range(args.frames)]
@@ -441,6 +520,7 @@ def measure_route(args, directory, name, project, relative_scene):
     build = record["build"]
     if not build["commit"] or not build["configuration"]:
         raise ValueError("Motion benchmarks require a binary built with source identity.")
+    summary["throughput"] = transport_rates(report["captures"][args.warmups:], args.instrumentation)
     summary.update(build=build, scene=relative_scene, poses=poses, benchmark_sun=name == "box-close",
                    configuration_trace=configuration_trace(report["captures"]),
                    atlas=atlas_metrics(report["captures"], args.warmups))
@@ -464,7 +544,7 @@ def measure_route(args, directory, name, project, relative_scene):
     if args.instrumentation == "geometry" and not summary["geometry_intervals"]:
         raise ValueError("No pipeline statistics were recorded for the measured route.")
     summary["scene_manifest"] = sha256(scene)
-    if name in GEOMETRY:
+    if name in GEOMETRY or fixed_poses is not None:
         summary["route_version"] = 1
         summary["effective_gpu_geometry"] = sorted({f["effective_settings"]["gpu_geometry"] for f in report["captures"]})
         extent = list(map(int, args.size.split("x")))
@@ -507,6 +587,8 @@ def measure_route(args, directory, name, project, relative_scene):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--path-sweep", type=int, metavar="REFERENCE_SPP",
+                        help="Stationary Cornell sweep over 1/2 and full dimensions, 1 and 2 SPP per draw.")
     parser.add_argument("--limits", type=Path, help="JSON limits for one unpaired route, applied after warmup")
     parser.add_argument("--route", choices=(*FIXTURES, *GEOMETRY),
                         help="Default runs Hillside and Cornell. Imported loops take 60, 120, 240 or 256 draws.")
@@ -526,8 +608,8 @@ def main():
     parser.add_argument("--technique", choices=("hard", "filtered", "soft", "ray", "near_rays_far_maps", "off"), default="hard")
     parser.add_argument("--setting", nargs=2, action="append", metavar=("KEY", "VALUE"),
                         help="Override a render setting in private fixture copies. Repeat as needed.")
-    parser.add_argument("--instrumentation", choices=("project", "timing", "geometry"), default="project",
-                        help="Use project diagnostics, stage timings only, or an instrumented geometry replay.")
+    parser.add_argument("--instrumentation", choices=("project", "timing", "geometry", "rays"), default="project",
+                        help="Use project diagnostics, timing only, geometry counters or ray counters.")
     parser.add_argument("--compare", type=Path, help="Compare final linear images to a previous motion.json")
     parser.add_argument("--timeout", type=int, default=600, help="Seconds per process")
     args = parser.parse_args()
@@ -535,6 +617,18 @@ def main():
         parser.error("Use at least two frames, nonnegative warmups, at most 4096 total draws and a positive timeout.")
     if any(key == "shadow_method" for key, _ in args.setting or []):
         parser.error("Use --technique to choose the shadow method.")
+    if args.path_sweep is not None:
+        if (args.path_sweep < 16 or args.route != "cornell" or args.compare or args.limits or args.geometry_pairs
+                or args.instrumentation not in ("timing", "rays")):
+            parser.error("--path-sweep needs Cornell, at least 16 reference SPP, timing or rays, and no other comparison.")
+        controls = dict(lighting_transport="path", path_continuous="true", path_adaptive_budget="false",
+                        path_width="0", path_height="0", path_denoise="false", path_fixed_lod="false",
+                        static_mesh_lod_enabled="false", mesh_paging_enabled="false", path_seed="42",
+                        reconstruction_enabled="false", frame_generation="false")
+        if any(key in controls or key in ("path_samples_per_frame", "path_scale") for key, _ in args.setting or []):
+            parser.error("Path sweep owns geometry, reconstruction and sampling settings.")
+        args.setting = list(controls.items()) + (args.setting or [])
+        args.interactive_publication = True
     if args.limits and (args.geometry_pairs or not args.route):
         parser.error("--limits requires a single unpaired --route.")
     if args.geometry_control and not args.geometry_pairs:
@@ -594,6 +688,11 @@ def main():
                     project, = (output / "fixture").rglob("Hillside.tproject")
             result = run_route(args, output, name, project, scene)
             report["routes"][name] = result
+            if args.path_sweep:
+                for trial in result["trials"]:
+                    print(f"Path {trial['linear_size']} at {trial['samples_per_frame']} SPP per draw, "
+                          f"{trial['throughput']['msamples_per_second']:.3f} Msamples/s")
+                continue
             if args.limits:
                 report["limits"] = json.loads(args.limits.read_text(encoding="utf-8"))
                 check_limits(result, report["limits"])

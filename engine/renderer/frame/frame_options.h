@@ -156,6 +156,7 @@ struct FrameOptions {
     bool                     gpu_shadow_culling = true;
     bool                     wave_culling = true;
     float                    static_mesh_lod_error_pixels = 0;
+    float                    path_mesh_error_m = 0;
     bool                     terrain_cell_proxies = false;
     bool                     mesh_cluster_culling = false;
     bool                     gpu_geometry = false;

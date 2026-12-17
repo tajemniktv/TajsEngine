@@ -47,6 +47,9 @@ struct CaptureOptions {
 };
 
 struct RouteSample {
+    std::uint64_t                                                                            pixel_samples = 0;
+    bool                                                                                     ray_instrumented = false;
+    std::optional<std::uint64_t>                                                             ray_queries;
     renderer::FrameGeometryUpdates                                                           geometry_updates{};
     std::uint64_t                                                                            frame_id;
     std::uint64_t                                                                            submission_id;
