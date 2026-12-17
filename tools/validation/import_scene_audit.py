@@ -59,21 +59,21 @@ def instance_transforms(gltf, attributes, stream):
         yield affine({key: values[i] for key, values in channels.items()})
 
 
-def compare_transforms(gltf, entities, stream, normalize=True):
+def compare_transforms(gltf, entities, stream, normalize=True, bindings=None):
     # Match the importer's depth-first expansion, checking parent links, names
     # and mesh presence before treating an ordinal as correspondence.
     identity = affine({})
-    entries = [(None, identity, False, None)]
+    entries = [(None, identity, None, None)]
     pending = [(index, 0) for index in reversed(gltf["scenes"][gltf.get("scene", 0)].get("nodes", []))]
     while pending:
         index, parent = pending.pop()
         node = gltf["nodes"][index]
         current = len(entries)
         instancing = node.get("extensions", {}).get("EXT_mesh_gpu_instancing")
-        entries.append((parent, affine(node, normalize), "mesh" in node and not instancing, node.get("name")))
+        entries.append((parent, affine(node, normalize), None if instancing else node.get("mesh"), node.get("name")))
         if instancing:
             for local in instance_transforms(gltf, instancing["attributes"], stream):
-                entries.append((current, local, True, None))
+                entries.append((current, local, node["mesh"], None))
         pending.extend((child, current) for child in reversed(node.get("children", [])))
     if len(entries) != len(entities):
         return {"hierarchy_error": "node count mismatch"}
@@ -83,9 +83,11 @@ def compare_transforms(gltf, entities, stream, normalize=True):
     for i, ((parent, local, mesh, name), entity) in enumerate(zip(entries, entities, strict=True)):
         parent_id = entity.get("parent")
         if (parent_id != (entities[parent]["id"] if parent is not None else None)
-                or mesh != ("static_mesh" in entity.get("components", {}))
+                or (mesh is not None) != ("static_mesh" in entity.get("components", {}))
                 or (name and name.replace(":", "_") != entity["name"])):
             return {"hierarchy_error": f"unexpected node correspondence at {i}"}
+        if mesh is not None and bindings is not None:
+            bindings.append((mesh, entity))
         basis = entity.get("basis", [[1, 0, 0], [0, 1, 0], [0, 0, 1]])
         native = [v for axis in basis for v in (*axis, 0)] + [*entity["position"], 1]
         source_world.append(compose(local, source_world[parent] if parent is not None else identity))
@@ -105,7 +107,47 @@ def compare_transforms(gltf, entities, stream, normalize=True):
 
 
 
-def glb_summary(path, entities):
+def source_keys(objects):
+    names = [obj.get("name", "") for obj in objects]
+    counts = Counter(names)
+    return ["name:" + name if name and counts[name] == 1 and all(ord(c) >= 32 for c in name)
+            else f"index:{i}" for i, name in enumerate(names)]
+
+
+def compare_bindings(gltf, placements, assets, group):
+    # Check default bindings only. A matching provenance key does not establish
+    # that the referenced material parameters or geometry are correct.
+    mesh_keys = source_keys(gltf.get("meshes", []))
+    materials = source_keys(gltf.get("materials", []))
+    differences = []
+    checked = 0
+    for index, entity in placements:
+        component = entity["components"]["static_mesh"]
+        key = "mesh:" + mesh_keys[index]
+        mesh = assets.get(component["mesh"])
+        if not mesh or mesh[:2] != (group, key) or set(component) != {"mesh"}:
+            differences.append(dict(entity=entity["id"], expected=key, reason="mesh mismatch or overrides"))
+            continue
+        sections, slots = mesh[2:]
+        primitives = gltf["meshes"][index]["primitives"]
+        if len(sections) != len(primitives) or len({slot["id"] for slot in slots}) != len(slots):
+            differences.append(dict(entity=entity["id"], reason="section count or ambiguous slots"))
+            continue
+        by_id = {slot["id"]: slot for slot in slots}
+        for ordinal, (primitive, section) in enumerate(zip(primitives, sections, strict=True)):
+            expected = materials[primitive["material"]] if "material" in primitive else "default"
+            slot = by_id.get(section["slot"], {})
+            target = assets.get(slot.get("material"))
+            checked += 1
+            variants = primitive.get("extensions", {}).get("KHR_materials_variants", {})
+            slot_key = f"{expected}/primitive:{ordinal}" if variants.get("mappings") else expected
+            if slot.get("source_key") != slot_key or target != (group, "material:" + expected):
+                differences.append(dict(entity=entity["id"], section=ordinal, expected=expected,
+                                        slot=slot.get("source_key"), target=target[1] if target else None))
+    return dict(default_bindings_checked=checked, binding_differences=differences)
+
+
+def glb_summary(path, entities, assets, group):
     with path.open("rb") as stream:
         magic, version, size, length, kind = struct.unpack("<4sIII4s", stream.read(20))
         if (magic, version, size, kind) != (b"glTF", 2, path.stat().st_size, b"JSON") or length > size - 20:
@@ -143,7 +185,10 @@ def glb_summary(path, entities):
             if chunk != b"BIN\0" or size > path.stat().st_size - stream.tell():
                 raise ValueError("Invalid binary chunk")
             binary = io.BytesIO(stream.read(size))
-    transforms = compare_transforms(gltf, entities, binary)
+    placements = []
+    transforms = compare_transforms(gltf, entities, binary, bindings=placements)
+    if "hierarchy_error" not in transforms:
+        transforms.update(compare_bindings(gltf, placements, assets, group))
     if transforms.get("transform_differences"):
         # cgltf_node_transform_local consumes authored quaternion coefficients
         # directly. Keep the normalized comparison authoritative and isolate
@@ -179,7 +224,16 @@ def audit(project, root, exe):
     for file in root.rglob("*"):
         if file.is_file() and file.resolve().is_relative_to(root):
             candidates.setdefault(file.name, []).append(file.resolve())
+    # Scenes can precede their dependencies. Keep only the GLB graphs and
+    # binding metadata from the same storage snapshot.
+    assets, pending, records = {}, [], []
     for path, doc in project_catalog.documents(project, exe):
+        source = doc.get("source") or {}
+        if source.get("importer") == "gltf" and doc["kind"] in ("material", "static_mesh"):
+            identity = (source["group"], source["object"])
+            if doc["kind"] == "static_mesh":
+                identity += (doc["payload"]["sections"], doc["payload"]["material_slots"])
+            assets[doc["id"]] = identity
         if path.suffix.lower() != ".tscene" or not doc.get("source"):
             continue
         source = doc["source"]
@@ -193,7 +247,7 @@ def audit(project, root, exe):
         if original in files:
             files = [original]
         if len(files) != 1:
-            yield dict(record, status="ambiguous" if files else "missing")
+            records.append(dict(record, status="ambiguous" if files else "missing"))
             continue
         file = files[0]
         with file.open("rb") as stream:
@@ -204,8 +258,11 @@ def audit(project, root, exe):
         manifest = str(len(name)).encode() + b" " + name + b" " + digest.encode() + b"\n"
         record["status"] = "single-file-match" if hashlib.sha256(manifest).hexdigest() == source["fingerprint"] else "unverified"
         if source["importer"] == "gltf" and file.suffix.lower() == ".glb":
-            record.update(glb_summary(file, entities))
-        yield record
+            pending.append((record, file, entities, source["group"]))
+        records.append(record)
+    for record, file, entities, group in pending:
+        record.update(glb_summary(file, entities, assets, group))
+    yield from records
 
 
 if __name__ == "__main__":
