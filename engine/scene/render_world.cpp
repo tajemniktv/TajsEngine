@@ -264,6 +264,11 @@ std::vector<ResolvedPrimitive> resolve_scene_mesh(EntityId entity, StaticMeshCom
     return result;
 }
 
+void extend_bounds(Bounds& bounds, Bounds const& other) {
+    XMStoreFloat3(&bounds.min, XMVectorMin(XMLoadFloat3(&bounds.min), XMLoadFloat3(&other.min)));
+    XMStoreFloat3(&bounds.max, XMVectorMax(XMLoadFloat3(&bounds.max), XMLoadFloat3(&other.max)));
+}
+
 void add_section(RenderWorldSnapshot& world, EvaluatedStaticMeshSection section) {
     if (!section.mesh || section.mesh->indices.empty()) {
         throw std::invalid_argument("A mesh placement needs triangle geometry.");
@@ -271,8 +276,7 @@ void add_section(RenderWorldSnapshot& world, EvaluatedStaticMeshSection section)
     if (world.sections.empty()) {
         world.bounds = section.bounds;
     } else {
-        XMStoreFloat3(&world.bounds.min, XMVectorMin(XMLoadFloat3(&world.bounds.min), XMLoadFloat3(&section.bounds.min)));
-        XMStoreFloat3(&world.bounds.max, XMVectorMax(XMLoadFloat3(&world.bounds.max), XMLoadFloat3(&section.bounds.max)));
+        extend_bounds(world.bounds, section.bounds);
     }
     world.sections.push_back(std::move(section));
 }
@@ -655,15 +659,16 @@ struct AnimationExtraction {
         std::optional<CameraComponent>     camera;
         std::optional<LightComponent>      light;
     };
-    SceneDocument                    document;
-    std::vector<BindPose>            bind;
-    std::vector<EntityId>            meshes;
+    SceneDocument         document;
+    std::vector<BindPose> bind;
+    std::vector<EntityId> meshes;
+    // Visibility keys can replace dynamic rows but preserve the static subsequence.
+    std::optional<Bounds>            static_bounds;
     std::shared_ptr<AnimationLayout> layout = std::make_shared<AnimationLayout>();
 };
 
 bool update_animation_world(RenderWorldSnapshot& world, AnimationExtraction& cache, assets::AssetDatabase const& database,
                             AnimationSystem& animation, SkyClock const* clock, CameraClipping clipping) {
-    using namespace DirectX;
     TAJS_PROFILE_SCOPE_CATEGORY("Scene.Extract.Animation", tajs::diagnostics::Category::Scene);
     if (world.animation_layout != cache.layout)
         return false;
@@ -707,6 +712,11 @@ bool update_animation_world(RenderWorldSnapshot& world, AnimationExtraction& cac
         world.camera = evaluate_entity_camera(document, world.camera_entity, transforms, clipping);
     world.environment = std::move(delta.environment);
     world.lights = std::move(delta.lights);
+    // add_section already accumulated the visible pose. Never fold the
+    // preceding pose into the new bounds, which must also be able to shrink.
+    auto bounds = cache.static_bounds.value_or(delta.bounds);
+    if (cache.static_bounds && !delta.sections.empty())
+        extend_bounds(bounds, delta.bounds);
     if (same_layout) {
         for (std::size_t i = 0; i < rows.size(); ++i)
             world.sections[rows[i]] = std::move(delta.sections[i]);
@@ -739,14 +749,7 @@ bool update_animation_world(RenderWorldSnapshot& world, AnimationExtraction& cac
         cache.layout = std::move(next);
         world.animation_layout = cache.layout;
     }
-    world.bounds = RenderWorldSnapshot{}.bounds;
-    if (!world.sections.empty()) {
-        world.bounds = world.sections.front().bounds;
-        for (auto const& section : world.sections) {
-            XMStoreFloat3(&world.bounds.min, XMVectorMin(XMLoadFloat3(&world.bounds.min), XMLoadFloat3(&section.bounds.min)));
-            XMStoreFloat3(&world.bounds.max, XMVectorMax(XMLoadFloat3(&world.bounds.max), XMLoadFloat3(&section.bounds.max)));
-        }
-    }
+    world.bounds = bounds;
     return true;
 }
 
@@ -826,9 +829,15 @@ RenderWorldSnapshot extract_render_world(SceneDocument const& authored, assets::
             if (document.has<StaticMeshComponent>(entity))
                 next->meshes.push_back(entity);
         }
-        for (std::size_t i = 0; i < world.sections.size(); ++i)
-            if (animation->player_owned(world.sections[i].id))
+        for (std::size_t i = 0; i < world.sections.size(); ++i) {
+            auto const& row = world.sections[i];
+            if (animation->player_owned(row.id))
                 next->layout->dynamic_sections.push_back(i);
+            else if (next->static_bounds)
+                extend_bounds(*next->static_bounds, row.bounds);
+            else
+                next->static_bounds = row.bounds;
+        }
         next->document = std::move(*resolved);
         world.animation_layout = next->layout;
         *cache = std::move(next);

@@ -819,6 +819,8 @@ void optical_and_material_tracks() {
     require(update_animation_world(cached, *cache, database, system, nullptr, {}) && cached.animation_layout != initial_layout &&
                 cached.sections.empty() && cached.lights.empty(),
             "Visibility must remove hidden rows and replace the layout.");
+    near(cached.bounds.min, RenderWorldSnapshot{}.bounds.min, "Hidden pose retained stale minimum.");
+    near(cached.bounds.max, RenderWorldSnapshot{}.bounds.max, "Hidden pose retained stale maximum.");
     system.seek(root, 1.F);
     require(update_animation_world(cached, *cache, database, system, nullptr, {}) && cached.sections.size() == world.sections.size() &&
                 !cached.lights.empty(),
@@ -828,6 +830,20 @@ void optical_and_material_tracks() {
     require(hidden.sections.empty() && hidden.lights.empty(),
             "STEP visibility must hide the animated mesh and descendant lights at the key boundary.");
     near(hidden.camera.position, {0, 0, 2}, "Visual visibility must not suppress an unrelated active camera.");
+
+    // Both static placements are far from the origin. Empty pose defaults
+    // must not enlarge the bounds after the animated mesh disappears.
+    place_mesh(authored, mesh_id, "Static A", {12, 14, 16});
+    place_mesh(authored, mesh_id, "Static B", {22, 24, 26});
+    cached = extract_render_world(authored, database, &system, nullptr, {}, {}, {}, ParticleExtraction::Sections, &cache);
+    for (float time : {1.F, 2.F, 2.F, 0.F}) {
+        system.seek(root, time);
+        require(cache && update_animation_world(cached, *cache, database, system, nullptr, {}), "Missing mixed pose update.");
+        auto const full = extract_render_world(authored, database, &system);
+        require(cached.sections.size() == (time == 2.F ? 2U : 3U), "Unexpected mixed pose membership.");
+        near(cached.bounds.min, full.bounds.min, "Mixed pose minimum differs.");
+        near(cached.bounds.max, full.bounds.max, "Mixed pose maximum differs.");
+    }
 }
 
 void importer(std::filesystem::path const& directory) {
