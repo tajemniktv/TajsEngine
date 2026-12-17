@@ -409,11 +409,7 @@ unsigned RenderScene::prepare_path_data(ID3D12GraphicsCommandList& list, bool sa
     return count;
 }
 
-void RenderScene::prepare_visibility(ID3D12GraphicsCommandList& list, VisibilityUpload& upload) {
-    // Publication invalidates the atlas whenever the mesh source set changes.
-    if (visibility_geometry_ && visibility_geometry_->valid->load()) {
-        return;
-    }
+std::vector<std::shared_ptr<assets::MeshAsset const>> RenderScene::visibility_sources() const {
     std::vector<std::shared_ptr<assets::MeshAsset const>> sources;
     sources.reserve(meshes_.size());
     std::unordered_set<assets::MeshAsset const*> camera_meshes;
@@ -425,6 +421,25 @@ void RenderScene::prepare_visibility(ID3D12GraphicsCommandList& list, Visibility
         if (source->topology == assets::MeshTopology::Triangles && (particles_ || camera_meshes.contains(source)))
             sources.push_back(mesh->source);
     }
+    return sources;
+}
+
+bool RenderScene::visibility_addressable() const {
+    if (!visibility_addressable_) {
+        std::uint64_t bytes = 0;
+        for (auto const& source : visibility_sources())
+            bytes += PackedVisibilityGeometry::required_bytes(*source);
+        visibility_addressable_ = bytes <= UINT32_MAX;
+    }
+    return *visibility_addressable_;
+}
+
+void RenderScene::prepare_visibility(ID3D12GraphicsCommandList& list, VisibilityUpload& upload) {
+    // Publication invalidates the atlas whenever the mesh source set changes.
+    if (visibility_geometry_ && visibility_geometry_->valid->load()) {
+        return;
+    }
+    auto const sources = visibility_sources();
     if (sources.empty()) {
         return;
     }
@@ -969,6 +984,7 @@ std::optional<ScenePublication> RenderScene::replace_pages(std::span<MeshChoice 
         invalidate_visibility(true);
     culling_.publish(std::move(*prepared));
     meshes_ = std::move(meshes);
+    visibility_addressable_.reset();
     batches_ = std::move(batches);
     shadow_batches_ = std::move(shadows);
     for (auto& [row, old] : edits)
@@ -1466,6 +1482,7 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     unsupported_reflection_lobes_ = unsupported_reflection_lobes;
     material_textures_.publish(std::move(textures));
     meshes_ = std::move(new_meshes);
+    visibility_addressable_.reset();
     if (lights_changed) {
         auto const unshadowed_directionals = std::ranges::count_if(std::span(lights).subspan(1), [](AnalyticLight const& light) {
             return light.kind == 0U && light.shadows != 0U && light.shadow_slice == no_local_shadow_slice;

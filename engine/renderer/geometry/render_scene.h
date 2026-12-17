@@ -72,6 +72,7 @@ public:
         return material_textures_.update_mips(instances_, camera, width, height, budget_kib);
     }
     [[nodiscard]] scene::WorldChangeHistory const& changes() const { return changes_; }
+    [[nodiscard]] bool visibility_addressable() const;
     void prepare_visibility(ID3D12GraphicsCommandList& list, VisibilityUpload& upload);
     [[nodiscard]] bool has_density_fields() const { return has_density_fields_; }
     [[nodiscard]] bool has_absorption_spectra() const { return has_absorption_spectra_; }
@@ -190,7 +191,9 @@ private:
     bool                                            has_density_fields_ = false;
     bool                                            has_absorption_spectra_ = false;
     using MeshMap = std::unordered_map<assets::MeshAsset const*, std::shared_ptr<RenderMesh>>;
-    MeshMap meshes_;
+    MeshMap                     meshes_;
+    mutable std::optional<bool> visibility_addressable_;
+    [[nodiscard]] std::vector<std::shared_ptr<assets::MeshAsset const>> visibility_sources() const;
     void invalidate_visibility(bool retain);
     void publish_changes(scene::WorldChanges& changes, ShadowSystem& shadows, float near_distance, bool reset_atlas,
                          std::span<scene::Bounds const> overflow_casters);

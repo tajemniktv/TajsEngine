@@ -1104,6 +1104,16 @@ TEST(RendererFramePlan, GeometryHierarchyRequiresPagedRasterVisibility) {
     options.ambient_occlusion = false;
     FrameAvailability world{.has_instances = true};
     ASSERT_TRUE(make_frame_plan(options, world).effective.gpu_geometry);
+    world.visibility_addressable = false;
+    auto const oversized = make_frame_plan(options, world);
+    EXPECT_TRUE(oversized.requested.visibility_buffer());
+    EXPECT_FALSE(oversized.effective.visibility_buffer());
+    EXPECT_EQ(oversized.opaque_shading.fallback, FrameFallback::VisibilityAddressLimit);
+    EXPECT_EQ(oversized.opaque_shading.effective, Provider::ForwardSurfaces);
+    EXPECT_TRUE(oversized.available());
+    EXPECT_TRUE(std::ranges::contains(oversized.fallback_reasons(), FrameFallback::VisibilityAddressLimit));
+    world.visibility_addressable = true;
+    EXPECT_TRUE(make_frame_plan(options, world).effective.visibility_buffer());
     for (auto flag : {&FrameOptions::mesh_cluster_culling, &FrameOptions::gpu_frustum_culling}) {
         auto disabled = options;
         disabled.*flag = false;

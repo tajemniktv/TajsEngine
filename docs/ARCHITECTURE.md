@@ -1116,7 +1116,11 @@ allocations so eviction never requires copying the pinned ranges.
 
 **TajsGeometry GPU detail** is an opt-in indexed visibility-buffer path.
 It requires paging, cluster and frustum culling and a raster view without
-software ray consumers. The CPU admits complete subtrees with pinned roots.
+software ray consumers. If the unique camera meshes exceed the 32-bit
+visibility atlas address range, the frame planner reports
+`visibility_address_limit` and uses indexed forward shading with the selected
+geometry. These frames do not qualify visibility-buffer performance.
+The CPU admits complete subtrees with pinned roots.
 Outside the dense instance path, sources below 1,024 triangles and forests
 averaging fewer than 1,024 source triangles per page keep their original
 indexed meshes. This avoids expanding a small source into

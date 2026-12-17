@@ -10,6 +10,7 @@ namespace tajs::renderer {
 // vertex layout and primitive order; no ray acceleration structure is required.
 class PackedVisibilityGeometry {
 public:
+    [[nodiscard]] static std::uint64_t required_bytes(assets::MeshAsset const& mesh);
     explicit PackedVisibilityGeometry(std::span<std::shared_ptr<assets::MeshAsset const> const> meshes,
                                       PackedVisibilityGeometry const* previous = nullptr, std::size_t capacity = 0);
     [[nodiscard]] bool reuses_buffer() const { return reuse_; }

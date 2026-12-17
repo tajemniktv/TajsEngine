@@ -33,6 +33,7 @@ struct FrameAvailability {
     bool                    perspective_camera = true;
     bool                    presentation_inputs = false;
     bool                    has_nontriangles = false;
+    bool                    visibility_addressable = true;
     bool                    has_medium_interfaces = false;
     bool                    has_complex_path_transport = false;
     bool                    has_thin_path_transport = false;
@@ -181,6 +182,7 @@ enum class FrameFallback {
     PublishedRayLayout,
     UnsupportedGpuLayout,
     CpuNodeBuild,
+    VisibilityAddressLimit,
     InsufficientProbeBudget,
     ScreenDiffuseUnavailable,
     SpecularResponseUnavailable,

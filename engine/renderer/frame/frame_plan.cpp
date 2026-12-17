@@ -207,8 +207,13 @@ void choose_providers(FramePlan& plan, FrameNeeds const& needs, FrameAvailabilit
     plan.effective.primary_visibility =
         plan.primary.effective == Provider::SoftwarePrimary ? scene::PrimaryVisibility::SoftwareRay : scene::PrimaryVisibility::Raster;
     if (plan.primary.effective == Provider::HardwareRaster) {
-        plan.opaque_shading =
-            unchanged(plan.effective.visibility_buffer() ? Provider::VisibilityBufferSurfaces : Provider::ForwardSurfaces);
+        if (plan.effective.visibility_buffer() && !availability.visibility_addressable) {
+            plan.effective.opaque_shading = scene::OpaqueShading::ForwardControl;
+            plan.opaque_shading = {Provider::VisibilityBufferSurfaces, Provider::ForwardSurfaces, FrameFallback::VisibilityAddressLimit};
+        } else {
+            plan.opaque_shading =
+                unchanged(plan.effective.visibility_buffer() ? Provider::VisibilityBufferSurfaces : Provider::ForwardSurfaces);
+        }
     }
     if (needs.visibility) {
         if (requested.output == Output::Visibility && !availability.has_shadow_casting_sun) {
@@ -1299,9 +1304,9 @@ std::vector<FrameFallback> FramePlan::fallback_reasons() const {
         if (reason != None && !std::ranges::contains(reasons, reason))
             reasons.push_back(reason);
     };
-    for (auto reason : {output_producer.fallback, primary.fallback, visibility.fallback, occlusion.fallback, reflections.fallback,
-                        diffuse.fallback, reconstruction.fallback, direct_sampling_fallback, generation_fallback, ray_layout_fallback,
-                        ray_builder_fallback, depth_prediction_fallback})
+    for (auto reason : {output_producer.fallback, primary.fallback, opaque_shading.fallback, visibility.fallback, occlusion.fallback,
+                        reflections.fallback, diffuse.fallback, reconstruction.fallback, direct_sampling_fallback, generation_fallback,
+                        ray_layout_fallback, ray_builder_fallback, depth_prediction_fallback})
         add(reason);
     if (!available())
         return reasons;
@@ -1398,6 +1403,8 @@ std::wstring_view fallback_label(FrameFallback const fallback_reason) {
             return L"Reference and diagnostic outputs bypass temporal reconstruction and frame generation";
         case FrameFallback::PresentationUnavailable:
             return L"Frame generation inputs are unavailable";
+        case FrameFallback::VisibilityAddressLimit:
+            return L"Visibility geometry exceeds the 32-bit atlas address space";
         case FrameFallback::InsufficientProbeBudget:
             return L"A probe refresh needs at least 48 rays";
         case FrameFallback::ScreenDiffuseUnavailable:

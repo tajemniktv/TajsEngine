@@ -30,6 +30,12 @@ static_assert(offsetof(assets::MeshVertex, color) == 56U);
 static_assert(sizeof(assets::MeshVertex) == 72U);
 } // namespace
 
+std::uint64_t PackedVisibilityGeometry::required_bytes(assets::MeshAsset const& mesh) {
+    auto const prior = mesh.deformation_active && mesh.previous_pose_valid;
+    return sizeof(GeometryHeader) + std::span(mesh.vertices).size_bytes() + std::span(mesh.indices).size_bytes() +
+           (prior ? std::span(mesh.previous_positions).size_bytes() : 0U);
+}
+
 PackedVisibilityGeometry::PackedVisibilityGeometry(std::span<std::shared_ptr<assets::MeshAsset const> const> const meshes,
                                                    PackedVisibilityGeometry const* previous, std::size_t capacity) {
     std::vector<std::uint32_t> lengths;
@@ -44,8 +50,6 @@ PackedVisibilityGeometry::PackedVisibilityGeometry(std::span<std::shared_ptr<ass
              std::ranges::any_of(mesh->indices, [&](auto const index) { return index >= mesh->vertices.size(); }))) {
             throw std::invalid_argument("Visibility geometry requires valid indexed triangles.");
         }
-        auto const vertex_bytes = std::as_bytes(std::span(mesh->vertices));
-        auto const index_bytes = std::as_bytes(std::span(mesh->indices));
         bool const prior = mesh->deformation_active && mesh->previous_pose_valid;
         if (prior && (mesh->previous_positions.size() != mesh->vertices.size() ||
                       !std::ranges::all_of(mesh->previous_positions, [](auto const& point) {
@@ -53,8 +57,7 @@ PackedVisibilityGeometry::PackedVisibilityGeometry(std::span<std::shared_ptr<ass
                       }))) {
             throw std::invalid_argument("Packed visibility history requires one finite previous position per vertex.");
         }
-        auto const previous_bytes = prior ? mesh->previous_positions.size() * sizeof(DirectX::XMFLOAT3) : 0U;
-        auto const size = sizeof(GeometryHeader) + static_cast<std::uint64_t>(vertex_bytes.size()) + index_bytes.size() + previous_bytes;
+        auto const size = required_bytes(*mesh);
         if (size > std::numeric_limits<std::uint32_t>::max() - total) {
             throw std::length_error("Visibility geometry exceeds its 32-bit byte address space.");
         }

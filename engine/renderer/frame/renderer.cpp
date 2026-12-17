@@ -933,6 +933,7 @@ FrameAvailability Renderer::availability(Camera const& camera) const {
             .perspective_camera = camera.projection_kind == scene::CameraProjection::Perspective,
             .presentation_inputs = fsr_.inputs_ready(),
             .has_nontriangles = scene_.has_nontriangles(),
+            .visibility_addressable = scene_.visibility_addressable(),
             .has_medium_interfaces = scene_.has_medium_interfaces() || camera.medium_absorption.x > 0.F ||
                                      camera.medium_absorption.y > 0.F || camera.medium_absorption.z > 0.F ||
                                      camera.medium_scattering.x > 0.F || camera.medium_scattering.y > 0.F ||
