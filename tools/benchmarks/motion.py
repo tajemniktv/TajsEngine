@@ -213,6 +213,13 @@ def pair_statistics(pairs):
     return result
 
 
+def geometry_settings(control, enabled):
+    settings = {"gpu_geometry": enabled}
+    if control == "source":
+        settings.update(mesh_paging_enabled=enabled, static_mesh_lod_enabled=enabled, mesh_cluster_culling=enabled)
+    return settings
+
+
 def paired_geometry(args, directory, name, project, relative_scene):
     # The caller owns a private snapshot. Each process starts a fresh renderer.
     pairs = []
@@ -222,16 +229,19 @@ def paired_geometry(args, directory, name, project, relative_scene):
         pair = {"order": order}
         for role in order:
             enabled = role == "candidate"
-            subprocess.run([args.exe, "--project", project, "--set-render-setting", "gpu_geometry",
-                            str(enabled).lower()], timeout=args.timeout, check=True)
+            changes = geometry_settings(args.geometry_control, enabled)
+            command = [args.exe, "--project", project]
+            for key, value in changes.items():
+                command.extend(["--set-render-setting", key, str(value).lower()])
+            subprocess.run(command, timeout=args.timeout, check=True)
             folder = directory / f"{index + 1:02d}-{role}"
             folder.mkdir()
             run = measure_route(args, folder, name, project, relative_scene)
             identity = {key: run[key] for key in ("assets_sha256", "route_sha256", "scene_manifest", "adapter_luid")}
-            identity["settings"] = {k: v for k, v in run["project_render_settings"].items() if k != "gpu_geometry"}
+            identity["settings"] = {k: v for k, v in run["project_render_settings"].items() if k not in changes}
             if baseline is None:
                 baseline = identity
-            if identity != baseline or run["project_render_settings"]["gpu_geometry"] != enabled:
+            if identity != baseline or any(run["project_render_settings"][k] != v for k, v in changes.items()):
                 raise ValueError(f"{folder} differs outside the selected geometry provider")
             if run["effective_gpu_geometry"] != [enabled]:
                 raise ValueError(f"{folder} did not execute the selected geometry provider throughout the run")
@@ -243,7 +253,7 @@ def paired_geometry(args, directory, name, project, relative_scene):
                 for r in ("control", "candidate")]
         pair["endpoint_difference"] = endpoint_error(a, b, args.size)
         pairs.append(pair)
-    return {"pairs": pairs, "statistics": pair_statistics(pairs)}
+    return {"control_method": args.geometry_control, "pairs": pairs, "statistics": pair_statistics(pairs)}
 
 
 def run_route(args, output, name, project, relative_scene):
@@ -355,6 +365,8 @@ def main():
     parser.add_argument("--size", type=image_size, default="640x360")
     parser.add_argument("--interactive-publication", action="store_true",
                         help="Use viewport scene publication. Draws still wait for completion and include asynchronous transitions.")
+    parser.add_argument("--geometry-control", choices=("paged", "source"),
+                        help="Paired control. Source disables static simplification, paging and cluster draws.")
     parser.add_argument("--geometry-pairs", type=int, default=0,
                         help="Alternate conventional and GPU detail on one private imported scene snapshot.")
     parser.add_argument("--frames", type=int, default=120, help="Measured poses per route")
@@ -371,11 +383,15 @@ def main():
         parser.error("Use at least two frames, nonnegative warmups, at most 4096 total draws and a positive timeout.")
     if any(key == "shadow_method" for key, _ in args.setting or []):
         parser.error("Use --technique to choose the shadow method.")
+    if args.geometry_control and not args.geometry_pairs:
+        parser.error("--geometry-control requires --geometry-pairs.")
     if args.geometry_pairs:
+        args.geometry_control = args.geometry_control or "paged"
         if args.geometry_pairs < 1 or args.route not in GEOMETRY or args.compare or args.instrumentation != "timing":
             parser.error("Use positive --geometry-pairs with an imported route, --instrumentation timing and no --compare.")
-        if any(key == "gpu_geometry" for key, _ in args.setting or []):
-            parser.error("--geometry-pairs controls gpu_geometry.")
+        controlled = geometry_settings(args.geometry_control, True)
+        if any(key in controlled for key, _ in args.setting or []):
+            parser.error(f"--geometry-pairs controls {', '.join(controlled)}.")
     fixtures = {**FIXTURES, **GEOMETRY}
     if args.route in GEOMETRY:
         if not LAB.exists():

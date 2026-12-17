@@ -746,7 +746,10 @@ starts first. This controls `gpu_geometry`, enables cluster and frustum culling,
 and checks the effective method throughout each run. Each process starts a fresh
 renderer on the same private snapshot. Negative paired deltas mean lower cost
 with GPU geometry. Inspect per-run spikes, endpoint error and warmup completion
-before interpreting the median. Use ordinary single runs for `--compare`.
+before interpreting the median. Use `--geometry-control source` to compare
+against unsimplified indexed meshes with paging and cluster draws off.
+The default paired control retains conventional paging. Use ordinary single
+runs for `--compare`.
 
 Use `--instrumentation timing` for stage timings without detailed queries
 or draw and ray counters. Replay the same route with `--instrumentation geometry`

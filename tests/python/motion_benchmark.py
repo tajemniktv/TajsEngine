@@ -5,7 +5,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools" / "benchmarks"))
-from motion import cooking_metrics, distribution, endpoint_error, geometry_pose, pair_statistics, pose, spikes, summarize
+from motion import cooking_metrics, distribution, endpoint_error, geometry_pose, geometry_settings, pair_statistics, pose, spikes, summarize
 
 
 class MotionBenchmarkTests(unittest.TestCase):
@@ -22,6 +22,14 @@ class MotionBenchmarkTests(unittest.TestCase):
                 "stages": {"lighting": {"executed": True, "milliseconds": 1},
                            "shadow": {"executed": i != 1, "milliseconds": 0.5 if i != 1 else None}},
                 "providers": {"visibility": {"effective": "hard_shadows"}},
+            })
+
+    def test_source_control_restores_all_geometry_switches_in_both_orders(self):
+        for role in (False, True, True, False):
+            self.assertEqual(geometry_settings("paged", role), {"gpu_geometry": role})
+            self.assertEqual(geometry_settings("source", role), {
+                "gpu_geometry": role, "mesh_paging_enabled": role,
+                "mesh_cluster_culling": role, "static_mesh_lod_enabled": role,
             })
 
     def test_pairs_keep_signed_deltas_and_run_variance(self):
