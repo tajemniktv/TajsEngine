@@ -49,8 +49,13 @@ std::array<graphics::StaticBufferUpload, 2U> mesh_uploads(std::span<Vertex const
               .subsystem = graphics::MemorySubsystem::Geometry}}};
 }
 
+bool position_coverage(SceneInstance const& row) {
+    return row.mesh_clusters && row.mesh_clusters->position_indices && !row.material.alpha_blend && !(row.material.alpha_cutoff > 0.F);
+}
+
 bool same_mesh(SceneInstance const& left, SceneInstance const& right) {
-    return left.shadow_only == right.shadow_only && left.mesh == right.mesh && left.mesh_clusters == right.mesh_clusters;
+    return left.shadow_only == right.shadow_only && left.mesh == right.mesh && left.mesh_clusters == right.mesh_clusters &&
+           position_coverage(left) == position_coverage(right);
 }
 
 bool continuous_pose(std::shared_ptr<assets::MeshAsset const> const& previous, std::shared_ptr<assets::MeshAsset const> const& current) {
@@ -613,7 +618,7 @@ scene::RenderWorldSnapshot RenderScene::snapshot_for_lods(scene::Camera const& c
             .particle_batch = particles_ ? particles_->source : nullptr};
 }
 
-void RenderScene::upload_meshes(std::span<std::shared_ptr<assets::MeshAsset const> const> sources, MeshMap& meshes) {
+void RenderScene::upload_meshes(std::span<SceneInstance const* const> sources, MeshMap& meshes) {
     if (sources.empty()) {
         return;
     }
@@ -634,14 +639,29 @@ void RenderScene::upload_meshes(std::span<std::shared_ptr<assets::MeshAsset cons
     vertices.reserve(sources.size());
     indices.reserve(sources.size());
     for (std::size_t first = 0; first < sources.size();) {
-        auto const& source = *sources[first];
-        auto        buffers = mesh_uploads(source.vertices, source.indices);
-        auto        bytes = buffers[0].bytes.size() + buffers[1].bytes.size();
-        auto const  begin = vertices.size();
-        auto        end = first + 1U;
-        if (eligible(source)) {
-            while (end < sources.size() && bytes < pool_limit && eligible(*sources[end])) {
-                auto const& next = *sources[end];
+        auto const& source = *sources[first]->mesh;
+        auto const  coverage = [](SceneInstance const* row) {
+            return row->mesh_clusters ? row->mesh_clusters->position_indices.get() : nullptr;
+        };
+        auto       buffers = mesh_uploads(source.vertices, source.indices);
+        auto       bytes = buffers[0].bytes.size() + buffers[1].bytes.size();
+        auto const begin = vertices.size();
+        auto       end = first + 1U;
+        if (auto const* stream = coverage(sources[first])) {
+            if (stream->size() != source.indices.size())
+                throw std::invalid_argument("Coverage must preserve every triangle corner.");
+            for (size_t corner = 0; corner < stream->size(); ++corner) {
+                unsigned const index = (*stream)[corner];
+                using PositionBits = std::array<unsigned, 3>;
+                if (index >= source.vertices.size() || std::bit_cast<PositionBits>(source.vertices[index].position) !=
+                                                           std::bit_cast<PositionBits>(source.vertices[source.indices[corner]].position))
+                    throw std::invalid_argument("Coverage index changes the source position.");
+            }
+            indices.push_back(std::as_bytes(std::span(*stream)));
+            buffers[1].additional = std::span(indices).last(1);
+        } else if (eligible(source)) {
+            while (end < sources.size() && bytes < pool_limit && !coverage(sources[end]) && eligible(*sources[end]->mesh)) {
+                auto const& next = *sources[end]->mesh;
                 auto const  v = std::as_bytes(std::span(next.vertices));
                 auto const  i = std::as_bytes(std::span(next.indices));
                 if (v.size() + i.size() > pool_limit - bytes) {
@@ -675,11 +695,16 @@ void RenderScene::upload_meshes(std::span<std::shared_ptr<assets::MeshAsset cons
         unsigned first_index = 0;
         int      base_vertex = 0;
         for (auto row = group.first; row < group.end; ++row) {
-            auto const& source = sources[row];
+            auto const& source = sources[row]->mesh;
             auto const  offset = group.upload;
             auto const  previous =
                 source->deformation_active && source->previous_pose_valid ? buffers[offset + 2U] : ComPtr<ID3D12Resource>{};
             auto mesh = resources_.remember_mesh(source, buffers[offset], buffers[offset + 1U], previous);
+            if (sources[row]->mesh_clusters && sources[row]->mesh_clusters->position_indices) {
+                mesh->index_view.SizeInBytes = static_cast<UINT>(source->indices.size() * sizeof(unsigned));
+                mesh->coverage_view = mesh->index_view;
+                mesh->coverage_view.BufferLocation += mesh->index_view.SizeInBytes;
+            }
             if (group.end - group.first > 1U) {
                 mesh->pooled = true;
                 mesh->first_index = first_index;
@@ -867,13 +892,13 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     auto&      local_shadows = shadows.local_maps();
     bool const local_views_changed =
         !std::ranges::equal(std::as_bytes(std::span(local_shadow_views)), std::as_bytes(local_shadows.matrices()));
-    auto const        light_bytes = std::as_bytes(std::span(lights));
-    auto const        current_light_bytes = std::as_bytes(std::span(lights_));
-    bool const        lights_changed = local_views_changed || !std::ranges::equal(light_bytes, current_light_bytes);
-    auto const        light_tree = lights_changed ? build_light_tree(lights) : std::vector<LightTreeNode>{};
-    SceneUploadStats  stats;
-    decltype(meshes_) new_meshes;
-    std::vector<std::shared_ptr<assets::MeshAsset const>> new_mesh_sources;
+    auto const                        light_bytes = std::as_bytes(std::span(lights));
+    auto const                        current_light_bytes = std::as_bytes(std::span(lights_));
+    bool const                        lights_changed = local_views_changed || !std::ranges::equal(light_bytes, current_light_bytes);
+    auto const                        light_tree = lights_changed ? build_light_tree(lights) : std::vector<LightTreeNode>{};
+    SceneUploadStats                  stats;
+    decltype(meshes_)                 new_meshes;
+    std::vector<SceneInstance const*> new_mesh_sources;
     for (auto const& instance : sections) {
         auto const* source = instance.mesh.get();
         if (source == nullptr || source->vertices.empty() || source->indices.empty()) {
@@ -892,7 +917,7 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
             throw std::invalid_argument("An evaluated mesh section has invalid topology or primitive indices.");
         }
         static_cast<void>(new_meshes.try_emplace(source));
-        new_mesh_sources.push_back(instance.mesh);
+        new_mesh_sources.push_back(&instance);
     }
     upload_meshes(new_mesh_sources, new_meshes);
     // Replacing a resource for the same source can change its suballocation
@@ -954,7 +979,8 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
         !std::ranges::equal(instances_, sections, {}, &SceneInstance::casts_shadows, &SceneInstance::casts_shadows);
     // Residency and projected error policy can change without replacing vertex/index storage.
     bool const selection_changed =
-        !std::ranges::equal(instances_, sections, {}, &SceneInstance::mesh_clusters, &SceneInstance::mesh_clusters);
+        !std::ranges::equal(instances_, sections, {}, &SceneInstance::mesh_clusters, &SceneInstance::mesh_clusters) ||
+        !std::ranges::equal(instances_, sections, {}, position_coverage, position_coverage);
     bool const batches_changed =
         roles_changed || geometry_changed || layer_flags_changed || caster_flags_changed || bindings_changed || selection_changed;
     std::vector<CullingBounds>  culling_bounds;
@@ -1591,7 +1617,10 @@ void RenderScene::draw_batches(ID3D12GraphicsCommandList& list, std::span<Cullin
             auto const& mesh = meshes_.at(instance.mesh.get());
             list.IASetVertexBuffers(0U, 1U, &mesh->vertex_view);
             list.IASetVertexBuffers(2U, 1U, &mesh->previous_vertex_view);
-            list.IASetIndexBuffer(&mesh->index_view);
+            // Only the visibility ID pass and shadow maps use the
+            // triangle-only overload. Resolve reads original attributes.
+            bool const positions = !pipelines && mesh->coverage_view.SizeInBytes && position_coverage(instance);
+            list.IASetIndexBuffer(positions ? &mesh->coverage_view : &mesh->index_view);
             if (pipelines)
                 list.SetPipelineState((*pipelines)[static_cast<unsigned>(instance.mesh->topology)]);
             list.IASetPrimitiveTopology(primitive_topology(instance.mesh->topology));

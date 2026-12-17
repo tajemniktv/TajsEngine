@@ -8,6 +8,7 @@
 #include "engine/graphics/memory/admission.h"
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <stdexcept>
 
@@ -60,6 +61,26 @@ bool mesh_lod_candidate(scene::EvaluatedStaticMeshSection const& section) {
            section.material.transmission <= 0 && assets::static_mesh_candidate(*section.mesh);
 }
 
+namespace {
+struct PositionHash {
+    size_t operator()(std::array<unsigned, 3> const& p) const noexcept { return p[0] ^ std::rotl(p[1], 11) ^ std::rotl(p[2], 22); }
+};
+std::shared_ptr<std::vector<unsigned> const> position_indices(assets::MeshAsset const& mesh) {
+    std::unordered_map<std::array<unsigned, 3>, unsigned, PositionHash> first;
+    first.reserve(mesh.vertices.size());
+    auto indices = std::make_shared<std::vector<unsigned>>();
+    indices->reserve(mesh.indices.size());
+    bool changed = false;
+    for (auto index : mesh.indices) {
+        auto       key = std::bit_cast<std::array<unsigned, 3>>(mesh.vertices[index].position);
+        auto const representative = first.try_emplace(key, index).first->second;
+        changed |= representative != index;
+        indices->push_back(representative);
+    }
+    return changed ? indices : nullptr;
+}
+} // namespace
+
 // Repeated placements can exhaust the page-row budget even when their
 // unique geometry fits easily. Collapse the forest into two complete cuts
 // per source. Only alternative indices count against the detail budget.
@@ -73,6 +94,7 @@ bool MeshLodCache::select_instances(scene::RenderWorldSnapshot const& world, sce
         std::shared_ptr<assets::MeshAsset const> source;
         unsigned                                 count = 0;
         float                                    scale = 0;
+        bool                                     opaque = false;
     };
     std::unordered_map<assets::MeshAsset const*, std::size_t> lookup;
     std::vector<Placement>                                    order;
@@ -90,6 +112,7 @@ bool MeshLodCache::select_instances(scene::RenderWorldSnapshot const& world, sce
         }
         auto& placement = order[it->second];
         placement.scale = std::max(placement.scale, geometry_transform_scale(XMLoadFloat4x4(&row.transform)));
+        placement.opaque |= !(row.material.alpha_cutoff > 0.F);
         ++placement.count;
         ++eligible;
     }
@@ -154,6 +177,35 @@ bool MeshLodCache::select_instances(scene::RenderWorldSnapshot const& world, sce
             updated->clusters.back().refine_below_w = threshold;
             entry.draws = std::move(updated);
         }
+    }
+    // Reserve replacements first. Coverage streams only use leftover
+    // budget and are shared across camera and shadow projections.
+    for (auto const& item : order) {
+        auto& entry = instance_sources_.at(item.source.get());
+        if (!entry.draws || lookup.at(item.source.get()) == SIZE_MAX)
+            continue;
+        auto const bytes = entry.draws->mesh->indices.size() * sizeof(unsigned);
+        bool const eligible = item.opaque && item.count > 1 && bytes <= remaining;
+        if (eligible && !entry.checked_coverage) {
+            entry.position_indices = position_indices(*entry.draws->mesh);
+            entry.checked_coverage = true;
+        }
+        auto const coverage = eligible ? entry.position_indices : nullptr;
+        if (entry.draws->position_indices != coverage) {
+            auto updated = std::make_shared<assets::ClusteredMesh>(*entry.draws);
+            // The immutable raster allocation is keyed by mesh identity.
+            if (entry.draws->position_indices || entry.published)
+                updated->mesh = std::make_shared<assets::MeshAsset>(*entry.draws->mesh);
+            updated->position_indices = coverage;
+            entry.draws = std::move(updated);
+        }
+        entry.published = true;
+        if (coverage) {
+            remaining -= bytes;
+            status.coverage_index_bytes += bytes;
+        }
+        if (entry.position_indices)
+            status.derived_bytes += bytes;
     }
     for (std::size_t i = 0; i < world.sections.size(); ++i) {
         auto const& row = world.sections[i];

@@ -11,6 +11,7 @@ namespace tajs::renderer {
 struct MeshLodStatus {
     bool           resident_instances = false;
     std::size_t    replacement_bytes = 0;
+    std::size_t    coverage_index_bytes = 0;
     MeshPageStatus paging;
     std::size_t    eligible_sections = 0;
     std::size_t    coarsened_sections = 0;
@@ -80,6 +81,8 @@ private:
         std::shared_ptr<assets::MeshAsset const>     source;
         std::shared_ptr<assets::ClusteredMesh const> draws;
         float                                        error = 0;
+        bool                                         checked_coverage = false, published = false;
+        std::shared_ptr<std::vector<unsigned> const> position_indices;
     };
     bool select_instances(scene::RenderWorldSnapshot const& world, scene::Camera const& camera, unsigned width, unsigned height,
                           FrameOptions const& options, MeshLodSelection& result);

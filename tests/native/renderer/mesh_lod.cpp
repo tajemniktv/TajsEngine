@@ -591,8 +591,13 @@ TEST(RendererMeshLodGpu, RepeatedSourceSelectsNearAndFarCutsWithoutRepublication
     MeshLodCache     cache(resources.get());
     auto             world = test::world();
     world.camera.position = {};
-    auto const mesh = grid();
-    auto       row = test::section(1);
+    auto mesh = std::make_shared<assets::MeshAsset>(*grid());
+    auto split = mesh->vertices.at(mesh->indices[3]);
+    split.uv.x += .25F;
+    split.color.w = 0.F;
+    mesh->indices[3] = static_cast<unsigned>(mesh->vertices.size());
+    mesh->vertices.push_back(split);
+    auto row = test::section(1);
     row.mesh = mesh;
     for (unsigned i = 0; i < 4097; ++i) {
         row.id = i + 1;
@@ -615,6 +620,28 @@ TEST(RendererMeshLodGpu, RepeatedSourceSelectsNearAndFarCutsWithoutRepublication
     auto const& draws = selection.choices.front().clusters;
     ASSERT_TRUE(draws);
     ASSERT_EQ(draws, selection.choices.back().clusters);
+    ASSERT_TRUE(draws->position_indices);
+    ASSERT_EQ(draws->position_indices->size(), draws->mesh->indices.size());
+    EXPECT_NE(*draws->position_indices, draws->mesh->indices);
+    EXPECT_EQ(selection.status.coverage_index_bytes, draws->position_indices->size() * sizeof(unsigned));
+    EXPECT_LE(selection.status.coverage_index_bytes + selection.status.replacement_bytes, 1024U * frame.mesh_page_budget_kib);
+    for (size_t corner = 0; corner < draws->mesh->indices.size(); ++corner) {
+        auto const& vertices = draws->mesh->vertices;
+        auto const& exact = vertices.at(draws->mesh->indices[corner]).position;
+        auto const& coverage = vertices.at(draws->position_indices->at(corner)).position;
+        EXPECT_EQ((std::bit_cast<std::array<unsigned, 3>>(exact)), (std::bit_cast<std::array<unsigned, 3>>(coverage)));
+    }
+    auto constrained = frame;
+    constrained.mesh_page_budget_kib = static_cast<unsigned>((selection.status.replacement_bytes + 1023) / 1024);
+    auto const limited = cache.select(world, world.camera, 640, 480, constrained);
+    ASSERT_TRUE(limited.choices.front().clusters);
+    EXPECT_EQ(limited.status.replacement_bytes, selection.status.replacement_bytes);
+    EXPECT_EQ(limited.status.coverage_index_bytes, 0U);
+    EXPECT_FALSE(limited.choices.front().clusters->position_indices);
+    EXPECT_TRUE(draws->position_indices);
+    auto const restored = cache.select(world, world.camera, 640, 480, frame);
+    EXPECT_EQ(restored.status.coverage_index_bytes, selection.status.coverage_index_bytes);
+    EXPECT_NE(restored.choices.front().mesh, limited.choices.front().mesh);
     ASSERT_EQ(draws->clusters.size(), 2U);
     auto const threshold = draws->clusters.back().refine_below_w;
     ASSERT_GT(threshold, 1.F);
@@ -637,6 +664,52 @@ TEST(RendererMeshLodGpu, RepeatedSourceSelectsNearAndFarCutsWithoutRepublication
     viewer.draw(world.camera, frame);
     EXPECT_EQ(viewer.capture_culling_counts(), (std::vector<unsigned>{1U, 0U}));
     device.wait_idle();
+}
+
+TEST(RendererMeshLodGpu, PositionCoveragePreservesOriginalShadingAndMaskedSeams) {
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    auto             resources = std::make_shared<RenderResources>(device);
+    Renderer         viewer(device, test::shader_assets(), resources), control(device, test::shader_assets());
+    viewer.resize(320, 240);
+    control.resize(320, 240);
+    auto world = test::world();
+    world.camera.position = {0, 0, -6};
+    auto mesh = std::make_shared<assets::MeshAsset>(*grid(1));
+    // The second triangle has zero vertex alpha and different color.
+    for (unsigned i = 3; i < 6; ++i) {
+        auto v = mesh->vertices.at(mesh->indices[i]);
+        v.color = {1, 0, 0, 0};
+        mesh->indices[i] = static_cast<unsigned>(mesh->vertices.size());
+        mesh->vertices.push_back(v);
+    }
+    auto clusters = std::make_shared<assets::ClusteredMesh>();
+    clusters->mesh = mesh;
+    auto const original = grid(1);
+    clusters->position_indices = std::make_shared<std::vector<unsigned> const>(original->indices.begin(), original->indices.end());
+    auto& row = world.sections.emplace_back(test::section(1));
+    row.mesh = mesh;
+    row.material.double_sided = true;
+    FrameOptions frame;
+    frame.opaque_shading = scene::OpaqueShading::VisibilityBuffer;
+    frame.technique = Technique::Hard;
+    frame.ambient_occlusion = false;
+    for (float cutoff : {0.F, .75F, 0.F}) {
+        row.material.alpha_cutoff = cutoff;
+        row.mesh_clusters.reset();
+        test::publish(control, world, false);
+        row.mesh_clusters = clusters;
+        test::publish(viewer, world, false);
+        ASSERT_GT(resources->find_mesh(*mesh)->coverage_view.SizeInBytes, 0U);
+        control.draw(world.camera, frame);
+        viewer.draw(world.camera, frame);
+        auto const ids = viewer.capture_surface_ids().pixels;
+        EXPECT_EQ(ids, control.capture_surface_ids().pixels);
+        EXPECT_GT(std::ranges::count(ids, 1U), 0);
+        if (cutoff > 0)
+            EXPECT_GT(std::ranges::count(ids, 0U), 0);
+        EXPECT_EQ(viewer.capture_linear().pixels, control.capture_linear().pixels);
+    }
 }
 
 TEST(RendererMeshLod, DirectionalErrorUsesActualTexelFootprint) {

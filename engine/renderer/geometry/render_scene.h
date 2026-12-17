@@ -182,7 +182,7 @@ private:
     bool                                            has_absorption_spectra_ = false;
     using MeshMap = std::unordered_map<assets::MeshAsset const*, std::shared_ptr<RenderMesh>>;
     MeshMap meshes_;
-    void upload_meshes(std::span<std::shared_ptr<assets::MeshAsset const> const> sources, MeshMap& meshes);
+    void upload_meshes(std::span<SceneInstance const* const> sources, MeshMap& meshes);
     bool prepare_ray_meshes(MeshMap const& meshes, bool defer_rays, SceneUploadStats& stats);
     std::vector<RayInstanceInput> ray_placements(std::span<SceneInstance const> sections, MeshMap const& meshes, SceneUploadStats& stats);
     Microsoft::WRL::ComPtr<ID3D12Resource>                                                 instance_buffer_;

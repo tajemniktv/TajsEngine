@@ -31,6 +31,8 @@ struct MeshCluster {
 struct ClusteredMesh {
     std::shared_ptr<MeshAsset const> mesh;
     std::vector<MeshCluster>         clusters;
+    // Same corner order and bit-identical positions, only for opaque coverage.
+    std::shared_ptr<std::vector<unsigned> const> position_indices{};
 };
 
 // Indexed replacement forest, leaves first. Siblings form a contiguous

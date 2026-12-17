@@ -1147,9 +1147,18 @@ transformed error fits half a texel. Point faces and spot maps use nearest
 clip depth and retain exact casters crossing the near plane. Camera thresholds
 and dirty rectangles never select the shadow range. Direct fallback and
 overflow use the exact source. A partial local redraw switching between
-indirect and direct submission replaces the whole affected slice. Adjacent instances selecting the same range
-can share an indexed draw without changing the order of coverage tests.
-The page budget limits extra indices. Unfunded sources stay exact. Camera motion can reuse this
+indirect and direct submission replaces the whole affected slice. Adjacent
+instances selecting the same range can share an indexed draw without
+changing the order of coverage tests.
+
+After funding detail ranges, the page budget may also fund an opaque
+coverage index stream for repeated meshes. It merges only bit-identical
+positions in the visibility ID and shadow passes, preserving corner order
+and primitive IDs. Masked and blended coverage, attribute reconstruction
+and material shading use the original indices. Both index views share
+one immutable GPU allocation and retire together.
+
+Unfunded sources stay exact. Camera motion can reuse this
 publication across positions while projection or source edits invalidate it.
 
 Interactive mesh selection and GPU detail in all hosts can cover a range of camera rotations at one

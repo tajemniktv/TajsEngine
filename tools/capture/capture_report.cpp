@@ -351,7 +351,8 @@ void write_frame(std::ostream& out, const FrameReport& report) {
         auto const& lod = sample->mesh_lod;
         auto const& pages = lod.paging;
         auto const& displacement = sample->displacement;
-        out << std::format(R"("resident_instances": {}, "replacement_index_bytes": {}, )", lod.resident_instances, lod.replacement_bytes);
+        out << std::format(R"("resident_instances": {}, "replacement_index_bytes": {}, "coverage_index_bytes": {}, )",
+                           lod.resident_instances, lod.replacement_bytes, lod.coverage_index_bytes);
         auto const& upload = pages.visibility;
         out << std::format(R"("visibility_upload": {{"meshes": {}, "payload_bytes": {}, "header_bytes": {}, "patched": {}}}, )",
                            upload.meshes, upload.payload_bytes, upload.header_bytes, upload.patched);
