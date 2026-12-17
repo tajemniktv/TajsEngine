@@ -1027,7 +1027,7 @@ PipelinePreparation FramePipelines::prepare(FramePlan const& plan, NonTriangleTo
     bool const depth_prepass = plan.pass(Stage::DepthPrepass).required;
     auto&      raster_surface = plan.shared_surfaces ? shared_surface_pipeline_ : surface_pipeline_;
     if (depth_prepass)
-        add(frame.visibility_buffer() ? visibility_identity_pipeline_ : visibility_depth_pipeline_);
+        add(frame.visibility_buffer() && !frame.depth_only ? visibility_identity_pipeline_ : visibility_depth_pipeline_);
     if (plan.pass(Stage::Surface).required) {
         if (frame.visibility_buffer()) {
             add(plan.shared_surfaces ? visibility_resolve_shared_pipeline_ : visibility_guides_[plan.guide_mask()]);

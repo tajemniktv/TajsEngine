@@ -4,6 +4,7 @@
 
 #include "engine/assets/native_import.h"
 #include "engine/assets/pbrt.h"
+#include "engine/scene/geometry_fixture.h"
 
 #include <algorithm>
 #include <array>
@@ -11,6 +12,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <memory>
+#include <numbers>
 #include <string_view>
 #include <vector>
 
@@ -276,7 +278,18 @@ inline void pose(Fixture& fixture, unsigned index) {
     }
 }
 
+inline std::string_view geometry_name(std::string_view name) {
+    if (name.ends_with("-z"))
+        name.remove_suffix(2);
+    auto const found = std::ranges::find(scene::geometry_fixture_names, name);
+    return found == scene::geometry_fixture_names.end() ? std::string_view{} : *found;
+}
+
 inline Fixture make_fixture(std::string_view name) {
+    if (auto const geometry = geometry_name(name); !geometry.empty()) {
+        auto const output = name.ends_with("-z") ? renderer::Output::Depth : renderer::Output::SurfaceId;
+        return {.world = scene::geometry_fixture(geometry), .frame = renderer::geometry_fixture_options(output), .name = geometry};
+    }
     auto const found = std::ranges::find(names, name);
     require(found != names.end(), "Unknown renderer benchmark fixture.");
     Fixture fixture{.name = *found, .changing = name == "shadow-moving" || name == "dynamic" || name == "streaming"};
@@ -345,6 +358,41 @@ inline void verify(Fixture const& fixture, platform::LinearImage const& image) {
     auto const name = fixture.name;
     auto const count = std::size_t(image.width) * image.height;
     require(count && image.pixels.size() == 4U * count, "Missing benchmark RGBA readback.");
+    if (name.starts_with("geo-")) {
+        bool const  depth = fixture.frame.output == renderer::Output::Depth;
+        std::size_t covered = 0;
+        auto const& camera = fixture.world.camera;
+        // Unit cube at the origin, front face 1.5 m from the camera.
+        // Predict its silhouette without using renderer transforms or bounds.
+        double const extent = image.height / (3.0 * std::tan(camera.vertical_fov_degrees * std::numbers::pi / 360.0));
+        for (std::size_t i = 0; i < count; ++i) {
+            auto const* rgb = image.pixels.data() + i * 4U;
+            bool const  hit = depth ? rgb[0] < 1 : rgb[0] != 0;
+            covered += hit;
+            if (depth) {
+                require(rgb[0] >= 0 && rgb[0] <= 1 && rgb[1] == rgb[0] && rgb[2] == rgb[0], "Invalid geometry depth.");
+                if (hit && name == "geo-overlap") {
+                    auto const nearest = (1.95F - camera.near_distance_m) / (camera.far_distance_m - camera.near_distance_m);
+                    require(std::abs(rgb[0] - nearest) < 1.e-5F, "Depth did not select the nearest layer.");
+                }
+            } else if (hit) {
+                require(rgb[0] >= 1 && rgb[0] <= fixture.world.sections.size() && std::floor(rgb[0]) == rgb[0] && std::isfinite(rgb[1]) &&
+                            rgb[1] >= 0 && std::floor(rgb[1]) == rgb[1] && (rgb[2] == 0 || rgb[2] == 1),
+                        "Invalid geometry visibility record.");
+                if (!fixture.frame.gpu_geometry)
+                    require(rgb[1] < fixture.world.sections[std::size_t(rgb[0]) - 1].mesh->indices.size() / 3,
+                            "Primitive outside source mesh.");
+            }
+            if (name == "geo-cube") {
+                auto const x = std::abs(double(i % image.width) + .5 - image.width * .5);
+                auto const y = std::abs(double(i / image.width) + .5 - image.height * .5);
+                auto const edge = std::max(x, y) - extent * .5;
+                require(std::abs(edge) <= .5 || hit == (edge < 0), "Unit cube silhouette changed.");
+            }
+        }
+        require(covered > 0, "Empty geometry capture.");
+        return;
+    }
     std::size_t lit = 0, warm = 0;
     float       darkest = 0, brightest = 0;
     for (std::size_t i = 0; i < count; ++i) {

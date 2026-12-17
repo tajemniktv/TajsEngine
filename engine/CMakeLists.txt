@@ -222,6 +222,7 @@ add_library(tajs_engine STATIC
         scene/particles.cpp
         scene/cloth.cpp
         scene/render_world.cpp
+        scene/geometry_fixture.cpp
         scene/world_changes.cpp
         scene/glb_snapshot.cpp
         scene/animation.cpp

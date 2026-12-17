@@ -22,6 +22,7 @@ constexpr std::array commands{
                   .label = L"Editor preferences",
                   .shortcut = KeyChord{.key = VK_OEM_COMMA, .control = true}},
     EditorCommand{.action = ProjectSettings, .id = "project-settings", .label = L"Project settings"},
+    EditorCommand{.action = GeometryLab, .id = "geometry-lab", .label = L"Geometry fixtures"},
     EditorCommand{.action = UiGallery, .id = "ui-gallery", .label = L"TajsUI Gallery"},
     EditorCommand{.action = PlayScene, .id = "play-scene", .label = L"Play Scene", .shortcut = KeyChord{.key = VK_F5, .control = true}},
     EditorCommand{.action = ToggleSimulation, .id = "toggle-simulation", .label = L"Simulate", .scope = ShortcutScope::Viewport},

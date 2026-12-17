@@ -415,7 +415,8 @@ Product schedule_coverage(FramePlan& plan, bool depth_prepass) {
     bool const culling = plan.effective.gpu_frustum_culling;
     auto const frustum_geometry = Product::RasterScene | (culling ? Product::VisibleInstances : Product::None);
     bool const prediction = plan.effective.depth_prediction != DepthPrediction::Off;
-    auto const coverage = Product::CameraDepth | (plan.effective.visibility_buffer() ? Product::PrimitiveVisibility : Product::None);
+    auto const coverage = Product::CameraDepth |
+                          (plan.effective.visibility_buffer() && !plan.effective.depth_only ? Product::PrimitiveVisibility : Product::None);
     bool const ordered = plan.effective.depth_prediction == DepthPrediction::OrderedPrefix;
     bool const history = prediction && !ordered;
     if (history)
@@ -889,6 +890,7 @@ FramePlan plan_passes(FrameOptions requested, FrameAvailability const& published
     schedule_shadows(plan, availability, directional_map, local_maps);
     plan.effective.wave_culling = requested.wave_culling && availability.wave_operations &&
                                   (culling || plan.effective.gpu_occlusion_culling || plan.effective.gpu_shadow_culling);
+    plan.effective.depth_only = plan.effective.isolated_depth(availability.has_nontriangles);
     auto const geometry = schedule_coverage(plan, depth_prepass);
     bool const layers = plan.composite_radiance && availability.has_view_layers && plan.effective.indirect_debug == IndirectDebug::None;
     auto const primary_ids = layers ? Product::OpaqueSurfaceId : Product::SurfaceId;

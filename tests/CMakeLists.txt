@@ -131,6 +131,7 @@ add_library(tajs_native_tests OBJECT
     native/runtime/player_controls.cpp
     native/scene/animation.cpp
     native/scene/camera_environment.cpp
+    native/scene/geometry_fixture.cpp
     native/scene/composition_instances.cpp
     native/scene/entity_duplication.cpp
     native/scene/glb_snapshot.cpp

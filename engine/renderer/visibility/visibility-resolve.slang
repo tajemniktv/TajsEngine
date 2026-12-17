@@ -22,6 +22,11 @@ struct GuideTargets
 
 GuideTargets ResolveVisibility(float4 pixel : SV_Position)
 {
+#if defined(TAJS_GUIDE_ID) && !defined(TAJS_GUIDE_NORMAL) && !defined(TAJS_GUIDE_GEOMETRY) && !defined(TAJS_GUIDE_MOTION)
+    GuideTargets output;
+    output.entity = visibility_entity(pixel);
+    return output;
+#else
     RasterSurface input;
     SurfaceDerivatives derivatives;
     bool front_face;
@@ -51,6 +56,7 @@ GuideTargets ResolveVisibility(float4 pixel : SV_Position)
     output.entity = guides.entity_id;
 #endif
     return output;
+#endif
 }
 #endif
 

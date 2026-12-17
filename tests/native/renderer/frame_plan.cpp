@@ -40,6 +40,34 @@ void verify_dependencies(const FramePlan& plan) {
     }
 }
 
+TEST(RendererFramePlan, GeometryFixtureIsolation) {
+    FrameAvailability world{};
+    world.has_instances = world.has_local_shadow_views = world.procedural_sky = true;
+    world.ray_scene = RaySceneStatus::Populated;
+    for (auto output : {Output::Depth, Output::SurfaceId}) {
+        auto       frame = geometry_fixture_options(output);
+        auto const publication = frame_publication(frame);
+        EXPECT_FALSE(publication.ray_scene || publication.directional_casters || publication.local_casters);
+        EXPECT_EQ(publication.mip_upload_kib, 0U);
+        auto const plan = make_frame_plan(frame, world);
+        ASSERT_TRUE(plan.available());
+        bool const ids = output == Output::SurfaceId;
+        EXPECT_EQ(plan.pass(Stage::DepthPrepass).writes, ids ? Product::CameraDepth | Product::PrimitiveVisibility : Product::CameraDepth);
+        if (ids)
+            EXPECT_EQ(plan.pass(Stage::Surface).writes, Product::SurfaceId);
+        for (unsigned i = 0; i < static_cast<unsigned>(Stage::Count); ++i) {
+            auto const stage = static_cast<Stage>(i);
+            EXPECT_EQ(plan.pass(stage).required, stage == Stage::Culling || stage == Stage::DepthPrepass ||
+                                                     (ids && stage == Stage::Surface) || stage == Stage::Preview)
+                << i;
+        }
+        frame.capture_guides = true;
+        auto const guides = make_frame_plan(frame, world);
+        EXPECT_FALSE(guides.effective.depth_only);
+        EXPECT_TRUE(guides.executes(Stage::Surface));
+    }
+}
+
 TEST(RendererFramePlan, RasterGuideDemandAndResolveOwnership) {
     FrameOptions frame;
     frame.ambient_occlusion = false;

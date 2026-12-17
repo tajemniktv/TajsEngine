@@ -819,3 +819,21 @@ TEST(EditorInputDesktop, ViewportRoutesBothWheelsAndMiddleDrag) {
     workspace.input({.type = ui::InputType::PointerUp, .position = {1, 1}, .button = ui::PointerButton::Middle});
     EXPECT_FALSE(workspace.input_captured());
 }
+
+TEST(EditorInputDesktop, GeometryFixturesLaunchWithoutScene) {
+    using namespace tajs;
+    platform::Window                      window(nullptr);
+    std::vector<editor::WorkspaceCommand> commands;
+    editor::Workspace                     workspace(window);
+    workspace.set_command_sink([&](editor::WorkspaceCommand command) { commands.push_back(std::move(command)); });
+    workspace.resize(1600.F, 1080.F);
+    ASSERT_NE(workspace.semantic_tree().find("status.save"), nullptr);
+    workspace.show_open_menu();
+    ASSERT_TRUE(workspace.semantic_tree().perform("menu.items", ui::Action::SetScrollPercent, L"-1 100"));
+    auto const item = std::format("command.{}.menu", static_cast<unsigned>(editor::Action::GeometryLab));
+    ASSERT_TRUE(workspace.semantic_tree().perform(item, ui::Action::Activate));
+    ASSERT_EQ(commands.size(), 1U);
+    auto const* event = std::get_if<editor::Event>(&commands.front());
+    ASSERT_NE(event, nullptr);
+    EXPECT_EQ(event->action, editor::Action::GeometryLab);
+}

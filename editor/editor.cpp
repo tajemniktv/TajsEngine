@@ -1,5 +1,6 @@
 #include "engine/core/tasks.h"
 #include "editor/editor.h"
+#include "editor/geometry_lab.h"
 #include "engine/scene/world_cells.h"
 
 #include "editor/editor_windows.h"
@@ -4742,6 +4743,23 @@ private:
             case Action::RedockDocument:
                 dock_document(views_.active(context_host_));
                 break;
+            case Action::GeometryLab: {
+                recording_.drain();
+                auto& owner = context_window();
+                owner.suspend_scene_input();
+                begin_transition(context_host_);
+                owner.set_enabled(false);
+                try {
+                    inspect_geometry_fixtures(owner, shader_assets_, render_resources_);
+                } catch (...) {
+                    end_transition();
+                    owner.show();
+                    throw;
+                }
+                end_transition();
+                owner.show();
+                break;
+            }
             case Action::UiGallery:
                 launch_gallery_();
                 break;

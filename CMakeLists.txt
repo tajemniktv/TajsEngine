@@ -104,6 +104,7 @@ add_executable(TajsEngine
     editor/transform_gizmo.cpp
     application/tajsengine.manifest
     editor/ui_script.cpp
+    editor/geometry_lab.cpp
     editor/ui_gallery_window.cpp
     editor/workspace.cpp
     editor/workspace_animation.cpp

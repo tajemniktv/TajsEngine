@@ -1,0 +1,76 @@
+#include "engine/scene/geometry_fixture.h"
+
+#include "engine/assets/primitive_mesh.h"
+#include "engine/scene/document.h"
+
+#include <algorithm>
+#include <cmath>
+#include <stdexcept>
+
+namespace tajs::scene {
+RenderWorldSnapshot geometry_fixture(std::string_view name, unsigned count) {
+    using namespace DirectX;
+    if (std::ranges::find(geometry_fixture_names, name) == geometry_fixture_names.end())
+        throw std::invalid_argument("Unknown geometry fixture");
+    bool const grid = name == "geo-grid";
+    bool const corridor = name == "geo-corridor";
+    bool const overlap = name == "geo-overlap";
+    if (count && !grid && !corridor && !overlap)
+        throw std::invalid_argument("Fixed geometry fixture does not accept a count");
+    if (!count)
+        count = grid ? 1024U : corridor ? 16U : overlap ? 32U : 1U;
+    if (count > (corridor ? 32768U : 131072U))
+        throw std::invalid_argument("Geometry fixture exceeds 131072 placements");
+
+    RenderWorldSnapshot world;
+    world.environment.strength = 0;
+    world.camera.position = {0, 0, -2};
+    world.camera.vertical_fov_degrees = 50;
+    world.sections.reserve(corridor ? count * 4U : count);
+    auto const kind = name == "geo-sphere" ? assets::PrimitiveKind::Sphere : assets::PrimitiveKind::Box;
+    auto const mesh = assets::primitive_mesh(kind);
+    auto const place = [&](XMFLOAT3 center, XMFLOAT3 size) {
+        auto& row = world.sections.emplace_back();
+        row.id = static_cast<EntityId>(world.sections.size());
+        row.mesh = mesh;
+        row.authored_outward_normals = assets::primitive_descriptor(kind).legacy_winding;
+        row.casts_shadows = false;
+        auto const transform = XMMatrixScalingFromVector(XMLoadFloat3(&size)) * XMMatrixTranslationFromVector(XMLoadFloat3(&center));
+        XMStoreFloat4x4(&row.transform, transform);
+        row.bounds = mesh_bounds(*mesh, transform);
+        if (world.sections.size() == 1U)
+            world.bounds = row.bounds;
+        XMStoreFloat3(&world.bounds.min, XMVectorMin(XMLoadFloat3(&world.bounds.min), XMLoadFloat3(&row.bounds.min)));
+        XMStoreFloat3(&world.bounds.max, XMVectorMax(XMLoadFloat3(&world.bounds.max), XMLoadFloat3(&row.bounds.max)));
+    };
+    if (grid) {
+        // Keep the grid footprint constant as the instance count increases.
+        auto const  side = static_cast<unsigned>(std::ceil(std::sqrt(double(count))));
+        float const pitch = 1.4F / float(side);
+        float const edge = pitch * .8F;
+        for (unsigned i = 0; i < count; ++i)
+            place({(float(i % side) + .5F) * pitch - .7F, (float(i / side) + .5F) * pitch - .7F, 0}, {edge, edge, edge});
+    } else if (corridor) {
+        world.camera.far_distance_m = 4.F * float(count) + 8.F;
+        for (unsigned i = 0; i < count; ++i) {
+            float const z = float(i) * 4.F;
+            place({0, -1.6F, z}, {4, .2F, 4});
+            place({-2.1F, 0, z}, {.2F, 3, 4});
+            place({2.1F, 0, z}, {.2F, 3, 4});
+            place({i % 2U ? -1.25F : 1.25F, 0, z + 1}, {1.5F, 3, .25F});
+        }
+    } else if (overlap) {
+        // Orthographic layers leave screen coverage invariant with depth.
+        world.camera.projection_kind = CameraProjection::Orthographic;
+        world.camera.far_distance_m = float(count) + 4.F;
+        for (unsigned i = 0; i < count; ++i)
+            place({0, 0, float(i)}, {1, 1, .1F});
+    } else if (name == "geo-mirrored") {
+        place({-.55F, 0, 0}, {.8F, 1.2F, .5F});
+        place({.55F, 0, 0}, {-.8F, 1.2F, .5F});
+    } else {
+        place({}, {1, 1, 1});
+    }
+    return world;
+}
+} // namespace tajs::scene

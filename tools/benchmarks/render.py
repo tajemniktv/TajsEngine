@@ -33,6 +33,10 @@ CONTROLS = {
     "cornell": None, "material": None, "energy": None, "penumbra": None,
     "studio": None, "courtyard": None, "indoor": None, "outdoor": None, "dynamic": "indoor", "streaming": "outdoor",
 }
+GEOMETRY = ("geo-cube", "geo-sphere", "geo-grid", "geo-corridor", "geo-overlap", "geo-mirrored")
+for geometry in GEOMETRY:
+    CONTROLS[geometry + "-z"] = None
+    CONTROLS[geometry] = geometry + "-z"
 REFERENCE = {"cornell": (128, 128), "material": (160, 80), "penumbra": (160, 80), "energy": (160, 90)}
 CHANGING = {"dynamic", "streaming", "shadow-moving"}
 SHADER_TRIALS = {
@@ -57,6 +61,7 @@ def sources(exe):
         return subprocess.check_output(["git", *args], cwd=ROOT, text=True).strip()
 
     paths = ["tests/support/benchmark_scenes.h", "tests/support/lighting_route.h", "tests/support/render_fixture.h"]
+    paths += ["engine/scene/geometry_fixture.h", "engine/scene/geometry_fixture.cpp"]
     paths += [f"tests/fixtures/rendering/reference/{name.title()}.pbrt" for name in REFERENCE if name != "energy"]
     inputs = ROOT / "tests/fixtures/rendering/Content"
     paths.extend(p.relative_to(ROOT).as_posix() for p in sorted(inputs.rglob("*")) if p.is_file())
@@ -208,6 +213,8 @@ def measure(args, output, config, assets):
     name = config["fixture"]
     size = [config["width"], config["height"]]
     result = {"size": size, "control": CONTROLS[name], "runs": args.runs, "raw": [], "images": {}, "replay": []}
+    if name.startswith("geo-"):
+        result["channels"] = ["depth"] * 3 if name.endswith("-z") else ["row_plus_one", "primitive", "front_face"]
     runs, setup = [], []
     expected = None
     for i in range(args.runs + int(name != "clear")):
@@ -441,6 +448,7 @@ def main():
         eligible = {"unlit", "pbr", "directional", "geometry", "geometry-depth", "geometry-split-depth",
                     "geometry-degenerate-depth", "coverage", "textured", "layered", "shadow-static", "shadow-moving",
                     "indoor", "outdoor", "dynamic", "streaming", "direct-1080", "direct-split"}
+        eligible.update(name for name in CONTROLS if name.startswith("geo-"))
         if not args.fixture or not set(args.fixture) <= eligible or args.profile_shaders or args.qualify_direct:
             parser.error("Geometry trials require explicit raster fixtures without qualification or profiling overrides.")
     if args.profile_shaders:

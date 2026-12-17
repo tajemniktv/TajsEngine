@@ -120,7 +120,9 @@ Request load(bool present) {
     require(request.width && request.height && request.width <= 8192 && request.height <= 8192 && request.warmup <= 10000 &&
                 request.frames && request.frames <= 10000,
             "Invalid benchmark dimensions or frame counts.");
-    require((request.name == "clear" && present) || std::ranges::find(names, request.name) != names.end(), "Unknown renderer benchmark.");
+    require((request.name == "clear" && present) || std::ranges::find(names, request.name) != names.end() ||
+                !geometry_name(request.name).empty(),
+            "Unknown renderer benchmark.");
     require(request.geometry == "fixture" || ((request.geometry == "source" || request.geometry == "gpu") && request.name != "clear"),
             "Unsupported geometry policy.");
     return request;

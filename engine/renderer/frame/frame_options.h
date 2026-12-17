@@ -166,6 +166,8 @@ struct FrameOptions {
     scene::OpaqueShading     opaque_shading = scene::OpaqueShading::VisibilityBuffer;
     // Explicit readback of auxiliary guides after drawing another output.
     bool capture_guides = false;
+    // A native depth benchmark can omit the otherwise readable triangle IDs.
+    bool depth_only = false;
     // A native readback can consume the compacted list even when the
     // renderer needs only the camera depth and winning triangle IDs.
     bool                                 capture_occlusion_counts = false;
@@ -223,6 +225,9 @@ struct FrameOptions {
     // request and its resolved products participate in execution and history.
     std::optional<scene::RenderSettings> intent{};
 
+    [[nodiscard]] constexpr bool isolated_depth(bool has_nontriangles) const {
+        return depth_only && output == Output::Depth && !capture_guides && visibility_buffer() && !has_nontriangles;
+    }
     [[nodiscard]] constexpr bool software_primary() const { return primary_visibility == scene::PrimaryVisibility::SoftwareRay; }
     [[nodiscard]] constexpr bool visibility_buffer() const {
         return !software_primary() && opaque_shading == scene::OpaqueShading::VisibilityBuffer;
@@ -256,6 +261,25 @@ struct FrameOptions {
         return output == Output::Lighting && !path_transport && (has_reflections() || specular_view());
     }
 };
+
+[[nodiscard]] inline FrameOptions geometry_fixture_options(Output output) {
+    FrameOptions frame;
+    frame.output = output;
+    frame.depth_only = output == Output::Depth;
+    frame.technique = Technique::Off;
+    frame.ambient_occlusion = false;
+    frame.gpu_shadow_culling = false;
+    frame.specular_indirect = scene::SpecularIndirect::Off;
+    frame.diffuse_indirect = scene::DiffuseIndirect::Off;
+    frame.surface_emission = false;
+    frame.direct_diffuse = false;
+    frame.direct_specular = false;
+    frame.environment_lighting = false;
+    frame.visible_background = false;
+    frame.transmission = false;
+    frame.participating_media = false;
+    return frame;
+}
 
 // The allocation diagnostic borrows the otherwise unused diffuse-source
 // target. Screen-space diffuse owns the target when that provider is active.

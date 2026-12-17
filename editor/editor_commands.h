@@ -68,6 +68,7 @@ enum class Action : unsigned {
     PlayScene,
     PlaySceneWalking,
     ToggleSimulation,
+    GeometryLab,
 };
 
 enum class ShortcutScope { Workspace, Outliner, Viewport, Graph, Content };

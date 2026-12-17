@@ -2393,7 +2393,7 @@ void Workspace::show_open_menu() {
     items.insert(items.end(), {entry(Action::SaveAs), entry(Action::Undo), entry(Action::Redo), entry(Action::AddMenu, L"Add entity\u2026"),
                                entry(Action::ProjectSettings), entry(Action::NewSceneViewport),
                                entry(Action::ToggleSimulation, s.simulating ? L"Stop simulation" : L"Simulate"), entry(Action::PlayScene),
-                               entry(Action::PlaySceneWalking), entry(Action::UiGallery)});
+                               entry(Action::PlaySceneWalking), entry(Action::GeometryLab), entry(Action::UiGallery)});
     if (!s.detached_document || s.active_document(scene::DocumentKind::Scene)) {
         std::vector<State::MenuItem> panels;
         for (unsigned index = 0; index < pane_names.size(); ++index) {

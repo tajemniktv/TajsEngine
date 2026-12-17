@@ -979,8 +979,13 @@ void Renderer::prepare(Camera const& camera, FrameOptions const& requested) {
     }
 }
 
+static bool identity_only(FrameOptions const& frame, bool has_nontriangles) {
+    return frame.output == Output::SurfaceId && !frame.capture_guides && frame.visibility_buffer() && !has_nontriangles;
+}
+
 FrameAvailability Renderer::availability(Camera const& camera, FrameOptions const& requested) const {
-    bool const atlas = requested.opaque_shading == scene::OpaqueShading::VisibilityBuffer && requested.output != Output::ShadowMap &&
+    bool const atlas = !requested.isolated_depth(scene_.has_nontriangles()) && !identity_only(requested, scene_.has_nontriangles()) &&
+                       requested.opaque_shading == scene::OpaqueShading::VisibilityBuffer && requested.output != Output::ShadowMap &&
                        requested.output != Output::PathReference;
     auto const ray_scene = !scene_.ray_ready()         ? RaySceneStatus::Unavailable
                            : scene_.has_ray_geometry() ? RaySceneStatus::Populated
@@ -1448,9 +1453,10 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
     }
     auto& visibility_upload = mesh_selection_.status.paging.visibility;
     visibility_upload = {};
-    if (plan.executes(Stage::DepthPrepass) && options.visibility_buffer()) {
+    if (plan.executes(Stage::DepthPrepass) && options.visibility_buffer() && !options.depth_only) {
         targets_.prepare_visibility();
-        scene_.prepare_visibility(list, visibility_upload, plan.integrates_paths());
+        if (!identity_only(options, scene_.has_nontriangles()))
+            scene_.prepare_visibility(list, visibility_upload, plan.integrates_paths());
     }
     surface_instances_address_ = plan.has_camera_depth() ? scene_.surface_instances(graphics_.command_slot()) : 0;
     auto& slot = frame_slots_[graphics_.command_slot()];
@@ -1989,7 +1995,7 @@ void Renderer::draw_camera_depth(ID3D12GraphicsCommandList& list, FramePlan cons
     viewport(list, targets_.width_, targets_.height_);
     auto const depth = dsvs_.cpu(1U);
     auto const visibility = rtvs_.cpu(visibility_buffer_rtv);
-    bool const identity = plan.effective.visibility_buffer();
+    bool const identity = plan.effective.visibility_buffer() && !plan.effective.depth_only;
     if (identity) {
         Device::transition(list, *targets_.visibility_buffer_.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
                            D3D12_RESOURCE_STATE_RENDER_TARGET);
@@ -2001,7 +2007,7 @@ void Renderer::draw_camera_depth(ID3D12GraphicsCommandList& list, FramePlan cons
         list.ClearDepthStencilView(depth, D3D12_CLEAR_FLAG_DEPTH, 1.0F, 0U, 0U, nullptr);
     list.SetGraphicsRootShaderResourceView(surface_instances_root, surface_instances_address_);
     list.SetPipelineState(identity ? pipelines_.visibility_identity_pipeline_.Get() : pipelines_.visibility_depth_pipeline_.Get());
-    if (identity) {
+    if (plan.effective.visibility_buffer()) {
         // The visibility atlas encodes triangle identities only. Point and line
         // camera coverage is rasterized into the resolved products afterward.
         // Direct draws and whole-mesh indirect draws start at primitive zero.
@@ -2648,7 +2654,7 @@ DepthPredictionCounts Renderer::capture_depth_prediction() {
 
 Renderer::VisibilityReadback Renderer::capture_visibility() {
     require_frame_products();
-    if (!last_plan_.effective.visibility_buffer() || !last_plan_.executes(Stage::DepthPrepass)) {
+    if (last_plan_.effective.depth_only || !last_plan_.effective.visibility_buffer() || !last_plan_.executes(Stage::DepthPrepass)) {
         throw std::logic_error("The current frame has no visibility buffer.");
     }
     return {graphics_.read_texture_2d(*targets_.view_depth_.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE),
@@ -2665,7 +2671,7 @@ SurfaceIdImage Renderer::capture_surface_ids() {
     if (!includes(last_plan_.pass(Stage::Surface).writes, FrameProduct::SurfaceId) && !last_plan_.executes(Stage::ViewLayers)) {
         // Triangle visibility already stores the original source row. Only a
         // readback client needs the conversion to entity IDs on this path.
-        if (!last_plan_.effective.visibility_buffer() || !last_plan_.executes(Stage::DepthPrepass))
+        if (last_plan_.effective.depth_only || !last_plan_.effective.visibility_buffer() || !last_plan_.executes(Stage::DepthPrepass))
             throw std::logic_error("The current frame has no surface IDs.");
         // A queued draw may still be in flight. Its readback orders completion
         // before we validate the publication used for the row-to-ID mapping.
@@ -2706,6 +2712,36 @@ SurfaceIdImage Renderer::capture_surface_ids() {
 platform::LinearImage Renderer::capture_linear(Output const output) {
     require_frame_products();
     constexpr auto sampled = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+    if (output == Output::Depth || output == Output::SurfaceId) {
+        bool const depth = output == Output::Depth;
+        if (!last_plan_.has_camera_depth() || (!depth && (!last_plan_.effective.visibility_buffer() || last_plan_.effective.depth_only ||
+                                                          last_plan_.availability.has_nontriangles)))
+            throw std::logic_error("The current frame has no requested triangle coverage.");
+        auto const bytes = depth ? graphics_.read_texture_2d(*targets_.view_depth_.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE)
+                                 : graphics_.read_texture_2d(*targets_.visibility_buffer_.Get(), sampled);
+        auto const count = static_cast<std::size_t>(targets_.width_) * targets_.height_;
+        if (bytes.size() != count * (depth ? 4U : 8U))
+            throw std::runtime_error("Unexpected geometry readback size.");
+        platform::LinearImage image{targets_.width_, targets_.height_, std::vector<float>(count * 4U, 1.F)};
+        for (std::size_t i = 0; i < count; ++i) {
+            auto* rgb = image.pixels.data() + i * 4U;
+            if (depth) {
+                std::memcpy(rgb, bytes.data() + i * 4U, 4U);
+                rgb[1] = rgb[2] = rgb[0];
+            } else {
+                // Raw triangle visibility in RGB. Entity picking uses capture_surface_ids.
+                std::array<unsigned, 2> id{};
+                std::memcpy(id.data(), bytes.data() + i * 8U, 8U);
+                auto const primitive = id[1] & 0x7fffffffU;
+                if (id[0] > (1U << 24U) || primitive > (1U << 24U))
+                    throw std::overflow_error("Use raw visibility readback for IDs outside exact float range.");
+                rgb[0] = static_cast<float>(id[0]);
+                rgb[1] = static_cast<float>(primitive);
+                rgb[2] = static_cast<float>(id[1] >> 31U);
+            }
+        }
+        return image;
+    }
     if (output == Output::Lighting && last_plan_.executes(Stage::Upscaling))
         return graphics::read_hdr_texture(graphics_, *fsr_.output(), sampled);
     if (output == Output::Normals) {
