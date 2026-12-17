@@ -919,7 +919,7 @@ void gpu_rows(Readouts& rows, DiagnosticsView const& state) {
     if (detail.pending_sources)
         row(rows, L"Geometry cooking", std::format(L"{} pending · using source meshes", detail.pending_sources));
     if (detail.pages) {
-        row(rows, L"Mesh pages",
+        row(rows, detail.fully_resident ? L"Mesh pages (all resident)" : L"Mesh pages",
             std::format(L"{} / {} resident · {} uploaded · {} retained", detail.resident, detail.requested, detail.uploads,
                         detail.retained));
         row(rows, L"Page memory",

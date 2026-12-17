@@ -45,13 +45,13 @@ bool MeshLodWindow::covers(scene::Camera const& next, unsigned w, unsigned h, Fr
     return gpu_geometry == options.gpu_geometry && (!gpu_geometry || mapped_shadows == maps_shadows(options.technique)) && width == w &&
            height == h && needs_mesh_lods(options) && options.static_mesh_lod_error_pixels == error_pixels &&
            options.mesh_page_budget_kib == budget_kib && uses_mesh_clusters(options) == clusters &&
-           (resident_instances ||
+           (view_independent ||
             (camera.position.x == next.position.x && camera.position.y == next.position.y && camera.position.z == next.position.z)) &&
            camera.near_distance_m == next.near_distance_m && camera.far_distance_m == next.far_distance_m &&
            camera.projection_kind == next.projection_kind && camera.vertical_fov_degrees == next.vertical_fov_degrees &&
            camera.aspect_ratio == next.aspect_ratio && camera.orthographic_width_m == next.orthographic_width_m &&
            camera.orthographic_height_m == next.orthographic_height_m && camera.reflected_y == next.reflected_y &&
-           (resident_instances ||
+           (view_independent ||
             std::abs(camera.yaw - next.yaw) + std::abs(camera.pitch - next.pitch) + std::abs(camera.roll - next.roll) <= turn_radians);
 }
 
@@ -263,7 +263,7 @@ MeshLodSelection MeshLodCache::select(scene::RenderWorldSnapshot const& world, s
         status.source_triangles += section.mesh->indices.size() / 3;
         auto& entry = entries_[section.mesh.get()];
         entry.seen = true;
-        if (!entry.generated && options.static_mesh_lod_error_pixels > 0) {
+        if (!entry.generated && !status.paging.fully_resident && options.static_mesh_lod_error_pixels > 0) {
             entry.lods = assets::build_static_mesh_lods(section.mesh);
             entry.generated = true;
         } else if (entry.lods.levels.empty()) {
@@ -275,7 +275,7 @@ MeshLodSelection MeshLodCache::select(scene::RenderWorldSnapshot const& world, s
         choice.id = section.id;
         choice.primitive = section.primitive;
         choice.source_caster = fixed_casters && section.casts_shadows && levels.size() > 1;
-        if (levels.size() > 1 && options.static_mesh_lod_error_pixels > 0) {
+        if (levels.size() > 1 && !status.paging.fully_resident && options.static_mesh_lod_error_pixels > 0) {
             proxy.transform = section.transform;
             proxy.bounds = turn_bounds(section.bounds, camera, turn_radians);
             double const scale = mesh_projected_error(proxy, camera, width, height, 1.F, turn_radians);

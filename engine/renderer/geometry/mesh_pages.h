@@ -58,6 +58,7 @@ struct VisibilityUpload {
 struct MeshPageStatus {
     VisibilityUpload           visibility{};
     std::size_t                pending_sources = 0;
+    bool                       fully_resident = false;
     std::size_t                pages = 0;
     std::size_t                requested = 0;
     std::size_t                resident = 0;

@@ -64,7 +64,7 @@ struct MeshLodWindow {
     bool                   clusters;
     bool                   gpu_geometry = false;
     bool                   mapped_shadows = false;
-    bool                   resident_instances = false;
+    bool                   view_independent = false;
 
     bool covers(scene::Camera const& next, unsigned w, unsigned h, FrameOptions const& options) const;
 };

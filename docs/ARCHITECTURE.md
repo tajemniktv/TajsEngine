@@ -1137,6 +1137,11 @@ would rebuild the entire placement table a second time.
 At admission, visible placements exceeding the pixel target take priority
 over speculative turn requests. Each page uses the maximum current error
 across placements separately from the expanded window used for prefetch.
+When all complete subtrees fit the detail budget, row limit, rounded backing
+limit and device admission, the renderer can retain the complete forest.
+Small meshes stay exact in that case. Camera translation and rotation then
+change GPU selection without CPU republication. A change to the lens,
+extent, budget, scene or shadow policy still rechecks the publication.
 A funded page contains its alternative levels in one immutable allocation.
 The GPU compares projected error against the camera for each instance and
 draws a group only when its parent needs refinement and the group does not.

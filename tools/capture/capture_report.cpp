@@ -362,10 +362,10 @@ void write_frame(std::ostream& out, const FrameReport& report) {
                            lod.cluster_instances,
                            std::isfinite(lod.maximum_error_pixels) ? std::format("{}", lod.maximum_error_pixels) : "null");
         out << std::format(
-            "\"detail_pages\": {{\"pending_sources\": {}, \"pages\": {}, \"requested\": {}, \"resident\": {}, \"over_budget\": {}, "
+            "\"detail_pages\": {{\"fully_resident\": {}, \"pending_sources\": {}, \"pages\": {}, \"requested\": {}, \"resident\": {}, \"over_budget\": {}, "
             "\"resident_bytes\": {}, \"fallback_index_bytes\": {}, \"loads\": {}}}, ",
-            pages.pending_sources, pages.pages, pages.requested, pages.resident, pages.over_budget, pages.resident_bytes,
-            pages.fallback_bytes, pages.loads);
+            pages.fully_resident, pages.pending_sources, pages.pages, pages.requested, pages.resident, pages.over_budget,
+            pages.resident_bytes, pages.fallback_bytes, pages.loads);
         out << std::format("\"displacement\": {{\"requested_sections\": {}, \"displaced_sections\": {}, \"source_triangles\": {}, "
                            "\"displaced_triangles\": {}, \"derived_bytes\": {}}}",
                            displacement.requested_sections, displacement.displaced_sections, displacement.source_triangles,

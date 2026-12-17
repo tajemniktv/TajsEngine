@@ -850,7 +850,9 @@ void Renderer::prepare(Camera const& camera, FrameOptions const& requested) {
                                          uses_mesh_clusters(detail),
                                          detail.gpu_geometry,
                                          maps_shadows(detail.technique),
-                                         mesh_selection_.status.resident_instances};
+                                         mesh_selection_.status.resident_instances || mesh_selection_.status.paging.fully_resident};
+        } else if (mesh_window_) {
+            mesh_window_->view_independent = mesh_selection_.status.resident_instances || mesh_selection_.status.paging.fully_resident;
         }
         if (selection.status.chunks == 0 && !needs_mesh_lods(detail)) {
             lod_source_.reset();

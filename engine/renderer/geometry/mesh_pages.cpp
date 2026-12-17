@@ -580,6 +580,45 @@ void MeshPageCache::select(scene::RenderWorldSnapshot const& world, scene::Camer
             }
         }
     }
+    // A complete forest eliminates camera-dependent CPU admission. Only
+    // expand demand if both the detail payload and rounded resource cost
+    // fit, including one pinned allocation per source. Never displace a
+    // visible request to preload an offscreen group.
+    bool complete =
+        resources && options.gpu_geometry && uses_mesh_clusters(options) && turn_radians > 0 && !stats.pending_sources && stats.pages > 0;
+    if (complete) {
+        constexpr std::size_t alignment = D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT;
+        auto                  rounded = [](std::size_t bytes) { return (bytes + alignment - 1) & ~(alignment - 1); };
+        std::size_t           all = 0, backing = 0, growth = 0, rows = 0;
+        for (auto const* entry : order) {
+            std::size_t pinned_bytes = 0;
+            rows += entry->instances * entry->hierarchy.pages.size();
+            for (std::size_t i = 0; i < entry->hierarchy.pages.size(); ++i) {
+                auto const& page = entry->hierarchy.pages[i];
+                pinned_bytes += page.bytes(page.fallback_level());
+                if (page.fallback_level()) {
+                    auto const bytes = page.bytes(0);
+                    all += bytes;
+                    backing += rounded(bytes);
+                    if (!entry->published || entry->resident[i])
+                        growth += rounded(bytes);
+                }
+            }
+            backing += rounded(pinned_bytes);
+            if (!entry->published)
+                growth += rounded(pinned_bytes);
+        }
+        auto& device = resources->device();
+        complete = all <= budget && rows <= row_limit && backing <= backing_limit &&
+                   (!growth || graphics::plan_admission(device.video_memory_budget(), device.optional_growth_limit(), {growth}).growth);
+        if (complete) {
+            requests.clear();
+            for (auto* entry : order)
+                for (std::size_t i = 0; i < entry->hierarchy.pages.size(); ++i)
+                    if (entry->hierarchy.pages[i].fallback_level())
+                        requests.push_back({entry, i, 0, 0., true});
+        }
+    }
     std::stable_sort(requests.begin(), requests.end(),
                      [](auto const& a, auto const& b) { return a.current != b.current ? a.current : a.priority > b.priority; });
     stats.requested = requests.size();
@@ -632,6 +671,7 @@ void MeshPageCache::select(scene::RenderWorldSnapshot const& world, scene::Camer
         stats.degraded += level != request.desired;
         ++stats.resident;
     }
+    stats.fully_resident = complete && stats.resident == stats.pages && stats.fallback == MeshPageFallback::None;
     for (auto* entry : order) {
         entry->level = 0;
         if (resources) {
