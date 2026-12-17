@@ -2450,15 +2450,15 @@ void Workspace::show_view_picker() {
     for (auto value : renderer::viewport_outputs) {
         auto const  index = static_cast<int>(value);
         auto const& info = view_catalog::hint(value);
-        auto const  attribute = std::ranges::find(renderer::attribute_outputs, value);
-        bool const  shifted = attribute != renderer::attribute_outputs.end();
+        auto const  attribute = std::ranges::find(renderer::geometry_shortcuts, value);
+        bool const  shifted = attribute != renderer::geometry_shortcuts.end();
         items.push_back({.id = State::key("output", index),
                          .label = (s.frame.output == value ? L"✓ " : L"") + std::wstring(renderer::outputs[index].name),
                          .choose = [&s, index] { s.send({.action = Action::SetOutput, .index = index}); },
                          .enabled = true,
                          .keywords = info.keywords,
                          .tooltip = info.legend,
-                         .shortcut = shifted          ? 1U + static_cast<unsigned>(attribute - renderer::attribute_outputs.begin())
+                         .shortcut = shifted          ? 1U + static_cast<unsigned>(attribute - renderer::geometry_shortcuts.begin())
                                      : shortcut <= 9U ? shortcut
                                                       : 0U,
                          .shortcut_shift = shifted});

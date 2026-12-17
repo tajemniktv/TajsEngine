@@ -80,6 +80,8 @@ std::string_view fallback_id(FrameFallback fallback) {
             return "ray_scene_unavailable";
         case FrameFallback::RayBuildPending:
             return "ray_build_pending";
+        case FrameFallback::TriangleVisibilityRequired:
+            return "triangle_visibility_required";
         case FrameFallback::AttributeRasterPrimary:
             return "attribute_raster_primary";
         case FrameFallback::NonTriangleRasterPrimary:

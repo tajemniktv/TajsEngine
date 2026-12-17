@@ -1143,6 +1143,108 @@ void check_chart(renderer::Renderer& view, renderer::Output output, scene::Camer
         }
 }
 
+TEST(RendererVisibilityPipelineGpu, VisibilityDebugViews) {
+    using namespace renderer;
+    graphics::Device   device(test::validation());
+    Renderer           view(device, test::shader_assets());
+    constexpr unsigned w = 320, h = 180;
+    view.resize(w, h);
+    auto world = scene::geometry_fixture("geo-mirrored");
+    world.sections[0].id = 101;
+    world.sections[1].id = 202;
+    for (auto output : {Output::VisibilityRow, Output::PrimitiveId, Output::FaceOrientation}) {
+        SCOPED_TRACE(static_cast<int>(output));
+        auto frame = geometry_fixture_options(output);
+        view.set_capture_world(world, {&frame, 1});
+        view.draw(world.camera, frame);
+        ASSERT_TRUE(view.frame_plan().available());
+        ASSERT_FALSE(view.frame_plan().executes(Stage::Surface));
+        auto const display = view.capture();
+        auto const hit = view.capture_linear(output);
+        auto const stable = view.capture_linear(Output::SurfaceId);
+        ASSERT_EQ(display.size(), w * h * 4U);
+        ASSERT_EQ(hit.pixels.size(), display.size());
+        ASSERT_EQ(stable.pixels.size(), display.size());
+        std::array<unsigned, 3>                 counts{};
+        std::array<std::array<unsigned, 12>, 2> colors{};
+        for (unsigned i = 0; i < w * h; ++i) {
+            unsigned const row = static_cast<unsigned>(hit.pixels[i * 4]);
+            ASSERT_LE(row, 2U);
+            ++counts[row];
+            auto const*    rgb = display.data() + i * 4;
+            unsigned const color = rgb[0] | (unsigned(rgb[1]) << 8) | (unsigned(rgb[2]) << 16);
+            if (!row) {
+                ASSERT_EQ(color, 0U);
+                continue;
+            }
+            ASSERT_NE(color, 0U);
+            ASSERT_EQ(stable.pixels[i * 4], float(row * 101));
+            ASSERT_EQ(hit.pixels[i * 4 + 2], float(row - 1));
+            if (output == Output::FaceOrientation) {
+                ASSERT_EQ(rgb[0], row == 2 ? 0 : 255);
+                ASSERT_NEAR(rgb[1], row == 2 ? 255 : 128, 1);
+                ASSERT_EQ(rgb[2], 0);
+                continue;
+            }
+            unsigned const index = output == Output::VisibilityRow ? 0 : static_cast<unsigned>(hit.pixels[i * 4 + 1]);
+            ASSERT_LT(index, 12U);
+            auto& previous = colors[row - 1][index];
+            if (previous)
+                ASSERT_EQ(color, previous);
+            previous = color;
+        }
+        for (auto count : counts)
+            EXPECT_GT(count, 0U);
+        if (output != Output::FaceOrientation) {
+            std::vector<unsigned> seen;
+            for (auto const& row : colors)
+                for (auto color : row)
+                    if (color)
+                        seen.push_back(color);
+            std::ranges::sort(seen);
+            EXPECT_EQ(std::adjacent_find(seen.begin(), seen.end()), seen.end());
+            if (output == Output::PrimitiveId)
+                EXPECT_GT(seen.size(), 2U);
+        }
+    }
+}
+
+TEST(RendererVisibilityPipelineGpu, VisibilityRowsShareEntity) {
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    Renderer         view(device, test::shader_assets());
+    view.resize(512, 256);
+    auto world = scene::geometry_fixture("geo-relief");
+    world.camera.projection_kind = scene::CameraProjection::Orthographic;
+    world.camera.orthographic_width_m = 16;
+    world.camera.orthographic_height_m = 8;
+    auto frame = geometry_fixture_options(Output::VisibilityRow);
+    frame.gpu_geometry = frame.mesh_cluster_culling = frame.gpu_frustum_culling = true;
+    frame.mesh_page_budget_kib = 32768;
+    frame.static_mesh_lod_error_pixels = .00001F;
+    view.set_capture_world(world, {&frame, 1});
+    view.draw(world.camera, frame);
+    ASSERT_TRUE(view.frame_plan().effective.gpu_geometry);
+    ASSERT_FALSE(view.frame_plan().executes(Stage::Materials) || view.frame_plan().executes(Stage::Lighting) ||
+                 view.frame_plan().executes(Stage::Surface));
+    auto const& pages = view.mesh_lods().paging;
+    ASSERT_GT(pages.resident, 1U);
+    EXPECT_EQ(pages.visibility.payload_bytes, 0U);
+    EXPECT_EQ(pages.visibility.header_bytes, 0U);
+    auto const raw = view.capture_linear(Output::VisibilityRow);
+    auto const stable = view.capture_linear(Output::SurfaceId);
+    ASSERT_EQ(raw.pixels.size(), stable.pixels.size());
+    std::vector<bool> seen(pages.page_rows);
+    for (std::size_t i = 0; i < raw.pixels.size(); i += 4) {
+        auto const row = static_cast<unsigned>(raw.pixels[i]);
+        ASSERT_GT(row, 0U);
+        ASSERT_LE(row, seen.size());
+        seen[row - 1] = true;
+        ASSERT_EQ(stable.pixels[i], 1.F);
+    }
+    EXPECT_EQ(std::ranges::count(seen, true), pages.resident);
+}
+
 TEST(RendererVisibilityPipelineGpu, MovingChartSeam) {
     using namespace renderer;
     graphics::Device     device(test::validation());

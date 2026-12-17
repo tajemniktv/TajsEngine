@@ -386,6 +386,15 @@ void describe_output(FramePlan& plan) {
             plan.output_product = Product::MotionVectors;
             plan.output_producer = plan.primary;
             break;
+        case Output::VisibilityRow:
+        case Output::PrimitiveId:
+        case Output::FaceOrientation:
+            plan.output_product = Product::PrimitiveVisibility;
+            plan.output_producer =
+                plan.effective.visibility_buffer() && !plan.availability.has_nontriangles
+                    ? unchanged(Provider::VisibilityBufferSurfaces)
+                    : ProviderChoice{Provider::VisibilityBufferSurfaces, Provider::Unavailable, FrameFallback::TriangleVisibilityRequired};
+            break;
         case Output::SurfaceId:
             plan.output_product = Product::SurfaceId;
             plan.output_producer = plan.primary;
@@ -1427,6 +1436,8 @@ std::wstring_view fallback_label(FrameFallback const fallback_reason) {
     switch (fallback_reason) {
         case FrameFallback::None:
             return {};
+        case FrameFallback::TriangleVisibilityRequired:
+            return L"Requires triangle-only raster visibility buffer";
         case FrameFallback::AttributeRasterPrimary:
             return L"Vertex attribute inspection uses raster interpolation";
         case FrameFallback::NonTriangleRasterPrimary:

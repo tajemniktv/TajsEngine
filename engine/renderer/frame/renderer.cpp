@@ -982,7 +982,8 @@ void Renderer::prepare(Camera const& camera, FrameOptions const& requested) {
 }
 
 static bool identity_only(FrameOptions const& frame, bool has_nontriangles) {
-    return frame.output == Output::SurfaceId && !frame.capture_guides && frame.visibility_buffer() && !has_nontriangles;
+    return (frame.output == Output::SurfaceId || visibility_output(frame.output)) && !frame.capture_guides && frame.visibility_buffer() &&
+           !has_nontriangles;
 }
 
 FrameAvailability Renderer::availability(Camera const& camera, FrameOptions const& requested) const {
@@ -1781,6 +1782,9 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
         if (!plan.available())
             return {};
         switch (plan.output_product) {
+            case FrameProduct::PrimitiveVisibility:
+                // The preview reads the uint2 identity directly at t135.
+                return {static_cast<unsigned>(Output::Depth), nullptr};
             case FrameProduct::UpscaledRadiance:
                 return {fsr_output_srv, fsr_.output()};
             case FrameProduct::DenoisedRadiance:
@@ -1884,7 +1888,8 @@ void Renderer::record_preview_overlay(Bounds const* selection, std::span<Overlay
 
     bind_view(list, constants.GetGPUVirtualAddress());
     viewport(list, targets_.display_width_, targets_.display_height_);
-    bool const depth = last_plan_.available() && last_plan_.effective.output == Output::Depth;
+    bool const depth =
+        last_plan_.available() && (last_plan_.effective.output == Output::Depth || visibility_output(last_plan_.effective.output));
     if (depth) {
         Device::transition(list, *targets_.view_depth_.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE, sampled_depth);
     }
@@ -2716,7 +2721,7 @@ SurfaceIdImage Renderer::capture_surface_ids() {
 platform::LinearImage Renderer::capture_linear(Output const output) {
     require_frame_products();
     constexpr auto sampled = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
-    if (output == Output::Depth || output == Output::SurfaceId) {
+    if (output == Output::Depth || output == Output::SurfaceId || visibility_output(output)) {
         bool const depth = output == Output::Depth;
         if (!last_plan_.has_camera_depth() || (!depth && (!last_plan_.effective.visibility_buffer() || last_plan_.effective.depth_only ||
                                                           last_plan_.availability.has_nontriangles)))
@@ -2747,7 +2752,9 @@ platform::LinearImage Renderer::capture_linear(Output const output) {
                     throw std::runtime_error("Visibility row outside current publication.");
                 if (id[0] && (!rows[id[0] - 1].mesh || primitive >= rows[id[0] - 1].mesh->indices.size() / 3))
                     throw std::runtime_error("Primitive outside published mesh.");
-                auto const entity = id[0] ? rows[id[0] - 1].id : 0;
+                // Numeric visibility views preserve the complete hit. Surface ID
+                // alone maps the publication row back to its stable entity.
+                auto const entity = visibility_output(output) ? id[0] : id[0] ? rows[id[0] - 1].id : 0;
                 if (entity > (1U << 24U) || primitive > (1U << 24U))
                     throw std::overflow_error("Use raw visibility readback for IDs outside exact float range.");
                 rgb[0] = static_cast<float>(entity);

@@ -833,7 +833,7 @@ TEST(EditorInputDesktop, GeometryViewShortcuts) {
                                   .level_state = std::make_shared<editor::SceneDocumentViewState>()}},
                                 1);
     for (bool shift : {false, true}) {
-        for (unsigned i = 0; i < (shift ? 3U : 9U); ++i) {
+        for (unsigned i = 0; i < (shift ? 6U : 9U); ++i) {
             commands.clear();
             workspace.show_view_picker();
             workspace.input({.type = ui::InputType::KeyDown, .key = '1' + i, .shift = shift});
@@ -841,7 +841,7 @@ TEST(EditorInputDesktop, GeometryViewShortcuts) {
             auto const* event = std::get_if<editor::Event>(&commands.front());
             ASSERT_NE(event, nullptr);
             EXPECT_EQ(event->action, editor::Action::SetOutput);
-            EXPECT_EQ(event->index, static_cast<int>(shift ? renderer::attribute_outputs[i] : renderer::viewport_outputs[i]));
+            EXPECT_EQ(event->index, static_cast<int>(shift ? renderer::geometry_shortcuts[i] : renderer::viewport_outputs[i]));
         }
     }
 }

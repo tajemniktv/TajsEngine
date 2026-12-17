@@ -12,6 +12,7 @@ cbuffer Preview : register(b1)
 };
 
 StructuredBuffer<uint2> exposure_state : register(t1);
+Texture2D<uint2> triangle_ids : register(t135);
 Texture2D<uint2> surface_ids : register(t124);
 
 struct PreviewVertexOutput
@@ -37,8 +38,23 @@ uint hash_id(uint value)
     return value ^(value >> 16u);
 }
 
+float4 identity_color(uint key)
+{
+    const uint color = hash_id(key);
+    return float4(0.18 + 0.82 * float3(color & 255u, (color >> 8u) & 255u, (color >> 16u) & 255u) / 255.0, 1);
+}
+
 float4 PreviewPixel(PreviewVertexOutput input) : SV_Target
 {
+    if (preview_mode >= 9u && preview_mode <= 11u)
+    {
+        const uint2 hit = triangle_ids.Load(int3(int2(input.position.xy), 0));
+        if (hit.x == 0u)
+            return float4(0, 0, 0, 1);
+        if (preview_mode == 11u)
+            return (hit.y & 0x80000000u) != 0u ? float4(0, 1, 0, 1) : float4(1, 0.5, 0, 1);
+        return identity_color(hit.x ^ (preview_mode == 10u ? hash_id(1u + (hit.y & 0x7fffffffu)) : 0u));
+    }
     if (preview_mode == 7u)
     {
         const uint2 id = surface_ids.Load(int3(int2(input.position.xy), 0));
@@ -46,9 +62,7 @@ float4 PreviewPixel(PreviewVertexOutput input) : SV_Target
         {
             return float4(0, 0, 0, 1);
         }
-        const uint color = hash_id(id.x ^ hash_id(id.y));
-        return float4(0.18 + 0.82 * float3(color & 255u,(color >> 8u) & 255u,
-                        (color >> 16u) & 255u) / 255.0, 1);
+        return identity_color(id.x ^ hash_id(id.y));
     }
     const float4 value = pass_input.SampleLevel(point_clamp, input.uv, 0);
     if (preview_mode == 8u)

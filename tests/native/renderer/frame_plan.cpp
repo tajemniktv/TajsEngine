@@ -58,6 +58,32 @@ TEST(RendererFramePlan, VertexAttributesUseRasterWithoutLighting) {
     }
 }
 
+TEST(RendererFramePlan, RawVisibilityViewsRequireTriangleIds) {
+    FrameAvailability world{};
+    world.has_instances = true;
+    for (auto output : {Output::VisibilityRow, Output::PrimitiveId, Output::FaceOrientation}) {
+        auto       frame = geometry_fixture_options(output);
+        auto const plan = make_frame_plan(frame, world);
+        ASSERT_TRUE(plan.available());
+        EXPECT_EQ(plan.pass(Stage::Preview).reads, Product::PrimitiveVisibility);
+        EXPECT_FALSE(plan.executes(Stage::Surface) || plan.executes(Stage::Lighting) || plan.executes(Stage::Materials));
+        verify_dependencies(plan);
+        auto check = [](FramePlan const& unavailable) {
+            EXPECT_FALSE(unavailable.available());
+            EXPECT_EQ(unavailable.output_producer.fallback, FrameFallback::TriangleVisibilityRequired);
+            EXPECT_FALSE(unavailable.executes(Stage::DepthPrepass));
+        };
+        auto mixed = world;
+        mixed.has_nontriangles = true;
+        check(make_frame_plan(frame, mixed));
+        frame.opaque_shading = tajs::scene::OpaqueShading::ForwardControl;
+        check(make_frame_plan(frame, world));
+        world.ray_scene = RaySceneStatus::Populated;
+        frame.primary_visibility = tajs::scene::PrimaryVisibility::SoftwareRay;
+        check(make_frame_plan(frame, world));
+    }
+}
+
 TEST(RendererFramePlan, GeometryFixtureIsolation) {
     FrameAvailability world{};
     world.has_instances = world.has_local_shadow_views = world.procedural_sky = true;

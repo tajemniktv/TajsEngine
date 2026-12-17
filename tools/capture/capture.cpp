@@ -123,7 +123,10 @@ std::vector<FrameOptions> capture_frames(const CaptureOptions& options, const sc
         }
         for (unsigned index = 0; index < outputs.size(); ++index) {
             const auto output = static_cast<Output>(index);
-            if (output == Output::PathReference || (options.output && *options.output != output)) {
+            // Raw triangle IDs require a triangle-only visibility buffer.
+            // Keep general captures valid for mixed and forward scenes.
+            if (output == Output::PathReference || (!options.output && visibility_output(output)) ||
+                (options.output && *options.output != output)) {
                 continue;
             }
             auto& frame = frames.emplace_back(base);

@@ -4963,8 +4963,8 @@ private:
         for (unsigned index = 0U; index < std::min(viewport_outputs.size(), std::size_t{9ULL}); ++index) {
             if (context_window().take_key('1' + index)) {
                 dispatch_intent(Event{.action = Action::SetOutput,
-                                      .index = static_cast<int>(index < attribute_outputs.size() && context_window().down(VK_SHIFT)
-                                                                    ? attribute_outputs[index]
+                                      .index = static_cast<int>(index < geometry_shortcuts.size() && context_window().down(VK_SHIFT)
+                                                                    ? geometry_shortcuts[index]
                                                                     : viewport_outputs[index]),
                                       .view = views_.active(context_host_)},
                                 context_host_);
