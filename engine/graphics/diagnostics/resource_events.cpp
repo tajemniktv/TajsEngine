@@ -4,6 +4,7 @@
 #include "engine/graphics/diagnostics/options.h"
 #include "engine/graphics/d3d12/device.h"
 
+#include "engine/graphics/memory/admission.h"
 #include <wrl/implements.h>
 #include <D3D12MemAlloc.h>
 
@@ -147,6 +148,8 @@ public:
     // including the last command slot referencing an evicted generation.
     std::vector<ComPtr<D3D12MA::Allocation>> tiles;
     bool                                     mapped = false;
+    unsigned                                 texture_tiles = 0;
+    std::vector<ComPtr<ID3D12Heap>>          texture_heaps;
 
     void retirement(bool acquire) {
         if (memory_ && size_ != unknown_size) {
@@ -314,6 +317,53 @@ void map_reserved_buffer(ID3D12CommandQueue& queue, ID3D12Resource& resource) no
         first = end;
     }
     owner->mapped = true;
+}
+
+// Every prefix owns a contiguous heap. Attach accounting to the heap and
+// retain it with the native texture through descriptor and queue retirement.
+ID3D12Heap* extend_texture_tiles(Device& device, ID3D12Resource& resource, unsigned previous, unsigned count, MemorySubsystem subsystem) {
+    auto&            native = device.native();
+    std::scoped_lock lock(admission_mutex(native));
+    auto             owner = resource_lifetime(resource);
+    // A discarded pending promotion can have mapped more than the current SRV.
+    // Never overwrite those mappings from an older generation.
+    if ((owner ? owner->texture_tiles : 0U) != previous || !device.optional_resources_enabled())
+        return nullptr;
+    auto const bytes = UINT64(count) * D3D12_TILED_RESOURCE_TILE_SIZE_IN_BYTES;
+    auto const choice = plan_admission(device.video_memory_budget(), device.optional_growth_limit(), {bytes});
+    if (!choice.growth) {
+        record_admission(native, choice.result, bytes, 0, true);
+        return nullptr;
+    }
+    D3D12_HEAP_DESC desc{};
+    desc.SizeInBytes = bytes;
+    desc.Properties.Type = D3D12_HEAP_TYPE_DEFAULT;
+    desc.Properties.CreationNodeMask = desc.Properties.VisibleNodeMask = 1;
+    desc.Flags = D3D12_HEAP_FLAG_ALLOW_ONLY_NON_RT_DS_TEXTURES;
+    ComPtr<ID3D12Heap> heap;
+    auto const         hr = native.CreateHeap(&desc, IID_PPV_ARGS(&heap));
+    if (hr == E_OUTOFMEMORY) {
+        record_admission(native, AdmissionResult::AllocationFailed, bytes, 0, true);
+        return nullptr;
+    }
+    check(hr, "Allocate mip tiles");
+    auto memory = device_memory(native);
+    if (!owner) {
+        owner = Make<Lifetime>(memory, subsystem, 0);
+        if (!owner)
+            throw std::bad_alloc();
+        check(resource.SetPrivateDataInterface(resource_lifetime_guid, owner.Get()), "Attach texture mappings");
+        owner->attached();
+    }
+    auto ledger = Make<Lifetime>(memory, subsystem, bytes);
+    if (!ledger)
+        throw std::bad_alloc();
+    check(heap->SetPrivateDataInterface(resource_lifetime_guid, ledger.Get()), "Track texture heap");
+    ledger->attached();
+    owner->texture_heaps.push_back(heap);
+    owner->texture_tiles += count;
+    record_admission(native, choice.result, bytes, bytes, true);
+    return heap.Get();
 }
 
 HRESULT allocate_resource(ID3D12Device& device, D3D12_RESOURCE_DESC const& desc, D3D12_HEAP_TYPE heap, D3D12_RESOURCE_STATES state,

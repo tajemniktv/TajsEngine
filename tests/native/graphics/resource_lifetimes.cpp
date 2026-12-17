@@ -4,6 +4,7 @@
 #include "engine/graphics/diagnostics/resource_events.h"
 #include "engine/graphics/diagnostics/gpu_timestamps.h"
 #include "engine/graphics/memory/static_upload.h"
+#include "engine/graphics/memory/texture_upload.h"
 #include "engine/graphics/memory/admission.h"
 #include "engine/graphics/resources/resource.h"
 #include "tests/support/render_fixture.h"
@@ -566,6 +567,55 @@ TEST(GraphicsResourceLifetimesGpu, FreshCopiesBypassBusyDirectSlots) {
     device.wait_idle();
     EXPECT_EQ(replacement.size(), 1U);
     EXPECT_EQ(device.upload_staging_stats().copy_submissions, 1U);
+}
+
+TEST(GraphicsResourceLifetimesGpu, SparseTexturePrefix) {
+    using namespace tajs::graphics;
+    Device device(tajs::test::validation());
+    if (device.capabilities().tiled_resources < D3D12_TILED_RESOURCES_TIER_2)
+        GTEST_SKIP() << "Sparse suffix promotion requires tier 2";
+    auto upload = [&](unsigned start, unsigned end, SampledTexture const* tail) {
+        std::vector<tajs::core::TextureMip> levels;
+        std::vector<std::uint8_t>           bytes;
+        for (auto i = start; i < end; ++i) {
+            auto side = 512U >> i;
+            levels.push_back({side, side, 4U * side, side, bytes.size()});
+            bytes.resize(bytes.size() + side * side * 4, static_cast<std::uint8_t>(i + 1));
+        }
+        SampledTextureUpload request{.format = DXGI_FORMAT_R8G8B8A8_UNORM,
+                                     .mips = levels,
+                                     .bytes = bytes,
+                                     .virtual_width = 512,
+                                     .virtual_height = 512,
+                                     .virtual_levels = 10};
+        return tail ? promote_sampled_texture(device, request, *tail) : upload_sampled_textures(device, std::span(&request, 1U)).front();
+    };
+    auto coarse = upload(3, 10, nullptr);
+    auto middle = upload(2, 3, &coarse);
+    ASSERT_GT(middle.mapped_tiles, 0U);
+    EXPECT_EQ(middle.first_mip, 2U);
+    auto full = upload(0, 2, &middle);
+    ASSERT_EQ(full.resource.Get(), middle.resource.Get());
+    EXPECT_GT(full.mapped_tiles, middle.mapped_tiles);
+    EXPECT_EQ(full.first_mip, 0U);
+    auto  readback = create_buffer(device.native(), 5120, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST, L"Mip samples");
+    auto& list = device.begin();
+    Device::transition(list, *full.resource.Get(), SampledTexture::read_state, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    for (UINT i = 0; i < 10; ++i) {
+        D3D12_TEXTURE_COPY_LOCATION src{
+            .pResource = full.resource.Get(), .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, .SubresourceIndex = i};
+        D3D12_TEXTURE_COPY_LOCATION dst{.pResource = readback.Get(),
+                                        .Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+                                        .PlacedFootprint = {i * 512U, {DXGI_FORMAT_R8G8B8A8_UNORM, 1, 1, 1, 256}}};
+        D3D12_BOX                   box{0, 0, 0, 1, 1, 1};
+        list.CopyTextureRegion(&dst, 0, 0, 0, &src, &box);
+    }
+    device.submit(true);
+    void* data = nullptr;
+    ASSERT_TRUE(SUCCEEDED(readback->Map(0, nullptr, &data)));
+    for (unsigned i = 0; i < 10; ++i)
+        EXPECT_EQ(static_cast<std::uint8_t*>(data)[i * 512U], i + 1);
+    readback->Unmap(0, nullptr);
 }
 
 TEST(GraphicsResourceLifetimesGpu, ReservedGeometryPageRemap) {

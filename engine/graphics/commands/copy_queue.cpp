@@ -43,6 +43,22 @@ void CopyQueue::append_stats(UploadStagingStats& stats) const {
 
 bool CopyQueue::try_upload(Device& device, std::function<void(ID3D12Resource&)> const& fill,
                            std::span<ComPtr<ID3D12Resource> const> destinations, std::size_t bytes) {
+    return try_copy(device, fill, destinations, bytes, [&](ID3D12CommandQueue&, ID3D12GraphicsCommandList& list, ID3D12Resource& staging) {
+        std::uint64_t offset = 0;
+        for (auto const& destination : destinations) {
+            auto const length = destination->GetDesc().Width;
+            if (length > bytes - offset)
+                throw std::invalid_argument("Static copy exceeds its staging arena.");
+            list.CopyBufferRegion(destination.Get(), 0, &staging, offset, length);
+            offset += length;
+        }
+        if (offset != bytes)
+            throw std::invalid_argument("Static copy did not consume its staging arena.");
+    });
+}
+
+bool CopyQueue::try_copy(Device& device, std::function<void(ID3D12Resource&)> const& fill,
+                         std::span<ComPtr<ID3D12Resource> const> destinations, std::size_t bytes, Record const& record) {
     if (!state_)
         state_ = std::make_unique<State>(device);
     auto& queue = state_->queue;
@@ -62,18 +78,7 @@ bool CopyQueue::try_upload(Device& device, std::function<void(ID3D12Resource&)> 
                             .Get();
         fill(*staging);
         queue.retain_recording_owner(retained);
-        std::uint64_t offset = 0;
-        for (auto const& destination : destinations) {
-            auto const length = destination->GetDesc().Width;
-            if (length > bytes - offset)
-                throw std::invalid_argument("Static copy exceeds its staging arena.");
-            list->CopyBufferRegion(destination.Get(), 0, staging, offset, length);
-            offset += length;
-        }
-        if (offset != bytes)
-            throw std::invalid_argument("Static copy did not consume its staging arena.");
-        // Buffer promotion and decay allow the receiving queue to start
-        // from COMMON without cross-queue resource state transitions.
+        record(queue.native(), *list, *staging);
         queue.execute();
         queue.retire(false);
         device.enqueue_wait(queue.native_fence(), queue.last_submission());

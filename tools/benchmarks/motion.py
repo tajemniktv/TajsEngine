@@ -25,12 +25,20 @@ FIXTURES = {
 LAB = ROOT / "projects/Lab/Lab.tproject"
 GEOMETRY = {
     "hidden-alley": (LAB, "Content/HiddenAlley/ph_hidden_alley/ph_hidden_alley.tscene"),
+    "verdant-trail": (LAB, "Content/VerdantTrail/verdant_trail/verdant_trail.tscene"),
     "moon": (LAB, "Content/Moon/ph_moon/ph_moon.tscene"),
 }
 
 
 def geometry_pose(name, step):
     """Reproduce the short turn, sweep wider, translate, cut back and repeat."""
+    if name == "verdant-trail":
+        # A continuous loop from the imported camera. Revisit the same
+        # footprint after a lateral sweep to exercise mip eviction.
+        angle = math.tau * ((step % 120) / 120)
+        side = math.sin(angle)
+        return [.154 + .35 * side, .468, -1.905 + .55 * (1 - math.cos(angle)),
+                .294 + .61 * side, .094 + .11 * math.sin(2 * angle)]
     i = step % 256
     if name == "hidden-alley":
         x, y, z, yaw, pitch = -0.072, 1.3, -4.425, 0., 0.
@@ -319,6 +327,12 @@ def measure_route(args, directory, name, project, relative_scene):
         raise ValueError("Unexpected scene publication mode")
     summary["interactive_publication"] = report["interactive_publication"]
     summary["publication_ms"] = report["publication_ms"]
+    summary["local_memory"] = report["local_memory"]
+    summary["upload_staging"] = report["upload_staging"]
+    summary["material_mips"] = report["captures"][-1]["material_mips"]
+    summary["peak_material_payload_bytes"] = max(
+        frame["material_mips"]["resident_bytes"] + frame["material_mips"]["pending_bytes"]
+        for frame in report["captures"][args.warmups:])
     summary["geometry_cooking"] = cooking_metrics(report["captures"], args.warmups, report["pending_at_publication"])
     if args.instrumentation == "timing":
         for frame in report["captures"]:
@@ -413,6 +427,9 @@ def main():
                         mesh_page_budget_kib="32768", mesh_cluster_culling="false", gpu_shadow_culling="true",
                         directional_shadow_pages="true", paged_local_shadows="true", shadow_updates="custom",
                         shadow_update_budget="0")
+        if args.route == "verdant-trail":
+            defaults.update(static_mesh_lod_error_pixels="0.5", mesh_cluster_culling="true",
+                            gpu_frustum_culling="true", gpu_geometry="true", directional_shadow_pages="false")
         if args.geometry_pairs:
             defaults.update(mesh_cluster_culling="true", gpu_frustum_culling="true")
         defaults.update(args.setting or [])

@@ -750,6 +750,15 @@ compares GPU hierarchy selection with a CPU-selected indexed control.
 python tools/tajs.py benchmark motion --route hidden-alley --size 1920x1080 --frames 115 --warmups 20 --technique soft
 ```
 
+Verdant Trail follows a 120-frame camera loop. Compare identical loops with
+streaming off and on. Check local memory, mapped tiles, deferred mips and
+the endpoint image alongside frame times. The final image need not have
+converged when the transfer budget limits a promotion.
+
+```powershell
+python tools/tajs.py benchmark motion --route verdant-trail --size 1920x1080 --frames 120 --warmups 16 --technique hard --interactive-publication --setting mip_streaming_enabled true --setting material_mip_upload_kib 4096
+```
+
 Add `--interactive-publication` to exercise viewport resource admission and
 background geometry cooking. The default uses deterministic capture publication.
 Compare `publication_ms` separately from draw times. The `geometry_cooking`

@@ -146,14 +146,15 @@ void write_residency(std::ostream& out, FrameReport const& report) {
     }
     out << "]},\n";
     auto const& mips = report.material_mips;
-    out << std::format("         \"material_mips\": {{\"requested_kib\": {}, \"effective_kib\": {}, \"streamed\": {}, "
-                       "\"pinned\": {}, \"requests\": {}, \"shared\": {}, \"pending\": {}, \"deferred\": {}, \"stale\": {}, "
-                       "\"requested_mip\": {}, \"merged_mip\": {}, \"resident_mip\": {}, \"source_bytes\": {}, \"product_bytes\": {}, "
-                       "\"uploaded_bytes\": {}, \"copied_bytes\": {}, \"resident_bytes\": {}, \"pending_bytes\": {}}},\n",
-                       report.plan.requested.material_mip_upload_kib, report.plan.effective.material_mip_upload_kib, mips.streamed,
-                       mips.pinned, mips.requests, mips.shared, mips.pending, mips.deferred, mips.stale, mips.requested_mip,
-                       mips.merged_mip, mips.resident_mip, mips.source_bytes, mips.product_bytes, mips.uploaded_bytes, mips.copied_bytes,
-                       mips.resident_bytes, mips.pending_bytes);
+    out << std::format(
+        "         \"material_mips\": {{\"requested_kib\": {}, \"effective_kib\": {}, \"streamed\": {}, "
+        "\"pinned\": {}, \"requests\": {}, \"shared\": {}, \"pending\": {}, \"deferred\": {}, \"stale\": {}, "
+        "\"requested_mip\": {}, \"merged_mip\": {}, \"resident_mip\": {}, \"source_bytes\": {}, \"product_bytes\": {}, "
+        "\"uploaded_bytes\": {}, \"copied_bytes\": {}, \"mapped_tiles\": {}, \"reused_bytes\": {}, \"resident_bytes\": {}, \"pending_bytes\": {}}},\n",
+        report.plan.requested.material_mip_upload_kib, report.plan.effective.material_mip_upload_kib, mips.streamed, mips.pinned,
+        mips.requests, mips.shared, mips.pending, mips.deferred, mips.stale, mips.requested_mip, mips.merged_mip, mips.resident_mip,
+        mips.source_bytes, mips.product_bytes, mips.uploaded_bytes, mips.copied_bytes, mips.mapped_tiles, mips.reused_bytes,
+        mips.resident_bytes, mips.pending_bytes);
     auto const& atlas = report.ray_atlas_update;
     out << std::format("         \"ray_atlas_update\": {{\"action\": {}, \"reason\": {}, \"upload_bytes\": {}, \"gpu_copy_bytes\": {}, "
                        "\"capacity_bytes\": {}, \"overlap_bytes\": {}, \"retained_bytes\": {}, \"jobs\": {}}},\n",

@@ -132,6 +132,12 @@ class MotionBenchmarkTests(unittest.TestCase):
         self.assertEqual(measured["reuse"]["frames"], 1)
         self.assertEqual(measured["reuse"]["payload_bytes"], 0)
 
+    def test_verdant_streaming_loop(self):
+        origin = geometry_pose("verdant-trail", 0)
+        self.assertEqual(origin, geometry_pose("verdant-trail", 120))
+        self.assertAlmostEqual(geometry_pose("verdant-trail", 60)[2] - origin[2], 1.1)
+        self.assertAlmostEqual(geometry_pose("verdant-trail", 30)[3] - origin[3], .61)
+
     def test_geometry_route_turns_translate_and_cut(self):
         self.assertAlmostEqual(geometry_pose("hidden-alley", 30)[3], .12)
         self.assertAlmostEqual(geometry_pose("hidden-alley", 65)[3], .02)

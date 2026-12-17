@@ -18,6 +18,7 @@ struct SampledTextureUpload {
     std::span<std::uint8_t const>     bytes;
     wchar_t const*                    name = nullptr;
     MemorySubsystem                   subsystem = MemorySubsystem::General;
+    unsigned                          virtual_width = 0, virtual_height = 0, virtual_levels = 0;
 };
 
 struct SampledTexture {
@@ -28,12 +29,14 @@ struct SampledTexture {
     DXGI_FORMAT                            srv_format = DXGI_FORMAT_UNKNOWN;
     unsigned                               mip_levels = 0;
 
+    unsigned first_mip = 0;
+    unsigned mapped_tiles = 0;
     void write_srv(ID3D12Device& device, D3D12_CPU_DESCRIPTOR_HANDLE destination) const;
 };
 
-// Enqueues copies of resident textures in request order on the direct queue.
+// Stage on the copy queue when available. Graphics orders shader publication.
 std::vector<SampledTexture> upload_sampled_textures(Device& device, std::span<SampledTextureUpload const> requests);
-// Upload just the finer prefix. The direct queue copies the immutable resident
-// suffix into the new backing. A denied allocation leaves the old SRV usable.
+// Upload the finer prefix. Sparse chains grow in place. Replacement chains
+// copy the old suffix. Denied admission leaves the old SRV usable.
 [[nodiscard]] SampledTexture promote_sampled_texture(Device& device, SampledTextureUpload const& prefix, SampledTexture const& resident);
 } // namespace tajs::graphics

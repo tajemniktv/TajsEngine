@@ -13,8 +13,7 @@ namespace tajs::graphics {
 class Device;
 struct UploadStagingStats;
 
-// Direct-queue owner only. The copy engine never consumes previously published
-// resources. A direct queue dependency makes all subsequent draws safe.
+// Direct-queue owner only. Copies target fresh storage or unpublished mip levels. A direct queue dependency makes all subsequent draws safe.
 class CopyQueue {
 public:
     CopyQueue();
@@ -24,6 +23,10 @@ public:
 
     [[nodiscard]] bool try_upload(Device& device, std::function<void(ID3D12Resource&)> const& fill,
                                   std::span<Microsoft::WRL::ComPtr<ID3D12Resource> const> destinations, std::size_t bytes);
+    using Record = std::function<void(ID3D12CommandQueue&, ID3D12GraphicsCommandList&, ID3D12Resource&)>;
+    [[nodiscard]] bool try_copy(Device& device, std::function<void(ID3D12Resource&)> const& fill,
+                                std::span<Microsoft::WRL::ComPtr<ID3D12Resource> const> destinations, std::size_t bytes,
+                                Record const& record);
     void collect();
     void append_stats(UploadStagingStats& stats) const;
 

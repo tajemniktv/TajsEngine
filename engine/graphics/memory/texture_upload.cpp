@@ -1,6 +1,7 @@
 #include "engine/graphics/memory/texture_upload.h"
 
 #include "engine/graphics/d3d12/device.h"
+#include "engine/graphics/diagnostics/resource_events.h"
 #include "engine/graphics/memory/admission.h"
 #include "engine/graphics/resources/resource.h"
 
@@ -12,7 +13,75 @@
 
 namespace tajs::graphics {
 namespace {
+struct Mapping {
+    ID3D12Heap* heap = nullptr;
+    UINT        first = 0, tiles = 0;
+    void apply(ID3D12CommandQueue& queue, ID3D12Resource& resource) const {
+        if (!heap)
+            return;
+        D3D12_TILED_RESOURCE_COORDINATE origin{0, 0, 0, first};
+        D3D12_TILE_REGION_SIZE          region{tiles, FALSE, 0, 0, 0};
+        UINT                            offset = 0;
+        queue.UpdateTileMappings(&resource, 1, &origin, &region, heap, 1, nullptr, &offset, &tiles, D3D12_TILE_MAPPING_FLAG_NONE);
+    }
+};
+
+// A stable virtual address for a growing suffix. Map the entire packed tail
+// together and expose only initialized levels through MostDetailedMip.
+SampledTexture sparse_suffix(Device& device, SampledTextureUpload const& upload, SampledTexture const& tail, Mapping& mapping) {
+    auto const levels = static_cast<unsigned>(upload.mips.size()) + tail.mip_levels;
+    if (device.capabilities().tiled_resources < D3D12_TILED_RESOURCES_TIER_2 || upload.virtual_levels < levels ||
+        upload.virtual_levels > max_texture_mip_levels || std::max(upload.virtual_width, upload.virtual_height) < 512U ||
+        !device.optional_resources_enabled())
+        return {};
+    auto const first = upload.virtual_levels - levels;
+    if (std::max(1U, upload.virtual_width >> first) != upload.mips.front().width ||
+        std::max(1U, upload.virtual_height >> first) != upload.mips.front().height)
+        return {};
+    Microsoft::WRL::ComPtr<ID3D12Resource> resource;
+    if (tail.mapped_tiles) {
+        resource = tail.resource;
+    } else {
+        D3D12_FEATURE_DATA_FORMAT_SUPPORT support{};
+        support.Format = upload.format;
+        if (FAILED(device.native().CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, &support, sizeof(support))) ||
+            !(support.Support2 & D3D12_FORMAT_SUPPORT2_TILED))
+            return {};
+        auto desc = tail.resource->GetDesc();
+        desc.Alignment = 0;
+        desc.Width = upload.virtual_width;
+        desc.Height = upload.virtual_height;
+        desc.MipLevels = static_cast<UINT16>(upload.virtual_levels);
+        desc.Layout = D3D12_TEXTURE_LAYOUT_64KB_UNDEFINED_SWIZZLE;
+        Microsoft::WRL::ComPtr<ID3D12Device10> enhanced;
+        check(device.native().QueryInterface(IID_PPV_ARGS(&enhanced)), "Query reserved texture device");
+        auto hr =
+            enhanced->CreateReservedResource2(&desc, D3D12_BARRIER_LAYOUT_COMMON, nullptr, nullptr, 0, nullptr, IID_PPV_ARGS(&resource));
+        if (hr == E_OUTOFMEMORY || hr == DXGI_ERROR_UNSUPPORTED)
+            return {};
+        check(hr, "Reserve material texture");
+        if (upload.name)
+            resource->SetName(upload.name);
+    }
+    UINT                     total = 0, count = 1;
+    D3D12_PACKED_MIP_INFO    packed{};
+    D3D12_SUBRESOURCE_TILING start{};
+    device.native().GetResourceTiling(resource.Get(), &total, &packed, nullptr, &count, first, &start);
+    auto const tile = first >= packed.NumStandardMips ? packed.StartTileIndexInOverallResource : start.StartTileIndexInOverallResource;
+    if (tile >= total || total - tile < tail.mapped_tiles)
+        return {};
+    auto const added = total - tile - tail.mapped_tiles;
+    if (added) {
+        auto* heap = extend_texture_tiles(device, *resource.Get(), tail.mapped_tiles, added, upload.subsystem);
+        if (!heap)
+            return {};
+        mapping = {heap, std::min<UINT>(first, packed.NumStandardMips), added};
+    }
+    return {std::move(resource), upload.format, levels, first, total - tile};
+}
+
 struct StagedTexture {
+    Mapping                                                                mapping;
     std::array<D3D12_PLACED_SUBRESOURCE_FOOTPRINT, max_texture_mip_levels> layouts{};
 };
 
@@ -62,7 +131,7 @@ void SampledTexture::write_srv(ID3D12Device& device, D3D12_CPU_DESCRIPTOR_HANDLE
         .Format = srv_format,
         .ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D,
         .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
-        .Texture2D = {.MostDetailedMip = 0U, .MipLevels = mip_levels, .PlaneSlice = 0U, .ResourceMinLODClamp = 0.0F}};
+        .Texture2D = {.MostDetailedMip = first_mip, .MipLevels = mip_levels, .PlaneSlice = 0U, .ResourceMinLODClamp = 0.0F}};
     device.CreateShaderResourceView(resource.Get(), &view, destination);
 }
 
@@ -88,36 +157,43 @@ std::vector<SampledTexture> upload_textures(Device& device, std::span<SampledTex
         auto const&                            base = request.mips.front();
         auto const                             levels = static_cast<unsigned>(request.mips.size());
         Microsoft::WRL::ComPtr<ID3D12Resource> resource;
+        auto&                                  layout = staged.emplace_back();
+        SampledTexture                         result;
         if (tail) {
             if (!tail->resource || !tail->mip_levels || tail->srv_format != format ||
                 tail->mip_levels > static_cast<unsigned>(std::bit_width(std::max(base.width, base.height))) - levels) {
                 throw std::invalid_argument("Invalid resident mip suffix.");
             }
             auto next = tail->resource->GetDesc();
-            if (next.Format != format || next.MipLevels != tail->mip_levels || next.Width != std::max(1U, base.width >> levels) ||
-                next.Height != std::max(1U, base.height >> levels)) {
+            if (next.Format != format || next.MipLevels != tail->mip_levels + tail->first_mip ||
+                std::max(UINT64{1}, next.Width >> tail->first_mip) != std::max(1U, base.width >> levels) ||
+                std::max(1U, next.Height >> tail->first_mip) != std::max(1U, base.height >> levels)) {
                 throw std::invalid_argument("Resident mip suffix does not follow the supplied prefix.");
             }
-            // The smaller allocation may have qualified for 4 KiB alignment.
-            // Recompute placement for the entire promoted chain.
-            next.Alignment = 0;
-            next.Width = base.width;
-            next.Height = base.height;
-            next.MipLevels = static_cast<UINT16>(levels + tail->mip_levels);
-            resource = create_optional_resource(device, next, D3D12_RESOURCE_STATE_COPY_DEST, request.name, request.subsystem);
-            if (!resource) {
-                return {};
+            result = sparse_suffix(device, request, *tail, layout.mapping);
+            if (!result.resource) {
+                next.Alignment = 0;
+                next.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
+                next.Width = base.width;
+                next.Height = base.height;
+                next.MipLevels = static_cast<UINT16>(levels + tail->mip_levels);
+                resource = create_optional_resource(device, next, D3D12_RESOURCE_STATE_COMMON, request.name, request.subsystem);
+                if (!resource)
+                    return {};
+                result = {std::move(resource), format, next.MipLevels};
             }
         } else {
             resource = create_texture_2d(device.native(), base.width, base.height, format, D3D12_RESOURCE_FLAG_NONE,
-                                         D3D12_RESOURCE_STATE_COPY_DEST, nullptr, request.name, request.subsystem, levels);
+                                         D3D12_RESOURCE_STATE_COMMON, nullptr, request.name, request.subsystem, levels);
+            result = {std::move(resource), format, levels};
         }
-        auto&                                      layout = staged.emplace_back();
-        auto const                                 desc = resource->GetDesc();
+        auto const desc = result.resource->GetDesc();
+
         std::array<UINT, max_texture_mip_levels>   rows{};
         std::array<UINT64, max_texture_mip_levels> row_bytes{};
         UINT64                                     bytes = 0U;
-        device.native().GetCopyableFootprints(&desc, 0U, levels, 0U, layout.layouts.data(), rows.data(), row_bytes.data(), &bytes);
+        device.native().GetCopyableFootprints(&desc, result.first_mip, levels, 0U, layout.layouts.data(), rows.data(), row_bytes.data(),
+                                              &bytes);
         if (total_bytes > UINT64_MAX - placement_mask) {
             throw std::length_error("The sampled texture batch exceeds the upload address range.");
         }
@@ -132,7 +208,7 @@ std::vector<SampledTexture> upload_textures(Device& device, std::span<SampledTex
             layout.layouts[mip].Offset += offset;
         }
         total_bytes = offset + bytes;
-        textures.push_back({.resource = std::move(resource), .srv_format = format, .mip_levels = desc.MipLevels});
+        textures.push_back(std::move(result));
     }
 
     // Keep complete mip chains together. Rebase the device footprints on
@@ -154,49 +230,81 @@ std::vector<SampledTexture> upload_textures(Device& device, std::span<SampledTex
         auto       end = first + 1;
         while (end < textures.size() && boundary(end + 1) - base <= staging_target)
             ++end;
-        auto const bytes = boundary(end) - base;
-        auto const upload = device.stage_upload(bytes);
+        auto const                                          bytes = boundary(end) - base;
+        std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>> targets;
+        for (auto i = first; i < end; ++i) {
+            targets.push_back(textures[i].resource);
+            for (std::size_t mip = 0; mip < requests[i].mips.size(); ++mip)
+                staged[i].layouts[mip].Offset -= base;
+        }
+        auto fill = [&](ID3D12Resource& arena) {
+            constexpr D3D12_RANGE no_read{};
+            void*                 mapped = nullptr;
+            check(arena.Map(0, &no_read, &mapped), "Map texture upload arena");
+            for (auto i = first; i < end; ++i)
+                pack_rows(static_cast<std::uint8_t*>(mapped), staged[i], requests[i]);
+            D3D12_RANGE const written{0, bytes};
+            arena.Unmap(0, &written);
+        };
+        bool const growing = tail && tail->resource.Get() == targets.front().Get();
+        auto       record = [&](ID3D12CommandQueue& queue, ID3D12GraphicsCommandList& list, ID3D12Resource& arena) {
+            // Order remapping after previous graphics readers. The copy
+            // engine only writes finer mips outside the published view.
+            if (growing && &queue != &device.mapping_queue())
+                check(queue.Wait(&device.submission_fence(), device.last_submission()), "Wait for texture readers");
+            for (auto i = first; i < end; ++i) {
+                auto const& texture = textures[i];
+                staged[i].mapping.apply(queue, *texture.resource.Get());
+                for (unsigned mip = 0; mip < requests[i].mips.size(); ++mip) {
+                    D3D12_TEXTURE_COPY_LOCATION const source{
+                        .pResource = &arena, .Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT, .PlacedFootprint = staged[i].layouts[mip]};
+                    D3D12_TEXTURE_COPY_LOCATION const destination{.pResource = texture.resource.Get(),
+                                                                  .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+                                                                  .SubresourceIndex = texture.first_mip + mip};
+                    list.CopyTextureRegion(&destination, 0, 0, 0, &source, nullptr);
+                }
+            }
+        };
+        bool const copied = (tail || bytes >= 65536U) && device.copy_queue().try_copy(device, fill, targets, bytes, record);
         keep_alive.clear();
         if (tail)
             keep_alive.push_back(tail->resource.Get());
-        constexpr D3D12_RANGE no_read{.Begin = 0U, .End = 0U};
-        void*                 mapped = nullptr;
-        check(upload->Map(0U, &no_read, &mapped), "Map texture upload arena");
-        for (auto i = first; i < end; ++i) {
-            keep_alive.push_back(textures[i].resource.Get());
-            for (std::size_t mip = 0; mip < requests[i].mips.size(); ++mip)
-                staged[i].layouts[mip].Offset -= base;
-            pack_rows(static_cast<std::uint8_t*>(mapped), staged[i], requests[i]);
+        for (auto const& target : targets)
+            keep_alive.push_back(target.Get());
+        Microsoft::WRL::ComPtr<ID3D12Resource> staging;
+        if (!copied) {
+            staging = device.stage_upload(bytes);
+            fill(*staging.Get());
+            keep_alive.push_back(staging.Get());
         }
-        D3D12_RANGE const written{.Begin = 0U, .End = bytes};
-        upload->Unmap(0U, &written);
-
-        keep_alive.push_back(upload.Get());
         device.retain_upload_targets(keep_alive);
         auto& list = device.begin();
+        if (!copied)
+            record(device.mapping_queue(), list, *staging.Get());
         for (auto i = first; i < end; ++i) {
             auto const& texture = textures[i];
             auto const  prefix = static_cast<unsigned>(requests[i].mips.size());
-            for (unsigned mip = 0U; mip < prefix; ++mip) {
-                D3D12_TEXTURE_COPY_LOCATION const source{
-                    .pResource = upload.Get(), .Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT, .PlacedFootprint = staged[i].layouts[mip]};
-                D3D12_TEXTURE_COPY_LOCATION const destination{
-                    .pResource = texture.resource.Get(), .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, .SubresourceIndex = mip};
-                list.CopyTextureRegion(&destination, 0U, 0U, 0U, &source, nullptr);
-            }
-            if (tail) {
-                Device::transition(list, *tail->resource.Get(), SampledTexture::read_state, D3D12_RESOURCE_STATE_COPY_SOURCE);
+            if (tail && !growing) {
                 for (unsigned mip = 0; mip < tail->mip_levels; ++mip) {
-                    D3D12_TEXTURE_COPY_LOCATION const source{
-                        .pResource = tail->resource.Get(), .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, .SubresourceIndex = mip};
+                    Device::transition(list, *tail->resource.Get(), SampledTexture::read_state, D3D12_RESOURCE_STATE_COPY_SOURCE,
+                                       tail->first_mip + mip);
+                    D3D12_TEXTURE_COPY_LOCATION const source{.pResource = tail->resource.Get(),
+                                                             .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+                                                             .SubresourceIndex = tail->first_mip + mip};
                     D3D12_TEXTURE_COPY_LOCATION const destination{.pResource = texture.resource.Get(),
                                                                   .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
-                                                                  .SubresourceIndex = prefix + mip};
-                    list.CopyTextureRegion(&destination, 0U, 0U, 0U, &source, nullptr);
+                                                                  .SubresourceIndex = texture.first_mip + prefix + mip};
+                    list.CopyTextureRegion(&destination, 0, 0, 0, &source, nullptr);
+                    Device::transition(list, *tail->resource.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, SampledTexture::read_state,
+                                       tail->first_mip + mip);
                 }
-                Device::transition(list, *tail->resource.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, SampledTexture::read_state);
             }
-            Device::transition(list, *texture.resource.Get(), D3D12_RESOURCE_STATE_COPY_DEST, SampledTexture::read_state);
+            if (texture.mapped_tiles) {
+                for (unsigned mip = 0; mip < (growing ? prefix : texture.mip_levels); ++mip)
+                    Device::transition(list, *texture.resource.Get(), D3D12_RESOURCE_STATE_COMMON, SampledTexture::read_state,
+                                       texture.first_mip + mip);
+            } else
+                Device::transition(list, *texture.resource.Get(), D3D12_RESOURCE_STATE_COMMON, SampledTexture::read_state);
         }
         device.submit(false);
         first = end;

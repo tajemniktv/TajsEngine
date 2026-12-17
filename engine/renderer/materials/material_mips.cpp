@@ -85,6 +85,9 @@ bool promote(graphics::Device& device, MaterialMipStream& stream, unsigned merge
     for (auto& level : levels)
         level.offset -= offset;
     auto prefix = texture_product_upload(product, L"Promoted material mip range");
+    prefix.virtual_width = product.mips.front().width;
+    prefix.virtual_height = product.mips.front().height;
+    prefix.virtual_levels = static_cast<unsigned>(product.mips.size());
     prefix.mips = levels;
     prefix.bytes = prefix.bytes.subspan(offset, end - offset);
     auto texture = graphics::promote_sampled_texture(device, prefix, stream.resident->texture);
@@ -96,7 +99,10 @@ bool promote(graphics::Device& device, MaterialMipStream& stream, unsigned merge
                                                                          .texture = std::move(texture),
                                                                          .payload_bytes = product.bytes.size() - offset});
     stats.uploaded_bytes += prefix.bytes.size();
-    stats.copied_bytes += stream.resident->payload_bytes;
+    if (stream.pending->texture.resource.Get() != stream.resident->texture.resource.Get())
+        stats.copied_bytes += stream.resident->payload_bytes;
+    else
+        stats.reused_bytes += stream.resident->payload_bytes;
     return true;
 }
 } // namespace
@@ -133,8 +139,13 @@ bool MaterialTextures::update_mips(std::span<SceneInstance const> instances, sce
     if (current_.streams.empty())
         return changed;
 
+    auto const pending_bytes = [](MaterialMipStream const& stream) {
+        auto const shared = stream.pending->texture.resource.Get() == stream.resident->texture.resource.Get();
+        return stream.pending->payload_bytes - (shared ? stream.resident->payload_bytes : 0U);
+    };
     auto& stats = mip_stats_;
     stats.requests = stats.shared = stats.pending = stats.deferred = 0;
+    stats.mapped_tiles = 0;
     stats.pending_bytes = 0;
     stats.requested_mip = stats.merged_mip = stats.resident_mip = std::numeric_limits<unsigned>::max();
     auto const projection = camera.view() * camera.projection(static_cast<float>(width) / static_cast<float>(height));
@@ -182,11 +193,12 @@ bool MaterialTextures::update_mips(std::span<SceneInstance const> instances, sce
             current = stream.resident;
             changed = true;
         }
+        stats.mapped_tiles += current->texture.mapped_tiles;
         auto const resident = stream.mip(*current);
         stats.resident_mip = std::min(stats.resident_mip, resident);
         if (stream.pending) {
             ++stats.pending;
-            stats.pending_bytes += stream.pending->payload_bytes;
+            stats.pending_bytes += pending_bytes(stream);
         } else if (merged < resident && *view.demand == merged) {
             // Round robin among eligible textures. A low-budget or hidden
             // view cannot consume transfer budget for a different view.
@@ -203,7 +215,7 @@ bool MaterialTextures::update_mips(std::span<SceneInstance const> instances, sce
         if (promote(device_, stream, desired, static_cast<std::uint64_t>(budget_kib) * 1024U, stats)) {
             ++stats.pending;
             --stats.deferred;
-            stats.pending_bytes += stream.pending->payload_bytes;
+            stats.pending_bytes += pending_bytes(stream);
         }
     }
     return changed;

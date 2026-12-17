@@ -1254,8 +1254,16 @@ Interactive raster views can also limit [material mip uploads](../engine/rendere
 Views merge projected footprint requests for opaque, uncompressed sRGB
 base color. The pinned chain keeps the levels with a longest edge of 64
 texels or less available under pressure. A promotion uploads complete
-missing levels within the KiB limit, copies the previous suffix and
-publishes the new backing after completion. The full encoded image and
+missing levels within the KiB limit. For eligible chains of at least
+512 texels on the longest edge, the first promotion reserves a tiled
+texture and copies the pinned suffix. Subsequent promotions map only
+missing tiles. The packed mip tail is backed as a unit. Each view exposes
+only initialized mips after the graphics fence completes. Returning to
+the pinned chain releases the promoted backing after its last reader.
+Unsupported layouts and denied mappings use admitted replacement chains
+or retain the previous view. Texture batches use the copy queue with a
+direct fallback under slot pressure. Queue waits protect previous readers
+and shader publication without a CPU fence wait. The full encoded image and
 CPU mip chain still enter preparation. Coverage maps, normals, mixed
 interpretations, ray views, independent captures and a zero limit use
 full textures.
