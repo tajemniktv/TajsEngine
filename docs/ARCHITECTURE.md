@@ -1123,7 +1123,9 @@ allocations so eviction never requires copying the pinned ranges.
 A GPU page cache may retain one retired, untiled refinement buffer up to
 1 MiB as replacement backing. It remains charged to device memory and
 carries no selectable detail. Reuse requires the same source and byte size,
-an expired mesh owner, no open recording and a completed direct queue.
+an expired mesh owner, no open recording and completion of the direct
+queue fence covering that owner’s last use. Once the owner expires, newer
+unrelated submissions do not extend the retirement fence.
 A missed check takes the ordinary admission path without waiting. The
 cache drops spare backing on pressure, disabled paging or source expiration
 during selection. Path Reference never requests this backing.

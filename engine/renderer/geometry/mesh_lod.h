@@ -84,6 +84,10 @@ public:
                             FrameOptions const& options, std::span<MeshChoice const> previous = {}, float turn_radians = 0.F,
                             bool interactive = false, bool ray_scene = false);
     bool cooks_ready() const { return pages_.cooks_ready(); }
+    void retire_unused() {
+        if (resources_)
+            pages_.retire_unused(*resources_);
+    }
 
 private:
     struct InstanceSource {

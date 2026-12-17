@@ -849,6 +849,7 @@ SceneUploadStats Renderer::stage_world(scene::RenderWorldSnapshot world, FrameOp
     terrain_levels_ = std::move(selection.levels);
     terrain_lod_status_ = selection.status;
     mesh_selection_ = std::move(meshes);
+    mesh_cache_.retire_unused();
     // An animated pose already selected its resident geometry here. prepare()
     // still checks camera coverage, terrain changes, admission and completed cooks.
     if (patch_source && interactive && mesh_selection_.watch.empty() && needs_mesh_lods(options) &&
@@ -996,6 +997,7 @@ void Renderer::prepare(Camera const& camera, FrameOptions const& requested) {
         meshes.status.paging.watched_pages = meshes.feedback ? meshes.feedback->pages : 0;
         meshes.status.paging.feedback_refresh = refresh;
         mesh_selection_ = std::move(meshes);
+        mesh_cache_.retire_unused();
         // Terrain still evaluates its own screen error every frame.
         if ((interactive_world_ || detail.gpu_geometry) && !mesh_window_ && needs_mesh_lods(detail)) {
             mesh_window_ = selection_window(camera, targets_.display_width_, targets_.display_height_, detail, mesh_selection_);

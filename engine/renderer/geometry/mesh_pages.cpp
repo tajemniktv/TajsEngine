@@ -220,7 +220,16 @@ struct MeshPageCache::Spare {
     std::weak_ptr<assets::MeshAsset const> source;
     Microsoft::WRL::ComPtr<ID3D12Resource> buffer;
     std::size_t                            bytes;
+    std::optional<std::uint64_t>           retired_after{};
 };
+
+void MeshPageCache::retire_unused(RenderResources& resources) {
+    // Once the last draw owner is gone, no later submission can use
+    // this allocation. Include any open recording before fixing the fence.
+    if (!spare_ || spare_->retired_after || !spare_->owner.expired() || resources.device().is_recording())
+        return;
+    spare_->retired_after = resources.device().last_submission();
+}
 
 struct MeshPageCache::Cook {
     struct Product {
@@ -355,7 +364,7 @@ void MeshPageCache::publish(Entry& entry, RenderResources& resources, bool clust
         bool const recycle = !pinned_range && spare_ && spare_.use_count() == 1 && spare_->owner.expired() &&
                              spare_->source.lock() == hierarchy.source && spare_->buffer->GetDesc().Width == desc.Width &&
                              device.optional_resources_enabled() && !device.is_recording() &&
-                             device.submission_complete(device.last_submission());
+                             device.submission_complete(spare_->retired_after.value_or(device.last_submission()));
         if (!recycle && alive + added > 2 * backing_limit - bytes) {
             result.retry_admission = true;
             fail(MeshPageFallback::BackingLimit);

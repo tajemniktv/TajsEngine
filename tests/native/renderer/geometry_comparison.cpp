@@ -732,6 +732,84 @@ TEST(RendererGeometryComparisonGpu, StreamedHierarchyReplacesOnlyFundedPage) {
     device.wait_idle();
 }
 
+TEST(RendererGeometryComparisonGpu, QueuedReliefPageTransitions) {
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    Renderer         viewer(device, test::shader_assets());
+    viewer.resize(1920, 1080);
+    auto world = scene::geometry_fixture("geo-relief");
+    auto frame = geometry_fixture_options(Output::SurfaceId);
+    frame.gpu_geometry = frame.mesh_cluster_culling = frame.gpu_frustum_culling = true;
+    frame.static_mesh_lod_error_pixels = .5F;
+    frame.mesh_page_budget_kib = 256;
+    viewer.set_interactive_world(world, frame);
+    viewer.draw(world.camera, frame);
+    settle_pages(viewer, world.camera, frame);
+    auto const           initial = viewer.capture_linear(Output::Depth);
+    auto                 camera = world.camera;
+    constexpr std::array route{-6.F, -3.F, 0.F, 6.F, 3.F, 0.F};
+    std::size_t          uploads = 0, recycled = 0, pending = 0;
+    for (unsigned cycle = 0; cycle < 13; ++cycle) {
+        for (auto position : route) {
+            camera.position.x = position;
+            viewer.camera_moved();
+            for (unsigned hold = 0; hold < 2; ++hold) {
+                bool const busy = !device.submission_complete(device.last_submission());
+                viewer.draw(camera, frame, FrameExecution::Queued);
+                auto const& pages = viewer.mesh_lods().paging;
+                ASSERT_TRUE(viewer.frame_plan().effective.gpu_geometry);
+                ASSERT_LE(pages.resident_bytes, 256U * 1024U);
+                ASSERT_LE(pages.spare_bytes, 1024U * 1024U);
+                ASSERT_LE(pages.recycled_buffers, pages.uploads);
+                if (cycle >= 3) {
+                    uploads += pages.uploads;
+                    recycled += pages.recycled_buffers;
+                    pending += busy;
+                }
+            }
+        }
+    }
+    device.wait_idle();
+    EXPECT_GT(uploads, 0U);
+    EXPECT_EQ(viewer.capture_linear(Output::Depth).pixels, initial.pixels);
+    std::cout << "queued relief frames=120 prior_pending=" << pending << " uploads=" << uploads << " recycled=" << recycled << '\n';
+}
+
+TEST(RendererGeometryComparisonGpu, RetiredPageReusableDuringUnrelatedSubmission) {
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    Renderer         viewer(device, test::shader_assets());
+    viewer.resize(640, 360);
+    auto world = scene::geometry_fixture("geo-relief");
+    auto frame = geometry_fixture_options(Output::SurfaceId);
+    frame.gpu_geometry = frame.mesh_cluster_culling = frame.gpu_frustum_culling = true;
+    frame.static_mesh_lod_error_pixels = .5F;
+    frame.mesh_page_budget_kib = 256;
+    viewer.set_interactive_world(world, frame);
+    viewer.draw(world.camera, frame);
+    settle_pages(viewer, world.camera, frame);
+    auto const initial = viewer.capture_linear(Output::Depth);
+    auto       other = world.camera;
+    other.position.x = 6.F;
+    viewer.camera_moved();
+    viewer.draw(other, frame);
+    ASSERT_EQ(viewer.mesh_lods().paging.uploads, 1U);
+    if (!viewer.mesh_lods().paging.spare_bytes)
+        GTEST_SKIP() << "No spare backing available on this device or budget";
+    device.wait_idle();
+    test::run_with_gpu_held(device, [&] {
+        viewer.draw(other, frame, FrameExecution::Queued);
+        auto const queued = device.last_submission();
+        viewer.camera_moved();
+        viewer.prepare(world.camera, frame);
+        EXPECT_FALSE(device.submission_complete(queued));
+        EXPECT_EQ(viewer.mesh_lods().paging.recycled_buffers, 1U);
+        EXPECT_EQ(viewer.mesh_lods().paging.uploads, 1U);
+    });
+    viewer.draw(world.camera, frame);
+    EXPECT_EQ(viewer.capture_linear(Output::Depth).pixels, initial.pixels);
+}
+
 TEST(RendererGeometryComparisonGpu, StreamedHierarchyReturnsBeforeRetirement) {
     using namespace renderer;
     graphics::Device device(test::validation());

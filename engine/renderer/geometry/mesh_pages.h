@@ -116,6 +116,7 @@ public:
     void select(scene::RenderWorldSnapshot const& world, scene::Camera const& camera, unsigned width, unsigned height,
                 FrameOptions const& options, MeshLodSelection& result, RenderResources* resources, float turn_radians, bool interactive);
     bool cooks_ready() const;
+    void retire_unused(RenderResources& resources);
 
 private:
     struct Cook;
