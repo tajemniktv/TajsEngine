@@ -130,10 +130,11 @@ private:
     std::vector<std::weak_ptr<Cook>> batch_;
     bool                             retry_queue_ = false;
     struct Entry {
-        // At most one mixed cut is staged across an admission round.
-        std::size_t                              partial_group = SIZE_MAX;
-        std::shared_ptr<MeshPageDraw const>      partial;
-        std::size_t                              prior_partial = SIZE_MAX;
+        // Staging is per group. Retain the immutable packed byte cost
+        // separately so an insufficient budget does not repeatedly cook it.
+        MeshPageSet              staged_partial;
+        std::vector<std::size_t> partial_cost;
+        bool mixed(std::size_t i) const { return !staged_partial.empty() && staged_partial[i] != nullptr; }
         std::shared_ptr<Cook>                    cook;
         std::shared_ptr<assets::MeshAsset const> original;
         assets::MeshPageHierarchy                hierarchy;

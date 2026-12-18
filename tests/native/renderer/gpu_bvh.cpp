@@ -3,7 +3,10 @@
 #include "tests/support/gpu_gate.h"
 #include "tests/support/render_fixture.h"
 
+#include "engine/graphics/descriptors/descriptor_heap.h"
 #include "engine/graphics/memory/static_upload.h"
+#include "engine/renderer/frame/frame_layout.h"
+#include "engine/renderer/transport/ray_scene.h"
 #include "engine/graphics/diagnostics/gpu_timestamps.h"
 #include "engine/graphics/resources/resource.h"
 #include "engine/renderer/geometry/render_resources.h"
@@ -829,6 +832,79 @@ TEST(RendererGpuBvhGpu, RigidDetailRevisitsReuseAtlas) {
     placements[2].blas = build_mesh(*make_mesh(137));
     auto constrained = resources.ray_geometry(placements, ticket, request);
     EXPECT_EQ(constrained.update.retained_bytes, 0U);
+}
+
+TEST(RendererGpuBvhGpu, RejectedRayPublicationRestoresQueries) {
+    graphics::Device         device(test::validation());
+    RenderResources          resources(device);
+    graphics::DescriptorHeap descriptors(device.native(), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, frame_layout::split_attributes_srv + 1U);
+    RayScene                 rays(resources, descriptors, test::shader_assets());
+    auto const               mesh = build_mesh(*make_mesh(4U));
+    auto const               placement = [&](std::uint64_t key, float x) {
+        RayInstanceInput row{.blas = mesh, .key = key};
+        DirectX::XMStoreFloat4x4(&row.local_to_world, DirectX::XMMatrixTranslation(x, 0.F, 0.F));
+        return row;
+    };
+    std::vector                               placements{placement(1U, 0.F), placement(2U, 20.F)};
+    std::vector<graphics::StaticBufferUpload> uploads;
+    SceneUploadStats                          stats{};
+    auto const                                stage = [&] {
+        uploads.clear();
+        stats = {};
+        std::vector<InstanceData> materials(placements.size());
+        return rays.prepare(placements, materials, uploads, stats, false, {}, false);
+    };
+    auto const publish = [&] {
+        auto publication = stage();
+        ASSERT_TRUE(publication);
+        auto buffers = graphics::upload_static_buffers(device, uploads);
+        rays.publish(std::move(*publication), buffers);
+    };
+    publish();
+    RayQuery const ray{{.25F, .25F, -1.F}, {0.F, 0.F, 1.F}, 0.F, 3.F};
+    auto const*    old = rays.prepared_acceleration();
+    ASSERT_NE(old, nullptr);
+    auto const        nodes = old->tlas_nodes();
+    auto const        rows = old->instances();
+    std::vector const saved_nodes(nodes.begin(), nodes.end());
+    std::vector const saved_rows(rows.begin(), rows.end());
+    auto const        verify = [&] {
+        ASSERT_EQ(rays.prepared_acceleration(), old);
+        ASSERT_EQ(old->instances().data(), rows.data());
+        ASSERT_EQ(old->tlas_nodes().data(), nodes.data());
+        ASSERT_EQ(old->instances().size(), saved_rows.size());
+        ASSERT_EQ(old->tlas_nodes().size(), saved_nodes.size());
+        EXPECT_EQ(std::memcmp(saved_rows.data(), rows.data(), rows.size_bytes()), 0);
+        EXPECT_EQ(std::memcmp(saved_nodes.data(), nodes.data(), nodes.size_bytes()), 0);
+        EXPECT_TRUE(old->trace_any(ray));
+    };
+    verify();
+    placements[0] = placement(1U, 1.F);
+    placements[1].casts_shadows = false;
+    {
+        auto rejected = stage();
+        ASSERT_TRUE(rejected);
+        EXPECT_TRUE(stats.ray_tlas_refitted);
+        EXPECT_EQ(rays.prepared_acceleration(), nullptr);
+        EXPECT_THROW(rays.publish(std::move(*rejected), {}), std::invalid_argument);
+    }
+    verify();
+    placements.push_back(placement(3U, 40.F));
+    {
+        auto abandoned = stage();
+        ASSERT_TRUE(abandoned);
+        EXPECT_TRUE(stats.ray_tlas_rebuilt);
+    }
+    verify();
+    placements.pop_back();
+    placements[0].local_to_world = {};
+    EXPECT_THROW(static_cast<void>(stage()), std::invalid_argument);
+    verify();
+    placements[0] = placement(1U, 1.F);
+    publish();
+    ASSERT_NE(rays.prepared_acceleration(), nullptr);
+    EXPECT_FALSE(rays.prepared_acceleration()->trace_any(ray));
+    EXPECT_EQ(rays.prepared_acceleration()->instances()[1].casts_shadows, 0U);
 }
 
 TEST(RendererGpuBvhGpu, AnimatedAtlasSlotRefits) {

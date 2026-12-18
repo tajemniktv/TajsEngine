@@ -6,6 +6,7 @@
 #include "tests/support/graphics.h"
 #include "tests/support/render_fixture.h"
 #include "engine/renderer/visibility/visibility_geometry.h"
+#include "engine/renderer/visibility/indirect_draws.h"
 
 #include <array>
 #include <cmath>
@@ -269,9 +270,11 @@ TEST(RendererDeformationMotionGpu, ResidentMorphStreams) {
         list.CopyBufferRegion(readback.Get(), 0, &output, 0, bytes);
         graphics::Device::transition(list, output, D3D12_RESOURCE_STATE_COPY_SOURCE, state);
         device.submit(true);
-        auto vertices = std::as_bytes(std::span(source.vertices));
-        auto positions = std::as_bytes(std::span(source.previous_positions));
-        ASSERT_GE(bytes, vertices.size() + positions.size());
+        auto       vertices = std::as_bytes(std::span(source.vertices));
+        auto       positions = std::as_bytes(std::span(source.previous_positions));
+        auto const bounds_offset = vertices.size() + source.vertices.size() * sizeof(DirectX::XMFLOAT3);
+        ASSERT_EQ(mesh.morph_bounds_address(), output.GetGPUVirtualAddress() + bounds_offset);
+        ASSERT_GE(bytes, bounds_offset + 2 * sizeof(DirectX::XMFLOAT3));
         void* data = nullptr;
         graphics::check(readback->Map(0, nullptr, &data), "Read back morph output");
         auto compare = [&](std::span<std::byte const> reference, std::size_t offset) {
@@ -287,6 +290,8 @@ TEST(RendererDeformationMotionGpu, ResidentMorphStreams) {
             }
         };
         compare(vertices, 0);
+        std::array const bounds{source.min, source.max};
+        compare(std::as_bytes(std::span(bounds)), bounds_offset);
         if (source.previous_pose_valid)
             compare(positions, vertices.size());
         D3D12_RANGE no_write{};
@@ -324,11 +329,19 @@ TEST(RendererDeformationMotionGpu, ResidentMorphStreams) {
         auto cpu = resources->find_mesh(*edited);
         ASSERT_TRUE(cpu);
         EXPECT_FALSE(cpu->morph_streams);
+        EXPECT_EQ(cpu->morph_bounds_address(), 0U);
     }
     // Exercise two independent morph weights, a vertex blend and an
     // orientation-reversing transform with different prior/current palettes.
     auto world = scene::geometry_fixture("geo-deform");
     auto bind = std::make_shared<assets::MeshAsset>(*world.sections.front().mesh->morph_pose->bind);
+    // 65 workgroups force the last reduction lane to visit a second box.
+    // The final partial group contributes extrema missed by a floor dispatch.
+    auto const seed = bind->vertices.front();
+    bind->vertices.resize(4097, seed);
+    bind->vertices.back().position = {2.F, 3.F, -4.F};
+    bind->morph_targets.front().positions.resize(bind->vertices.size());
+    bind->morph_targets.front().positions.back() = {.25F, -.5F, .5F};
     bind->morph_targets.emplace_back().positions.assign(bind->vertices.size(), {0, .25F, .5F});
     bind->skin_vertices.assign(bind->vertices.size(), {0, 2});
     bind->skin_influences = {{0, .25F}, {1, .75F}};
@@ -351,6 +364,42 @@ TEST(RendererDeformationMotionGpu, ResidentMorphStreams) {
         ASSERT_TRUE(mesh);
         ASSERT_TRUE(mesh->morph_streams);
         verify(*mesh, false);
+        std::array<CullingBounds, 3> rows{};
+        rows[1].casts_shadows = 7U;
+        rows[1].shadow_error_m = .375F;
+        auto initial = device.upload(std::as_bytes(std::span(rows)));
+        auto target =
+            graphics::create_buffer(device.native(), sizeof(rows), D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON,
+                                    L"Pose bounds test", graphics::MemorySubsystem::Geometry, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+        auto result = graphics::create_buffer(device.native(), sizeof(rows), D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST);
+        XMFLOAT4X4 transform;
+        auto const matrix = XMMatrixScaling(2, -.25F, .5F) * XMMatrixRotationY(.5F) * XMMatrixTranslation(-5, 3, 7);
+        XMStoreFloat4x4(&transform, matrix);
+        auto& list = device.begin();
+        graphics::Device::transition(list, *target.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST);
+        list.CopyBufferRegion(target.Get(), 0, initial.Get(), 0, sizeof(rows));
+        graphics::Device::transition(list, *target.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        resources->record_morph_bounds(list, *mesh, transform, *target.Get(), 1);
+        graphics::Device::transition(list, *target.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
+        list.CopyBufferRegion(result.Get(), 0, target.Get(), 0, sizeof(rows));
+        device.submit(true);
+        void* mapped = nullptr;
+        graphics::check(result->Map(0, nullptr, &mapped), "Read transformed morph bounds");
+        auto actual = rows;
+        std::memcpy(actual.data(), mapped, sizeof(rows));
+        D3D12_RANGE no_write{};
+        result->Unmap(0, &no_write);
+        EXPECT_EQ(std::memcmp(&actual[0], &rows[0], sizeof(CullingBounds)), 0);
+        EXPECT_EQ(std::memcmp(&actual[2], &rows[2], sizeof(CullingBounds)), 0);
+        EXPECT_EQ(actual[1].casts_shadows, rows[1].casts_shadows);
+        EXPECT_EQ(actual[1].shadow_error_m, rows[1].shadow_error_m);
+        auto const expected = scene::mesh_bounds(*evaluated, matrix);
+        for (unsigned axis = 0; axis < 3; ++axis) {
+            EXPECT_NEAR(XMVectorGetByIndex(XMLoadFloat3(&actual[1].min), axis), XMVectorGetByIndex(XMLoadFloat3(&expected.min), axis),
+                        .00002F);
+            EXPECT_NEAR(XMVectorGetByIndex(XMLoadFloat3(&actual[1].max), axis), XMVectorGetByIndex(XMLoadFloat3(&expected.max), axis),
+                        .00002F);
+        }
         prior = evaluated;
     }
     device.wait_idle();

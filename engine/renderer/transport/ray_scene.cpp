@@ -6,6 +6,7 @@
 #include "engine/renderer/geometry/render_resources.h"
 
 #include <algorithm>
+#include <stdexcept>
 #include <unordered_map>
 
 namespace tajs::renderer {
@@ -50,7 +51,7 @@ std::string_view ray_mesh_fallback_name(RayMeshFallback reason) {
 
 std::vector<RayMeshLayout> RayScene::mesh_layouts(std::span<SceneInstance const> sections) const {
     std::vector<RayMeshLayout> result;
-    if (!prepared_acceleration() || sections.size() != acceleration_.instances().size())
+    if (!prepared_acceleration() || sections.size() != acceleration_->instances().size())
         return result;
     for (auto const* bound : {geometry_.get(), poses_.get()}) {
         if (!bound)
@@ -100,8 +101,8 @@ std::vector<RayMeshLayout> RayScene::mesh_layouts(std::span<SceneInstance const>
                                (bound->updated_slots.empty() || std::ranges::binary_search(bound->updated_slots, index));
         }
         for (unsigned i = 0; i < sections.size(); ++i) {
-            auto const& instance = acceleration_.instances()[i];
-            if (!acceleration_.has_blas(i) || (instance.deformed != 0U) != pose)
+            auto const& instance = acceleration_->instances()[i];
+            if (!acceleration_->has_blas(i) || (instance.deformed != 0U) != pose)
                 continue;
             auto& row = result[rows.at(instance.blas_root)];
             row.owners.push_back({sections[i].id, sections[i].primitive, sections[i].mesh_page});
@@ -118,6 +119,8 @@ std::optional<RayScene::Publication> RayScene::prepare(std::span<RayInstanceInpu
                                                        std::span<InstanceData const> const        instances,
                                                        std::vector<graphics::StaticBufferUpload>& uploads, SceneUploadStats& stats,
                                                        bool split, scene::RayBuildSettings settings, bool defer) {
+    if (acceleration_.use_count() != 1)
+        throw std::logic_error("A ray scene publication is already pending.");
     auto geometry = render_resources_.ray_geometry(placements, pending_atlas_,
                                                    {.kind = split ? RayAtlasKind::Static : RayAtlasKind::Unified,
                                                     .settings = settings,
@@ -137,8 +140,8 @@ std::optional<RayScene::Publication> RayScene::prepare(std::span<RayInstanceInpu
         static_cast<void>(publication.materials.insert(publication.materials.end(), bytes.begin(), bytes.end()));
     }
 
-    bool const restore = rebuild_buffers_;
-    rebuild_buffers_ = true;
+    bool const restore = !published_once_;
+    publication.transaction = std::make_unique<RayAcceleration::Transaction>(acceleration_);
     publication.geometry = std::move(geometry.buffers);
     if (split) {
         auto poses = render_resources_.ray_geometry(
@@ -148,10 +151,10 @@ std::optional<RayScene::Publication> RayScene::prepare(std::span<RayInstanceInpu
         stats.ray_pose_atlas_update = poses.update;
         publication.poses = std::move(poses.buffers);
     }
-    auto const update = acceleration_.set_instances(placements, publication.geometry ? publication.geometry->atlas : nullptr,
-                                                    publication.poses ? publication.poses->atlas : nullptr, settings.instance_build,
-                                                    settings.instance_rebuild_ratio());
-    stats.ray_deformed_triangles = acceleration_.triangles(true).size();
+    auto const update = acceleration_->set_instances(placements, publication.geometry ? publication.geometry->atlas : nullptr,
+                                                     publication.poses ? publication.poses->atlas : nullptr, settings.instance_build,
+                                                     settings.instance_rebuild_ratio(), publication.transaction.get());
+    stats.ray_deformed_triangles = acceleration_->triangles(true).size();
     for (auto const* bound : {publication.geometry.get(), publication.poses.get()}) {
         if (bound) {
             auto const count = static_cast<unsigned>(bound->atlas->meshes().size());
@@ -191,7 +194,7 @@ std::optional<RayScene::Publication> RayScene::prepare(std::span<RayInstanceInpu
     bool const remap = near_first_ != publication.near_first || publication.geometry != geometry_ || publication.poses != poses_;
     bool const changed[] = {update.tlas_rebuilt || update.tlas_refitted || restore, update.instances_changed || restore || remap,
                             publication.materials != material_bytes_ || restore};
-    auto       gpu_instances = acceleration_.instances();
+    auto       gpu_instances = acceleration_->instances();
     if (changed[1] && ((publication.geometry && (publication.geometry->attributes || !publication.geometry->gpu_roots.empty())) ||
                        (publication.poses && !publication.poses->gpu_roots.empty()))) {
         // Keep the CPU acceleration in its original binary order. Only the
@@ -218,7 +221,7 @@ std::optional<RayScene::Publication> RayScene::prepare(std::span<RayInstanceInpu
         }
         gpu_instances = publication.remapped_instances;
     }
-    std::span<std::byte const> const bytes[] = {std::as_bytes(acceleration_.tlas_nodes()), std::as_bytes(gpu_instances),
+    std::span<std::byte const> const bytes[] = {std::as_bytes(acceleration_->tlas_nodes()), std::as_bytes(gpu_instances),
                                                 publication.materials};
     for (unsigned index = 0U; index < resources_.size(); ++index) {
         if (changed[index]) {
@@ -255,6 +258,11 @@ void RayScene::retiring_resources(Publication const& publication, std::vector<ID
 }
 
 void RayScene::publish(Publication publication, std::span<Microsoft::WRL::ComPtr<ID3D12Resource>> buffers) {
+    if (!publication.transaction || !publication.transaction->owns(acceleration_.get()))
+        throw std::logic_error("Mismatched ray scene publication.");
+    auto const required = std::ranges::count_if(publication.counts, [](auto count) { return count && *count != 0U; });
+    if (buffers.size() < static_cast<std::size_t>(required))
+        throw std::invalid_argument("Incomplete ray scene upload.");
     if (geometry_ != publication.geometry || poses_ != publication.poses) {
         geometry_ = std::move(publication.geometry);
         poses_ = std::move(publication.poses);
@@ -273,7 +281,8 @@ void RayScene::publish(Publication publication, std::span<Microsoft::WRL::ComPtr
         }
     }
     material_bytes_ = std::move(publication.materials);
-    rebuild_buffers_ = false;
+    publication.transaction->commit();
+    published_once_ = true;
     ready_ = true;
 }
 

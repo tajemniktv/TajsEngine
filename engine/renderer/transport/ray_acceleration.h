@@ -10,6 +10,7 @@
 #include <optional>
 #include <span>
 #include <unordered_map>
+#include <utility>
 
 namespace tajs::renderer {
 inline constexpr std::uint32_t ray_bvh_leaf_flag = 0x8000'0000;
@@ -154,12 +155,14 @@ struct RayHit {
 
 class RayAcceleration {
 public:
+    class Transaction;
     // The GPU path supplies the device atlas. Standalone CPU queries pack just the referenced meshes.
     // A ratio of zero disables quality rebuilds. Otherwise compare normalized
     // traversal cost to the last full TLAS build, with a threshold of at least one.
     RayAccelerationUpdate set_instances(std::span<RayInstanceInput const> inputs, std::shared_ptr<PackedRayGeometry const> geometry = {},
                                         std::shared_ptr<PackedRayGeometry const> poses = {},
-                                        scene::RayBuildMethod tlas_method = scene::RayBuildMethod::Median, float rebuild_ratio = 0.F);
+                                        scene::RayBuildMethod tlas_method = scene::RayBuildMethod::Median, float rebuild_ratio = 0.F,
+                                        Transaction* transaction = nullptr);
 
     [[nodiscard]] std::span<RayBvhNode const> blas_nodes(bool deformed = false) const {
         auto const& atlas = deformed ? poses_ : geometry_;
@@ -201,5 +204,37 @@ private:
     std::vector<std::uint32_t>               tlas_leaves_;
     scene::RayBuildMethod                    tlas_method_ = scene::RayBuildMethod::Median;
     double                                   tlas_build_cost_ = 0.0;
+};
+
+// A staged refit journals only overwritten rows and ancestors. A rebuild
+// hands off the previous storage wholesale until the upload has succeeded.
+class RayAcceleration::Transaction {
+public:
+    explicit Transaction(std::shared_ptr<RayAcceleration> target) : target_(std::move(target)) {}
+    Transaction(Transaction const&) = delete;
+    Transaction& operator=(Transaction const&) = delete;
+    ~Transaction();
+    void commit() { target_.reset(); }
+    [[nodiscard]] bool owns(RayAcceleration const* target) const { return target_.get() == target; }
+
+private:
+    friend class RayAcceleration;
+    struct Row {
+        std::size_t      index;
+        RayInstanceInput source;
+        RayGpuInstance   record;
+    };
+    struct Node {
+        std::uint32_t index;
+        RayBvhNode    node;
+        double        cost;
+    };
+    std::shared_ptr<RayAcceleration>                   target_;
+    std::optional<RayAcceleration>                     replaced_;
+    std::shared_ptr<PackedRayGeometry const>           geometry_, poses_;
+    std::vector<Row>                                   rows_;
+    std::vector<Node>                                  nodes_;
+    std::vector<std::pair<std::size_t, std::uint32_t>> roots_;
+    bool                                               started_ = false;
 };
 } // namespace tajs::renderer

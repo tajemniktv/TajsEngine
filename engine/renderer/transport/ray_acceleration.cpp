@@ -675,10 +675,38 @@ PackedRayGeometry::PackedRayGeometry(std::span<std::shared_ptr<RayBlas const> co
     }
 }
 
+RayAcceleration::Transaction::~Transaction() {
+    if (!target_ || !started_)
+        return;
+    if (replaced_) {
+        *target_ = std::move(*replaced_);
+        return;
+    }
+    target_->geometry_ = std::move(geometry_);
+    target_->poses_ = std::move(poses_);
+    for (auto& row : rows_) {
+        target_->sources_[row.index] = std::move(row.source);
+        target_->instances_[row.index] = row.record;
+    }
+    for (auto const& [index, root] : roots_)
+        target_->instances_[index].blas_root = root;
+    for (auto const& node : nodes_) {
+        target_->tlas_nodes_[node.index] = node.node;
+        target_->tlas_info_[node.index].subtree_cost = node.cost;
+    }
+}
+
 RayAccelerationUpdate RayAcceleration::set_instances(std::span<RayInstanceInput const>        inputs,
                                                      std::shared_ptr<PackedRayGeometry const> geometry,
                                                      std::shared_ptr<PackedRayGeometry const> poses, scene::RayBuildMethod tlas_method,
-                                                     float rebuild_ratio) {
+                                                     float rebuild_ratio, Transaction* transaction) {
+    if (transaction) {
+        if (!transaction->owns(this) || transaction->started_)
+            throw std::logic_error("Invalid ray acceleration transaction.");
+        transaction->geometry_ = geometry_;
+        transaction->poses_ = poses_;
+        transaction->started_ = true;
+    }
     validate_build_method(tlas_method);
     if (!std::isfinite(rebuild_ratio) || (rebuild_ratio != 0.F && rebuild_ratio < 1.F)) {
         throw std::invalid_argument("A TLAS rebuild ratio must be zero or a finite value of at least one.");
@@ -749,8 +777,12 @@ RayAccelerationUpdate RayAcceleration::set_instances(std::span<RayInstanceInput 
         auto const publish_instance_fields = [&] {
             if (geometry_changed) {
                 for (std::size_t index = 0U; index < inputs.size(); ++index) {
-                    if (inputs[index].blas)
-                        instances_[index].blas_root = atlas(inputs[index])->root(*inputs[index].blas);
+                    if (inputs[index].blas) {
+                        auto const root = atlas(inputs[index])->root(*inputs[index].blas);
+                        if (transaction && root != instances_[index].blas_root)
+                            transaction->roots_.emplace_back(index, instances_[index].blas_root);
+                        instances_[index].blas_root = root;
+                    }
                 }
                 geometry_ = std::move(geometry);
                 poses_ = std::move(poses);
@@ -810,6 +842,19 @@ RayAccelerationUpdate RayAcceleration::set_instances(std::span<RayInstanceInput 
             quality_rebuilt = normalized_cost(root.subtree_cost, root.node) > rebuild_ratio * tlas_build_cost_;
         }
         if (!quality_rebuilt) {
+            if (transaction) {
+                transaction->nodes_.reserve(pending.size());
+                for (auto const& update : pending) {
+                    auto const index = update.index;
+                    transaction->nodes_.push_back({index, tlas_nodes_[index], tlas_info_[index].subtree_cost});
+                }
+                transaction->rows_.reserve(changes.size() + shadow_changes.size());
+                auto const save = [&](std::size_t index) { transaction->rows_.push_back({index, sources_[index], instances_[index]}); };
+                for (auto const& entry : changes)
+                    save(entry.instance);
+                for (auto const index : shadow_changes)
+                    save(index);
+            }
             for (auto const& update : pending) {
                 tlas_nodes_[update.index] = update.node;
                 tlas_info_[update.index].subtree_cost = update.subtree_cost;
@@ -854,6 +899,8 @@ RayAccelerationUpdate RayAcceleration::set_instances(std::span<RayInstanceInput 
         }
     }
     std::vector next_sources(inputs.begin(), inputs.end());
+    if (transaction)
+        transaction->replaced_.emplace(std::move(*this));
     geometry_ = std::move(geometry);
     poses_ = std::move(poses);
     sources_ = std::move(next_sources);

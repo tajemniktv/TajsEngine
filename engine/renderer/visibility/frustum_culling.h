@@ -99,7 +99,8 @@ public:
     void update_thresholds(std::span<ThresholdUpdate const> updates);
 
     Publication prepare(std::span<CullingBounds const> bounds, std::span<CullingBatch> batches, std::vector<CullingCommand> commands,
-                        std::size_t source_count, ID3D12Resource* generated_bounds = nullptr, bool persistent = false);
+                        std::size_t source_count, ID3D12Resource* generated_bounds = nullptr, bool persistent = false,
+                        bool writable_bounds = false);
 
     struct UpdateRange {
         std::size_t first, count;

@@ -40,15 +40,19 @@ struct RayMeshLayout {
 class RayScene {
 public:
     struct Publication {
-        bool                                     near_first = false;
-        std::array<std::optional<unsigned>, 3>   counts;
-        std::vector<std::byte>                   materials;
-        std::vector<RayGpuInstance>              remapped_instances;
-        std::shared_ptr<RenderRayGeometry const> geometry;
-        std::shared_ptr<RenderRayGeometry const> poses;
+        std::unique_ptr<RayAcceleration::Transaction> transaction;
+        bool                                          near_first = false;
+        std::array<std::optional<unsigned>, 3>        counts;
+        std::vector<std::byte>                        materials;
+        std::vector<RayGpuInstance>                   remapped_instances;
+        std::shared_ptr<RenderRayGeometry const>      geometry;
+        std::shared_ptr<RenderRayGeometry const>      poses;
     };
 
     RayScene(RenderResources& resources, graphics::DescriptorHeap const& srvs, std::filesystem::path const& shaders);
+    RayScene(RayScene const&) = delete;
+    RayScene& operator=(RayScene const&) = delete;
+    RayScene(RayScene&&) = default;
     [[nodiscard]] bool gpu_binary_active() const;
     [[nodiscard]] std::vector<RayMeshLayout> mesh_layouts(std::span<SceneInstance const> sections) const;
     std::optional<Publication> prepare(std::span<RayInstanceInput const> placements, std::span<InstanceData const> instances,
@@ -60,9 +64,11 @@ public:
 
     void invalidate() { ready_ = false; }
     [[nodiscard]] bool ready() const { return ready_; }
-    // prepare() can update the CPU tree before GPU upload succeeds. Only a
-    // matching publish() makes that tree queryable until the next prepare().
-    [[nodiscard]] RayAcceleration const* prepared_acceleration() const { return ready_ && !rebuild_buffers_ ? &acceleration_ : nullptr; }
+    // Only the scene and a single outstanding publication can own the tree.
+    // Destroying a rejected publication restores the last queryable snapshot.
+    [[nodiscard]] RayAcceleration const* prepared_acceleration() const {
+        return ready_ && acceleration_.use_count() == 1 ? acceleration_.get() : nullptr;
+    }
     [[nodiscard]] bool has_geometry() const { return ready_ && resources_.front() != nullptr; }
 
 private:
@@ -72,7 +78,7 @@ private:
     graphics::Device&                                     graphics_;
     graphics::DescriptorHeap const&                       srvs_;
     std::filesystem::path                                 shaders_;
-    RayAcceleration                                       acceleration_;
+    std::shared_ptr<RayAcceleration>                      acceleration_ = std::make_shared<RayAcceleration>();
     std::shared_ptr<RayBuildQueue::AtlasTicket>           pending_atlas_;
     std::vector<std::byte>                                material_bytes_;
     std::array<Microsoft::WRL::ComPtr<ID3D12Resource>, 3> resources_;
@@ -80,6 +86,6 @@ private:
     std::shared_ptr<RenderRayGeometry const>              poses_;
     bool                                                  near_first_ = false;
     bool                                                  ready_ = false;
-    bool                                                  rebuild_buffers_ = true;
+    bool                                                  published_once_ = false;
 };
 } // namespace tajs::renderer

@@ -232,7 +232,7 @@ void MeshPageCache::publish(Entry& entry, RenderResources& resources, bool clust
     };
     auto const original = [&] {
         entry.published.reset();
-        entry.partial_group = SIZE_MAX;
+        entry.staged_partial.clear();
         entry.pinned.clear();
         for (std::size_t i = 0; i < count; ++i) {
             entry.resident[i] = hierarchy.pages[i].fallback_level();
@@ -273,8 +273,8 @@ void MeshPageCache::publish(Entry& entry, RenderResources& resources, bool clust
             pending.push_back({page, pending.front().buffer, entry.source_order, group});
             return page;
         }
-        bool const partial = !pinned_range && entry.partial_group == group;
-        auto const physical_bytes = partial ? assets::mesh_geometry_bytes(*entry.partial->mesh) : hierarchy.pages[group].bytes(level);
+        bool const partial = !pinned_range && entry.mixed(group);
+        auto const physical_bytes = partial ? entry.partial_cost[group] : hierarchy.pages[group].bytes(level);
         auto const desc = graphics::buffer_description(pinned_range ? pinned_bytes : physical_bytes, D3D12_RESOURCE_FLAG_NONE);
         auto const bytes = current ? current->committed_bytes : device.native().GetResourceAllocationInfo(0, 1, &desc).SizeInBytes;
         if (bytes > backing_limit - stats.committed_bytes - committed) {
@@ -304,7 +304,7 @@ void MeshPageCache::publish(Entry& entry, RenderResources& resources, bool clust
         }
         std::shared_ptr<MeshPageDraw> page;
         if (partial)
-            page = std::make_shared<MeshPageDraw>(*entry.partial);
+            page = std::make_shared<MeshPageDraw>(*entry.staged_partial[group]);
         bool const cacheable = entry.gpu_geometry && !pinned_range && !level && !partial;
         if (cacheable) {
             auto const match = std::ranges::find_if(recent_, [&](RecentCut const& cut) {
@@ -397,14 +397,14 @@ void MeshPageCache::publish(Entry& entry, RenderResources& resources, bool clust
         auto& level = entry.selected[i];
         if (level != pinned[i]->level) {
             auto const current = reuse && entry.resident[i] == level ? entry.published->at(i) : nullptr;
-            bool const same = current && current->partial == (i == entry.partial_group) && (!current->partial || !reproject);
+            bool const same = current && current->partial == entry.mixed(i) && (!current->partial || !reproject);
             auto       page = admit(i, level, same ? current : nullptr);
             if (page) {
                 next[i] = std::move(page);
             } else {
                 level = pinned[i]->level;
-                if (entry.partial_group == i)
-                    entry.partial_group = SIZE_MAX;
+                if (entry.mixed(i))
+                    entry.staged_partial[i].reset();
             }
         }
     }
@@ -600,6 +600,7 @@ void MeshPageCache::select(scene::RenderWorldSnapshot const& world, scene::Camer
         std::uint8_t desired;
         double       priority;
         bool         current;
+        bool         was_partial = false;
     };
     auto const error_pixels = [](Entry const& entry, std::size_t i, std::uint8_t level) {
         if (!level) {
@@ -617,8 +618,7 @@ void MeshPageCache::select(scene::RenderWorldSnapshot const& world, scene::Camer
                 demand.current *= entry->projection_scale * threshold;
             }
         }
-        entry->partial_group = SIZE_MAX;
-        entry->partial.reset();
+        entry->staged_partial.clear();
         auto const& hierarchy = entry->hierarchy;
         if (hierarchy.source != entry->original) {
             status.derived_bytes += assets::mesh_geometry_bytes(*hierarchy.source);
@@ -725,28 +725,38 @@ void MeshPageCache::select(scene::RenderWorldSnapshot const& world, scene::Camer
         entry.selected[request.page] = selected;
         payload += page.bytes(selected);
     }
-    // A whole detail page always wins. Only spend a sub-page budget when
-    // no requested detail fits. Preserve the upper carrier unchanged and
-    // bound extra CPU packing to one eligible branch per admission round.
-    if (!payload && !complete && resources && options.gpu_geometry && uses_mesh_clusters(options) &&
+    // Whole detail has first claim. Spend only the residual budget on
+    // visible, still-unfunded branches, using the same stable priority order.
+    // The carrier remains intact because it owns cross-page ancestors.
+    if (payload < budget && !complete && resources && options.gpu_geometry && uses_mesh_clusters(options) &&
         stats.fallback == MeshPageFallback::DetailBudget) {
         for (auto const& request : requests) {
+            if (!request.current || payload == budget)
+                break;
             auto&       entry = *request.entry;
             auto const  i = request.page;
             auto const& page = entry.hierarchy.pages[i];
-            if (!request.current || request.desired || page.ancestor_indices || page.groups.empty() ||
-                budget <= page.bytes(page.fallback_level()))
+            auto const  available = budget - payload;
+            if (request.desired || entry.selected[i] != page.fallback_level() || page.ancestor_indices || page.groups.empty() ||
+                available <= page.bytes(page.fallback_level()))
+                continue;
+            if (entry.partial_cost.empty())
+                entry.partial_cost.resize(entry.hierarchy.pages.size());
+            auto& cost = entry.partial_cost[i];
+            if (cost > available)
                 continue;
             auto const                          prior = entry.published ? entry.published->at(i) : nullptr;
             std::shared_ptr<MeshPageDraw const> cut = prior && prior->partial && entry.published_scale == entry.projection_scale
                                                           ? prior
                                                           : cook_page(entry.hierarchy, i, 0, true, entry.projection_scale, true);
-            if (cut && assets::mesh_geometry_bytes(*cut->mesh) <= budget) {
-                entry.partial_group = i;
-                entry.partial = std::move(cut);
-                entry.selected[i] = 0;
-            }
-            break;
+            cost = cut ? assets::mesh_geometry_bytes(*cut->mesh) : SIZE_MAX;
+            if (!cut || cost > available)
+                continue;
+            if (entry.staged_partial.empty())
+                entry.staged_partial.resize(entry.hierarchy.pages.size());
+            entry.staged_partial[i] = std::move(cut);
+            entry.selected[i] = 0;
+            payload += cost;
         }
     }
     // A funded GPU subtree already contains its coarse cut. Keep it
@@ -783,6 +793,10 @@ void MeshPageCache::select(scene::RenderWorldSnapshot const& world, scene::Camer
     }
     if (!resources || order.empty() || !options.gpu_geometry || (spare_ && spare_->source.expired()))
         spare_.reset();
+    for (auto& request : requests) {
+        auto const& previous = request.entry->published;
+        request.was_partial = previous && previous->at(request.page)->partial;
+    }
     if (resources && !order.empty()) {
         auto const before = resources->device().gpu_memory_snapshot();
         if (!before.local || before.local->headroom_bytes() < backing_limit || !resources->device().optional_resources_enabled())
@@ -821,18 +835,19 @@ void MeshPageCache::select(scene::RenderWorldSnapshot const& world, scene::Camer
                 result.watch.push_back(entry.published->at(request.page)->mesh.get());
             continue;
         }
-        bool const partial = entry.partial_group == request.page;
-        stats.resident_bytes += partial ? assets::mesh_geometry_bytes(*entry.partial->mesh) : page.bytes(level);
+        bool const partial = resources && entry.published->at(request.page)->partial;
+        stats.resident_bytes += partial ? assets::mesh_geometry_bytes(*entry.published->at(request.page)->mesh) : page.bytes(level);
         stats.partial_pages += partial;
-        stats.loads += entry.resident[request.page] != level || partial != (entry.prior_partial == request.page);
+        stats.loads += entry.resident[request.page] != level || partial != request.was_partial;
         stats.degraded += level != request.desired || partial;
         ++stats.resident;
     }
     stats.fully_resident = complete && stats.resident == stats.pages && stats.fallback == MeshPageFallback::None;
     for (auto* entry : order) {
         entry->level = 0;
-        entry->partial.reset();
-        entry->prior_partial = entry->partial_group;
+        entry->staged_partial.clear();
+        status.derived_bytes +=
+            entry->partial_cost.capacity() * sizeof(std::size_t) + entry->staged_partial.capacity() * sizeof(MeshPageSet::value_type);
         if (resources) {
             if (!entry->published) {
                 continue;
@@ -856,7 +871,8 @@ void MeshPageCache::select(scene::RenderWorldSnapshot const& world, scene::Camer
         }
         for (std::size_t i = 0; i < entry->resident.size(); ++i) {
             // Bound mixed-cut error by the enclosing pinned root.
-            auto const level = entry->partial_group == i ? entry->hierarchy.pages[i].fallback_level() : entry->resident[i];
+            auto const level =
+                resources && entry->published->at(i)->partial ? entry->hierarchy.pages[i].fallback_level() : entry->resident[i];
             if (!entry->hierarchy.pages[i].reductions.empty()) {
                 ++stats.level_counts.at(level);
                 entry->level = std::max(entry->level, static_cast<unsigned>(level));

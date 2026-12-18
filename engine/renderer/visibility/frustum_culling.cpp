@@ -248,7 +248,7 @@ void FrustumCulling::replace_commands(std::span<CullingCommand const> commands, 
 
 FrustumCulling::Publication FrustumCulling::prepare(std::span<CullingBounds const> bounds, std::span<CullingBatch> batches,
                                                     std::vector<CullingCommand> commands, std::size_t source_count,
-                                                    ID3D12Resource* generated_bounds, bool persistent) {
+                                                    ID3D12Resource* generated_bounds, bool persistent, bool writable_bounds) {
     if (auto it = std::ranges::find_if_not(bounds, valid_bounds); it != bounds.end())
         throw std::invalid_argument(std::format(
             "Culling bounds must be finite and ordered. Row {} / {}, generated {}, min {} {} {}, max {} {} {}", it - bounds.begin(),
@@ -274,11 +274,15 @@ FrustumCulling::Publication FrustumCulling::prepare(std::span<CullingBounds cons
                 bounds = grouped;
             }
             next.persistent = persistent;
-            if (persistent) {
+            if (persistent || writable_bounds) {
+                Buffer destination;
+                if (writable_bounds)
+                    destination = allocate_arguments(device_, bounds.size_bytes(), L"Deformed culling bounds");
                 graphics::StaticBufferUpload upload{.bytes = std::as_bytes(bounds),
                                                     .final_state = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
                                                     .name = L"Animated culling bounds",
-                                                    .subsystem = graphics::MemorySubsystem::Visibility};
+                                                    .subsystem = graphics::MemorySubsystem::Visibility,
+                                                    .destination = destination.Get()};
                 next.bounds = graphics::upload_static_buffers(device_, std::span(&upload, 1)).front();
             } else
                 next.bounds = device_.upload(std::as_bytes(bounds));

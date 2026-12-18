@@ -1198,9 +1198,9 @@ selection. The parent replaces its entire sibling group. Descendants must
 check every ancestor when a group is incomplete. This limits selectable
 work and leaves physical page allocations intact.
 
-When the detail budget cannot fund a full page, one eligible local
-hierarchy can instead retain a compact branch with all sibling groups
-needed for coverage. Cross-page carriers keep their pinned backing.
+After full-page admission, the remaining budget can fund compact
+branches on multiple eligible local pages. Each branch retains the
+sibling groups needed for coverage. Cross-page carriers keep their pinned backing.
 This changes physical residency independently of the command limit.
 
 Stable pose publication stages only dynamic destination rows. The renderer
@@ -1210,8 +1210,15 @@ the preceding rows if publication fails before commit.
 Position morph targets and affine skinning can reuse bind vertices,
 deltas, joint influences and topology on the GPU. Each output carries
 current vertices and previous positions. A retained view keeps its pose
-alive. CPU evaluation still supplies bounds and software ray geometry,
-and handles normal or tangent deltas and regenerated normal frames.
+alive. A GPU reduction computes local bounds from the current vertices.
+Eligible unclustered placements transform these bounds directly into
+the culling buffer. Grouped parents, CPU scene queries and software ray
+geometry still depend on CPU evaluation, as do normal or tangent deltas
+and regenerated normal frames.
+
+Ray publication keeps a rollback journal for changed instance rows and
+refit nodes. A replacement tree preserves the previous storage until
+commit. Abandoning a publication restores the preceding query state.
 
 On devices with direct heap indexing, large static sets can reconstruct
 visibility from the same immutable buffers used for indexed drawing.

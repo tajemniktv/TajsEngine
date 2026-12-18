@@ -1138,11 +1138,11 @@ void RenderScene::invalidate_visibility(bool retain) {
 namespace {
 FrustumCulling::Publication prepare_draw_ranges(FrustumCulling& culling, std::span<SceneInstance const> sections, ID3D12Resource* generated,
                                                 std::vector<CullingBatch>& batches, std::vector<CullingBatch>& shadow_batches,
-                                                bool animated) {
+                                                bool animated, bool writable_bounds = false) {
     std::vector<CullingBounds>  culling_bounds;
     std::vector<CullingCommand> commands;
     visibility_commands(sections, batches, culling_bounds, commands);
-    auto publication = culling.prepare(culling_bounds, batches, std::move(commands), sections.size(), generated, animated);
+    auto publication = culling.prepare(culling_bounds, batches, std::move(commands), sections.size(), generated, animated, writable_bounds);
     // Direct and shadow fallbacks use only terminal groups.
     // Residency may make a coarse group terminal.
     // Shadow batches must inherit the same exact range.
@@ -1158,8 +1158,10 @@ FrustumCulling::Publication prepare_draw_ranges(FrustumCulling& culling, std::sp
 
 FrustumCulling::Publication RenderScene::prepare_batches(std::span<SceneInstance const> sections, MeshMap const& meshes,
                                                          ID3D12Resource* generated, std::vector<CullingBatch>& batches,
-                                                         std::vector<CullingBatch>& shadow_batches, bool animated) {
-    std::size_t first = 0U;
+                                                         std::vector<CullingBatch>& shadow_batches, bool animated,
+                                                         SceneUploadStats& stats) {
+    std::vector<std::pair<unsigned, RenderMesh const*>> deformed;
+    std::size_t                                         first = 0U;
     while (first < sections.size()) {
         std::size_t end = first + 1U;
         auto const& instance = sections[first];
@@ -1167,6 +1169,8 @@ FrustumCulling::Publication RenderScene::prepare_batches(std::span<SceneInstance
             ++end;
         }
         auto const& mesh = meshes.at(instance.mesh.get());
+        if (!generated && mesh->morph_bounds_address())
+            deformed.emplace_back(static_cast<unsigned>(batches.size()), mesh.get());
         batches.push_back({.first = static_cast<unsigned>(first),
                            .count = static_cast<unsigned>(end - first),
                            .index_count = static_cast<unsigned>(instance.mesh->indices.size()),
@@ -1175,7 +1179,37 @@ FrustumCulling::Publication RenderScene::prepare_batches(std::span<SceneInstance
                            .pool = mesh->pooled && !view_layer(instance) ? mesh->vertex_view.BufferLocation : 0U});
         first = end;
     }
-    return prepare_draw_ranges(culling_, sections, generated, batches, shadow_batches, animated);
+    auto publication = prepare_draw_ranges(culling_, sections, generated, batches, shadow_batches, animated, !deformed.empty());
+    if (!publication.bounds || deformed.empty())
+        return publication;
+    // Hierarchical blocks need matching parent reductions. Keep their entire
+    // cut on the evaluated CPU bounds until the GPU also builds the parents.
+    auto const& layout = publication.layout;
+    std::erase_if(deformed, [&](auto const& entry) {
+        auto const& batch = batches[entry.first];
+        return batch.cluster_bounds || batch.command_count != 1 || batch.count >= 128 ||
+               (batch.block_count && layout.blocks[batch.first_block].row_count >= 128);
+    });
+    if (deformed.empty())
+        return publication;
+    std::vector<ID3D12Resource*> references{publication.bounds.Get()};
+    for (auto const& entry : deformed)
+        references.push_back(entry.second->vertices.Get());
+    graphics_.retain_upload_targets(references);
+    auto& list = graphics_.begin();
+    auto& target = *publication.bounds.Get();
+    Device::transition(list, target, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    for (auto const& [index, mesh] : deformed) {
+        auto const& batch = batches[index];
+        auto const  offset = layout.commands[batch.first_command].first;
+        for (unsigned j = 0; j < batch.count; ++j) {
+            resources_.record_morph_bounds(list, *mesh, sections[batch.first + j].transform, target, offset + j);
+            ++stats.gpu_deformed_bounds;
+        }
+    }
+    Device::transition(list, target, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    graphics_.submit(false);
+    return publication;
 }
 
 std::optional<ScenePublication> RenderScene::replace_pages(std::span<MeshChoice const> previous, std::span<MeshChoice const> current,
@@ -1871,7 +1905,7 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
 
     if (batches_changed) {
         culling_publication = prepare_batches(sections, new_meshes, generated ? generated->bounds.Get() : nullptr, batches, shadow_batches,
-                                              world.animation_layout != nullptr);
+                                              world.animation_layout != nullptr, stats);
         // Include all aliases of a page payload. A non-page alias must
         // reject replacement before removing the shared mesh resource.
         if (!next_ranges.empty()) {

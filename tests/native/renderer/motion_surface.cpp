@@ -451,7 +451,9 @@ TEST(RendererMotionSurfaceGpu, MorphSkinAndBounds) {
                 SCOPED_TRACE(step);
                 if (step)
                     scene::pose_geometry_fixture(world, step);
-                view.set_interactive_world(world, frame);
+                auto const upload = view.set_interactive_world(world, frame);
+                if (step)
+                    EXPECT_EQ(upload.gpu_deformed_bounds, name == "geo-rigid" ? 0U : 1U);
                 view.draw(world.camera, frame);
                 ASSERT_EQ(view.frame_plan().effective.opaque_shading, method);
                 ASSERT_FALSE(view.frame_plan().executes(Stage::Lighting));

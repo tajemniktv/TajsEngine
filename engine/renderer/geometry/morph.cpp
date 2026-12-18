@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cstring>
 #include "engine/graphics/d3d12/device.h"
+#include "engine/renderer/visibility/indirect_draws.h"
 #include "engine/graphics/diagnostics/device_removed.h"
 #include "engine/graphics/resources/resource.h"
 #include "engine/graphics/memory/static_upload.h"
@@ -13,28 +14,36 @@ using graphics::Device;
 
 struct MorphPipeline {
     ComPtr<ID3D12RootSignature> root;
-    ComPtr<ID3D12PipelineState> state;
+    ComPtr<ID3D12PipelineState> state, bounds, transform;
     MorphPipeline(Device& device, std::filesystem::path const& shaders) {
         using graphics::check;
-        D3D12_ROOT_PARAMETER p[4]{};
+        D3D12_ROOT_PARAMETER p[5]{};
         p[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
         p[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
         p[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
         p[2].Constants.Num32BitValues = 4;
         p[3].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
         p[3].Descriptor.ShaderRegister = 1;
+        p[4].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+        p[4].Constants.ShaderRegister = 1;
+        p[4].Constants.Num32BitValues = 17;
         D3D12_ROOT_SIGNATURE_DESC desc{};
-        desc.NumParameters = 4;
+        desc.NumParameters = 5;
         desc.pParameters = p;
         ComPtr<ID3DBlob> bytes, errors;
         check(D3D12SerializeRootSignature(&desc, D3D_ROOT_SIGNATURE_VERSION_1, &bytes, &errors), "Serialize morph signature");
         check(device.native().CreateRootSignature(0, bytes->GetBufferPointer(), bytes->GetBufferSize(), IID_PPV_ARGS(&root)),
               "Create morph signature");
-        auto                              shader = graphics::load_shader(shaders / "MorphPositions.dxil");
-        D3D12_COMPUTE_PIPELINE_STATE_DESC pipeline{};
-        pipeline.pRootSignature = root.Get();
-        pipeline.CS = {shader.data(), shader.size()};
-        check(device.native().CreateComputePipelineState(&pipeline, IID_PPV_ARGS(&state)), "Create morph pipeline");
+        auto create = [&](char const* filename, ComPtr<ID3D12PipelineState>& pso) {
+            auto                              shader = graphics::load_shader(shaders / filename);
+            D3D12_COMPUTE_PIPELINE_STATE_DESC pipeline{};
+            pipeline.pRootSignature = root.Get();
+            pipeline.CS = {shader.data(), shader.size()};
+            check(device.native().CreateComputePipelineState(&pipeline, IID_PPV_ARGS(&pso)), "Create morph pipeline");
+        };
+        create("MorphPositions.dxil", state);
+        create("MorphBounds.dxil", bounds);
+        create("TransformMorphBounds.dxil", transform);
     }
 };
 
@@ -47,6 +56,7 @@ struct MorphStreams {
     };
     std::shared_ptr<assets::MeshAsset const> bind;
     ComPtr<ID3D12Resource>                   input, indices;
+    std::shared_ptr<MorphPipeline>           pipeline;
     std::vector<Slot>                        slots;
 };
 
@@ -103,6 +113,7 @@ std::shared_ptr<RenderMesh> RenderResources::morph_mesh(std::shared_ptr<assets::
         auto resident = graphics::upload_fresh_buffers(device_, inputs);
         bank = std::make_shared<MorphStreams>();
         bank->bind = recipe->bind;
+        bank->pipeline = pipeline;
         bank->input = resident[0];
         bank->indices = resident[1];
         weak = bank;
@@ -126,10 +137,14 @@ std::shared_ptr<RenderMesh> RenderResources::morph_mesh(std::shared_ptr<assets::
         device_.defer_release(retired);
         slot = bank->slots.erase(slot);
     }
-    auto       it = std::ranges::find_if(bank->slots, [](auto const& slot) { return slot.owner.expired(); });
-    bool const fresh = it == bank->slots.end();
+    auto           it = std::ranges::find_if(bank->slots, [](auto const& slot) { return slot.owner.expired(); });
+    bool const     fresh = it == bank->slots.end();
+    unsigned const groups = (count + 63U) / 64U;
+    // One group writes the result directly. Larger poses reserve disjoint
+    // scratch after the result, reused with the same output slot.
+    auto const bounds_bytes = 2U * sizeof(DirectX::XMFLOAT3) * (groups == 1U ? 1U : groups + 1U);
     if (fresh) {
-        auto output = graphics::create_buffer(device_.native(), vertex_bytes + motion_bytes, D3D12_HEAP_TYPE_DEFAULT,
+        auto output = graphics::create_buffer(device_.native(), vertex_bytes + motion_bytes + bounds_bytes, D3D12_HEAP_TYPE_DEFAULT,
                                               D3D12_RESOURCE_STATE_COMMON, L"Morph vertices and history",
                                               graphics::MemorySubsystem::Geometry, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
         bank->slots.push_back({output, {}});
@@ -174,7 +189,12 @@ std::shared_ptr<RenderMesh> RenderResources::morph_mesh(std::shared_ptr<assets::
         list.SetComputeRootUnorderedAccessView(1, output->GetGPUVirtualAddress());
         list.SetComputeRoot32BitConstants(2, 4, &params, 0);
         list.SetComputeRootShaderResourceView(3, inputs->GetGPUVirtualAddress());
-        list.Dispatch((count + 63) / 64, 1, 1);
+        list.Dispatch(groups, 1, 1);
+        if (groups > 1) {
+            Device::order_uav(list, output.Get(), D3D12_BARRIER_SYNC_COMPUTE_SHADING);
+            list.SetPipelineState(pipeline->bounds.Get());
+            list.Dispatch(1, 1, 1);
+        }
         Device::transition(list, *output.Get(), write, state);
         device_.submit(false);
         it->initialized = true;
@@ -191,5 +211,25 @@ std::shared_ptr<RenderMesh> RenderResources::morph_mesh(std::shared_ptr<assets::
     mesh->morph_streams = bank;
     it->owner = mesh;
     return mesh;
+}
+
+void RenderResources::record_morph_bounds(ID3D12GraphicsCommandList& list, RenderMesh const& mesh, DirectX::XMFLOAT4X4 const& transform,
+                                          ID3D12Resource& destination, unsigned row) {
+    static_assert(sizeof(CullingBounds) == 32 && offsetof(CullingBounds, max) == 12 && offsetof(CullingBounds, casts_shadows) == 24);
+    auto const address = mesh.morph_bounds_address();
+    if (!address || row >= UINT_MAX / sizeof(CullingBounds) || row >= destination.GetDesc().Width / sizeof(CullingBounds))
+        throw std::invalid_argument("Invalid GPU pose bounds row.");
+    auto const&    pipeline = *mesh.morph_streams->pipeline;
+    constexpr auto state = D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+    constexpr auto read = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+    Device::transition(list, *mesh.vertices.Get(), state, read);
+    list.SetComputeRootSignature(pipeline.root.Get());
+    list.SetPipelineState(pipeline.transform.Get());
+    list.SetComputeRootShaderResourceView(0, address);
+    list.SetComputeRootUnorderedAccessView(1, destination.GetGPUVirtualAddress());
+    list.SetComputeRoot32BitConstants(4, 16, &transform, 0);
+    list.SetComputeRoot32BitConstant(4, row, 16);
+    list.Dispatch(1, 1, 1);
+    Device::transition(list, *mesh.vertices.Get(), read, state);
 }
 } // namespace tajs::renderer

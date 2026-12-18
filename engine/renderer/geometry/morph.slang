@@ -46,11 +46,8 @@ float3 transform_point(float3 p, AffineRows m)
     return q.xyz / q.w;
 }
 
-[numthreads(64, 1, 1)]
-void MorphPositions(uint3 id : SV_DispatchThreadID)
+float3 deform_vertex(uint3 id)
 {
-    if (id.x >= count)
-        return;
     uint address = id.x * 72;
     uint motion = count * 72 + id.x * 12;
     precise float3 current = asfloat(bind_pose.Load3(address));
@@ -90,4 +87,82 @@ void MorphPositions(uint3 id : SV_DispatchThreadID)
     vertices.Store2(address + 48, bind_pose.Load2(address + 48));
     vertices.Store4(address + 56, bind_pose.Load4(address + 56));
     vertices.Store3(motion, asuint(previous));
+    return current;
+}
+
+// A tail lane participates in every barrier with an empty interval.
+groupshared float3 group_min[64];
+groupshared float3 group_max[64];
+
+void reduce_bounds(uint lane, float3 lo, float3 hi, uint slot)
+{
+    group_min[lane] = lo;
+    group_max[lane] = hi;
+    [unroll]
+    for (uint stride = 32; stride != 0; stride >>= 1)
+    {
+        GroupMemoryBarrierWithGroupSync();
+        if (lane < stride)
+        {
+            group_min[lane] = min(group_min[lane], group_min[lane + stride]);
+            group_max[lane] = max(group_max[lane], group_max[lane + stride]);
+        }
+    }
+    if (lane == 0)
+    {
+        uint address = count * 84 + slot * 24;
+        vertices.Store3(address, asuint(group_min[0]));
+        vertices.Store3(address + 12, asuint(group_max[0]));
+    }
+}
+
+[numthreads(64, 1, 1)]
+void MorphPositions(uint3 id : SV_DispatchThreadID, uint lane : SV_GroupIndex, uint3 group : SV_GroupID)
+{
+    float3 lo = asfloat(0x7f7fffffu);
+    float3 hi = -lo;
+    if (id.x < count)
+    {
+        lo = deform_vertex(id);
+        hi = lo;
+    }
+    reduce_bounds(lane, lo, hi, count <= 64 ? 0 : group.x + 1);
+}
+
+[numthreads(64, 1, 1)]
+void MorphBounds(uint lane : SV_GroupIndex)
+{
+    float3 lo = asfloat(0x7f7fffffu);
+    float3 hi = -lo;
+    for (uint group = lane; group < (count + 63) / 64; group += 64)
+    {
+        uint address = count * 84 + (group + 1) * 24;
+        lo = min(lo, asfloat(vertices.Load3(address)));
+        hi = max(hi, asfloat(vertices.Load3(address + 12)));
+    }
+    reduce_bounds(lane, lo, hi, 0);
+}
+
+// The selected instance shares local bounds with all other placements of this
+// pose. The destination keeps the CPU publication's role and error fields.
+cbuffer Placement : register(b1)
+{
+    float4 basis_x;
+    float4 basis_y;
+    float4 basis_z;
+    float4 translation;
+    uint destination_row;
+};
+
+[numthreads(1, 1, 1)]
+void TransformMorphBounds()
+{
+    float3 lo = asfloat(bind_pose.Load3(0));
+    float3 hi = asfloat(bind_pose.Load3(12));
+    float3 center = lo * .5 + hi * .5;
+    float3 half_size = hi * .5 - lo * .5;
+    float3 extent = abs(basis_x.xyz) * half_size.x + abs(basis_y.xyz) * half_size.y + abs(basis_z.xyz) * half_size.z;
+    float3 world = translation.xyz + center.z * basis_z.xyz + center.y * basis_y.xyz + center.x * basis_x.xyz;
+    vertices.Store3(destination_row * 32, asuint(world - extent));
+    vertices.Store3(destination_row * 32 + 12, asuint(world + extent));
 }

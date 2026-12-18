@@ -49,6 +49,12 @@ struct RenderMesh {
     int                           base_vertex = 0;
     bool                          pooled = false;
     std::shared_ptr<MorphStreams> morph_streams{};
+    // Local min.xyz, max.xyz immediately follow the tightly packed motion
+    // stream. Consumers keep this pose alive and transition vertices for
+    // compute reads just as they would for the current position stream.
+    [[nodiscard]] D3D12_GPU_VIRTUAL_ADDRESS morph_bounds_address() const {
+        return morph_streams ? previous_vertex_view.BufferLocation + previous_vertex_view.SizeInBytes : 0U;
+    }
 };
 
 struct RenderTextureKey {
@@ -162,6 +168,9 @@ public:
                         std::shared_ptr<RenderVisibilityGeometry const> previous = {}, bool streaming = false,
                         VisibilityUpload* upload = nullptr);
     void prune();
+    // Called with a UAV destination. Preserves eligibility and shadow error.
+    void record_morph_bounds(ID3D12GraphicsCommandList& list, RenderMesh const& mesh, DirectX::XMFLOAT4X4 const& transform,
+                             ID3D12Resource& destination, unsigned row);
     std::shared_ptr<RenderMesh> morph_mesh(std::shared_ptr<assets::MeshAsset const> const& source, std::filesystem::path const& shaders);
     ParticleInstanceBuilder& particle_builder(std::filesystem::path const& shaders);
 
