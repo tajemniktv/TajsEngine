@@ -386,13 +386,34 @@ TEST(RendererCameraProjectionGpu, ObliqueFilmSamples) {
                 viewer.draw(camera, frame);
                 ASSERT_TRUE(provider.matches(viewer.frame_plan()));
                 auto const position = viewer.capture_linear(Output::WorldPosition);
+                auto const world_display = viewer.capture();
+                auto       display = [&](Output output) {
+                    frame.output = output;
+                    viewer.draw(camera, frame);
+                    return viewer.capture();
+                };
+                auto const depth_display = display(Output::Depth);
+                ASSERT_TRUE(provider.matches(viewer.frame_plan()));
                 auto const depth = viewer.capture_linear(Output::Depth);
+                auto const ray_display = display(Output::RayHitDistance);
+                ASSERT_TRUE(provider.matches(viewer.frame_plan()));
+                auto const ray = viewer.capture_linear(Output::RayHitDistance);
+                device.begin();
+                viewer.record_preview_overlay(nullptr);
+                device.submit(false);
+                ASSERT_EQ(viewer.capture(), ray_display);
                 frame.output = Output::LinearDepth;
                 viewer.draw(camera, frame);
                 auto const axial = viewer.capture_linear(Output::LinearDepth);
                 ASSERT_EQ(position.pixels.size(), 4U * width * height);
                 ASSERT_EQ(depth.pixels.size(), position.pixels.size());
                 ASSERT_EQ(axial.pixels.size(), position.pixels.size());
+                auto const axial_display = viewer.capture();
+                ASSERT_EQ(ray.pixels.size(), position.pixels.size());
+                for (auto image : {&ray_display, &depth_display, &world_display, &axial_display})
+                    ASSERT_EQ(image->size(), position.pixels.size());
+                double const span = camera.far_distance_m > 0 ? camera.far_distance_m : 1000.;
+                auto const   log_depth = [span](double z) { return 1. - std::log1p(z) / std::log1p(span); };
                 for (unsigned py : {0U, 7U, height / 2, height - 1}) {
                     for (unsigned px : {0U, 15U, width / 2, width - 1}) {
                         SCOPED_TRACE(std::format("pixel {},{}", px, py));
@@ -408,6 +429,19 @@ TEST(RendererCameraProjectionGpu, ObliqueFilmSamples) {
                         EXPECT_NEAR(position.pixels[i + 2], expected.z, .00015);
                         EXPECT_NEAR(depth.pixels[i], device_depth(camera, distance), .00001);
                         EXPECT_NEAR(axial.pixels[i], distance, .00015);
+                        // Orthographic rays start at the near plane. Perspective
+                        // rays travel farther than axial depth away from center.
+                        double const travel = lens == 2 ? distance - camera.near_distance_m : distance * std::hypot(sample.x, sample.y, 1.);
+                        ASSERT_EQ(ray.pixels[i + 3], 1.F);
+                        std::array const coordinates{expected.x, expected.y, expected.z};
+                        for (unsigned c = 0; c < 3; ++c) {
+                            auto const axis = coordinates[c];
+                            EXPECT_NEAR(ray.pixels[i + c], travel, .0002);
+                            EXPECT_NEAR(ray_display[i + c], 255. * log_depth(travel), 1.);
+                            EXPECT_NEAR(depth_display[i + c], 255. * log_depth(distance), 1.);
+                            EXPECT_NEAR(axial_display[i + c], 255. * (1. - distance / span), 1.);
+                            EXPECT_NEAR(world_display[i + c], 255. * (.5 + .5 * axis / (1. + std::abs(axis))), 1.);
+                        }
                     }
                 }
             }

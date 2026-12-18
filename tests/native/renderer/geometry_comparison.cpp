@@ -2056,7 +2056,8 @@ TEST(RendererGeometryComparisonGpu, GeometryPreviewChannels) {
                 ASSERT_EQ(ids.pixels[i * 4 + 2], -1.F);
             }
         }
-        for (auto channel : {Output::LinearDepth, Output::WorldPosition, Output::GeometricNormal, Output::MaterialId,
+        ASSERT_EQ(integer_ids.pixels.front(), 0U);
+        for (auto channel : {Output::Depth, Output::LinearDepth, Output::WorldPosition, Output::GeometricNormal, Output::MaterialId,
                              Output::RayHitDistance, Output::TraceType}) {
             SCOPED_TRACE(static_cast<int>(channel));
             frame.output = channel;
@@ -2066,9 +2067,20 @@ TEST(RendererGeometryComparisonGpu, GeometryPreviewChannels) {
             ASSERT_EQ(image.pixels.size(), 4U * size * size);
             auto const* sample = image.pixels.data() + center;
             EXPECT_EQ(sample[3], 1.F);
+            auto const preview = view.capture();
+            ASSERT_EQ(preview.size(), image.pixels.size());
+            for (std::size_t pixel = 0; pixel < integer_ids.pixels.size(); ++pixel) {
+                auto const i = pixel * 4U;
+                bool const hit = integer_ids.pixels[pixel] != 0;
+                ASSERT_EQ(image.pixels[i + 3], (hit || channel == Output::Depth) ? 1.F : 0.F) << pixel;
+                if (!hit) {
+                    for (unsigned c = 0; c < 3; ++c) {
+                        ASSERT_EQ(image.pixels[i + c], channel == Output::Depth ? 1.F : 0.F) << pixel;
+                        ASSERT_EQ(preview[i + c], 0U) << pixel;
+                    }
+                }
+            }
             if (trace_output(channel)) {
-                auto const preview = view.capture();
-                ASSERT_EQ(preview.size(), image.pixels.size());
                 float const far_plane = world.camera.far_distance_m > 0 ? world.camera.far_distance_m : 1000.F;
                 auto const  tint = software ? std::array{1.F, .4F, .1F} : std::array{.1F, .8F, 1.F};
                 for (std::size_t i = 0; i < preview.size(); i += 4) {
@@ -2083,7 +2095,9 @@ TEST(RendererGeometryComparisonGpu, GeometryPreviewChannels) {
                 device.submit(false);
                 EXPECT_EQ(view.capture(), preview);
             }
-            if (channel == Output::TraceType)
+            if (channel == Output::Depth)
+                EXPECT_LT(sample[0], 1.F);
+            else if (channel == Output::TraceType)
                 EXPECT_EQ(sample[0], software ? 3.F : 2.F);
             else if (channel == Output::RayHitDistance)
                 EXPECT_NEAR(sample[0], z - world.camera.position.z, .001F);
