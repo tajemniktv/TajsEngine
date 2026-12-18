@@ -159,13 +159,19 @@ The texture audit uses Pillow to decode stored images, verifies the embedded
 source bytes and checks material bindings. It expects automatic color-space
 selection and one imported texture per source image. Unused source images
 that were skipped during import need review. The animation audit uses NumPy
-to check stored clips, skins and morph targets before playback.
+to check stored clips, skins and morph targets before playback. The component
+audit uses only the Python standard library and the Development executable.
+It checks default scene visibility, camera optics, punctual lights and material
+variant slots. Review omitted source materials and UV sets above the first two
+separately. Run the combined audit tests with NumPy and Pillow installed.
 
 ```powershell
 python tools/validation/import_scene_audit.py $project $sourceRoot --exe $exe
 python tools/validation/import_mesh_audit.py $project $glbDirectory --exe $exe
 python tools/validation/import_texture_audit.py $project $glbDirectory --exe $exe
 python tools/validation/import_animation_audit.py $project $glbDirectory --exe $exe
+python tools/validation/import_component_audit.py $project $glbDirectory --exe $exe
+python -m unittest discover -s tools/validation -p 'test_import_*audit.py'
 ```
 
 The converter checks exact descriptor and document digests, copies ordinary
