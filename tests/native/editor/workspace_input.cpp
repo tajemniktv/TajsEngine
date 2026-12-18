@@ -6,6 +6,8 @@
 #include "editor/workspace.h"
 #include "editor/workspace_layout.h"
 #include "engine/platform/window.h"
+#include "engine/core/log.h"
+#include "engine/ui/text_layout.h"
 #include "engine/renderer/diagnostics/completed_frame.h"
 
 #include <format>
@@ -382,6 +384,71 @@ TEST(EditorInputDesktop, CpuDiagnosticsCountNestedWaitOnlyOncePerThread) {
     EXPECT_EQ(summary->label, L"2000.000 ms covered · 1000.000 ms waiting · 2 calls");
     ASSERT_TRUE(workspace.semantic_tree().perform("diagnostics.toggle.thread.42", ui::Action::Activate));
     EXPECT_TRUE(view->collapsed_groups.contains("thread.42"));
+}
+
+TEST(EditorInputDesktop, ViewportWarningsStackAndLogOnChange) {
+    using namespace tajs;
+    platform::Window  window(nullptr);
+    editor::Workspace workspace(window);
+    workspace.resize(1280.F, 720.F);
+    workspace.set_document_tabs({{.view = 1,
+                                  .document = {scene::DocumentKind::Scene, assets::new_asset_id()},
+                                  .title = L"Scene",
+                                  .dirty = false,
+                                  .level_state = std::make_shared<editor::SceneDocumentViewState>()}},
+                                1);
+    auto completed = std::make_shared<renderer::CompletedRenderFrame>();
+    completed->plan.output_producer.effective = renderer::FrameProvider::SurfaceLighting;
+    completed->plan.primary.fallback = renderer::FrameFallback::VisibilityBudget;
+    completed->plan.reconstruction.fallback = renderer::FrameFallback::ProgressiveUpscaling;
+    completed->frame_id = 7359;
+    core::enable_log_history();
+    auto const initial = core::read_log_history(0);
+    auto const cursor = initial ? initial->sequence : 0U;
+    workspace.set_completed_frame(completed);
+    for (float width : {1280.F, 1000.F}) {
+        workspace.resize(width, 720.F);
+        auto const& tree = workspace.semantic_tree();
+        auto const* first = tree.find("viewport.fallback");
+        auto const* second = tree.find("viewport.fallback.1");
+        ASSERT_NE(first, nullptr);
+        ASSERT_NE(second, nullptr);
+        EXPECT_EQ(first->label, renderer::fallback_label(completed->plan.primary.fallback));
+        EXPECT_EQ(second->label, renderer::fallback_label(completed->plan.reconstruction.fallback));
+        EXPECT_GT(second->bounds.y, first->bounds.bottom());
+        EXPECT_GT(second->bounds.height, 30.F);
+        EXPECT_LE(second->bounds.bottom(), 720.F);
+        auto const commands = workspace.draw_list().commands();
+        for (auto const* chip : {first, second}) {
+            auto const it = std::ranges::find(commands, chip->label, &ui::DrawCommand::text);
+            ASSERT_NE(it, commands.end());
+            EXPECT_EQ(it->text_overflow, ui::TextOverflow::Wrap);
+            EXPECT_GE(it->clip.width, it->bounds.width);
+            EXPECT_GE(it->clip.height, ui::measure_text(it->text, it->bounds.width, it->font_size).height);
+        }
+    }
+    auto next = std::make_shared<renderer::CompletedRenderFrame>(*completed);
+    next->record_begin_ns = 1'000'000;
+    workspace.set_completed_frame(next);
+    auto const log = core::read_log_history(cursor);
+    ASSERT_TRUE(log);
+    EXPECT_EQ(std::ranges::count_if(log->records,
+                                    [](auto const& r) {
+                                        return r.level == core::LogLevel::Warning && r.subsystem == "renderer" &&
+                                               r.message.contains("frame 7359");
+                                    }),
+              2);
+    auto one = std::make_shared<renderer::CompletedRenderFrame>(*next);
+    one->record_begin_ns += 1'000'000;
+    one->plan.primary.fallback = renderer::FrameFallback::None;
+    workspace.set_completed_frame(one);
+    ASSERT_NE(workspace.semantic_tree().find("viewport.fallback"), nullptr);
+    EXPECT_EQ(workspace.semantic_tree().find("viewport.fallback.1"), nullptr);
+    auto clear = std::make_shared<renderer::CompletedRenderFrame>(*one);
+    clear->record_begin_ns += 1'000'000;
+    clear->plan.reconstruction.fallback = renderer::FrameFallback::None;
+    workspace.set_completed_frame(clear);
+    EXPECT_EQ(workspace.semantic_tree().find("viewport.fallback"), nullptr);
 }
 
 TEST(EditorInputDesktop, TimingHudUsesVisibleRowsEvenWithoutNewFrames) {

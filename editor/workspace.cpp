@@ -6,6 +6,7 @@
 #include "editor/scene_tools.h"
 #include "engine/assets/derived_data.h"
 #include "engine/core/units.h"
+#include "engine/core/log.h"
 #include "engine/platform/clipboard.h"
 #include "engine/scene/authoring.h"
 #include "engine/scene/components.h"
@@ -1070,7 +1071,7 @@ void Workspace::State::build_viewport(Item& root) {
     bool const  stack_fallback = performance_below_toolbar && available < performance_width + gap + 154.0F;
     float const fallback_top = stack_fallback ? performance_top + performance_height + gap : tools_top + tools_height + gap;
     float const fallback_space = available - (performance_below_toolbar && !stack_fallback ? performance_width + gap : 0.0F);
-    float const fallback_width = std::min(375.0F, fallback_space);
+    float const fallback_width = std::min(510.0F, fallback_space);
     if (!pipeline_status.empty()) {
         float const width = std::min(430.F, available);
         auto&       pipeline = group("viewport.pipeline", {.x = left, .y = v.bottom() - band - inset, .width = width, .height = band},
@@ -1088,21 +1089,22 @@ void Workspace::State::build_viewport(Item& root) {
             tooltips[retry.id] = pipeline_status;
         }
     }
-    auto& fallback_chip =
-        label(root, "viewport.fallback", {.x = left, .y = fallback_top, .width = fallback_width, .height = 29.0F}, fallback, warning);
-    fallback_chip.on_paint = [](Item const& self, DrawList& out) {
-        if (self.label.empty()) {
-            return;
-        }
-        auto const b = self.bounds;
-        surface(out, b, viewport_overlay, true);
-        caption(out, {.x = b.x + 9.0F, .y = b.y, .width = b.width - 18.0F, .height = b.height}, self.label, warning);
-    };
+    float next_warning = fallback_top;
+    for (std::size_t i = 0; i < fallback.size(); ++i) {
+        auto const& message = fallback[i];
+        float const height = std::ceil(measure_text(message, fallback_width - 18.F, editor_theme.control_font_size).height) + 12.F;
+        auto& chip = label(root, i == 0 ? "viewport.fallback" : key("viewport.fallback", i), {left, next_warning, fallback_width, height},
+                           message, warning);
+        chip.on_paint = [](Item const& self, DrawList& out) {
+            auto const b = self.bounds;
+            surface(out, b, viewport_overlay, true);
+            caption(out, {b.x + 9.F, b.y + 6.F, b.width - 18.F, b.height - 12.F}, self.label, warning, false, TextOverflow::Wrap);
+        };
+        next_warning += height + gap;
+    }
     if (!source_edit_name.empty() && available >= 250.F) {
         float const width = std::min(390.F, available);
-        auto&       context =
-            group("viewport.source_edit", {.x = left, .y = fallback_top + (fallback.empty() ? 0.F : band), .width = width, .height = band},
-                  L"Source editing");
+        auto& context = group("viewport.source_edit", {.x = left, .y = next_warning, .width = width, .height = band}, L"Source editing");
         label(context, "viewport.source_edit.name", {.x = 9.F, .y = 0.F, .width = width - 63.F, .height = band},
               L"Editing source · " + source_edit_name, accent);
         button(context, "viewport.source_edit.exit", {.x = width - 55.F, .y = 4.F, .width = 48.F, .height = 27.F}, L"Exit",
@@ -2100,6 +2102,27 @@ void Workspace::set_completed_frame(std::shared_ptr<renderer::CompletedRenderFra
     if (s.completed_frame == completed) {
         return;
     }
+    // Warnings follow the completed plan immediately, even during HUD throttling.
+    std::vector<std::wstring> messages;
+    if (completed) {
+        for (auto reason : completed->plan.fallback_reasons()) {
+            using enum renderer::FrameFallback;
+            if (reason == IneligibleOcclusion || reason == PathOwnsLighting || reason == ReferenceDenoiseBypassed ||
+                reason == DepthHistoryUnavailable)
+                continue;
+            auto const message = renderer::fallback_label(reason);
+            if (!std::ranges::contains(s.fallback, message)) {
+                core::log_format(core::LogLevel::Warning, "renderer", "Viewport {} frame {} ({}): {}", completed->context.view_id,
+                                 completed->frame_id, utf8(renderer::outputs[static_cast<unsigned>(completed->plan.requested.output)].name),
+                                 utf8(message));
+            }
+            messages.emplace_back(message);
+        }
+    }
+    if (messages != s.fallback) {
+        s.fallback = std::move(messages);
+        s.request(true);
+    }
     // Keep the text stable between refreshes, including during path phase
     // changes. The diagnostics recorder still receives every raw completion.
     auto const&             prior = s.completed_frame;
@@ -2121,7 +2144,6 @@ void Workspace::set_completed_frame(std::shared_ptr<renderer::CompletedRenderFra
     std::wstring timing;
     std::wstring gpu_timing;
     std::wstring sample_progress;
-    std::wstring fallback;
     if (s.completed_frame) {
         double const seconds = s.completed_frame->viewport_seconds;
         timing = seconds > 0.0 ? std::format(L"FPS {:.0f}  ·  {:.2f} ms", 1.0 / seconds, seconds * 1000.0) : L"FPS —";
@@ -2139,18 +2161,8 @@ void Workspace::set_completed_frame(std::shared_ptr<renderer::CompletedRenderFra
                 gpu_timing = L"Scene GPU —";
             }
         }
-        for (auto const reason : plan.fallback_reasons()) {
-            using enum renderer::FrameFallback;
-            // Keep normal transport exclusions and history warmup in the
-            // detailed report instead of a persistent viewport warning.
-            if (reason != IneligibleOcclusion && reason != PathOwnsLighting && reason != ReferenceDenoiseBypassed &&
-                reason != DepthHistoryUnavailable) {
-                fallback = renderer::fallback_label(reason);
-                break;
-            }
-        }
     }
-    if (timing != s.timing || gpu_timing != s.gpu_timing || sample_progress != s.sample_progress || fallback != s.fallback) {
+    if (timing != s.timing || gpu_timing != s.gpu_timing || sample_progress != s.sample_progress) {
         bool const rows_changed = timing.empty() != s.timing.empty() || gpu_timing.empty() != s.gpu_timing.empty();
         s.timing = std::move(timing);
         if (auto* readout = s.tree.find("viewport.timing")) {
@@ -2158,15 +2170,11 @@ void Workspace::set_completed_frame(std::shared_ptr<renderer::CompletedRenderFra
         }
         s.gpu_timing = std::move(gpu_timing);
         s.sample_progress = std::move(sample_progress);
-        s.fallback = std::move(fallback);
         if (auto* readout = s.tree.find("viewport.gpu_timing")) {
             readout->label = s.gpu_timing;
         }
         if (auto* readout = s.tree.find("viewport.samples")) {
             readout->label = s.sample_progress;
-        }
-        if (auto* readout = s.tree.find("viewport.fallback")) {
-            readout->label = s.fallback;
         }
         s.request(rows_changed);
     }

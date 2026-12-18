@@ -343,7 +343,8 @@ struct Workspace::State {
     bool                               assets_busy = false;
     bool                               project_open = false;
     assets::AssetId                    imported_asset{};
-    std::wstring                       scene_name, project_name, status, timing, gpu_timing, sample_progress, fallback;
+    std::wstring                       scene_name, project_name, status, timing, gpu_timing, sample_progress;
+    std::vector<std::wstring>          fallback;
     std::optional<scene::NavigationSettings> navigation_settings;
     std::wstring                             navigation_status;
     bool                                     navigation_preview = false;
