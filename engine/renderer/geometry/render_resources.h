@@ -1,4 +1,5 @@
 #pragma once
+#include <optional>
 
 #include "engine/assets/mesh_asset.h"
 #include "engine/assets/surface_material.h"
@@ -19,6 +20,8 @@ namespace tajs::renderer {
 class FramePipelineWorker;
 struct MaterialMipStream;
 class ParticleInstanceBuilder;
+struct MorphStreams;
+struct MorphPipeline;
 class PackedRayGeometry;
 class PackedVisibilityGeometry;
 struct VisibilityUpload;
@@ -43,9 +46,10 @@ struct RenderMesh {
     D3D12_INDEX_BUFFER_VIEW                coverage_view{};
     // Mesh-local indices are unchanged. Static meshes in an immutable
     // shared allocation bind the entire pool and offset the indexed draw.
-    unsigned first_index = 0;
-    int      base_vertex = 0;
-    bool     pooled = false;
+    unsigned                      first_index = 0;
+    int                           base_vertex = 0;
+    bool                          pooled = false;
+    std::shared_ptr<MorphStreams> morph_streams{};
 };
 
 struct RenderTextureKey {
@@ -83,6 +87,7 @@ struct RenderRayGeometry {
     unsigned                                  node_count;
     bool                                      gpu_built = false;
     bool                                      gpu_refitted = false;
+    std::optional<unsigned>                   updated_slot;
     bool                                      gpu_unavailable = false;
     bool                                      rigid = false;
     std::vector<scene::RayTraversalMethod>    cpu_layouts;
@@ -158,6 +163,7 @@ public:
                         std::shared_ptr<RenderVisibilityGeometry const> previous = {}, bool streaming = false,
                         VisibilityUpload* upload = nullptr);
     void prune();
+    std::shared_ptr<RenderMesh> morph_mesh(std::shared_ptr<assets::MeshAsset const> const& source, std::filesystem::path const& shaders);
     ParticleInstanceBuilder& particle_builder(std::filesystem::path const& shaders);
 
     // Interactive views of this device share published PSOs. Pending jobs and
@@ -169,6 +175,8 @@ public:
     }
 
 private:
+    std::map<std::filesystem::path, std::shared_ptr<MorphPipeline>>           morph_pipelines_;
+    std::unordered_map<assets::MeshAsset const*, std::weak_ptr<MorphStreams>> morph_streams_;
     std::map<std::filesystem::path, std::shared_ptr<ParticleInstanceBuilder>> particle_builders_;
     std::map<std::filesystem::path, ComputePipelineCache>                     compute_pipelines_;
     std::map<std::pair<std::filesystem::path, unsigned>, FramePipelineCache>  frame_pipelines_;

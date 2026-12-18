@@ -582,7 +582,7 @@ bool CompressedPartitions::accepts_bounds(PackedRayGeometry const& atlas) const 
 bool CompressedPartitions::accepts_replacement(unsigned slot, RayBlas const& old_mesh, RayBlas const& replacement) const {
     // Leaf offsets index the new triangle records. Their source IDs and order
     // can change provided that all leaf ranges and internal links are identical.
-    return meshes.at(slot).gpu() && compressed_range(replacement) &&
+    return meshes.at(slot).gpu() && compressed_range(replacement, compact) &&
            std::ranges::equal(old_mesh.nodes(), replacement.nodes(), [](auto const& a, auto const& b) {
                return a.left_or_first == b.left_or_first && a.right_or_count == b.right_or_count;
            });

@@ -53,6 +53,7 @@ constexpr unsigned vertices_per_primitive(MeshTopology topology) {
     return 0U;
 }
 
+struct MorphPose;
 struct MeshAsset {
     MeshStream<MeshVertex>         vertices;
     MeshStream<std::uint32_t>      indices;
@@ -74,8 +75,19 @@ struct MeshAsset {
     bool                           previous_pose_valid = false;
     MeshTopology                   topology = MeshTopology::Triangles;
     // Point/line lighting follows the source's authored normal/tangent streams.
-    MeshShading shading = MeshShading::Surface;
+    MeshShading                      shading = MeshShading::Surface;
+    std::shared_ptr<MorphPose const> morph_pose{};
 };
+
+// Only the original immutable evaluation owns this recipe. Mesh copies can
+// edit attributes freely without accidentally reusing another pose's weights.
+struct MorphPose {
+    std::weak_ptr<MeshAsset const>   evaluated;
+    std::shared_ptr<MeshAsset const> bind;
+    float                            weight;
+};
+void record_morph_pose(std::shared_ptr<MeshAsset> const& evaluated, std::shared_ptr<MeshAsset const> const& bind,
+                       std::span<float const> weights);
 
 class GeometryStaging {
 public:

@@ -47,7 +47,7 @@ constexpr std::string_view ray_atlas_reason_name(RayAtlasReason reason) {
     return "unknown";
 }
 
-// Logical payload bytes for the primary atlas. Heap allocations, shader tables
+// Logical payload bytes per atlas. Heap allocations, shader tables
 // and TLAS/instance changes are accounted separately by the graphics tracker.
 struct RayAtlasUpdateStats {
     RayAtlasAction action = RayAtlasAction::None;
@@ -59,14 +59,17 @@ struct RayAtlasUpdateStats {
 // asynchronous completions and multiple edits before one draw.
 struct FrameGeometryUpdates {
     unsigned    publications = 0, repacks = 0;
-    std::size_t upload_bytes = 0, peak_overlap_bytes = 0;
-
-    void accept(RayAtlasUpdateStats const& update) {
+    std::size_t upload_bytes = 0, gpu_copy_bytes = 0, peak_overlap_bytes = 0;
+    // One publication can replace both atlases. Count their work separately
+    // and report the peak combined logical overlap per accepted publication.
+    void accept(RayAtlasUpdateStats const& primary, RayAtlasUpdateStats const& pose = {}) {
         ++publications;
-        repacks += update.action == RayAtlasAction::Repack;
-        upload_bytes += update.upload_bytes;
-        if (update.overlap_bytes > peak_overlap_bytes)
-            peak_overlap_bytes = update.overlap_bytes;
+        repacks += unsigned(primary.action == RayAtlasAction::Repack) + unsigned(pose.action == RayAtlasAction::Repack);
+        upload_bytes += primary.upload_bytes + pose.upload_bytes;
+        gpu_copy_bytes += primary.gpu_copy_bytes + pose.gpu_copy_bytes;
+        auto const overlap = primary.overlap_bytes + pose.overlap_bytes;
+        if (overlap > peak_overlap_bytes)
+            peak_overlap_bytes = overlap;
     }
 };
 } // namespace tajs::renderer

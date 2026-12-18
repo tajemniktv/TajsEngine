@@ -200,31 +200,34 @@ struct FrameOptions {
     bool                    ray_ambient_occlusion = false;
     scene::SpecularIndirect specular_indirect = scene::SpecularIndirect::Environment;
     // Internal fixed-budget world reflection experiment. The mask requires ray counters.
-    bool                     adaptive_reflections = false;
-    bool                     reflection_allocation_mask = false;
-    bool                     temporal_antialiasing = false;
-    float                    exposure_ev = 0;
-    bool                     eye_adaptation = false;
-    float                    light_half_life_s = 0.25F;
-    float                    dark_half_life_s = 1.5F;
-    float                    low_light_desaturation = 0.75F;
-    float                    ao_radius = 1.15F;
-    float                    ao_intensity = 2.4F;
-    float                    reflection_range = 28;
-    float                    shadow_filter_scale = 1;
-    float                    shadow_ray_distance_m = scene::RenderSettings::default_shadow_ray_distance_m;
-    bool                     paged_local_shadows = false;
-    bool                     gpu_frustum_culling = true;
-    bool                     gpu_occlusion_culling = false;
-    DepthPrediction          depth_prediction = DepthPrediction::Off;
-    bool                     gpu_shadow_culling = true;
-    bool                     wave_culling = true;
-    float                    static_mesh_lod_error_pixels = 0;
-    float                    path_mesh_error_m = 0;
-    bool                     terrain_cell_proxies = false;
-    bool                     mesh_cluster_culling = false;
-    bool                     gpu_geometry = false;
-    unsigned                 mesh_page_budget_kib = 0;
+    bool            adaptive_reflections = false;
+    bool            reflection_allocation_mask = false;
+    bool            temporal_antialiasing = false;
+    float           exposure_ev = 0;
+    bool            eye_adaptation = false;
+    float           light_half_life_s = 0.25F;
+    float           dark_half_life_s = 1.5F;
+    float           low_light_desaturation = 0.75F;
+    float           ao_radius = 1.15F;
+    float           ao_intensity = 2.4F;
+    float           reflection_range = 28;
+    float           shadow_filter_scale = 1;
+    float           shadow_ray_distance_m = scene::RenderSettings::default_shadow_ray_distance_m;
+    bool            paged_local_shadows = false;
+    bool            gpu_frustum_culling = true;
+    bool            gpu_occlusion_culling = false;
+    DepthPrediction depth_prediction = DepthPrediction::Off;
+    bool            gpu_shadow_culling = true;
+    bool            wave_culling = true;
+    float           static_mesh_lod_error_pixels = 0;
+    float           path_mesh_error_m = 0;
+    bool            terrain_cell_proxies = false;
+    bool            mesh_cluster_culling = false;
+    bool            gpu_geometry = false;
+    unsigned        mesh_page_budget_kib = 0;
+    // Optional camera cut limit in resident leaf commands, shared across
+    // placements. Reserves all ancestors. Does not reduce page allocation.
+    unsigned                 geometry_detail_commands = ~0U;
     unsigned                 material_mip_upload_kib = 0;
     scene::PrimaryVisibility primary_visibility = scene::PrimaryVisibility::Raster;
     scene::OpaqueShading     opaque_shading = scene::OpaqueShading::VisibilityBuffer;
@@ -421,6 +424,7 @@ struct SceneUploadStats {
     bool                ray_deformed_atlas_uploaded = false;
     std::size_t         ray_deformed_triangles = 0;
     RayAtlasUpdateStats ray_atlas_update{};
+    RayAtlasUpdateStats ray_pose_atlas_update{};
 };
 
 struct PassTimings {

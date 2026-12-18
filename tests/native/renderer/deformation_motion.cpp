@@ -1,4 +1,8 @@
 #include "tests/support/primary_cases.h"
+#include "engine/scene/geometry_fixture.h"
+#include "engine/graphics/resources/resource.h"
+#include "engine/graphics/diagnostics/device_removed.h"
+#include <set>
 #include "tests/support/graphics.h"
 #include "tests/support/render_fixture.h"
 #include "engine/renderer/visibility/visibility_geometry.h"
@@ -245,6 +249,69 @@ void verify_motion(graphics::Device& device, std::filesystem::path const& shader
     EXPECT_EQ(software.trace_shadow_segment({0, 0, -6}, {0, 0, 6}).status, renderer::ShadowSegmentStatus::Blocked);
 }
 } // namespace
+
+TEST(RendererDeformationMotionGpu, ResidentMorphStreams) {
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    auto             resources = std::make_shared<RenderResources>(device);
+    Renderer         current(device, test::shader_assets(), resources), held(device, test::shader_assets(), resources);
+    current.resize(width, height);
+    held.resize(width, height);
+    auto frame = geometry_fixture_options(Output::MotionVectors);
+    auto world = scene::geometry_fixture("geo-morph");
+    held.set_interactive_world(world, frame);
+    held.draw(world.camera, frame);
+    auto first = resources->find_mesh(*world.sections.front().mesh);
+    ASSERT_TRUE(first);
+    ASSERT_TRUE(first->morph_streams);
+    auto verify = [&](RenderMesh const& mesh) {
+        auto const&    source = *mesh.source;
+        auto&          output = *mesh.vertices.Get();
+        auto const     bytes = output.GetDesc().Width;
+        auto           readback = graphics::create_buffer(device.native(), bytes, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST);
+        auto&          list = device.begin();
+        constexpr auto state = D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+        graphics::Device::transition(list, output, state, D3D12_RESOURCE_STATE_COPY_SOURCE);
+        list.CopyBufferRegion(readback.Get(), 0, &output, 0, bytes);
+        graphics::Device::transition(list, output, D3D12_RESOURCE_STATE_COPY_SOURCE, state);
+        device.submit(true);
+        auto vertices = std::as_bytes(std::span(source.vertices));
+        auto positions = std::as_bytes(std::span(source.previous_positions));
+        ASSERT_GE(bytes, vertices.size() + positions.size());
+        void* data = nullptr;
+        graphics::check(readback->Map(0, nullptr, &data), "Read back morph output");
+        EXPECT_EQ(std::memcmp(data, vertices.data(), vertices.size()), 0);
+        if (source.previous_pose_valid)
+            EXPECT_EQ(std::memcmp(static_cast<std::byte*>(data) + vertices.size(), positions.data(), positions.size()), 0);
+        D3D12_RANGE no_write{};
+        readback->Unmap(0, &no_write);
+    };
+    verify(*first);
+    std::set<D3D12_GPU_VIRTUAL_ADDRESS> slots;
+    for (unsigned step : {16U, 32U, 48U, 64U, 80U, 96U}) {
+        SCOPED_TRACE(step);
+        scene::pose_geometry_fixture(world, step);
+        current.set_interactive_world(world, frame);
+        current.draw(world.camera, frame);
+        auto mesh = resources->find_mesh(*world.sections.front().mesh);
+        ASSERT_TRUE(mesh);
+        ASSERT_EQ(mesh->morph_streams, first->morph_streams);
+        EXPECT_EQ(mesh->indices.Get(), first->indices.Get());
+        EXPECT_NE(mesh->vertices.Get(), first->vertices.Get());
+        slots.insert(mesh->vertex_view.BufferLocation);
+        verify(*mesh);
+    }
+    EXPECT_EQ(slots.size(), 2U);
+    verify(*first);
+    auto edited = std::make_shared<assets::MeshAsset>(*world.sections.front().mesh);
+    edited->vertices.front().color.x = .25F;
+    world.sections.front().mesh = edited;
+    current.set_interactive_world(world, frame);
+    auto cpu = resources->find_mesh(*edited);
+    ASSERT_TRUE(cpu);
+    EXPECT_FALSE(cpu->morph_streams);
+    device.wait_idle();
+}
 
 TEST(RendererDeformationMotionGpu, SharedAtlasKinds) {
     graphics::Device device(test::validation());

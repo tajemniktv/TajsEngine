@@ -159,12 +159,15 @@ void write_residency(std::ostream& out, FrameReport const& report) {
         mips.requests, mips.shared, mips.pending, mips.deferred, mips.stale, mips.requested_mip, mips.merged_mip, mips.resident_mip,
         mips.source_bytes, mips.product_bytes, mips.uploaded_bytes, mips.copied_bytes, mips.mapped_tiles, mips.memory_pressure,
         mips.pressure_reduced, mips.reused_bytes, mips.resident_bytes, mips.pending_bytes);
-    auto const& atlas = report.ray_atlas_update;
-    out << std::format("         \"ray_atlas_update\": {{\"action\": {}, \"reason\": {}, \"upload_bytes\": {}, \"gpu_copy_bytes\": {}, "
-                       "\"capacity_bytes\": {}, \"overlap_bytes\": {}, \"retained_bytes\": {}, \"jobs\": {}}},\n",
-                       json_string(ray_atlas_action_name(atlas.action)), json_string(ray_atlas_reason_name(atlas.reason)),
-                       atlas.upload_bytes, atlas.gpu_copy_bytes, atlas.capacity_bytes, atlas.overlap_bytes, atlas.retained_bytes,
-                       atlas.jobs);
+    auto write_atlas = [&](std::string_view key, RayAtlasUpdateStats const& atlas) {
+        out << std::format("         \"{}\": {{\"action\": {}, \"reason\": {}, \"upload_bytes\": {}, \"gpu_copy_bytes\": {}, "
+                           "\"capacity_bytes\": {}, \"overlap_bytes\": {}, \"retained_bytes\": {}, \"jobs\": {}}},\n",
+                           key, json_string(ray_atlas_action_name(atlas.action)), json_string(ray_atlas_reason_name(atlas.reason)),
+                           atlas.upload_bytes, atlas.gpu_copy_bytes, atlas.capacity_bytes, atlas.overlap_bytes, atlas.retained_bytes,
+                           atlas.jobs);
+    };
+    write_atlas("ray_atlas_update", report.ray_atlas_update);
+    write_atlas("ray_pose_atlas_update", report.ray_pose_atlas_update);
 }
 
 void write_work_limits(std::ostream& out, FrameReport const& report) {
@@ -328,8 +331,9 @@ void write_frame(std::ostream& out, const FrameReport& report) {
         out << std::format(R"("pixel_samples": {}, "ray_instrumented": {}, "ray_queries": {}, )", sample->pixel_samples,
                            sample->ray_instrumented, sample->ray_queries ? std::to_string(*sample->ray_queries) : "null");
         auto const& updates = sample->geometry_updates;
-        out << std::format(R"("geometry_updates": {{"publications": {}, "repacks": {}, "upload_bytes": {}, "peak_overlap_bytes": {}}}, )",
-                           updates.publications, updates.repacks, updates.upload_bytes, updates.peak_overlap_bytes);
+        out << std::format(
+            R"("geometry_updates": {{"publications": {}, "repacks": {}, "upload_bytes": {}, "gpu_copy_bytes": {}, "peak_overlap_bytes": {}}}, )",
+            updates.publications, updates.repacks, updates.upload_bytes, updates.gpu_copy_bytes, updates.peak_overlap_bytes);
         out << std::format("\"detailed_gpu\": {}, \"details_truncated\": {}, \"gpu_details\": [", sample->detailed_gpu,
                            sample->details_truncated);
         for (unsigned i = 0; i < sample->gpu_details.size(); ++i) {

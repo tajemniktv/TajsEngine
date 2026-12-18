@@ -177,6 +177,7 @@ add_library(tajs_engine STATIC
         renderer/indirect/probe_updates.cpp
         renderer/indirect/secondary_cache.cpp
         renderer/geometry/indexed_mesh.cpp
+        renderer/geometry/morph.cpp
         renderer/geometry/particle_instances.cpp
         renderer/geometry/render_resources.cpp
         renderer/geometry/render_scene.cpp

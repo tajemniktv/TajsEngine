@@ -1,3 +1,4 @@
+#include <ranges>
 #include "engine/renderer/frame/renderer.h"
 #include "engine/renderer/frame/capture_refinement.h"
 #include "engine/renderer/diagnostics/gpu_detail.h"
@@ -326,6 +327,7 @@ std::uint64_t settings_identity(FramePlan const& plan, bool instrumented, bool d
         mix(o.mesh_cluster_culling);
         mix(o.gpu_geometry);
         mix(o.mesh_page_budget_kib);
+        mix(o.geometry_detail_commands);
         mix(o.material_mip_upload_kib);
         mix(o.visibility_buffer());
         mix(o.reference_samples);
@@ -835,6 +837,56 @@ SceneUploadStats Renderer::set_capture_world(scene::RenderWorldSnapshot world, s
     return stage_world(std::move(world), frames.front(), {.ray_scene = rays}, false);
 }
 
+InteractiveWorld PosePublisher::capture(scene::RenderWorldSnapshot const& world) {
+    auto const& layout = world.animation_layout;
+    if (!layout || world.particle_batch || world.cell_source || layout->dynamic_sections.size() >= world.sections.size()) {
+        base_.reset();
+        return InteractiveWorld(world);
+    }
+    if (!base_ || base_->animation_layout != layout || base_->sections.size() != world.sections.size()) {
+        auto next = std::make_shared<scene::RenderWorldSnapshot>();
+        next->animation_layout = layout;
+        next->sections = world.sections;
+        for (auto i : layout->dynamic_sections)
+            next->sections.at(i) = {};
+        base_ = std::move(next);
+    }
+    InteractiveWorld input(scene::RenderWorldSnapshot{});
+    input.base_ = base_;
+    auto& pose = input.world_;
+    pose.animation_layout = layout;
+    pose.camera = world.camera;
+    pose.camera_entity = world.camera_entity;
+    pose.environment = world.environment;
+    pose.bounds = world.bounds;
+    pose.lights = world.lights;
+    pose.terrain_cell_proxies = world.terrain_cell_proxies;
+    pose.sections.reserve(layout->dynamic_sections.size());
+    for (auto i : layout->dynamic_sections)
+        pose.sections.push_back(world.sections.at(i));
+    return input;
+}
+
+void InteractiveWorld::expand(scene::RenderWorldSnapshot& world_, scene::RenderWorldSnapshot const& base) {
+    auto dynamic = std::move(world_.sections);
+    world_.sections = base.sections;
+    std::size_t n = 0;
+    for (auto i : world_.animation_layout->dynamic_sections)
+        world_.sections.at(i) = std::move(dynamic.at(n++));
+}
+
+SceneUploadStats Renderer::publish_interactive(InteractiveWorld input, FrameOptions const& frame) {
+    // Transmission-only resource admission must see static receivers too.
+    if (input.base_ && frame.transmission && !frame.direct_diffuse && !frame.direct_specular) {
+        InteractiveWorld::expand(input.world_, *input.base_);
+        input.base_.reset();
+    }
+    if (!input.base_)
+        return set_interactive_world(std::move(input.world_), frame);
+    auto const publication = world_requirements(input.world_, frame);
+    return stage_world(std::move(input.world_), frame, publication, true, input.base_.get());
+}
+
 SceneUploadStats Renderer::set_interactive_world(scene::RenderWorldSnapshot world, FrameOptions const& frame) {
     auto const publication = world_requirements(world, frame);
     return stage_world(std::move(world), frame, publication, true);
@@ -864,30 +916,34 @@ MeshLodWindow selection_window(Camera const& camera, unsigned width, unsigned he
 } // namespace
 
 SceneUploadStats Renderer::stage_world(scene::RenderWorldSnapshot world, FrameOptions const& request, FramePublication publication,
-                                       bool interactive) {
+                                       bool interactive, scene::RenderWorldSnapshot const* base) {
     TAJS_PROFILE_SCOPE_CATEGORY("Renderer.SetWorld", diagnostics::Category::Scene);
-    auto const displacement = displacement_cache_.apply(world);
-    if (displacement.requested_sections || world.particle_batch || world.cell_source)
-        world.animation_layout.reset();
     auto options = resolve_work_limits(request);
     options.gpu_geometry &= publication.permits_camera_cut();
     auto const& layout = mesh_selection_.layout;
     auto const  shadow_sources = [](auto const& snapshot) {
         return std::ranges::any_of(snapshot.lights, [](auto const& light) { return light.properties.shadows; });
     };
+    auto const source_count = base ? base->sections.size() : world.sections.size();
+    auto const pose_rows =
+        world.animation_layout ? std::span<std::size_t const>(world.animation_layout->dynamic_sections) : std::span<std::size_t const>{};
+    auto const source_index = [&](std::size_t n) { return base ? n : pose_rows[n]; };
     // A pose cannot change static rows within an AnimationLayout. Reuse an
     // resident cut while each source retains its routing and projected error scale.
     bool const reusable =
         interactive && interactive_world_ && options.gpu_geometry && !options.path_mesh_error_m && world.animation_layout && lod_source_ &&
         world.animation_layout == lod_source_->animation_layout && layout && layout->grouped && !terrain_layout_.size() &&
-        world.sections.size() == mesh_selection_.choices.size() && mesh_window_ && mesh_window_->view_independent &&
-        mesh_window_->covers(world.camera, targets_.display_width_, targets_.display_height_, options) &&
+        !world.particle_batch && !world.cell_source && source_count == mesh_selection_.choices.size() && mesh_window_ &&
+        mesh_window_->view_independent && mesh_window_->covers(world.camera, targets_.display_width_, targets_.display_height_, options) &&
         publication.ray_scene == lod_ray_queries_ && !mesh_transfers_pending_ && !mesh_selection_.retry_admission &&
         !mesh_selection_.status.paging.pending_sources && mesh_selection_.watch.empty() && !mesh_cache_.cooks_ready() &&
         (!maps_shadows(options.technique) || shadow_sources(world) == shadow_sources(*lod_source_)) &&
-        std::ranges::all_of(world.animation_layout->dynamic_sections, [&](auto i) {
-            auto const&     old = lod_source_->sections.at(i);
-            auto const&     row = world.sections.at(i);
+        std::ranges::all_of(std::views::iota(std::size_t{}, pose_rows.size()), [&](auto n) {
+            auto const  i = pose_rows[n];
+            auto const& old = lod_source_->sections.at(i);
+            auto const& row = world.sections.at(source_index(n));
+            if (row.material.displacement_steps > 0)
+                return false;
             auto const&     choice = mesh_selection_.choices[i];
             GeometryRouting before, after;
             bool const      candidate = mesh_lod_candidate(old, &before);
@@ -911,12 +967,14 @@ SceneUploadStats Renderer::stage_world(scene::RenderWorldSnapshot world, FrameOp
             auto const resident = scene_.source_instances();
             world.sections.assign(resident.begin(), resident.end());
         }
-        for (auto i : world.animation_layout->dynamic_sections) {
-            source_rows[i].animation_source_row = 0;
+        for (std::size_t n = 0; n < pose_rows.size(); ++n) {
+            auto const i = pose_rows[n];
+            auto&      current = source_rows[source_index(n)];
+            current.animation_source_row = 0;
             auto const destinations = layout->rows(i);
             for (std::size_t j = 0; j < destinations.size(); ++j) {
                 auto& row = world.sections[destinations[j]];
-                row = source_rows[i];
+                row = current;
                 mesh_selection_.choices[i].apply_row(row, j);
             }
         }
@@ -927,14 +985,19 @@ SceneUploadStats Renderer::stage_world(scene::RenderWorldSnapshot world, FrameOp
             publish_world(std::move(world), publication.ray_scene, publication.defer_rays, publication.mip_upload_kib != 0U, &recycled);
         mesh_selection_.pose_rows = std::move(recycled.pose_rows);
         source.sections = std::move(lod_source_->sections);
-        for (auto i : source.animation_layout->dynamic_sections)
-            source.sections[i] = std::move(source_rows[i]);
+        for (std::size_t n = 0; n < pose_rows.size(); ++n)
+            source.sections[pose_rows[n]] = std::move(source_rows[source_index(n)]);
         lod_source_ = std::move(source);
-        displacement_status_ = displacement;
+        displacement_status_ = {};
         defer_rays_ = publication.defer_rays;
         mesh_selection_.status.pose_reused = true;
         return stats;
     }
+    if (base)
+        InteractiveWorld::expand(world, *base);
+    auto const displacement = displacement_cache_.apply(world);
+    if (displacement.requested_sections || world.particle_batch || world.cell_source)
+        world.animation_layout.reset();
     if (world.animation_layout) {
         for (std::size_t i = 0; i < world.sections.size(); ++i)
             world.sections[i].animation_source_row = static_cast<unsigned>(i + 1);
@@ -1033,7 +1096,7 @@ SceneUploadStats Renderer::accept_publication(ScenePublication const& publicatio
     }
     ++scene_revision_;
     scene_upload_stats_ = publication.stats;
-    pending_geometry_updates_.accept(publication.stats.ray_atlas_update);
+    pending_geometry_updates_.accept(publication.stats.ray_atlas_update, publication.stats.ray_pose_atlas_update);
     return publication.stats;
 }
 
@@ -1165,7 +1228,7 @@ void Renderer::prepare(Camera const& camera, FrameOptions const& requested) {
         bool const wait = publication.ray_scene && !publication.defer_rays;
         if (scene_.complete_ray_builds(wait, scene_upload_stats_)) {
             ++scene_revision_;
-            pending_geometry_updates_.accept(scene_upload_stats_.ray_atlas_update);
+            pending_geometry_updates_.accept(scene_upload_stats_.ray_atlas_update, scene_upload_stats_.ray_pose_atlas_update);
             history_.scene_changed(true);
             fsr_.invalidate(true);
             probes_.invalidate();
@@ -1470,6 +1533,8 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
         shadows_.prepare_updates(plan.executes(Stage::Shadow), plan.executes(Stage::LocalShadows), plan.effective.shadow_update_budget,
                                  plan.effective.technique == Technique::NearRaysFarMaps && scene_.has_ray_geometry());
     auto const dirty = static_cast<unsigned>(shadow_views.size());
+    scene_.admit_detail_commands(plan.effective.gpu_geometry && plan.executes(Stage::Culling) ? plan.effective.geometry_detail_commands
+                                                                                              : ~0U);
     auto const indirect = plan.executes(Stage::ShadowCulling) ? scene_.prepare_shadow_culling(dirty) : 0U;
     shadows_.resolve_local_cuts(indirect);
     if (dirty && !indirect && plan.executes(Stage::ShadowCulling)) {

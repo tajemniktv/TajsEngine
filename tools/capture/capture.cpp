@@ -357,6 +357,7 @@ FrameReport capture_frame(Renderer& renderer, const scene::Camera& camera, scene
             report.path_sample_begin = completed->path_sample_begin;
         }
         report.ray_atlas_update = completed->workload.uploads.ray_atlas_update;
+        report.ray_pose_atlas_update = completed->workload.uploads.ray_pose_atlas_update;
     }
     // Route samples carry aggregate traffic and publication counters. Snapshot
     // the complete mesh layout only with the endpoint image to avoid a copy

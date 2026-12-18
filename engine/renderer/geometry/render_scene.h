@@ -109,6 +109,7 @@ public:
     void draw_view_layer(ID3D12GraphicsCommandList& list, unsigned row, PrimitivePipelines const& pipelines,
                          DirectX::XMMATRIX const* clip = nullptr) const;
     void draw_shadows(ID3D12GraphicsCommandList& list, unsigned view) const;
+    void admit_detail_commands(unsigned limit);
     [[nodiscard]] unsigned prepare_shadow_culling(unsigned requested) { return culling_.prepare_shadows(requested); }
     void cull_shadows(ID3D12GraphicsCommandList& list, std::span<CullingVolume const> views, FrameOptions const& options) {
         culling_.record_shadows(list, views, options);

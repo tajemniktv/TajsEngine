@@ -46,6 +46,30 @@ enum class RendererLifetime { WaitForIdle, SubmissionOwned };
 
 [[nodiscard]] FramePublication world_requirements(scene::RenderWorldSnapshot const& world, FrameOptions const& frame);
 
+// Own changed rows and share the static baseline across queued requests.
+// A replacement render view can materialize a full publication if needed.
+class InteractiveWorld {
+public:
+    InteractiveWorld(scene::RenderWorldSnapshot snapshot) : world_(std::move(snapshot)) {}
+    [[nodiscard]] std::size_t queued_rows() const { return world_.sections.size(); }
+    void set_camera(scene::Camera const& camera) { world_.camera = camera; }
+
+private:
+    friend class Renderer;
+    friend class PosePublisher;
+    scene::RenderWorldSnapshot                        world_;
+    std::shared_ptr<scene::RenderWorldSnapshot const> base_;
+    static void expand(scene::RenderWorldSnapshot& pose, scene::RenderWorldSnapshot const& base);
+};
+
+class PosePublisher {
+public:
+    InteractiveWorld capture(scene::RenderWorldSnapshot const& world);
+
+private:
+    std::shared_ptr<scene::RenderWorldSnapshot const> base_;
+};
+
 class Renderer {
 public:
     Renderer(graphics::Device& graphics, std::filesystem::path const& assets, std::shared_ptr<RenderResources> resources = {},
@@ -60,6 +84,7 @@ public:
     SceneUploadStats set_capture_world(scene::RenderWorldSnapshot world, std::span<FrameOptions const> frames, bool allow_rays = true);
     // Only interactive final lighting may use temporary fallback providers.
     SceneUploadStats set_interactive_world(scene::RenderWorldSnapshot world, FrameOptions const& frame);
+    SceneUploadStats publish_interactive(InteractiveWorld input, FrameOptions const& frame);
     [[nodiscard]] scene::WorldChangeHistory const& world_changes() const { return scene_.changes(); }
     [[nodiscard]] scene::WorldRevision world_revision() const { return scene_.changes().current(); }
     [[nodiscard]] bool ray_build_pending() const { return scene_.ray_build_pending(); }
@@ -168,7 +193,7 @@ private:
     [[nodiscard]] FrameAvailability availability(scene::Camera const& camera, FrameOptions const& requested) const;
     PipelinePreparation prepare_pipelines(FramePlan const& plan, bool wait);
     SceneUploadStats stage_world(scene::RenderWorldSnapshot world, FrameOptions const& request, FramePublication publication,
-                                 bool interactive);
+                                 bool interactive, scene::RenderWorldSnapshot const* base = nullptr);
     SceneUploadStats accept_publication(ScenePublication const& publication);
     SceneUploadStats publish_world(scene::RenderWorldSnapshot world, bool ray_queries, bool defer_rays, bool stream_materials,
                                    MeshLodSelection* stable_selection = nullptr);

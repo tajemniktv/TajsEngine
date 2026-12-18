@@ -2,8 +2,11 @@
 #include "engine/graphics/diagnostics/pipeline_statistics.h"
 #include "engine/platform/png.h"
 #include "engine/renderer/frame/renderer.h"
+#include "engine/renderer/geometry/render_resources.h"
+#include "engine/renderer/visibility/frustum_culling.h"
 #include "engine/scene/geometry_fixture.h"
 
+#include <algorithm>
 #include <numeric>
 #include <stdexcept>
 
@@ -11,6 +14,120 @@ namespace {
 using namespace tajs;
 using namespace tajs::renderer;
 
+TEST(RendererVisibilityPipelineGpu, ResidentDetailCommandBudget) {
+    graphics::Device device(test::validation());
+    Renderer         view(device, test::shader_assets());
+    view.resize(512, 256);
+    auto world = scene::geometry_fixture("geo-relief");
+    world.camera.projection_kind = scene::CameraProjection::Orthographic;
+    world.camera.orthographic_width_m = 16;
+    world.camera.orthographic_height_m = 8;
+    auto frame = geometry_fixture_options(Output::PageResidency);
+    frame.gpu_geometry = frame.mesh_cluster_culling = frame.gpu_frustum_culling = true;
+    frame.static_mesh_lod_error_pixels = .00001F;
+    frame.mesh_page_budget_kib = 32768;
+    view.set_capture_world(world, {&frame, 1});
+    view.draw(world.camera, frame);
+    ASSERT_TRUE(view.mesh_lods().paging.fully_resident);
+    auto const bytes = view.mesh_lods().paging.resident_bytes;
+    auto const exact = view.capture_source_hits();
+    auto const full = view.capture_culling_decisions();
+    auto const leaves = static_cast<unsigned>(std::ranges::count(full.rows, true, &CullingDecision::submitted));
+    ASSERT_EQ(leaves, 512U);
+    for (auto limit : {leaves - 1, 0U, leaves, leaves - 1, ~0U}) {
+        SCOPED_TRACE(limit);
+        frame.geometry_detail_commands = limit;
+        view.draw(world.camera, frame);
+        auto const decisions = view.capture_culling_decisions();
+        ASSERT_EQ(decisions.detail.limit, limit);
+        ASSERT_EQ(decisions.rows.size(), full.rows.size());
+        EXPECT_EQ(bytes, view.mesh_lods().paging.resident_bytes);
+        ASSERT_TRUE(view.mesh_lods().paging.fully_resident);
+        if (limit != ~0U) {
+            EXPECT_EQ(decisions.detail.admitted, limit);
+            EXPECT_EQ(decisions.detail.rejected, leaves - limit);
+        }
+        unsigned excluded = 0, recovered = 0;
+        for (std::size_t i = 0; i < full.rows.size(); ++i) {
+            excluded += full.rows[i].submitted && !decisions.rows[i].submitted;
+            recovered += !full.rows[i].submitted && decisions.rows[i].submitted;
+        }
+        auto const hits = view.capture_source_hits();
+        ASSERT_EQ(hits.size(), exact.size());
+        unsigned fallback = 0;
+        for (std::size_t i = 0; i < hits.size(); ++i) {
+            ASSERT_EQ(hits[i].entity, world.sections.front().id);
+            if (hits[i].triangle == ~0U)
+                ++fallback;
+            else
+                ASSERT_EQ(hits[i], exact[i]);
+        }
+        if (limit == leaves - 1) {
+            EXPECT_EQ(decisions.detail.incomplete_parents, 1U);
+            EXPECT_GT(excluded, 1U);
+            EXPECT_EQ(recovered, 1U);
+            EXPECT_GT(fallback, 0U);
+            EXPECT_LT(fallback, hits.size());
+        } else if (!limit) {
+            EXPECT_EQ(excluded, leaves);
+            EXPECT_GT(recovered, 0U);
+            EXPECT_EQ(fallback, hits.size());
+        } else {
+            EXPECT_EQ(recovered + excluded, 0U);
+            EXPECT_EQ(fallback, 0U);
+        }
+    }
+    device.wait_idle();
+}
+
+TEST(RendererVisibilityPipelineGpu, MissingChildRecovery) {
+    graphics::Device device(test::validation());
+    RenderResources  resources(device);
+    FrustumCulling   culling(device, test::shader_assets());
+    // Commands 0 and 1 are siblings inside one mesh. Their parent 2
+    // and packed meshes 3 and 4 share root 5. Pair 6/7 is independent.
+    std::array<CullingBatch, 5>  batches{{{.first = 0, .count = 1, .index_count = 9, .command_count = 3},
+                                          {.first = 1, .count = 1, .index_count = 3, .first_command = 3, .pool = 1},
+                                          {.first = 2, .count = 1, .index_count = 3, .first_command = 4, .first_index = 3, .pool = 1},
+                                          {.first = 3, .count = 1, .index_count = 3, .first_command = 5},
+                                          {.first = 4, .count = 1, .index_count = 6, .first_command = 6, .command_count = 2}}};
+    std::vector<CullingCommand>  commands{{0, 1, 3, 0, 0, 0, 0, 2}, {1, 1, 3, 0, 3, 0, 0, 2},       {2, 1, 3, 0, 6, 0, 0, 5, 1.F},
+                                          {3, 1, 3, 1, 0, 0, 0, 5}, {4, 1, 3, 2, 0, 0, 0, 5},       {5, 1, 3, 3, 0, 0, 0, ~0U, 2.F},
+                                          {6, 1, 3, 4, 0, 0, 0, 7}, {7, 1, 3, 4, 3, 0, 0, ~0U, 1.F}};
+    std::array<CullingBounds, 8> boxes;
+    boxes.fill({{-.1F, -.1F, .1F}, {.1F, .1F, .2F}, 1});
+    culling.publish(culling.prepare(boxes, batches, commands, batches.size()));
+    ASSERT_EQ(batches[1].submission_span, 2U);
+    for (bool wave : {false, true}) {
+        if (wave && !device.capabilities().wave_operations)
+            continue;
+        SCOPED_TRACE(wave);
+        auto frame = geometry_fixture_options(Output::SurfaceId);
+        frame.gpu_frustum_culling = true;
+        frame.wave_culling = wave;
+        auto const plan = make_frame_plan(frame, {.has_instances = true, .wave_operations = device.capabilities().wave_operations});
+        ASSERT_EQ(plan.effective.wave_culling, wave);
+        ASSERT_EQ(culling.poll_pipeline(resources, plan, true).state, PipelinePreparation::State::Ready);
+        auto check = [&](std::initializer_list<unsigned> missing, std::vector<unsigned> const& expected, float w = .5F) {
+            culling.update_missing_groups(std::span(missing.begin(), missing.size()));
+            DirectX::XMFLOAT4X4 projection;
+            DirectX::XMStoreFloat4x4(&projection, DirectX::XMMatrixIdentity());
+            projection._44 = w;
+            culling.record(device.begin(), projection, plan.effective);
+            device.submit(true);
+            EXPECT_EQ(culling.capture_counts(), expected);
+        };
+        check({}, {1, 1, 0, 1, 1, 0, 1, 0});
+        check({0}, {0, 0, 1, 1, 1, 0, 1, 0});
+        check({1}, {0, 0, 1, 1, 1, 0, 1, 0});
+        check({3}, {0, 0, 0, 0, 0, 1, 1, 0});
+        check({2, 6}, {0, 0, 0, 0, 0, 1, 0, 1});
+        check({0, 1, 4, 6}, {0, 0, 0, 0, 0, 1, 0, 1});
+        check({1}, {0, 0, 0, 0, 0, 1, 0, 1}, 2.F);
+        EXPECT_THROW(culling.update_missing_groups(std::array{5U}), std::invalid_argument);
+        check({}, {1, 1, 0, 1, 1, 0, 1, 0});
+    }
+}
 TEST(RendererFramePlan, CullingDecisionGrid) {
     CullingDecisions decisions;
     EXPECT_TRUE(decisions.grid().rgba.empty());

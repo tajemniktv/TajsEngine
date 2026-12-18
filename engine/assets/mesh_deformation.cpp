@@ -110,6 +110,16 @@ void validate_mesh_deformation(MeshAsset const& mesh) {
     }
 }
 
+void record_morph_pose(std::shared_ptr<MeshAsset> const& evaluated, std::shared_ptr<MeshAsset const> const& bind,
+                       std::span<float const> weights) {
+    if (weights.size() != 1 || bind->morph_targets.size() != 1 || !bind->skin_vertices.empty() || bind->recompute_deformed_normals)
+        return;
+    auto const& target = bind->morph_targets.front();
+    if (target.positions.size() != bind->vertices.size() || !target.normals.empty() || !target.tangents.empty())
+        return;
+    evaluated->morph_pose = std::make_shared<MorphPose const>(MorphPose{evaluated, bind, weights.front()});
+}
+
 MeshAsset deform_mesh(MeshAsset const& source, std::span<float const> const morph_weights, std::span<XMFLOAT4X4 const> const joint_matrices,
                       MeshAsset const* previous_pose, XMFLOAT4X4 const* output_transform) {
     if (morph_weights.size() != source.morph_targets.size() ||

@@ -1,5 +1,6 @@
 #include "tests/native/renderer/compressed_order.h"
 #include "tests/support/graphics.h"
+#include "tests/support/gpu_gate.h"
 #include "tests/support/render_fixture.h"
 
 #include "engine/graphics/memory/static_upload.h"
@@ -828,6 +829,87 @@ TEST(RendererGpuBvhGpu, RigidDetailRevisitsReuseAtlas) {
     placements[2].blas = build_mesh(*make_mesh(137));
     auto constrained = resources.ray_geometry(placements, ticket, request);
     EXPECT_EQ(constrained.update.retained_bytes, 0U);
+}
+
+TEST(RendererGpuBvhGpu, AnimatedAtlasSlotRefits) {
+    auto const shaders = test::shader_assets();
+    for (auto method : {scene::RayTraversalMethod::Compressed8, scene::RayTraversalMethod::Compact8}) {
+        for (bool split : {false, true}) {
+            SCOPED_TRACE(static_cast<int>(method));
+            SCOPED_TRACE(split);
+            graphics::Device              device(test::validation());
+            RenderResources               resources(device);
+            RayAtlasRequest               request{.kind = split ? RayAtlasKind::Deformed : RayAtlasKind::Unified,
+                                                  .settings = {.traversal = method, .gpu_binary = true},
+                                                  .shaders = shaders};
+            auto                          edit = make_mesh(257);
+            std::vector<RayInstanceInput> placements{
+                {.blas = build_mesh(*make_mesh(1031))}, {.blas = build_mesh(*edit)}, {.blas = build_mesh(*make_mesh(173))}};
+            for (auto& row : placements) {
+                row.deformed = split;
+                row.animated = true;
+            }
+            std::shared_ptr<RayBuildQueue::AtlasTicket> ticket;
+            auto                                        current = resources.ray_geometry(placements, ticket, request);
+            ASSERT_TRUE(current.buffers && current.buffers->compressed);
+            auto const initial = current.update;
+            auto       check = [&](RenderRayGeometry const& bound) {
+                if (method != scene::RayTraversalMethod::Compact8) {
+                    ASSERT_NO_FATAL_FAILURE(check_atlas_payload(device, bound));
+                    return;
+                }
+                PreparedRayAtlas packed;
+                packed.atlas = bound.atlas;
+                packed.compressed = bound.compressed->partitions;
+                constexpr auto state = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+                packed.positions = read_buffer<std::byte>(device, *bound.triangles.Get(), state);
+                if (split)
+                    packed.attributes = read_buffer<std::byte>(device, *bound.attributes.Get(), state);
+                GpuBvhResult tree{.nodes = bound.nodes, .node_count = bound.node_count, .roots = bound.gpu_roots};
+                ASSERT_NO_FATAL_FAILURE(check_compact_tree(device, packed, tree, split));
+            };
+            for (unsigned step = 0; step < 3; ++step) {
+                auto pose = std::make_shared<assets::MeshAsset>(*edit);
+                pose->deformation_active = true;
+                pose->previous_pose_valid = true;
+                pose->previous_pose_source = edit;
+                pose->previous_positions.clear();
+                for (auto& vertex : pose->vertices) {
+                    pose->previous_positions.push_back(vertex.position);
+                    vertex.position.z += 1.F;
+                }
+                placements[1].blas = placements[1].blas->try_refit(*pose);
+                ASSERT_TRUE(placements[1].blas);
+                EXPECT_EQ(placements[1].blas->refit_count(), step + 1U);
+                edit = std::move(pose);
+                request.previous = current.buffers.get();
+                RayGeometryBinding next;
+                device.wait_idle();
+                test::run_with_gpu_held(device, [&] {
+                    next = resources.ray_geometry(placements, ticket, request);
+                    EXPECT_FALSE(device.submission_complete(device.last_submission()));
+                });
+                ASSERT_TRUE(next.buffers && next.buffers->gpu_refitted);
+                ASSERT_EQ(next.update.action, RayAtlasAction::Range);
+                EXPECT_EQ(next.buffers->updated_slot, 1U);
+                EXPECT_EQ(next.buffers->compressed, current.buffers->compressed);
+                EXPECT_EQ(next.buffers->gpu_roots, current.buffers->gpu_roots);
+                EXPECT_GT(next.update.jobs, 0U);
+                EXPECT_LT(next.update.jobs, initial.jobs);
+                EXPECT_LT(next.update.upload_bytes, initial.upload_bytes);
+                // Static upload copies the prefix and suffix of each triangle stream.
+                // The GPU seeds all node bytes before rebuilding the changed groups.
+                auto const copied = current.buffers->nodes->GetDesc().Width + current.buffers->triangles->GetDesc().Width +
+                                    (split ? current.buffers->attributes->GetDesc().Width : 0U) -
+                                    placements[1].blas->triangles().size_bytes();
+                EXPECT_EQ(next.update.gpu_copy_bytes, copied);
+                ASSERT_NO_FATAL_FAILURE(check(*next.buffers));
+                ASSERT_NO_FATAL_FAILURE(check(*current.buffers));
+                current = std::move(next);
+            }
+            device.wait_idle();
+        }
+    }
 }
 
 TEST(RendererGpuBvhGpu, RigidAtlasRangeTransfers) {

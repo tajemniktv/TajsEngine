@@ -54,6 +54,7 @@ cbuffer Cull : register(b0)
     uint view_bytes;
     uint shadow_views;
     uint identity_draws;
+    uint sparse_groups;
 };
 
 StructuredBuffer<Block> blocks : register(t0);
@@ -219,7 +220,7 @@ void emit_draw(uint base, uint offset, uint indices, uint instances, Command fir
 // testing the immediate parent is sufficient for an all-resident cut.
 bool refines(Command cmd, uint instance, uint view)
 {
-    if (cmd.refine_below_w == 0.0)
+    if (cmd.refine_below_w == 0.0 || (shadow_views == 0u && cmd.refine_below_w < 0.0))
         return false;
     const Bounds box = bounds[cmd.first + instance];
     if (shadow_views != 0u)
@@ -248,6 +249,20 @@ bool selected_group(Command cmd, uint instance, uint view)
         return false;
     if (cmd.parent == 0xffffffffu)
         return true;
+    // A missing child forces the nearest complete ancestor to replace
+    // every sibling subtree, even if a deeper descendant could refine.
+    if (sparse_groups != 0u && shadow_views == 0u)
+    {
+        uint ancestor = cmd.parent;
+        while (ancestor != 0xffffffffu)
+        {
+            const Command parent = commands[ancestor];
+            if (!refines(parent, instance, view))
+                return false;
+            ancestor = parent.parent;
+        }
+        return true;
+    }
     return refines(commands[cmd.parent], instance, view);
 }
 

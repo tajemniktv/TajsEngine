@@ -371,8 +371,14 @@ TEST(RendererGpuBvhGpu, CompressedRefitMatchesFreshBuildAcrossPoses) {
             ASSERT_EQ(frame->plan.visibility.effective, FrameProvider::RayTracedShadows);
             ASSERT_EQ(frame->plan.effective.ray_build.traversal, variant.traversal);
             ASSERT_EQ(frame->plan.effective.ray_build.effective_order(), variant.order);
-            bool const compatible = f != 0 && f + 1U < poses.size();
-            bool const reused = compatible && variant.mode != Mode::Rebuild;
+            bool const  compatible = f != 0 && f + 1U < poses.size();
+            bool const  reused = compatible && variant.mode != Mode::Rebuild;
+            auto const& primary = update.ray_atlas_update;
+            auto const& pose_update = update.ray_pose_atlas_update;
+            EXPECT_EQ(frame->geometry_updates.upload_bytes, primary.upload_bytes + pose_update.upload_bytes);
+            EXPECT_EQ(frame->geometry_updates.gpu_copy_bytes, primary.gpu_copy_bytes + pose_update.gpu_copy_bytes);
+            EXPECT_EQ(frame->geometry_updates.repacks,
+                      unsigned(primary.action == RayAtlasAction::Repack) + unsigned(pose_update.action == RayAtlasAction::Repack));
             EXPECT_EQ(update.ray_gpu_meshes, variant.gpu ? update.ray_atlas_meshes : 0U);
             EXPECT_EQ(update.ray_gpu_fallback_meshes, 0U);
             auto const layouts = view.ray_mesh_layouts();

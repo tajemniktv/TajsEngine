@@ -113,6 +113,7 @@ void LevelViewport::publish(ViewportScene staged, scene::RenderWorldSnapshot wor
     TAJS_PROFILE_SCOPE_CATEGORY("Publish render world", diagnostics::Category::Scene);
     world.terrain_cell_proxies = renderer::frame_publication(frame).terrain_cell_proxies;
     scene::stream_render_cells(world, world.camera.position);
+    pose_publisher_ = {};
     publication_ = scene::RenderWorldSnapshot(world);
     if (replacement) {
         renderer_ = std::move(replacement);
@@ -324,7 +325,7 @@ void LevelViewport::tick_animation(scene::SceneDocument const& document, assets:
                                                                   playback_clock_ ? &*playback_clock_ : nullptr, view.camera_clipping)) {
                 if (!world_.camera_entity)
                     world_.camera = view.camera;
-                publication_ = scene::RenderWorldSnapshot(world_);
+                publication_ = frame_.gpu_geometry ? pose_publisher_.capture(world_) : renderer::InteractiveWorld(world_);
                 dirty_ = true;
                 ++cached_pose_updates_;
                 animation_pending_ = sky_pending_ = false;
@@ -464,8 +465,8 @@ void LevelViewport::Request::prepare(SIZE size, ViewportWork& work, renderer::Re
     // extent disables streaming and cooks a temporary full set of CPU LODs.
     gpu.resize(static_cast<unsigned>(size.cx), static_cast<unsigned>(size.cy));
     if (world) {
-        world->camera = camera;
-        gpu.set_interactive_world(std::move(*world), frame);
+        world->set_camera(camera);
+        gpu.publish_interactive(std::move(*world), frame);
     }
     if (reset)
         gpu.reset_surface_history();

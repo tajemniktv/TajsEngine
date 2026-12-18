@@ -469,11 +469,13 @@ def atlas_metrics(captures, warmups):
     for index, frame in enumerate(captures):
         update = frame["route_sample"]["geometry_updates"]
         if update["publications"]:
-            events.append({"pose": index, **update, "last_action": frame["ray_atlas_update"]["action"]})
+            events.append({"pose": index, **update, "last_action": frame["ray_atlas_update"]["action"],
+                           "last_pose_action": frame["ray_pose_atlas_update"]["action"]})
     measured = [event for event in events if event["pose"] >= warmups]
     return {"events": events, "publications": sum(event["publications"] for event in measured),
             "repacks": sum(event["repacks"] for event in measured),
             "upload_bytes": sum(event["upload_bytes"] for event in measured),
+            "gpu_copy_bytes": sum(event["gpu_copy_bytes"] for event in measured),
             "peak_replacement_bytes": max((event["peak_overlap_bytes"] for event in measured), default=0)}
 
 

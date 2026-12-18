@@ -94,7 +94,7 @@ public:
     };
     struct Request {
         std::shared_ptr<RenderView>               target;
-        std::optional<scene::RenderWorldSnapshot> world;
+        std::optional<renderer::InteractiveWorld> world;
         renderer::FrameOptions                    frame;
         scene::Camera                             camera;
         std::optional<scene::Bounds>              selection;
@@ -126,9 +126,10 @@ private:
                                                   SceneDocumentViewState const& view);
 
     std::shared_ptr<RenderView>                 renderer_;
-    std::optional<scene::RenderWorldSnapshot>   publication_;
+    std::optional<renderer::InteractiveWorld>   publication_;
     bool                                        reset_ = false, moved_ = false, retry_ = false;
     ViewportScene                               visibility_;
+    renderer::PosePublisher                     pose_publisher_;
     scene::RenderWorldSnapshot                  world_;
     renderer::FrameOptions                      frame_;
     scene::AnimationSystem                      animation_{scene::AnimationSystem::Playback::Manual};

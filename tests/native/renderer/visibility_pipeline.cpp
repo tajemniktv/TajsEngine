@@ -1828,6 +1828,61 @@ TEST(RendererVisibilityPipelineGpu, RotatingSurfaceHistory) {
     device.wait_idle();
 }
 
+TEST(RendererVisibilityPipelineGpu, QueuedPoseOwnership) {
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    Renderer         view(device, test::shader_assets()), replacement(device, test::shader_assets());
+    view.resize(128, 128);
+    replacement.resize(128, 128);
+    auto world = scene::geometry_fixture("geo-grid", 64);
+    world.animation_layout = std::make_shared<scene::AnimationLayout const>(scene::AnimationLayout{{17, 35}});
+    auto frame = geometry_fixture_options(Output::SurfaceId);
+    frame.gpu_geometry = frame.mesh_cluster_culling = frame.gpu_frustum_culling = true;
+    frame.mesh_page_budget_kib = 32768;
+    world.bounds.max.x = 20;
+    view.set_interactive_world(world, frame);
+    view.draw(world.camera, frame);
+    auto const    original = view.capture_source_hits();
+    PosePublisher publisher;
+    auto          first = publisher.capture(world);
+    auto          move = [&](unsigned i) {
+        auto& row = world.sections[i];
+        test::set_translation(row, {18, 0, 0});
+        row.bounds = test::bounds(row);
+    };
+    move(17);
+    auto second = publisher.capture(world);
+    ASSERT_EQ(second.queued_rows(), 2U);
+    // A subsequent layout is independent even if a pending request still
+    // references the old static rows. No render view is required at capture.
+    world.animation_layout = std::make_shared<scene::AnimationLayout const>(scene::AnimationLayout{{35}});
+    move(35);
+    auto third = publisher.capture(world);
+    ASSERT_EQ(third.queued_rows(), 1U);
+    publisher = {};
+    view.publish_interactive(std::move(second), frame);
+    EXPECT_TRUE(view.mesh_lods().pose_reused);
+    view.draw(world.camera, frame);
+    auto const hits = view.capture_source_hits();
+    auto       covered = [&](auto const& image, unsigned i) {
+        return std::ranges::any_of(image, [&](auto const& hit) { return hit.entity == world.sections[i].id; });
+    };
+    ASSERT_TRUE(covered(original, 17));
+    ASSERT_FALSE(covered(hits, 17));
+    ASSERT_TRUE(covered(hits, 35));
+    view.publish_interactive(std::move(third), frame);
+    EXPECT_FALSE(view.mesh_lods().pose_reused);
+    view.draw(world.camera, frame);
+    auto const after = view.capture_source_hits();
+    EXPECT_FALSE(covered(after, 17));
+    EXPECT_FALSE(covered(after, 35));
+    EXPECT_TRUE(covered(after, 10));
+    replacement.publish_interactive(std::move(first), frame);
+    replacement.draw(world.camera, frame);
+    EXPECT_TRUE(original == replacement.capture_source_hits());
+    device.wait_idle();
+}
+
 TEST(RendererVisibilityPipelineGpu, OneMoverAmongHundredThousand) {
     using namespace renderer;
     graphics::Device device(test::validation());
@@ -1847,12 +1902,15 @@ TEST(RendererVisibilityPipelineGpu, OneMoverAmongHundredThousand) {
     auto allocations = [&] { return device.gpu_memory_snapshot().subsystem(graphics::MemorySubsystem::Visibility).allocation_count; };
     for (unsigned i = 0; i < 2U * graphics::CommandQueue::slot_count; ++i)
         view.draw(world.camera, frame);
-    auto const initial = allocations();
+    auto const    initial = allocations();
+    PosePublisher publisher;
     for (float x : {8.F, 0.F, 8.F}) {
         auto& row = world.sections[mover];
         test::set_translation(row, {x, 0, 0});
         row.bounds = test::bounds(row);
-        auto const stats = view.set_interactive_world(world, frame);
+        auto queued = publisher.capture(world);
+        ASSERT_EQ(queued.queued_rows(), 1U);
+        auto const stats = view.publish_interactive(std::move(queued), frame);
         ASSERT_TRUE(view.mesh_lods().pose_reused);
         EXPECT_EQ(stats.culling_patch_bytes, (2U + 2U * (IndirectDrawLayout::instance_block_rows / 64U)) * sizeof(CullingBounds));
         EXPECT_EQ(stats.instance_bytes, sizeof(InstanceData));

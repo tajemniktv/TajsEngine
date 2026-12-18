@@ -14,11 +14,13 @@ class QualificationTests(unittest.TestCase):
     def test_counts_multiple_updates_without_replaying_previous_stats(self):
         def sample(count, repacks):
             return {"route_sample": {"geometry_updates": {"publications": count, "repacks": repacks,
-                    "upload_bytes": count * 10, "peak_overlap_bytes": count * 15}},
-                    "ray_atlas_update": {"action": "repack"}}
+                    "upload_bytes": count * 10, "gpu_copy_bytes": count * 3, "peak_overlap_bytes": count * 15}},
+                    "ray_atlas_update": {"action": "repack"}, "ray_pose_atlas_update": {"action": "range"}}
         result = atlas_metrics([sample(4, 4), sample(0, 0), sample(2, 1), sample(0, 0)], 1)
         self.assertEqual((result["publications"], result["repacks"], result["upload_bytes"],
                           result["peak_replacement_bytes"]), (2, 1, 20, 30))
+        self.assertEqual(result["gpu_copy_bytes"], 6)
+        self.assertEqual(result["events"][-1]["last_pose_action"], "range")
         self.assertEqual([row["pose"] for row in result["events"]], [0, 2])
 
     def test_configuration_trace_retains_fallback_and_recovery(self):

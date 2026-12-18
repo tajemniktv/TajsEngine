@@ -624,6 +624,36 @@ RenderScene::bind_geometry_streams(std::span<std::shared_ptr<assets::MeshAsset c
         RenderVisibilityGeometry{.atlas = std::move(atlas), .buffer = std::move(buffer)});
 }
 
+void RenderScene::admit_detail_commands(unsigned limit) {
+    if (culling_.detail_limit() == limit)
+        return;
+    DetailAdmission       admission{.limit = limit};
+    std::vector<unsigned> unavailable;
+    if (limit != ~0U) {
+        // Page and forest roots always remain admissible. Only independently
+        // addressable local leaves compete, once per physical command in
+        // publication order. Sibling closure happens during GPU traversal.
+        for (auto const& batch : batches_) {
+            auto const& row = instances_[batch.first];
+            if (!batch.cluster_bounds || row.page_residency != scene::PageResidency::Detail)
+                continue;
+            auto const& clusters = row.mesh_clusters->clusters;
+            for (unsigned i = 0; i < batch.command_count; ++i) {
+                auto const& cluster = clusters[i];
+                if (cluster.parent == ~0U || cluster.refine_below_w != 0.F)
+                    continue;
+                if (admission.admitted < limit)
+                    ++admission.admitted;
+                else {
+                    ++admission.rejected;
+                    unavailable.push_back(batch.first_command + i);
+                }
+            }
+        }
+    }
+    culling_.update_missing_groups(unavailable, admission);
+}
+
 void RenderScene::prepare_visibility(ID3D12GraphicsCommandList& list, VisibilityUpload& upload, bool layers) {
     // Publication invalidates the atlas whenever the mesh source set changes.
     if (visibility_geometry_ && visibility_geometry_->valid->load() && (!layers || visibility_layers_)) {
@@ -867,6 +897,13 @@ void RenderScene::upload_meshes(std::span<SceneInstance const* const> sources, M
         auto const  coverage = [](SceneInstance const* row) {
             return row->mesh_clusters ? row->mesh_clusters->position_indices.get() : nullptr;
         };
+        if (source.morph_pose && !coverage(sources[first])) {
+            if (auto generated = resources_.morph_mesh(sources[first]->mesh, particle_shaders_)) {
+                meshes.at(&source) = std::move(generated);
+                ++first;
+                continue;
+            }
+        }
         auto       buffers = mesh_uploads(source.vertices, source.indices);
         auto       bytes = buffers[0].bytes.size() + buffers[1].bytes.size();
         auto const begin = vertices.size();
@@ -932,6 +969,8 @@ void RenderScene::upload_meshes(std::span<SceneInstance const* const> sources, M
         }
         first = end;
     }
+    if (requests.empty())
+        return;
     auto const buffers = graphics::upload_fresh_buffers(graphics_, requests);
     for (auto const& group : groups) {
         unsigned first_index = 0;

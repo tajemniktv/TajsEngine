@@ -187,11 +187,11 @@ RayGeometryBinding RenderResources::ray_geometry(std::span<RayInstanceInput cons
     bool const rigid = !deformed && std::ranges::none_of(placements, [&](auto const& input) { return needed(input) && input.animated; });
     bool const compatible = previous && previous->kind == kind && previous->gpu_built && previous->traversal == settings.traversal &&
                             (previous->attributes != nullptr) == separate && partitioned;
-    auto       reason = !previous                    ? RayAtlasReason::Initial
-                        : !range_updates             ? RayAtlasReason::Forced
-                        : !rigid || !previous->rigid ? RayAtlasReason::Animated
-                        : !compatible                ? RayAtlasReason::Builder
-                                                     : RayAtlasReason::None;
+    auto       reason = !previous                                                     ? RayAtlasReason::Initial
+                        : !range_updates                                              ? RayAtlasReason::Forced
+                        : (!rigid || !previous->rigid) && !(compatible && compressed) ? RayAtlasReason::Animated
+                        : !compatible                                                 ? RayAtlasReason::Builder
+                                                                                      : RayAtlasReason::None;
     auto       capacity = [](RenderRayGeometry const& bound) {
         return bound.atlas->triangles().size_bytes() + bound.node_count * sizeof(RayBvhNode);
     };
@@ -336,7 +336,7 @@ RayGeometryBinding RenderResources::ray_geometry(std::span<RayInstanceInput cons
                                    : gpu_bvh_can_refit(*previous->atlas, *atlas));
     if (packed.changed) {
         if (!gpu || !compatible)
-            throw std::logic_error("A rigid range update lost its predecessor.");
+            throw std::logic_error("A ray range update lost its predecessor.");
         std::size_t const first = atlas->first_triangle(*packed.changed);
         uploads[0].predecessor = previous->triangles.Get();
         uploads[0].offset = first * (separate ? ray_vertex_stride : sizeof(RayGeometryTriangle));
@@ -387,7 +387,8 @@ RayGeometryBinding RenderResources::ray_geometry(std::span<RayInstanceInput cons
                           .binary_fallbacks = packed.binary_fallbacks,
                           .node_count = built.node_count,
                           .gpu_built = built.work.dispatches != 0,
-                          .gpu_refitted = refit,
+                          .gpu_refitted = refit || (packed.changed && atlas->meshes()[*packed.changed]->refit_count() != 0),
+                          .updated_slot = packed.changed,
                           .gpu_unavailable = gpu_requested && !gpu,
                           .rigid = rigid,
                           .cpu_layouts = std::move(cpu_layouts),
@@ -519,6 +520,7 @@ RenderResources::visibility_geometry(ID3D12GraphicsCommandList&                 
 
 void RenderResources::prune() {
     auto const expired = [](auto const& item) { return item.second.expired(); };
+    std::erase_if(morph_streams_, expired);
     std::erase_if(meshes_, expired);
     std::erase_if(rigid_sources_, [](auto const& item) {
         return item.second.source.expired() || std::ranges::all_of(item.second.builds, [](auto const& weak) { return weak.expired(); });

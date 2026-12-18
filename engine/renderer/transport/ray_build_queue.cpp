@@ -18,10 +18,10 @@ void RayAtlasInput::include(std::shared_ptr<RayBlas const> const& blas) {
 }
 
 namespace {
-RayAtlasReason replace_rigid_mesh(RayAtlasInput const& input, PreparedRayAtlas& result) {
+RayAtlasReason replace_mesh(RayAtlasInput const& input, PreparedRayAtlas& result) {
     if (input.repack != RayAtlasReason::None)
         return input.repack;
-    if (!input.previous || !input.partitioned || input.traversal == scene::RayTraversalMethod::Compact8)
+    if (!input.previous || !input.partitioned)
         return RayAtlasReason::Builder;
     auto const& previous = *input.previous;
     if (previous.meshes().size() != input.meshes.size())
@@ -41,7 +41,10 @@ RayAtlasReason replace_rigid_mesh(RayAtlasInput const& input, PreparedRayAtlas& 
         return RayAtlasReason::Membership;
     auto const& old_mesh = *previous.meshes()[*slot];
     auto const& replacement = **incoming;
-    if (old_mesh.refit_count() || replacement.refit_count())
+    bool const  compressed =
+        input.traversal == scene::RayTraversalMethod::Compressed8 || input.traversal == scene::RayTraversalMethod::Compact8;
+    bool const animated = old_mesh.refit_count() || replacement.refit_count();
+    if (animated && !compressed)
         return RayAtlasReason::Animated;
     if (old_mesh.nodes().size() != replacement.nodes().size() || old_mesh.triangles().size() != replacement.triangles().size())
         return RayAtlasReason::Capacity;
@@ -49,10 +52,14 @@ RayAtlasReason replace_rigid_mesh(RayAtlasInput const& input, PreparedRayAtlas& 
     // is simpler when fewer bytes would be reused than replaced.
     if (old_mesh.triangles().size() > previous.triangles().size() / 2U)
         return RayAtlasReason::Payload;
-    if (input.traversal == scene::RayTraversalMethod::Compressed8 &&
-        (!input.previous_compressed || !input.previous_compressed->accepts_replacement(*slot, old_mesh, replacement)))
+    if (compressed && (!input.previous_compressed || !input.previous_compressed->accepts_replacement(*slot, old_mesh, replacement)))
         return RayAtlasReason::Topology;
-    result.atlas = std::make_shared<PackedRayGeometry const>(previous, *slot, *incoming);
+    auto next = std::make_shared<PackedRayGeometry const>(previous, *slot, *incoming);
+    // A changed pose may inherit only its own validated topology. A reset
+    // must rebuild the GPU ordering even when capacities happen to match.
+    if (animated && !gpu_bvh_can_refit(previous, *next))
+        return RayAtlasReason::Animated;
+    result.atlas = std::move(next);
     result.changed = slot;
     return RayAtlasReason::None;
 }
@@ -61,7 +68,7 @@ RayAtlasReason replace_rigid_mesh(RayAtlasInput const& input, PreparedRayAtlas& 
 PreparedRayAtlas RayAtlasInput::pack() const {
     PreparedRayAtlas result;
     auto&            atlas = result.atlas;
-    result.reason = replace_rigid_mesh(*this, result);
+    result.reason = replace_mesh(*this, result);
     if (!atlas)
         atlas = std::make_shared<PackedRayGeometry const>(meshes);
     auto&      alternate = result.alternate;
@@ -109,8 +116,13 @@ PreparedRayAtlas RayAtlasInput::pack() const {
         positions.resize(upload.size() * stride);
         if (separate)
             attributes.resize(upload.size() * ray_attribute_stride);
+        // Compact leaf ordering is an atlas-wide permutation. Each mesh
+        // owns one contiguous interval, including in a partial upload.
+        auto const base = result.changed ? atlas->first_triangle(*result.changed) : 0U;
         for (std::size_t index = 0; index < upload.size(); ++index) {
-            auto const  source = compact ? result.compressed->triangle_order[index] : index;
+            auto const source = compact ? result.compressed->triangle_order[base + index] - base : index;
+            if (source >= upload.size())
+                throw std::logic_error("Compact triangle escaped its owning mesh.");
             auto const* record = triangles.data() + source * sizeof(RayGeometryTriangle);
             std::memcpy(positions.data() + index * stride, record, stride);
             if (separate)

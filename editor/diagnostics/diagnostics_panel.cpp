@@ -993,14 +993,17 @@ void gpu_rows(Readouts& rows, DiagnosticsView const& state) {
     }
     auto const& changes = frame->geometry_updates;
     row(rows, L"Geometry this frame",
-        std::format(L"{} publications · {} ray repacks · {} atlas upload", changes.publications, changes.repacks,
-                    bytes(changes.upload_bytes)));
-    auto const& atlas = frame->workload.uploads.ray_atlas_update;
-    if (atlas.action != renderer::RayAtlasAction::None) {
-        row(rows, L"Last rigid ray atlas update",
-            std::format(L"{} · {} · {} uploaded · {} copied", wide(renderer::ray_atlas_action_name(atlas.action)),
-                        wide(renderer::ray_atlas_reason_name(atlas.reason)), bytes(atlas.upload_bytes), bytes(atlas.gpu_copy_bytes)));
-    }
+        std::format(L"{} publications · {} ray repacks · {} atlas upload · {} GPU copied", changes.publications, changes.repacks,
+                    bytes(changes.upload_bytes), bytes(changes.gpu_copy_bytes)));
+    auto ray_atlas = [&](auto label, renderer::RayAtlasUpdateStats const& atlas) {
+        if (atlas.action != renderer::RayAtlasAction::None) {
+            row(rows, label,
+                std::format(L"{} · {} · {} uploaded · {} copied", wide(renderer::ray_atlas_action_name(atlas.action)),
+                            wide(renderer::ray_atlas_reason_name(atlas.reason)), bytes(atlas.upload_bytes), bytes(atlas.gpu_copy_bytes)));
+        }
+    };
+    ray_atlas(L"Last primary ray atlas update", frame->workload.uploads.ray_atlas_update);
+    ray_atlas(L"Last pose ray atlas update", frame->workload.uploads.ray_pose_atlas_update);
     auto const& particles = frame->workload.particles;
     if (particles.count) {
         row(rows, L"Particle placements",

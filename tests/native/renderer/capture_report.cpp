@@ -539,6 +539,7 @@ TEST(RendererCaptureReportGpu, FallbackAndSerializedReport) {
     EXPECT_TRUE(captured.at("mesh_residency").at("ranges").is_array());
     EXPECT_EQ(captured.at("material_mips").at("effective_kib"), 0U);
     EXPECT_TRUE(captured.at("ray_atlas_update").contains("gpu_copy_bytes"));
+    EXPECT_TRUE(captured.at("ray_pose_atlas_update").contains("gpu_copy_bytes"));
     EXPECT_EQ(captured.at("path_denoising"), false);
     EXPECT_EQ(captured.at("stages").at("shadow").at("executed"), true);
     EXPECT_EQ(captured.at("stages").at("culling").at("executed"), false);

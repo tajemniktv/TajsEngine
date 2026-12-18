@@ -90,6 +90,7 @@ struct FrameReport {
     std::vector<renderer::MeshPageUploadRange>    page_uploads{};
     renderer::MaterialMipStats                    material_mips{};
     renderer::RayAtlasUpdateStats                 ray_atlas_update{};
+    renderer::RayAtlasUpdateStats                 ray_pose_atlas_update{};
 };
 
 struct SceneReport {

@@ -55,9 +55,16 @@ struct CullingGrid {
     unsigned                  width, height;
     std::vector<std::uint8_t> rgba;
 };
+struct DetailAdmission {
+    unsigned limit = ~0U;
+    unsigned admitted = 0;
+    unsigned rejected = 0;
+    unsigned incomplete_parents = 0;
+};
 struct CullingDecisions {
     std::vector<CullingDecision> rows;
     bool                         prediction_measured = false;
+    DetailAdmission              detail;
     [[nodiscard]] DepthPredictionCounts counts() const;
     // Command-major. Gray omitted, green submitted, orange prediction only,
     // blue recovered, cyan repeated. Transparent padding marks the final row.
@@ -85,6 +92,10 @@ public:
         unsigned command;
         float    refine_below_w;
     };
+    // Replace the unavailable child set for the current command publication.
+    // Roots must stay pinned. Command indices are local to this layout.
+    void update_missing_groups(std::span<unsigned const> unavailable, DetailAdmission admission = {});
+    unsigned detail_limit() const { return admission_.limit; }
     void update_thresholds(std::span<ThresholdUpdate const> updates);
 
     Publication prepare(std::span<CullingBounds const> bounds, std::span<CullingBatch> batches, std::vector<CullingCommand> commands,
@@ -139,10 +150,13 @@ private:
     [[nodiscard]] std::vector<std::vector<unsigned>> read_counts(ID3D12Resource& buffer, unsigned views, bool identity,
                                                                  std::span<std::uint8_t> visible = {});
 
-    graphics::Device&                              device_;
-    std::filesystem::path                          assets_;
-    Variant                                        scalar_, wave_;
-    graphics::DescriptorHeap                       null_depth_;
+    graphics::Device&        device_;
+    std::filesystem::path    assets_;
+    Variant                  scalar_, wave_;
+    graphics::DescriptorHeap null_depth_;
+    DetailAdmission          admission_;
+    void replace_commands(std::span<CullingCommand const> commands, std::span<unsigned const> blocked);
+    std::vector<unsigned>                          blocked_parents_;
     IndirectDrawLayout                             layout_;
     bool                                           recorded_ = false;
     bool                                           shadow_recorded_ = false;

@@ -374,6 +374,7 @@ tajs_shader("${shader_renderer_dir}/transport/gpu_bvh.slang" BuildGpuBvh compute
 tajs_shader("${shader_renderer_dir}/transport/gpu_bvh.slang" BuildPartitionedBvh compute)
 tajs_shader("${shader_renderer_dir}/transport/gpu_bvh.slang" BuildCompressedBvh compute)
 tajs_shader("${shader_renderer_dir}/transport/gpu_bvh.slang" BuildCompactBvh compute)
+tajs_shader("${shader_renderer_dir}/geometry/morph.slang" MorphPositions compute)
 tajs_shader("${shader_renderer_dir}/geometry/particle-instances.slang" GenerateParticleInstances compute)
 tajs_shader("${shader_renderer_dir}/geometry/particle-instances.slang" ParticleSurfaceHistory compute)
 tajs_shader("${shader_renderer_dir}/visibility/depth-pyramid.slang" BuildCameraDepthBase compute)

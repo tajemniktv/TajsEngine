@@ -251,7 +251,7 @@ GpuBvhResult GpuBvhBuilder::build_compressed(PackedRayGeometry const& atlas, ID3
     if (!plan || plan->meshes.size() != atlas.meshes().size() || !gpu_bvh_supported(atlas) ||
         triangles.GetDesc().Dimension != D3D12_RESOURCE_DIMENSION_BUFFER || triangles.GetDesc().Width < atlas.triangles().size() * stride ||
         (previous && previous->partitions != plan) ||
-        (patch && (plan->compact || !previous || !patch->predecessor || patch->predecessor == &triangles ||
+        (patch && (!previous || !patch->predecessor || patch->predecessor == &triangles ||
                    patch->predecessor->GetDesc().Dimension != D3D12_RESOURCE_DIMENSION_BUFFER ||
                    patch->predecessor->GetDesc().Width != plan->node_count * sizeof(RayBvhNode)))) {
         throw std::invalid_argument("Compressed BVH build requires matching partitions and triangle storage.");

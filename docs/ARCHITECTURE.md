@@ -1185,6 +1185,24 @@ and TajsGI consumers should reuse the stream mapping and publish their
 own demand and change footprints. A physical descriptor slot is never a
 geometry identity or a cache key.
 
+An animation layout identifies a fixed static subsequence. Queued editor
+poses share that baseline and own their dynamic rows. A new view or a
+change in eligibility can reconstruct the complete request. Fully resident
+cuts retain their row mapping across compatible motion. A change in scale
+can alter shared error thresholds and requires another selection. Surface
+history belongs to each fenced frame slot and includes changes accumulated
+while that slot was idle.
+
+A detail command limit can make a resident leaf unavailable for camera
+selection. The parent replaces its entire sibling group. Descendants must
+check every ancestor when a group is incomplete. This limits selectable
+work and leaves physical page allocations intact.
+
+Single-target position morphs can reuse bind vertices, deltas and topology
+on the GPU. Each output carries the current vertices and previous positions.
+A view retaining an earlier pose keeps its output alive. Skinning, normal
+recomputation, bounds and software ray geometry still use CPU evaluation.
+
 On devices with direct heap indexing, large static sets can reconstruct
 visibility from the same immutable buffers used for indexed drawing.
 The view owns a small stream table and fence-versioned raw descriptors.
@@ -1530,10 +1548,11 @@ identity and closest-hit ties remain independent of visit order. Capture
 reports identify the actual layout and build path of each bound mesh,
 including binary fallbacks. TinyBVH is an offline comparison source only.
 
-Compact8 repacks rigid replacements because their permutation and group
-ranges can change. In layouts supporting partial updates, for one
-compatible, same-capacity rigid mesh replacement, the GPU can
-copy unchanged ranges from an immutable predecessor. The new triangle
+Compressed8 and Compact8 can replace one compatible slot when the existing
+leaf ranges, internal links and partition encoding remain valid. The GPU
+copies unchanged ranges from an immutable predecessor and updates the
+affected nodes. Frame totals include both primary and deformation atlases
+and distinguish host uploads from GPU copies. The new triangle
 payload must occupy at most half the atlas. CPU query arrays still need
 a new generation. Growth, changed membership or incompatible topology
 can require a full pack. A retained subset reports its unused bytes.

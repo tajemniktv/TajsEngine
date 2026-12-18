@@ -46,10 +46,11 @@ struct CullConstants {
     unsigned                         view_bytes;
     unsigned                         shadow_views;
     unsigned                         identity_draws;
+    unsigned                         sparse;
 };
 
 constexpr unsigned constant_count = sizeof(CullConstants) / sizeof(unsigned);
-static_assert(constant_count == 52U);
+static_assert(constant_count == 53U);
 static_assert(constant_count + 5U * 2U + 1U <= 64U);
 
 // Keep the aligned predicate outside the packed indirect commands and
@@ -187,11 +188,62 @@ void FrustumCulling::update_thresholds(std::span<ThresholdUpdate const> updates)
         next.at(update.command).refine_below_w = update.refine_below_w;
     if (next == layout_.commands)
         return;
-    auto            replacement = device_.upload(std::as_bytes(std::span(next)));
+    replace_commands(next, blocked_parents_);
+    layout_.commands = std::move(next);
+}
+
+void FrustumCulling::update_missing_groups(std::span<unsigned const> unavailable, DetailAdmission admission) {
+    std::vector<unsigned> blocked;
+    blocked.reserve(unavailable.size());
+    for (unsigned child : unavailable) {
+        auto const parent = layout_.commands.at(child).parent;
+        if (parent == ~0U)
+            throw std::invalid_argument("Cannot withdraw a pinned hierarchy root.");
+        blocked.push_back(parent);
+    }
+    std::ranges::sort(blocked);
+    blocked.erase(std::ranges::unique(blocked).begin(), blocked.end());
+    admission.incomplete_parents = static_cast<unsigned>(blocked.size());
+    if (blocked == blocked_parents_) {
+        admission_ = admission;
+        return;
+    }
+    if (blocked_parents_.empty()) {
+        // Sparse GPU traversal follows every ancestor. Validate the forest
+        // once before enabling that path, including cross-page back edges.
+        std::vector<unsigned char> state(layout_.commands.size());
+        for (unsigned start = 0; start < state.size(); ++start) {
+            auto node = start;
+            while (node != ~0U && !state[node]) {
+                state[node] = 1;
+                node = layout_.commands[node].parent;
+            }
+            if (node != ~0U && state[node] == 1)
+                throw std::invalid_argument("Cyclic hierarchy cannot recover missing groups.");
+            for (node = start; node != ~0U && state[node] == 1; node = layout_.commands[node].parent)
+                state[node] = 2;
+        }
+    }
+    replace_commands(layout_.commands, blocked);
+    admission_ = admission;
+    blocked_parents_ = std::move(blocked);
+    invalidate_decisions();
+}
+
+void FrustumCulling::replace_commands(std::span<CullingCommand const> commands, std::span<unsigned const> blocked) {
+    // Retain original thresholds for readmission and lens changes. A negative
+    // GPU threshold marks an incomplete replacement set in the camera view. Shadow views consume the original magnitude.
+    std::vector<CullingCommand> encoded;
+    if (!blocked.empty()) {
+        encoded.assign(commands.begin(), commands.end());
+        for (auto parent : blocked)
+            encoded[parent].refine_below_w = -encoded[parent].refine_below_w;
+        commands = encoded;
+    }
+    auto            replacement = device_.upload(std::as_bytes(commands));
     ID3D12Resource* old[]{commands_.Get()};
     device_.defer_release(old);
     commands_ = std::move(replacement);
-    layout_.commands = std::move(next);
 }
 
 FrustumCulling::Publication FrustumCulling::prepare(std::span<CullingBounds const> bounds, std::span<CullingBatch> batches,
@@ -232,8 +284,9 @@ FrustumCulling::Publication FrustumCulling::prepare(std::span<CullingBounds cons
                 next.bounds = device_.upload(std::as_bytes(bounds));
         }
         next.blocks = next.layout.blocks == layout_.blocks ? blocks_ : device_.upload(std::as_bytes(std::span(next.layout.blocks)));
-        next.commands =
-            next.layout.commands == layout_.commands ? commands_ : device_.upload(std::as_bytes(std::span(next.layout.commands)));
+        next.commands = blocked_parents_.empty() && next.layout.commands == layout_.commands
+                            ? commands_
+                            : device_.upload(std::as_bytes(std::span(next.layout.commands)));
         next.draw_arguments =
             next.resized ? allocate_arguments(device_, camera_storage(next.layout), L"Camera indirect ranges") : draw_arguments_;
     }
@@ -310,6 +363,8 @@ FrustumCulling::prepare_patch(std::span<CullingBatch const> batches, std::span<u
 }
 
 void FrustumCulling::publish(Publication publication) {
+    admission_ = {};
+    blocked_parents_.clear();
     persistent_ = publication.persistent;
     bounds_ = std::move(publication.bounds);
     commands_ = std::move(publication.commands);
@@ -408,7 +463,8 @@ void FrustumCulling::dispatch(ID3D12GraphicsCommandList& list, XMFLOAT4X4 const&
                               .block_count = static_cast<unsigned>(layout_.blocks.size()),
                               .view_bytes = layout_.view_bytes,
                               .shadow_views = shadows ? shadow_count_ : 0U,
-                              .identity_draws = !shadows && recorded_identity_ ? 1U : 0U};
+                              .identity_draws = !shadows && recorded_identity_ ? 1U : 0U,
+                              .sparse = blocked_parents_.empty() ? 0U : 1U};
     ID3D12DescriptorHeap* heaps[]{depth ? depth->heap() : null_depth_.native()};
     list.SetDescriptorHeaps(1U, heaps);
     list.SetComputeRootSignature(root_.Get());
@@ -573,6 +629,7 @@ CullingDecisions FrustumCulling::capture_decisions() {
     if (!recorded_ || !draw_arguments_ || layout_.blocks.empty())
         throw std::logic_error("No camera draw arguments for this publication.");
     CullingDecisions result;
+    result.detail = admission_;
     result.prediction_measured = prediction_ != nullptr;
     auto const                size = layout_.row_count();
     std::vector<std::uint8_t> first(size), final(size);

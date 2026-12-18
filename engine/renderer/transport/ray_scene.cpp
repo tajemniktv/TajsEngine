@@ -95,7 +95,7 @@ std::vector<RayMeshLayout> RayScene::mesh_layouts(std::span<SceneInstance const>
                 else if (row.traversal != bound->traversal)
                     row.fallback = RayMeshFallback::CompressionEncoding;
             }
-            row.gpu_refitted = row.gpu_built && bound->gpu_refitted;
+            row.gpu_refitted = row.gpu_built && bound->gpu_refitted && (!bound->updated_slot || *bound->updated_slot == index);
         }
         for (unsigned i = 0; i < sections.size(); ++i) {
             auto const& instance = acceleration_.instances()[i];
@@ -143,6 +143,7 @@ std::optional<RayScene::Publication> RayScene::prepare(std::span<RayInstanceInpu
             placements, pending_atlas_,
             {.kind = RayAtlasKind::Deformed, .settings = settings, .shaders = shaders_, .previous = poses_.get()});
         stats.ray_deformed_atlas_uploaded = poses.uploaded;
+        stats.ray_pose_atlas_update = poses.update;
         publication.poses = std::move(poses.buffers);
     }
     auto const update = acceleration_.set_instances(placements, publication.geometry ? publication.geometry->atlas : nullptr,
@@ -165,7 +166,7 @@ std::optional<RayScene::Publication> RayScene::prepare(std::span<RayInstanceInpu
             bool const uploaded = bound == publication.geometry.get() ? geometry.uploaded : stats.ray_deformed_atlas_uploaded;
             if (uploaded) {
                 if (bound->gpu_refitted)
-                    stats.ray_gpu_refit_meshes += gpu_meshes;
+                    stats.ray_gpu_refit_meshes += bound->updated_slot ? 1U : gpu_meshes;
                 stats.ray_gpu_dispatches += bound->work.dispatches;
                 stats.ray_gpu_scratch_bytes += bound->work.scratch_bytes;
                 stats.ray_gpu_topology_bytes += bound->work.topology_bytes;
