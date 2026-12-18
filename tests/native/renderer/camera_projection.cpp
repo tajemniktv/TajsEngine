@@ -472,7 +472,8 @@ TEST(RendererCameraProjectionGpu, TriangleIdentityAndAttributes) {
     constexpr Patch patches[] = {{-.637F, -.057F, 3, 4, 3}, {.941F, -.536F, 5, 9, 7}};
     auto const      mesh = plane(true);
     for (auto const& p : patches) {
-        auto row = test::section(41 + unsigned(world.sections.size()));
+        // Shared mesh and material, distinct entities with identical low words.
+        auto row = test::section((std::uint64_t(world.sections.size() + 1U) << 32U) | 41U);
         row.mesh = mesh;
         row.material.double_sided = true;
         row.transform = XMFLOAT4X4{p.sx, 0, .21F * p.sx, 0, 0, p.sy, 0, 0, 0, 0, 1, 0, p.x, p.y, p.z, 1};
@@ -502,6 +503,19 @@ TEST(RendererCameraProjectionGpu, TriangleIdentityAndAttributes) {
         auto const geometric = capture(Output::GeometricNormal);
         auto const tangent = capture(Output::Tangent);
         auto const position = capture(Output::WorldPosition);
+        auto const material = capture(Output::MaterialId);
+        auto const material_display = viewer.capture();
+        auto       surface_frame = geometry_fixture_options(Output::SurfaceId);
+        provider.apply(surface_frame);
+        viewer.draw(camera, surface_frame);
+        ASSERT_TRUE(provider.matches(viewer.frame_plan()));
+        auto const entities = viewer.capture_surface_ids();
+        auto const entity_display = viewer.capture();
+        ASSERT_EQ(entities.pixels.size(), width * height);
+        ASSERT_EQ(entity_display.size(), width * height * 4U);
+        ASSERT_EQ(material_display.size(), entity_display.size());
+        ASSERT_EQ(material.pixels.size(), entity_display.size());
+        EXPECT_THROW(static_cast<void>(viewer.capture_linear(Output::SurfaceId)), std::overflow_error);
         auto const id = capture(Output::TriangleIdentity);
         auto const preview = viewer.capture();
         auto const depth = viewer.capture_linear(Output::Depth);
@@ -530,10 +544,17 @@ TEST(RendererCameraProjectionGpu, TriangleIdentityAndAttributes) {
                 ASSERT_EQ(id.pixels[i], float(row));
                 ASSERT_EQ(id.pixels[i + 1], float(triangle));
                 ASSERT_EQ(id.pixels[i + 2], 0.F);
+                auto const entity = row ? (std::uint64_t(row) << 32U) | 41U : 0U;
+                ASSERT_EQ(entities.pixels[i / 4], entity);
+                ASSERT_EQ(material.pixels[i], float(row));
+                unsigned const entity_color = hash(41U ^ hash(row));
+                unsigned const material_color = hash(row);
                 unsigned const color = hash(row ^ hash(triangle));
                 for (unsigned c = 0; c < 3; c++) {
-                    double const expected = row ? .18 * 255. + .82 * ((color >> (8 * c)) & 255U) : 0.;
-                    ASSERT_NEAR(preview[i + c], expected, 1.);
+                    auto channel = [&](unsigned key) { return row ? .18 * 255. + .82 * ((key >> (8 * c)) & 255U) : 0.; };
+                    ASSERT_NEAR(preview[i + c], channel(color), 1.);
+                    ASSERT_NEAR(entity_display[i + c], channel(entity_color), 1.);
+                    ASSERT_NEAR(material_display[i + c], channel(material_color), 1.);
                 }
                 ASSERT_NEAR(depth.pixels[i], row ? device_depth(camera, z) : 1., .00002);
                 if (!row)
@@ -550,7 +571,24 @@ TEST(RendererCameraProjectionGpu, TriangleIdentityAndAttributes) {
             }
         for (auto count : bins)
             EXPECT_GT(count, 50U);
+
+        // A republished source row is not a persistent material or entity ID.
+        auto reordered = world;
+        std::swap(reordered.sections[0], reordered.sections[1]);
+        test::publish(viewer, reordered, true);
+        viewer.draw(camera, surface_frame);
+        ASSERT_TRUE(provider.matches(viewer.frame_plan()));
+        EXPECT_EQ(viewer.capture_surface_ids().pixels, entities.pixels);
+        EXPECT_EQ(viewer.capture(), entity_display);
+        auto const changed = capture(Output::MaterialId);
+        ASSERT_EQ(changed.pixels.size(), material.pixels.size());
+        for (std::size_t i = 0; i < changed.pixels.size(); i += 4) {
+            float const before = material.pixels[i];
+            ASSERT_EQ(changed.pixels[i], before == 0.F ? 0.F : 3.F - before) << i / 4;
+        }
+        test::publish(viewer, world, true);
     }
+    device.wait_idle();
 }
 
 TEST(RendererCameraProjectionGpu, MaterialDisplayChannels) {
