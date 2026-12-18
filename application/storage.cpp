@@ -136,6 +136,37 @@ int run_storage(int argc, wchar_t** argv) {
                     }
                 throw std::runtime_error("No such virtual asset.");
             }
+            if (command == L"mesh-stream" && argc == 4) {
+                // A diagnostic stream of decoded, indexed native geometry. Never
+                // reinterpret project compression or pack layout in audit scripts.
+                project::ObjectReader reader(file);
+                auto const            importer = path_text(argv[3]);
+                _setmode(_fileno(stdout), _O_BINARY);
+                for (auto const& row : reader.snapshot().rows) {
+                    auto const document = reader.text(row.manifest);
+                    auto const metadata = assets::inspect_native_asset(document);
+                    if (metadata.kind != assets::AssetKind::StaticMesh || !metadata.import_provenance ||
+                        metadata.import_provenance->importer != importer)
+                        continue;
+                    auto const  record = assets::decode_native_asset(document, reader.access());
+                    auto const& sections = record.get<assets::StaticMeshAsset>()->primitives;
+                    std::cout << document.size() << ' ' << sections.size() << '\n' << document;
+                    for (auto const& section : sections) {
+                        auto const& mesh = *section.mesh;
+                        std::cout << static_cast<unsigned>(mesh.topology) << ' ' << mesh.vertices.size() << ' ' << mesh.indices.size()
+                                  << '\n';
+                        auto write = [](auto const& stream) {
+                            auto const data = std::as_bytes(std::span(stream.data(), stream.size()));
+                            std::cout.write(reinterpret_cast<char const*>(data.data()), static_cast<std::streamsize>(data.size()));
+                        };
+                        write(mesh.vertices);
+                        write(mesh.indices);
+                        if (!std::cout)
+                            return 1;
+                    }
+                }
+                return 0;
+            }
             if (command == L"documents" && argc == 3) {
                 // A length-prefixed stream keeps large fixture inspections bounded
                 // to one snapshot and one decoded document per process.

@@ -330,7 +330,7 @@ void check_managed_import_and_relink(const std::filesystem::path& directory) {
     const auto  texture = database.find(snapshot, "texture:index:0")->id;
     const auto  removed_mesh = database.find(snapshot, "mesh:name:Bracket")->id;
     require(group && fingerprint.size() == 64 && record.import_provenance->importer == "gltf" &&
-                record.import_provenance->importer_version == 1 && std::filesystem::is_regular_file(snapshot) &&
+                record.import_provenance->importer_version == 2 && std::filesystem::is_regular_file(snapshot) &&
                 std::filesystem::is_regular_file(snapshot.parent_path().parent_path() / "mesh.bin") &&
                 std::filesystem::is_regular_file(snapshot.parent_path().parent_path() / "parent.png"),
             "Managed glTF must record group provenance and copy the root and both external sidecars.");

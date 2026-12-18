@@ -1995,6 +1995,23 @@ GltfAsset decode_model_document(std::filesystem::path const& path, std::span<std
     if (auto const result = cgltf_validate(data.get()); result != cgltf_result_success) {
         throw std::runtime_error(parse_error(result));
     }
+    // cgltf's TRS conversion assumes a unit quaternion. Normalize once
+    // before both placement and animation readers consume the source.
+    std::size_t corrected_rotations = 0;
+    for (auto& node : std::span(data->nodes, data->nodes_count)) {
+        if (!node.has_rotation || node.has_matrix)
+            continue;
+        double squared = 0;
+        for (auto component : node.rotation)
+            squared += static_cast<double>(component) * component;
+        if (!(squared > 0) || !std::isfinite(squared))
+            throw std::runtime_error("A glTF node rotation must be finite and nonzero.");
+        auto const length = std::sqrt(squared);
+        if (std::abs(length - 1.) > 1e-6)
+            ++corrected_rotations;
+        for (auto& component : node.rotation)
+            component = static_cast<float>(component / length);
+    }
     MaterialReader materials(*data, payload);
     auto           asset = read_scene(*data, materials, payload);
     if (include_unused_external_images) {
@@ -2002,6 +2019,8 @@ GltfAsset decode_model_document(std::filesystem::path const& path, std::span<std
             payload.include_external(image.uri);
         }
     }
+    if (corrected_rotations)
+        asset.diagnostics.push_back("Normalized non-unit glTF node rotations: " + std::to_string(corrected_rotations));
     asset.import_options = import_options;
     asset.diagnostics.insert(asset.diagnostics.end(), payload.diagnostics().begin(), payload.diagnostics().end());
     return asset;

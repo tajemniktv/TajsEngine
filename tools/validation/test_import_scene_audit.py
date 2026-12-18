@@ -1,7 +1,7 @@
 """Read-only import audit regression checks."""
 import unittest
 
-from import_scene_audit import compare_bindings, source_keys
+from import_scene_audit import compare_bindings, compare_materials, material_factors, source_keys
 
 
 class BindingAudit(unittest.TestCase):
@@ -45,6 +45,28 @@ class BindingAudit(unittest.TestCase):
 
     def test_duplicate_names(self):
         self.assertEqual(source_keys([{"name": "x"}, {"name": "x"}, {}]), ["index:0", "index:1", "index:2"])
+
+
+class MaterialAudit(unittest.TestCase):
+    def test_authored_factors_and_corruptions(self):
+        source = {"name": "Paint", "pbrMetallicRoughness": {"baseColorFactor": [.1, .2, .3, .7]},
+                  "alphaMode": "MASK", "emissiveFactor": [.25, .5, 1],
+                  "extensions": {"KHR_materials_emissive_strength": {"emissiveStrength": 4}}}
+        params = material_factors({})
+        params.update(color=[.1, .2, .3], opacity=.7, alpha_cutoff=.5, emission=[.25, .5, 1], emission_strength=4)
+        records = [("material:name:Paint", "id", params)]
+        def errors():
+            return compare_materials({"materials": [source]}, records)["material_differences"]
+        self.assertEqual(errors(), [])
+        params.update(metallic=0, opacity=1, emission_strength=1)
+        self.assertEqual({d["field"] for d in errors()}, {"metallic", "opacity", "emission"})
+
+    def test_specular_workflow_and_implicit_material(self):
+        params = material_factors({"extensions": {"KHR_materials_pbrSpecularGlossiness": {"glossinessFactor": .75}}})
+        self.assertEqual((params["roughness"], params["metallic"], params["specular_glossiness"]), (.25, 0, True))
+        result = compare_materials({}, [("material:default", "id", material_factors({})), ("material:bad", "bad", {})])
+        self.assertEqual(result["materials_checked"], 1)
+        self.assertEqual(result["material_differences"][0]["asset"], "bad")
 
 
 if __name__ == "__main__":

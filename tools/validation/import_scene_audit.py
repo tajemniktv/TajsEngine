@@ -147,7 +147,71 @@ def compare_bindings(gltf, placements, assets, group):
     return dict(default_bindings_checked=checked, binding_differences=differences)
 
 
-def glb_summary(path, entities, assets, group):
+def material_factors(source):
+    """Expected glTF core factors, including defaults for the implicit material."""
+    pbr = source.get("pbrMetallicRoughness", {})
+    color = pbr.get("baseColorFactor", [1, 1, 1, 1])
+    extensions = source.get("extensions", {})
+    mode = source.get("alphaMode", "OPAQUE")
+    power = extensions.get("KHR_materials_emissive_strength", {}).get("emissiveStrength", 1)
+    factors = dict(color=color[:3], opacity=color[3], metallic=pbr.get("metallicFactor", 1),
+                roughness=pbr.get("roughnessFactor", 1), double_sided=source.get("doubleSided", False),
+                alpha_blend=mode == "BLEND", alpha_cutoff=source.get("alphaCutoff", .5) if mode == "MASK" else 0,
+                normal_scale=source.get("normalTexture", {}).get("scale", 1),
+                occlusion_strength=source.get("occlusionTexture", {}).get("strength", 1),
+                emission=[v * power for v in source.get("emissiveFactor", [0, 0, 0])],
+                unlit="KHR_materials_unlit" in extensions,
+                ior=extensions.get("KHR_materials_ior", {}).get("ior", 1.5),
+                transmission=extensions.get("KHR_materials_transmission", {}).get("transmissionFactor", 0))
+    specular = extensions.get("KHR_materials_specular", {})
+    coat = extensions.get("KHR_materials_clearcoat", {})
+    sheen = extensions.get("KHR_materials_sheen", {})
+    legacy = extensions.get("KHR_materials_pbrSpecularGlossiness")
+    factors.update(specular_glossiness=legacy is not None, specular=specular.get("specularFactor", 1),
+                   specular_color=specular.get("specularColorFactor", [1, 1, 1]),
+                   coat=coat.get("clearcoatFactor", 0), coat_roughness=coat.get("clearcoatRoughnessFactor", 0),
+                   coat_normal_scale=coat.get("clearcoatNormalTexture", {}).get("scale", 1),
+                   sheen_color=sheen.get("sheenColorFactor", [0, 0, 0]),
+                   sheen_roughness=sheen.get("sheenRoughnessFactor", 0))
+    if legacy is not None:
+        diffuse = legacy.get("diffuseFactor", [1, 1, 1, 1])
+        gloss = legacy.get("glossinessFactor", 1)
+        factors.update(color=diffuse[:3], opacity=diffuse[3], metallic=0, roughness=1-gloss, glossiness=gloss,
+                       specular_color=legacy.get("specularFactor", [1, 1, 1]))
+    return factors
+
+
+def compare_materials(gltf, records):
+    sources = gltf.get("materials", [])
+    lookup = dict(zip(source_keys(sources), sources, strict=True))
+    lookup["default"] = {}
+    differences = []
+    checked = 0
+
+    def matches(expected, actual):
+        if isinstance(expected, list):
+            return (isinstance(actual, list) and len(expected) == len(actual)
+                    and all(matches(a, b) for a, b in zip(expected, actual, strict=True)))
+        if isinstance(expected, bool):
+            return actual is expected
+        return type(actual) in (float, int) and math.isclose(expected, actual, rel_tol=2e-6, abs_tol=1e-7)
+
+    for key, asset, params in records:
+        source = lookup.get(key.removeprefix("material:"))
+        if source is None or not key.startswith("material:"):
+            differences.append(dict(asset=asset, key=key, reason="unmapped material"))
+            continue
+        checked += 1
+        for field, expected in material_factors(source).items():
+            actual = params.get(field)
+            if field == "emission" and isinstance(actual, list):
+                actual = [v * params.get("emission_strength", 1) for v in actual]
+            if not matches(expected, actual):
+                differences.append(dict(asset=asset, key=key, field=field, expected=expected, actual=actual))
+    return dict(materials_checked=checked, material_differences=differences)
+
+
+def glb_summary(path, entities, assets, group, materials):
     with path.open("rb") as stream:
         magic, version, size, length, kind = struct.unpack("<4sIII4s", stream.read(20))
         if (magic, version, size, kind) != (b"glTF", 2, path.stat().st_size, b"JSON") or length > size - 20:
@@ -187,6 +251,7 @@ def glb_summary(path, entities, assets, group):
             binary = io.BytesIO(stream.read(size))
     placements = []
     transforms = compare_transforms(gltf, entities, binary, bindings=placements)
+    transforms.update(compare_materials(gltf, materials))
     if "hierarchy_error" not in transforms:
         transforms.update(compare_bindings(gltf, placements, assets, group))
     if transforms.get("transform_differences"):
@@ -226,13 +291,16 @@ def audit(project, root, exe):
             candidates.setdefault(file.name, []).append(file.resolve())
     # Scenes can precede their dependencies. Keep only the GLB graphs and
     # binding metadata from the same storage snapshot.
-    assets, pending, records = {}, [], []
+    assets, pending, records, materials = {}, [], [], {}
     for path, doc in project_catalog.documents(project, exe):
         source = doc.get("source") or {}
         if source.get("importer") == "gltf" and doc["kind"] in ("material", "static_mesh"):
             identity = (source["group"], source["object"])
             if doc["kind"] == "static_mesh":
                 identity += (doc["payload"]["sections"], doc["payload"]["material_slots"])
+            else:
+                materials.setdefault(source["group"], []).append(
+                    (source["object"], doc["id"], doc["payload"]["parameters"]))
             assets[doc["id"]] = identity
         if path.suffix.lower() != ".tscene" or not doc.get("source"):
             continue
@@ -261,7 +329,7 @@ def audit(project, root, exe):
             pending.append((record, file, entities, source["group"]))
         records.append(record)
     for record, file, entities, group in pending:
-        record.update(glb_summary(file, entities, assets, group))
+        record.update(glb_summary(file, entities, assets, group, materials.get(group, [])))
     yield from records
 
 

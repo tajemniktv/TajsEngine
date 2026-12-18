@@ -546,6 +546,30 @@ void check_compressed_geometry(std::filesystem::path const& directory) {
 }
 } // namespace
 
+TEST(AssetsGltfImport, NormalizeNodeRotations) {
+    tajs::test::TestDirectory temp;
+    auto const                file = std::filesystem::path(temp.path()) / L"rotation.gltf";
+    auto                      doc = nlohmann::json::parse(
+        make_json("{\"uri\":\"data:image/png;base64," + base64(png) + "\"}",
+                  "{\"byteLength\":96,\"uri\":\"data:application/octet-stream;base64," + base64(geometry_bytes()) + "\"}"));
+    // A scaled quarter-turn quaternion must not introduce shear or scale.
+    doc["nodes"][0]["rotation"] = {0., 0., .7074, .7074};
+    write(file, doc.dump());
+    auto const  asset = tajs::assets::load_gltf(file);
+    auto const& m = asset.instances.at(0).transform;
+    EXPECT_NEAR(m._11, 0, 1e-6);
+    EXPECT_NEAR(m._12, 2, 1e-6);
+    EXPECT_NEAR(m._21, -3, 1e-6);
+    EXPECT_NEAR(m._22, 0, 1e-6);
+    EXPECT_NEAR(m._41, 5, 1e-6);
+    EXPECT_NEAR(m._42, 3, 1e-6);
+    EXPECT_FLOAT_EQ(asset.instances.at(1).transform._11, -1.F);
+    EXPECT_FALSE(asset.diagnostics.empty());
+    doc["nodes"][0]["rotation"] = {0, 0, 0, 0};
+    write(file, doc.dump());
+    EXPECT_THROW(static_cast<void>(tajs::assets::load_gltf(file)), std::runtime_error);
+}
+
 TEST(AssetsGltfImport, Contracts) {
     tajs::test::TestDirectory   temp;
     const std::filesystem::path directory(temp.path());

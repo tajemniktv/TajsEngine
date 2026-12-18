@@ -149,6 +149,18 @@ python tools/migrate_project.py $exe $project --switch
 & $exe --storage read 'E:\MyProjects\Study\Content\Scenes\Main.tscene'
 ```
 
+For read-only GLB checks, point the scene audit at the original source tree.
+The mesh audit requires NumPy and a directory containing the single-file GLBs
+by filename. It decodes native meshes through the Development executable,
+then compares indexed corners against source accessors. Unsupported inputs,
+differences and empty mesh inventories return a failing exit status. Inspect
+scene reports separately for source, transform, binding and material differences.
+
+```powershell
+python tools/validation/import_scene_audit.py $project $sourceRoot --exe $exe
+python tools/validation/import_mesh_audit.py $project $glbDirectory --exe $exe
+```
+
 The converter checks exact descriptor and document digests, copies ordinary
 files, decodes assets and verifies object hashes. Switching renames the original
 directory to a verified `.loose-*` sibling and installs the candidate. Keep

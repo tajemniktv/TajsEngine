@@ -919,14 +919,16 @@ NativeImportResult apply_native_import(AssetDatabase& database, NativeImportSour
     }
 
     ImportRun run{.source = effective,
-                  .provenance = ImportProvenance{.group = group,
-                                                 .importer = importer,
-                                                 .importer_version = gltf && gltf->format == ModelFormat::Blend ? 2U : 1U,
-                                                 .fingerprint = source.fingerprint,
-                                                 .original_source = original,
-                                                 .mode = mode,
-                                                 .allow_index_matches = options.allow_index_matches || (old && old->allow_index_matches),
-                                                 .allow_missing_textures = allow_missing},
+                  .provenance =
+                      ImportProvenance{.group = group,
+                                       .importer = importer,
+                                       .importer_version =
+                                           gltf && (gltf->format == ModelFormat::Blend || gltf->format == ModelFormat::Gltf) ? 2U : 1U,
+                                       .fingerprint = source.fingerprint,
+                                       .original_source = original,
+                                       .mode = mode,
+                                       .allow_index_matches = options.allow_index_matches || (old && old->allow_index_matches),
+                                       .allow_missing_textures = allow_missing},
                   .destination_folder = std::move(destination),
                   .refresh = options.refresh || options.existing || options.relink,
                   .mesh_import_collision = options.mesh_import_collision};
