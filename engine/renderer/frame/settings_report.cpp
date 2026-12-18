@@ -172,6 +172,8 @@ std::string_view fallback_id(FrameFallback fallback) {
             return "reflection_allocation_unavailable";
         case FrameFallback::SpatialLightsUnsupported:
             return "spatial_lights_unsupported";
+        case FrameFallback::LightSlotUnavailable:
+            return "light_slot_unavailable";
         case FrameFallback::IndirectViewUnavailable:
             return "indirect_view_unavailable";
         case FrameFallback::InvalidProbeGrid:
@@ -281,6 +283,7 @@ void report_capabilities(FrameSettingsReport& report, FramePlan const& plan) {
     report.denied_resources = denied.dump();
     report.capabilities =
         Json{{"resources", std::move(resources)},
+             {"light_slots", inputs.light_slots ? Json(*inputs.light_slots) : Json(nullptr)},
              {"wave_operations", inputs.wave_operations},
              {"fsr_available", inputs.fsr_available},
              {"presentation_supported", plan.requested.presentation_supported},
@@ -329,6 +332,9 @@ Json frame_settings(FrameOptions const& frame, FramePlan const* resolved) {
     Json                        settings{
         {"output", std::string(output.begin(), output.end())},
         {"indirect_view", indirect_view_names.at(index(frame.indirect_debug))},
+        {"debug_light", frame.output == Output::ShadowVisibility || frame.indirect_debug == IndirectDebug::ShadowVisibility
+                            ? Json(frame.debug_light)
+                            : Json(nullptr)},
         {"shadow_receiver",
          frame.shadow_receiver
              ? Json{{"x", frame.shadow_receiver->x}, {"y", frame.shadow_receiver->y}, {"light", frame.shadow_receiver->light}}

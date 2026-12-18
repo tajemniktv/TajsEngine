@@ -706,51 +706,87 @@ TEST(RendererLightVisibilityGpu, ReceiverDiagnostics) {
     world.sections.front().bounds = test::bounds(world.sections.front());
     world.bounds = world.sections.front().bounds;
     FrameOptions frame{.technique = Technique::Off, .ambient_occlusion = false};
-    test::visibility_buffer.apply(frame);
-    frame.visible_background = frame.surface_emission = frame.transmission = frame.participating_media = false;
-    frame.diffuse_indirect = scene::DiffuseIndirect::Environment;
-    frame.specular_indirect = scene::SpecularIndirect::Environment;
-    frame.environment_lighting = true;
-    viewer.set_capture_world(world, {&frame, 1});
-    auto capture = [&](Output diagnostic, unsigned light = 0U) {
-        frame.output = diagnostic;
-        frame.debug_light = light;
-        viewer.draw(world.camera, frame);
-        EXPECT_EQ(viewer.frame_plan().effective.indirect_debug, contribution_mode(diagnostic));
-        return viewer.capture_linear(diagnostic);
-    };
-    auto const combined = capture(Output::Lighting);
-    for (auto output : {Output::FinalHdr, Output::InvalidValues, Output::SceneLuminance, Output::PreExposure}) {
-        auto image = capture(output);
-        ASSERT_EQ(image.pixels.size(), combined.pixels.size());
-        for (size_t i = 0; i < image.pixels.size(); i += 4) {
-            auto  p = combined.pixels.data() + i;
-            float expected = output == Output::FinalHdr        ? p[0]
-                             : output == Output::InvalidValues ? 0.F
-                             : output == Output::PreExposure   ? 1.F
-                                                               : .2126F * p[0] + .7152F * p[1] + .0722F * p[2];
-            ASSERT_NEAR(image.pixels[i], expected, .0001F);
+    for (auto const& provider : test::primary_cases) {
+        SCOPED_TRACE(provider.label);
+        frame.output = Output::Lighting;
+        frame.debug_light = 0;
+        provider.apply(frame);
+        frame.visible_background = frame.surface_emission = frame.transmission = frame.participating_media = false;
+        frame.diffuse_indirect = scene::DiffuseIndirect::Environment;
+        frame.specular_indirect = scene::SpecularIndirect::Environment;
+        frame.environment_lighting = true;
+        viewer.set_capture_world(world, {&frame, 1});
+        auto capture = [&](Output diagnostic, unsigned light = 0U) {
+            frame.output = diagnostic;
+            frame.debug_light = light;
+            viewer.draw(world.camera, frame);
+            EXPECT_EQ(viewer.frame_plan().effective.indirect_debug, contribution_mode(diagnostic));
+            EXPECT_TRUE(provider.matches(viewer.frame_plan()));
+            auto       image = viewer.capture_linear(diagnostic);
+            auto const display = viewer.capture();
+            EXPECT_EQ(display.size(), image.pixels.size());
+            for (std::size_t i = 0; i < std::min(display.size(), image.pixels.size()); ++i) {
+                if (i % 4 == 3)
+                    continue;
+                float expected = image.pixels[i];
+                if (diagnostic != Output::InvalidValues && diagnostic != Output::PreExposure && diagnostic != Output::ShadowVisibility) {
+                    float const mapped = std::max(0.F, expected) / (1.F + std::max(0.F, expected));
+                    expected = mapped <= .0031308F ? 12.92F * mapped : 1.055F * std::pow(mapped, 1.F / 2.4F) - .055F;
+                }
+                if (!(std::abs(display[i] - expected * 255.F) <= 1.F)) {
+                    ADD_FAILURE() << "Diagnostic " << static_cast<unsigned>(diagnostic) << " channel offset " << i << " expected "
+                                  << expected * 255.F << " received " << unsigned(display[i]);
+                    break;
+                }
+            }
+            return image;
+        };
+        auto const combined = capture(Output::Lighting);
+        for (auto output : {Output::FinalHdr, Output::InvalidValues, Output::SceneLuminance, Output::PreExposure}) {
+            auto image = capture(output);
+            ASSERT_EQ(image.pixels.size(), combined.pixels.size());
+            for (size_t i = 0; i < image.pixels.size(); i += 4) {
+                auto p = combined.pixels.data() + i;
+                for (unsigned c = 0; c < 3; ++c) {
+                    float expected = output == Output::FinalHdr        ? p[c]
+                                     : output == Output::InvalidValues ? 0.F
+                                     : output == Output::PreExposure   ? 1.F
+                                                                       : .2126F * p[0] + .7152F * p[1] + .0722F * p[2];
+                    ASSERT_NEAR(image.pixels[i + c], expected, .0001F);
+                }
+            }
         }
+        auto const diffuse = capture(Output::DirectDiffuse);
+        auto const specular = capture(Output::DirectSpecular);
+        auto const sky_diffuse = capture(Output::EnvironmentDiffuse);
+        auto const sky_specular = capture(Output::EnvironmentSpecular);
+        EXPECT_GT(radiance_sum(diffuse), 0.);
+        EXPECT_GT(radiance_sum(specular), 0.);
+        EXPECT_GT(radiance_sum(sky_diffuse), 0.);
+        EXPECT_GT(radiance_sum(sky_specular), 0.);
+        for (std::size_t i = 0; i < combined.pixels.size(); ++i) {
+            if (i % 4 == 3)
+                continue;
+            float const sum = diffuse.pixels[i] + specular.pixels[i] + sky_diffuse.pixels[i] + sky_specular.pixels[i];
+            ASSERT_NEAR(sum, combined.pixels[i], .003F * std::max(1.F, sum)) << i;
+        }
+        // Local-only worlds reserve an inert slot zero for the primary sun.
+        EXPECT_EQ(radiance_sum(capture(Output::ShadowVisibility, 0)), 0.);
+        auto const visible = capture(Output::ShadowVisibility, 1);
+        EXPECT_EQ(visible.pixels[(width * height / 2) * 4], 1.F);
+        for (unsigned slot : {2U, 1024U}) {
+            frame.debug_light = slot;
+            viewer.draw(world.camera, frame);
+            auto const& plan = viewer.frame_plan();
+            EXPECT_EQ(plan.requested.debug_light, slot);
+            EXPECT_EQ(plan.availability.light_slots, 2U);
+            EXPECT_FALSE(plan.available());
+            EXPECT_EQ(plan.output_producer.fallback, FrameFallback::LightSlotUnavailable);
+            EXPECT_FALSE(plan.executes(Stage::Lighting));
+            EXPECT_THROW(static_cast<void>(viewer.capture_linear(Output::ShadowVisibility)), std::logic_error);
+        }
+        EXPECT_EQ(capture(Output::ShadowVisibility, 1).pixels, visible.pixels);
     }
-    auto const diffuse = capture(Output::DirectDiffuse);
-    auto const specular = capture(Output::DirectSpecular);
-    auto const sky_diffuse = capture(Output::EnvironmentDiffuse);
-    auto const sky_specular = capture(Output::EnvironmentSpecular);
-    EXPECT_GT(radiance_sum(diffuse), 0.);
-    EXPECT_GT(radiance_sum(specular), 0.);
-    EXPECT_GT(radiance_sum(sky_diffuse), 0.);
-    EXPECT_GT(radiance_sum(sky_specular), 0.);
-    for (std::size_t i = 0; i < combined.pixels.size(); ++i) {
-        if (i % 4 == 3)
-            continue;
-        float const sum = diffuse.pixels[i] + specular.pixels[i] + sky_diffuse.pixels[i] + sky_specular.pixels[i];
-        ASSERT_NEAR(sum, combined.pixels[i], .003F * std::max(1.F, sum)) << i;
-    }
-    // Local-only worlds reserve an inert slot zero for the primary sun.
-    EXPECT_EQ(radiance_sum(capture(Output::ShadowVisibility, 0)), 0.);
-    auto const visible = capture(Output::ShadowVisibility, 1);
-    EXPECT_EQ(visible.pixels[(width * height / 2) * 4], 1.F);
-    EXPECT_EQ(radiance_sum(capture(Output::ShadowVisibility, 2)), 0.);
     device.wait_idle();
 }
 

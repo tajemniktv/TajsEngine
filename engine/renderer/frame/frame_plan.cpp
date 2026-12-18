@@ -878,13 +878,15 @@ FramePlan plan_passes(FrameOptions requested, FrameAvailability const& published
     }
     plan.effective.eye_adaptation = plan.available() && output == Output::Lighting && requested.eye_adaptation;
     if (requested.indirect_debug >= IndirectDebug::DirectDiffuse && requested.indirect_debug <= IndirectDebug::ShadowVisibility) {
-        bool const supported = plan.available() && needs.lighting && output == Output::Lighting &&
-                               (requested.indirect_debug != IndirectDebug::ShadowVisibility || requested.debug_light < 1024U);
+        bool const missing_light = requested.indirect_debug == IndirectDebug::ShadowVisibility &&
+                                   (requested.debug_light >= 1024U || requested.debug_light >= availability.light_slots.value_or(1024U));
+        bool const supported = plan.available() && needs.lighting && output == Output::Lighting && !missing_light;
         plan.composite_radiance = false;
         plan.output_product = Product::Lighting;
         plan.output_producer =
             supported ? unchanged(Provider::IndirectDiagnostic)
-                      : ProviderChoice{Provider::IndirectDiagnostic, Provider::Unavailable, FrameFallback::IndirectViewUnavailable};
+                      : ProviderChoice{Provider::IndirectDiagnostic, Provider::Unavailable,
+                                       missing_light ? FrameFallback::LightSlotUnavailable : FrameFallback::IndirectViewUnavailable};
     } else if (requested.indirect_debug != IndirectDebug::None) {
         bool const specular = requested.specular_view();
         bool const supported =
@@ -1571,6 +1573,8 @@ std::wstring_view fallback_label(FrameFallback const fallback_reason) {
             return L"Adaptive reflection work requires budgeted software rays and temporal AA. Allocation masks also need counters and a free target.";
         case FrameFallback::SpatialLightsUnsupported:
             return L"Using all lights. Spatial sampling requires opaque triangle surfaces in Final path lighting.";
+        case FrameFallback::LightSlotUnavailable:
+            return L"Shadow visibility unavailable. Select a light in the current scene.";
         case FrameFallback::IndirectViewUnavailable:
             return L"The selected indirect contribution is unavailable";
         case FrameFallback::PublishedRayLayout:

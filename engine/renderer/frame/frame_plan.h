@@ -5,6 +5,7 @@
 #include "engine/renderer/shadows/shadow_stats.h"
 
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <string_view>
 #include <vector>
@@ -49,6 +50,8 @@ struct FrameAvailability {
     bool                    specular_response_supported = true;
     bool                    interactive_materials = false;
     bool                    receiver_lists_supported = false;
+    // Publication planning may run before the light table exists.
+    std::optional<unsigned> light_slots = std::nullopt;
     bool                    local_shadow_mask_supported = false;
     bool                    split_material_supported = true;
     bool                    ray_counters = false;
@@ -190,6 +193,7 @@ enum class FrameFallback {
     ScreenDiffuseUnavailable,
     SpecularResponseUnavailable,
     IndirectViewUnavailable,
+    LightSlotUnavailable,
     SpatialLightsUnsupported,
     PathOwnsLighting,
     ReferenceContributions,

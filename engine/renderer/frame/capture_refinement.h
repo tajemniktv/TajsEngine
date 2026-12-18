@@ -31,6 +31,8 @@ public:
         if (plan.available()) {
             return;
         }
+        if (plan.output_producer.fallback == FrameFallback::LightSlotUnavailable)
+            throw std::runtime_error("Shadow visibility requires a valid light slot in the current scene.");
         if (plan.output_producer.fallback == FrameFallback::IndirectViewUnavailable) {
             throw std::runtime_error("Requested indirect contribution unavailable. Check the effective providers and surface attachments.");
         }

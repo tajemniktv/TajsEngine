@@ -1301,6 +1301,7 @@ FrameAvailability Renderer::availability(Camera const& camera, FrameOptions cons
             .directional_pages_supported = shadows_.has_shadow_casting_sun(),
             .interactive_materials = interactive_world_ && !lod_ray_queries_,
             .receiver_lists_supported = material_capacity_ > MaterialTextures::tier1_capacity,
+            .light_slots = scene_.light_count(),
             .local_shadow_mask_supported = material_capacity_ > MaterialTextures::tier1_capacity && scene_.light_count() <= 65U,
             .ray_counters = graphics::graphics_diagnostics_options().ray_counters,
             .procedural_sky = scene_.environment().sky.has_value(),

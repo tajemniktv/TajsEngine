@@ -183,6 +183,24 @@ TEST(RendererCaptureReport, ProjectChoicesSurviveDisabledRequestsFallbacksAndRef
     EXPECT_EQ(effective_method_label(frames[3].plan, "lighting_transport"), L"Unavailable");
 }
 
+TEST(RendererCaptureReport, ShadowVisibilityTracksPublishedSlots) {
+    using namespace tajs;
+    using namespace renderer;
+    using document_json::Json;
+    FrameOptions frame{.output = Output::ShadowVisibility};
+    frame.debug_light = 1U;
+    FrameAvailability scene_inputs{.has_instances = true, .light_slots = 2U};
+    ASSERT_TRUE(make_frame_plan(frame, scene_inputs).available());
+    scene_inputs.light_slots = 1U;
+    auto const plan = make_frame_plan(frame, scene_inputs);
+    EXPECT_FALSE(plan.available());
+    EXPECT_FALSE(plan.executes(Stage::Lighting));
+    auto const report = settings_report(plan);
+    EXPECT_EQ(Json::parse(report.requested).at("debug_light"), 1U);
+    EXPECT_EQ(Json::parse(report.capabilities).at("light_slots"), 1U);
+    EXPECT_EQ(Json::parse(report.providers).at("output").at("fallback"), "light_slot_unavailable");
+}
+
 TEST(RendererCaptureReport, UnsupportedAndDeniedResourcesHaveDifferentProvenance) {
     using namespace tajs;
     using namespace renderer;
