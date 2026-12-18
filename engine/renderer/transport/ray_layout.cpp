@@ -428,7 +428,7 @@ PackedGpuRayNodes gpu_ray_nodes(PackedRayGeometry const& atlas, scene::RayTraver
     return packed;
 }
 
-RayPartitions ray_partitions(PackedRayGeometry const& atlas, std::optional<unsigned> slot) {
+RayPartitions ray_partitions(PackedRayGeometry const& atlas, std::span<unsigned const> slots) {
     constexpr unsigned height = 8U;
     struct Task {
         unsigned source, output, mesh;
@@ -437,15 +437,18 @@ RayPartitions ray_partitions(PackedRayGeometry const& atlas, std::optional<unsig
     RayPartitions         result;
     std::vector<Task>     current;
     std::vector<unsigned> cursors;
-    if (slot && *slot >= atlas.meshes().size())
-        throw std::invalid_argument("Invalid GPU partition slot.");
-    result.changed = slot;
-    auto const selected = slot ? atlas.meshes().subspan(*slot, 1U) : atlas.meshes();
-    current.reserve(selected.size());
-    cursors.reserve(selected.size());
-    // Reserve the original mesh roots. All other slots are assigned in
-    // each mesh's own interval, so TLAS root offsets remain unchanged.
-    for (auto const& mesh : selected) {
+    result.partial = !slots.empty();
+    auto const selected_count = result.partial ? slots.size() : atlas.meshes().size();
+    current.reserve(selected_count);
+    cursors.reserve(selected_count);
+    std::size_t selected_nodes = 0;
+    // Keep roots and node allocations stable across disjoint pose edits.
+    for (std::size_t i = 0; i < selected_count; ++i) {
+        auto const slot = result.partial ? slots[i] : i;
+        if (slot >= atlas.meshes().size() || (result.partial && i && slot <= slots[i - 1]))
+            throw std::invalid_argument("GPU partition slots must be in range and strictly increasing.");
+        auto const& mesh = atlas.meshes()[slot];
+        selected_nodes += mesh->nodes().size();
         auto const root = atlas.root(*mesh);
         current.push_back({root, root, static_cast<unsigned>(cursors.size())});
         cursors.push_back(root + 1U);
@@ -453,7 +456,7 @@ RayPartitions ray_partitions(PackedRayGeometry const& atlas, std::optional<unsig
     if (atlas.triangles().size() > (1U << 26U)) {
         throw std::length_error("Binary GPU partitions exceed the triangle address range.");
     }
-    result.words.reserve(((slot ? selected.front()->nodes().size() : nodes.size()) + current.size()) / 2U);
+    result.words.reserve((selected_nodes + current.size()) / 2U);
     std::vector<std::vector<RayPartitions::Job>> levels;
     // A non-root task inherits its reserved output slot from its parent.
     // The remaining slots are assigned sequentially within each mesh.

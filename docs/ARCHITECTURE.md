@@ -1363,7 +1363,18 @@ triangle estimate counts that cut, while GPU counts describe selection.
 Lens and error changes can replace selection metadata without replacing
 unchanged vertex or index buffers. Path Reference bypasses this hierarchy.
 
-Repeated opaque placements are grouped in first-seen mesh order before
+The geometry source inventory describes evaluated sections after displacement
+and before camera detail selection. Captures and editor diagnostics retain
+the inventory with the frame. Counts refer to placements, including individual
+particles in compact batches. Exact rays refer to source triangle intersections.
+They make no guarantee about shading or the detail a consumer requested.
+Compact particle instances need expansion for ray queries. Lines and points
+have raster coverage only.
+
+Cutouts retain source triangles because a positional error tolerance cannot
+bound coverage at an alpha cutoff. Ordered, transmissive, medium and hair
+surfaces also retain source triangles and stay out of placement regrouping.
+Repeated opaque and cutout placements are grouped in first-seen mesh order before
 publication. When placement counts exceed the page row limit but unique
 geometry fits, the renderer can retain the original index range and one
 coarse forest cut per mesh. Each placement chooses a range at draw time.
@@ -1619,12 +1630,14 @@ identity and closest-hit ties remain independent of visit order. Capture
 reports identify the actual layout and build path of each bound mesh,
 including binary fallbacks.
 
-Compressed8 can replace multiple compatible slots when the existing
-leaf ranges, internal links and partition encoding remain valid. The GPU
+Partitioned binary and Compressed8 builds can replace multiple compatible
+slots when the existing leaf ranges, internal links and partition encoding
+remain valid. The GPU
 copies unchanged ranges from an immutable predecessor and updates the
 affected nodes. Frame totals include both primary and deformation atlases
 and distinguish host uploads from GPU copies. The combined replacement
-payload must occupy at most half the atlas. CPU query arrays still need
+payload is capped at half the atlas for rigid edits. Compatible pose updates
+may exceed this limit when at least one mesh stays unchanged. CPU query arrays still need
 a new generation. Growth, changed membership or incompatible topology
 can require a full pack. A retained subset reports its unused bytes.
 Page-backed ray publications require exactly the selected mesh set.

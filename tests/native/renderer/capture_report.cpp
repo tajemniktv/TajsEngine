@@ -1,3 +1,4 @@
+#include "engine/renderer/geometry/geometry_inventory.h"
 #include "tests/support/environment.h"
 #include "application/options.h"
 #include "tests/support/graphics.h"
@@ -58,6 +59,31 @@ void verify_png_in_mta(const std::filesystem::path& target) {
         throw std::runtime_error("A PNG exported from a multithreaded COM apartment must round-trip its pixels.");
     }
 }
+}
+
+TEST(RendererCaptureReport, SourceContractsGroupPlacementsAndExposeUnsupportedQueries) {
+    using namespace tajs;
+    using namespace renderer;
+    scene::RenderWorldSnapshot world;
+    auto                       mesh = std::make_shared<assets::MeshAsset>();
+    mesh->topology = assets::MeshTopology::Lines;
+    world.sections.resize(2);
+    for (auto& row : world.sections)
+        row.mesh = mesh;
+    capture::CaptureReport report{.width = 16, .height = 16};
+    auto&                  frame = report.scenes.emplace_back().captures.emplace_back();
+    frame.plan = make_frame_plan({}, {.has_instances = true, .has_nontriangles = true});
+    frame.plan.geometry_sources = std::make_shared<GeometryInventory>(world);
+    std::ostringstream stream;
+    capture::write_capture_report(stream, report);
+    auto const  data = document_json::Json::parse(stream.str());
+    auto const& sources = data.at("scenes").at(0).at("captures").at(0).at("geometry_sources");
+    ASSERT_EQ(sources.size(), 1U);
+    EXPECT_EQ(sources.at(0).at("count"), 2);
+    EXPECT_EQ(sources.at(0).at("topology"), "lines");
+    EXPECT_EQ(sources.at(0).at("ray_query"), "unsupported");
+    EXPECT_EQ(sources.at(0).at("exact_rays"), false);
+    EXPECT_NE(sources.at(0).at("limitation"), "");
 }
 
 TEST(RendererCaptureReport, DeferredMapHasNoVisibilitySource) {

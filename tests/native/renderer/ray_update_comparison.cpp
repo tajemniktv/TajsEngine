@@ -311,6 +311,7 @@ TEST(RendererGpuBvhGpu, CompressedRefitMatchesFreshBuildAcrossPoses) {
         Variant{Traversal::Compressed8, Mode::Refit, false},
         Variant{Traversal::Compressed8, Mode::SplitDeformations, false},
         Variant{Traversal::Binary, Mode::Rebuild, true},
+        Variant{Traversal::Binary, Mode::Refit, true},
         Variant{Traversal::Compressed8, Mode::Rebuild, true},
         Variant{Traversal::Compressed8, Mode::Refit, true},
         Variant{Traversal::Compressed8, Mode::SplitDeformations, true},
@@ -380,9 +381,12 @@ TEST(RendererGpuBvhGpu, CompressedRefitMatchesFreshBuildAcrossPoses) {
             EXPECT_EQ(animated->gpu_built, variant.gpu);
             EXPECT_EQ(animated->gpu_refitted, variant.gpu && reused);
             EXPECT_EQ(animated->fallback, RayMeshFallback::None);
-            EXPECT_EQ(update.ray_gpu_refit_meshes != 0U, variant.gpu && reused);
+            EXPECT_EQ(update.ray_gpu_refit_meshes, variant.gpu && reused ? 1U : 0U);
+            for (auto const& layout : layouts)
+                if (layout.entity != moving)
+                    EXPECT_FALSE(layout.gpu_refitted);
             EXPECT_EQ(update.ray_blas_refits != 0U, reused);
-            EXPECT_EQ(update.ray_gpu_topology_bytes != 0U, variant.gpu && !reused);
+            EXPECT_EQ(update.ray_gpu_topology_bytes != 0U, variant.gpu && (!reused || variant.traversal == Traversal::Binary));
             if (!variant.gpu && variant.mode == Mode::SplitDeformations && f != 0) {
                 EXPECT_FALSE(update.ray_static_atlas_uploaded);
                 EXPECT_TRUE(update.ray_deformed_atlas_uploaded);

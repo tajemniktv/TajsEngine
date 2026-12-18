@@ -3,6 +3,7 @@
 #include "engine/assets/mesh_displacement.h"
 #include "engine/platform/pfm_image.h"
 #include "engine/renderer/geometry/mesh_displacement.h"
+#include "engine/renderer/geometry/geometry_contract.h"
 
 #include <cmath>
 
@@ -35,6 +36,7 @@ scene::EvaluatedStaticMeshSection sheet(bool ramp) {
 
 TEST(RendererMeshDisplacement, HeightInWorldMetres) {
     auto row = sheet(true);
+    EXPECT_FALSE(renderer::geometry_contract(row).exact_rays);
     test::set_scale(row, {2, 3, 4});
     row.bounds = test::bounds(row);
     auto world = test::world();
@@ -47,6 +49,10 @@ TEST(RendererMeshDisplacement, HeightInWorldMetres) {
                 status.displaced_triangles == 256 && status.derived_bytes > 0,
             "Incorrect subdivision workload.");
     auto const& displaced = first.sections[0];
+    auto const  contract = renderer::geometry_contract(displaced);
+    EXPECT_EQ(contract.producer, "displaced");
+    EXPECT_EQ(contract.bounds, "tessellated_mesh");
+    EXPECT_TRUE(contract.exact_rays);
     require(displaced.mesh == first.sections[1].mesh && displaced.mesh != row.mesh && displaced.mesh->vertices.size() == 81,
             "Shared edges and translated instances must reuse displacement vertices.");
     require(!displaced.material.bump_texture.image && row.material.bump_texture.image && first.bounds.min.z <= -3.5F,

@@ -1,3 +1,4 @@
+#include "engine/renderer/geometry/geometry_inventory.h"
 #include <ranges>
 #include "engine/renderer/frame/renderer.h"
 #include "engine/renderer/frame/capture_refinement.h"
@@ -133,8 +134,9 @@ std::deque<std::shared_ptr<CompletedRenderFrame const>> completed_history;
 std::uint64_t                                           completion_sequence = 0;
 
 bool groupable(scene::EvaluatedStaticMeshSection const& row) {
-    return row.mesh && row.mesh->topology == assets::MeshTopology::Triangles && !row.material.alpha_blend &&
-           row.material.transmission <= 0.F && !row.mesh->deformation_active;
+    auto const surface = geometry_surface(row);
+    return row.mesh && row.mesh->topology == assets::MeshTopology::Triangles && (surface == "opaque" || surface == "masked") &&
+           !row.mesh->deformation_active;
 }
 
 // First appearance determines the bins. Preserve order within each bin
@@ -942,7 +944,7 @@ SceneUploadStats Renderer::stage_world(scene::RenderWorldSnapshot world, FrameOp
             auto const  i = pose_rows[n];
             auto const& old = lod_source_->sections.at(i);
             auto const& row = world.sections.at(source_index(n));
-            if (row.material.displacement_steps > 0)
+            if (row.material.displacement_steps > 0 || geometry_contract(old) != geometry_contract(row))
                 return false;
             auto const&     choice = mesh_selection_.choices[i];
             GeometryRouting before, after;
@@ -994,6 +996,15 @@ SceneUploadStats Renderer::stage_world(scene::RenderWorldSnapshot world, FrameOp
     if (base)
         InteractiveWorld::expand(world, *base);
     auto const displacement = displacement_cache_.apply(world);
+    // Count evaluated sources before page expansion. A stable
+    // animation layout guarantees that only the dynamic rows can change.
+    bool const same_sources = geometry_sources_ && world.animation_layout && lod_source_ &&
+                              world.animation_layout == lod_source_->animation_layout && !world.particle_batch &&
+                              world.sections.size() == lod_source_->sections.size() &&
+                              std::ranges::all_of(world.animation_layout->dynamic_sections, [&](auto i) {
+                                  return geometry_contract(world.sections.at(i)) == geometry_contract(lod_source_->sections.at(i));
+                              });
+    auto       inventory = same_sources ? geometry_sources_ : std::make_shared<GeometryInventory>(world);
     if (displacement.requested_sections || world.particle_batch || world.cell_source)
         world.animation_layout.reset();
     if (world.animation_layout) {
@@ -1032,7 +1043,9 @@ SceneUploadStats Renderer::stage_world(scene::RenderWorldSnapshot world, FrameOp
             std::ranges::all_of(world.animation_layout->dynamic_sections, [&](auto i) {
                 auto const& old = lod_source_->sections[i];
                 auto const& next = world.sections[i];
-                return old.readers == next.readers && groupable(old) == groupable(next);
+                // An identity permutation already preserves every interface
+                // in source order. A material edit cannot invalidate that order.
+                return old.readers == next.readers && (mesh_selection_.layout->swaps.empty() || groupable(old) == groupable(next));
             }))
             meshes.layout = mesh_selection_.layout;
         terrain_layout.apply(world, selection.levels);
@@ -1041,6 +1054,7 @@ SceneUploadStats Renderer::stage_world(scene::RenderWorldSnapshot world, FrameOp
     auto const stats =
         publish_world(std::move(world), publication.ray_scene, publication.defer_rays, interactive && publication.mip_upload_kib != 0U,
                       meshes.layout && meshes.layout == mesh_selection_.layout ? &meshes : nullptr);
+    geometry_sources_ = std::move(inventory);
     mesh_window_.reset();
     interactive_world_ = interactive;
     if (patch_source) {
@@ -1740,6 +1754,7 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
     GpuDetailRecording detail_recording(list, details.get());
     recorded->detailed_gpu = bool(details);
     recorded->recording_id = graphics_.recording_snapshot().recording_id;
+    plan.geometry_sources = geometry_sources_;
     recorded->plan = plan;
     recorded->path_sample_begin = history_.path_samples();
     recorded->path_samples_generated = phase.completed_samples();

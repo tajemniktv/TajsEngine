@@ -1,3 +1,4 @@
+#include "engine/renderer/geometry/geometry_inventory.h"
 #include "engine/renderer/frame/settings_report.h"
 #include "engine/renderer/indirect/probe_updates.h"
 #include "editor/workspace_internal.h"
@@ -935,6 +936,14 @@ void gpu_rows(Readouts& rows, DiagnosticsView const& state) {
     geometry_readers(renderer::FrameProduct::RayScene, L"Ray scene readers", L"Cached ray dependents");
     auto const& detail = frame->workload.detail_pages;
     auto const& routes = detail.routing;
+    if (frame->plan.geometry_sources) {
+        for (auto const& [source, count] : frame->plan.geometry_sources->sources) {
+            row(rows, std::format(L"{} × {}", count, wide(source.producer)),
+                std::format(L"{} · {} · rays {}", wide(source.topology), wide(source.surface), wide(source.ray_query)));
+            if (!source.limitation.empty())
+                row(rows, L"Source constraint", wide(source.limitation));
+        }
+    }
     auto const& publication = frame->context.publication;
     if (publication.request_id) {
         row(rows, L"Geometry source",

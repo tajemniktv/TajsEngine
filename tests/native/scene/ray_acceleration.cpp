@@ -482,21 +482,40 @@ void check_refit(RayBuildMethod method) {
         ASSERT_NE(counterpart, rebuilt->triangles().end());
         EXPECT_EQ(std::memcmp(&triangle, &*counterpart, sizeof(triangle)), 0);
     }
+    auto const bind = fixture;
     fixture.vertices.assign(pose.vertices.begin(), pose.vertices.end());
     auto const       transform = store(XMMatrixScaling(-1, 2, .5F));
     auto const       other = make_mesh(5);
     auto const       stationary = build_ray_blas(other.vertices, other.indices, {}, method);
     std::array const worlds{WorldFixture{&fixture, transform}, WorldFixture{&other, store(XMMatrixTranslation(10, 0, 0))}};
     for (auto const& blas : {refitted, rebuilt}) {
-        RayAcceleration acceleration;
-        std::array      instances{RayInstanceInput{original, transform, 15U, true, true},
-                                  RayInstanceInput{stationary, worlds[1].transform, 16U, true, true}};
+        auto const owner = std::make_shared<RayAcceleration>();
+        auto&      acceleration = *owner;
+        std::array instances{RayInstanceInput{original, transform, 15U, true, true},
+                             RayInstanceInput{stationary, worlds[1].transform, 16U, true, true}};
         ASSERT_TRUE(acceleration.set_instances(instances).tlas_rebuilt);
         // Reverse the pose atlas while replacing the first mesh. The stationary
         // instance needs a new BLAS root even when its TLAS leaf stays put.
         instances.front().blas = blas;
         auto const atlas = std::make_shared<PackedRayGeometry const>(std::array{stationary, blas});
-        auto const update = acceleration.set_instances(instances, {}, atlas);
+        // Simulate cancellation after the CPU update, before GPU publication.
+        // Rollback must restore the unchanged row's remapped root as well.
+        auto const* old_triangles = acceleration.triangles(true).data();
+        {
+            RayAcceleration::Transaction pending(owner);
+            auto const                   staged = acceleration.set_instances(instances, {}, atlas, RayBuildMethod::Median, 0.F, &pending);
+            EXPECT_EQ(staged.tlas_refitted, blas == refitted);
+            EXPECT_EQ(staged.tlas_rebuilt, blas == rebuilt);
+            check_geometry(acceleration, worlds);
+        }
+        EXPECT_EQ(acceleration.triangles(true).data(), old_triangles);
+        EXPECT_EQ(acceleration.instances()[0].blas_root, 0U);
+        EXPECT_EQ(acceleration.instances()[1].blas_root, original->nodes().size());
+        std::array const prior{WorldFixture{&bind, transform}, worlds[1]};
+        check_geometry(acceleration, prior);
+        RayAcceleration::Transaction retry(owner);
+        auto const                   update = acceleration.set_instances(instances, {}, atlas, RayBuildMethod::Median, 0.F, &retry);
+        retry.commit();
         EXPECT_EQ(acceleration.instances()[0].blas_root, stationary->nodes().size());
         EXPECT_EQ(acceleration.instances()[1].blas_root, 0U);
         EXPECT_EQ(update.tlas_refitted, blas == refitted);

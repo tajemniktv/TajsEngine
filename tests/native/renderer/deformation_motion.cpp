@@ -184,7 +184,7 @@ void verify_motion(graphics::Device& device, std::filesystem::path const& shader
         // pose). Only the first animated publication has to create a pose atlas.
         EXPECT_EQ(update.ray_gpu_meshes, gpu_binary ? (split ? 3U : 2U) : 0U);
         EXPECT_EQ(update.ray_gpu_fallback_meshes, 0U);
-        EXPECT_EQ(update.ray_gpu_refit_meshes, gpu_binary && !split && i == 0U ? 2U : 0U);
+        EXPECT_EQ(update.ray_gpu_refit_meshes, gpu_binary && !split && i == 0U ? 1U : 0U);
         EXPECT_EQ(update.ray_tlas_refitted, mode != scene::RayGeometryMode::Rebuild);
         views[i]->draw(world.camera, options[i]);
         if (views[i] == &visibility) {
@@ -213,7 +213,7 @@ void verify_motion(graphics::Device& device, std::filesystem::path const& shader
         EXPECT_EQ(initial_streams->indices.Get(), next_streams->indices.Get());
         EXPECT_NE(initial_streams->vertices.Get(), next_streams->vertices.Get());
         EXPECT_NE(initial_streams->previous_vertices.Get(), next_streams->previous_vertices.Get());
-        EXPECT_EQ(update.ray_gpu_refit_meshes, gpu_binary && i == 0U ? (split ? 1U : 2U) : 0U);
+        EXPECT_EQ(update.ray_gpu_refit_meshes, gpu_binary && i == 0U ? 1U : 0U);
         EXPECT_EQ(update.ray_deformed_atlas_uploaded, split && i == 0U);
         EXPECT_EQ(update.ray_static_atlas_uploaded, !split && i == 0U);
     }
@@ -225,6 +225,20 @@ void verify_motion(graphics::Device& device, std::filesystem::path const& shader
         check_motion(*views[i], 0, 0, false);
         views[i]->draw(world.camera, options[i]);
         check_motion(*views[i], 0, 0, true);
+    }
+
+    // Seeking to an unrelated animation frame preserves topology but supplies
+    // no predecessor. Neither primary may infer motion from the old pose.
+    world.sections.front().mesh = pose(rest, nullptr, -.4F, -.2F);
+    for (std::size_t i = 0U; i < views.size(); ++i) {
+        static_cast<void>(publish(*views[i]));
+        views[i]->draw(world.camera, options[i]);
+        check_motion(*views[i], 0, 0, false);
+        views[i]->draw(world.camera, options[i]);
+        check_motion(*views[i], 0, 0, true);
+        views[i]->reset_surface_history();
+        views[i]->draw(world.camera, options[i]);
+        check_motion(*views[i], 0, 0, false);
     }
 
     // Drop the static atlas entirely and resolve vertex alpha from the animated

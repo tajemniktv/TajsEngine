@@ -263,6 +263,7 @@ private:
     DirectX::XMFLOAT4X4                      last_inverse_view_projection_{};
     // Authoring/collision snapshots stay full resolution. Only the renderer's
     // transactional publication substitutes camera-selected meshes.
+    std::shared_ptr<GeometryInventory const>  geometry_sources_;
     std::optional<scene::RenderWorldSnapshot> lod_source_;
     TerrainLodLayout                          terrain_layout_;
     std::vector<unsigned>                     terrain_levels_;

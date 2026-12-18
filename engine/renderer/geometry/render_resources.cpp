@@ -187,11 +187,11 @@ RayGeometryBinding RenderResources::ray_geometry(std::span<RayInstanceInput cons
     bool const rigid = !deformed && std::ranges::none_of(placements, [&](auto const& input) { return needed(input) && input.animated; });
     bool const compatible = previous && previous->kind == kind && previous->gpu_built && previous->traversal == settings.traversal &&
                             (previous->attributes != nullptr) == separate && partitioned;
-    auto       reason = !previous                                                     ? RayAtlasReason::Initial
-                        : !range_updates                                              ? RayAtlasReason::Forced
-                        : (!rigid || !previous->rigid) && !(compatible && compressed) ? RayAtlasReason::Animated
-                        : !compatible                                                 ? RayAtlasReason::Builder
-                                                                                      : RayAtlasReason::None;
+    auto       reason = !previous                                     ? RayAtlasReason::Initial
+                        : !range_updates                              ? RayAtlasReason::Forced
+                        : (!rigid || !previous->rigid) && !compatible ? RayAtlasReason::Animated
+                        : !compatible                                 ? RayAtlasReason::Builder
+                                                                      : RayAtlasReason::None;
     auto       capacity = [](RenderRayGeometry const& bound) {
         return bound.atlas->triangles().size_bytes() + bound.node_count * sizeof(RayBvhNode);
     };

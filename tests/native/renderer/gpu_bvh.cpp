@@ -734,12 +734,15 @@ TEST(RendererGpuBvhGpu, RejectedRayPublicationRestoresQueries) {
 
 TEST(RendererGpuBvhGpu, AnimatedAtlasSlotRefits) {
     auto const shaders = test::shader_assets();
-    for (bool split : {false, true}) {
+    using Traversal = scene::RayTraversalMethod;
+    for (auto const& [method, split] : {std::pair{Traversal::Binary, false}, std::pair{Traversal::Binary, true},
+                                        std::pair{Traversal::Compressed8, false}, std::pair{Traversal::Compressed8, true}}) {
+        SCOPED_TRACE(static_cast<unsigned>(method));
         SCOPED_TRACE(split);
         graphics::Device              device(test::validation());
         RenderResources               resources(device);
         RayAtlasRequest               request{.kind = split ? RayAtlasKind::Deformed : RayAtlasKind::Unified,
-                                              .settings = {.traversal = scene::RayTraversalMethod::Compressed8, .gpu_binary = true},
+                                              .settings = {.traversal = method, .gpu_binary = true},
                                               .shaders = shaders};
         std::array                    sources{make_mesh(1031), make_mesh(257), make_mesh(173), make_mesh(87), make_mesh(29)};
         std::vector<RayInstanceInput> placements;
@@ -751,7 +754,8 @@ TEST(RendererGpuBvhGpu, AnimatedAtlasSlotRefits) {
         }
         std::shared_ptr<RayBuildQueue::AtlasTicket> ticket;
         auto                                        current = resources.ray_geometry(placements, ticket, request);
-        ASSERT_TRUE(current.buffers && current.buffers->compressed);
+        ASSERT_TRUE(current.buffers);
+        ASSERT_EQ(bool(current.buffers->compressed), method == Traversal::Compressed8);
         auto const initial = current.update;
         for (unsigned step = 0; step < 3; ++step) {
             // Single, disjoint then adjacent edits exercise both transfer
@@ -778,8 +782,9 @@ TEST(RendererGpuBvhGpu, AnimatedAtlasSlotRefits) {
                 EXPECT_EQ(blas->refit_count(), slot == 1 ? step + 1U : 1U);
                 source = std::move(pose);
                 changed_bytes += blas->triangles().size_bytes();
-                for (auto range : current.buffers->compressed->partitions->intervals(slot))
-                    jobs += range.end - range.first;
+                if (current.buffers->compressed)
+                    for (auto range : current.buffers->compressed->partitions->intervals(slot))
+                        jobs += range.end - range.first;
             }
             request.previous = current.buffers.get();
             RayGeometryBinding next;
@@ -791,8 +796,14 @@ TEST(RendererGpuBvhGpu, AnimatedAtlasSlotRefits) {
             ASSERT_TRUE(next.buffers && next.buffers->gpu_refitted);
             ASSERT_EQ(next.update.action, RayAtlasAction::Range);
             EXPECT_EQ(next.buffers->updated_slots, changed);
-            EXPECT_EQ(next.update.jobs, jobs);
-            EXPECT_EQ(next.update.upload_bytes, changed_bytes);
+            if (current.buffers->compressed) {
+                EXPECT_EQ(next.update.jobs, jobs);
+                EXPECT_EQ(next.buffers->work.topology_bytes, 0U);
+            } else {
+                EXPECT_GT(next.buffers->work.topology_bytes, 0U);
+                EXPECT_LT(next.buffers->work.topology_bytes, current.buffers->atlas->nodes().size_bytes());
+            }
+            EXPECT_EQ(next.update.upload_bytes, changed_bytes + next.buffers->work.topology_bytes);
             EXPECT_EQ(next.buffers->compressed, current.buffers->compressed);
             EXPECT_EQ(next.buffers->gpu_roots, current.buffers->gpu_roots);
             EXPECT_GT(next.update.jobs, 0U);

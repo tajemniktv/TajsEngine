@@ -13,13 +13,14 @@ inline constexpr std::size_t particle_world_limit = 2048;
 // Compact, camera-independent input. Owners share one immutable batch
 // across views. Ordinals descend from newest to oldest in submission order.
 struct ParticleBatch {
+    static constexpr unsigned  primitive_tag = 0x80000000U;
     EvaluatedStaticMeshSection prototype{};
     ParticleEmitterComponent   emitter;
     std::uint64_t              newest = 0;
     double                     fraction = 0;
     unsigned                   count = 0;
 
-    [[nodiscard]] unsigned primitive(unsigned row) const { return 0x80000000U | static_cast<unsigned>((newest - row) & 0x7fffffffU); }
+    [[nodiscard]] unsigned primitive(unsigned row) const { return primitive_tag | static_cast<unsigned>((newest - row) & ~primitive_tag); }
 };
 
 [[nodiscard]] ParticleBatch particle_batch(EntityId entity, ParticleEmitterComponent const& emitter, DirectX::FXMMATRIX placement,

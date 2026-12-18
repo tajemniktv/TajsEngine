@@ -5,6 +5,7 @@
 #include "engine/renderer/shadows/shadow_stats.h"
 
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string_view>
@@ -234,7 +235,9 @@ struct FramePass {
     bool         execute = false;
 };
 
+struct GeometryInventory;
 struct FramePlan {
+    std::shared_ptr<GeometryInventory const> geometry_sources;
     // Device and scene facts before admission, then the constraints used by the final plan.
     FrameAvailability                                          capabilities;
     FrameAvailability                                          availability;

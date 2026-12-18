@@ -1,3 +1,4 @@
+#include "engine/renderer/geometry/geometry_inventory.h"
 #include "engine/renderer/frame/settings_report.h"
 #include "tools/capture/capture.h"
 
@@ -370,6 +371,21 @@ void write_frame(std::ostream& out, const FrameReport& report) {
     out << "        {";
     if (report.geometry_trace)
         write_geometry_trace(out, *report.geometry_trace);
+    out << "\"geometry_sources\": [";
+    if (plan.geometry_sources) {
+        bool first = true;
+        for (auto const& [source, count] : plan.geometry_sources->sources) {
+            if (!first)
+                out << ", ";
+            first = false;
+            out << std::format(
+                R"({{"producer": {}, "count": {}, "topology": {}, "surface": {}, "bounds": {}, "lifetime": {}, "raster": {}, "camera_detail": {}, "ray_query": {}, "exact_rays": {}, "limitation": {}}})",
+                json_string(source.producer), count, json_string(source.topology), json_string(source.surface), json_string(source.bounds),
+                json_string(source.lifetime), source.raster, source.camera_detail, json_string(source.ray_query), source.exact_rays,
+                json_string(source.limitation));
+        }
+    }
+    out << "], ";
     write_work_limits(out, report);
     auto const settings = settings_report(plan);
     out << std::format("\"authored_settings\": {},\n         \"inactive_settings\": {},\n         "

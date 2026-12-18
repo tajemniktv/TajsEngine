@@ -174,7 +174,7 @@ GpuBvhResult GpuBvhBuilder::build(PackedRayGeometry const& atlas, ID3D12Resource
         levels = std::move(plan.levels);
     }
     auto const bytes = result.node_count * sizeof(RayBvhNode);
-    bool const patch = partitions && partitions->changed;
+    bool const patch = partitions && partitions->partial;
     if (patch && !previous_nodes)
         throw std::invalid_argument("Partial partitions require the preceding GPU atlas.");
     if (previous_nodes && (previous_nodes == &triangles || previous_nodes->GetDesc().Dimension != D3D12_RESOURCE_DIMENSION_BUFFER ||

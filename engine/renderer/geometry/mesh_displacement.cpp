@@ -65,6 +65,7 @@ MeshDisplacementStatus MeshDisplacementCache::apply(scene::RenderWorldSnapshot& 
         status.source_triangles += section.mesh->indices.size() / 3;
         status.displaced_triangles += mesh->indices.size() / 3;
         section.mesh = mesh;
+        section.displaced = true;
         section.bounds = scene::mesh_bounds(*mesh, XMLoadFloat4x4(&m));
         XMStoreFloat3(&world.bounds.min, XMVectorMin(XMLoadFloat3(&world.bounds.min), XMLoadFloat3(&section.bounds.min)));
         XMStoreFloat3(&world.bounds.max, XMVectorMax(XMLoadFloat3(&world.bounds.max), XMLoadFloat3(&section.bounds.max)));

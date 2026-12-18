@@ -3,7 +3,7 @@
 #include "engine/renderer/transport/ray_acceleration.h"
 #include "engine/scene/ray_settings.h"
 
-#include <optional>
+#include <span>
 #include <unordered_map>
 #include <vector>
 
@@ -29,10 +29,10 @@ struct RayPartitions {
     std::vector<std::uint32_t> words;
     std::vector<Job>           jobs;
     std::vector<unsigned>      levels;
-    std::optional<unsigned>    changed;
+    bool                       partial = false;
 };
 
-[[nodiscard]] RayPartitions ray_partitions(PackedRayGeometry const& atlas, std::optional<unsigned> slot = {});
+[[nodiscard]] RayPartitions ray_partitions(PackedRayGeometry const& atlas, std::span<unsigned const> slots = {});
 
 // Immutable topology only. Each reference is either a packed leaf or a job
 // index on the next level. Levels run in reverse, never polling another group.

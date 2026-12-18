@@ -1,4 +1,5 @@
 #include "engine/renderer/geometry/layered_impostor.h"
+#include "engine/renderer/geometry/geometry_inventory.h"
 #include "engine/scene/geometry_fixture.h"
 #include "engine/platform/png.h"
 #include "tests/support/environment.h"
@@ -655,6 +656,95 @@ TEST(RendererGeometryComparisonGpu, WholeMeshLodThenPagingIsolation) {
     EXPECT_EQ(view.mesh_lods().paging.pages, 0U);
     check_geometry_truth(truth, capture_geometry_truth(view, camera, source));
     device.wait_idle();
+}
+
+TEST(RendererGeometryComparisonCpu, ProducerQueries) {
+    using renderer::geometry_contract;
+    auto       row = textured_grid().sections.front();
+    auto const source = geometry_contract(row);
+    EXPECT_EQ(source.producer, "rigid");
+    EXPECT_TRUE(source.camera_detail);
+    EXPECT_TRUE(source.raster);
+    EXPECT_TRUE(source.exact_rays);
+    row.foliage_owner = 33;
+    EXPECT_EQ(geometry_contract(row).producer, "foliage");
+    EXPECT_TRUE(geometry_contract(row).camera_detail);
+    row.material.alpha_cutoff = .5F;
+    EXPECT_FALSE(geometry_contract(row).camera_detail);
+    EXPECT_TRUE(geometry_contract(row).exact_rays);
+    row.material.alpha_cutoff = 0;
+    row.foliage_owner = 0;
+    auto terrain = std::make_shared<assets::TerrainChunkGeometry>();
+    terrain->levels.push_back({row.mesh});
+    row.terrain_lods = terrain;
+    EXPECT_EQ(geometry_contract(row).producer, "terrain_chunk");
+    EXPECT_FALSE(geometry_contract(row).camera_detail);
+    EXPECT_TRUE(geometry_contract(row).exact_rays);
+    row.mesh = scene::geometry_fixture("geo-plane").sections.front().mesh;
+    terrain->levels.push_back({row.mesh});
+    EXPECT_EQ(geometry_contract(row).ray_query, "proxy");
+    EXPECT_FALSE(geometry_contract(row).exact_rays);
+    row.terrain_lods.reset();
+    row.static_mesh_lod = 1;
+    EXPECT_EQ(geometry_contract(row).ray_query, "proxy");
+    row.static_mesh_lod = 0;
+    row.readers.rays = false;
+    EXPECT_EQ(geometry_contract(row).ray_query, "unsupported");
+    row.readers.rays = true;
+    auto mesh = std::make_shared<assets::MeshAsset>();
+    row.mesh = mesh;
+    for (auto topology : {assets::MeshTopology::Lines, assets::MeshTopology::Points}) {
+        mesh->topology = topology;
+        auto const contract = geometry_contract(row);
+        EXPECT_EQ(contract.topology, topology == assets::MeshTopology::Lines ? "lines" : "points");
+        EXPECT_TRUE(contract.raster);
+        EXPECT_FALSE(contract.camera_detail);
+        EXPECT_FALSE(contract.exact_rays);
+        EXPECT_EQ(contract.ray_query, "unsupported");
+        EXPECT_FALSE(contract.limitation.empty());
+    }
+    row.mesh.reset();
+    EXPECT_FALSE(geometry_contract(row).raster);
+    EXPECT_FALSE(geometry_contract(row).exact_rays);
+}
+
+TEST(RendererGeometryComparisonCpu, GeneratedGeometryContracts) {
+    auto const cloth = renderer::geometry_contract(scene::cloth_section({}));
+    EXPECT_EQ(cloth.producer, "cloth");
+    EXPECT_EQ(cloth.lifetime, "simulation_step");
+    EXPECT_EQ(cloth.bounds, "posed_mesh");
+    EXPECT_TRUE(cloth.exact_rays);
+    auto world = scene::RenderWorldSnapshot{};
+    auto batch =
+        std::make_shared<scene::ParticleBatch>(scene::particle_batch(17, {}, DirectX::XMMatrixIdentity(), std::chrono::seconds(1)));
+    ASSERT_GT(batch->count, 0U);
+    world.particle_batch = batch;
+    renderer::GeometryInventory compact(world);
+    ASSERT_EQ(compact.sources.size(), 1U);
+    EXPECT_EQ(compact.sources.front().count, batch->count);
+    EXPECT_EQ(compact.sources.front().contract.ray_query, "materialize");
+    EXPECT_FALSE(compact.sources.front().contract.exact_rays);
+    scene::materialize_particles(world);
+    renderer::GeometryInventory expanded(world);
+    ASSERT_EQ(expanded.sources.size(), 1U);
+    EXPECT_EQ(expanded.sources.front().count, batch->count);
+    auto const& contract = expanded.sources.front().contract;
+    EXPECT_EQ(contract.producer, "particles");
+    EXPECT_EQ(contract.lifetime, "simulation_step");
+    EXPECT_EQ(contract.ray_query, "exact");
+    EXPECT_TRUE(contract.exact_rays);
+
+    auto points = std::make_shared<assets::MeshAsset>();
+    points->topology = assets::MeshTopology::Points;
+    batch->prototype.mesh = points;
+    batch->prototype.material.alpha_blend = true;
+    world.sections.clear();
+    world.particle_batch = batch;
+    renderer::GeometryInventory custom(world);
+    ASSERT_EQ(custom.sources.size(), 1U);
+    EXPECT_EQ(custom.sources.front().contract.topology, "points");
+    EXPECT_EQ(custom.sources.front().contract.surface, "ordered");
+    EXPECT_EQ(custom.sources.front().contract.ray_query, "unsupported");
 }
 
 TEST(RendererGeometryComparisonCpu, RebuildsUndersizedCachedLeaf) {

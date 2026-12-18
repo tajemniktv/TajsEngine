@@ -58,6 +58,8 @@ struct EvaluatedStaticMeshSection {
     [[nodiscard]] GeometryReaders membership() const { return {readers.camera, map_caster(), readers.rays}; }
 
     unsigned animation_source_row = 0;
+    // Tessellation consumes the height request. Keep its evaluated provenance.
+    bool displaced = false;
 
     [[nodiscard]] EvaluatedSurfaceKey surface_key() const { return {id, foliage_owner, primitive, mesh_page}; }
 

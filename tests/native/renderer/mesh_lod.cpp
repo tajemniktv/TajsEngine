@@ -1,11 +1,13 @@
 #include "tests/support/graphics.h"
 #include "tests/support/gpu_gate.h"
 #include "tests/support/render_fixture.h"
+#include "engine/renderer/geometry/geometry_inventory.h"
 #include "engine/renderer/geometry/mesh_lod.h"
 #include "engine/renderer/geometry/terrain_lod.h"
 #include "engine/renderer/geometry/render_resources.h"
 #include "engine/assets/mesh_detail.h"
 #include "engine/assets/virtual_geometry_product.h"
+#include "engine/platform/image.h"
 #include "engine/scene/geometry_fixture.h"
 #include <fstream>
 
@@ -47,6 +49,47 @@ std::shared_ptr<assets::MeshAsset const> grid(unsigned n = 32) {
         }
     }
     return mesh;
+}
+
+TEST(RendererMeshLod, SurfaceRequirementsFollowEachPlacementOfASharedMesh) {
+    using namespace renderer;
+    auto world = test::world();
+    auto mesh = grid(64);
+    for (unsigned id = 1; id <= 9; ++id) {
+        auto& row = world.sections.emplace_back(test::section(id));
+        row.mesh = mesh;
+        row.bounds = test::bounds(row);
+    }
+    auto& rows = world.sections;
+    rows[1].material.alpha_cutoff = .5F;
+    rows[2].material.alpha_blend = true;
+    rows[3].material.transmission = .8F;
+    rows[4].material.diffuse_transmission = .2F;
+    rows[5].material.interface_ior = 1.5F;
+    rows[6].material.medium_interface = true;
+    rows[7].material.null_interface = true;
+    rows[8].material.hair = true;
+    GeometryRouting rejected;
+    ASSERT_TRUE(mesh_lod_candidate(rows.front(), &rejected));
+    for (std::size_t i = 1; i < rows.size(); ++i)
+        EXPECT_FALSE(mesh_lod_candidate(rows[i], &rejected)) << i;
+    EXPECT_EQ(rejected.material, rows.size() - 1);
+    auto frame = geometry_fixture_options(Output::SurfaceId);
+    frame.static_mesh_lod_error_pixels = 64.F;
+    MeshLodCache cache;
+    auto         selection = cache.select(world, world.camera, 640, 480, frame);
+    ASSERT_EQ(selection.choices.size(), rows.size());
+    ASSERT_TRUE(selection.choices.front().mesh);
+    auto stale = world;
+    stale.sections.front().material.alpha_cutoff = .5F;
+    EXPECT_THROW(apply_mesh_lods(stale, selection.choices), std::invalid_argument);
+    apply_mesh_lods(world, selection.choices);
+    for (std::size_t i = 1; i < rows.size(); ++i) {
+        EXPECT_EQ(rows[i].mesh, mesh);
+        EXPECT_EQ(rows[i].id, i + 1);
+        EXPECT_FALSE(rows[i].mesh_clusters);
+        EXPECT_FALSE(rows[i].static_mesh_lod);
+    }
 }
 
 TEST(RendererMeshLod, ProjectionBoundsRadialMotionAtViewportCorner) {
@@ -839,6 +882,87 @@ TEST(RendererMeshLodGpu, RepeatedSourceSelectsNearAndFarCutsWithoutRepublication
     viewer.draw(world.camera, frame);
     EXPECT_EQ(viewer.capture_culling_counts(), (std::vector<unsigned>{1U, 0U}));
     device.wait_idle();
+}
+
+TEST(RendererMeshLodGpu, RepeatedCutoutsKeepSourceHitsAcrossPagingAndMipBudgets) {
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    Renderer         viewer(device, test::shader_assets()), control(device, test::shader_assets());
+    viewer.resize(512, 256);
+    control.resize(512, 256);
+    auto world = test::world();
+    world.camera.position = {0, 0, -12};
+    world.camera.projection_kind = scene::CameraProjection::Orthographic;
+    world.camera.orthographic_width_m = 32.F;
+    world.camera.orthographic_height_m = 16.F;
+    world.bounds = {{-16, -8, 0}, {16, 8, .25F}};
+    auto                                  mesh = grid(64);
+    constexpr std::array<std::uint8_t, 4> alpha{0, 64, 192, 255};
+    std::vector<std::uint8_t>             pixels(512 * 512 * 4, 255);
+    for (unsigned i = 0; i < 512 * 512; ++i)
+        pixels[4 * i + 3] = alpha[(i % 512) / 128];
+    auto image =
+        std::make_shared<assets::ImageAsset const>(assets::ImageAsset{platform::encode_texture_png({512, 512, std::move(pixels)})});
+    for (unsigned id : {1U, 2U}) {
+        auto& row = world.sections.emplace_back(test::section(id));
+        row.mesh = mesh;
+        row.foliage_owner = 33;
+        test::set_translation(row, {id == 1 ? -8.F : 8.F, 0, 0});
+        row.bounds = test::bounds(row);
+        row.material.double_sided = true;
+        row.material.unlit = true;
+        row.material.base_color_texture.image = image;
+    }
+    auto frame = geometry_fixture_options(Output::BaseColor);
+    frame.output = Output::Lighting;
+    frame.capture_guides = true;
+    auto paged = frame;
+    paged.gpu_geometry = paged.mesh_cluster_culling = paged.gpu_frustum_culling = true;
+    paged.static_mesh_lod_error_pixels = 64.F;
+    paged.material_mip_upload_kib = 1;
+    for (float cutoff : {.125F, .5F, .875F}) {
+        SCOPED_TRACE(cutoff);
+        for (auto& row : world.sections)
+            row.material.alpha_cutoff = cutoff;
+        test::publish(control, world, false);
+        control.draw(world.camera, frame);
+        auto const expected = control.capture_source_hits();
+        auto const depth = control.capture_visibility().depth;
+        for (unsigned budget : {1U, 32768U}) {
+            SCOPED_TRACE(budget);
+            paged.mesh_page_budget_kib = budget;
+            viewer.set_interactive_world(world, paged);
+            viewer.draw(world.camera, paged);
+            auto const inventory = viewer.frame_plan().geometry_sources;
+            ASSERT_TRUE(inventory);
+            ASSERT_EQ(inventory->sources.size(), 1U);
+            auto const& source = inventory->sources.front();
+            EXPECT_EQ(source.count, 2U);
+            EXPECT_EQ(source.contract.producer, "foliage");
+            EXPECT_EQ(source.contract.surface, "masked");
+            EXPECT_FALSE(source.contract.camera_detail);
+            auto const hits = viewer.capture_source_hits();
+            EXPECT_EQ(hits, expected);
+            EXPECT_EQ(viewer.capture_visibility().depth, depth);
+            EXPECT_EQ(viewer.material_mips().streamed, 0U);
+            auto const trace = viewer.capture_geometry_trace();
+            ASSERT_EQ(trace.rows.size(), 2U);
+            EXPECT_EQ(trace.rows[0].vertex_allocation, trace.rows[1].vertex_allocation);
+            EXPECT_EQ(trace.rows[0].index_allocation, trace.rows[1].index_allocation);
+            // Check each stripe against the authored texture, independently of the control renderer.
+            for (unsigned side : {0U, 1U}) {
+                for (unsigned band = 0; band < alpha.size(); ++band) {
+                    auto const& hit = hits.at(128 * 512 + side * 256 + band * 64 + 32);
+                    bool const  covered = alpha[band] >= 255.F * cutoff;
+                    EXPECT_EQ(hit.entity, covered ? side + 1 : 0U);
+                    if (covered) {
+                        EXPECT_EQ(hit.foliage_owner, 33U);
+                        EXPECT_LT(hit.triangle, mesh->indices.size() / 3);
+                    }
+                }
+            }
+        }
+    }
 }
 
 TEST(RendererMeshLodGpu, PositionCoveragePreservesOriginalShadingAndMaskedSeams) {

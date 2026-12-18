@@ -1,5 +1,6 @@
 #include "engine/renderer/geometry/mesh_lod.h"
 
+#include "engine/renderer/geometry/geometry_contract.h"
 #include "engine/renderer/geometry/terrain_lod.h"
 #include "engine/renderer/geometry/vertex_stream.h"
 #include "engine/scene/document.h"
@@ -77,8 +78,8 @@ bool mesh_lod_candidate(scene::EvaluatedStaticMeshSection const& row, GeometryRo
         return reject(&GeometryRouting::topology);
     if (row.static_mesh_lod)
         return reject(&GeometryRouting::preselected);
-    if (row.material.hair || row.material.medium_interface || row.material.null_interface || row.material.alpha_blend ||
-        !(row.material.transmission <= 0))
+    // A positional error bound cannot certify cutout coverage or ordered interface crossings.
+    if (requires_exact_surface(row))
         return reject(&GeometryRouting::material);
     if (!assets::static_mesh_candidate(*row.mesh)) {
         auto const& mesh = *row.mesh;
@@ -122,7 +123,6 @@ bool MeshLodCache::select_instances(scene::RenderWorldSnapshot const& world, sce
         std::shared_ptr<assets::MeshAsset const> source;
         unsigned                                 count = 0;
         float                                    scale = 0;
-        bool                                     opaque = false;
     };
     std::unordered_map<assets::MeshAsset const*, std::size_t> lookup;
     std::vector<Placement>                                    order;
@@ -140,7 +140,6 @@ bool MeshLodCache::select_instances(scene::RenderWorldSnapshot const& world, sce
         }
         auto& placement = order[it->second];
         placement.scale = std::max(placement.scale, geometry_transform_scale(XMLoadFloat4x4(&row.transform)));
-        placement.opaque |= !(row.material.alpha_cutoff > 0.F);
         ++placement.count;
         ++eligible;
     }
@@ -213,7 +212,7 @@ bool MeshLodCache::select_instances(scene::RenderWorldSnapshot const& world, sce
         if (!entry.draws || lookup.at(item.source.get()) == SIZE_MAX)
             continue;
         auto const bytes = entry.draws->mesh->indices.size() * sizeof(unsigned);
-        bool const eligible = item.opaque && item.count > 1 && bytes <= remaining;
+        bool const eligible = item.count > 1 && bytes <= remaining;
         if (eligible && !entry.checked_coverage) {
             entry.position_indices = position_indices(*entry.draws->mesh);
             entry.checked_coverage = true;
@@ -555,7 +554,7 @@ void apply_mesh_lods(scene::RenderWorldSnapshot& world, std::span<MeshChoice con
         auto const& choice = choices[index];
         auto const& section = world.sections[index];
         if (choice.key != section.surface_key() || choice.terrain != section.terrain_lods.get() ||
-            (!choice.terrain && choice.source != section.mesh.get()))
+            (!choice.terrain && choice.source != section.mesh.get()) || (choice.mesh && requires_exact_surface(section)))
             throw std::invalid_argument("Mesh LOD selection belongs to a different section.");
         rows += choice.row_count() - 1;
     }

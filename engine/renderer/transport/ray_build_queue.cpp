@@ -37,27 +37,26 @@ RayAtlasReason replace_mesh(RayAtlasInput const& input, PreparedRayAtlas& result
         auto const& old_mesh = *previous.meshes()[slot];
         if (input.included.contains(&old_mesh))
             continue;
-        if (!compressed && !replacements.empty())
-            return RayAtlasReason::Membership;
         while (incoming != input.meshes.end() && previous.contains(**incoming))
             ++incoming;
         if (incoming == input.meshes.end())
             return RayAtlasReason::Membership;
         auto const& replacement = **incoming;
         animated |= old_mesh.refit_count() || replacement.refit_count();
-        if (animated && !compressed)
-            return RayAtlasReason::Animated;
         if (old_mesh.nodes().size() != replacement.nodes().size() || old_mesh.triangles().size() != replacement.triangles().size())
             return RayAtlasReason::Capacity;
         changed_triangles += old_mesh.triangles().size();
-        if (changed_triangles > previous.triangles().size() / 2U)
-            return RayAtlasReason::Payload;
         if (compressed && (!input.previous_compressed || !input.previous_compressed->accepts_replacement(slot, old_mesh, replacement)))
             return RayAtlasReason::Topology;
         replacements.push_back({slot, *incoming++});
     }
     if (replacements.empty())
         return RayAtlasReason::Membership;
+    // A large moving mesh may dominate the triangle count while many
+    // unchanged BLASes remain. Preserve their nodes on compatible pose
+    // updates. Retain the staging cutoff for rigid swaps and whole atlases.
+    if (changed_triangles > previous.triangles().size() / 2U && (!animated || replacements.size() == previous.meshes().size()))
+        return RayAtlasReason::Payload;
     auto next = std::make_shared<PackedRayGeometry const>(previous, replacements);
     // A changed pose may inherit only its own validated topology. A reset
     // must rebuild the GPU ordering even when capacities happen to match.
@@ -87,7 +86,7 @@ PreparedRayAtlas RayAtlasInput::pack() const {
         alternate = gpu_ray_nodes(*atlas, traversal);
         nodes = alternate.nodes;
     } else if (gpu) {
-        result.partitions = ray_partitions(*atlas, result.changed.empty() ? std::nullopt : std::optional{result.changed.front()});
+        result.partitions = ray_partitions(*atlas, result.changed);
     }
     // Determine actual layouts once per uploaded generation. Single-leaf
     // meshes need no traversal, even when a wide layout was requested.
