@@ -91,13 +91,28 @@ float4 fiber_contract(uint index, PbrSurface material)
 void PbrtTransportMath(uint3 thread : SV_DispatchThreadID)
 {
     const uint index = thread.x;
-    if (index >= 24u) return;
+    if (index >= 32u) return;
     PbrSurface material = {};
     material.normal = material.coat_normal = float3(0.0, 0.0, 1.0);
     material.tangent = float3(1.0, 0.0, 0.0);
     material.base_color = material.specular_color = 1.0;
     material.specular_factor = material.transmission = 1.0;
     material.ior = material.interface_ior = 1.5;
+    if (index >= 24u)
+    {
+        material.specular_factor = material.transmission = 0.0;
+        material.roughness = 1.0;
+        const PathBoundary diffuse = {};
+        const SurfaceLobes enabled = {true, false, false};
+        const float2 xi = float2(float(index % 4u) * 0.25, index < 28u ? 0.36 : 0.64);
+        float3 direction, weight;
+        float pdf;
+        bool refracts;
+        const bool valid = path_scatter_surface(material, diffuse, material.normal, material.normal,
+                0.5, xi, 0.0, direction, weight, refracts, pdf, enabled);
+        result[uint2(index, 0u)] = float4(direction, valid && !refracts ? pdf : -1.0);
+        return;
+    }
     if (index >= 16u)
     {
         result[uint2(index, 0u)] = fiber_contract(index, material);

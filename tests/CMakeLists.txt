@@ -43,6 +43,7 @@ add_library(tajs_native_tests OBJECT
     native/assets/asset_publication.cpp
     native/assets/project_assets.cpp
     native/assets/terrain_geometry.cpp
+    native/assets/l0_texture.cpp
     native/assets/texture_product.cpp
     native/assets/tga_image.cpp
     native/core/exr_image.cpp
@@ -75,6 +76,8 @@ add_library(tajs_native_tests OBJECT
     native/renderer/deferred_pipelines.cpp
     native/renderer/deformation_motion.cpp
     native/renderer/direct_light_comparison.cpp
+    native/renderer/l0_coordinates.cpp
+    native/renderer/l0_radiometry.cpp
     native/renderer/lighting_frame.cpp
     native/renderer/benchmark.cpp
     support/benchmark_metrics.cpp

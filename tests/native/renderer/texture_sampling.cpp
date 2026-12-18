@@ -27,7 +27,7 @@ constexpr unsigned alternate_slot = texture_count - 1U;
 
 struct Probe {
     unsigned binding;
-    unsigned base_level;
+    unsigned operation;
     Vec2     uv, dx, dy;
 };
 static_assert(sizeof(Probe) == 32U);
@@ -37,6 +37,7 @@ struct Fixture {
     std::vector<Probe>                       probes;
     std::vector<core::TextureMip>            mips;
     std::vector<std::uint8_t>                bytes;
+    std::vector<Color>                       normal_expectations;
 };
 
 Color texel(unsigned level, unsigned x, unsigned y) {
@@ -107,6 +108,56 @@ Fixture fixture() {
     return result;
 }
 
+Fixture normal_fixture() {
+    Fixture data;
+    for (unsigned flags : {0U, 2U}) {
+        renderer::GpuTextureBinding binding{.flags = flags};
+        binding.uv_row0 = {1, 0, 0};
+        binding.uv_row1 = {0, 1, 0};
+        data.bindings.push_back(binding);
+    }
+    // Float storage isolates the sampler and decode from block/byte quantization.
+    // The first pair reduces to its unnormalized mean. Author distinct
+    // lower mips so accidental base-level sampling cannot pass.
+    using Pixel = std::array<float, 4>;
+    constexpr Pixel      a{.5F, .5F, 1, 1}, b{.9F, .5F, .8F, 1}, mean{.7F, .5F, .9F, 1};
+    constexpr std::array row{
+        a, b, Pixel{.5F, .9F, .8F, 1}, Pixel{.5F, .5F, 0, 1}, Pixel{1, 1, .5F, 1}, Pixel{0, .5F, .5F, 1}, Pixel{.5F, .5F, .5F, 1}, a};
+    for (unsigned size : {8U, 4U, 2U, 1U}) {
+        data.mips.push_back({size, size, size * 16U, size, data.bytes.size()});
+        for (unsigned i = 0; i < size * size; ++i) {
+            const auto& pixel = size == 8 ? row[i % size] : size == 4 ? mean : size == 2 ? b : a;
+            auto        offset = data.bytes.size();
+            data.bytes.resize(offset + sizeof(pixel));
+            std::memcpy(data.bytes.data() + offset, pixel.data(), sizeof(pixel));
+        }
+    }
+    const auto sample = [&](unsigned binding, unsigned mode, float u, float step, Color expected) {
+        data.probes.push_back({binding, mode, {u, .5F}, {step, 0}, {0, step}});
+        data.normal_expectations.push_back(expected);
+    };
+    // XYZ filters to (.4,0,.8). XY reconstructs the positive hemisphere
+    // after filtering. Reconstructing per tap would give the XYZ answer.
+    for (float step : {.0625F, .25F}) {
+        const auto u = step < .125F ? .125F : .0625F;
+        sample(1, 2, u, step, {1 / std::sqrt(5.), 0, 2 / std::sqrt(5.), 1});
+        sample(2, 2, u, step, {.4, 0, std::sqrt(.84), 1});
+    }
+    for (unsigned binding : {1U, 2U}) {
+        sample(binding, 2, .125F, .5F, {.8, 0, .6, 1});
+        sample(binding, 2, .125F, 1.F, {0, 0, 1, 1});
+    }
+    sample(1, 2, 2.5F / 8, 0, {0, .8, .6, 1});
+    sample(2, 3, 2.5F / 8, 0, {0, -.8, .6, 1});
+    sample(2, 4, 1.5F / 8, 0, {2 / std::sqrt(13.), 0, 3 / std::sqrt(13.), 1});
+    sample(1, 2, 3.5F / 8, 0, {0, 0, -1, 1});
+    sample(2, 2, 3.5F / 8, 0, {0, 0, 1, 1});
+    sample(2, 2, 4.5F / 8, 0, {std::sqrt(.5), std::sqrt(.5), 0, 1});
+    sample(2, 2, 5.5F / 8, 0, {-1, 0, 0, 1});
+    sample(1, 2, 6.5F / 8, 0, {0, 0, 1, 1});
+    return data;
+}
+
 int address(int index, int size, unsigned mode) {
     if (mode == 1U) {
         return std::clamp(index, 0, size - 1);
@@ -150,7 +201,7 @@ Color expected(Probe const& probe, renderer::GpuTextureBinding const& binding) {
     auto const dx = transform(probe.dx, false), dy = transform(probe.dy, false);
     auto const length = [](Vec2 value) { return std::hypot(value[0], value[1]) * 8.F; };
     auto const lod = std::log2(std::max(std::max(length(dx), length(dy)), 1e-10F));
-    auto const magnification = probe.base_level || lod <= (!nearest_mag && nearest_min && mip != 2U ? .5F : 0.F);
+    auto const magnification = probe.operation || lod <= (!nearest_mag && nearest_min && mip != 2U ? .5F : 0.F);
     if (magnification || mip == 2U) {
         return level_sample(0U, uv, binding.sampler, magnification ? nearest_mag : nearest_min);
     }
@@ -245,11 +296,11 @@ void verify(graphics::Device& device, std::filesystem::path const& assets, Fixtu
         auto const  actual = tajs::test::read_pixel<std::array<float, 4U>>(pixels, i);
         auto const& probe = data.probes[i];
         auto const& binding = data.bindings.at(probe.binding);
-        auto const  wanted = expected(probe, binding);
+        auto const  wanted = data.normal_expectations.empty() ? expected(probe, binding) : data.normal_expectations.at(i);
         for (unsigned c = 0U; c < actual.size(); ++c) {
             auto const difference = std::abs(actual[c] - wanted[c]);
             maximum_error = std::max(maximum_error, difference);
-            if (!std::isfinite(actual[c]) || difference > .004) {
+            if (!std::isfinite(actual[c]) || difference > (data.normal_expectations.empty() ? .004 : .00001)) {
                 throw std::runtime_error(std::format("{} texture sample {} channel {}, wrap {}, filtering {}: got {}, expected {}.", label,
                                                      i, c, binding.sampler, binding.filtering, actual[c], wanted[c]));
             }
@@ -265,4 +316,9 @@ TEST(RendererTextureSamplingGpu, DirectHeapIndexing) {
     ASSERT_TRUE(device.capabilities().direct_heap_indexing);
     EXPECT_GE(device.capabilities().resource_binding, D3D12_RESOURCE_BINDING_TIER_3);
     verify(device, tajs::test::shader_assets(), fixture());
+}
+
+TEST(RendererTextureSamplingGpu, L0NormalDecodeAndFiltering) {
+    graphics::Device device(tajs::test::validation());
+    verify(device, tajs::test::shader_assets(), normal_fixture());
 }

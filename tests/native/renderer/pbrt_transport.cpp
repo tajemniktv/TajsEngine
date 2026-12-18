@@ -105,7 +105,7 @@ Rgb fiber_center_direct(bool backlit) {
 }
 
 void interface_math(graphics::Device& device, std::filesystem::path const& assets) {
-    constexpr unsigned       contract_width = 24;
+    constexpr unsigned       contract_width = 32;
     graphics::DescriptorHeap heap(device.native(), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 1, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
                                   L"PBRT transport math");
     auto output = graphics::create_texture_2d(device.native(), contract_width, 1, DXGI_FORMAT_R32G32B32A32_FLOAT,
@@ -136,6 +136,19 @@ void interface_math(graphics::Device& device, std::filesystem::path const& asset
     std::array<std::array<float, 4>, contract_width> values;
     require(bytes.size() == sizeof(values), "PBRT math shader readback layout differs.");
     std::memcpy(values.data(), bytes.data(), sizeof(values));
+    // Cosine measure projects to uniform area on the unit disk. The disks
+    // containing 36% and 64% of the mass have radii 3/5 and 4/5.
+    constexpr std::array axes{Rgb{1, 0, 0}, Rgb{0, 1, 0}, Rgb{-1, 0, 0}, Rgb{0, -1, 0}};
+    for (unsigned i = 24; i < contract_width; ++i) {
+        const auto&  sample = values[i];
+        const auto&  axis = axes[i % 4];
+        const double radius = i < 28 ? .6 : .8;
+        const double cosine = i < 28 ? .8 : .6;
+        EXPECT_NEAR(sample[0], radius * axis[0], 2e-6) << i;
+        EXPECT_NEAR(sample[1], radius * axis[1], 2e-6) << i;
+        EXPECT_NEAR(sample[2], cosine, 2e-6) << i;
+        EXPECT_NEAR(sample[3], cosine / pi, 2e-6) << i;
+    }
     auto const check = [&](unsigned row, Rgb rgb, float state) {
         expect({values[row][0], values[row][1], values[row][2]}, rgb, .000004, "PBRT interface mathematical oracle");
         require(std::abs(values[row][3] - state) < .000001F, "PBRT interface branch/state differs from the oracle.");
@@ -596,9 +609,13 @@ TEST(RendererPbrtTransportGpu, BoundedDensityField) {
            "Grid free-flight inversion must match single scattering in optical coordinates, including HG phase");
 }
 
-TEST(RendererPbrtTransportGpu, Contracts) {
+TEST(RendererPbrtTransportGpu, L0ScatteringMath) {
     graphics::Device device(tajs::test::validation());
     interface_math(device, tajs::test::shader_assets());
+}
+
+TEST(RendererPbrtTransportGpu, Contracts) {
+    graphics::Device   device(tajs::test::validation());
     renderer::Renderer viewer(device, tajs::test::shader_assets());
     viewer.resize(extent, extent);
     first_receiver(viewer);
