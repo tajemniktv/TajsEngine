@@ -2336,6 +2336,50 @@ scene::RenderWorldSnapshot relief_readers() {
     return world;
 }
 
+TEST(RendererGeometryRecords, PlacementSurvivesPageExpansionAndReordering) {
+    using namespace renderer;
+    auto world = relief_readers();
+    auto other_section = world.sections[0];
+    ++other_section.primitive;
+    world.sections.push_back(other_section);
+    auto foliage = other_section;
+    foliage.foliage_owner = 19;
+    world.sections.push_back(foliage);
+    auto       records = GeometryRecords{}.stage(world.sections);
+    auto const initial = records.rows();
+    ASSERT_EQ(initial.size(), 4U);
+    EXPECT_EQ(initial[0].placement, initial[2].placement);
+    EXPECT_NE(initial[0].section, initial[2].section);
+    EXPECT_NE(initial[2].placement, initial[3].placement);
+    EXPECT_NE(initial[0].placement, initial[1].placement);
+    auto page = world.sections[0];
+    page.camera_only = true;
+    page.casts_shadows = false;
+    page.mesh_page = 1;
+    world.sections[0].shadow_only = true;
+    world.sections.push_back(page);
+    ++page.mesh_page;
+    world.sections.push_back(page);
+    std::ranges::reverse(world.sections);
+    auto expanded = records.stage(world.sections);
+    ASSERT_EQ(expanded.rows().size(), 6U);
+    for (auto i : {0U, 1U, 5U}) {
+        EXPECT_EQ(expanded.rows()[i].placement, initial[0].placement);
+        EXPECT_EQ(expanded.rows()[i].section, initial[0].section);
+    }
+    for (std::size_t i = 0; i < world.sections.size(); ++i) {
+        auto const& old = world.sections[i];
+        auto const  membership = expanded.rows()[i].readers;
+        EXPECT_EQ(membership.camera, !old.shadow_only);
+        EXPECT_EQ(membership.caster, old.casts_shadows);
+        EXPECT_EQ(membership.rays, !old.camera_only);
+    }
+    auto removed = expanded.stage({});
+    auto recreated = removed.stage(world.sections);
+    EXPECT_NE(recreated.rows()[0].placement, initial[0].placement);
+    EXPECT_NE(recreated.rows()[0].section, initial[0].section);
+}
+
 TEST(RendererGeometryComparisonGpu, ReliefReaderOrder) {
     using namespace renderer;
     graphics::Device device(test::validation());
@@ -2392,6 +2436,11 @@ TEST(RendererGeometryComparisonGpu, ReliefReaderOrder) {
                 bool          offscreen = false;
                 for (auto const& row : trace.rows) {
                     EXPECT_EQ(row.key.primitive, 17U);
+                    EXPECT_NE(row.logical.placement, 0U);
+                    EXPECT_NE(row.logical.section, 0U);
+                    EXPECT_EQ(row.logical.readers.camera, !row.shadow_only);
+                    EXPECT_EQ(row.logical.readers.caster, row.casts_shadows);
+                    EXPECT_EQ(row.logical.readers.rays, !row.camera_only);
                     EXPECT_NE(row.geometry_hash, 0U);
                     if (!source_hash)
                         source_hash = row.source_hash;
@@ -2526,6 +2575,8 @@ TEST(RendererGeometryComparisonGpu, ReliefCameraChangesPreserveFixedReaders) {
             if (first)
                 sources[slot] = row;
             auto const& original = sources[slot];
+            EXPECT_EQ(row.logical.placement, original.logical.placement);
+            EXPECT_EQ(row.logical.section, original.logical.section);
             EXPECT_EQ(row.key, original.key);
             EXPECT_EQ(row.material_hash, original.material_hash);
             EXPECT_EQ(row.transform_hash, original.transform_hash);

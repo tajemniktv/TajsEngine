@@ -5,6 +5,7 @@
 #include "engine/graphics/memory/texture_upload.h"
 #include "engine/renderer/emitters/lights.h"
 #include "engine/renderer/frame/frame_options.h"
+#include "engine/renderer/geometry/geometry_records.h"
 #include "engine/renderer/geometry/primitive_pipeline.h"
 #include "engine/renderer/geometry/particle_instances.h"
 #include "engine/renderer/materials/material_textures.h"
@@ -22,6 +23,7 @@ struct MeshLodSelection;
 // Explicit readback diagnostics only. Hashes describe published bytes,
 // including texture slots. Allocation IDs are local to this snapshot.
 struct GeometryTraceRow {
+    GeometryRow                logical{};
     scene::EvaluatedSurfaceKey key{};
     scene::PageResidency       residency{};
     unsigned                   lod = 0;
@@ -258,6 +260,7 @@ private:
     NonTriangleTopologies                                                                  nontriangles_;
     scene::WorldChangeHistory                                                              changes_;
     std::shared_ptr<scene::AnimationLayout const>                                          animation_layout_;
+    GeometryRecords                                                                        records_;
     std::vector<SceneInstance>                                                             instances_;
     std::vector<InstanceData>                                                              instance_data_;
     std::filesystem::path                                                                  particle_shaders_;

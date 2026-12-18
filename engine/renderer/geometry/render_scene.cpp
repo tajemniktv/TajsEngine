@@ -440,6 +440,7 @@ void RenderScene::trace_geometry(GeometryTrace& trace, std::span<SceneInstance c
     for (auto const& source : instances_) {
         auto const index = rows.size();
         auto&      row = rows.emplace_back();
+        row.logical = records_.rows()[index];
         row.key = source.surface_key();
         row.residency = source.page_residency;
         row.lod = source.static_mesh_lod;
@@ -1919,6 +1920,11 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     changes.materials = materials_changed;
     changes.lights = lights_changed;
     changes.environment = environment_changed;
+    std::optional<GeometryRecords> staged_records;
+    if (changes.membership || !same_sections([](auto const& a, auto const& b) {
+            return a.surface_key() == b.surface_key() && GeometryRecords::readers(a) == GeometryRecords::readers(b);
+        }))
+        staged_records.emplace(records_.stage(sections));
     bool const                    replace_instances = instances_.size() != sections.size() || generated != particles_;
     std::vector<RayInstanceInput> placements;
     bool const                    background = defer_rays && ray_build_.asynchronous;
@@ -2282,6 +2288,8 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
             transport_.apply(row, 1);
         stats.transport_rows = sections.size();
     }
+    if (staged_records)
+        records_ = std::move(*staged_records);
     animation_layout_ = std::move(world.animation_layout);
     pending_surface_rows_.clear();
     if (compact_pose)
