@@ -39,15 +39,28 @@ struct MeshChoice {
     bool operator==(MeshChoice const&) const = default;
 };
 
+// Offsets address the expanded source order. The permutation maps each
+// source's caster and camera rows to the actual published instance slots.
+struct GeometryRowLayout {
+    std::vector<unsigned>                      offsets, destinations, dynamic_rows;
+    std::vector<std::pair<unsigned, unsigned>> swaps;
+    bool                                       grouped = false;
+
+    std::span<unsigned const> rows(std::size_t source) const {
+        auto const first = offsets.at(source);
+        return std::span(destinations).subspan(first, offsets.at(source + 1) - first);
+    }
+};
 struct PageFeedback;
 struct MeshLodSelection {
     // Borrowed from immutable page choices until the block map is built.
-    std::vector<assets::MeshAsset const*> watch;
-    std::shared_ptr<PageFeedback>         feedback;
-    std::vector<MeshChoice>               choices;
-    MeshLodStatus                         status;
-    std::vector<MeshPageUploadRange>      uploads;
-    bool                                  retry_admission = false;
+    std::vector<assets::MeshAsset const*>    watch;
+    std::shared_ptr<PageFeedback>            feedback;
+    std::vector<MeshChoice>                  choices;
+    std::shared_ptr<GeometryRowLayout const> layout;
+    MeshLodStatus                            status;
+    std::vector<MeshPageUploadRange>         uploads;
+    bool                                     retry_admission = false;
 };
 
 inline constexpr std::size_t mesh_page_row_limit = 4096;

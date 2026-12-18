@@ -130,45 +130,77 @@ std::mutex                                              completed_history_mutex;
 std::deque<std::shared_ptr<CompletedRenderFrame const>> completed_history;
 std::uint64_t                                           completion_sequence = 0;
 
-// Group repeated indexed placements before uploading instance rows. The
-// order of first appearance determines the bins, never the pointer value.
-// Layered surfaces retain their relative order. Durable surface keys and
-// previous transforms travel with the rows, including mirrored instances.
-void publish_mesh_choices(scene::RenderWorldSnapshot& world, MeshLodSelection const& selection, bool gpu_geometry) {
+bool groupable(scene::EvaluatedStaticMeshSection const& row) {
+    return row.mesh && row.mesh->topology == assets::MeshTopology::Triangles && !row.material.alpha_blend &&
+           row.material.transmission <= 0.F && !row.mesh->deformation_active;
+}
+
+// First appearance determines the bins. Preserve order within each bin
+// and keep a source-to-physical map independent of mesh pointer lifetime.
+void publish_mesh_choices(scene::RenderWorldSnapshot& world, MeshLodSelection& selection, bool gpu_geometry) {
     apply_mesh_lods(world, selection.choices);
     auto& rows = world.sections;
-    if (!gpu_geometry || rows.size() < 2)
+    if (selection.layout) {
+        for (auto [a, b] : selection.layout->swaps)
+            std::swap(rows[a], rows[b]);
         return;
-
-    std::unordered_map<assets::MeshAsset const*, std::size_t> camera, casters;
-    std::vector<std::size_t>                                  starts, destination;
+    }
+    if (selection.choices.empty())
+        return;
+    if (rows.size() > std::numeric_limits<unsigned>::max())
+        throw std::length_error("Geometry row layout exceeds the instance address range.");
+    auto layout = std::make_shared<GeometryRowLayout>();
+    layout->grouped = gpu_geometry;
+    layout->offsets.reserve(selection.choices.size() + 1);
+    layout->offsets.push_back(0);
+    for (auto const& choice : selection.choices) {
+        auto const count = choice.pages ? choice.pages->size() : 1U;
+        layout->offsets.push_back(layout->offsets.back() + static_cast<unsigned>(count) + choice.source_caster);
+    }
+    auto& destination = layout->destinations;
     destination.reserve(rows.size());
-    for (auto const& row : rows) {
-        auto group = starts.size();
-        if (row.mesh && row.mesh->topology == assets::MeshTopology::Triangles && !row.material.alpha_blend &&
-            row.material.transmission <= 0.F && !row.mesh->deformation_active) {
-            auto& bins = row.shadow_only ? casters : camera;
-            group = bins.try_emplace(row.mesh.get(), group).first->second;
+    if (gpu_geometry && rows.size() > 1) {
+        std::unordered_map<assets::MeshAsset const*, unsigned> camera, casters;
+        std::vector<unsigned>                                  starts;
+        for (auto const& row : rows) {
+            auto group = static_cast<unsigned>(starts.size());
+            if (groupable(row)) {
+                auto& bins = row.shadow_only ? casters : camera;
+                group = bins.try_emplace(row.mesh.get(), group).first->second;
+            }
+            if (group == starts.size())
+                starts.push_back(0);
+            ++starts[group];
+            destination.push_back(group);
         }
-        if (group == starts.size())
-            starts.push_back(0);
-        ++starts[group];
-        destination.push_back(group);
-    }
-    if (starts.size() == rows.size())
-        return;
-    std::size_t offset = 0;
-    for (auto& count : starts)
-        offset += std::exchange(count, offset);
-    for (auto& index : destination)
-        index = starts[index]++;
-    for (std::size_t i = 0; i < rows.size(); ++i) {
-        while (destination[i] != i) {
-            auto const target = destination[i];
-            std::swap(rows[i], rows[target]);
-            std::swap(destination[i], destination[target]);
+        unsigned offset = 0;
+        for (auto& count : starts)
+            offset += std::exchange(count, offset);
+        for (auto& index : destination)
+            index = starts[index]++;
+        if (starts.size() != rows.size()) {
+            auto permutation = destination;
+            for (unsigned i = 0; i < rows.size(); ++i) {
+                while (permutation[i] != i) {
+                    auto const target = permutation[i];
+                    layout->swaps.emplace_back(i, target);
+                    std::swap(rows[i], rows[target]);
+                    std::swap(permutation[i], permutation[target]);
+                }
+            }
         }
+    } else {
+        for (unsigned i = 0; i < rows.size(); ++i)
+            destination.push_back(i);
     }
+    if (world.animation_layout) {
+        for (auto source : world.animation_layout->dynamic_sections) {
+            auto const slots = layout->rows(source);
+            layout->dynamic_rows.insert(layout->dynamic_rows.end(), slots.begin(), slots.end());
+        }
+        std::ranges::sort(layout->dynamic_rows);
+    }
+    selection.layout = std::move(layout);
 }
 
 std::uint64_t camera_identity(Camera const& camera) {
@@ -869,11 +901,20 @@ SceneUploadStats Renderer::stage_world(scene::RenderWorldSnapshot world, FrameOp
         }
         selection = terrain_layout.select(world, world.camera, targets_.display_width_, targets_.display_height_,
                                           options.output == Output::PathReference);
+        if (patch_source && mesh_selection_.layout && mesh_selection_.layout->grouped == options.gpu_geometry &&
+            selection.levels == terrain_levels_ && meshes.choices == mesh_selection_.choices &&
+            std::ranges::all_of(world.animation_layout->dynamic_sections, [&](auto i) {
+                auto const& old = lod_source_->sections[i];
+                auto const& next = world.sections[i];
+                return old.shadow_only == next.shadow_only && groupable(old) == groupable(next);
+            }))
+            meshes.layout = mesh_selection_.layout;
         terrain_layout.apply(world, selection.levels);
         publish_mesh_choices(world, meshes, options.gpu_geometry);
     }
     auto const stats =
-        publish_world(std::move(world), publication.ray_scene, publication.defer_rays, interactive && publication.mip_upload_kib != 0U);
+        publish_world(std::move(world), publication.ray_scene, publication.defer_rays, interactive && publication.mip_upload_kib != 0U,
+                      meshes.layout == mesh_selection_.layout ? meshes.layout.get() : nullptr);
     mesh_window_.reset();
     interactive_world_ = interactive;
     if (patch_source) {
@@ -902,10 +943,11 @@ SceneUploadStats Renderer::stage_world(scene::RenderWorldSnapshot world, FrameOp
     return stats;
 }
 
-SceneUploadStats Renderer::publish_world(scene::RenderWorldSnapshot world, bool const ray_queries, bool defer_rays, bool stream_materials) {
+SceneUploadStats Renderer::publish_world(scene::RenderWorldSnapshot world, bool const ray_queries, bool defer_rays, bool stream_materials,
+                                         GeometryRowLayout const* stable_layout) {
     TAJS_PROFILE_SCOPE_CATEGORY("Renderer.PublishWorld", diagnostics::Category::Scene);
     bool const was_pending = scene_.ray_build_pending();
-    auto const publication = scene_.publish(std::move(world), ray_queries, shadows_, defer_rays, stream_materials);
+    auto const publication = scene_.publish(std::move(world), ray_queries, shadows_, defer_rays, stream_materials, stable_layout);
     if (was_pending != scene_.ray_build_pending()) {
         history_.scene_changed(true);
         fsr_.invalidate(true);
@@ -1034,6 +1076,9 @@ void Renderer::prepare(Camera const& camera, FrameOptions const& requested) {
         }
         mesh_transfers_pending_ = !meshes.uploads.empty();
         terrain_lod_status_ = selection.status;
+        // An unchanged selection or accepted page patch preserves all slots.
+        if (!meshes.layout && !meshes.choices.empty())
+            meshes.layout = mesh_selection_.layout;
         meshes.feedback = scene_.watch_pages(meshes.watch);
         meshes.status.paging.watched_pages = meshes.feedback ? meshes.feedback->pages : 0;
         meshes.status.paging.feedback_refresh = refresh;

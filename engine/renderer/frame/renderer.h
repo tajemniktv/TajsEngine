@@ -147,6 +147,7 @@ public:
     FramePlan const& frame_plan() const { return last_plan_; }
     LightingDrawCounts const& lighting_draws() const { return lighting_draws_; }
     TerrainLodStatus const& terrain_lods() const { return terrain_lod_status_; }
+    GeometryRowLayout const* geometry_rows() const { return mesh_selection_.layout.get(); }
     MeshLodStatus const& mesh_lods() const { return mesh_selection_.status; }
     [[nodiscard]] std::span<MeshPageUploadRange const> mesh_page_uploads() const { return mesh_selection_.uploads; }
     MeshDisplacementStatus const& mesh_displacement() const { return displacement_status_; }
@@ -169,7 +170,8 @@ private:
     SceneUploadStats stage_world(scene::RenderWorldSnapshot world, FrameOptions const& request, FramePublication publication,
                                  bool interactive);
     SceneUploadStats accept_publication(ScenePublication const& publication);
-    SceneUploadStats publish_world(scene::RenderWorldSnapshot world, bool ray_queries, bool defer_rays, bool stream_materials);
+    SceneUploadStats publish_world(scene::RenderWorldSnapshot world, bool ray_queries, bool defer_rays, bool stream_materials,
+                                   GeometryRowLayout const* stable_layout = nullptr);
     void bind_view(ID3D12GraphicsCommandList& list, D3D12_GPU_VIRTUAL_ADDRESS constants, bool ray_diagnostics = false) const;
     void draw_camera_depth(ID3D12GraphicsCommandList& list, FramePlan const& plan, bool recovery = false);
     void draw_surfaces(ID3D12GraphicsCommandList& list, FramePlan const& plan, DirectX::XMMATRIX const& centered_inverse_projection);

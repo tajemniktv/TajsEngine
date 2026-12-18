@@ -1118,6 +1118,11 @@ owner, primitive and source page) and its source mesh, including sections
 that draw unchanged. Publication validates the entire selection before
 expanding any section. Terrain owns its selected level within the source
 chunk. Physical page and caster rows never replace that source identity.
+The renderer retains an ordered list of physical slots per source, including
+the pinned caster and every camera page. A compatible animation layout
+reuses this permutation and refreshes the mapped dynamic slots. Changes to
+the cut, grouping eligibility, terrain levels or source layout revalidate the
+mapping. One-to-one camera patches preserve it.
 
 An optional **Detail page budget** selects [indexed pages](../engine/renderer/geometry/mesh_pages.cpp)
 for eligible sections of at least 1,024 triangles. Each group has a pinned

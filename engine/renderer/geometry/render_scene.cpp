@@ -1310,7 +1310,7 @@ std::optional<ScenePublication> RenderScene::replace_pages(std::span<MeshChoice 
 }
 
 ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray_queries, ShadowSystem& shadows, bool defer_rays,
-                                      bool stream_materials) {
+                                      bool stream_materials, GeometryRowLayout const* stable_layout) {
     resources_.prune();
     auto                                         particle_status = stage_particles(graphics_, world, ray_queries);
     std::shared_ptr<ParticleInstances const>     generated;
@@ -1359,7 +1359,16 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
                                   sections.size() == instances_.size() && streaming == material_textures_.current().streaming;
     bool                  stable_rows = reuse;
     std::vector<unsigned> refreshed;
-    if (stable_rows) {
+    if (stable_rows && stable_layout) {
+        // The source layout guarantees unchanged static sections. The
+        // renderer has also verified the cut, roles and grouping policy.
+        refreshed = stable_layout->dynamic_rows;
+        for (auto i : refreshed) {
+            auto const& row = sections[i];
+            MaterialTextures::validate_bindings(std::span(&row, 1));
+            reuse &= MaterialTextures::same_bindings(row.material, instances_[i].material);
+        }
+    } else if (stable_rows) {
         for (unsigned i = 0; i < sections.size(); ++i) {
             auto const& row = sections[i];
             auto const& old = instances_[i];
@@ -1407,37 +1416,44 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     auto&      local_shadows = shadows.local_maps();
     bool const local_views_changed =
         !std::ranges::equal(std::as_bytes(std::span(local_shadow_views)), std::as_bytes(local_shadows.matrices()));
-    auto const                        light_bytes = std::as_bytes(std::span(lights));
-    auto const                        current_light_bytes = std::as_bytes(std::span(lights_));
-    bool const                        lights_changed = local_views_changed || !std::ranges::equal(light_bytes, current_light_bytes);
-    auto const                        light_tree = lights_changed ? build_light_tree(lights) : std::vector<LightTreeNode>{};
-    SceneUploadStats                  stats;
-    decltype(meshes_)                 new_meshes;
+    auto const       light_bytes = std::as_bytes(std::span(lights));
+    auto const       current_light_bytes = std::as_bytes(std::span(lights_));
+    bool const       lights_changed = local_views_changed || !std::ranges::equal(light_bytes, current_light_bytes);
+    auto const       light_tree = lights_changed ? build_light_tree(lights) : std::vector<LightTreeNode>{};
+    SceneUploadStats stats;
+    // Stable slots retain the actual resident resources. A changed mesh
+    // on any dynamic row requires staging a new table before publication.
+    bool const retain_meshes =
+        stable_rows && stable_layout && std::ranges::all_of(refreshed, [&](unsigned i) { return sections[i].mesh == instances_[i].mesh; });
+    MeshMap                           staged_meshes;
+    auto&                             new_meshes = retain_meshes ? meshes_ : staged_meshes;
     std::vector<SceneInstance const*> new_mesh_sources;
-    for (auto const& instance : sections) {
-        auto const* source = instance.mesh.get();
-        if (source == nullptr || source->vertices.empty() || source->indices.empty()) {
-            throw std::invalid_argument("An evaluated mesh section requires indexed geometry.");
+    if (!retain_meshes) {
+        for (auto const& instance : sections) {
+            auto const* source = instance.mesh.get();
+            if (source == nullptr || source->vertices.empty() || source->indices.empty()) {
+                throw std::invalid_argument("An evaluated mesh section requires indexed geometry.");
+            }
+            if (new_meshes.contains(source)) {
+                continue;
+            }
+            if (auto shared = resources_.find_mesh(*source)) {
+                static_cast<void>(new_meshes.emplace(source, std::move(shared)));
+                continue;
+            }
+            auto const primitive_size = assets::vertices_per_primitive(source->topology);
+            if (primitive_size == 0 || source->indices.size() % primitive_size != 0U ||
+                std::ranges::any_of(source->indices, [&](auto index) { return index >= source->vertices.size(); })) {
+                throw std::invalid_argument("An evaluated mesh section has invalid topology or primitive indices.");
+            }
+            static_cast<void>(new_meshes.try_emplace(source));
+            new_mesh_sources.push_back(&instance);
         }
-        if (new_meshes.contains(source)) {
-            continue;
-        }
-        if (auto shared = resources_.find_mesh(*source)) {
-            static_cast<void>(new_meshes.emplace(source, std::move(shared)));
-            continue;
-        }
-        auto const primitive_size = assets::vertices_per_primitive(source->topology);
-        if (primitive_size == 0 || source->indices.size() % primitive_size != 0U ||
-            std::ranges::any_of(source->indices, [&](auto index) { return index >= source->vertices.size(); })) {
-            throw std::invalid_argument("An evaluated mesh section has invalid topology or primitive indices.");
-        }
-        static_cast<void>(new_meshes.try_emplace(source));
-        new_mesh_sources.push_back(&instance);
+        upload_meshes(new_mesh_sources, new_meshes);
     }
-    upload_meshes(new_mesh_sources, new_meshes);
     // Replacing a resource for the same source can change its suballocation
     // without changing the authored geometry or invalidating temporal data.
-    bool const bindings_changed = new_meshes != meshes_;
+    bool const bindings_changed = !retain_meshes && new_meshes != meshes_;
     // The layout check above includes page, role and mesh substitutions.
     // All remaining comparisons can skip immutable source rows.
     auto const rows_equal = [&](auto const& before, auto const& after, auto same) {
@@ -1926,7 +1942,8 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     unsupported_reflection_lobes_ = unsupported_reflection_lobes;
     if (!reuse)
         material_textures_.publish(std::move(*pending_textures));
-    meshes_ = std::move(new_meshes);
+    if (!retain_meshes)
+        meshes_ = std::move(staged_meshes);
     visibility_bytes_ = {};
     if (lights_changed) {
         auto const unshadowed_directionals = std::ranges::count_if(std::span(lights).subspan(1), [](AnalyticLight const& light) {

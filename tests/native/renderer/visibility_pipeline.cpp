@@ -1544,16 +1544,25 @@ TEST(RendererVisibilityPipelineGpu, SparseAnimationMatchesFullMaterialPublicatio
     view.resize(256, 256);
     control.resize(256, 256);
     auto world = scene::geometry_fixture("geo-grid", 256);
+    // The second mesh bin moves source 17 to the final physical slot.
+    world.sections[17].mesh = std::make_shared<assets::MeshAsset>(*world.sections[17].mesh);
     world.animation_layout = std::make_shared<scene::AnimationLayout const>(scene::AnimationLayout{{17, 18, 238}});
     auto frame = geometry_fixture_options(Output::Roughness);
     frame.gpu_geometry = frame.mesh_cluster_culling = frame.gpu_frustum_culling = true;
+    frame.mesh_page_budget_kib = 32768;
     for (auto i : world.animation_layout->dynamic_sections) {
         world.sections[i].material.specular_glossiness = true;
         world.sections[i].material.glossiness = .25F;
     }
     view.set_interactive_world(world, frame);
     view.draw(world.camera, frame);
-    auto const initial = view.capture_linear(frame.output);
+    auto const  initial = view.capture_linear(frame.output);
+    auto const* layout = view.geometry_rows();
+    ASSERT_NE(layout, nullptr);
+    ASSERT_TRUE(layout->grouped);
+    ASSERT_EQ(layout->rows(17).size(), 1U);
+    EXPECT_EQ(layout->rows(17).front(), 255U);
+    EXPECT_EQ(layout->dynamic_rows, (std::vector<unsigned>{17U, 237U, 255U}));
     for (unsigned pose = 0; pose < 4; ++pose) {
         for (auto i : world.animation_layout->dynamic_sections) {
             auto& row = world.sections[i];
@@ -1562,6 +1571,7 @@ TEST(RendererVisibilityPipelineGpu, SparseAnimationMatchesFullMaterialPublicatio
             row.material.glossiness = pose % 2 ? .75F : .25F;
         }
         auto const stats = view.set_interactive_world(world, frame);
+        EXPECT_EQ(view.geometry_rows(), layout);
         EXPECT_EQ(stats.instance_bytes, pose ? 3U * sizeof(InstanceData) : 0U);
         EXPECT_EQ(stats.mesh_uploads, 0U);
         EXPECT_EQ(stats.texture_uploads, 0U);
@@ -1581,6 +1591,19 @@ TEST(RendererVisibilityPipelineGpu, SparseAnimationMatchesFullMaterialPublicatio
             EXPECT_NEAR(actual.pixels[4 * (it - ids.pixels.begin())], pose % 2 ? .25F : .75F, .001F);
         }
     }
+    // Collapse the second bin. A previous permutation would update the wrong
+    // material slots even though the number of placements is unchanged.
+    world.sections[17].mesh = world.sections[0].mesh;
+    view.set_interactive_world(world, frame);
+    view.draw(world.camera, frame);
+    ASSERT_NE(view.geometry_rows(), nullptr);
+    EXPECT_EQ(view.geometry_rows()->rows(17).front(), 17U);
+    EXPECT_EQ(view.geometry_rows()->dynamic_rows, (std::vector<unsigned>{17U, 18U, 238U}));
+    world.animation_layout.reset();
+    control.set_capture_world(world, {&frame, 1});
+    control.draw(world.camera, frame);
+    EXPECT_EQ(view.capture_source_hits(), control.capture_source_hits());
+    EXPECT_EQ(view.capture_linear(frame.output).pixels, control.capture_linear(frame.output).pixels);
 }
 
 TEST(RendererVisibilityPipelineGpu, PagedMaterialAndTopologyEdits) {
@@ -1616,6 +1639,14 @@ TEST(RendererVisibilityPipelineGpu, PagedMaterialAndTopologyEdits) {
     publish();
     auto const original = view.capture_source_hits();
     ASSERT_EQ(original.size(), 512U * 128U);
+    auto const* layout = view.geometry_rows();
+    ASSERT_NE(layout, nullptr);
+    for (unsigned source : {0U, 1U}) {
+        auto slots = layout->rows(source);
+        ASSERT_EQ(slots.size(), 8U);
+        for (unsigned page = 0; page < slots.size(); ++page)
+            EXPECT_EQ(slots[page], 2U * page + source);
+    }
     auto check = [&](unsigned channel, bool cube) {
         auto const hits = view.capture_source_hits();
         auto const colors = view.capture_linear(Output::BaseColor);
