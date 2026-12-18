@@ -1131,6 +1131,14 @@ dynamic slots. Replacing the selection drops this buffer. A committed, unique
 surface history keeps the last drawn transforms until frame completion.
 Skipped publications and ambiguous identities use full history recovery.
 
+Animated scenes keep CPU-authored culling bounds in GPU-local storage.
+When a rigid edit preserves an unclustered instance range, the renderer
+recomputes the enclosing block and its spatial masks from the new pose.
+It submits the changed leaves and their parent ranges with the instance
+upload on the graphics queue, after prior readers. Draw commands and
+unaffected blocks remain resident. Structural or clustered edits that
+cannot preserve those addresses rebuild the culling publication.
+
 An optional **Detail page budget** selects [indexed pages](../engine/renderer/geometry/mesh_pages.cpp)
 for eligible sections of at least 1,024 triangles. Each group has a pinned
 coarse level and can refine through intermediate levels with locked seams.

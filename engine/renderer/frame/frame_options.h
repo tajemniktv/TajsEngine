@@ -346,6 +346,7 @@ struct SceneUploadStats {
     unsigned    mesh_uploads = 0;
     unsigned    texture_uploads = 0;
     std::size_t instance_bytes = 0;
+    std::size_t culling_patch_bytes = 0;
     bool        ray_tlas_rebuilt = false;
     bool        ray_blas_uploaded = false;
     bool        ray_tlas_refitted = false;

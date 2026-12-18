@@ -2,6 +2,7 @@
 #include "engine/renderer/visibility/frustum_culling.h"
 #include "tests/support/frame_measurement.h"
 #include "tests/support/graphics.h"
+#include "tests/support/gpu_gate.h"
 #include "tests/support/render_fixture.h"
 #include "tests/support/lighting_route.h"
 #include "engine/graphics/diagnostics/options.h"
@@ -1535,6 +1536,108 @@ TEST(RendererVisibilityPipelineGpu, PageResidencyPreviewMatchesPublishedBacking)
             }
         }
     }
+}
+
+TEST(RendererVisibilityPipelineGpu, IncrementalAnimatedBounds) {
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    Renderer         view(device, test::shader_assets()), fresh(device, test::shader_assets());
+    view.resize(256, 256);
+    fresh.resize(256, 256);
+    constexpr unsigned block = IndirectDrawLayout::instance_block_rows;
+    constexpr unsigned mover = block + 127;
+    auto               world = scene::geometry_fixture("geo-grid", 8192);
+    world.animation_layout = std::make_shared<scene::AnimationLayout const>(scene::AnimationLayout{{mover}});
+    auto place = [&](unsigned i, float x) {
+        auto& row = world.sections[i];
+        test::set_translation(row, {x, 0, -.5F});
+        row.bounds = test::bounds(row);
+    };
+    // Initially reject the whole second block. Bringing just its last lane
+    // of chunk one into view requires both the parent and its spatial split.
+    for (unsigned i = block; i < 2 * block; ++i)
+        place(i, 8.F);
+    world.bounds.min.x = -9.F;
+    world.bounds.max.x = 9.F;
+    world.bounds.min.z = -1.F;
+    auto frame = geometry_fixture_options(Output::SurfaceId);
+    frame.gpu_geometry = frame.mesh_cluster_culling = frame.gpu_frustum_culling = true;
+    frame.mesh_page_budget_kib = 32768;
+    view.set_interactive_world(world, frame);
+    view.draw(world.camera, frame);
+    ASSERT_TRUE(view.frame_plan().effective.gpu_geometry);
+    ASSERT_EQ(view.capture_culling_decisions().counts().final_visible, world.sections.size() - block);
+    for (float x : {0.F, -8.F, .25F, 8.F, 0.F}) {
+        SCOPED_TRACE(x);
+        place(mover, x);
+        device.wait_idle();
+        SceneUploadStats stats;
+        test::run_with_gpu_held(device, [&] {
+            view.draw(world.camera, frame, FrameExecution::Queued);
+            auto const prior = device.last_submission();
+            stats = view.set_interactive_world(world, frame);
+            EXPECT_FALSE(device.submission_complete(prior));
+        });
+        EXPECT_TRUE(view.mesh_lods().pose_reused);
+        EXPECT_EQ(stats.culling_patch_bytes, (2U + 2U * (block / 64U)) * sizeof(CullingBounds));
+        EXPECT_EQ(stats.mesh_uploads, 0U);
+        view.draw(world.camera, frame);
+        auto control = world;
+        control.animation_layout.reset();
+        fresh.set_capture_world(std::move(control), {&frame, 1});
+        fresh.draw(world.camera, frame);
+        bool const inside = std::abs(x) < 1.F;
+        auto const actual = view.capture_culling_decisions();
+        auto const expected = fresh.capture_culling_decisions();
+        ASSERT_EQ(actual.rows.size(), world.sections.size());
+        ASSERT_EQ(actual.rows.size(), expected.rows.size());
+        for (unsigned i = 0; i < actual.rows.size(); ++i) {
+            ASSERT_EQ(actual.rows[i].source_row, i);
+            ASSERT_EQ(actual.rows[i].submitted, expected.rows[i].submitted) << i;
+            ASSERT_EQ(actual.rows[i].submitted, i < block || i >= 2 * block || (inside && i == mover)) << i;
+        }
+        auto const hits = view.capture_source_hits();
+        EXPECT_EQ(hits, fresh.capture_source_hits());
+        EXPECT_EQ(std::ranges::any_of(hits, [&](auto const& hit) { return hit.entity == world.sections[mover].id; }), inside);
+    }
+    device.wait_idle();
+}
+
+TEST(RendererVisibilityPipelineGpu, OneMoverAmongHundredThousand) {
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    Renderer         view(device, test::shader_assets());
+    view.resize(256, 256);
+    constexpr unsigned count = 100001;
+    constexpr unsigned mover = 32768;
+    auto               world = scene::geometry_fixture("geo-grid", count);
+    world.animation_layout = std::make_shared<scene::AnimationLayout const>(scene::AnimationLayout{{mover}});
+    world.bounds.max.x = 9.F;
+    auto frame = geometry_fixture_options(Output::SurfaceId);
+    frame.gpu_geometry = frame.mesh_cluster_culling = frame.gpu_frustum_culling = true;
+    frame.mesh_page_budget_kib = 32768;
+    view.set_interactive_world(world, frame);
+    view.draw(world.camera, frame);
+    ASSERT_EQ(view.capture_culling_decisions().counts().final_visible, count);
+    auto       allocations = [&] { return device.gpu_memory_snapshot().subsystem(graphics::MemorySubsystem::Visibility).allocation_count; };
+    auto const initial = allocations();
+    for (float x : {8.F, 0.F, 8.F}) {
+        auto& row = world.sections[mover];
+        test::set_translation(row, {x, 0, 0});
+        row.bounds = test::bounds(row);
+        auto const stats = view.set_interactive_world(world, frame);
+        ASSERT_TRUE(view.mesh_lods().pose_reused);
+        EXPECT_EQ(stats.culling_patch_bytes, (2U + 2U * (IndirectDrawLayout::instance_block_rows / 64U)) * sizeof(CullingBounds));
+        EXPECT_EQ(stats.instance_bytes, sizeof(InstanceData));
+        EXPECT_EQ(stats.mesh_uploads, 0U);
+        EXPECT_EQ(allocations(), initial);
+        view.draw(world.camera, frame);
+        auto const decisions = view.capture_culling_decisions();
+        ASSERT_EQ(decisions.rows.size(), count);
+        EXPECT_EQ(decisions.rows[mover].submitted, x == 0.F);
+        EXPECT_EQ(decisions.counts().final_visible, count - unsigned(x != 0.F));
+    }
+    device.wait_idle();
 }
 
 TEST(RendererVisibilityPipelineGpu, SparseAnimationMatchesFullMaterialPublication) {

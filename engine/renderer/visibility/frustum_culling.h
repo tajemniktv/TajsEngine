@@ -12,6 +12,7 @@
 #include <array>
 #include <atomic>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <span>
@@ -70,6 +71,7 @@ public:
         Buffer             bounds, commands, blocks, draw_arguments;
         IndirectDrawLayout layout;
         bool               resized = false;
+        bool               persistent = false;
     };
 
     FrustumCulling(graphics::Device& device, std::filesystem::path const& assets);
@@ -86,7 +88,23 @@ public:
     void update_thresholds(std::span<ThresholdUpdate const> updates);
 
     Publication prepare(std::span<CullingBounds const> bounds, std::span<CullingBatch> batches, std::vector<CullingCommand> commands,
-                        std::size_t source_count, ID3D12Resource* generated_bounds = nullptr);
+                        std::size_t source_count, ID3D12Resource* generated_bounds = nullptr, bool persistent = false);
+
+    struct UpdateRange {
+        std::size_t first, count;
+    };
+    struct BoundsPatch {
+        ID3D12Resource*            target;
+        std::vector<CullingBounds> data;
+        std::vector<UpdateRange>   ranges;
+    };
+    [[nodiscard]] std::optional<BoundsPatch> prepare_patch(std::span<CullingBatch const> batches, std::span<unsigned const> dirty,
+                                                           std::function<CullingBounds(unsigned)> const& read) const;
+    void invalidate_decisions() {
+        prediction_.reset();
+        shadow_count_ = 0;
+        recorded_ = false;
+    }
     [[nodiscard]] std::array<ID3D12Resource*, 4> retired_resources(Publication const& publication) const;
     void publish(Publication publication);
 
@@ -131,6 +149,7 @@ private:
     unsigned                                       shadow_count_ = 0;
     Microsoft::WRL::ComPtr<ID3D12RootSignature>    root_;
     Microsoft::WRL::ComPtr<ID3D12CommandSignature> signature_, recorded_identity_;
+    bool                                           persistent_ = false;
     Buffer                                         bounds_, commands_, blocks_;
     Buffer                                         draw_arguments_, shadow_arguments_;
     std::shared_ptr<Buffer>                        prediction_;

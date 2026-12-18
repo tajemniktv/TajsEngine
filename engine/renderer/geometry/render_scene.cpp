@@ -1050,11 +1050,12 @@ void RenderScene::invalidate_visibility(bool retain) {
 
 namespace {
 FrustumCulling::Publication prepare_draw_ranges(FrustumCulling& culling, std::span<SceneInstance const> sections, ID3D12Resource* generated,
-                                                std::vector<CullingBatch>& batches, std::vector<CullingBatch>& shadow_batches) {
+                                                std::vector<CullingBatch>& batches, std::vector<CullingBatch>& shadow_batches,
+                                                bool animated) {
     std::vector<CullingBounds>  culling_bounds;
     std::vector<CullingCommand> commands;
     visibility_commands(sections, batches, culling_bounds, commands);
-    auto publication = culling.prepare(culling_bounds, batches, std::move(commands), sections.size(), generated);
+    auto publication = culling.prepare(culling_bounds, batches, std::move(commands), sections.size(), generated, animated);
     // Direct and shadow fallbacks use only terminal groups.
     // Residency may make a coarse group terminal.
     // Shadow batches must inherit the same exact range.
@@ -1070,7 +1071,7 @@ FrustumCulling::Publication prepare_draw_ranges(FrustumCulling& culling, std::sp
 
 FrustumCulling::Publication RenderScene::prepare_batches(std::span<SceneInstance const> sections, MeshMap const& meshes,
                                                          ID3D12Resource* generated, std::vector<CullingBatch>& batches,
-                                                         std::vector<CullingBatch>& shadow_batches) {
+                                                         std::vector<CullingBatch>& shadow_batches, bool animated) {
     std::size_t first = 0U;
     while (first < sections.size()) {
         std::size_t end = first + 1U;
@@ -1087,7 +1088,7 @@ FrustumCulling::Publication RenderScene::prepare_batches(std::span<SceneInstance
                            .pool = mesh->pooled && !view_layer(instance) ? mesh->vertex_view.BufferLocation : 0U});
         first = end;
     }
-    return prepare_draw_ranges(culling_, sections, generated, batches, shadow_batches);
+    return prepare_draw_ranges(culling_, sections, generated, batches, shadow_batches, animated);
 }
 
 std::optional<ScenePublication> RenderScene::replace_pages(std::span<MeshChoice const> previous, std::span<MeshChoice const> current,
@@ -1264,7 +1265,7 @@ std::optional<ScenePublication> RenderScene::replace_pages(std::span<MeshChoice 
             }
             batches.push_back(batch);
         }
-        prepared = prepare_draw_ranges(culling_, instances_, nullptr, batches, shadows);
+        prepared = prepare_draw_ranges(culling_, instances_, nullptr, batches, shadows, animation_layout_ != nullptr);
         auto const buffers = culling_.retired_resources(*prepared);
         retiring.insert(retiring.end(), buffers.begin(), buffers.end());
         if (visibility_geometry_)
@@ -1543,8 +1544,16 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     bool const selection_changed = !rows_equal(instances_, sections, [](auto const& a, auto const& b) {
         return a.mesh_clusters == b.mesh_clusters && position_coverage(a) == position_coverage(b);
     });
-    bool const batches_changed =
-        roles_changed || geometry_changed || layer_flags_changed || caster_flags_changed || bindings_changed || selection_changed;
+    bool const layout_changed = roles_changed || layer_flags_changed || caster_flags_changed || bindings_changed || selection_changed;
+    std::optional<FrustumCulling::BoundsPatch> bounds_patch;
+    if (geometry_changed && !layout_changed && retain_meshes &&
+        std::ranges::none_of(refreshed, [&](unsigned i) { return sections[i].mesh_clusters != nullptr; })) {
+        bounds_patch = culling_.prepare_patch(batches_, refreshed, [&](unsigned i) {
+            auto const& row = sections[i];
+            return CullingBounds{row.bounds.min, row.bounds.max, projection_flags(row)};
+        });
+    }
+    bool const                 batches_changed = layout_changed || (geometry_changed && !bounds_patch);
     std::vector<CullingBatch>  batches, shadow_batches;
     std::vector<unsigned>      view_layers;
     bool                       refractive_layers = false;
@@ -1657,10 +1666,7 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
         placements = ray_placements(sections, new_meshes, stats);
     }
 
-    struct InstanceUpdate {
-        std::size_t first;
-        std::size_t count;
-    };
+    using InstanceUpdate = FrustumCulling::UpdateRange;
     std::vector<InstanceUpdate> updates;
     std::vector<InstanceData>   dirty_data;
     if (!replace_instances && !generated) {
@@ -1749,7 +1755,8 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     std::optional<FrustumCulling::Publication> culling_publication;
 
     if (batches_changed) {
-        culling_publication = prepare_batches(sections, new_meshes, generated ? generated->bounds.Get() : nullptr, batches, shadow_batches);
+        culling_publication = prepare_batches(sections, new_meshes, generated ? generated->bounds.Get() : nullptr, batches, shadow_batches,
+                                              world.animation_layout != nullptr);
         // Include all aliases of a page payload. A non-page alias must
         // reject replacement before removing the shared mesh resource.
         if (!next_ranges.empty()) {
@@ -1860,14 +1867,17 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
         invalidate_visibility(std::ranges::any_of(sections, [](auto const& row) { return row.mesh_page != 0; }));
     }
 
-    if (!updates.empty() || !material_updates.empty()) {
-        auto const            total_bytes = instance_bytes.size() + material_bytes.size();
+    if (!updates.empty() || !material_updates.empty() || bounds_patch) {
+        stats.culling_patch_bytes = bounds_patch ? bounds_patch->data.size() * sizeof(CullingBounds) : 0;
+        auto const            total_bytes = instance_bytes.size() + material_bytes.size() + stats.culling_patch_bytes;
         auto                  dirty_upload = graphics_.stage_upload(total_bytes);
         constexpr D3D12_RANGE no_read{.Begin = 0U, .End = 0U};
         void*                 mapped = nullptr;
         graphics::check(dirty_upload->Map(0U, &no_read, &mapped), "Map instance upload arena");
         auto destination = std::ranges::copy(instance_bytes, static_cast<std::byte*>(mapped)).out;
-        static_cast<void>(std::ranges::copy(material_bytes, destination));
+        destination = std::ranges::copy(material_bytes, destination).out;
+        if (bounds_patch)
+            std::ranges::copy(std::as_bytes(std::span(bounds_patch->data)), destination);
         D3D12_RANGE const written{.Begin = 0U, .End = total_bytes};
         dirty_upload->Unmap(0U, &written);
         std::vector<ID3D12Resource*> references{dirty_upload.Get()};
@@ -1875,6 +1885,8 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
             references.push_back(instance_buffer_.Get());
         if (!material_updates.empty())
             references.push_back(advanced_material_buffer_.Get());
+        if (bounds_patch)
+            references.push_back(bounds_patch->target);
         graphics_.retain_upload_targets(references);
         auto&       list = graphics_.begin();
         std::size_t source_offset = 0U;
@@ -1892,7 +1904,11 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
         patch(instance_buffer_.Get(), D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, updates,
               sizeof(InstanceData));
         patch(advanced_material_buffer_.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, material_updates, sizeof(GpuAdvancedMaterial));
+        if (bounds_patch)
+            patch(bounds_patch->target, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, bounds_patch->ranges, sizeof(CullingBounds));
         graphics_.submit(false);
+        if (bounds_patch)
+            culling_.invalidate_decisions();
     }
     if (replace_instances) {
         instance_buffer_ = generated                ? generated->instances

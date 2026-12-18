@@ -10,6 +10,8 @@
 #include "engine/renderer/geometry/render_resources.h"
 #include "engine/renderer/visibility/depth_pyramid.h"
 
+#include "engine/graphics/memory/static_upload.h"
+
 #include <algorithm>
 #include <format>
 #include <array>
@@ -194,7 +196,7 @@ void FrustumCulling::update_thresholds(std::span<ThresholdUpdate const> updates)
 
 FrustumCulling::Publication FrustumCulling::prepare(std::span<CullingBounds const> bounds, std::span<CullingBatch> batches,
                                                     std::vector<CullingCommand> commands, std::size_t source_count,
-                                                    ID3D12Resource* generated_bounds) {
+                                                    ID3D12Resource* generated_bounds, bool persistent) {
     if (auto it = std::ranges::find_if_not(bounds, valid_bounds); it != bounds.end())
         throw std::invalid_argument(std::format(
             "Culling bounds must be finite and ordered. Row {} / {}, generated {}, min {} {} {}, max {} {} {}", it - bounds.begin(),
@@ -210,17 +212,24 @@ FrustumCulling::Publication FrustumCulling::prepare(std::span<CullingBounds cons
                 throw std::invalid_argument("Generated culling bounds must cover the exact command rows.");
             next.bounds = generated_bounds;
         } else {
+            std::vector<CullingBounds> grouped;
             if (std::ranges::any_of(next.layout.blocks, [](auto const& block) { return block.row_count >= 128; })) {
-                std::vector<CullingBounds> grouped;
                 // Two children per 64 placements, plus one partial chunk
                 // per eligible block (at least 256 original rows each).
                 grouped.reserve(bounds.size() + next.layout.regular_blocks + 2 * (bounds.size() / 64 + bounds.size() / 256));
                 grouped.assign(bounds.begin(), bounds.end());
                 next.layout.append_parents(grouped);
-                next.bounds = device_.upload(std::as_bytes(std::span(grouped)));
-            } else {
-                next.bounds = device_.upload(std::as_bytes(bounds));
+                bounds = grouped;
             }
+            next.persistent = persistent;
+            if (persistent) {
+                graphics::StaticBufferUpload upload{.bytes = std::as_bytes(bounds),
+                                                    .final_state = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+                                                    .name = L"Animated culling bounds",
+                                                    .subsystem = graphics::MemorySubsystem::Visibility};
+                next.bounds = graphics::upload_static_buffers(device_, std::span(&upload, 1)).front();
+            } else
+                next.bounds = device_.upload(std::as_bytes(bounds));
         }
         next.blocks = next.layout.blocks == layout_.blocks ? blocks_ : device_.upload(std::as_bytes(std::span(next.layout.blocks)));
         next.commands =
@@ -237,7 +246,62 @@ std::array<ID3D12Resource*, 4U> FrustumCulling::retired_resources(Publication co
             replaced(draw_arguments_, publication.draw_arguments)};
 }
 
+std::optional<FrustumCulling::BoundsPatch> FrustumCulling::prepare_patch(std::span<CullingBatch const>                 batches,
+                                                                         std::span<unsigned const>                     dirty,
+                                                                         std::function<CullingBounds(unsigned)> const& read) const {
+    if (!persistent_ || dirty.empty())
+        return std::nullopt;
+    BoundsPatch           patch{bounds_.Get(), {}, {}};
+    std::vector<unsigned> affected;
+    for (auto row : dirty) {
+        auto end = std::ranges::upper_bound(batches, row, {}, &CullingBatch::first);
+        if (end == batches.begin())
+            return std::nullopt;
+        auto const& batch = *std::prev(end);
+        if (batch.command_count != 1 || batch.submission_span != 1 || row - batch.first >= batch.count)
+            return std::nullopt;
+        unsigned const offset = row - batch.first;
+        unsigned const index = batch.first_block + offset / IndirectDrawLayout::instance_block_rows;
+        auto const&    block = layout_.blocks.at(index);
+        if (block.command_count != 1 || offset < block.first_row || offset - block.first_row >= block.row_count)
+            return std::nullopt;
+        auto const leaf = layout_.commands[batch.first_command].first + offset;
+        auto const box = read(row);
+        if (!valid_bounds(box))
+            throw std::invalid_argument("Animated culling bounds must be finite and ordered.");
+        if (!patch.ranges.empty() && patch.ranges.back().first + patch.ranges.back().count == leaf)
+            ++patch.ranges.back().count;
+        else
+            patch.ranges.push_back({leaf, 1});
+        patch.data.push_back(box);
+        if (block.parent_bounds != ~0U && (affected.empty() || affected.back() != index))
+            affected.push_back(index);
+    }
+    // Reuse the publication builder on only the affected blocks. A spatial
+    // split can change every membership bit when a single placement moves.
+    IndirectDrawLayout local;
+    local.regular_blocks = 1;
+    std::vector<CullingBounds> boxes;
+    for (auto index : affected) {
+        auto const& block = layout_.blocks[index];
+        auto        command = layout_.commands[block.first_command];
+        auto const  first = command.source_first + block.first_row;
+        command.first = 0;
+        command.count = block.row_count;
+        local.commands.assign(1, command);
+        local.blocks.assign(1, CullingBlock{0, 1, 0, block.row_count, 0});
+        boxes.clear();
+        for (unsigned i = 0; i < block.row_count; ++i)
+            boxes.push_back(read(first + i));
+        local.append_parents(boxes);
+        patch.ranges.push_back({block.parent_bounds, boxes.size() - block.row_count});
+        patch.data.insert(patch.data.end(), boxes.begin() + block.row_count, boxes.end());
+    }
+    return patch;
+}
+
 void FrustumCulling::publish(Publication publication) {
+    persistent_ = publication.persistent;
     bounds_ = std::move(publication.bounds);
     commands_ = std::move(publication.commands);
     blocks_ = std::move(publication.blocks);
