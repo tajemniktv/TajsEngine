@@ -65,7 +65,15 @@ std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>> upload_static_buffers(Device
     std::vector<ID3D12Resource*> keep_alive;
     keep_alive.reserve(requests.size() * 2U + 1U);
     for (auto const& request : requests) {
-        auto const capacity = request.predecessor ? request.predecessor->GetDesc().Width : lengths[buffers.size()];
+        auto capacity = request.predecessor ? request.predecessor->GetDesc().Width : lengths[buffers.size()];
+        if (request.reserve_tail) {
+            if (request.predecessor || request.destination)
+                throw std::invalid_argument("Only fresh static uploads can reserve a tail.");
+            constexpr auto block = D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT;
+            if (capacity > std::numeric_limits<UINT64>::max() - (block - 1))
+                throw std::length_error("Static table capacity overflow.");
+            capacity = (capacity + block - 1) / block * block;
+        }
         if (request.predecessor) {
             keep_alive.push_back(request.predecessor);
         }
@@ -104,7 +112,7 @@ std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>> upload_static_buffers(Device
     // destinations may depend on prior direct work or sparse mappings.
     if (bytes >= 64U * 1024U && !device.is_recording() &&
         std::ranges::none_of(requests, [](auto const& request) { return request.destination || request.predecessor; }) &&
-        device.copy_queue().try_upload(device, fill, buffers, bytes))
+        device.copy_queue().try_upload(device, fill, buffers, lengths, bytes))
         return buffers;
     auto const staging = device.stage_upload(bytes);
     fill(*staging.Get());

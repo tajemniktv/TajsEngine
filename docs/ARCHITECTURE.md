@@ -1238,6 +1238,13 @@ and TajsGI consumers should reuse the stream mapping and publish their
 own demand and change footprints. A physical descriptor slot is never a
 geometry identity or a cache key.
 
+Instance and advanced material tables expose only live rows. Fresh buffers
+reserve the unused tail of the final 64 KiB allocation block. Appending,
+shrinking and regrowing within capacity updates changed rows and view lengths.
+Shrinking below half the allocated block count releases excess capacity.
+Structural changes can still reconstruct CPU row maps, draw batches and
+culling tables. Generated particle tables use their own allocation policy.
+
 An animation layout identifies a fixed static subsequence. Queued editor
 poses share that baseline and own their dynamic rows. A new view or a
 change in eligibility can reconstruct the complete request. Fully resident
@@ -1320,6 +1327,10 @@ would rebuild the entire placement table a second time.
 At admission, visible placements exceeding the pixel target take priority
 over speculative turn requests. Each page uses the maximum current error
 across placements separately from the expanded window used for prefetch.
+The detail budget covers logical payload. The separate physical backing
+limit includes aligned allocations and pinned ranges. A request can fit
+the payload budget and still fail backing, row or device admission.
+Frame diagnostics expose these constraints separately.
 A camera-only page substitution with stable rows can reuse the published
 materials, lighting and source casters. It replaces the affected row bindings,
 rebuilds the indirect command layout, and retires the old allocations behind
@@ -1630,9 +1641,13 @@ identity and closest-hit ties remain independent of visit order. Capture
 reports identify the actual layout and build path of each bound mesh,
 including binary fallbacks.
 
-Partitioned binary and Compressed8 builds can replace multiple compatible
+Binary Morton, partitioned binary and Compressed8 builds can replace multiple compatible
 slots when the existing leaf ranges, internal links and partition encoding
-remain valid. The GPU
+remain valid. Morton updates reserve unchanged mesh intervals at every merge
+level and compact only the dispatched jobs. Switching builders invalidates
+the predecessor layout. Split ray streams can share an immutable attribute
+buffer across generations when all changed slots match byte for byte.
+Changed streams and nodes still need overlapping storage until retirement. The GPU
 copies unchanged ranges from an immutable predecessor and updates the
 affected nodes. Frame totals include both primary and deformation atlases
 and distinguish host uploads from GPU copies. The combined replacement

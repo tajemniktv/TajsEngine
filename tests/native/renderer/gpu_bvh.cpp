@@ -652,6 +652,15 @@ TEST(RendererGpuBvhGpu, RigidDetailRevisitsReuseAtlas) {
     EXPECT_EQ(back.update.action, RayAtlasAction::Reuse);
     EXPECT_EQ(back.update.upload_bytes + back.update.gpu_copy_bytes, 0U);
     ASSERT_NO_FATAL_FAILURE(check_atlas_payload(device, *back.buffers));
+    // Admit the first retired LOD with node and build headroom, but
+    // never both. The active cut must remain fully represented.
+    device.set_optional_growth_limit(3U * 113U * sizeof(RayGeometryTriangle));
+    placements[1].blas = build_mesh(*make_mesh(71));
+    placements[2].blas = build_mesh(*make_mesh(139));
+    auto limited = resources.ray_geometry(placements, ticket, request);
+    ASSERT_TRUE(limited.buffers);
+    EXPECT_EQ(limited.update.retained_bytes, 113U * sizeof(RayGeometryTriangle));
+    ASSERT_NO_FATAL_FAILURE(check_atlas_payload(device, *limited.buffers));
     device.set_optional_growth_limit(0);
     placements[1].blas = build_mesh(*make_mesh(73));
     placements[2].blas = build_mesh(*make_mesh(137));
@@ -732,6 +741,50 @@ TEST(RendererGpuBvhGpu, RejectedRayPublicationRestoresQueries) {
     EXPECT_EQ(rays.prepared_acceleration()->instances()[1].casts_shadows, 0U);
 }
 
+TEST(RendererGpuBvhGpu, MortonDisjointPosePatchesPreserveMergeRoots) {
+    graphics::Device device(test::validation());
+    RenderResources  resources(device);
+    auto const       shaders = test::shader_assets();
+    RayAtlasRequest  request{
+        .kind = RayAtlasKind::Unified, .settings = {.build = scene::RayBuildMethod::Morton, .gpu_binary = true}, .shaders = shaders};
+    std::array                    sources{make_mesh(4111), make_mesh(4097), make_mesh(17), make_mesh(53)};
+    std::vector<RayInstanceInput> placements;
+    for (auto const& mesh : sources)
+        placements.push_back({.blas = build_ray_blas(mesh->vertices, mesh->indices, {}, request.settings.build), .animated = true});
+    std::shared_ptr<RayBuildQueue::AtlasTicket> ticket;
+    auto                                        initial = resources.ray_geometry(placements, ticket, request);
+    ASSERT_TRUE(initial.buffers && initial.buffers->morton);
+    EXPECT_EQ(initial.update.jobs, 8U);
+    for (unsigned slot : {1U, 3U}) {
+        auto pose = *sources[slot];
+        pose.previous_pose_source = sources[slot];
+        pose.deformation_active = pose.previous_pose_valid = true;
+        for (auto& vertex : pose.vertices) {
+            pose.previous_positions.push_back(vertex.position);
+            vertex.position.x = -vertex.position.x;
+            vertex.position.z += 8.F;
+        }
+        placements[slot].blas = placements[slot].blas->try_refit(pose);
+        ASSERT_TRUE(placements[slot].blas);
+    }
+    request.previous = initial.buffers.get();
+    auto next = resources.ray_geometry(placements, ticket, request);
+    ASSERT_TRUE(next.buffers && next.buffers->gpu_refitted);
+    ASSERT_EQ(next.update.action, RayAtlasAction::Range);
+    EXPECT_EQ(next.update.jobs, 4U);
+    EXPECT_EQ(next.buffers->gpu_roots, initial.buffers->gpu_roots);
+    for (auto const* bound : {initial.buffers.get(), next.buffers.get()}) {
+        GpuBvhResult tree{.nodes = bound->nodes, .node_count = bound->node_count, .roots = bound->gpu_roots, .compressed = {}};
+        ASSERT_NO_FATAL_FAILURE(check_hits(device, *bound->atlas, tree));
+    }
+    request.previous = next.buffers.get();
+    request.settings.build = scene::RayBuildMethod::Median;
+    auto partitioned = resources.ray_geometry(placements, ticket, request);
+    ASSERT_TRUE(partitioned.buffers);
+    EXPECT_FALSE(partitioned.buffers->morton);
+    EXPECT_EQ(partitioned.update.action, RayAtlasAction::Repack);
+}
+
 TEST(RendererGpuBvhGpu, AnimatedAtlasSlotRefits) {
     auto const shaders = test::shader_assets();
     using Traversal = scene::RayTraversalMethod;
@@ -803,6 +856,15 @@ TEST(RendererGpuBvhGpu, AnimatedAtlasSlotRefits) {
                 EXPECT_GT(next.buffers->work.topology_bytes, 0U);
                 EXPECT_LT(next.buffers->work.topology_bytes, current.buffers->atlas->nodes().size_bytes());
             }
+            // The first translation leaves previous positions unchanged.
+            // Subsequent poses must replace them even for rigid motion.
+            bool const shared = split && step == 0;
+            auto const saved = shared ? current.buffers->attributes->GetDesc().Width : 0ULL;
+            if (split)
+                EXPECT_EQ(next.buffers->attributes.Get() == current.buffers->attributes.Get(), shared);
+            EXPECT_EQ(next.update.overlap_bytes, 2 * initial.capacity_bytes - saved);
+            if (shared)
+                changed_bytes = changed_bytes / sizeof(RayGeometryTriangle) * ray_vertex_stride;
             EXPECT_EQ(next.update.upload_bytes, changed_bytes + next.buffers->work.topology_bytes);
             EXPECT_EQ(next.buffers->compressed, current.buffers->compressed);
             EXPECT_EQ(next.buffers->gpu_roots, current.buffers->gpu_roots);
@@ -812,7 +874,7 @@ TEST(RendererGpuBvhGpu, AnimatedAtlasSlotRefits) {
             // Static upload copies the prefix and suffix of each triangle stream.
             // The GPU seeds all node bytes before rebuilding the changed groups.
             auto const copied = current.buffers->nodes->GetDesc().Width + current.buffers->triangles->GetDesc().Width +
-                                (split ? current.buffers->attributes->GetDesc().Width : 0U) - changed_bytes;
+                                (split ? current.buffers->attributes->GetDesc().Width : 0U) - saved - changed_bytes;
             EXPECT_EQ(next.update.gpu_copy_bytes, copied);
             ASSERT_NO_FATAL_FAILURE(check_atlas_payload(device, *next.buffers));
             ASSERT_NO_FATAL_FAILURE(check_atlas_payload(device, *current.buffers));

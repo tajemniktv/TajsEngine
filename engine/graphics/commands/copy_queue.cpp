@@ -42,12 +42,15 @@ void CopyQueue::append_stats(UploadStagingStats& stats) const {
 }
 
 bool CopyQueue::try_upload(Device& device, std::function<void(ID3D12Resource&)> const& fill,
-                           std::span<ComPtr<ID3D12Resource> const> destinations, std::size_t bytes) {
+                           std::span<ComPtr<ID3D12Resource> const> destinations, std::span<std::size_t const> lengths, std::size_t bytes) {
     return try_copy(device, fill, destinations, bytes, [&](ID3D12CommandQueue&, ID3D12GraphicsCommandList& list, ID3D12Resource& staging) {
         std::uint64_t offset = 0;
-        for (auto const& destination : destinations) {
-            auto const length = destination->GetDesc().Width;
-            if (length > bytes - offset)
+        if (lengths.size() != destinations.size())
+            throw std::invalid_argument("Each static copy requires a staged length.");
+        for (std::size_t i = 0; i < destinations.size(); ++i) {
+            auto const& destination = destinations[i];
+            auto const  length = lengths[i];
+            if (length > bytes - offset || length > destination->GetDesc().Width)
                 throw std::invalid_argument("Static copy exceeds its staging arena.");
             list.CopyBufferRegion(destination.Get(), 0, &staging, offset, length);
             offset += length;

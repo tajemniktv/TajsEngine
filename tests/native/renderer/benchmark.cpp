@@ -32,7 +32,7 @@ void add_queue_metrics(json& row, std::span<diagnostics::Event const> events, st
                        graphics::SubmissionSnapshot const& last) {
     auto const hz = last.calibration.gpu_frequency;
     require(hz && last.fence_value > previous_fence, "Missing queue timestamp frequency or submission fence.");
-    std::uint64_t first = 0, previous_begin = 0, latest = 0, covered = 0, lists = 0, id = 0;
+    std::uint64_t first = 0, previous_begin = 0, latest = 0, covered = 0, summed = 0, lists = 0, id = 0;
     for (auto const& event : events) {
         if (event.kind != diagnostics::EventKind::GpuPass || event.payload[3] != last.queue_id ||
             std::string_view(event.label.data()) != "GPU.Submission.Envelope")
@@ -45,6 +45,7 @@ void add_queue_metrics(json& row, std::span<diagnostics::Event const> events, st
             first = begin;
         previous_begin = begin;
         id = event.related_id;
+        summed += end - begin;
         if (end > latest)
             covered += end - std::max(latest, begin);
         latest = std::max(latest, end);
@@ -55,6 +56,10 @@ void add_queue_metrics(json& row, std::span<diagnostics::Event const> events, st
             "Incomplete queue timing. Every submitted list must have exactly one interval.");
     row["gpu_ms"]["frame"] = double(latest - first) * 1000.0 / double(hz);
     row["gpu_ms"]["covered"] = double(covered) * 1000.0 / double(hz);
+    // Direct queue envelopes only. Three overlapping lists contribute two
+    // redundant intervals. A gap does not imply the device was idle.
+    row["gpu_ms"]["direct_list_overlap"] = double(summed - covered) * 1000.0 / double(hz);
+    row["gpu_ms"]["direct_list_gap"] = double(latest - first - covered) * 1000.0 / double(hz);
     row["counters"]["direct_submissions"] = lists;
 }
 
@@ -77,6 +82,8 @@ TEST(RendererBenchmark, QueueIntervalsCountOverlapOnceAndRejectGapsInEvidence) {
     add_queue_metrics(row, events, 8, last);
     EXPECT_EQ(row["gpu_ms"]["frame"], 29);
     EXPECT_EQ(row["gpu_ms"]["covered"], 23);
+    EXPECT_EQ(row["gpu_ms"]["direct_list_overlap"], 5);
+    EXPECT_EQ(row["gpu_ms"]["direct_list_gap"], 6);
     EXPECT_EQ(row["gpu_ms"]["direct_list"], 9);
     EXPECT_THROW(add_queue_metrics(row, std::span(events).subspan(1), 8, last), std::runtime_error);
     events[1].status = diagnostics::Status::Error;

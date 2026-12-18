@@ -25,6 +25,7 @@ FIXTURES = {
 
 LAB = ROOT / "projects/Lab/Lab.tproject"
 GEOMETRY = {
+    "intel-sponza": (LAB, "Content/IntelSponza/NewSponza_Main_Yup_003/NewSponza_Main_Yup_003.tscene"),
     "hidden-alley": (LAB, "Content/HiddenAlley/ph_hidden_alley/ph_hidden_alley.tscene"),
     "lab-chess": (LAB, "Content/Levels/Lab.tscene"),
     "chess-dolly": (LAB, "Content/Levels/Lab.tscene"),
@@ -51,6 +52,9 @@ def geometry_pose(name, step):
             return [x, y, 65 * side, -math.pi / 2 - .25 * side, -math.atan2(y, x)]
         return [.92 + 2.5 * side, 23.49 + 8 * travel, -32.12 - 12 * travel,
                 -.22 * side, -.56 + .09 * side]
+    if name == "intel-sponza":
+        angle = math.tau * ((step % 240) / 240)
+        return [5 * math.cos(angle), 1.65, .5 * math.sin(angle), -math.pi / 2 + .75 * math.sin(angle), .15]
     if name == "lab-chess":
         side = math.sin(math.tau * ((step % 60) / 60))
         return [.92 + .08 * side, 23.49, -32.12 + .05 * side, .56 * side, -.56 + .1 * side]
@@ -82,11 +86,14 @@ def spikes(values):
     result = {}
     for limit in (16.67, 33.33, 50, 100):
         count = longest = streak = 0
-        for value in values:
+        recoveries = []
+        for index, value in enumerate(values):
+            if streak and value <= limit:
+                recoveries.append(index)
             streak = streak + 1 if value > limit else 0
             longest = max(longest, streak)
             count += value > limit
-        result[str(limit)] = {"frames": count, "longest_run": longest}
+        result[str(limit)] = {"frames": count, "longest_run": longest, "recovery_indices": recoveries, "unrecovered_tail": streak}
     return result
 
 
@@ -297,20 +304,29 @@ def summarize(captures, poses, warmups, technique):
     return result
 
 
-def asset_digest(directory):
+def asset_digest(directory, cache=None):
     digest = hashlib.sha256()
     for folder in ("Packs", "Sources"):
         for path in sorted((directory / folder).rglob("*")):
             if path.is_file():
                 digest.update(path.relative_to(directory).as_posix().encode())
-                digest.update(bytes.fromhex(sha256(path)))
+                stat = path.stat()
+                key = (path, stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns)
+                value = cache.get(key) if cache is not None else None
+                if value is None:
+                    value = sha256(path)
+                    if cache is not None:
+                        if path.suffix == ".pack" and path.stem != value:
+                            raise ValueError(f"Pack content does not match its identity: {path}")
+                        cache[key] = value
+                digest.update(bytes.fromhex(value))
     return digest.hexdigest()
 
 
-def pair_statistics(pairs):
+def pair_statistics(pairs, metrics=("gpu_ms", "draw_wait_ms", "cpu_record_ms")):
     """Preserve run-to-run variance. Negative deltas mean lower cost with GPU geometry."""
     result = {}
-    for metric in ("gpu_ms", "draw_wait_ms", "cpu_record_ms"):
+    for metric in metrics:
         for percentile in ("p50", "p95", "p99", "max"):
             control = [row["control"][metric][percentile] for row in pairs]
             candidate = [row["candidate"][metric][percentile] for row in pairs]
@@ -335,6 +351,9 @@ def paired_geometry(args, directory, name, project, relative_scene):
     # The caller owns a private snapshot. Each process starts a fresh renderer.
     pairs = []
     baseline = None
+    # The snapshot is private. Check immutable files by identity during the
+    # run and rehash all bytes before accepting the last pair.
+    cache = {}
     for index in range(args.geometry_pairs):
         order = ["control", "candidate"] if index % 2 == 0 else ["candidate", "control"]
         pair = {"order": order}
@@ -347,7 +366,7 @@ def paired_geometry(args, directory, name, project, relative_scene):
             subprocess.run(command, timeout=args.timeout, check=True)
             folder = directory / f"{index + 1:02d}-{role}"
             folder.mkdir()
-            run = measure_route(args, folder, name, project, relative_scene)
+            run = measure_route(args, folder, name, project, relative_scene, asset_cache=cache)
             identity = {key: run[key] for key in ("assets_sha256", "route_sha256", "scene_manifest", "adapter_luid")}
             identity["settings"] = {k: v for k, v in run["project_render_settings"].items() if k not in changes}
             if baseline is None:
@@ -364,6 +383,8 @@ def paired_geometry(args, directory, name, project, relative_scene):
                 for r in ("control", "candidate")]
         pair["endpoint_difference"] = endpoint_error(a, b, args.size)
         pairs.append(pair)
+    if asset_digest(project.parent) != baseline["assets_sha256"]:
+        raise ValueError("Geometry assets changed during paired runs")
     return {"control_method": args.geometry_control, "pairs": pairs, "statistics": pair_statistics(pairs)}
 
 
@@ -431,7 +452,7 @@ def run_route(args, output, name, project, relative_scene):
     with scratch_dir as scratch:
         root = Path(scratch) / "project"
         if name in GEOMETRY:
-            project, scenes = snapshot(project, root, include_sources=False)
+            project, scenes = snapshot(project, root, include_sources=False, pack_cache=args.pack_cache)
             if relative_scene not in scenes:
                 raise ValueError(f"Missing imported scene {relative_scene}")
         else:
@@ -561,7 +582,7 @@ def check_limits(result, limits):
         raise ValueError(", ".join(failures))
 
 
-def measure_route(args, directory, name, project, relative_scene, fixed_poses=None):
+def measure_route(args, directory, name, project, relative_scene, fixed_poses=None, asset_cache=None):
     scene = project.parent / relative_scene
     if fixed_poses is not None:
         poses = fixed_poses
@@ -571,18 +592,18 @@ def measure_route(args, directory, name, project, relative_scene, fixed_poses=No
         poses = [pose(name, 0)] * args.warmups + [pose(name, (i + 1) / args.frames) for i in range(args.frames)]
     route = directory / "route.json"
     route.write_text(json.dumps(poses, allow_nan=False) + "\n", encoding="utf-8")
-    digest = asset_digest(project.parent)
+    digest = asset_digest(project.parent, asset_cache)
     settings = sha256(project)
     manifest = sha256(scene)
     route_digest = sha256(route)
     flags = ["--technique", args.technique, "--output", "lighting", "--linear"]
-    if name == "box-close":
+    if name in ("box-close", "intel-sponza") or args.benchmark_sun:
         flags.append("--benchmark-sun")
     if args.interactive_publication:
         flags.append("--interactive-publication")
     record, report, final = capture(args.exe, scene, directory / "capture", args.size,
                                     [], flags, args.timeout, route=route)
-    if (digest != asset_digest(project.parent) or settings != sha256(project)
+    if (digest != asset_digest(project.parent, asset_cache) or settings != sha256(project)
             or manifest != sha256(scene) or route_digest != sha256(route)):
         raise ValueError(f"{name} inputs changed during capture.")
     summary = summarize(report["captures"], poses, args.warmups, args.technique)
@@ -591,7 +612,7 @@ def measure_route(args, directory, name, project, relative_scene, fixed_poses=No
     if not build["commit"] or not build["configuration"]:
         raise ValueError("Motion benchmarks require a binary built with source identity.")
     summary["throughput"] = transport_rates(report["captures"][args.warmups:], args.instrumentation)
-    summary.update(build=build, scene=relative_scene, poses=poses, benchmark_sun=name == "box-close",
+    summary.update(build=build, scene=relative_scene, poses=poses, benchmark_sun="--benchmark-sun" in flags,
                    configuration_trace=configuration_trace(report["captures"]),
                    atlas=atlas_metrics(report["captures"], args.warmups))
     if report["interactive_publication"] != args.interactive_publication:
@@ -668,6 +689,8 @@ def main():
     parser.add_argument("--hillside", type=Path, help="Use an existing project instead of generating Hillside")
     parser.add_argument("--out", type=Path, default=ROOT / ".codex/temp/benchmarks")
     parser.add_argument("--size", type=image_size, default="640x360")
+    parser.add_argument("--pack-cache", type=Path, help="Reuse a separate copy of the immutable Packs folder on the output volume.")
+    parser.add_argument("--benchmark-sun", action="store_true", help="Replace analytic lights with a fixed sun on the camera route.")
     parser.add_argument("--interactive-publication", action="store_true",
                         help="Use viewport scene publication. Draws still wait for completion and include asynchronous transitions.")
     parser.add_argument("--geometry-control", choices=("paged", "source"),
@@ -705,6 +728,8 @@ def main():
         args.interactive_publication = True
     if args.limits and (args.geometry_pairs or not args.route):
         parser.error("--limits requires a single unpaired --route.")
+    if args.pack_cache and not args.geometry_pairs:
+        parser.error("--pack-cache requires paired geometry runs")
     if args.geometry_control and not args.geometry_pairs:
         parser.error("--geometry-control requires --geometry-pairs.")
     if args.geometry_pairs:
@@ -724,7 +749,7 @@ def main():
                         mesh_page_budget_kib="32768", mesh_cluster_culling="false", gpu_shadow_culling="true",
                         directional_shadow_pages="true", paged_local_shadows="true", shadow_updates="custom",
                         shadow_update_budget="0")
-        if args.route in ("verdant-trail", "lab-chess", "chess-dolly", "box-close", "rock-ring"):
+        if args.route in ("intel-sponza", "verdant-trail", "lab-chess", "chess-dolly", "box-close", "rock-ring"):
             defaults.update(static_mesh_lod_error_pixels="0.5", mesh_cluster_culling="true",
                             gpu_frustum_culling="true", gpu_geometry="true", directional_shadow_pages="false")
         if args.geometry_pairs:

@@ -1,3 +1,4 @@
+#include "engine/renderer/geometry/mesh_lod.h"
 #include "engine/renderer/geometry/geometry_inventory.h"
 #include "tests/support/environment.h"
 #include "application/options.h"
@@ -728,6 +729,7 @@ TEST(RendererCaptureReportGpu, StationaryRoutePreservesSceneCamera) {
     first.pages.requested = first.pages.resident = 3;
     first.pages.degraded = 2;
     first.pages.partial_pages = 1;
+    first.pages.backing_denied = 7;
     first.route_sample.value().mesh_lod.paging = first.pages;
     std::ostringstream stream;
     capture::write_capture_report(stream, report);
@@ -744,6 +746,8 @@ TEST(RendererCaptureReportGpu, StationaryRoutePreservesSceneCamera) {
     for (unsigned i = 0; i < 2; ++i) {
         auto const& residency = frames.at(i).at("mesh_residency");
         auto const& sample = frames.at(i).at("route_sample").at("detail_pages");
+        EXPECT_EQ(sample.at("backing_limit_bytes"), tajs::renderer::mesh_page_backing_limit);
+        EXPECT_EQ(sample.at("backing_denied"), i == 0 ? 7 : 0);
         EXPECT_EQ(residency.at("partial_pages"), i ? 0U : 1U);
         EXPECT_EQ(residency.at("degraded"), i ? 0U : 2U);
         EXPECT_EQ(sample.at("partial_pages"), residency.at("partial_pages"));

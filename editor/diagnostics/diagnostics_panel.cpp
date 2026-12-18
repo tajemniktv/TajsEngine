@@ -1,3 +1,4 @@
+#include "engine/renderer/geometry/mesh_lod.h"
 #include "engine/renderer/geometry/geometry_inventory.h"
 #include "engine/renderer/frame/settings_report.h"
 #include "engine/renderer/indirect/probe_updates.h"
@@ -993,6 +994,10 @@ void gpu_rows(Readouts& rows, DiagnosticsView const& state) {
         row(rows, L"Page allocations",
             std::format(L"{} active · {} alignment slack · {} spare", bytes(detail.committed_bytes), bytes(detail.allocation_slack_bytes),
                         bytes(detail.spare_bytes)));
+        if (detail.backing_denied || detail.row_denied || detail.device_denied)
+            row(rows, L"Page denials",
+                std::format(L"{} backing ({} cap) · {} rows · {} device", detail.backing_denied, bytes(renderer::mesh_page_backing_limit),
+                            detail.row_denied, detail.device_denied));
         row(rows, L"Page uploads",
             std::format(L"{} staged · {}", bytes(detail.staging_bytes), wide(renderer::mesh_page_fallback_name(detail.fallback))));
     }

@@ -21,7 +21,7 @@ import time
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def snapshot(source, root, *, include_sources=True):
+def snapshot(source, root, *, include_sources=True, pack_cache=None):
     root.mkdir()
     project = root / source.name
     with closing(sqlite3.connect(source.as_uri() + "?mode=ro", uri=True)) as db, \
@@ -32,7 +32,19 @@ def snapshot(source, root, *, include_sources=True):
         raise ValueError(f"No scenes in {source}")
     for folder in (("Packs", "Content") if include_sources else ("Packs",)):
         if (source.parent / folder).exists():
-            shutil.copytree(source.parent / folder, root / folder)
+            if folder == "Packs" and pack_cache is not None:
+                # A private copy from a previous run can back several snapshots.
+                # Never link writable project databases or source project packs.
+                target_dir = root / folder
+                target_dir.mkdir()
+                for original in (source.parent / folder).iterdir():
+                    cached = pack_cache / original.name
+                    if (not re.fullmatch(r"[a-f0-9]{64}\.pack", original.name) or cached.is_symlink()
+                            or cached.samefile(original) or original.stat().st_size != cached.stat().st_size):
+                        raise ValueError(f"Invalid private pack cache entry {cached}")
+                    (target_dir / original.name).hardlink_to(cached)
+            else:
+                shutil.copytree(source.parent / folder, root / folder)
     return project, scenes
 
 

@@ -52,7 +52,8 @@ public:
     // use PIXEL_SHADER_RESOURCE at the boundary. Only pass nodes produced here
     // for a compatible pose refit or a bounded edit of that immutable atlas.
     [[nodiscard]] GpuBvhResult build(PackedRayGeometry const& atlas, ID3D12Resource& triangles, bool split,
-                                     ID3D12Resource* previous_nodes = nullptr, RayPartitions const* partitions = nullptr) const;
+                                     ID3D12Resource* previous_nodes = nullptr, RayPartitions const* partitions = nullptr,
+                                     std::span<unsigned const> morton_slots = {}) const;
     // The owner supplies a topology matched to this generation. Exact refits
     // share immutable job words while writing a distinct, fully owned atlas.
     [[nodiscard]] GpuBvhResult build_compressed(PackedRayGeometry const& atlas, ID3D12Resource& triangles, bool split,

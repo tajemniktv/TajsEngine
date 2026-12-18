@@ -143,9 +143,16 @@ void RenderResources::retain_rigid_detail(RayAtlasInput& input, PackedRayGeometr
     auto const budget = device_.video_memory_budget();
     if (!budget || budget->budget_bytes <= budget->usage_bytes)
         return;
-    auto const available = budget->budget_bytes - budget->usage_bytes;
-    size_t     spare = std::min<size_t>(16U * 1024U * 1024U, active / 2);
-    if (!spare || available < 3 * (active + spare) || device_.optional_growth_limit() < spare)
+    // DXGI already includes the old generation and queued retirements.
+    // Reserve the incoming active cut first. Charge the optional cap for
+    // triangle payload, node backing and temporary build headroom together.
+    auto const       available = budget->budget_bytes - budget->usage_bytes;
+    constexpr size_t growth_factor = 3;
+    if (available / growth_factor <= active)
+        return;
+    size_t spare = std::min<size_t>(
+        {16U * 1024U * 1024U, active / 2, available / growth_factor - active, device_.optional_growth_limit() / growth_factor});
+    if (!spare)
         return;
     std::unordered_set<RayBlas const*> live;
     bool                               detail = paged;
@@ -176,6 +183,7 @@ RayGeometryBinding RenderResources::ray_geometry(std::span<RayInstanceInput cons
     auto const gpu_requested = settings.gpu_binary && scene::supports_gpu_build(settings.traversal);
     auto const compressed = settings.traversal == scene::RayTraversalMethod::Compressed8;
     auto const partitioned = gpu_requested && (compressed || settings.build != scene::RayBuildMethod::Morton);
+    bool const morton = gpu_requested && !partitioned;
     bool const deformed = kind == RayAtlasKind::Deformed;
     bool const separate = deformed || settings.split_triangles;
     auto const needed = [deformed](auto const& input) { return input.blas && input.deformed == deformed; };
@@ -186,7 +194,7 @@ RayGeometryBinding RenderResources::ray_geometry(std::span<RayInstanceInput cons
     bool const paged = std::ranges::any_of(placements, [&](auto const& row) { return needed(row) && row.detail_page; });
     bool const rigid = !deformed && std::ranges::none_of(placements, [&](auto const& input) { return needed(input) && input.animated; });
     bool const compatible = previous && previous->kind == kind && previous->gpu_built && previous->traversal == settings.traversal &&
-                            (previous->attributes != nullptr) == separate && partitioned;
+                            (previous->attributes != nullptr) == separate && gpu_requested && previous->morton == morton;
     auto       reason = !previous                                     ? RayAtlasReason::Initial
                         : !range_updates                              ? RayAtlasReason::Forced
                         : (!rigid || !previous->rigid) && !compatible ? RayAtlasReason::Animated
@@ -208,7 +216,7 @@ RayGeometryBinding RenderResources::ray_geometry(std::span<RayInstanceInput cons
     };
     for (auto candidate = ray_geometry_.rbegin(); range_updates && candidate != ray_geometry_.rend(); ++candidate) {
         if (auto resident = candidate->lock();
-            resident && resident->kind == kind && resident->traversal == settings.traversal &&
+            resident && resident->morton == morton && resident->kind == kind && resident->traversal == settings.traversal &&
             (resident->attributes != nullptr) == separate &&
             (resident->gpu_built || resident->compressed) == (gpu_requested && gpu_bvh_supported(*resident->atlas)) &&
             std::ranges::all_of(placements, [&](auto const& input) { return !needed(input) || resident->atlas->contains(*input.blas); })) {
@@ -248,7 +256,7 @@ RayGeometryBinding RenderResources::ray_geometry(std::span<RayInstanceInput cons
             }
         }
         return candidate.result.valid() && input.traversal == settings.traversal && input.separate == separate &&
-               input.partitioned == partitioned &&
+               input.partitioned == partitioned && input.morton == morton &&
                std::ranges::all_of(placements, [&](auto const& row) { return !needed(row) || input.included.contains(row.blas.get()); });
     };
     if (ticket && !matches(*ticket)) {
@@ -272,7 +280,7 @@ RayGeometryBinding RenderResources::ray_geometry(std::span<RayInstanceInput cons
         auto completed = std::move(ticket);
         packed = completed->result.get();
     } else {
-        RayAtlasInput input{.traversal = settings.traversal, .separate = separate, .partitioned = partitioned};
+        RayAtlasInput input{.traversal = settings.traversal, .separate = separate, .partitioned = partitioned, .morton = morton};
         input.repack = reason;
         if (reason == RayAtlasReason::None)
             input.previous = previous->atlas;
@@ -330,8 +338,8 @@ RayGeometryBinding RenderResources::ray_geometry(std::span<RayInstanceInput cons
     // GPU builds use the packed triangle order for stable primitive identities.
     // Upload only the triangle payload in this case, retaining the CPU tree for queries.
     bool const gpu = gpu_requested && gpu_bvh_supported(*atlas);
-    bool const refit = range_updates && packed.changed.empty() && gpu && previous && previous->gpu_built && previous->kind == kind &&
-                       previous->traversal == settings.traversal &&
+    bool const refit = range_updates && packed.changed.empty() && gpu && previous && previous->morton == morton && previous->gpu_built &&
+                       previous->kind == kind && previous->traversal == settings.traversal &&
                        (compressed ? previous->compressed && previous->compressed->partitions == packed.compressed
                                    : gpu_bvh_can_refit(*previous->atlas, *atlas));
     std::vector<graphics::StaticBufferEdit> positions_edits, attributes_edits;
@@ -351,13 +359,18 @@ RayGeometryBinding RenderResources::ray_geometry(std::span<RayInstanceInput cons
             upload.edits = edits;
         };
         patch_stream(uploads[0], positions_edits, previous->triangles.Get(), separate ? ray_vertex_stride : sizeof(RayGeometryTriangle));
-        if (separate)
+        if (!attributes.empty())
             patch_stream(uploads[2], attributes_edits, previous->attributes.Get(), ray_attribute_stride);
     }
-    if (gpu && separate) {
+    if (gpu && !attributes.empty()) {
         uploads[1] = uploads[2];
     }
-    auto         buffers = graphics::upload_static_buffers(device_, std::span(uploads).first(1U + unsigned(separate) + unsigned(!gpu)));
+    auto buffers = graphics::upload_static_buffers(device_, std::span(uploads).first(1U + unsigned(!attributes.empty()) + unsigned(!gpu)));
+    // Carry a strong reference into the new generation so publication and
+    // fence retirement of the old one cannot invalidate a shared stream.
+    auto const shared_bytes = separate && attributes.empty() && !packed.changed.empty() ? previous->attributes->GetDesc().Width : 0ULL;
+    if (shared_bytes)
+        buffers.push_back(previous->attributes);
     GpuBvhResult built;
     if (gpu) {
         auto& builder = gpu_bvh_builders_[shaders];
@@ -373,7 +386,8 @@ RayGeometryBinding RenderResources::ray_geometry(std::span<RayInstanceInput cons
         } else {
             built =
                 builder->build(*atlas, *buffers.front().Get(), separate, refit || !packed.changed.empty() ? previous->nodes.Get() : nullptr,
-                               partitioned ? &packed.partitions : nullptr);
+                               partitioned ? &packed.partitions : nullptr,
+                               morton ? std::span<unsigned const>(packed.changed) : std::span<unsigned const>{});
         }
     } else {
         built.node_count = static_cast<unsigned>(nodes.size());
@@ -397,6 +411,7 @@ RayGeometryBinding RenderResources::ray_geometry(std::span<RayInstanceInput cons
                           .binary_fallbacks = packed.binary_fallbacks,
                           .node_count = built.node_count,
                           .gpu_built = built.work.dispatches != 0,
+                          .morton = morton,
                           .gpu_refitted = refit || (!packed.changed.empty() && atlas->meshes()[packed.changed.front()]->refit_count() != 0),
                           .updated_slots = packed.changed,
                           .gpu_unavailable = gpu_requested && !gpu,
@@ -416,10 +431,10 @@ RayGeometryBinding RenderResources::ray_geometry(std::span<RayInstanceInput cons
     update.jobs = built.work.jobs;
     update.upload_bytes = triangles.size_bytes() + attributes.size() + built.work.topology_bytes + built.work.node_upload_bytes;
     update.capacity_bytes = capacity(*resident);
-    update.overlap_bytes = update.capacity_bytes + (previous ? capacity(*previous) : 0U);
+    update.overlap_bytes = update.capacity_bytes + (previous ? capacity(*previous) : 0U) - shared_bytes;
     update.retained_bytes = slack(*resident->atlas);
     if (!packed.changed.empty())
-        update.gpu_copy_bytes = update.capacity_bytes - triangles.size_bytes() - attributes.size();
+        update.gpu_copy_bytes = update.capacity_bytes - triangles.size_bytes() - attributes.size() - shared_bytes;
     return {.buffers = std::move(resident), .uploaded = true, .background = background, .update = update};
 }
 

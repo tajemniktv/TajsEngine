@@ -63,28 +63,42 @@ struct BuildPlan {
     static constexpr unsigned block_size = 4U * fanout;
     struct Range {
         unsigned mesh_root, first_job, count;
+        bool     selected;
     };
     std::vector<MeshBuild> jobs;
     std::vector<unsigned>  levels;
 
-    BuildPlan(PackedRayGeometry const& atlas, GpuBvhResult& output) {
+    BuildPlan(PackedRayGeometry const& atlas, GpuBvhResult& output, std::span<unsigned const> slots) {
+        if (!slots.empty() &&
+            (slots.back() >= atlas.meshes().size() || std::ranges::adjacent_find(slots, std::greater_equal{}) != slots.end()))
+            throw std::invalid_argument("Invalid Morton update slots.");
+        unsigned slot = 0;
         jobs.reserve(atlas.meshes().size());
         std::vector<Range> ranges;
         unsigned           first = 0U;
         for (auto const& mesh : atlas.meshes()) {
+            // Reserve every output interval in original level order. Compact
+            // only the jobs, whose merge links index the uploaded job list.
+            bool const selected = slots.empty() || std::ranges::binary_search(slots, slot);
+            ++slot;
             auto const& bounds = mesh->nodes().front();
             auto const  count = static_cast<unsigned>(mesh->triangles().size());
             auto const  start = static_cast<unsigned>(jobs.size());
-            for (unsigned offset = 0; offset < count; offset += block_size) {
-                auto const size = std::min(block_size, count - offset);
-                jobs.push_back({bounds.minimum, first + offset, bounds.maximum, size, output.node_count});
-                output.node_count += 2U * ((size + 3U) / 4U) - 1U;
-            }
-            auto const groups = static_cast<unsigned>(jobs.size()) - start;
-            if (groups == 1U)
-                output.roots.emplace(atlas.root(*mesh), jobs[start].root);
+            auto const  base = output.node_count;
+            auto const  groups = (count + block_size - 1U) / block_size;
+            if (!selected)
+                output.node_count += 2U * ((count + 3U) / 4U) - groups;
             else
-                ranges.push_back({atlas.root(*mesh), start, groups});
+                for (unsigned offset = 0; offset < count; offset += block_size) {
+                    auto const size = std::min(block_size, count - offset);
+                    jobs.push_back({bounds.minimum, first + offset, bounds.maximum, size, output.node_count});
+                    output.node_count += 2U * ((size + 3U) / 4U) - 1U;
+                }
+
+            if (groups == 1U)
+                output.roots.emplace(atlas.root(*mesh), base);
+            else
+                ranges.push_back({atlas.root(*mesh), start, groups, selected});
             first += count;
         }
         levels.push_back(static_cast<unsigned>(jobs.size()));
@@ -92,18 +106,23 @@ struct BuildPlan {
             std::vector<Range> next;
             for (auto const& range : ranges) {
                 auto const start = static_cast<unsigned>(jobs.size());
-                for (unsigned offset = 0; offset < range.count; offset += fanout) {
-                    auto const size = std::min(fanout, range.count - offset);
-                    auto const child = range.first_job + offset;
-                    auto const root = size == 1U ? jobs[child].root : output.node_count;
-                    jobs.push_back({{}, child, {}, size, root});
-                    output.node_count += size - 1U;
-                }
-                auto const groups = static_cast<unsigned>(jobs.size()) - start;
-                if (groups == 1U)
-                    output.roots.emplace(range.mesh_root, jobs[start].root);
+                auto const base = output.node_count;
+                auto const groups = (range.count + fanout - 1U) / fanout;
+                if (!range.selected)
+                    output.node_count += range.count - groups;
                 else
-                    next.push_back({range.mesh_root, start, groups});
+                    for (unsigned offset = 0; offset < range.count; offset += fanout) {
+                        auto const size = std::min(fanout, range.count - offset);
+                        auto const child = range.first_job + offset;
+                        auto const root = size == 1U ? jobs[child].root : output.node_count;
+                        jobs.push_back({{}, child, {}, size, root});
+                        output.node_count += size - 1U;
+                    }
+
+                if (groups == 1U)
+                    output.roots.emplace(range.mesh_root, base);
+                else
+                    next.push_back({range.mesh_root, start, groups, range.selected});
             }
             levels.push_back(static_cast<unsigned>(jobs.size()));
             ranges = std::move(next);
@@ -145,7 +164,9 @@ GpuBvhBuilder::GpuBvhBuilder(graphics::Device& device, std::filesystem::path con
 }
 
 GpuBvhResult GpuBvhBuilder::build(PackedRayGeometry const& atlas, ID3D12Resource& triangles, bool split, ID3D12Resource* previous_nodes,
-                                  RayPartitions const* partitions) const {
+                                  RayPartitions const* partitions, std::span<unsigned const> morton_slots) const {
+    if (!morton_slots.empty() && (partitions || !previous_nodes))
+        throw std::invalid_argument("Morton patches require the preceding Morton atlas.");
     unsigned const stride = split ? ray_vertex_stride : sizeof(RayGeometryTriangle);
     if (!gpu_bvh_supported(atlas) || triangles.GetDesc().Dimension != D3D12_RESOURCE_DIMENSION_BUFFER ||
         triangles.GetDesc().Width < atlas.triangles().size() * stride) {
@@ -168,13 +189,13 @@ GpuBvhResult GpuBvhBuilder::build(PackedRayGeometry const& atlas, ID3D12Resource
         result.work.topology_bytes = std::span(partitions->jobs).size_bytes() + std::span(partitions->words).size_bytes();
         levels = partitions->levels;
     } else {
-        BuildPlan plan(atlas, result);
+        BuildPlan plan(atlas, result, morton_slots);
         jobs = device_.upload(std::as_bytes(std::span(plan.jobs)));
         result.work.topology_bytes = std::span(plan.jobs).size_bytes();
         levels = std::move(plan.levels);
     }
     auto const bytes = result.node_count * sizeof(RayBvhNode);
-    bool const patch = partitions && partitions->partial;
+    bool const patch = (partitions && partitions->partial) || !morton_slots.empty();
     if (patch && !previous_nodes)
         throw std::invalid_argument("Partial partitions require the preceding GPU atlas.");
     if (previous_nodes && (previous_nodes == &triangles || previous_nodes->GetDesc().Dimension != D3D12_RESOURCE_DIMENSION_BUFFER ||
@@ -194,8 +215,11 @@ GpuBvhResult GpuBvhBuilder::build(PackedRayGeometry const& atlas, ID3D12Resource
     graphics::Device::transition(list, triangles, sampled, read);
     if (patch) {
         seed_nodes(list, *result.nodes.Get(), *previous_nodes);
-        previous_nodes = nullptr; // The partition kernel never samples the predecessor.
-    } else if (previous_nodes) {
+        // Preserve the leaf permutation only for compatible pose updates.
+        if (partitions || !atlas.meshes()[morton_slots.front()]->refit_count())
+            previous_nodes = nullptr;
+    }
+    if (previous_nodes) {
         graphics::Device::transition(list, *previous_nodes, sampled, read);
     }
     graphics::Device::transition(list, *result.nodes.Get(), patch ? D3D12_RESOURCE_STATE_COPY_DEST : D3D12_RESOURCE_STATE_COMMON, write);

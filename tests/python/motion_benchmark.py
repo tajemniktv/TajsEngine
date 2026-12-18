@@ -1,6 +1,8 @@
 """Verify moving-camera timing selection without requiring a graphics device."""
 
 import copy
+import hashlib
+import sqlite3
 from pathlib import Path
 import struct
 import sys
@@ -12,11 +14,40 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools" / "benchmarks"))
 from lab import capture, scale_benchmark, validate_product, validate_stage_timings
 from lab_direct import check_device_failure, measure, survey_settings, validate_stationary_route
-from motion import measure_route, verify_route_products
+from motion import asset_digest, measure_route, verify_route_products
+from lab import snapshot
 from motion import page_quality_metrics, transport_rates, linear_grid, verify_extent, atlas_metrics, check_limits, configuration_trace, cooking_metrics, distribution, endpoint_error, geometry_pose, geometry_settings, pair_statistics, pose, spikes, summarize
 
 
 class QualificationTests(unittest.TestCase):
+    def test_paired_snapshot_links_only_verified_private_packs(self):
+        with tempfile.TemporaryDirectory() as root:
+            base = Path(root)
+            project = base / "test.tproject"
+            db = sqlite3.connect(project)
+            try:
+                db.execute("CREATE TABLE assets(path, manifest)")
+                db.execute("INSERT INTO assets VALUES ('a.tscene', 'fixture')")
+                db.commit()
+            finally:
+                db.close()
+            name = hashlib.sha256(b"example").hexdigest() + ".pack"
+            source, cache = base / "Packs", base / "cache"
+            for folder in (source, cache):
+                folder.mkdir()
+                (folder / name).write_bytes(b"example")
+            with self.assertRaisesRegex(ValueError, "private pack"):
+                snapshot(project, base / "bad", include_sources=False, pack_cache=source)
+            private, _ = snapshot(project, base / "copy", include_sources=False, pack_cache=cache)
+            self.assertFalse(private.samefile(project))
+            self.assertTrue((private.parent / "Packs" / name).samefile(cache / name))
+            hashes = {}
+            self.assertEqual(asset_digest(private.parent, hashes), asset_digest(base))
+            (cache / name).write_bytes(b"changed payload")
+            with self.assertRaisesRegex(ValueError, "Pack content"):
+                asset_digest(private.parent, hashes)
+            self.assertEqual((source / name).read_bytes(), b"example")
+
     def test_partial_detail_is_subset_of_degraded_without_stale_counts(self):
         def sample(partial, degraded, unfunded, full=False):
             pages = dict(partial_pages=partial, degraded=degraded, over_budget=unfunded,
@@ -344,7 +375,7 @@ class MotionBenchmarkTests(unittest.TestCase):
         self.assertEqual(measured["reuse"]["payload_bytes"], 0)
 
     def test_stress_routes_move_turn_and_return(self):
-        for name in ("chess-dolly", "rock-ring", "box-close"):
+        for name in ("chess-dolly", "rock-ring", "box-close", "intel-sponza"):
             with self.subTest(name=name):
                 self.assertEqual(geometry_pose(name, 0), geometry_pose(name, 240))
                 self.assertNotEqual(geometry_pose(name, 0)[:3], geometry_pose(name, 120)[:3])
@@ -380,7 +411,7 @@ class MotionBenchmarkTests(unittest.TestCase):
             self.assertEqual(geometry_pose(name, 0), geometry_pose(name, 256))
 
     def test_spike_streaks_exclude_equal_threshold(self):
-        self.assertEqual(spikes([51, 52, 50, 60])["50"], {"frames": 3, "longest_run": 2})
+        self.assertEqual(spikes([51, 52, 50, 60])["50"], {"frames": 3, "longest_run": 2, "recovery_indices": [2], "unrecovered_tail": 1})
 
     def test_rejects_missing_timing_and_reused_submission(self):
         for key, invalid in (("gpu_ms", None), ("gpu_ms", float("nan")), ("gpu_ms", 0), ("gpu_ms", True),
@@ -434,7 +465,7 @@ class MotionBenchmarkTests(unittest.TestCase):
 
     def test_rejects_scene_or_route_changes_during_capture(self):
         args = SimpleNamespace(warmups=1, frames=2, technique="hard", interactive_publication=False,
-                               exe="unused", size="128x72", timeout=1)
+                               benchmark_sun=False, exe="unused", size="128x72", timeout=1)
         for filename in ("route.json", "scene.tscene"):
             with self.subTest(filename=filename), tempfile.TemporaryDirectory() as root:
                 directory = Path(root)

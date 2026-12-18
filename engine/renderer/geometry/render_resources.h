@@ -94,6 +94,7 @@ struct RenderRayGeometry {
     unsigned                                  binary_fallbacks;
     unsigned                                  node_count;
     bool                                      gpu_built = false;
+    bool                                      morton = false;
     bool                                      gpu_refitted = false;
     std::vector<unsigned>                     updated_slots;
     bool                                      gpu_unavailable = false;

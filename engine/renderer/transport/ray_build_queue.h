@@ -37,6 +37,7 @@ struct RayAtlasInput {
     scene::RayTraversalMethod                   traversal = scene::RayTraversalMethod::Binary;
     bool                                        separate = false;
     bool                                        partitioned = false;
+    bool                                        morton = false;
     // Immutable CPU data only. The publication owner resolves GPU storage
     // after accepting the completed ticket for its current generation.
     std::shared_ptr<PackedRayGeometry const>    previous{};

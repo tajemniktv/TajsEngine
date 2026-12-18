@@ -1,3 +1,4 @@
+#include "engine/renderer/geometry/mesh_lod.h"
 #include "engine/renderer/geometry/geometry_inventory.h"
 #include "engine/renderer/frame/settings_report.h"
 #include "tools/capture/capture.h"
@@ -467,11 +468,11 @@ void write_frame(std::ostream& out, const FrameReport& report) {
             lod.maximum_error_m);
         out << std::format(
             "\"detail_pages\": {{\"watched_pages\": {}, \"feedback_refresh\": {}, \"fully_resident\": {}, \"pending_sources\": {}, \"pages\": {}, \"requested\": {}, \"admitted\": {}, \"resident\": {}, \"degraded\": {}, \"partial_pages\": {}, \"over_budget\": {}, "
-            "\"resident_bytes\": {}, \"fallback_index_bytes\": {}, \"loads\": {}, \"uploads\": {}, \"retained\": {}, \"requested_bytes\": {}, \"pinned_bytes\": {}, \"committed_bytes\": {}}}, ",
+            "\"resident_bytes\": {}, \"fallback_index_bytes\": {}, \"loads\": {}, \"uploads\": {}, \"retained\": {}, \"requested_bytes\": {}, \"pinned_bytes\": {}, \"committed_bytes\": {}, \"backing_limit_bytes\": {}, \"backing_denied\": {}, \"row_denied\": {}, \"device_denied\": {}}}, ",
             pages.watched_pages, pages.feedback_refresh, pages.fully_resident, pages.pending_sources, pages.pages, pages.requested,
             pages.admitted, pages.resident, pages.degraded, pages.partial_pages, pages.over_budget, pages.resident_bytes,
             pages.fallback_bytes, pages.loads, pages.uploads, pages.retained, pages.requested_bytes, pages.pinned_bytes,
-            pages.committed_bytes);
+            pages.committed_bytes, mesh_page_backing_limit, pages.backing_denied, pages.row_denied, pages.device_denied);
         out << std::format("\"displacement\": {{\"requested_sections\": {}, \"displaced_sections\": {}, \"source_triangles\": {}, "
                            "\"displaced_triangles\": {}, \"derived_bytes\": {}}}",
                            displacement.requested_sections, displacement.displaced_sections, displacement.source_triangles,

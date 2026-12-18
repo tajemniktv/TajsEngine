@@ -567,8 +567,9 @@ TEST(GraphicsResourceLifetimesGpu, FreshCopiesBypassBusyDirectSlots) {
     std::vector<std::byte> first(65536, std::byte{0x42});
     std::vector<std::byte> second(16384, std::byte{0x75});
     std::array const       tail{std::span<std::byte const>(second)};
-    std::array const       requests{StaticBufferUpload{.bytes = first, .final_state = D3D12_RESOURCE_STATE_COPY_SOURCE, .additional = tail},
-                                    StaticBufferUpload{.bytes = second, .final_state = D3D12_RESOURCE_STATE_COPY_SOURCE}};
+    std::array const       requests{
+        StaticBufferUpload{.bytes = first, .final_state = D3D12_RESOURCE_STATE_COPY_SOURCE, .additional = tail, .reserve_tail = true},
+        StaticBufferUpload{.bytes = second, .final_state = D3D12_RESOURCE_STATE_COPY_SOURCE, .reserve_tail = true}};
     std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>> buffers;
     tajs::test::run_with_gpu_held(device, [&] {
         for (unsigned i = 0; i < CommandQueue::slot_count; ++i) {
@@ -581,6 +582,8 @@ TEST(GraphicsResourceLifetimesGpu, FreshCopiesBypassBusyDirectSlots) {
         EXPECT_EQ(device.upload_staging_stats().copy_submissions, 1U);
     });
     ASSERT_EQ(buffers.size(), 2U);
+    EXPECT_GT(buffers[0]->GetDesc().Width, first.size() + second.size());
+    EXPECT_GT(buffers[1]->GetDesc().Width, second.size());
     auto const size = first.size() + second.size() * 2;
     EXPECT_EQ(device.upload_staging_stats().copy_bytes, size);
     auto  readback = create_buffer(device.native(), size, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST);

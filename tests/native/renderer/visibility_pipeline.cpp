@@ -1948,6 +1948,39 @@ TEST(RendererVisibilityPipelineGpu, LogicalReplacementKeepsPhysicalDraws) {
     EXPECT_FALSE(std::ranges::contains(view.capture_surface_ids().pixels, row.id));
 }
 
+TEST(RendererVisibilityPipelineGpu, StructuralTailReusesResidentTables) {
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    Renderer         view(device, test::shader_assets());
+    view.resize(256, 256);
+    auto world = scene::geometry_fixture("geo-grid", 16);
+    auto frame = geometry_fixture_options(Output::SurfaceId);
+    frame.gpu_geometry = frame.mesh_cluster_culling = frame.gpu_frustum_culling = true;
+    frame.mesh_page_budget_kib = 32768;
+    auto verify = [&](unsigned count, unsigned dirty) {
+        SCOPED_TRACE(count);
+        auto const stats = view.set_interactive_world(world, frame);
+        EXPECT_EQ(stats.instance_bytes, dirty * sizeof(InstanceData));
+        view.draw(world.camera, frame);
+        EXPECT_EQ(view.capture_culling_decisions().counts().final_visible, count);
+        Renderer fresh(device, test::shader_assets());
+        fresh.resize(256, 256);
+        fresh.set_interactive_world(world, frame);
+        fresh.draw(world.camera, frame);
+        EXPECT_EQ(view.capture_source_hits(), fresh.capture_source_hits());
+    };
+    verify(16, 16);
+    auto tail = world.sections.back();
+    world.sections.pop_back();
+    verify(15, 0);
+    tail.id = 9001;
+    world.sections.push_back(tail);
+    verify(16, 1);
+    world.sections.erase(world.sections.end() - 2);
+    verify(15, 1);
+    device.wait_idle();
+}
+
 TEST(RendererVisibilityPipelineGpu, OneMoverAmongHundredThousand) {
     using namespace renderer;
     graphics::Device device(test::validation());

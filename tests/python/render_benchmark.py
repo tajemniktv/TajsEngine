@@ -6,12 +6,31 @@ import struct
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
+from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools" / "benchmarks"))
-from render import CONTROLS, HARDWARE_KEYS, PRIMITIVES, check_equivalence, compare_case, identity, validate, validate_primary
+from render import measure, CONTROLS, HARDWARE_KEYS, PRIMITIVES, check_equivalence, compare_case, identity, validate, validate_primary
 
 
 class RendererBenchmarkTests(unittest.TestCase):
+    def test_paired_runs_alternate_before_separate_diagnostics(self):
+        order = []
+
+        def trial(args, output, config, assets):
+            for i in range(args.runs + 1):
+                order.append((config["geometry_policy"], i))
+                yield None
+            times = dict.fromkeys(("p50", "p95", "p99", "max"), 2 if config["geometry_policy"] == "gpu" else 3)
+            yield {"identity": {"hardware": "same"}, "images": {"final": {"sha256": config["geometry_policy"]}},
+                   "repetitions": [{"poses": "same", "gpu_ms": times}] * args.runs}
+
+        with patch("render.measurement_steps", trial):
+            result = measure(SimpleNamespace(pair_source=True, runs=2), Path("."), {"geometry_policy": "gpu"}, {})
+        self.assertEqual(order, [("source", 0), ("gpu", 0), ("gpu", 1), ("source", 1), ("source", 2), ("gpu", 2)])
+        self.assertEqual(result["same_image"], {"final": False})
+        self.assertEqual(result["paired_gpu"]["gpu_ms.p99"]["improved_pairs"], 2)
+
     def setUp(self):
         self.config = dict(schema=1, fixture="streaming", width=320, height=180, warmup=12, frames=12, present=False)
         options = dict(geometry_policy="fixture", geometry_culling="fixture", geometry_instances=0)
@@ -24,7 +43,7 @@ class RendererBenchmarkTests(unittest.TestCase):
                 "phase": phase, "pose": max(0, i - 2) % 12, "generated": False,
                 "render_size": [320, 180], "output_size": [320, 180],
                 "settings_index": 0, "submission_id": 100 + i, "camera": [0, 0, -4, 0, 0],
-                "gpu_ms": {"direct_list": 2, "covered": 3, "frame": 4},
+                "gpu_ms": {"direct_list": 2, "covered": 3, "frame": 4, "direct_list_overlap": 0, "direct_list_gap": 1},
                 "memory_bytes": {"allocated": 20, "peak_allocated": 30},
                 "cpu_ms": dict(frame=6, prepare=1, acquire=1, record=1, submit=1, synchronize=2),
             })
@@ -92,6 +111,7 @@ class RendererBenchmarkTests(unittest.TestCase):
         for key, value in (("settings_index", -1), ("settings_index", 1), ("pose", 4), ("generated", True), ("submission_id", 100), ("phase", "steady"),
                            ("render_size", [160, 90]), ("output_size", [640, 360]),
                            ("gpu_ms", {"direct_list": 2, "covered": 5, "frame": 4}),
+                           ("gpu_ms", {"direct_list": 2, "covered": 3, "frame": 4, "direct_list_overlap": 0, "direct_list_gap": 2}),
                            ("memory_bytes", {"allocated": 50, "peak_allocated": 30})):
             with self.subTest(field=key), self.assertRaises(ValueError):
                 data = copy.deepcopy(self.data)

@@ -1964,7 +1964,20 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     changes.materials = materials_changed;
     changes.lights = lights_changed;
     changes.environment = environment_changed;
-    bool const                    replace_instances = instances_.size() != sections.size() || generated != particles_;
+    // Logical membership can change without replacing either table. Keep at
+    // most twice the required allocation blocks. A removed row is outside
+    // the view and must be staged again even if its slot is later reused.
+    bool const resized = sections.size() != instances_.size();
+    auto       fits = [&](ID3D12Resource* buffer, std::size_t stride) {
+        if (!buffer || sections.empty())
+            return false;
+        auto const     capacity = buffer->GetDesc().Width;
+        constexpr auto block = D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT;
+        auto const     bytes = sections.size() * stride;
+        return bytes <= capacity && capacity / block <= 2 * ((bytes + block - 1) / block);
+    };
+    bool const replace_instances =
+        generated != particles_ || (resized && (generated || !fits(instance_buffer_.Get(), sizeof(InstanceData))));
     std::vector<RayInstanceInput> placements;
     bool const                    background = defer_rays && ray_build_.asynchronous;
     bool                          pending = ray_queries && !prepare_ray_meshes(sections, membership, new_meshes, background, stats);
@@ -1976,11 +1989,11 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     std::vector<InstanceUpdate> updates;
     std::vector<InstanceData>   dirty_data;
     if (!replace_instances && !generated) {
-        auto const count = stable_rows ? refreshed.size() : instance_data_.size();
+        auto const count = stable_rows ? refreshed.size() : sections.size();
         for (std::size_t i = 0; i < count; ++i) {
             auto const  row = stable_rows ? refreshed[i] : i;
             auto const& staged = new_data[compact_data ? i : row];
-            if (same_instance_data(instance_data_[row], staged))
+            if (row < instance_data_.size() && same_instance_data(instance_data_[row], staged))
                 continue;
             dirty_data.push_back(staged);
             if (updates.empty() || updates.back().first + updates.back().count != row)
@@ -1994,12 +2007,13 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
         uploads.push_back({.bytes = instance_bytes,
                            .final_state = D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
                            .name = L"Scene instances",
-                           .subsystem = graphics::MemorySubsystem::Scene});
+                           .subsystem = graphics::MemorySubsystem::Scene,
+                           .reserve_tail = true});
     }
     // Keep an unchanged-size material SRV resident. Stage only changed rows,
     // alongside the transform ranges in the same direct queue submission.
-    bool const patch_advanced =
-        advanced_changed && !replace_instances && !generated && advanced_material_buffer_ && advanced_materials_.size() == sections.size();
+    bool const                       patch_advanced = advanced_changed && !generated && !particles_ && advanced_material_buffer_ &&
+                                                      (!resized || fits(advanced_material_buffer_.Get(), sizeof(GpuAdvancedMaterial)));
     std::vector<InstanceUpdate>      material_updates;
     std::vector<GpuAdvancedMaterial> dirty_materials;
     if (patch_advanced) {
@@ -2007,7 +2021,7 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
         for (std::size_t row = 0; row < count; ++row) {
             auto const  i = stable_rows ? refreshed[row] : row;
             auto const& staged = new_advanced[compact_advanced ? row : i];
-            if (std::memcmp(&staged, &advanced_materials_[i], sizeof(GpuAdvancedMaterial)) == 0)
+            if (i < advanced_materials_.size() && std::memcmp(&staged, &advanced_materials_[i], sizeof(GpuAdvancedMaterial)) == 0)
                 continue;
             if (material_updates.empty() || material_updates.back().first + material_updates.back().count != i)
                 material_updates.push_back({i, 0});
@@ -2022,7 +2036,8 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
         uploads.push_back({.bytes = advanced_bytes,
                            .final_state = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
                            .name = L"Advanced material source rows",
-                           .subsystem = graphics::MemorySubsystem::Materials});
+                           .subsystem = graphics::MemorySubsystem::Materials,
+                           .reserve_tail = true});
     }
     auto const light_buffer_index = uploads.size();
     auto const local_shadow_bytes = std::as_bytes(std::span(local_shadow_views));
@@ -2165,12 +2180,13 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     graphics_.defer_release(retiring);
     if (!updates.empty() || !material_updates.empty() || bounds_patch) {
         stats.culling_patch_bytes = bounds_patch ? bounds_patch->data.size() * sizeof(CullingBounds) : 0;
-        auto const            total_bytes = instance_bytes.size() + material_bytes.size() + stats.culling_patch_bytes;
+        auto const            dirty_bytes = std::as_bytes(std::span(dirty_data));
+        auto const            total_bytes = dirty_bytes.size() + material_bytes.size() + stats.culling_patch_bytes;
         auto                  dirty_upload = graphics_.stage_upload(total_bytes);
         constexpr D3D12_RANGE no_read{.Begin = 0U, .End = 0U};
         void*                 mapped = nullptr;
         graphics::check(dirty_upload->Map(0U, &no_read, &mapped), "Map instance upload arena");
-        auto destination = std::ranges::copy(instance_bytes, static_cast<std::byte*>(mapped)).out;
+        auto destination = std::ranges::copy(dirty_bytes, static_cast<std::byte*>(mapped)).out;
         destination = std::ranges::copy(material_bytes, destination).out;
         if (bounds_patch)
             std::ranges::copy(std::as_bytes(std::span(bounds_patch->data)), destination);
@@ -2222,11 +2238,15 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
         instance_buffer_ = generated                ? generated->instances
                            : instance_bytes.empty() ? ComPtr<ID3D12Resource>{}
                                                     : std::move(buffers.front());
+    }
+    if (replace_instances || resized) {
         structured_view(graphics_.native(), instance_buffer_.Get(), std::max(1U, static_cast<unsigned>(sections.size())),
                         graphics::d3d_uint<sizeof(InstanceData)>(), srvs_.cpu(visibility_instances_srv));
     }
     if (replace_advanced) {
         advanced_material_buffer_ = advanced_bytes.empty() ? ComPtr<ID3D12Resource>{} : std::move(buffers[advanced_buffer_index]);
+    }
+    if (replace_advanced || resized) {
         structured_view(graphics_.native(), advanced_material_buffer_.Get(), std::max(1U, static_cast<unsigned>(sections.size())),
                         graphics::d3d_uint<sizeof(GpuAdvancedMaterial)>(), srvs_.cpu(advanced_materials_srv));
     }

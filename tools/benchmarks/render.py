@@ -14,7 +14,7 @@ import sys
 import tempfile
 
 from lab import ROOT, build_fingerprint, image_size, read_pfm, rgb_error, sha256
-from motion import asset_digest, distribution
+from motion import asset_digest, distribution, pair_statistics, spikes
 from render_metrics import compare_linear, summarize
 
 VERSION = 1
@@ -156,7 +156,7 @@ def validate(data, config, diagnostic):
             raise ValueError(f"{name}: missing or unexpected CPU boundary")
         gpu = row["gpu_ms"]
         if name.startswith("geo-"):
-            expected = {"scene", "direct_list", "covered", "frame", "depth_prepass", "preview"}
+            expected = {"scene", "direct_list", "direct_list_overlap", "direct_list_gap", "covered", "frame", "depth_prepass", "preview"}
             if not name.endswith("-z"):
                 expected.add("surfaces")
             if config["geometry_culling"] in ("history", "ordered"):
@@ -187,7 +187,9 @@ def validate(data, config, diagnostic):
             raise ValueError("Unexpected GPU camera culling")
         if name.endswith("-raster") and "receiver_lights" in gpu:
             raise ValueError("Unexpected receiver clustering on the raster control")
-        if not 0 <= gpu["direct_list"] <= gpu["covered"] <= gpu["frame"]:
+        if (not 0 <= gpu["direct_list"] <= gpu["covered"] <= gpu["frame"]
+                or not gpu.get("direct_list_overlap", -1) >= 0
+                or not abs(gpu.get("direct_list_gap", -1) + gpu["covered"] - gpu["frame"]) < 1e-6):
             raise ValueError(f"{name}: invalid GPU intervals")
         if row["memory_bytes"]["peak_allocated"] < row["memory_bytes"]["allocated"]:
             raise ValueError(f"{name}: invalid allocation ledger")
@@ -298,7 +300,7 @@ def compare_case(current, baseline, root, previous):
     return result
 
 
-def measure(args, output, config, assets):
+def measurement_steps(args, output, config, assets):
     name = config["fixture"]
     size = [config["width"], config["height"]]
     result = {"size": size, "control": CONTROLS[name], "runs": args.runs, "raw": [], "images": {}, "replay": []}
@@ -355,14 +357,47 @@ def measure(args, output, config, assets):
                     second = image if pose + 1 == PERIOD - 1 else image.with_name(f"pose-{pose + 1}.pfm")
                     if sha256(first) != sha256(second):
                         raise ValueError(f"{name}: coverage or geometry changed while holding pose {pose}")
+        yield None
     result["identity"] = dict(expected, request=config, asset_sha256=digest(assets))
     result["setup_ms"] = {key: distribution([sample[key] for sample in setup]) for key in setup[0]}
     result["summary"] = summarize(runs)
+    result["repetitions"] = []
+    for run in runs:
+        measured = [row for row in run if row["phase"] in ("changing", "steady")]
+        times = [row["gpu_ms"]["frame"] for row in measured]
+        result["repetitions"].append({"gpu_ms": distribution(times), "misses": spikes(times),
+                                      "poses": digest([(r["pose"], r.get("camera")) for r in measured]),
+                                      "worst_frame": times.index(max(times)), "phases": summarize([run])})
     if name in CHANGING:
         result["poses"] = {
             pose: summarize([[r for r in run if r["phase"] == "changing" and r["pose"] == pose] for run in runs])["changing"]["gpu_ms"]["frame"]
             for pose in range(PERIOD)
         }
+    yield result
+
+
+def measure(args, output, config, assets):
+    candidate = measurement_steps(args, output, config, assets)
+    if not args.pair_source:
+        return next(result for result in candidate if result is not None)
+    control = measurement_steps(args, output / "source", dict(config, geometry_policy="source"), assets)
+    for index in range(args.runs + 1):
+        for steps in ((candidate, control) if index % 2 else (control, candidate)):
+            next(steps)
+    result, source = next(candidate), next(control)
+    if result["identity"]["hardware"] != source["identity"]["hardware"]:
+        raise ValueError("Adapter changed between geometry controls")
+    pairs = []
+    for a, b in zip(source["repetitions"], result["repetitions"], strict=True):
+        if a["poses"] != b["poses"]:
+            raise ValueError("Camera route changed between geometry controls")
+        pairs.append({"control": a, "candidate": b})
+    result["paired_gpu"] = pair_statistics(pairs, metrics=("gpu_ms",))
+    result["source_directory"] = "source"
+    result["source_control"] = source
+    result["pair_order"] = ["gpu-first" if i % 2 else "source-first" for i in range(args.runs)]
+    result["same_image"] = {key: value["sha256"] == source["images"][key]["sha256"]
+                            for key, value in result["images"].items()}
     return result
 
 
@@ -565,6 +600,8 @@ def main():
     parser.add_argument("--exe", type=Path, required=True, help=argparse.SUPPRESS)
     parser.add_argument("--preset", required=True, help=argparse.SUPPRESS)
     parser.add_argument("--fixture", action="append", choices=CONTROLS, help="Repeat to select cases. Default: full suite.")
+    parser.add_argument("--pair-source", action="store_true",
+                        help="Alternate each GPU repetition with an exact source run. Report image equality per pose.")
     parser.add_argument("--geometry-policy", choices=("fixture", "source", "gpu"), default="fixture",
                         help="Use authored source or TajsGeometry with matched raster visibility-buffer shading.")
     parser.add_argument("--list", action="store_true", help="List fixture IDs, dimensions and controls.")
@@ -594,6 +631,8 @@ def main():
         parser.error("Culling trials require explicit geometry ID fixtures.")
     if args.geometry_culling == "off" and args.geometry_policy == "gpu":
         parser.error("GPU detail selection requires culling.")
+    if args.pair_source and (args.geometry_policy != "gpu" or args.compare):
+        parser.error("--pair-source requires --geometry-policy gpu and no --compare")
     if args.geometry_policy != "fixture":
         eligible = {"unlit", "pbr", "directional", "geometry", "geometry-depth", "geometry-split-depth",
                     "geometry-degenerate-depth", "coverage", "textured", "layered", "shadow-static", "shadow-moving",

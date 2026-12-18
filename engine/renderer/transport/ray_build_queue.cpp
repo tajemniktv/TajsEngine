@@ -21,7 +21,7 @@ namespace {
 RayAtlasReason replace_mesh(RayAtlasInput const& input, PreparedRayAtlas& result) {
     if (input.repack != RayAtlasReason::None)
         return input.repack;
-    if (!input.previous || !input.partitioned)
+    if (!input.previous || (!input.partitioned && !input.morton))
         return RayAtlasReason::Builder;
     auto const& previous = *input.previous;
     if (previous.meshes().size() != input.meshes.size())
@@ -111,7 +111,19 @@ PreparedRayAtlas RayAtlasInput::pack() const {
         for (auto slot : result.changed)
             count += atlas->meshes()[slot]->triangles().size();
         result.positions.resize(count * stride);
-        if (separate)
+        // The attribute stream includes previous positions. Even a translation
+        // can change it, so compare every edited record against the immutable
+        // predecessor before omitting the entire stream.
+        bool const share_attributes =
+            separate && !result.changed.empty() && std::ranges::all_of(result.changed, [&](unsigned slot) {
+                auto const old = std::as_bytes(previous->meshes()[slot]->triangles());
+                auto const next = std::as_bytes(atlas->meshes()[slot]->triangles());
+                for (std::size_t offset = ray_vertex_stride; offset < next.size(); offset += sizeof(RayGeometryTriangle))
+                    if (std::memcmp(old.data() + offset, next.data() + offset, ray_attribute_stride) != 0)
+                        return false;
+                return true;
+            });
+        if (separate && !share_attributes)
             result.attributes.resize(count * ray_attribute_stride);
         auto const  triangles = std::as_bytes(atlas->triangles());
         std::size_t dest = 0;
@@ -119,7 +131,7 @@ PreparedRayAtlas RayAtlasInput::pack() const {
             for (auto index = first; index < first + length; ++index, ++dest) {
                 auto const* record = triangles.data() + index * sizeof(RayGeometryTriangle);
                 std::memcpy(result.positions.data() + dest * stride, record, stride);
-                if (separate)
+                if (!result.attributes.empty())
                     std::memcpy(result.attributes.data() + dest * ray_attribute_stride, record + ray_vertex_stride, ray_attribute_stride);
             }
         };

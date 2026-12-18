@@ -682,6 +682,7 @@ python tools/tajs.py benchmark render --out .codex/temp/baseline
 python tools/tajs.py benchmark render --fixture streaming --compare $previousRenderJson
 python tools/tajs.py benchmark render --geometry-policy source --size 1920x1080 --fixture geometry --fixture streaming
 python tools/tajs.py benchmark render --geometry-policy gpu --size 1920x1080 --fixture geometry --fixture streaming
+python tools/tajs.py benchmark render --geometry-policy gpu --pair-source --size 1920x1080 --fixture geo-grid-motion --runs 5 --warmup 36 --frames 204
 ```
 
 For matched geometry trials, select the same raster fixtures with
@@ -931,8 +932,16 @@ summary includes warmup transitions, zero-based draw indices and unfinished
 sources at the endpoint. A fast initial publication can defer cost to a later
 draw. Both modes wait for each offscreen frame and exclude editor presentation.
 
+Native `benchmark render --geometry-policy gpu --pair-source` alternates
+source and GPU repetitions before separate diagnostic replays. The report
+includes per-run timings and misses, zero-based recovery indices and hashes
+per captured pose. Resolve source identity before interpreting differences
+in page-local triangle indices.
+
 For paired imported-scene tests, use `--geometry-pairs 5 --instrumentation timing`
-with `--route hidden-alley` or `--route moon`. Each pair alternates which method
+with `--route hidden-alley`, `--route moon` or `--route intel-sponza`.
+Intel Sponza follows a 240-frame loop with a fixed sun. Use `--benchmark-sun`
+on other routes to replace authored lights with the same sun. Each pair alternates which method
 starts first. This controls `gpu_geometry`, enables cluster and frustum culling,
 and checks the effective method throughout each run. Each process starts a fresh
 renderer on the same private snapshot. Negative paired deltas mean lower cost
@@ -941,6 +950,12 @@ before interpreting the median. Use `--geometry-control source` to compare
 against unsimplified indexed meshes with paging and cluster draws off.
 The default paired control retains conventional paging. Use ordinary single
 runs for `--compare`.
+
+For repeated paired runs, `--pack-cache PATH` accepts a separate copy of the
+Lab Packs directory on the output volume. Each snapshot uses a private
+database and links only the immutable cached packs. The benchmark checks
+pack names against their content hashes and rehashes the set at completion.
+Keep the cache unchanged for the duration of a run.
 
 Use `--instrumentation timing` for stage timings without detailed queries
 or draw and ray counters. Replay the same route with `--instrumentation geometry`

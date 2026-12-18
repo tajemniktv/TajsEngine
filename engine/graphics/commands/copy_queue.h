@@ -22,7 +22,8 @@ public:
     CopyQueue& operator=(CopyQueue const&) = delete;
 
     [[nodiscard]] bool try_upload(Device& device, std::function<void(ID3D12Resource&)> const& fill,
-                                  std::span<Microsoft::WRL::ComPtr<ID3D12Resource> const> destinations, std::size_t bytes);
+                                  std::span<Microsoft::WRL::ComPtr<ID3D12Resource> const> destinations,
+                                  std::span<std::size_t const> lengths, std::size_t bytes);
     using Record = std::function<void(ID3D12CommandQueue&, ID3D12GraphicsCommandList&, ID3D12Resource&)>;
     [[nodiscard]] bool try_copy(Device& device, std::function<void(ID3D12Resource&)> const& fill,
                                 std::span<Microsoft::WRL::ComPtr<ID3D12Resource> const> destinations, std::size_t bytes,

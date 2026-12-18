@@ -35,6 +35,9 @@ struct StaticBufferUpload {
     // Optional direct packing into mapped upload memory for immutable streams.
     std::size_t packed_size = 0;
     void (*pack)(std::span<std::byte> destination, std::span<std::byte const> source) noexcept = nullptr;
+    // Fresh table uploads may retain the unused tail of the final allocation
+    // block. Only the staged prefix is initialized and may be exposed to readers.
+    bool reserve_tail = false;
     [[nodiscard]] std::size_t primary_bytes() const { return pack ? packed_size : bytes.size(); }
 };
 
