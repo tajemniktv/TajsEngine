@@ -174,6 +174,7 @@ Json metrics(renderer::Renderer& view, bool diagnostic) {
                        {"lighting_fullscreen_draws", work.lighting_fullscreen_draws},
                        {"path_pixel_samples", work.pixel_samples},
                        {"mesh_pages_requested", pages.requested},
+                       {"mesh_pages_admitted", pages.admitted},
                        {"mesh_pages_resident", pages.resident},
                        {"mesh_pages_retained", pages.retained},
                        {"mesh_page_loads", pages.loads},

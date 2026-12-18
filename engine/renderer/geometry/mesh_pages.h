@@ -85,6 +85,7 @@ struct MeshPageStatus {
     bool             fully_resident = false;
     std::size_t      pages = 0;
     std::size_t      requested = 0;
+    std::size_t      admitted = 0; // Detail funded by the payload budget before device publication.
     std::size_t      resident = 0;
     std::size_t      over_budget = 0;
     std::size_t      resident_bytes = 0;

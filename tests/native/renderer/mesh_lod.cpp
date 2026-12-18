@@ -555,6 +555,8 @@ TEST(RendererMeshLod, AdjacentMaterialsKeepTheirSharedBoundary) {
         auto const  selection = cache.select(world, world.camera, 640, 480, options);
         auto const& pages = selection.status.paging;
         ASSERT_GT(pages.pages, 1U);
+        EXPECT_LE(pages.admitted, pages.requested);
+        EXPECT_EQ(pages.admitted, pages.resident); // CPU fixture has no device publication failure.
         if (budget == 1) {
             ASSERT_EQ(pages.resident, 0U);
         } else if (budget == 14) {
@@ -1131,6 +1133,8 @@ TEST(RendererMeshLodGpu, SharedPageRangesAndAdmission) {
     device.set_optional_resources_enabled(false);
     auto const denied = select();
     EXPECT_EQ(denied.status.paging.fallback, MeshPageFallback::Admission);
+    EXPECT_GT(denied.status.paging.admitted, 0U);
+    EXPECT_EQ(denied.status.paging.resident, 0U);
     EXPECT_TRUE(denied.retry_admission);
     EXPECT_EQ(denied.choices[0].mesh, row.mesh);
     EXPECT_FALSE(denied.choices[0].pages);

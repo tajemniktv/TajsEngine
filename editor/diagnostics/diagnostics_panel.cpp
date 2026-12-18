@@ -946,8 +946,8 @@ void gpu_rows(Readouts& rows, DiagnosticsView const& state) {
         row(rows, L"Geometry cooking", std::format(L"{} pending · using source meshes", detail.pending_sources));
     if (detail.pages) {
         row(rows, detail.fully_resident ? L"Mesh pages (all resident)" : L"Mesh pages",
-            std::format(L"{} / {} resident · {} uploaded · {} retained", detail.resident, detail.requested, detail.uploads,
-                        detail.retained));
+            std::format(L"{} requested · {} admitted · {} resident", detail.requested, detail.admitted, detail.resident));
+        row(rows, L"Page activity", std::format(L"{} uploaded · {} retained", detail.uploads, detail.retained));
         if (detail.degraded || detail.over_budget)
             row(rows, L"Page quality",
                 std::format(L"{} degraded ({} partial) · {} unfunded", detail.degraded, detail.partial_pages, detail.over_budget));

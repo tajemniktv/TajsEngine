@@ -794,6 +794,8 @@ void MeshPageCache::select(scene::RenderWorldSnapshot const& world, scene::Camer
     if (!resources || order.empty() || !options.gpu_geometry || (spare_ && spare_->source.expired()))
         spare_.reset();
     for (auto& request : requests) {
+        auto const& entry = *request.entry;
+        stats.admitted += entry.selected[request.page] != entry.hierarchy.pages[request.page].fallback_level();
         auto const& previous = request.entry->published;
         request.was_partial = previous && previous->at(request.page)->partial;
     }
