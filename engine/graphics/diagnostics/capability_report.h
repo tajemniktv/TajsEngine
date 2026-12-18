@@ -165,7 +165,9 @@ template <class Query> std::string capability_report(Query query) {
                              {D3D12_COMMAND_LIST_TYPE_VIDEO_PROCESS, "VIDEO_PROCESS"}};
     for (auto [type, queue] : queues) {
         for (auto layout : layouts) {
-            D3D12_FEATURE_DATA_BARRIER_LAYOUT support{.CommandListType = type, .Layout = layout.value};
+            D3D12_FEATURE_DATA_BARRIER_LAYOUT support{};
+            support.CommandListType = type;
+            support.Layout = layout.value;
             if (probe(std::format("BARRIER_LAYOUT {} {}", queue, layout.name), D3D12_FEATURE_BARRIER_LAYOUT, support))
                 field("Supported", support.Supported);
         }
@@ -201,7 +203,8 @@ template <class Query> std::string capability_report(Query query) {
                                {DXGI_FORMAT_R16G16B16A16_FLOAT, "R16G16B16A16_FLOAT"},
                                {DXGI_FORMAT_R8G8B8A8_UNORM, "R8G8B8A8_UNORM"}};
     for (auto format : formats) {
-        D3D12_FEATURE_DATA_FORMAT_SUPPORT support{.Format = format.value};
+        D3D12_FEATURE_DATA_FORMAT_SUPPORT support{};
+        support.Format = format.value;
         if (!probe(std::format("FORMAT_SUPPORT {}", format.name), D3D12_FEATURE_FORMAT_SUPPORT, support))
             continue;
         field("Support1", support.Support1);
@@ -209,13 +212,16 @@ template <class Query> std::string capability_report(Query query) {
         field("TypedUAVLoad", (support.Support2 & D3D12_FORMAT_SUPPORT2_UAV_TYPED_LOAD) != 0);
         field("TypedUAVStore", (support.Support2 & D3D12_FORMAT_SUPPORT2_UAV_TYPED_STORE) != 0);
         field("Tiled", (support.Support2 & D3D12_FORMAT_SUPPORT2_TILED) != 0);
-        D3D12_FEATURE_DATA_FORMAT_INFO info{.Format = format.value};
+        D3D12_FEATURE_DATA_FORMAT_INFO info{};
+        info.Format = format.value;
         if (probe(std::format("FORMAT_INFO {}", format.name), D3D12_FEATURE_FORMAT_INFO, info))
             field("PlaneCount", info.PlaneCount);
         if (!(support.Support1 & (D3D12_FORMAT_SUPPORT1_RENDER_TARGET | D3D12_FORMAT_SUPPORT1_DEPTH_STENCIL)))
             continue;
         for (auto samples : {2U, 4U, 8U, 16U, 32U}) {
-            D3D12_FEATURE_DATA_MULTISAMPLE_QUALITY_LEVELS levels_data{.Format = format.value, .SampleCount = samples};
+            D3D12_FEATURE_DATA_MULTISAMPLE_QUALITY_LEVELS levels_data{};
+            levels_data.Format = format.value;
+            levels_data.SampleCount = samples;
             if (probe(std::format("MULTISAMPLE_QUALITY_LEVELS {} {}x", format.name, samples), D3D12_FEATURE_MULTISAMPLE_QUALITY_LEVELS,
                       levels_data))
                 field("NumQualityLevels", levels_data.NumQualityLevels);
