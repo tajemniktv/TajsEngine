@@ -79,6 +79,7 @@ add_library(tajs_native_tests OBJECT
     native/renderer/direct_light_comparison.cpp
     native/renderer/l0_coordinates.cpp
     native/renderer/l0_radiometry.cpp
+    native/renderer/l2_visibility.cpp
     native/renderer/lighting_frame.cpp
     native/renderer/benchmark.cpp
     support/benchmark_metrics.cpp

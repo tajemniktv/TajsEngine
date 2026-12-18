@@ -108,4 +108,31 @@ TEST(AssetsL1Texture, ImportStoreReopenAndDecode16Bit) {
         EXPECT_TRUE(std::ranges::equal(small.bytes, std::span(cold.bytes).subspan(64)));
     }
 }
+
+TEST(AssetsL1Texture, ContentAndChannelChangesCannotReuseStalePayloads) {
+    test::TestDirectory      temp;
+    const DerivedDataOptions cache{.directory = temp.path()};
+    core::RgbaImage          image{4, 4, {}};
+    for (unsigned i = 0; i < 16; ++i)
+        image.pixels.insert(image.pixels.end(), {32, 96, 224, 255});
+    const auto original = platform::encode_texture_png(image);
+    for (unsigned i = 0; i < 16; ++i)
+        image.pixels[i * 4] = 192;
+    const auto revised = platform::encode_texture_png(image);
+    const auto read = [&](auto const& bytes, TextureCompression codec) {
+        return cached_texture_product(bytes, {.compression = codec}, cache).bytes;
+    };
+    using enum TextureCompression;
+    const auto rg = read(original, BC5);
+    const auto gb = read(original, BC5MetallicRoughness);
+    ASSERT_EQ(rg.size(), 48U);
+    ASSERT_EQ(gb.size(), rg.size());
+    ASSERT_NE(rg, gb);
+    EXPECT_NE(read(revised, BC5), rg);
+    EXPECT_EQ(read(revised, BC5MetallicRoughness), gb);
+    EXPECT_EQ(read(original, BC5), rg);
+    EXPECT_EQ(read(original, BC5MetallicRoughness), gb);
+    EXPECT_EQ(read(revised, None).at(0), 192);
+    EXPECT_EQ(read(original, None).at(0), 32);
+}
 } // namespace
