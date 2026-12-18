@@ -1,5 +1,6 @@
 #include "tests/support/environment.h"
 #include "tests/support/primary_cases.h"
+#include "engine/renderer/frame/capture_refinement.h"
 #include "engine/renderer/frame/frame_plan.h"
 #include "engine/renderer/frame/settings_report.h"
 #include "engine/renderer/reconstruction/path_schedule.h"
@@ -1262,6 +1263,12 @@ TEST(RendererFramePlan, VisibilityAdmissionFollowsResolvedPrimary) {
         verify_dependencies(plan);
         EXPECT_FALSE(plan.available());
         EXPECT_EQ(plan.output_producer.fallback, FrameFallback::VisibilityBudget);
+        try {
+            CaptureRefinement::require_available(plan);
+            ADD_FAILURE() << "Capture accepted an unavailable output";
+        } catch (std::runtime_error const& error) {
+            EXPECT_STREQ(error.what(), "Visibility geometry exceeds the available local memory budget");
+        }
         EXPECT_FALSE(plan.executes(Stage::DepthPrepass));
         EXPECT_FALSE(plan.executes(Stage::Reference));
         EXPECT_FALSE(plan.executes(Stage::Surface));

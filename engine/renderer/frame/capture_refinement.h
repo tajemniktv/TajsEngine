@@ -39,8 +39,10 @@ public:
         if (plan.output_producer.fallback == FrameFallback::NonTriangleMediumTransport) {
             throw std::runtime_error("A path frame cannot combine raster-only primitives with medium interfaces.");
         }
-        throw std::runtime_error(plan.integrates_paths() ? "The path reference requires a published ray scene."
-                                                         : "The selected output requires a published ray scene.");
+        auto const reason = fallback_label(plan.output_producer.fallback);
+        if (plan.output_producer.fallback != FrameFallback::None && !reason.empty())
+            throw std::runtime_error(std::string(reason.begin(), reason.end()));
+        throw std::runtime_error("The selected output has no available producer.");
     }
 
     // Call once after each submitted capture frame has completed.
