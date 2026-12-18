@@ -13,7 +13,9 @@ class PackedVisibilityGeometry {
 public:
     struct Stream {
         unsigned vertex_offset, index_offset, triangles, stride;
-        unsigned vertices, indices, tail_offset, reserved = 0;
+        // Full-stride animated vertices have no broadcast tail. Reuse its
+        // offset for their previous XYZ stream (including GPU morph subranges).
+        unsigned vertices, indices, tail_or_previous_offset, previous_descriptor = 0;
     };
     PackedVisibilityGeometry(std::span<std::shared_ptr<assets::MeshAsset const> const> sources, std::span<Stream const> streams);
     [[nodiscard]] bool direct() const { return direct_; }

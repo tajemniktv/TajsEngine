@@ -1220,14 +1220,16 @@ Ray publication keeps a rollback journal for changed instance rows and
 refit nodes. A replacement tree preserves the previous storage until
 commit. Abandoning a publication restores the preceding query state.
 
-On devices with direct heap indexing, large static sets can reconstruct
-visibility from the same immutable buffers used for indexed drawing.
+Large and animated sets reconstruct visibility from the same resident
+buffers used for indexed drawing when their descriptors fit. Deformed
+meshes also address previous positions, including GPU morph subranges.
 The view owns a small stream table and fence-versioned raw descriptors.
 Meshes in one pool share descriptors. Replacing a physical binding or
 introducing a new receiver invalidates the table. Ordered layers use their
 own vertex streams except where raster path transport includes them in
-primary visibility. Small sets, deformation and descriptor-limited views
-use a packed atlas. If the required representation exceeds the 32-bit
+primary visibility. Small static sets prefer a packed atlas and switch
+to resident streams if local growth is denied. Descriptor-limited views
+still need the atlas. If the required representation exceeds the 32-bit
 address range or available local memory, the planner reports
 `visibility_address_limit` or `visibility_budget` and marks dependent output
 unavailable. Independent outputs such as shadow maps remain eligible.

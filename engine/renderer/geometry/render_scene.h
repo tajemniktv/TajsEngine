@@ -216,6 +216,7 @@ private:
     mutable std::unordered_map<assets::MeshAsset const*, std::shared_ptr<LayerRanges>> layer_ranges_;
     mutable std::array<std::optional<std::uint64_t>, 2>                                visibility_bytes_{};
     mutable std::array<bool, 2>                                                        direct_streams_{};
+    mutable std::array<std::uint64_t, 2>                                               resident_table_bytes_{};
     [[nodiscard]] std::shared_ptr<RenderVisibilityGeometry const>
     bind_geometry_streams(std::span<std::shared_ptr<assets::MeshAsset const> const> sources, VisibilityUpload& upload);
     bool     visibility_layers_ = false;

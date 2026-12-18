@@ -449,6 +449,16 @@ TEST(EditorInputDesktop, ViewportWarningsStackAndLogOnChange) {
     clear->plan.reconstruction.fallback = renderer::FrameFallback::None;
     workspace.set_completed_frame(clear);
     EXPECT_EQ(workspace.semantic_tree().find("viewport.fallback"), nullptr);
+    auto pressure = std::make_shared<renderer::CompletedRenderFrame>(*clear);
+    pressure->workload.material_mips.streamed = 2;
+    pressure->workload.material_mips.memory_pressure = true;
+    pressure->workload.material_mips.pressure_reduced = 1;
+    workspace.set_completed_frame(pressure);
+    auto const* warning = workspace.semantic_tree().find("viewport.fallback");
+    ASSERT_NE(warning, nullptr);
+    EXPECT_TRUE(warning->label.contains(L"Reduced texture detail"));
+    workspace.set_completed_frame(clear);
+    EXPECT_EQ(workspace.semantic_tree().find("viewport.fallback"), nullptr);
 }
 
 TEST(EditorInputDesktop, TimingHudUsesVisibleRowsEvenWithoutNewFrames) {

@@ -175,10 +175,21 @@ public bool reconstruct_visibility(float4 pixel, out RasterSurface input,
     float3 previous_a = va.position, previous_b = vb.position, previous_c = vc.position;
     if ((history.has_previous & 2u) != 0u)
     {
-        const uint2 previous_stream = visibility_geometry.Load2(history.geometry_offset + 16u);
-        previous_a = asfloat(visibility_geometry.Load3(previous_stream.x + indices.x * previous_stream.y));
-        previous_b = asfloat(visibility_geometry.Load3(previous_stream.x + indices.y * previous_stream.y));
-        previous_c = asfloat(visibility_geometry.Load3(previous_stream.x + indices.z * previous_stream.y));
+        if ((geometry.w & 0x80000000u) != 0u)
+        {
+            const uint2 prior = visibility_geometry.Load2(history.geometry_offset + 24u);
+            ByteAddressBuffer positions = ResourceDescriptorHeap[NonUniformResourceIndex(prior.y)];
+            previous_a = asfloat(positions.Load3(prior.x + indices.x * 12u));
+            previous_b = asfloat(positions.Load3(prior.x + indices.y * 12u));
+            previous_c = asfloat(positions.Load3(prior.x + indices.z * 12u));
+        }
+        else
+        {
+            const uint2 previous_stream = visibility_geometry.Load2(history.geometry_offset + 16u);
+            previous_a = asfloat(visibility_geometry.Load3(previous_stream.x + indices.x * previous_stream.y));
+            previous_b = asfloat(visibility_geometry.Load3(previous_stream.x + indices.y * previous_stream.y));
+            previous_c = asfloat(visibility_geometry.Load3(previous_stream.x + indices.z * previous_stream.y));
+        }
     }
     const float3 local = previous_a + (previous_b - previous_a) * weight.y + (previous_c - previous_a) * weight.z;
     const float4 previous_world = mul(float4(local, 1.0), history.previous_transform);

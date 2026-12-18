@@ -2105,18 +2105,24 @@ void Workspace::set_completed_frame(std::shared_ptr<renderer::CompletedRenderFra
     // Warnings follow the completed plan immediately, even during HUD throttling.
     std::vector<std::wstring> messages;
     if (completed) {
-        for (auto reason : completed->plan.fallback_reasons()) {
-            using enum renderer::FrameFallback;
-            if (reason == IneligibleOcclusion || reason == PathOwnsLighting || reason == ReferenceDenoiseBypassed ||
-                reason == DepthHistoryUnavailable)
-                continue;
-            auto const message = renderer::fallback_label(reason);
+        auto warn = [&](std::wstring_view message) {
             if (!std::ranges::contains(s.fallback, message)) {
                 core::log_format(core::LogLevel::Warning, "renderer", "Viewport {} frame {} ({}): {}", completed->context.view_id,
                                  completed->frame_id, utf8(renderer::outputs[static_cast<unsigned>(completed->plan.requested.output)].name),
                                  utf8(message));
             }
             messages.emplace_back(message);
+        };
+        auto const& mips = completed->workload.material_mips;
+        if (completed->plan.available() && mips.memory_pressure && mips.streamed)
+            warn(mips.pressure_reduced ? L"VRAM pressure. Reduced texture detail. See Diagnostics for counts."
+                                       : L"VRAM pressure. Finer texture uploads paused.");
+        for (auto reason : completed->plan.fallback_reasons()) {
+            using enum renderer::FrameFallback;
+            if (reason == IneligibleOcclusion || reason == PathOwnsLighting || reason == ReferenceDenoiseBypassed ||
+                reason == DepthHistoryUnavailable)
+                continue;
+            warn(renderer::fallback_label(reason));
         }
     }
     if (messages != s.fallback) {

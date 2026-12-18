@@ -495,7 +495,8 @@ RenderResources::visibility_geometry(ID3D12GraphicsCommandList&                 
                source->indices.size() * sizeof(unsigned), D3D12_RESOURCE_STATE_INDEX_BUFFER | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
         if (source->deformation_active && source->previous_pose_valid) {
             append(mesh->previous_vertices.Get(), mesh->previous_vertex_view.BufferLocation,
-                   source->previous_positions.size() * sizeof(DirectX::XMFLOAT3), D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER);
+                   source->previous_positions.size() * sizeof(DirectX::XMFLOAT3),
+                   D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
         }
     }
     // A detail page binds both streams from one buffer. Pooled meshes share

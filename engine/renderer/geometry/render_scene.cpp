@@ -539,10 +539,10 @@ std::uint64_t RenderScene::visibility_bytes(bool layers) const {
     if (!cached) {
         std::uint64_t bytes = 0;
         auto const    sources = visibility_sources(layers);
-        bool          direct = true;
+        bool          direct = true, animated = false;
         // Count immutable pools once. Reserve two views per independently
         // replaceable stream even when several pages share pinned backing today.
-        if (direct && sources.size() > geometry_descriptor_count / 2) {
+        if (sources.size() > geometry_descriptor_count / 3) {
             std::unordered_set<ID3D12Resource*> pools;
             std::size_t                         independent = 0;
             for (auto const& source : sources) {
@@ -550,17 +550,23 @@ std::uint64_t RenderScene::visibility_bytes(bool layers) const {
                 if (mesh.pooled) {
                     pools.insert(mesh.vertices.Get());
                     pools.insert(mesh.indices.Get());
-                } else
+                } else {
                     ++independent;
+                    if (mesh.previous_vertices)
+                        pools.insert(mesh.previous_vertices.Get());
+                }
             }
             direct = pools.size() + 2 * independent <= geometry_descriptor_count;
         }
         for (auto const& source : sources) {
-            direct &= !source->deformation_active;
+            animated |= source->deformation_active;
             bytes +=
                 PackedVisibilityGeometry::required_bytes(*source, meshes_.at(source.get())->vertex_view.StrideInBytes == vertex_prefix);
         }
-        direct_streams_[layers] = direct && bytes >= 1024U * 1024U;
+        // Preserve the small static atlas fast path. Keep a lossless alternative
+        // for admission retries if the local budget changes after sizing.
+        resident_table_bytes_[layers] = direct ? sources.size() * sizeof(PackedVisibilityGeometry::Stream) : 0;
+        direct_streams_[layers] = direct && (animated || bytes >= 1024U * 1024U);
         cached = direct_streams_[layers] ? sources.size() * sizeof(PackedVisibilityGeometry::Stream) : bytes;
     }
     return *cached;
@@ -577,7 +583,13 @@ bool RenderScene::visibility_fits_budget(bool layers) const {
     if (previous_visibility_ && previous_visibility_.use_count() == 1 && previous_visibility_->valid->load() &&
         previous_visibility_->buffer->GetDesc().Width >= bytes)
         return true;
-    return graphics::plan_admission(graphics_.video_memory_budget(), UINT64_MAX, {bytes}).growth != 0;
+    if (graphics::plan_admission(graphics_.video_memory_budget(), graphics_.optional_growth_limit(), {bytes}).growth)
+        return true;
+    if (!resident_table_bytes_[layers])
+        return false;
+    direct_streams_[layers] = true;
+    visibility_bytes_[layers] = resident_table_bytes_[layers];
+    return true;
 }
 
 std::shared_ptr<RenderVisibilityGeometry const>
@@ -612,8 +624,17 @@ RenderScene::bind_geometry_streams(std::span<std::shared_ptr<assets::MeshAsset c
             static_cast<unsigned>(mesh.index_view.BufferLocation - mesh.indices->GetGPUVirtualAddress()) + mesh.first_index * 4U;
         auto const vertices = bind(mesh.vertices.Get());
         auto const indices = mesh.vertices == mesh.indices ? vertices : bind(mesh.indices.Get());
-        streams.push_back({vertex, index, static_cast<unsigned>(source->indices.size() / 3U), stride | 0x80000000U, vertices, indices,
-                           vertex + static_cast<unsigned>(source->vertices.size()) * stride});
+        unsigned   offset = vertex + static_cast<unsigned>(source->vertices.size()) * stride;
+        unsigned   previous = 0;
+        if (source->deformation_active && source->previous_pose_valid) {
+            if (!mesh.previous_vertices || stride != sizeof(assets::MeshVertex) ||
+                mesh.previous_vertex_view.StrideInBytes != sizeof(XMFLOAT3))
+                throw std::logic_error("Invalid resident deformation history.");
+            offset = static_cast<unsigned>(mesh.previous_vertex_view.BufferLocation - mesh.previous_vertices->GetGPUVirtualAddress());
+            previous = bind(mesh.previous_vertices.Get());
+        }
+        streams.push_back(
+            {vertex, index, static_cast<unsigned>(source->indices.size() / 3U), stride | 0x80000000U, vertices, indices, offset, previous});
     }
     auto atlas = std::make_shared<PackedVisibilityGeometry const>(sources, std::span(streams));
     auto buffer = graphics_.upload(atlas->headers());
@@ -966,7 +987,7 @@ void RenderScene::upload_meshes(std::span<SceneInstance const* const> sources, M
                 throw std::invalid_argument("An evaluated previous pose must contain one finite position per mesh vertex.");
             }
             requests.push_back({.bytes = std::as_bytes(std::span(source.previous_positions)),
-                                .final_state = D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER,
+                                .final_state = D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
                                 .name = L"Previous mesh positions"});
         }
         first = end;

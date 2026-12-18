@@ -187,6 +187,12 @@ void verify_motion(graphics::Device& device, std::filesystem::path const& shader
         EXPECT_EQ(update.ray_gpu_refit_meshes, gpu_binary && !split && i == 0U ? 2U : 0U);
         EXPECT_EQ(update.ray_tlas_refitted, mode != scene::RayGeometryMode::Rebuild);
         views[i]->draw(world.camera, options[i]);
+        if (views[i] == &visibility) {
+            auto const& upload = visibility.mesh_lods().paging.visibility;
+            EXPECT_GT(upload.resident_views, 0U);
+            EXPECT_EQ(upload.payload_bytes, 0U);
+            EXPECT_EQ(upload.header_bytes, 2U * sizeof(renderer::PackedVisibilityGeometry::Stream));
+        }
         EXPECT_EQ(views[i]->frame_plan().effective.ray_build.split_triangles, split_attributes);
         EXPECT_EQ(views[i]->frame_plan().effective.ray_geometry_mode, mode);
         check_motion(*views[i], -.42F * x_scale / 12.0F, .1F * y_scale / 12.0F, true);

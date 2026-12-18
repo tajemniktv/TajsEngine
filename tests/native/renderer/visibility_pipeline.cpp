@@ -994,6 +994,36 @@ TEST(RendererVisibilityPipelineGpu, PreviousDepthCompleteFrameCost) {
     }
 }
 
+TEST(RendererVisibilityPipelineGpu, LocalPressureRetainsFullResolutionGeometry) {
+    graphics::Device device(test::validation());
+    auto             resources = std::make_shared<renderer::RenderResources>(device);
+    auto             world = test::world();
+    world.camera.position = {0, 0, -6};
+    auto sheet = test::section(foreground_id);
+    sheet.authored_outward_normals = false;
+    sheet.mesh = sloped_sheet();
+    world.sections = {sheet};
+    renderer::FrameOptions frame;
+    frame.output = renderer::Output::WorldPosition;
+    auto draw = [&](bool pressure) {
+        renderer::Renderer view(device, test::shader_assets(), resources);
+        view.resize(width, height);
+        test::publish(view, world, false);
+        if (pressure)
+            device.set_optional_growth_limit(0);
+        view.draw(world.camera, frame);
+        EXPECT_TRUE(view.frame_plan().available());
+        auto const& upload = view.mesh_lods().paging.visibility;
+        EXPECT_EQ(upload.resident_views > 0, pressure);
+        EXPECT_EQ(upload.payload_bytes == 0, pressure);
+        EXPECT_GT(std::ranges::count(view.capture_surface_ids().pixels, foreground_id), 0);
+        return view.capture_linear(frame.output).pixels;
+    };
+    auto expected = draw(false);
+    EXPECT_TRUE(expected == draw(true));
+    device.wait_idle();
+}
+
 TEST(RendererVisibilityPipelineGpu, UniformVertexTailPreservesShading) {
     graphics::Device   device(test::validation());
     auto               resources = std::make_shared<renderer::RenderResources>(device);
