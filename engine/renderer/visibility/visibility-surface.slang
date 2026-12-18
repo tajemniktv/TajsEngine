@@ -32,14 +32,19 @@ Texture2D<uint2> visibility_identity : register(t135);
 StructuredBuffer<SurfaceInstance> visibility_history : register(t138);
 Texture2D<float> visibility_depth : register(t142);
 
-// The coverage pass records the published source row, even after culling.
-// Entity diagnostics need no vertex atlas, derivatives or material samples.
+// Coverage records the published row and section-local triangle even after
+// culling. Neither identity diagnostic needs vertex or material evaluation.
+public uint2 visibility_triangle(float4 pixel)
+{
+    const uint2 identity = visibility_identity.Load(int3(uint2(pixel.xy), 0));
+    if (identity.x == 0u)
+        discard;
+    return uint2(identity.x - 1u, identity.y & 0x7fffffffu);
+}
+
 public uint2 visibility_entity(float4 pixel)
 {
-    const uint row = visibility_identity.Load(int3(uint2(pixel.xy), 0)).x;
-    if (row == 0u)
-        discard;
-    return visibility_history[row - 1u].entity_id;
+    return visibility_history[visibility_triangle(pixel).x].entity_id;
 }
 
 Vertex visibility_vertex(ByteAddressBuffer stream, uint4 geometry, uint index, VisibilityInstance instance)

@@ -1850,8 +1850,9 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
     }
     camera_culling_ = begin_stage(Stage::Culling);
     bool const  predict = options.depth_prediction != DepthPrediction::Off;
-    auto* const identity = options.visibility_buffer() ? pipelines_.identity_draws_.Get() : nullptr;
-    bool const  history_prediction = predict && options.depth_prediction != DepthPrediction::OrderedPrefix;
+    auto* const identity =
+        (options.visibility_buffer() || options.output == Output::TriangleIdentity) ? pipelines_.identity_draws_.Get() : nullptr;
+    bool const history_prediction = predict && options.depth_prediction != DepthPrediction::OrderedPrefix;
     if (camera_culling_) {
         // The current frustum owns eligibility. Project this publication's
         // bounds through the matrix that produced the previous depth.
@@ -2110,6 +2111,8 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
     FrameConstants      display{};
     display.view_projection = preview.view_projection;
     display.camera_clip_distances = frame.camera_clip_distances;
+    display.camera_position = frame.camera_position;
+    display.surface_inverse_view_projection = frame.surface_inverse_view_projection;
     write_constants(*slot.preview_constants.Get(), std::as_bytes(std::span(&display, 1U)));
     list.SetGraphicsRootConstantBufferView(0U, slot.preview_constants->GetGPUVirtualAddress());
     draw_preview(list, plan, preview, selection, overlay);
@@ -2205,14 +2208,16 @@ void Renderer::record_preview_overlay(Bounds const* selection, std::span<Overlay
     auto&          constants = *frame_slots_[slot].preview_constants.Get();
     FrameConstants display{};
     display.view_projection = last_preview_inputs_.view_projection;
+    display.camera_position = {last_camera_.position.x, last_camera_.position.y, last_camera_.position.z, 1.F};
+    display.surface_inverse_view_projection = last_inverse_view_projection_;
     display.camera_clip_distances = {last_preview_inputs_.near_distance_m, last_preview_inputs_.far_distance_m,
                                      last_preview_inputs_.orthographic, 0.0F};
     write_constants(constants, std::as_bytes(std::span(&display, 1U)));
 
     bind_view(list, constants.GetGPUVirtualAddress());
     viewport(list, targets_.display_width_, targets_.display_height_);
-    bool const depth =
-        last_plan_.available() && (last_plan_.effective.output == Output::Depth || visibility_output(last_plan_.effective.output));
+    bool const depth = last_plan_.available() &&
+                       (output_source(last_plan_.effective.output) == Output::Depth || visibility_output(last_plan_.effective.output));
     if (depth) {
         Device::transition(list, *targets_.view_depth_.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE, sampled_depth);
     }
@@ -2363,6 +2368,17 @@ void Renderer::draw_camera_depth(ID3D12GraphicsCommandList& list, FramePlan cons
     Device::transition(list, *targets_.view_depth_.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE, sampled_depth);
 }
 
+// Shared by the primary hit writer and the material preview reader.
+static unsigned material_channel(Output output) {
+    if (output == Output::TriangleIdentity)
+        return 11U;
+    if (output >= Output::LinearDepth && output <= Output::MaterialId)
+        return 7U + static_cast<unsigned>(output) - static_cast<unsigned>(Output::LinearDepth);
+    if (attribute_output(output))
+        return 4U + static_cast<unsigned>(output) - static_cast<unsigned>(Output::Uv0);
+    return static_cast<unsigned>(output) - static_cast<unsigned>(Output::BaseColor);
+}
+
 void Renderer::draw_surfaces(ID3D12GraphicsCommandList& list, FramePlan const& plan, XMMATRIX const& centered_inverse_projection) {
     constexpr auto                        sampled = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
     constexpr auto                        writable = D3D12_RESOURCE_STATE_RENDER_TARGET;
@@ -2415,6 +2431,10 @@ void Renderer::draw_surfaces(ID3D12GraphicsCommandList& list, FramePlan const& p
         list.SetGraphicsRoot32BitConstants(2U, pass_constant_count, &inverse, 0U);
         list.SetGraphicsRootDescriptorTable(4U, srvs_.gpu(ray_nodes_srv));
         list.SetGraphicsRootDescriptorTable(5U, srvs_.gpu(ray_triangles_srv));
+        auto const output = plan.effective.output;
+        list.SetGraphicsRoot32BitConstant(
+            primitive_base_root,
+            output == Output::TriangleIdentity || std::ranges::contains(attribute_outputs, output) ? material_channel(output) : 0U, 0U);
         list.SetPipelineState(pipelines_.software_primary_pipeline_.Get());
         {
             auto const detail = gpu_detail(list, "Fullscreen surface draw");
@@ -2729,11 +2749,8 @@ void Renderer::draw_material_preview(ID3D12GraphicsCommandList& list, FrameOptio
     auto const depth = dsvs_.cpu(2U);
     list.OMSetRenderTargets(1U, &target, FALSE, options.software_primary() || options.visibility_buffer() ? nullptr : &depth);
     list.ClearRenderTargetView(target, empty_background.data(), 0U, nullptr);
-    std::array<std::uint32_t, pass_constant_count> const parameters{
-        options.output >= Output::LinearDepth && options.output <= Output::MaterialId
-            ? 7U + static_cast<unsigned>(options.output) - static_cast<unsigned>(Output::LinearDepth)
-        : attribute_output(options.output) ? 4U + static_cast<unsigned>(options.output) - static_cast<unsigned>(Output::Uv0)
-                                           : static_cast<unsigned>(options.output) - static_cast<unsigned>(Output::BaseColor)};
+    std::array<std::uint32_t, pass_constant_count> const parameters{material_channel(options.output)};
+    list.SetGraphicsRoot32BitConstant(primitive_base_root, 0U, 0U);
     list.SetGraphicsRoot32BitConstants(2U, pass_constant_count, parameters.data(), 0U);
     if (options.software_primary()) {
         list.SetPipelineState(pipelines_.primary_material_pipeline_.Get());
@@ -3077,9 +3094,46 @@ SurfaceIdImage Renderer::capture_surface_ids() {
     return result;
 }
 
+static platform::LinearImage capture_scalar_output(graphics::Device& device, FramePlan const& plan, Output output, ID3D12Resource* target) {
+    bool const  depth = output == Output::ShadowMap;
+    auto const  product = depth                          ? FrameProduct::DirectionalShadow
+                          : output == Output::Visibility ? FrameProduct::Visibility
+                                                         : FrameProduct::Occlusion;
+    auto const& pass = plan.pass(depth ? Stage::Shadow : output == Output::Visibility ? Stage::Visibility : Stage::Occlusion);
+    if (!target || !plan.available() || plan.requested.output != output || plan.output_product != product || !pass.required ||
+        !includes(pass.writes, product) || (!pass.execute && !includes(plan.published, product)))
+        throw std::logic_error("The current frame has no requested scalar diagnostic.");
+
+    // The directional base map is independent of viewport dimensions. Preserve its
+    // device depth exactly. Receiver masks are the same normalized R8 values sampled by PreviewPixel.
+    auto const desc = target->GetDesc();
+    if (desc.Format != (depth ? DXGI_FORMAT_R32_TYPELESS : DXGI_FORMAT_R8_UNORM))
+        throw std::logic_error("Unexpected scalar diagnostic format.");
+    auto const bytes = device.read_texture_2d(*target, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    auto const width = static_cast<unsigned>(desc.Width);
+    auto const count = static_cast<std::size_t>(width) * desc.Height;
+    if (bytes.size() != count * (depth ? sizeof(float) : 1U))
+        throw std::runtime_error("Scalar diagnostic readback size does not match the render target.");
+    platform::LinearImage image{width, desc.Height, std::vector<float>(count * 4U, 1.F)};
+    for (std::size_t i = 0; i < count; ++i) {
+        auto* rgb = image.pixels.data() + i * 4U;
+        if (depth)
+            std::memcpy(rgb, bytes.data() + i * sizeof(float), sizeof(float));
+        else
+            rgb[0] = static_cast<float>(bytes[i]) / 255.F;
+        rgb[1] = rgb[2] = rgb[0];
+    }
+    return image;
+}
+
 platform::LinearImage Renderer::capture_linear(Output const output) {
     require_frame_products();
     constexpr auto sampled = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+    if (output == Output::ShadowMap || output == Output::Visibility || output == Output::Occlusion)
+        return capture_scalar_output(graphics_, last_plan_, output,
+                                     output == Output::ShadowMap    ? shadows_.directional_base_map()
+                                     : output == Output::Visibility ? targets_.visibility_.Get()
+                                                                    : targets_.occlusion_.Get());
     if (contribution_output(output) || radiance_output(output) || trace_output(output)) {
         if (last_plan_.requested.output != output || !last_plan_.available())
             throw std::logic_error("The requested diagnostic was not rendered.");
@@ -3089,6 +3143,23 @@ platform::LinearImage Renderer::capture_linear(Output const output) {
         if (trace_output(output))
             transform_trace_output(output, result, last_plan_.effective, last_camera_, last_inverse_view_projection_);
         return result;
+    }
+    if (output == Output::SurfaceId && (!last_plan_.effective.visibility_buffer() || last_plan_.availability.has_nontriangles)) {
+        // Only triangle visibility retains primitive and face in this product.
+        // Mark unavailable channels explicitly, since primitive zero is valid.
+        auto const            ids = capture_surface_ids();
+        platform::LinearImage image{ids.width, ids.height, std::vector<float>(ids.pixels.size() * 4U)};
+        for (std::size_t i = 0; i < ids.pixels.size(); ++i) {
+            auto const id = ids.pixels[i];
+            if (id > (1U << 24U))
+                throw std::overflow_error("Use integer surface readback for IDs outside exact float range.");
+            if (id) {
+                image.pixels[i * 4] = static_cast<float>(id);
+                image.pixels[i * 4 + 1] = image.pixels[i * 4 + 2] = -1.F;
+                image.pixels[i * 4 + 3] = 1.F;
+            }
+        }
+        return image;
     }
     if (output == Output::Depth || output == Output::SurfaceId || visibility_output(output)) {
         bool const depth = output == Output::Depth;
@@ -3151,6 +3222,8 @@ platform::LinearImage Renderer::capture_linear(Output const output) {
                 rgb[0] = static_cast<float>(entity);
                 rgb[1] = static_cast<float>(primitive);
                 rgb[2] = static_cast<float>(id[1] >> 31U);
+                if (output == Output::SurfaceId)
+                    rgb[3] = entity ? 1.F : 0.F;
             }
         }
         return image;

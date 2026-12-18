@@ -34,13 +34,17 @@ public struct LightingTargets
     public float4 lighting : SV_Target0;
 #ifdef TAJS_SPECULAR_ONLY
     public float4 specular_response : SV_Target1;
+#ifdef TAJS_REFLECTION_SOURCE
     public float4 reflection_source : SV_Target2;
+#endif
 #else
     public float4 diffuse_source : SV_Target1;
     public float4 diffuse_response : SV_Target2;
 #ifndef TAJS_DIFFUSE_ONLY
     public float4 specular_response : SV_Target3;
+#ifdef TAJS_REFLECTION_SOURCE
     public float4 reflection_source : SV_Target4;
+#endif
 #endif
 #endif
 };
@@ -190,7 +194,7 @@ public LightingTargets shade_surface(Surface input, EvaluatedMaterial material, 
         const float3 source = pbr_emission(material.pbr, material.emission, view);
         const float3 radiance = surface_emission_enabled() ? source : material.pbr.base_color;
         output.lighting.rgb = screen_transmission ? radiance : apply_surface_atmosphere(radiance, input.position.xy, input.world);
-#ifndef TAJS_DIFFUSE_ONLY
+#ifdef TAJS_REFLECTION_SOURCE
         if (!screen_transmission && separate_reflection_source())
             output.reflection_source.rgb = apply_surface_atmosphere(source, input.position.xy, input.world);
 #endif
@@ -236,7 +240,7 @@ public LightingTargets shade_surface(Surface input, EvaluatedMaterial material, 
     const float3 scattered = ambient * material.ao + direct;
     const float3 radiance = surface_emission_enabled() ? scattered + emission : scattered;
     output.lighting.rgb = screen_transmission ? radiance : apply_surface_atmosphere(radiance, input.position.xy, input.world);
-#ifndef TAJS_DIFFUSE_ONLY
+#ifdef TAJS_REFLECTION_SOURCE
     if (!screen_transmission && separate_reflection_source())
         output.reflection_source.rgb = apply_surface_atmosphere(scattered + emission, input.position.xy, input.world);
 #endif

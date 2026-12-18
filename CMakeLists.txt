@@ -252,28 +252,35 @@ function(tajs_shader source entry stage)
     if("NO_LOCAL_RAYS" IN_LIST ARGN)
         string(PREPEND variant "-no-local-rays")
         list(APPEND shader_defines "-DTAJS_NO_LOCAL_SHADOW_RAYS=1")
-    elseif(NOT "COMPACT8" IN_LIST ARGN AND NOT "COMPRESSED8" IN_LIST ARGN AND NOT "RECEIVER" IN_LIST ARGN AND NOT "DIFFUSE_ONLY" IN_LIST ARGN AND NOT "SPECULAR_ONLY" IN_LIST ARGN AND
+    elseif(NOT "COMPACT8" IN_LIST ARGN AND NOT "COMPRESSED8" IN_LIST ARGN AND NOT "RECEIVER" IN_LIST ARGN AND NOT "DIFFUSE_ONLY" IN_LIST ARGN AND NOT "SPECULAR_ONLY" IN_LIST ARGN AND NOT "REFLECTION_SOURCE" IN_LIST ARGN AND
            entry MATCHES "^(ShadeViewLayer|Shade(Primary|Visibility)?(ScreenDiffuse)?)$")
         tajs_shader("${source}" "${entry}" "${stage}" ${ARGN} NO_LOCAL_RAYS)
     endif()
     if("RECEIVER" IN_LIST ARGN)
         string(PREPEND variant "-receiver")
         list(APPEND shader_defines "-DTAJS_SHADOW_RECEIVER=1")
-    elseif(NOT "COMPACT8" IN_LIST ARGN AND NOT "COMPRESSED8" IN_LIST ARGN AND NOT "NO_LOCAL_RAYS" IN_LIST ARGN AND NOT "DIFFUSE_ONLY" IN_LIST ARGN AND NOT "SPECULAR_ONLY" IN_LIST ARGN AND
+    elseif(NOT "COMPACT8" IN_LIST ARGN AND NOT "COMPRESSED8" IN_LIST ARGN AND NOT "NO_LOCAL_RAYS" IN_LIST ARGN AND NOT "DIFFUSE_ONLY" IN_LIST ARGN AND NOT "SPECULAR_ONLY" IN_LIST ARGN AND NOT "REFLECTION_SOURCE" IN_LIST ARGN AND
            entry MATCHES "^(HardVisibility|FilteredVisibility|SoftVisibility|ResolveMapVisibility|RayVisibility|PrimaryVisibility|Shade(Visibility)?(ScreenDiffuse)?)$")
         tajs_shader("${source}" "${entry}" "${stage}" ${ARGN} RECEIVER)
     endif()
     # Give each admitted set a compact shader output signature. Diffuse
-    # exports two targets and specular exports one. The base variant has both.
+    # exports two targets and specular exports one. Screen reflections can
+    # additionally need a separate source when visible emission is disabled.
     if("DIFFUSE_ONLY" IN_LIST ARGN)
         string(PREPEND variant "-diffuse")
         list(APPEND shader_defines "-DTAJS_DIFFUSE_ONLY=1")
     elseif("SPECULAR_ONLY" IN_LIST ARGN)
         string(PREPEND variant "-specular")
         list(APPEND shader_defines "-DTAJS_SPECULAR_ONLY=1")
-    elseif(entry MATCHES "^Shade(Primary|Visibility)?ScreenDiffuse$")
+    elseif(NOT "REFLECTION_SOURCE" IN_LIST ARGN AND entry MATCHES "^Shade(Primary|Visibility)?ScreenDiffuse$")
         tajs_shader("${source}" "${entry}" "${stage}" ${ARGN} DIFFUSE_ONLY)
         tajs_shader("${source}" "${entry}" "${stage}" ${ARGN} SPECULAR_ONLY)
+        tajs_shader("${source}" "${entry}" "${stage}" ${ARGN} REFLECTION_SOURCE)
+        tajs_shader("${source}" "${entry}" "${stage}" ${ARGN} SPECULAR_ONLY REFLECTION_SOURCE)
+    endif()
+    if("REFLECTION_SOURCE" IN_LIST ARGN)
+        string(PREPEND variant "-source")
+        list(APPEND shader_defines "-DTAJS_REFLECTION_SOURCE=1")
     endif()
     if(entry MATCHES "^TraceReferenceLightTrial")
         list(APPEND shader_defines "-DTAJS_LIGHT_TRIAL=1")

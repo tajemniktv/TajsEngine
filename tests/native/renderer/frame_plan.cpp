@@ -40,7 +40,7 @@ void verify_dependencies(const FramePlan& plan) {
     }
 }
 
-TEST(RendererFramePlan, VertexAttributesUseRasterWithoutLighting) {
+TEST(RendererFramePlan, VertexAttributesKeepSoftwarePrimary) {
     FrameAvailability world{};
     world.has_instances = true;
     world.ray_scene = RaySceneStatus::Populated;
@@ -50,11 +50,11 @@ TEST(RendererFramePlan, VertexAttributesUseRasterWithoutLighting) {
         auto const plan = make_frame_plan(frame, world);
         ASSERT_TRUE(plan.available());
         EXPECT_EQ(plan.primary.requested, Provider::SoftwarePrimary);
-        EXPECT_EQ(plan.primary.effective, Provider::HardwareRaster);
-        EXPECT_EQ(plan.primary.fallback, FrameFallback::AttributeRasterPrimary);
+        EXPECT_EQ(plan.primary.effective, Provider::SoftwarePrimary);
+        EXPECT_EQ(plan.primary.fallback, FrameFallback::None);
         EXPECT_TRUE(plan.executes(Stage::Materials));
         EXPECT_FALSE(plan.executes(Stage::Lighting));
-        EXPECT_FALSE(frame_publication(frame).ray_scene);
+        EXPECT_TRUE(frame_publication(frame).ray_scene);
     }
 }
 

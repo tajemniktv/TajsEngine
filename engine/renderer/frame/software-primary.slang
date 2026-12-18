@@ -13,6 +13,11 @@ cbuffer PrimaryCamera : register(b1)
     row_major float4x4 centered_inverse_projection;
 };
 
+cbuffer PrimaryInspection : register(b2)
+{
+    uint inspection_channel;
+};
+
 struct TracedPrimaryTargets
 {
     PrimaryTargets surface;
@@ -48,5 +53,18 @@ TracedPrimaryTargets TracePrimary(float4 position : SV_Position, float2 uv : TEX
             material.geometric_normal, material.pbr.normal, material.pbr.roughness,
             instance.entity_id, previous_clip, instance.has_previous);
     output.surface = pack_primary(guides, hit.instance, hit.front_face, float4(hit.uv0, hit.uv1), hit.vertex_color, material.pbr);
+    // Inspection replaces only the payload consumed by PrimaryMaterial.
+    // Atlas order can change with BVH layout, so preserve the source index.
+    if (inspection_channel == 11u)
+        output.surface.material_reference.y = hit.source_triangle;
+    else if (inspection_channel == 5u)
+        output.surface.coordinates = float4(ray_surface_source_normal(hit), 1.0);
+    else if (inspection_channel == 6u)
+    {
+        float3x3 local_to_world;
+        output.surface.coordinates = 0.0;
+        if (ray_surface_transform(hit, local_to_world))
+            output.surface.coordinates = ray_surface_source_tangent(hit, triangle, local_to_world);
+    }
     return output;
 }

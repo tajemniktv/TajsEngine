@@ -151,13 +151,7 @@ std::filesystem::path artifact_stem(const std::filesystem::path& scene, const Fr
     return scene.parent_path() / name;
 }
 
-bool has_linear_capture(const CaptureOptions& options, Output output) {
-    return output == Output::PathReference ||
-           (options.linear_capture &&
-            (output_source(output) == Output::Lighting || output_source(output) == Output::Depth || attribute_output(output) ||
-             output == Output::BaseColor || output == Output::Roughness || output == Output::Metallic || output == Output::Emission ||
-             output == Output::Normals || output == Output::MotionVectors || output == Output::SurfaceId || visibility_output(output)));
-}
+bool has_linear_capture(const CaptureOptions& options, Output output) { return output == Output::PathReference || options.linear_capture; }
 
 void check_capture_paths(const CaptureOptions& options, const std::filesystem::path& destination, const std::vector<CaptureScene>& levels) {
     const auto report = options.report_path.empty() ? std::filesystem::path{}

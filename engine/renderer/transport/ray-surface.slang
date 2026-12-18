@@ -37,19 +37,23 @@ float3 ray_surface_vertex_normal(uint packed, float3x3 world_to_local)
     return ray_surface_normalize(mul(world_to_local, ray_unpack_normal(packed, 0.0)), 0.0);
 }
 
-float3 ray_surface_normal(RayHit hit, float3 geometric)
+public float3 ray_surface_source_normal(RayHit hit)
 {
     const RayGeometryTriangle triangle = ray_triangle(hit);
     const float3x3 world_to_local =(float3x3) ray_instances[hit.instance].world_to_local;
     const float3 a = ray_surface_vertex_normal(triangle.normal_a, world_to_local);
     const float3 b = ray_surface_vertex_normal(triangle.normal_b, world_to_local);
     const float3 c = ray_surface_vertex_normal(triangle.normal_c, world_to_local);
-    const float3 source_normal = a + hit.barycentrics.x *(b - a) + hit.barycentrics.y *(c - a);
-    const float3 normal = ray_surface_normalize(source_normal, geometric);
+    return a + hit.barycentrics.x * (b - a) + hit.barycentrics.y * (c - a);
+}
+
+float3 ray_surface_normal(RayHit hit, float3 geometric)
+{
+    const float3 normal = ray_surface_normalize(ray_surface_source_normal(hit), geometric);
     return dot(normal, geometric) >= 0.0 ? normal : -normal;
 }
 
-bool ray_surface_transform(RayHit hit, out float3x3 local_to_world)
+public bool ray_surface_transform(RayHit hit, out float3x3 local_to_world)
 {
     const float3x3 world_to_local =(float3x3) ray_instances[hit.instance].world_to_local;
     const float3 cofactor_x = cross(world_to_local[1], world_to_local[2]);
@@ -91,6 +95,15 @@ float3 ray_surface_bump(RayHit hit, float3 normal, GpuAdvancedMaterial advanced)
             texture_uv_gradient(binding, uv_b - uv_a), texture_uv_gradient(binding, uv_c - uv_a));
 }
 
+public float4 ray_surface_source_tangent(RayHit hit, RayGeometryTriangle triangle, float3x3 local_to_world)
+{
+    const float4 a = ray_unpack_tangent(triangle.tangent_a);
+    const float4 b = ray_unpack_tangent(triangle.tangent_b);
+    const float4 c = ray_unpack_tangent(triangle.tangent_c);
+    const float4 tangent = a + hit.barycentrics.x * (b - a) + hit.barycentrics.y * (c - a);
+    return float4(mul(tangent.xyz, local_to_world), tangent.w * float(ray_instances[hit.instance].orientation_sign));
+}
+
 float4 ray_surface_frame(RayHit hit, float3 normal, uint binding, bool use_supplied_tangent)
 {
     const RayGeometryTriangle triangle = ray_triangle(hit);
@@ -98,14 +111,10 @@ float4 ray_surface_frame(RayHit hit, float3 normal, uint binding, bool use_suppl
     if (!ray_surface_transform(hit, local_to_world)) { return float4(pbr_reference_tangent(normal), 1.0); }
     if (use_supplied_tangent && material_accepts_tangent(binding))
     {
-        const float4 a = ray_unpack_tangent(triangle.tangent_a);
-        const float4 b = ray_unpack_tangent(triangle.tangent_b);
-        const float4 c = ray_unpack_tangent(triangle.tangent_c);
-        const float4 tangent = a + hit.barycentrics.x * (b - a) + hit.barycentrics.y * (c - a);
+        const float4 tangent = ray_surface_source_tangent(hit, triangle, local_to_world);
         if (tangent.w != 0.0)
         {
-            return material_supplied_frame(normal, float4(mul(tangent.xyz, local_to_world),
-                    tangent.w * float(ray_instances[hit.instance].orientation_sign)));
+            return material_supplied_frame(normal, tangent);
         }
     }
     const float4 uv_a = float4(triangle.uv0_a, triangle.uv1_a);

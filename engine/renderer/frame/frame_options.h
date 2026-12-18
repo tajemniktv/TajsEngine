@@ -67,7 +67,8 @@ enum class Output {
     PreExposure,
     FinalHdr,
     RayHitDistance,
-    TraceType
+    TraceType,
+    TriangleIdentity
 };
 inline constexpr std::array attribute_outputs{Output::Uv0, Output::VertexNormal, Output::Tangent};
 inline constexpr std::array geometry_shortcuts{Output::Uv0,           Output::VertexNormal, Output::Tangent,
@@ -79,7 +80,7 @@ constexpr bool visibility_output(Output value) {
            value == Output::PageResidency || cluster_output(value);
 }
 constexpr bool attribute_output(Output value) {
-    return value == Output::Uv0 || value == Output::VertexNormal || value == Output::Tangent ||
+    return value == Output::TriangleIdentity || value == Output::Uv0 || value == Output::VertexNormal || value == Output::Tangent ||
            (value >= Output::LinearDepth && value <= Output::MaterialId);
 }
 constexpr bool trace_output(Output value) { return value == Output::RayHitDistance || value == Output::TraceType; }
@@ -556,9 +557,9 @@ inline constexpr std::array outputs{
                .name = L"Geometric normal",
                .preview_mode = 3,
                .stage = Stage::Materials},
-    PassOutput{.label = L"Material slot ID",
+    PassOutput{.label = L"Material source row",
                .file_stem = L"material-id",
-               .name = L"Material slot ID",
+               .name = L"Material source row",
                .preview_mode = 17,
                .stage = Stage::Materials},
     PassOutput{
@@ -622,7 +623,12 @@ inline constexpr std::array outputs{
                .file_stem = L"trace-type",
                .name = L"Intersection provider",
                .preview_mode = 25,
-               .stage = Stage::Surface}};
+               .stage = Stage::Surface},
+    PassOutput{.label = L"Triangle identity",
+               .file_stem = L"triangle-identity",
+               .name = L"Triangle identity",
+               .preview_mode = 26,
+               .stage = Stage::Materials}};
 
 inline constexpr std::array viewport_outputs{Output::Lighting,
                                              Output::Depth,
@@ -664,5 +670,6 @@ inline constexpr std::array viewport_outputs{Output::Lighting,
                                              Output::PreExposure,
                                              Output::FinalHdr,
                                              Output::RayHitDistance,
-                                             Output::TraceType};
+                                             Output::TraceType,
+                                             Output::TriangleIdentity};
 } // namespace tajs::renderer

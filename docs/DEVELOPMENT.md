@@ -312,8 +312,22 @@ Use the viewport output picker or capture one diagnostic with `--output` and
 `linear-depth` measures axial depth in metres. `ray-hit-distance` measures
 primary distance from the eye (orthographic uses the near plane). For
 `trace-type`, zero means background, 1 forward (green), 2 visibility buffer
-(cyan), 3 software primary (orange). `material-id` identifies a one-based
-published slot and can change after republication.
+(cyan), 3 software primary (orange). This is the frame provider, including
+any specialized raster tail. `material-id` identifies a one-based source
+row and can differ between placements sharing a material.
+
+For triangle-only scenes, `triangle-identity` returns the one-based row
+and the low and high 16-bit halves of the zero-based local triangle index
+in RGB. Zero red means background. Compare row and triangle numbers only
+with matching publications, detail selection and placement order.
+`surface-id` returns the entity ID in red. Triangle-only visibility buffers
+retain the local primitive and front-face flag in green and blue. Other
+providers report −1 for both unavailable channels on covered pixels.
+Use the integer readback API above the exact float ID range.
+
+UV0, vertex normal and tangent inspection use the selected primary path.
+PFM stores RGB only. Use native readback for tangent handedness and
+other alpha-channel diagnostics.
 
 Use `--output shadow-visibility --debug-light 0` for the first light slot.
 Black includes receivers outside its influence. Direct and environment

@@ -382,6 +382,283 @@ TEST(RendererGeometryComparisonGpu, ClusteredVisibilityResolvesOriginalTriangles
     device.wait_idle();
 }
 
+// The cluster stream can reorder primitives. Compare the original triangle,
+// entity and facing at each pixel rather than draw-local visibility words.
+struct GeometryTruth {
+    std::vector<std::uint8_t>                  depth;
+    std::vector<renderer::Renderer::SourceHit> hits;
+};
+
+GeometryTruth capture_geometry_truth(renderer::Renderer& view, scene::Camera const& camera, renderer::FrameOptions const& options) {
+    view.draw(camera, options);
+    auto const& plan = view.frame_plan();
+    EXPECT_TRUE(plan.available() && plan.effective.visibility_buffer());
+    EXPECT_EQ(plan.effective.gpu_frustum_culling, options.gpu_frustum_culling);
+    EXPECT_EQ(plan.effective.mesh_cluster_culling, options.mesh_cluster_culling);
+    EXPECT_EQ(plan.effective.gpu_occlusion_culling, options.gpu_occlusion_culling);
+    EXPECT_EQ(plan.effective.static_mesh_lod_error_pixels, options.static_mesh_lod_error_pixels);
+    EXPECT_EQ(plan.effective.mesh_page_budget_kib, options.mesh_page_budget_kib);
+    EXPECT_FALSE(plan.effective.gpu_geometry || plan.integrates_paths());
+    EXPECT_TRUE(plan.executes(Stage::DepthPrepass));
+    for (unsigned i = 0; i < renderer::stages.size(); ++i) {
+        auto const stage = static_cast<Stage>(i);
+        bool const expected = stage == Stage::DepthPrepass || stage == Stage::Preview ||
+                              (stage == Stage::Culling && options.gpu_frustum_culling) ||
+                              ((stage == Stage::DepthPyramid || stage == Stage::OcclusionCulling) && options.gpu_occlusion_culling);
+        EXPECT_EQ(plan.executes(stage), expected) << renderer::stages[i].key;
+    }
+    GeometryTruth result{view.capture_visibility().depth, view.capture_source_hits()};
+    EXPECT_EQ(result.hits.size(), width * height);
+    EXPECT_EQ(result.depth.size(), 4U * width * height);
+    EXPECT_TRUE(std::ranges::any_of(result.hits, [](auto const& hit) { return hit.entity != 0; }));
+    if (!options.static_mesh_lod_error_pixels)
+        EXPECT_FALSE(std::ranges::any_of(result.hits, [](auto const& hit) { return hit.entity && hit.triangle == ~0U; }));
+    return result;
+}
+
+void check_geometry_truth(GeometryTruth const& truth, GeometryTruth const& actual) {
+    EXPECT_EQ(truth.depth, actual.depth);
+    auto const [expected, found] = std::ranges::mismatch(truth.hits, actual.hits);
+    EXPECT_TRUE(expected == truth.hits.end() && found == actual.hits.end())
+        << "First different source hit at pixel " << (expected - truth.hits.begin());
+}
+
+TEST(RendererGeometryComparisonGpu, FullDetailFrustumIsolation) {
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    Renderer         direct(device, test::shader_assets()), culled(device, test::shader_assets());
+    direct.resize(width, height);
+    culled.resize(width, height);
+    auto world = scene::geometry_fixture("geo-grid", 4096);
+    auto baseline = geometry_fixture_options(Output::VisibilityRow);
+    baseline.gpu_frustum_culling = false;
+    auto frustum = baseline;
+    frustum.gpu_frustum_culling = true;
+    direct.set_capture_world(world, {&baseline, 1});
+    culled.set_capture_world(world, {&frustum, 1});
+    for (float x : {1.25F, -1.25F, 1.25F}) {
+        SCOPED_TRACE(x);
+        world.camera.position.x = x;
+        auto const truth = capture_geometry_truth(direct, world.camera, baseline);
+        check_geometry_truth(truth, capture_geometry_truth(culled, world.camera, frustum));
+        auto const counts = culled.capture_culling_decisions().counts();
+        ASSERT_EQ(counts.candidates, world.sections.size());
+        EXPECT_GT(counts.final_visible, 0U);
+        EXPECT_LT(counts.final_visible, counts.candidates);
+    }
+    device.wait_idle();
+}
+
+TEST(RendererGeometryComparisonGpu, FullDetailClusterIsolation) {
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    Renderer         source(device, test::shader_assets()), clustered(device, test::shader_assets());
+    source.resize(width, height);
+    clustered.resize(width, height);
+    auto world = scene::geometry_fixture("geo-relief");
+    auto frustum = geometry_fixture_options(Output::VisibilityRow);
+    auto direct = frustum;
+    direct.gpu_frustum_culling = false;
+    auto clusters = frustum;
+    clusters.mesh_cluster_culling = true;
+    source.set_capture_world(world, {&frustum, 1});
+    clustered.set_capture_world(world, {&clusters, 1});
+    for (float x : {0.F, 7.5F, -7.5F}) {
+        SCOPED_TRACE(x);
+        world.camera.position.x = x;
+        auto const truth = capture_geometry_truth(source, world.camera, direct);
+        check_geometry_truth(truth, capture_geometry_truth(source, world.camera, frustum));
+        check_geometry_truth(truth, capture_geometry_truth(clustered, world.camera, clusters));
+        auto const decisions = clustered.capture_culling_decisions();
+        auto const counts = decisions.counts();
+        EXPECT_GT(counts.candidates, world.sections.size());
+        EXPECT_GT(counts.final_visible, 0U);
+        EXPECT_LT(counts.final_visible, counts.candidates);
+        auto const indices = std::accumulate(decisions.rows.begin(), decisions.rows.end(), 0U,
+                                             [](unsigned total, auto const& row) { return total + row.index_count; });
+        EXPECT_EQ(indices, world.sections.front().mesh->indices.size());
+    }
+    device.wait_idle();
+}
+
+TEST(RendererGeometryComparisonGpu, FullDetailHiZIsolation) {
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    Renderer         source(device, test::shader_assets()), occlusion(device, test::shader_assets());
+    source.resize(width, height);
+    occlusion.resize(width, height);
+    auto world = scene::geometry_fixture("geo-partial", 129);
+    auto frustum = geometry_fixture_options(Output::VisibilityRow);
+    auto direct = frustum;
+    direct.gpu_frustum_culling = false;
+    auto hiz = frustum;
+    hiz.gpu_occlusion_culling = true;
+    hiz.depth_prediction = DepthPrediction::Enabled;
+    source.set_capture_world(world, {&frustum, 1});
+    occlusion.set_capture_world(world, {&hiz, 1});
+    // The left stack (rows 1..64) starts entirely behind the wall. A small
+    // orthographic turn moves its distant layers past the wall's right edge.
+    for (auto mode : {DepthPrediction::Enabled, DepthPrediction::Measure}) {
+        SCOPED_TRACE(static_cast<unsigned>(mode));
+        hiz.depth_prediction = mode;
+        occlusion.reset_surface_history();
+        constexpr std::array yaw{0.F, 0.F, -.0125F, 0.F};
+        for (unsigned i = 0; i < yaw.size(); ++i) {
+            SCOPED_TRACE(i);
+            world.camera.yaw = yaw[i];
+            if (i && yaw[i] != yaw[i - 1])
+                occlusion.camera_moved();
+            auto const truth = capture_geometry_truth(source, world.camera, direct);
+            check_geometry_truth(truth, capture_geometry_truth(source, world.camera, frustum));
+            auto const reference = source.capture_culling_decisions().counts();
+            check_geometry_truth(truth, capture_geometry_truth(occlusion, world.camera, hiz));
+            EXPECT_EQ(occlusion.frame_plan().effective.depth_prediction, i ? mode : DepthPrediction::Off);
+            auto const decisions = occlusion.capture_culling_decisions();
+            auto const counts = decisions.counts();
+            ASSERT_EQ(counts.candidates, world.sections.size());
+            EXPECT_EQ(decisions.prediction_measured, i && mode == DepthPrediction::Measure);
+            if (i == 1) {
+                ASSERT_EQ(reference.final_visible, world.sections.size());
+                EXPECT_LT(counts.final_visible, reference.final_visible);
+            }
+            auto const open = std::ranges::any_of(truth.hits, [](auto const& hit) { return hit.entity >= 2 && hit.entity <= 65; });
+            EXPECT_EQ(open, i == 2);
+            if (i == 2 && mode == DepthPrediction::Measure)
+                EXPECT_GT(counts.recovered, 0U);
+        }
+    }
+    device.wait_idle();
+}
+
+TEST(RendererGeometryComparisonGpu, WholeMeshLodThenPagingIsolation) {
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    Renderer         view(device, test::shader_assets());
+    view.resize(width, height);
+    auto  world = scene::geometry_fixture("geo-relief");
+    auto& camera = world.camera;
+    camera.projection_kind = scene::CameraProjection::Orthographic;
+    camera.orthographic_width_m = 24.F;
+    camera.orthographic_height_m = 16.F;
+    camera.near_distance_m = .1F;
+    camera.far_distance_m = 4.F;
+    // At 16 pixels per metre the authored 16 x 8 m sheet has an exact
+    // 256 x 128 footprint. No screen sample lies on the outer border.
+    constexpr unsigned covered = 256U * 128U;
+    auto const         triangles = world.sections.front().mesh->indices.size() / 3;
+    auto               source = geometry_fixture_options(Output::VisibilityRow);
+    source.gpu_frustum_culling = false;
+    view.set_capture_world(world, {&source, 1});
+    auto const truth = capture_geometry_truth(view, camera, source);
+    ASSERT_EQ(truth.hits.size(), width * height);
+    ASSERT_EQ(truth.depth.size(), sizeof(float) * width * height);
+    auto const depth = [](GeometryTruth const& capture, std::size_t pixel) {
+        float z;
+        std::memcpy(&z, capture.depth.data() + pixel * sizeof(float), sizeof(float));
+        return z;
+    };
+    for (unsigned y = 0; y < height; ++y) {
+        for (unsigned x = 0; x < width; ++x) {
+            unsigned const i = y * width + x;
+            bool const     sheet = x >= 64 && x < 320 && y >= 64 && y < 192;
+            ASSERT_EQ(truth.hits[i].entity, sheet ? 1U : 0U) << x << "," << y;
+            if (sheet) {
+                ASSERT_LT(truth.hits[i].triangle, triangles);
+                auto const distance = camera.near_distance_m + depth(truth, i) * (camera.far_distance_m - camera.near_distance_m);
+                ASSERT_NEAR(distance, 2.F, .08001F);
+            } else
+                ASSERT_EQ(depth(truth, i), 1.F);
+        }
+    }
+
+    // Keep the entire scene and publication alive. Every step changes one
+    // setting so failures can be attributed to simplification or admission.
+    auto compare = [&](GeometryTruth const& candidate) {
+        ASSERT_EQ(candidate.hits.size(), truth.hits.size());
+        ASSERT_EQ(candidate.depth.size(), truth.depth.size());
+        std::size_t changed = 0, simplified = 0;
+        double      squared = 0, maximum = 0;
+        for (std::size_t i = 0; i < truth.hits.size(); ++i) {
+            auto const& hit = candidate.hits[i];
+            auto const& expected = truth.hits[i];
+            ASSERT_EQ(hit.entity, expected.entity) << i;
+            ASSERT_EQ(hit.primitive, expected.primitive) << i;
+            ASSERT_EQ(hit.front_face, expected.front_face) << i;
+            if (!hit.entity) {
+                ASSERT_EQ(depth(candidate, i), 1.F);
+                continue;
+            }
+            if (hit.triangle == ~0U)
+                ++simplified;
+            else
+                ASSERT_EQ(hit.triangle, expected.triangle) << i;
+            double const delta = std::abs(double(depth(candidate, i)) - depth(truth, i)) * (camera.far_distance_m - camera.near_distance_m);
+            ASSERT_TRUE(std::isfinite(delta));
+            changed += delta > 1.e-5;
+            maximum = std::max(maximum, delta);
+            squared += delta * delta;
+        }
+        auto const& status = view.mesh_lods();
+        auto const& pages = status.paging;
+        EXPECT_EQ(status.source_triangles, triangles);
+        EXPECT_LT(status.rendered_triangles, triangles);
+        EXPECT_EQ(status.coarsened_sections, 1U);
+        EXPECT_GT(simplified, 0U);
+        EXPECT_GT(changed, 0U);
+        // Fixture-specific depth guardrails, separate from the projected
+        // simplifier error used to select each level.
+        auto const rms = std::sqrt(squared / covered);
+        EXPECT_LT(rms, .006);
+        EXPECT_LT(maximum, .025);
+        std::cout << std::format("relief triangles={} pages={}/{} changed_depth_pixels={} simplified_pixels={} rms_m={} max_m={}\n",
+                                 status.rendered_triangles, pages.resident, pages.pages, changed, simplified, rms, maximum);
+    };
+    auto lod = source;
+    lod.static_mesh_lod_error_pixels = 4.F;
+    auto const reduced = capture_geometry_truth(view, camera, lod);
+    ASSERT_NO_FATAL_FAILURE(compare(reduced));
+    EXPECT_EQ(view.mesh_lods().paging.pages, 0U);
+    EXPECT_LE(view.mesh_lods().maximum_error_pixels, lod.static_mesh_lod_error_pixels);
+    auto paged = lod;
+    paged.mesh_page_budget_kib = 32768;
+    auto const partitioned = capture_geometry_truth(view, camera, paged);
+    ASSERT_NO_FATAL_FAILURE(compare(partitioned));
+    EXPECT_NE(partitioned.depth, reduced.depth);
+    EXPECT_GT(view.mesh_lods().paging.page_rows, 1U);
+    EXPECT_GT(view.mesh_lods().paging.committed_bytes, 0U);
+    EXPECT_EQ(view.mesh_lods().paging.over_budget, 0U);
+    EXPECT_LE(view.mesh_lods().maximum_error_pixels, lod.static_mesh_lod_error_pixels);
+
+    // Demand original triangles, remove almost all detail capacity, then
+    // restore it without changing projected error or touching the camera.
+    paged.static_mesh_lod_error_pixels = .00001F;
+    auto funded = [&] {
+        check_geometry_truth(truth, capture_geometry_truth(view, camera, paged));
+        auto const& pages = view.mesh_lods().paging;
+        EXPECT_GT(pages.requested, 1U);
+        EXPECT_EQ(pages.requested, pages.resident);
+        EXPECT_EQ(pages.over_budget, 0U);
+        EXPECT_GT(pages.resident_bytes, 0U);
+        EXPECT_LE(pages.resident_bytes, paged.mesh_page_budget_kib * 1024U);
+        EXPECT_EQ(view.mesh_lods().rendered_triangles, triangles);
+    };
+    funded();
+    paged.mesh_page_budget_kib = 1;
+    ASSERT_NO_FATAL_FAILURE(compare(capture_geometry_truth(view, camera, paged)));
+    auto const& limited = view.mesh_lods().paging;
+    EXPECT_GT(limited.over_budget, 0U);
+    EXPECT_EQ(limited.requested, limited.resident + limited.over_budget);
+    EXPECT_LE(limited.resident_bytes, 1024U);
+    EXPECT_GT(view.mesh_lods().maximum_error_pixels, paged.static_mesh_lod_error_pixels);
+    paged.mesh_page_budget_kib = 32768;
+    funded();
+    paged.mesh_page_budget_kib = 0;
+    check_geometry_truth(truth, capture_geometry_truth(view, camera, paged));
+    EXPECT_EQ(view.mesh_lods().paging.pages, 0U);
+    check_geometry_truth(truth, capture_geometry_truth(view, camera, source));
+    device.wait_idle();
+}
+
 TEST(RendererGeometryComparisonCpu, RebuildsUndersizedCachedLeaf) {
     test::TestDirectory              dir;
     assets::DerivedDataOptions const cache{.directory = dir.path() / "products"};
@@ -1776,6 +2053,20 @@ TEST(RendererGeometryComparisonGpu, GeometryPreviewChannels) {
         frame.primary_visibility = provider == 2 ? scene::PrimaryVisibility::SoftwareRay : scene::PrimaryVisibility::Raster;
         frame.opaque_shading = provider == 0 ? scene::OpaqueShading::ForwardControl : scene::OpaqueShading::VisibilityBuffer;
         view.set_capture_world(world, {&frame, 1});
+        frame.output = Output::SurfaceId;
+        view.draw(world.camera, frame);
+        auto const ids = view.capture_linear(Output::SurfaceId);
+        auto const integer_ids = view.capture_surface_ids();
+        ASSERT_EQ(integer_ids.pixels.size(), size * size);
+        ASSERT_EQ(integer_ids.pixels[center / 4], 42U);
+        for (std::size_t i = 0; i < integer_ids.pixels.size(); ++i) {
+            ASSERT_EQ(ids.pixels[i * 4], float(integer_ids.pixels[i]));
+            ASSERT_EQ(ids.pixels[i * 4 + 3], integer_ids.pixels[i] ? 1.F : 0.F);
+            if (provider != 1 && integer_ids.pixels[i]) {
+                ASSERT_EQ(ids.pixels[i * 4 + 1], -1.F);
+                ASSERT_EQ(ids.pixels[i * 4 + 2], -1.F);
+            }
+        }
         for (auto channel : {Output::LinearDepth, Output::WorldPosition, Output::GeometricNormal, Output::MaterialId,
                              Output::RayHitDistance, Output::TraceType}) {
             SCOPED_TRACE(static_cast<int>(channel));
@@ -1788,6 +2079,23 @@ TEST(RendererGeometryComparisonGpu, GeometryPreviewChannels) {
             ASSERT_EQ(image.pixels.size(), 4U * size * size);
             auto const* sample = image.pixels.data() + center;
             EXPECT_EQ(sample[3], 1.F);
+            if (trace_output(channel)) {
+                auto const preview = view.capture();
+                ASSERT_EQ(preview.size(), image.pixels.size());
+                float const     far_plane = world.camera.far_distance_m > 0 ? world.camera.far_distance_m : 1000.F;
+                constexpr float palette[][3] = {{.25F, 1, .35F}, {.1F, .8F, 1}, {1, .4F, .1F}};
+                for (std::size_t i = 0; i < preview.size(); i += 4) {
+                    float const shade = std::clamp(1.F - std::log2(1.F + image.pixels[i]) / std::log2(1.F + far_plane), 0.F, 1.F);
+                    for (unsigned c = 0; c < 3; c++) {
+                        float const value = channel == Output::TraceType ? palette[provider][c] : shade;
+                        ASSERT_NEAR(float(preview[i + c]), image.pixels[i + 3] * value * 255.F, 1.F) << i / 4;
+                    }
+                }
+                device.begin();
+                view.record_preview_overlay(nullptr);
+                device.submit(false);
+                EXPECT_EQ(view.capture(), preview);
+            }
             if (channel == Output::TraceType)
                 EXPECT_EQ(sample[0], float(provider + 1));
             else if (channel == Output::RayHitDistance)

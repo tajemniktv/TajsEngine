@@ -158,8 +158,8 @@ constexpr std::array tips{
              .keywords = L"geometric normal"},
     ViewHint{.output = Output::MaterialId,
              .group = Group::Materials,
-             .summary = L"Material slot ID",
-             .legend = L"One-based published material slot. Zero is background.",
+             .summary = L"Material source row",
+             .legend = L"One-based source row. Placements sharing a material can have different rows. Zero is background.",
              .keywords = L"material id"},
     ViewHint{.output = Output::DirectDiffuse,
              .group = Group::Lighting,
@@ -225,7 +225,12 @@ constexpr std::array tips{
              .group = Group::Geometry,
              .summary = L"Intersection provider",
              .legend = L"Effective primary visibility provider for covered pixels.",
-             .keywords = L"trace type"}};
+             .keywords = L"trace type"},
+    ViewHint{.output = Output::TriangleIdentity,
+             .group = Group::Geometry,
+             .summary = L"Triangle identity",
+             .legend = L"Color identifies the current source row and local triangle. IDs can change with detail selection.",
+             .keywords = L"triangle primitive source identity"}};
 
 static_assert(
     [] {

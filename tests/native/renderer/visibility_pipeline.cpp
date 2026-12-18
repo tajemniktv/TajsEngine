@@ -1,4 +1,5 @@
 #include "engine/renderer/geometry/particle_instances.h"
+#include "engine/renderer/frame/frame_layout.h"
 #include "tests/support/primary_cases.h"
 #include "engine/renderer/visibility/frustum_culling.h"
 #include "tests/support/frame_measurement.h"
@@ -2460,6 +2461,76 @@ TEST(RendererVisibilityPipelineGpu, MirroredChartSeam) {
             ASSERT_NO_FATAL_FAILURE(check_chart(view, output, world.camera));
         }
     }
+}
+
+TEST(RendererVisibilityPipelineGpu, ScalarDiagnosticCapture) {
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    Renderer         view(device, test::shader_assets());
+    view.resize(width, height);
+    auto world = test::world();
+    world.camera.position = {0, 0, -3};
+    world.sections = {test::section(1), test::section(2)};
+    test::set_scale(world.sections[1], {5.F, .1F, 5.F});
+    test::set_translation(world.sections[1], {0, -.55F, 0});
+    test::publish(view, world, false);
+    EXPECT_THROW((void)view.capture_linear(Output::ShadowMap), std::logic_error);
+    FrameOptions frame;
+    frame.technique = Technique::Hard;
+    for (auto output : {Output::ShadowMap, Output::Visibility, Output::Occlusion}) {
+        SCOPED_TRACE(static_cast<int>(output));
+        frame.output = output;
+        view.draw(world.camera, frame);
+        auto const raw = view.capture_linear(output);
+        auto const display = view.capture();
+        bool const shadow = output == Output::ShadowMap;
+        ASSERT_EQ(raw.width, shadow ? frame_layout::shadow_size : width);
+        ASSERT_EQ(raw.height, shadow ? frame_layout::shadow_size : height);
+        ASSERT_EQ(raw.pixels.size(), raw.width * raw.height * 4U);
+        ASSERT_EQ(display.size(), width * height * 4U);
+        bool fractional_depth = false;
+        for (std::size_t i = 0; i < raw.pixels.size(); i += 4U) {
+            auto const value = raw.pixels[i];
+            if (!(value >= 0.F && value <= 1.F && value == raw.pixels[i + 1] && value == raw.pixels[i + 2] && raw.pixels[i + 3] == 1.F))
+                FAIL() << "Invalid normalized scalar at pixel " << i / 4U;
+            bool const between_bytes = std::abs(value * 255.F - std::round(value * 255.F)) > .0001F;
+            if (!shadow && between_bytes)
+                FAIL() << "Visibility mask lost R8 normalization at pixel " << i / 4U;
+            fractional_depth |= between_bytes;
+        }
+        EXPECT_EQ(fractional_depth, shadow);
+        // The map preview is centered in a square. Compare sample centers
+        // away from exact point-filter ties, never the surrounding bars.
+        auto const span = shadow ? height : width;
+        for (unsigned y = 0; y < height; ++y) {
+            for (unsigned x = 0; x < span; ++x) {
+                if (shadow && (x == span / 2 || y == height / 2))
+                    continue;
+                auto const sx = (2 * x + 1) * raw.width / (2 * span);
+                auto const sy = (2 * y + 1) * raw.height / (2 * height);
+                auto const pixel = 4U * (y * width + x + (width - span) / 2);
+                auto const expected = std::lround(255.F * raw.pixels[4U * (sy * raw.width + sx)]);
+                if (std::abs(static_cast<long>(display[pixel]) - expected) > (shadow ? 1 : 0) || display[pixel] != display[pixel + 1] ||
+                    display[pixel] != display[pixel + 2])
+                    FAIL() << "Scalar preview differs from raw at " << x << ", " << y;
+            }
+        }
+        if (shadow) {
+            view.draw(world.camera, frame);
+            ASSERT_TRUE(includes(view.frame_plan().published, FrameProduct::DirectionalShadow));
+            EXPECT_TRUE(raw.pixels == view.capture_linear(output).pixels);
+        }
+    }
+    frame.output = Output::Visibility;
+    frame.technique = Technique::Off;
+    view.draw(world.camera, frame);
+    auto const open = view.capture_linear(Output::Visibility);
+    EXPECT_TRUE(std::ranges::all_of(open.pixels, [](float x) { return x == 1.F; }));
+    EXPECT_THROW((void)view.capture_linear(Output::ShadowMap), std::logic_error);
+    EXPECT_THROW((void)view.capture_linear(Output::Occlusion), std::logic_error);
+    view.resize(width + 2, height);
+    EXPECT_THROW((void)view.capture_linear(Output::Visibility), std::logic_error);
+    device.wait_idle();
 }
 
 TEST(RendererVisibilityPipelineGpu, GeometryAttributeCapture) {

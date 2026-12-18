@@ -101,6 +101,8 @@ float4 PreviewPixel(PreviewVertexOutput input) : SV_Target
         return identity_color(id.x ^ hash_id(id.y));
     }
     const float4 value = pass_input.SampleLevel(point_clamp, input.uv, 0);
+    if (preview_mode == 26u)
+        return value.r > 0.0 ? identity_color(uint(value.r) ^ hash_id(uint(value.g) | (uint(value.b) << 16u))) : float4(0, 0, 0, 1);
     if (preview_mode == 15u)
     {
         const float span = camera_far > 0.0 ? camera_far : 1000.0;

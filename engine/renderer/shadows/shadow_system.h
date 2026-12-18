@@ -59,6 +59,7 @@ public:
     DirectX::XMFLOAT4X4 const& light_view_projection() const { return light_view_projection_; }
     DirectX::XMFLOAT4 const& direction_to_light() const { return direction_to_light_; }
     bool directional_ready() const { return directional_ready_ && cascades_.ready() && !interrupted_->load(); }
+    ID3D12Resource* directional_base_map() const { return directional_ready_ && !interrupted_->load() ? shadow_.Get() : nullptr; }
     bool local_ready() const { return local_ready_ && !interrupted_->load(); }
     bool has_shadow_casting_sun() const { return sun_enabled_; }
     bool has_local_views() const { return !local_shadows_.matrices().empty(); }

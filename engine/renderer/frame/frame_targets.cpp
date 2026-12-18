@@ -183,9 +183,9 @@ void FrameTargets::prepare_passes(FramePlan const& plan) {
     color(produces(Product::Reflections), reflections_, 5U, {slot(Output::Reflections)}, radiance_clear, L"Reflection hits");
     bool const diffuse_source = produces(Product::ScreenDiffuseInputs) || produces(Product::ProbeDiffuse);
     color(diffuse_source || produces(Product::MaterialPreview), material_preview_, 6U,
-          {slot(Output::LinearDepth), slot(Output::WorldPosition), slot(Output::GeometricNormal), slot(Output::MaterialId),
-           slot(Output::Uv0), slot(Output::VertexNormal), slot(Output::Tangent), slot(Output::BaseColor), slot(Output::Roughness),
-           slot(Output::Metallic), slot(Output::Emission), slot(Output::ProbeDiffuse)},
+          {slot(Output::TriangleIdentity), slot(Output::LinearDepth), slot(Output::WorldPosition), slot(Output::GeometricNormal),
+           slot(Output::MaterialId), slot(Output::Uv0), slot(Output::VertexNormal), slot(Output::Tangent), slot(Output::BaseColor),
+           slot(Output::Roughness), slot(Output::Metallic), slot(Output::Emission), slot(Output::ProbeDiffuse)},
           radiance_clear, L"Material and diffuse radiance");
     color(produces(Product::GeometricNormals), geometric_normals_, 7U, {geometric_normal_srv}, surface_clear, L"Geometric normals");
     // Surface ID preview binds a float texture at t0 and reads its uint data through t124.

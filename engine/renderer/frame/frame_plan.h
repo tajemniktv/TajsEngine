@@ -175,7 +175,7 @@ enum class FrameFallback {
     ProgressiveUpscaling,
     IneligibleOcclusion,
     TriangleVisibilityRequired,
-    AttributeRasterPrimary,
+    TriangleMeshRequired,
     NonTriangleRasterPrimary,
     MediumInterfacePrimary,
     NonTriangleMediumTransport,

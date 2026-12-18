@@ -691,9 +691,12 @@ FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path
             auto const            responses = outputs & (diffuse_output | specular_output);
             std::filesystem::path file = outputs ? extended : normal;
             if (outputs) {
-                if (responses == diffuse_output || responses == specular_output) {
-                    file.replace_filename(file.stem().wstring() + (responses == diffuse_output ? L"-diffuse.dxil" : L"-specular.dxil"));
-                }
+                auto stem = file.stem().wstring();
+                if (outputs & reflection_source_output)
+                    stem += L"-source";
+                if (responses == diffuse_output || responses == specular_output)
+                    stem += responses == diffuse_output ? L"-diffuse" : L"-specular";
+                file.replace_filename(stem + L".dxil");
             }
             lighting.NumRenderTargets = lighting_target_count(outputs);
             for (unsigned slot = 1; slot < 5; ++slot) {

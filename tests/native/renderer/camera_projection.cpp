@@ -434,6 +434,187 @@ TEST(RendererCameraProjectionGpu, ObliqueFilmSamples) {
     device.wait_idle();
 }
 
+TEST(RendererCameraProjectionGpu, TriangleIdentityAndAttributes) {
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    Renderer         viewer(device, test::shader_assets());
+    viewer.resize(width, height);
+    auto world = test::world();
+    world.lights.clear();
+    world.sections.clear();
+    auto& camera = world.camera;
+    camera = analytic_camera(0, false);
+    camera.position = {};
+    camera.pitch = camera.yaw = camera.roll = camera.aspect_ratio = 0;
+    camera.vertical_fov_degrees = 90;
+
+    // Overlapping quads, with a different projected diagonal on each.
+    // The projected edges avoid pixel centers even after raster snapping.
+    struct Patch {
+        float x, y, z, sx, sy;
+    };
+    constexpr Patch patches[] = {{-.637F, -.057F, 3, 4, 3}, {.941F, -.536F, 5, 9, 7}};
+    auto const      mesh = plane(true);
+    for (auto const& p : patches) {
+        auto row = test::section(41 + unsigned(world.sections.size()));
+        row.mesh = mesh;
+        row.material.double_sided = true;
+        row.transform = XMFLOAT4X4{p.sx, 0, .21F * p.sx, 0, 0, p.sy, 0, 0, 0, 0, 1, 0, p.x, p.y, p.z, 1};
+        world.sections.push_back(row);
+    }
+    test::publish(viewer, world, true);
+    auto hash = [](unsigned value) {
+        value = (value ^ (value >> 16)) * 0x7feb352dU;
+        value = (value ^ (value >> 15)) * 0x846ca68bU;
+        return value ^ (value >> 16);
+    };
+    for (auto const& provider : test::primary_cases) {
+        SCOPED_TRACE(provider.label);
+        auto capture = [&](Output output) {
+            auto frame = geometry_fixture_options(output);
+            frame.gpu_frustum_culling = false;
+            provider.apply(frame);
+            viewer.draw(camera, frame);
+            auto const& plan = viewer.frame_plan();
+            require(plan.available() && provider.matches(plan) && plan.fallback_reasons().empty(), "Unexpected primary substitution");
+            for (auto stage : {Stage::Lighting, Stage::Culling, Stage::Shadow, Stage::DepthPyramid, Stage::OcclusionCulling})
+                require(!plan.executes(stage), "Unexpected work during full-detail inspection");
+            return viewer.capture_linear(output);
+        };
+        auto const uv = capture(Output::Uv0);
+        auto const normal = capture(Output::VertexNormal);
+        auto const geometric = capture(Output::GeometricNormal);
+        auto const tangent = capture(Output::Tangent);
+        auto const position = capture(Output::WorldPosition);
+        auto const id = capture(Output::TriangleIdentity);
+        auto const preview = viewer.capture();
+        auto const depth = viewer.capture_linear(Output::Depth);
+        ASSERT_EQ(preview.size(), 4U * width * height);
+        std::array<unsigned, 5> bins{};
+        for (unsigned y = 0; y < height; ++y)
+            for (unsigned x = 0; x < width; ++x) {
+                auto const i = 4U * (y * width + x);
+                SCOPED_TRACE(std::format("pixel {},{}", x, y));
+                double const dx = (2. * x + 1. - width) / height, dy = (height - 1. - 2. * y) / height;
+                double       z = 0, u = 0, v = 0;
+                unsigned     row = 0, triangle = 0;
+                for (unsigned k = 0; k < 2; k++) {
+                    auto const&  p = patches[k];
+                    double const t = (p.z - .21 * p.x) / (1. - .21 * dx);
+                    double const a = .5 + (dx * t - p.x) / (.66 * p.sx), b = .5 + (dy * t - p.y) / (.66 * p.sy);
+                    if (a < 0 || a > 1 || b < 0 || b > 1 || (row && t >= z))
+                        continue;
+                    u = a;
+                    v = b;
+                    z = t;
+                    row = k + 1;
+                    triangle = b > a;
+                }
+                ++bins[row ? 1 + 2 * (row - 1) + triangle : 0];
+                ASSERT_EQ(id.pixels[i], float(row));
+                ASSERT_EQ(id.pixels[i + 1], float(triangle));
+                ASSERT_EQ(id.pixels[i + 2], 0.F);
+                unsigned const color = hash(row ^ hash(triangle));
+                for (unsigned c = 0; c < 3; c++) {
+                    double const expected = row ? .18 * 255. + .82 * ((color >> (8 * c)) & 255U) : 0.;
+                    ASSERT_NEAR(preview[i + c], expected, 1.);
+                }
+                ASSERT_NEAR(depth.pixels[i], row ? device_depth(camera, z) : 1., .00002);
+                if (!row)
+                    continue;
+                // Forward interpolation can move by half a raster subpixel.
+                ASSERT_NEAR(uv.pixels[i], u, .00025);
+                ASSERT_NEAR(uv.pixels[i + 1], v, .00025);
+                double const n = 1. / std::sqrt(1. + .21 * .21);
+                for (unsigned c = 0; c < 3; c++) {
+                    ASSERT_NEAR(position.pixels[i + c], (std::array{dx * z, dy * z, z}[c]), .00065);
+                    ASSERT_NEAR(normal.pixels[i + c], (std::array{.21 * n, 0., -n}[c]), .0002);
+                    ASSERT_NEAR(geometric.pixels[i + c], (std::array{.21 * n, 0., -n}[c]), .001);
+                    ASSERT_NEAR(tangent.pixels[i + c], (std::array{n, 0., .21 * n}[c]), .0002);
+                }
+            }
+        for (auto count : bins)
+            EXPECT_GT(count, 50U);
+    }
+}
+
+TEST(RendererCameraProjectionGpu, ViewportProductReadback) {
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    Renderer         viewer(device, test::shader_assets());
+    viewer.resize(width, height);
+    auto world = test::world();
+    auto row = test::section(41);
+    row.mesh = plane(true);
+    row.material.double_sided = true;
+    world.sections = {row};
+    world.camera.position = {0, 0, -2};
+    world.environment.encoded = environment(false);
+    test::publish(viewer, world, true);
+    for (auto output : viewport_outputs) {
+        std::wcout << L"Inspecting " << outputs[static_cast<unsigned>(output)].name << std::endl;
+        SCOPED_TRACE(static_cast<int>(output));
+        FrameOptions frame;
+        frame.output = output;
+        if (output == Output::Reflections || output == Output::IndirectSpecular)
+            frame.specular_indirect = scene::SpecularIndirect::RayTraced;
+        if (output == Output::ProbeDiffuse || output == Output::IndirectDiffuse)
+            frame.diffuse_indirect = scene::DiffuseIndirect::Probes;
+        viewer.draw(world.camera, frame);
+        auto const& plan = viewer.frame_plan();
+        ASSERT_EQ(plan.requested.output, output);
+        ASSERT_TRUE(plan.available());
+        ASSERT_TRUE(plan.executes(Stage::Preview));
+        ASSERT_TRUE(includes(plan.pass(Stage::Preview).reads, plan.output_product));
+        auto const raw = viewer.capture_linear(output);
+        auto const display = viewer.capture();
+        ASSERT_EQ(display.size(), 4U * width * height);
+        ASSERT_EQ(raw.width, output == Output::ShadowMap ? frame_layout::shadow_size : width);
+        ASSERT_EQ(raw.height, output == Output::ShadowMap ? frame_layout::shadow_size : height);
+        ASSERT_EQ(raw.pixels.size(), raw.width * raw.height * 4U);
+        ASSERT_TRUE(std::ranges::all_of(raw.pixels, [](float x) { return std::isfinite(x); }));
+        device.begin();
+        viewer.record_preview_overlay(nullptr);
+        device.submit(false);
+        ASSERT_EQ(viewer.capture(), display);
+    }
+    device.wait_idle();
+}
+
+TEST(RendererCameraProjectionGpu, ReceiverOutputSignatures) {
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    Renderer         viewer(device, test::shader_assets());
+    viewer.resize(width, height);
+    auto world = test::world();
+    world.sections = {test::section(41)};
+    world.camera.position = {0, 0, -2};
+    test::publish(viewer, world, true);
+    for (auto const& provider : test::primary_cases) {
+        SCOPED_TRACE(provider.label);
+        for (bool emission : {true, false})
+            for (bool diffuse : {false, true}) {
+                SCOPED_TRACE(emission);
+                SCOPED_TRACE(diffuse);
+                FrameOptions frame;
+                provider.apply(frame);
+                frame.technique = Technique::Off;
+                frame.ambient_occlusion = false;
+                frame.surface_emission = emission;
+                frame.diffuse_indirect = diffuse ? scene::DiffuseIndirect::ScreenSpace : scene::DiffuseIndirect::Off;
+                frame.specular_indirect = scene::SpecularIndirect::ScreenSpace;
+                viewer.draw(world.camera, frame);
+                auto const& plan = viewer.frame_plan();
+                ASSERT_TRUE(plan.available() && provider.matches(plan));
+                ASSERT_EQ(plan.effective.diffuse_indirect, frame.diffuse_indirect);
+                ASSERT_EQ(plan.effective.specular_indirect, frame.specular_indirect);
+                ASSERT_EQ(includes(plan.pass(Stage::Lighting).writes, FrameProduct::ReflectionSource), !emission);
+                auto const raw = viewer.capture_linear(Output::Lighting);
+                ASSERT_TRUE(std::ranges::all_of(raw.pixels, [](float x) { return std::isfinite(x); }));
+            }
+    }
+}
+
 TEST(RendererCameraProjectionGpu, Contracts) {
     auto             validation = tajs::test::validation(graphics::ValidationMode::Api);
     graphics::Device device(validation);
