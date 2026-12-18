@@ -17,6 +17,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <format>
 #include <fstream>
 #include <thread>
@@ -238,7 +239,22 @@ void check_block_compression(graphics::Device& device, renderer::Renderer& viewe
     const auto unmapped = paint(renderer::Output::Normals);
     const auto unmapped_trace = reference();
     object.material.normal_texture.image = image(normal_image);
+    // The constant PNG encodes (200, 128, 232). The near box face has
+    // T = +X, B = -Y and N = -Z. Derive each expectation independently
+    // of the other GPU path, before display remapping.
+    const auto check_normal = [&](bool reconstruct_z) {
+        constexpr double x = 145.0 / 255.0;
+        constexpr double y = 1.0 / 255.0;
+        const double     z = reconstruct_z ? std::sqrt(1.0 - x * x - y * y) : 209.0 / 255.0;
+        const double     length = std::hypot(x, y, z);
+        const auto       actual = viewer.capture_linear(renderer::Output::Normals);
+        const std::array expected{x / length, -y / length, -z / length};
+        for (unsigned i = 0; i < expected.size(); ++i) {
+            EXPECT_NEAR(actual.pixels.at(center + i), expected[i], .001) << "component " << i << ", BC5 " << reconstruct_z;
+        }
+    };
     const auto mapped = paint(renderer::Output::Normals);
+    check_normal(false);
     const auto traced = reference();
     require(!center_matches(unmapped, mapped, 12), "A test normal map did not affect the raster shading normal.");
     if (std::abs(unmapped_trace - traced) <= .025f) {
@@ -246,6 +262,7 @@ void check_block_compression(graphics::Device& device, renderer::Renderer& viewe
     }
     object.material.normal_texture.compression = TextureCompression::BC5;
     require(center_matches(mapped, paint(renderer::Output::Normals), 2), "BC5 changed the decoded raster normal.");
+    check_normal(true);
     require(std::abs(traced - reference()) < .015f, "BC5 changed the decoded path reference normal.");
 
     object.material.normal_texture = {};
