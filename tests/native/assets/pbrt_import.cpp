@@ -638,6 +638,22 @@ Shape "sphere" "texture alpha" "mask"
 )");
     rejects([&] { static_cast<void>(assets::load_pbrt(directory / "incompatible-alpha.pbrt")); }, "common map");
 }
+TEST(AssetsPbrtImport, CurveChordDiagnostic) {
+    tajs::test::TestDirectory temp;
+    auto const                file = Path(temp.path()) / "bend.pbrt";
+    write(file, R"(WorldBegin
+Shape "curve" "string type" "cylinder" "point3 P" [0 0 0 1 0 0 2 0 0 3 0 0] "float width" .01
+Shape "curve" "string type" "cylinder" "point3 P" [0 0 0 1 .125 0 2 .125 0 3 0 0] "float width" .015625
+WorldEnd
+)");
+    auto const source = assets::load_pbrt(file);
+    // The source midpoint is six diameters off the chord. The convex hull
+    // gives a conservative eight-diameter bound. The straight span adds zero.
+    EXPECT_TRUE(std::ranges::any_of(source.diagnostics, [](auto const& message) {
+        return message.contains("1 curve span(s) with a centerline") && message.contains("largest bound was 8.");
+    }));
+}
+
 void curves(Path const& directory) {
     auto const original = directory / "Original";
     write(original / "curves.pbrt", R"(WorldBegin

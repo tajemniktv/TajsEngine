@@ -455,6 +455,8 @@ private:
     std::vector<Point>                                                 curve_controls_;
     std::vector<CurveSample>                                           curve_samples_;
     std::size_t                                                        curve_bytes_ = 0, curve_count_ = 0, curve_mesh_count_ = 0;
+    std::size_t                                                        curve_loose_spans_ = 0, curve_capped_spans_ = 0;
+    double                                                             curve_max_width_ratio_ = 0;
     std::size_t                                                        baked_pixels_ = 0;
     unsigned                                                           film_width_ = 1280, film_height_ = 720;
     bool                                                               world_ = false;
@@ -1290,24 +1292,26 @@ Point endpoint_tangent(Cubic const& curve, bool end) {
 
 float curve_length(Point v) { return std::hypot(v.x, v.y, v.z); }
 
-bool curve_flat_enough(Cubic const& curve, float width) {
-    auto const chord = subtract(curve.back(), curve.front());
-    auto const length = curve_length(chord);
-    if (length == 0) {
-        return zero(subtract(curve[1], curve.front())) && zero(subtract(curve[2], curve.front()));
-    }
-    auto const axis = normalized(chord);
-    // Measure against the chord segment so collinear folds still subdivide.
-    // The relative tolerance bounds density on long, very thin strands.
+// Distance to a convex set is convex. Bounding both internal control
+// points against the finite chord also bounds the whole Bezier span.
+struct ChordFit {
+    float deviation_bound;
+    bool  flat;
+};
+ChordFit curve_chord_fit(Cubic const& curve, float width) {
+    auto const  chord = subtract(curve.back(), curve.front());
+    auto const  length = curve_length(chord);
+    auto const  axis = length > 0 ? normalized(chord) : Point{};
     float const tolerance = std::clamp(width * .25F, length * .1F, length * .2F);
+    float       bound = 0;
     for (unsigned i = 1; i < curve.size() - 1; ++i) {
         auto const offset = subtract(curve[i], curve.front());
         auto const distance = curve_length(subtract(offset, scale(axis, std::clamp(dot(axis, offset), 0.F, length))));
-        if (!(distance <= tolerance)) {
-            return false;
-        }
+        if (!std::isfinite(distance))
+            throw std::invalid_argument("PBRT: nonfinite curve deviation.");
+        bound = std::max(bound, distance);
     }
-    return true;
+    return {bound, bound <= tolerance};
 }
 
 CurveProfile Reader::sample_curve(Parameters const& p) {
@@ -1346,7 +1350,8 @@ CurveProfile Reader::sample_curve(Parameters const& p) {
     curve_samples_.clear();
     float const maximum_width = std::max(width0, width1);
     auto const  subdivide = [&](auto const& self, Cubic const& curve, float u0, float u1, unsigned depth) -> void {
-        if (depth < 5 && !curve_flat_enough(curve, maximum_width)) {
+        auto const fit = curve_chord_fit(curve, maximum_width);
+        if (depth < 5 && !fit.flat) {
             auto const a = interpolate(curve[0], curve[1], .5F), b = interpolate(curve[1], curve[2], .5F),
                        c = interpolate(curve[2], curve[3], .5F);
             auto const d = interpolate(a, b, .5F), e = interpolate(b, c, .5F), midpoint = interpolate(d, e, .5F);
@@ -1357,6 +1362,9 @@ CurveProfile Reader::sample_curve(Parameters const& p) {
             if (curve_samples_.size() >= maximum_curve_batch_vertices / 5) {
                 throw std::invalid_argument("PBRT: an individual curve exceeds the native mesh batch budget.");
             }
+            curve_loose_spans_ += fit.deviation_bound > maximum_width;
+            curve_capped_spans_ += !fit.flat;
+            curve_max_width_ratio_ = std::max(curve_max_width_ratio_, static_cast<double>(fit.deviation_bound) / maximum_width);
             curve_samples_.push_back({curve.back(), endpoint_tangent(curve, true), u1});
         }
     };
@@ -2196,6 +2204,12 @@ ModelSource Reader::read(bool) {
         diagnostic("PBRT: tessellated " + std::to_string(curve_count_) + " cylindrical curves into " + std::to_string(curve_mesh_count_) +
                    " native meshes (" + std::to_string(curve_bytes_) +
                    " vertex and index bytes). Open tubes use adaptive centerline samples, four or eight sides and strand tangents.");
+        if (curve_loose_spans_ || curve_capped_spans_)
+            diagnostic("PBRT found " + std::to_string(curve_loose_spans_) +
+                       " curve span(s) with a centerline deviation bound above the maximum strand diameter. The largest bound was " +
+                       std::to_string(curve_max_width_ratio_) + " diameters. The subdivision limit prevented further refinement of " +
+                       std::to_string(curve_capped_spans_) +
+                       " span(s) above tolerance. These bounds may overestimate the actual deviation.");
     }
     diagnostic(
         "PBRT is imported as native RGB scene assets. Spectral equivalence and PBRT integrator/sampling equivalence are not implied.");
