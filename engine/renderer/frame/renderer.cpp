@@ -1658,7 +1658,8 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
         if (!identity_only(options, scene_.has_nontriangles()))
             scene_.prepare_visibility(list, visibility_upload, plan.integrates_paths());
     }
-    surface_instances_address_ = plan.has_camera_depth() ? scene_.surface_instances(graphics_.command_slot()) : 0;
+    std::uint64_t surface_upload_bytes = 0;
+    surface_instances_address_ = plan.has_camera_depth() ? scene_.surface_instances(graphics_.command_slot(), surface_upload_bytes) : 0;
     auto& slot = frame_slots_[graphics_.command_slot()];
     if (plan.pass(Stage::Atmosphere).required)
         atmosphere_.prepare(graphics_, rtvs_, srvs_);
@@ -2056,6 +2057,7 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
     last_plan_ = plan;
     recorded->workload = {.instances = scene_.instance_count(),
                           .lights = scene_.light_count(),
+                          .surface_upload_bytes = surface_upload_bytes,
                           .uploads = scene_upload_stats_,
                           .detail_pages = mesh_selection_.status.paging,
                           .material_mips = scene_.material_mips(),

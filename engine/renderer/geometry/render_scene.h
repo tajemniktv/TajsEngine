@@ -96,7 +96,7 @@ public:
               DepthPyramid const* depth = nullptr, ID3D12CommandSignature* identity = nullptr,
               DirectX::XMFLOAT4X4 const* depth_projection = nullptr);
     // Prepare after the command slot's fence has completed.
-    D3D12_GPU_VIRTUAL_ADDRESS surface_instances(unsigned frame_slot);
+    D3D12_GPU_VIRTUAL_ADDRESS surface_instances(unsigned frame_slot, std::uint64_t& written_bytes);
     void finish_surface_frame();
     void reset_surface_history();
     void predicate_recovery(ID3D12GraphicsCommandList& list) const { culling_.predicate_recovery(list); }
@@ -271,6 +271,10 @@ private:
     };
 
     struct SurfaceSlot {
+        // Revisions describe coverage except for these rows, accumulated
+        // while the command slot is in flight or skipped.
+        std::vector<std::size_t> dirty;
+        void mark_dirty(std::span<std::size_t const> rows);
         Microsoft::WRL::ComPtr<ID3D12Resource> buffer;
         std::uint64_t                          capacity = 0;
         std::uint64_t                          current_revision = 0;

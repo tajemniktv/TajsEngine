@@ -2088,7 +2088,14 @@ ParticleInstanceStatus RenderScene::particle_instances() const {
     return status;
 }
 
-D3D12_GPU_VIRTUAL_ADDRESS RenderScene::surface_instances(unsigned const frame_slot) {
+void RenderScene::SurfaceSlot::mark_dirty(std::span<std::size_t const> rows) {
+    dirty.insert(dirty.end(), rows.begin(), rows.end());
+    std::ranges::sort(dirty);
+    auto tail = std::ranges::unique(dirty);
+    dirty.erase(tail.begin(), tail.end());
+}
+
+D3D12_GPU_VIRTUAL_ADDRESS RenderScene::surface_instances(unsigned const frame_slot, std::uint64_t& written_bytes) {
     if (particles_) {
         auto&          surface = particle_surfaces_.at(frame_slot);
         auto const     count = particles_->source->count;
@@ -2110,8 +2117,17 @@ D3D12_GPU_VIRTUAL_ADDRESS RenderScene::surface_instances(unsigned const frame_sl
                         graphics::d3d_uint<sizeof(GpuSurfaceInstance)>(), srvs_.cpu(primary_instances_srv));
         return slot.buffer->GetGPUVirtualAddress();
     };
-    if (slot.current_revision == surface_revision_ && slot.previous_revision == previous_surface_revision_) {
+    bool const current = slot.current_revision == surface_revision_ && slot.previous_revision == previous_surface_revision_;
+    if (current && slot.dirty.empty())
         return publish();
+    // A row-preserving edit advances the current pose before the previous
+    // pose is committed. Atlas replacement or any revision gap requires
+    // fresh offsets and history for the entire slot.
+    bool const incremental = current || (!pending_surface_rows_.empty() && surface_revision_ == previous_surface_revision_ + 1U &&
+                                         slot.current_revision == previous_surface_revision_ &&
+                                         slot.previous_revision == previous_surface_revision_ && slot.buffer);
+    if (incremental && !current) {
+        slot.mark_dirty(pending_surface_rows_);
     }
 
     // Bind a real buffer even for an empty scene; no vertex shader reads that placeholder record.
@@ -2130,7 +2146,9 @@ D3D12_GPU_VIRTUAL_ADDRESS RenderScene::surface_instances(unsigned const frame_sl
     if (instances_.empty()) {
         records[0] = {};
     }
-    for (std::size_t i = 0U; i < instances_.size(); ++i) {
+    auto const count = incremental ? slot.dirty.size() : instances_.size();
+    for (std::size_t n = 0U; n < count; ++n) {
+        auto const  i = incremental ? slot.dirty[n] : n;
         auto const& instance = instances_[i];
         auto const  previous = previous_surfaces_.find(instance.surface_key());
         bool const  has_previous = previous != previous_surfaces_.end() && continuous_pose(previous->second.mesh, instance.mesh);
@@ -2143,8 +2161,11 @@ D3D12_GPU_VIRTUAL_ADDRESS RenderScene::surface_instances(unsigned const frame_sl
                                              ? visibility_geometry_->atlas->offset(*instance.mesh)
                                              : 0U};
     }
-    D3D12_RANGE const written{.Begin = 0U, .End = bytes};
+    written_bytes = incremental ? count * sizeof(GpuSurfaceInstance) : bytes;
+    D3D12_RANGE const written{.Begin = incremental ? slot.dirty.front() * sizeof(GpuSurfaceInstance) : 0U,
+                              .End = incremental ? (slot.dirty.back() + 1U) * sizeof(GpuSurfaceInstance) : bytes};
     slot.buffer->Unmap(0U, &written);
+    slot.dirty.clear();
     slot.current_revision = surface_revision_;
     slot.previous_revision = previous_surface_revision_;
     return publish();
@@ -2163,6 +2184,17 @@ void RenderScene::finish_surface_frame() {
             auto const& instance = instances_[row];
             previous_surfaces_.insert_or_assign(instance.surface_key(),
                                                 PreviousSurface{.mesh = instance.mesh, .transform = instance.transform});
+        }
+        // The freshly drawn slot also needs its previous transform advanced
+        // before reuse, even if the next frame is stationary.
+        if (surface_revision_ == previous_surface_revision_ + 1U) {
+            for (auto& slot : surface_slots_) {
+                if (!slot.buffer || slot.previous_revision != previous_surface_revision_ ||
+                    (slot.current_revision != previous_surface_revision_ && slot.current_revision != surface_revision_))
+                    continue;
+                slot.mark_dirty(pending_surface_rows_);
+                slot.current_revision = slot.previous_revision = surface_revision_;
+            }
         }
         pending_surface_rows_.clear();
         previous_surface_revision_ = surface_revision_;

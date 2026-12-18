@@ -45,6 +45,7 @@ struct RenderDiagnosticContext {
 struct RenderWorkload {
     std::uint64_t          instances = 0;
     std::uint64_t          lights = 0;
+    std::uint64_t          surface_upload_bytes = 0;
     SceneUploadStats       uploads;
     MeshPageStatus         detail_pages{};
     MaterialMipStats       material_mips{};

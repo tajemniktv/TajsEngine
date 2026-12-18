@@ -129,6 +129,7 @@ void selected_frame_rows(Readouts& rows, renderer::CompletedRenderFrame const& f
         std::format(L"{} instances · {} meshes · {} light slots", frame.workload.instances, uploads.meshes_in_use, frame.workload.lights));
     row(rows, L"Last scene upload",
         std::format(L"{} meshes · {} textures · {} instance bytes", uploads.mesh_uploads, uploads.texture_uploads, uploads.instance_bytes));
+    row(rows, L"Surface history written", std::format(L"{} bytes", frame.workload.surface_upload_bytes));
     if (uploads.culling_patch_bytes)
         row(rows, L"Culling bounds updated", std::format(L"{} bytes", uploads.culling_patch_bytes));
     if (uploads.ray_blas_pending || uploads.ray_atlas_pending || uploads.ray_atlas_meshes ||

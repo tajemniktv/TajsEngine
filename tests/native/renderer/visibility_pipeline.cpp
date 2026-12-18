@@ -1,3 +1,4 @@
+#include "engine/renderer/geometry/particle_instances.h"
 #include "tests/support/primary_cases.h"
 #include "engine/renderer/visibility/frustum_culling.h"
 #include "tests/support/frame_measurement.h"
@@ -1603,6 +1604,53 @@ TEST(RendererVisibilityPipelineGpu, IncrementalAnimatedBounds) {
     device.wait_idle();
 }
 
+TEST(RendererVisibilityPipelineGpu, RotatingSurfaceHistory) {
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    Renderer         view(device, test::shader_assets());
+    view.resize(256, 256);
+    auto world = scene::geometry_fixture("geo-grid", 64);
+    world.animation_layout = std::make_shared<scene::AnimationLayout const>(scene::AnimationLayout{{0, 1}});
+    world.bounds.min.z = -1.F;
+    auto frame = geometry_fixture_options(Output::MotionVectors);
+    frame.gpu_geometry = frame.mesh_cluster_culling = frame.gpu_frustum_culling = true;
+    frame.mesh_page_budget_kib = 32768;
+    auto place = [&](unsigned i, float x) {
+        auto& row = world.sections[i];
+        test::set_translation(row, {x, 0, -.5F});
+        row.bounds = test::bounds(row);
+    };
+    place(0, -.75F);
+    place(1, .75F);
+    view.set_interactive_world(world, frame);
+    for (unsigned n = 0; n < 2U * graphics::CommandQueue::slot_count; ++n)
+        view.draw(world.camera, frame);
+    ASSERT_TRUE(view.frame_plan().effective.gpu_geometry);
+    for (unsigned i = 0; i < 6; ++i) {
+        place(i % 2, (i % 2 ? 1.F : -1.F) * (i / 2 == 1 ? .75F : .35F));
+        view.set_interactive_world(world, frame);
+        view.draw(world.camera, frame);
+        auto const motion = view.capture_linear(frame.output);
+        unsigned   moving = 0;
+        for (std::size_t p = 0; p < motion.pixels.size(); p += 4) {
+            if (motion.pixels[p + 3] > 0.F && std::abs(motion.pixels[p]) > .0001F) {
+                ASSERT_EQ((p / 4) % 256 >= 128, i % 2 == 1);
+                ++moving;
+            }
+        }
+        ASSERT_GT(moving, 0U);
+    }
+    // Drain every slot with the pose held. No old displacement may reappear.
+    for (unsigned n = 0; n < 2U * graphics::CommandQueue::slot_count; ++n) {
+        view.draw(world.camera, frame);
+        auto const still = view.capture_linear(frame.output);
+        for (std::size_t p = 0; p < still.pixels.size(); p += 4)
+            if (still.pixels[p + 3] > 0.F)
+                ASSERT_NEAR(still.pixels[p], 0.F, .0001F);
+    }
+    device.wait_idle();
+}
+
 TEST(RendererVisibilityPipelineGpu, OneMoverAmongHundredThousand) {
     using namespace renderer;
     graphics::Device device(test::validation());
@@ -1619,7 +1667,9 @@ TEST(RendererVisibilityPipelineGpu, OneMoverAmongHundredThousand) {
     view.set_interactive_world(world, frame);
     view.draw(world.camera, frame);
     ASSERT_EQ(view.capture_culling_decisions().counts().final_visible, count);
-    auto       allocations = [&] { return device.gpu_memory_snapshot().subsystem(graphics::MemorySubsystem::Visibility).allocation_count; };
+    auto allocations = [&] { return device.gpu_memory_snapshot().subsystem(graphics::MemorySubsystem::Visibility).allocation_count; };
+    for (unsigned i = 0; i < 2U * graphics::CommandQueue::slot_count; ++i)
+        view.draw(world.camera, frame);
     auto const initial = allocations();
     for (float x : {8.F, 0.F, 8.F}) {
         auto& row = world.sections[mover];
@@ -1633,6 +1683,9 @@ TEST(RendererVisibilityPipelineGpu, OneMoverAmongHundredThousand) {
         EXPECT_EQ(allocations(), initial);
         view.draw(world.camera, frame);
         auto const decisions = view.capture_culling_decisions();
+        auto       completed = view.latest_completed_frame();
+        ASSERT_TRUE(completed);
+        EXPECT_EQ(completed->workload.surface_upload_bytes, sizeof(GpuSurfaceInstance));
         ASSERT_EQ(decisions.rows.size(), count);
         EXPECT_EQ(decisions.rows[mover].submitted, x == 0.F);
         EXPECT_EQ(decisions.counts().final_visible, count - unsigned(x != 0.F));
