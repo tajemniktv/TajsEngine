@@ -1,6 +1,7 @@
 #include "engine/ui/controls/popup_menu.h"
 #include "engine/ui/controls/containers.h"
 
+#include <algorithm>
 #include <cwctype>
 #include <format>
 #include <utility>
@@ -15,6 +16,20 @@ constexpr float maximum_list_height = 360.0F;
 // InputEvent uses the platform virtual-key codes.
 constexpr std::uint32_t enter = 0x0d, escape = 0x1b, end_key = 0x23, home = 0x24, up = 0x26, down = 0x28;
 
+void group_entries(std::vector<MenuItem>& entries) {
+    auto before = [](MenuItem const& a, MenuItem const& b) {
+        return a.starred != b.starred ? a.starred : a.section_order < b.section_order;
+    };
+    if (!std::ranges::is_sorted(entries, before))
+        std::stable_sort(entries.begin(), entries.end(), before);
+}
+constexpr float heading_height = 23.F;
+std::wstring_view section(MenuItem const& item) { return item.starred ? L"Starred" : item.section; }
+bool begins_section(MenuItem const& item, std::wstring_view& prior) {
+    auto const current = section(item);
+    auto const previous = std::exchange(prior, current);
+    return !current.empty() && current != previous;
+}
 float item_height(MenuItem const& item) { return item.thumbnail ? preview_row_height : row_height; }
 
 bool contains_word(std::wstring_view value, std::wstring_view word) {
@@ -35,6 +50,7 @@ void PopupMenu::open(std::string id, Rect anchor, std::vector<MenuItem> entries,
     id_ = std::move(id);
     anchor_ = anchor;
     entries_ = std::move(entries);
+    group_entries(entries_);
     searchable_ = searchable;
     on_close_ = std::move(on_close);
     ancestors_.clear();
@@ -118,7 +134,8 @@ bool PopupMenu::matches(MenuItem const& item) const {
         search.remove_prefix(start);
         auto const end = search.find_first_of(L" \t");
         auto const word = search.substr(0, end);
-        if (!contains_word(item.label, word) && !contains_word(item.keywords, word) && !contains_word(item.tooltip, word)) {
+        if (!contains_word(item.label, word) && !contains_word(item.keywords, word) && !contains_word(item.tooltip, word) &&
+            !contains_word(item.section, word) && !contains_word(section(item), word)) {
             return false;
         }
         if (end == std::wstring_view::npos) {
@@ -143,11 +160,12 @@ void PopupMenu::build(Widget& root, Size viewport_size, StyleEntry const& style_
     };
     root.add(std::move(backdrop));
     std::vector<MenuItem const*> visible;
+    std::wstring_view            prior;
     float                        content = 0.0F;
     for (auto const& item : entries_) {
         if (matches(item)) {
             visible.push_back(&item);
-            content += item_height(item);
+            content += item_height(item) + (begins_section(item, prior) ? heading_height : 0.F);
         }
     }
     auto const width = std::min(330.0F, viewport_size.width - 14.0F);
@@ -185,11 +203,21 @@ void PopupMenu::build(Widget& root, Size viewport_size, StyleEntry const& style_
             control_widget("menu.empty", Role::Label, {.x = 5.0F, .width = body.width - 10.0F, .height = row_height}, L"No matches"));
         label.on_paint = [color = theme.muted](Widget const& self, DrawList& out) { out.text(self.bounds, self.label, 13.0F, color); };
     }
+    prior = {};
     float next_y = -offset_;
     for (auto const* candidate : visible) {
         auto const& entry = *candidate;
-        auto const  y = next_y;
-        auto const  height = item_height(entry);
+        if (begins_section(entry, prior)) {
+            if (next_y < shown && next_y + heading_height > 0) {
+                auto& heading = list.add(control_widget(entry.id + ".section", Role::Label,
+                                                        {.x = 5.F, .y = next_y, .width = body.width - 18.F, .height = heading_height},
+                                                        std::wstring(prior)));
+                heading.on_paint = [theme](Widget const& self, DrawList& out) { out.text(self.bounds, self.label, 12.F, theme.accent); };
+            }
+            next_y += heading_height;
+        }
+        auto const y = next_y;
+        auto const height = item_height(entry);
         next_y += height;
         if (y >= shown) {
             break;
@@ -204,8 +232,32 @@ void PopupMenu::build(Widget& root, Size viewport_size, StyleEntry const& style_
         if (entry.shortcut) {
             title += std::format(L"  [{}{}]", entry.shortcut_shift ? L"Shift+" : L"", entry.shortcut);
         }
+        float const star_width = entry.set_starred ? 27.F : 0.F;
+        if (entry.set_starred) {
+            auto star = control_widget(entry.id + ".star", Role::Button, {.y = y, .width = star_width, .height = height - 2.F},
+                                       (entry.starred ? L"Unstar " : L"Star ") + entry.label);
+            bind_button(star, [this, id = entry.id] {
+                auto item = std::ranges::find(entries_, id, &MenuItem::id);
+                if (item == entries_.end() || !item->set_starred)
+                    return;
+                item->starred = !item->starred;
+                auto       notify = item->set_starred;
+                bool const starred = item->starred;
+                group_entries(entries_);
+                offset_ = 0.F;
+                notify(starred);
+                invalidate_();
+            });
+            star.on_paint = [theme, starred = entry.starred](Widget const& self, DrawList& out) {
+                if (self.focused || self.hovered)
+                    out.rectangle(self.bounds, theme.selection, 5.F, theme.accent);
+                out.text(self.bounds, starred ? L"\u2605" : L"\u2606", 16.F, starred ? theme.accent : theme.muted);
+            };
+            list.add(std::move(star));
+        }
         auto row =
-            control_widget(entry.id, Role::MenuItem, {.y = y, .width = body.width - 13.0F, .height = height - 2.0F}, std::move(title));
+            control_widget(entry.id, Role::MenuItem,
+                           {.x = star_width, .y = y, .width = body.width - 13.0F - star_width, .height = height - 2.0F}, std::move(title));
         row.enabled = entry.enabled;
         bind_button(row, [this, entry] { select(entry); });
         if (!entry.children.empty()) {
@@ -244,9 +296,12 @@ bool PopupMenu::navigate(std::uint32_t key) {
         float           top;
     };
     std::vector<Match> enabled;
+    std::wstring_view  prior;
     float              top = 0.0F;
     for (auto const& entry : entries_) {
         if (matches(entry)) {
+            if (begins_section(entry, prior))
+                top += heading_height;
             if (entry.enabled) {
                 enabled.push_back({&entry, top});
             }

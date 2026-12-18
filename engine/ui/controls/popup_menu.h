@@ -14,6 +14,10 @@ struct MenuItem {
     bool                                 shortcut_shift = false;
     std::vector<MenuItem>                children{};
     std::function<void(DrawList&, Rect)> thumbnail{};
+    std::wstring_view                    section{};
+    unsigned                             section_order = 0;
+    bool                                 starred = false;
+    std::function<void(bool)>            set_starred{};
 };
 
 // One popup owns its submenu stack, search, scroll and invoker focus.

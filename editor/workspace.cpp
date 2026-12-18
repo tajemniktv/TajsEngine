@@ -2470,6 +2470,22 @@ void Workspace::show_view_picker() {
                                      : shortcut <= 9U ? shortcut
                                                       : 0U,
                          .shortcut_shift = shifted});
+        static constexpr std::array sections{L"Scene", L"Lighting", L"Geometry", L"Materials"};
+        auto&                       item = items.back();
+        item.section = sections.at(static_cast<unsigned>(info.group));
+        item.section_order = static_cast<unsigned>(info.group) * static_cast<unsigned>(renderer::viewport_outputs.size()) + shortcut;
+        auto const token = "|" + utf8(renderer::outputs[index].file_stem) + "|";
+        item.starred = s.layout.starred_outputs.contains(token);
+        item.set_starred = [&s, token](bool starred) {
+            auto       next = s.layout;
+            auto&      favorites = next.starred_outputs;
+            auto const pos = favorites.find(token);
+            if (starred && pos == std::string::npos)
+                favorites += token;
+            else if (!starred && pos != std::string::npos)
+                favorites.erase(pos, token.size());
+            s.apply_layout(std::move(next));
+        };
         if (value == renderer::Output::ShadowVisibility && s.completed_frame && s.completed_frame->workload.lights > 1) {
             auto& menu = items.back();
             menu.choose = {};

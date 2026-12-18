@@ -972,6 +972,20 @@ TEST(EditorInputDesktop, GeometryViewShortcuts) {
                                   .title = L"Geometry",
                                   .level_state = std::make_shared<editor::SceneDocumentViewState>()}},
                                 1);
+    auto const lighting = std::format("output.{}", static_cast<int>(renderer::Output::Lighting));
+    workspace.show_view_picker();
+    auto const& tree = workspace.semantic_tree();
+    ASSERT_NE(tree.find(lighting + ".section"), nullptr);
+    EXPECT_EQ(tree.find(lighting + ".section")->label, L"Scene");
+    ASSERT_TRUE(workspace.semantic_tree().perform(lighting + ".star", ui::Action::Activate));
+    EXPECT_EQ(workspace.layout_preferences().starred_outputs, "|lighting|");
+    ASSERT_EQ(commands.size(), 1U);
+    EXPECT_EQ(std::get<editor::Event>(commands.front()).action, editor::Action::SaveWorkspaceLayout);
+    workspace.show_view_picker();
+    ASSERT_NE(workspace.semantic_tree().find(lighting + ".section"), nullptr);
+    EXPECT_EQ(workspace.semantic_tree().find(lighting + ".section")->label, L"Starred");
+    ASSERT_TRUE(workspace.semantic_tree().perform(lighting + ".star", ui::Action::Activate));
+    EXPECT_TRUE(workspace.layout_preferences().starred_outputs.empty());
     for (bool shift : {false, true}) {
         for (unsigned i = 0; i < (shift ? renderer::geometry_shortcuts.size() : 9U); ++i) {
             commands.clear();

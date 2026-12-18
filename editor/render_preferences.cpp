@@ -169,6 +169,8 @@ std::array const schema{
                                                             layout_range),
     editor_setting<&WorkspacePreferences::drawer_height>("drawer_height", "Drawer height", "Height of the bottom dock.", {}, "DIP",
                                                          layout_range),
+    editor_setting<&WorkspacePreferences::starred_outputs>("starred_outputs", "Starred outputs",
+                                                           "Favorite viewport outputs by capture name."),
     editor_setting<&WorkspacePreferences::dock_tab_order>("dock_tab_order", "Dock tab order",
                                                           "Preserves the user-arranged panel tab order.", {}, {},
                                                           core::SettingRange{.minimum = 0.0L, .maximum = 119.0L}),

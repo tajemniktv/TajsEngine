@@ -67,6 +67,7 @@ void check_editor(const std::filesystem::path& root) {
     editor::select_dock_panel(preferences.workspace, editor::DockPanel::OutputLog, editor::DockSide::Left);
     editor::move_dock_tab_before(preferences.workspace, editor::DockPanel::Diagnostics, editor::DockPanel::Details);
     preferences.floating_panels[static_cast<unsigned>(editor::DockPanel::Details)] = core::Rect{-1200.F, 50.F, 420.F, 620.F};
+    preferences.workspace.starred_outputs = "|lighting||shadow-map|";
     editor::save_editor_preferences(path, preferences);
     const auto reopened = editor::load_editor_preferences(path);
     EXPECT_EQ(reopened.distance_unit, editor::DistanceUnit::Centimeters);
