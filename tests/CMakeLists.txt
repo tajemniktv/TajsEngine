@@ -44,6 +44,7 @@ add_library(tajs_native_tests OBJECT
     native/assets/project_assets.cpp
     native/assets/terrain_geometry.cpp
     native/assets/l0_texture.cpp
+    native/assets/l1_texture.cpp
     native/assets/texture_product.cpp
     native/assets/tga_image.cpp
     native/core/exr_image.cpp

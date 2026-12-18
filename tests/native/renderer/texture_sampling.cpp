@@ -5,6 +5,8 @@
 #include "engine/graphics/resources/resource.h"
 #include "engine/graphics/shaders/bytecode.h"
 #include "engine/renderer/materials/material_textures.h"
+#include "engine/renderer/materials/texture_product_upload.h"
+#include "engine/assets/texture_product.h"
 
 #include <algorithm>
 #include <array>
@@ -214,8 +216,8 @@ Color expected(Probe const& probe, renderer::GpuTextureBinding const& binding) {
                 level - low);
 }
 
-void verify(graphics::Device& device, std::filesystem::path const& assets, Fixture const& data) {
-    auto const               label = "Bindless";
+std::vector<std::uint8_t> sample_texture(graphics::Device& device, std::filesystem::path const& assets, Fixture const& data,
+                                         graphics::SampledTextureUpload texture) {
     auto const               shader = "TextureSampling.dxil";
     graphics::DescriptorHeap views(device.native(), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, texture_count + 1U,
                                    D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, L"Sampler regression views");
@@ -223,10 +225,9 @@ void verify(graphics::Device& device, std::filesystem::path const& assets, Fixtu
                                       L"Sampler regression address modes");
     constexpr std::array     alternate_mips{core::TextureMip{1U, 1U, 4U, 1U, 0U}};
     constexpr std::array<std::uint8_t, 4U> alternate{0, 255, 255, 0};
-    std::array const                       requests{
-        graphics::SampledTextureUpload{DXGI_FORMAT_R32G32B32A32_FLOAT, data.mips, data.bytes, L"Checker and authored mip colors"},
-        graphics::SampledTextureUpload{DXGI_FORMAT_R8G8B8A8_UNORM, alternate_mips, alternate, L"Alternate material"}};
-    auto textures = graphics::upload_sampled_textures(device, requests);
+    std::array const requests{texture,
+                              graphics::SampledTextureUpload{DXGI_FORMAT_R8G8B8A8_UNORM, alternate_mips, alternate, L"Alternate material"}};
+    auto             textures = graphics::upload_sampled_textures(device, requests);
     for (unsigned index = 0U; index < texture_count; ++index) {
         textures[index == alternate_slot ? 1U : 0U].write_srv(device.native(), views.cpu(index));
     }
@@ -287,10 +288,17 @@ void verify(graphics::Device& device, std::filesystem::path const& assets, Fixtu
     list.SetPipelineState(pipeline.Get());
     list.Dispatch((static_cast<unsigned>(data.probes.size()) + 63U) / 64U, 1U, 1U);
     device.submit(true);
-    auto const pixels = device.read_texture_2d(*output.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    auto pixels = device.read_texture_2d(*output.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     if (pixels.size() != data.probes.size() * 16U) {
         throw std::runtime_error("Texture sampler readback size mismatch.");
     }
+    return pixels;
+}
+
+void verify(graphics::Device& device, std::filesystem::path const& assets, Fixture const& data) {
+    auto const label = "Bindless";
+    auto const pixels =
+        sample_texture(device, assets, data, {DXGI_FORMAT_R32G32B32A32_FLOAT, data.mips, data.bytes, L"Checker and authored mip colors"});
     double maximum_error = 0;
     for (std::size_t i = 0U; i < data.probes.size(); ++i) {
         auto const  actual = tajs::test::read_pixel<std::array<float, 4U>>(pixels, i);
@@ -321,4 +329,118 @@ TEST(RendererTextureSamplingGpu, DirectHeapIndexing) {
 TEST(RendererTextureSamplingGpu, L0NormalDecodeAndFiltering) {
     graphics::Device device(tajs::test::validation());
     verify(device, tajs::test::shader_assets(), normal_fixture());
+}
+
+TEST(RendererTextureSamplingGpu, L1ProductsAtEveryMip) {
+    using namespace assets;
+    graphics::Device            device(test::validation());
+    const auto                  shaders = test::shader_assets();
+    Fixture                     data;
+    renderer::GpuTextureBinding binding{};
+    binding.uv_row0 = {1, 0, 0};
+    binding.uv_row1 = {0, 1, 0};
+    data.bindings.push_back(binding);
+    // Two aligned blocks per axis. The first three mips retain both halves,
+    // the 1x1 tail is their equal-weight mean. Probe every texel center.
+    for (unsigned size : {8U, 4U, 2U, 1U}) {
+        const float step = 1.F / size;
+        for (unsigned y = 0; y < size; ++y)
+            for (unsigned x = 0; x < size; ++x)
+                data.probes.push_back({1, 0, {(x + .5F) * step, (y + .5F) * step}, {step, 0}, {0, step}});
+    }
+    const auto check = [&](TextureProduct const& product, DXGI_FORMAT format, auto expected, double tolerance) {
+        const auto upload = renderer::texture_product_upload(product, L"L1 texture product");
+        ASSERT_EQ(upload.format, format);
+        ASSERT_EQ(upload.mips.size(), 4U);
+        const auto pixels = sample_texture(device, shaders, data, upload);
+        unsigned   i = 0;
+        for (unsigned size : {8U, 4U, 2U, 1U}) {
+            for (unsigned y = 0; y < size; ++y)
+                for (unsigned x = 0; x < size; ++x) {
+                    const auto actual = test::read_pixel<std::array<float, 4>>(pixels, i++);
+                    const auto wanted = expected(size, x, y);
+                    for (unsigned channel = 0; channel < 4; ++channel)
+                        ASSERT_NEAR(actual[channel], wanted[channel], tolerance)
+                            << format << " size " << size << " at " << x << "," << y << " channel " << channel;
+                }
+        }
+    };
+    core::RgbaImage   packed{8, 8, {}};
+    core::LinearImage hdr{8, 8, {}};
+    for (unsigned y = 0; y < 8; ++y)
+        for (unsigned x = 0; x < 8; ++x) {
+            packed.pixels.insert(packed.pixels.end(),
+                                 {static_cast<std::uint8_t>(x < 4 ? 32 : 224), static_cast<std::uint8_t>(y < 4 ? 64 : 192), 96, 160});
+            hdr.pixels.insert(hdr.pixels.end(), {float(x) - 3.5F, float(y), 8.F, .25F});
+        }
+    check(
+        build_hdr_texture_product(hdr, true), DXGI_FORMAT_R32G32B32A32_FLOAT,
+        [](unsigned n, unsigned x, unsigned y) { return Color{(x + .5) * 8 / n - 4, (y + .5) * 8 / n - .5, 8, .25}; }, 1e-6);
+    const auto encoded = platform::encode_texture_png(packed);
+    using enum TextureCompression;
+    for (auto codec : {None, BC4, BC5, BC5MetallicRoughness}) {
+        const auto product = cached_texture_product(encoded, {.compression = codec}, {.enabled = false});
+        const auto format = codec == None ? DXGI_FORMAT_R8G8B8A8_UNORM : codec == BC4 ? DXGI_FORMAT_BC4_UNORM : DXGI_FORMAT_BC5_UNORM;
+        check(
+            product, format,
+            [&](unsigned size, unsigned x, unsigned y) {
+                const double r = (size == 1 ? 128. : x < size / 2 ? 32. : 224.) / 255;
+                const double g = (size == 1 ? 128. : y < size / 2 ? 64. : 192.) / 255;
+                // Physical planes before the material descriptor restores G/B.
+                if (codec == BC5MetallicRoughness)
+                    return Color{g, 96. / 255, 0, 1};
+                if (codec == BC5)
+                    return Color{r, g, 0, 1};
+                if (codec == BC4)
+                    return Color{r, 0, 0, 1};
+                return Color{r, g, 96. / 255, 160. / 255};
+            },
+            1e-5);
+    }
+    // Constant sRGB isolates hardware transfer from encoder quality. Alpha
+    // remains linear. BC1 uses opaque input and exact RGB565 endpoints.
+    for (auto codec : {None, BC1, BC3, BC7}) {
+        const auto      alpha = static_cast<std::uint8_t>(codec == BC1 ? 255 : 73);
+        core::RgbaImage color{8, 8, {}};
+        for (unsigned i = 0; i < 64; i++)
+            color.pixels.insert(color.pixels.end(), {132, 65, 198, alpha});
+        const auto product =
+            build_texture_product(color, {.color_space = TextureColorSpace::SRgb, .compression = codec}, {.enabled = false});
+        const auto format = codec == None  ? DXGI_FORMAT_R8G8B8A8_UNORM_SRGB
+                            : codec == BC1 ? DXGI_FORMAT_BC1_UNORM_SRGB
+                            : codec == BC3 ? DXGI_FORMAT_BC3_UNORM_SRGB
+                                           : DXGI_FORMAT_BC7_UNORM_SRGB;
+        const auto linear = [](double code) { return std::pow((code / 255 + .055) / 1.055, 2.4); };
+        check(
+            product, format, [&](unsigned, unsigned, unsigned) { return Color{linear(132), linear(65), linear(198), alpha / 255.}; },
+            codec == None ? .002 : .009);
+    }
+}
+
+TEST(RendererTextureSamplingGpu, L1IndependentBC5Selectors) {
+    // Each three-byte group is selectors 0..7, least significant bits first.
+    // The two planes deliberately exercise opposite endpoint orderings.
+    constexpr std::array<std::uint8_t, 16> block{255, 0, 0x88, 0xc6, 0xfa, 0x88, 0xc6, 0xfa, 51, 204, 0x88, 0xc6, 0xfa, 0x88, 0xc6, 0xfa};
+    constexpr std::array<double, 8>        red{1, 0, 6. / 7, 5. / 7, 4. / 7, 3. / 7, 2. / 7, 1. / 7};
+    constexpr std::array<double, 8>        green{.2, .8, .32, .44, .56, .68, 0, 1};
+    Fixture                                data;
+    renderer::GpuTextureBinding            binding{};
+    binding.uv_row0 = {1, 0, 0};
+    binding.uv_row1 = {0, 1, 0};
+    data.bindings.push_back(binding);
+    for (unsigned i = 0; i < 16; ++i)
+        data.probes.push_back({1, 1, {(i % 4 + .5F) / 4, (i / 4 + .5F) / 4}, {}, {}});
+    constexpr std::array mips{core::TextureMip{4, 4, 16, 1, 0}};
+    graphics::Device     device(test::validation());
+    const auto pixels = sample_texture(device, test::shader_assets(), data, {DXGI_FORMAT_BC5_UNORM, mips, block, L"BC5 selectors"});
+    for (unsigned i = 0; i < 16; ++i) {
+        const auto actual = test::read_pixel<std::array<float, 4>>(pixels, i);
+        // Allow half a 1/64 interpolation step on the endpoint interval.
+        // Endpoint and explicit zero/one selectors do not interpolate.
+        const auto selector = i % 8;
+        EXPECT_NEAR(actual[0], red[selector], selector < 2 ? 1e-6 : 1. / 128 + 1e-6) << i;
+        EXPECT_NEAR(actual[1], green[selector], selector < 2 || selector >= 6 ? 1e-6 : .6 / 128 + 1e-6) << i;
+        EXPECT_EQ(actual[2], 0);
+        EXPECT_EQ(actual[3], 1);
+    }
 }
