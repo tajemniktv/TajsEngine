@@ -715,7 +715,7 @@ def main():
     if args.route in GEOMETRY:
         if not LAB.exists():
             parser.error(f"Missing imported Lab project at {LAB}")
-        defaults = dict(primary_visibility="raster", opaque_shading="visibility_buffer", lighting_transport="composable",
+        defaults = dict(primary_visibility="raster", lighting_transport="composable",
                         reconstruction_enabled="false", frame_generation="false", geometry_detail="custom",
                         static_mesh_lod_enabled="true", static_mesh_lod_error_pixels="5", mesh_paging_enabled="true",
                         mesh_page_budget_kib="32768", mesh_cluster_culling="false", gpu_shadow_culling="true",

@@ -242,7 +242,7 @@ void write_text(std::filesystem::path const& path, std::string const& text) {
 void check_render_pipeline_settings(std::filesystem::path const& root) {
     scene::ProjectRenderSettings settings{
         .values = scene::decode_render_settings(
-            R"({"primary_visibility":"raster","opaque_shading":"visibility_buffer","gpu_occlusion_culling":true,"reconstruction_enabled":true,"reconstruction_method":"fsr","fsr_quality":"balanced","fsr_fallback":"taa","fsr_sharpness":0.75,"frame_generation":true,"descriptor_binding":"bounded"})")};
+            R"({"primary_visibility":"raster","gpu_occlusion_culling":true,"reconstruction_enabled":true,"reconstruction_method":"fsr","fsr_quality":"balanced","fsr_fallback":"taa","fsr_sharpness":0.75,"frame_generation":true,"descriptor_binding":"bounded"})")};
     auto const frame = renderer::frame_options(settings.values);
     expect(frame.visibility_buffer() && frame.gpu_occlusion_culling && frame.depth_prediction == renderer::DepthPrediction::Enabled &&
                frame.fsr_quality == 3U && frame.fsr_sharpness == 0.75F && frame.temporal_antialiasing && frame.frame_generation,
@@ -297,8 +297,6 @@ void check_render_pipeline_settings(std::filesystem::path const& root) {
     constexpr std::array invalid_values{
         std::pair{"primary_visibility", "visibility_buffer"},
         std::pair{"primary_visibility", "forward_control"},
-        std::pair{"opaque_shading", "software_ray"},
-        std::pair{"opaque_shading", "raster"},
         std::pair{"direct_light_sampling", "spatial"},
         std::pair{"fsr_quality", "6"},
         std::pair{"fsr_quality", "off"},
@@ -423,26 +421,20 @@ TEST(SettingsTypedScopes, Contracts) {
     check_diagnostics(root);
 }
 
-TEST(SettingsTypedScopes, PrimaryVisibilityRetainsIndependentRasterShading) {
+TEST(SettingsTypedScopes, PrimaryVisibilityOwnsRasterTriangleSelection) {
     scene::RenderSettings settings;
     EXPECT_EQ(settings.primary_visibility, scene::PrimaryVisibility::Raster);
-    EXPECT_EQ(settings.opaque_shading, scene::OpaqueShading::VisibilityBuffer);
     EXPECT_TRUE(renderer::frame_options(settings).visibility_buffer());
-    ASSERT_TRUE(scene::edit_render_setting(settings, "opaque_shading", "forward_control"));
-    EXPECT_FALSE(renderer::frame_options(settings).visibility_buffer());
-    EXPECT_EQ(settings.primary_visibility, scene::PrimaryVisibility::Raster);
-    EXPECT_TRUE(renderer::ProjectRenderPlan(settings).inactive_reason("opaque_shading").empty());
+    EXPECT_THROW(scene::edit_render_setting(settings, "opaque_shading", "forward_control"), std::invalid_argument);
+    EXPECT_EQ(scene::encode_render_settings(settings).find("opaque_shading"), std::string::npos);
 
     ASSERT_TRUE(scene::edit_render_setting(settings, "primary_visibility", "software_ray"));
     auto restored = scene::decode_render_settings(scene::encode_render_settings(settings));
     EXPECT_EQ(restored, settings);
-    EXPECT_EQ(restored.opaque_shading, scene::OpaqueShading::ForwardControl);
-    EXPECT_FALSE(renderer::ProjectRenderPlan(restored).inactive_reason("opaque_shading").empty());
+    EXPECT_FALSE(renderer::frame_options(restored).visibility_buffer());
     EXPECT_TRUE(renderer::frame_options(restored).software_primary());
     ASSERT_TRUE(scene::edit_render_setting(restored, "primary_visibility", std::nullopt));
     EXPECT_EQ(restored.primary_visibility, scene::PrimaryVisibility::Raster);
-    EXPECT_FALSE(renderer::frame_options(restored).visibility_buffer());
-    ASSERT_TRUE(scene::edit_render_setting(restored, "opaque_shading", std::nullopt));
     EXPECT_TRUE(renderer::frame_options(restored).visibility_buffer());
     EXPECT_THROW(scene::decode_render_settings(R"({"primary_visibility":"visibility_buffer"})"), std::invalid_argument);
 }

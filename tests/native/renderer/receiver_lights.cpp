@@ -45,8 +45,7 @@ TEST(RendererDirectLightHardware, ReceiverClustersKeepAllOverlappingLights) {
     auto world = two_rooms();
     test::publish(view, world, true);
     FrameOptions frame{.technique = Technique::RayTraced, .ambient_occlusion = false};
-    frame.opaque_shading = tajs::scene::OpaqueShading::VisibilityBuffer;
-    auto const draw = [&](Trial trial) {
+    auto const   draw = [&](Trial trial) {
         frame.light_trial = trial;
         view.draw(world.camera, frame);
         auto const completed = view.latest_completed_frame();

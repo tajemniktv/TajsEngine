@@ -69,8 +69,8 @@ scene::RenderWorldSnapshot base_world() {
     return world;
 }
 
-std::array<renderer::FrameOptions, 4U> modes() {
-    std::array<renderer::FrameOptions, 4U> modes{};
+std::array<renderer::FrameOptions, tajs::test::primary_cases.size() + 1> modes() {
+    std::array<renderer::FrameOptions, tajs::test::primary_cases.size() + 1> modes{};
     for (auto& mode : modes) {
         mode.ambient_occlusion = false;
         mode.reference_samples = 1U;
@@ -78,7 +78,7 @@ std::array<renderer::FrameOptions, 4U> modes() {
     }
     for (std::size_t i = 0; i < tajs::test::primary_cases.size(); ++i)
         tajs::test::primary_cases[i].apply(modes[i]);
-    modes[3U].output = renderer::Output::PathReference;
+    modes.back().output = renderer::Output::PathReference;
     return modes;
 }
 

@@ -56,13 +56,6 @@ uint2 local_blockers(Surface input, float3 normal)
     return blockers;
 }
 
-[earlydepthstencil]
-uint2 RasterLocalShadowMask(Surface input, bool front_face : SV_IsFrontFace) : SV_Target
-{
-    require_coverage(input, front_face);
-    return local_blockers(input, material_geometric_normal(input, front_face));
-}
-
 uint2 VisibilityLocalShadowMask(float4 pixel : SV_Position) : SV_Target
 {
     RasterSurface input;

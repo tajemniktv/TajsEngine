@@ -147,8 +147,7 @@ void verify(graphics::Device& device, std::filesystem::path const& shaders) {
                                 view.frame_generation_inputs().has_value() == enabled &&
                                 view.upscaling_status().effective_quality == (enabled ? 2U : 0U),
                             "Hardware FSR bypass or presentation inputs disagree with the requested camera and transport.");
-                    std::wcout << L"Primary " << renderer::provider_label(plan.primary.effective) << L" opaque "
-                               << renderer::provider_label(plan.opaque_shading.effective) << L" output "
+                    std::wcout << L"Primary " << renderer::provider_label(plan.primary.effective) << L" output "
                                << renderer::provider_label(plan.output_producer.effective) << L" perspective "
                                << (projection == scene::CameraProjection::Perspective) << L" FSR 2 -> "
                                << view.upscaling_status().effective_quality << L" generation inputs requested -> "

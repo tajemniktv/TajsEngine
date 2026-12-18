@@ -133,11 +133,10 @@ void verify_motion(graphics::Device& device, std::filesystem::path const& shader
     auto                          resources = std::make_shared<renderer::RenderResources>(device);
     constexpr auto                lifetime = renderer::RendererLifetime::WaitForIdle;
     scene::RayBuildSettings const build{.split_triangles = split_attributes, .gpu_binary = gpu_binary};
-    renderer::Renderer            direct(device, shader_assets, resources, binding, lifetime, mode, build),
-        visibility(device, shader_assets, resources, binding, lifetime, mode, build),
+    renderer::Renderer            visibility(device, shader_assets, resources, binding, lifetime, mode, build),
         software(device, shader_assets, resources, binding, lifetime, mode, build);
-    std::array                             views{&direct, &visibility, &software};
-    std::array<renderer::FrameOptions, 3U> options{};
+    std::array                                                           views{&visibility, &software};
+    std::array<renderer::FrameOptions, tajs::test::primary_cases.size()> options{};
     for (auto& frame : options) {
         frame.output = renderer::Output::MotionVectors;
         frame.ambient_occlusion = false;
@@ -240,12 +239,12 @@ void verify_motion(graphics::Device& device, std::filesystem::path const& shader
     surface.material.double_sided = true;
     surface.material.alpha_cutoff = .5F;
     static_cast<void>(publish(software));
-    software.draw(world.camera, options[2]);
+    software.draw(world.camera, options[1]);
     EXPECT_EQ(software.capture_surface_ids().pixels[center], 0U);
     EXPECT_EQ(software.trace_shadow_segment({0, 0, -6}, {0, 0, 6}).status, renderer::ShadowSegmentStatus::Clear);
     surface.material.alpha_cutoff = .1F;
     EXPECT_FALSE(publish(software).ray_blas_uploaded);
-    software.draw(world.camera, options[2]);
+    software.draw(world.camera, options[1]);
     EXPECT_EQ(software.capture_surface_ids().pixels[center], moving_id);
     EXPECT_EQ(software.trace_shadow_segment({0, 0, -6}, {0, 0, 6}).status, renderer::ShadowSegmentStatus::Blocked);
 }
@@ -431,5 +430,5 @@ TEST(RendererDeformationMotionGpu, Contracts) {
     verify_motion(device, tajs::test::shader_assets(), scene::RayGeometryMode::Refit, scene::DescriptorBinding::Automatic, true);
     verify_motion(device, tajs::test::shader_assets(), scene::RayGeometryMode::SplitDeformations, scene::DescriptorBinding::Bounded, true);
     device.wait_idle();
-    std::cout << "Raster, visibility and software-primary deformation motion, paused poses and skipped-view invalidation passed.\n";
+    std::cout << "Visibility buffer and software-primary deformation motion, paused poses and skipped-view invalidation passed.\n";
 }

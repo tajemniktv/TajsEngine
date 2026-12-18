@@ -140,7 +140,6 @@ enum class FrameProvider {
     ContactHardeningShadows,
     RayTracedShadows,
     HardwareRaster,
-    ForwardSurfaces,
     ScreenSpaceOcclusion,
     RayTracedOcclusion,
     SurfaceLighting,
@@ -251,7 +250,6 @@ struct FramePlan {
     ProviderChoice       reflections;
     ProviderChoice       diffuse;
     ProviderChoice       primary;
-    ProviderChoice       opaque_shading;
     ProviderChoice       reconstruction;
     FrameFallback        depth_prediction_fallback = FrameFallback::None;
     FrameFallback        direct_sampling_fallback = FrameFallback::None;
@@ -284,7 +282,7 @@ struct FramePlan {
     [[nodiscard]] bool executes(Stage const stage) const { return pass(stage).execute; }
     [[nodiscard]] bool has_camera_depth() const { return executes(Stage::DepthPrepass) || executes(Stage::Surface); }
     [[nodiscard]] bool consumes_occlusion_results() const {
-        return !effective.visibility_buffer() || availability.has_nontriangles || requested.capture_occlusion_counts ||
+        return availability.has_nontriangles || requested.capture_occlusion_counts ||
                (requested.depth_prediction != DepthPrediction::Off && requested.gpu_frustum_culling && !integrates_paths());
     }
     [[nodiscard]] unsigned guide_mask() const;

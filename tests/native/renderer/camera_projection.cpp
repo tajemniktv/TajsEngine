@@ -104,12 +104,14 @@ std::size_t pixel_for(scene::Camera const& camera, XMFLOAT3 point) {
     return static_cast<std::size_t>(y) * width + x;
 }
 
+constexpr unsigned primary_count = static_cast<unsigned>(tajs::test::primary_cases.size());
+constexpr unsigned reference_route = primary_count * 2U;
 renderer::FrameOptions options(unsigned provider) {
     renderer::FrameOptions frame;
     frame.ambient_occlusion = false;
-    tajs::test::primary_cases[provider % tajs::test::primary_cases.size()].apply(frame);
-    frame.path_transport = provider >= 3 && provider <= 5;
-    frame.output = provider == 6 ? renderer::Output::PathReference : renderer::Output::Lighting;
+    tajs::test::primary_cases[provider % primary_count].apply(frame);
+    frame.path_transport = provider >= primary_count && provider < reference_route;
+    frame.output = provider == reference_route ? renderer::Output::PathReference : renderer::Output::Lighting;
     frame.gpu_occlusion_culling = frame.visibility_buffer();
     frame.reference_samples = frame.reference_bounces = 1;
     frame.reference_samples_per_frame = 1.F;
@@ -133,7 +135,7 @@ void geometry(renderer::Renderer& viewer) {
         for (unsigned index = 0; index < centers.size(); ++index) {
             bool const visible = index == 3 || ((index == 0 || index == 2) != back);
             rgb(radiance, pixel_for(world.camera, centers[index]), visible ? colors[index] : background, label,
-                visible && provider >= 3 && provider <= 5);
+                visible && frame.path_transport);
         }
         if (surfaces) {
             auto const ids = viewer.capture_surface_ids();
@@ -159,7 +161,7 @@ void geometry(renderer::Renderer& viewer) {
         world.camera.orthographic_height_m = 4;
         for (bool reflected : {false, true}) {
             world.camera.reflected_y = reflected;
-            for (unsigned provider = 0; provider < 7; ++provider)
+            for (unsigned provider = 0; provider <= reference_route; ++provider)
                 check(provider, false);
         }
     }
@@ -168,11 +170,11 @@ void geometry(renderer::Renderer& viewer) {
     world.camera.yaw = std::numbers::pi_v<float>;
     for (bool reflected : {false, true}) {
         world.camera.reflected_y = reflected;
-        for (unsigned provider : {0U, 1U, 2U, 6U})
+        for (unsigned provider : {0U, 1U, reference_route})
             check(provider, true);
     }
     std::cout
-        << "Camera geometry: finite/infinite/orthographic, both parities, seven primary routes, front/back coverage and tangent normals passed.\n";
+        << "Camera geometry: finite/infinite/orthographic, both parities, both primary methods with composable and path transport, Path Reference, front/back coverage and tangent normals passed.\n";
 }
 
 void sky(renderer::Renderer& viewer) {
@@ -188,7 +190,7 @@ void sky(renderer::Renderer& viewer) {
         world.camera.pitch = orthographic ? .2F : 0.F;
         for (bool reflected : {false, true}) {
             world.camera.reflected_y = reflected;
-            for (unsigned provider : {0U, 6U}) {
+            for (unsigned provider : {0U, reference_route}) {
                 auto const frame = options(provider);
                 viewer.reset_surface_history();
                 viewer.draw(world.camera, frame);
@@ -401,29 +403,9 @@ TEST(RendererCameraProjectionGpu, ObliqueFilmSamples) {
                         auto const   expected = world_at(camera, film_sample(camera, u, v, distance));
                         auto const   i = 4U * (py * width + px);
                         ASSERT_EQ(position.pixels[i + 3], 1.F);
-                        if (provider.primary_visibility == scene::PrimaryVisibility::Raster &&
-                            provider.opaque_shading == scene::OpaqueShading::ForwardControl) {
-                            // Forward interpolants use raster vertices snapped to the subpixel grid.
-                            // The unsnapped projection is a convex combination of those vertex
-                            // offsets, bounded by half a grid step per axis. Test in pixel units
-                            // so perspective and the plane slope cannot amplify a fixed metre bound.
-                            auto component = [&](CameraPoint axis) {
-                                auto const a = rotate_basis(camera, axis);
-                                return a.x * (position.pixels[i] - camera.position.x) + a.y * (position.pixels[i + 1] - camera.position.y) +
-                                       a.z * (position.pixels[i + 2] - camera.position.z);
-                            };
-                            double const     ex = component({1, 0, 0}), ey = component({0, 1, 0}), ez = component({0, 0, 1});
-                            auto const       edge = film_sample(camera, 1., 1., ez);
-                            constexpr double half_step = .5 / (1U << D3D12_SUBPIXEL_FRACTIONAL_BIT_COUNT);
-                            constexpr double arithmetic = 32. * std::numeric_limits<float>::epsilon() * width;
-                            EXPECT_NEAR((ex / edge.x - u) * width * .5, 0., half_step + arithmetic);
-                            EXPECT_NEAR((ey / edge.y - v) * height * .5, 0., half_step + arithmetic);
-                            EXPECT_NEAR(ez, 4. + .21 * ex - .15 * ey, .000015);
-                        } else {
-                            EXPECT_NEAR(position.pixels[i], expected.x, .00015);
-                            EXPECT_NEAR(position.pixels[i + 1], expected.y, .00015);
-                            EXPECT_NEAR(position.pixels[i + 2], expected.z, .00015);
-                        }
+                        EXPECT_NEAR(position.pixels[i], expected.x, .00015);
+                        EXPECT_NEAR(position.pixels[i + 1], expected.y, .00015);
+                        EXPECT_NEAR(position.pixels[i + 2], expected.z, .00015);
                         EXPECT_NEAR(depth.pixels[i], device_depth(camera, distance), .00001);
                         EXPECT_NEAR(axial.pixels[i], distance, .00015);
                     }
@@ -522,7 +504,6 @@ TEST(RendererCameraProjectionGpu, TriangleIdentityAndAttributes) {
                 ASSERT_NEAR(depth.pixels[i], row ? device_depth(camera, z) : 1., .00002);
                 if (!row)
                     continue;
-                // Forward interpolation can move by half a raster subpixel.
                 ASSERT_NEAR(uv.pixels[i], u, .00025);
                 ASSERT_NEAR(uv.pixels[i + 1], v, .00025);
                 double const n = 1. / std::sqrt(1. + .21 * .21);

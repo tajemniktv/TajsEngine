@@ -15,6 +15,7 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 
 namespace tajs::renderer {
 namespace {
@@ -366,16 +367,18 @@ FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path
         entries_.try_emplace(std::addressof(destination), Recipe{desc, desc.vertex, desc.pixel, operation, name, geometry},
                              entries_.size());
     };
-    auto const create_geometry = [&](Description const& desc, Pipeline& destination, char const* operation) {
-        describe(desc, destination, operation, true);
-        auto& variants = entries_.at(std::addressof(destination)).variants;
-        auto  variant = desc;
+    auto const create_tail = [&](Description const& desc, Variants& variants, char const* operation) {
+        auto variant = desc;
         variant.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
         constexpr std::array types{D3D12_PRIMITIVE_TOPOLOGY_TYPE_POINT, D3D12_PRIMITIVE_TOPOLOGY_TYPE_LINE};
         for (std::size_t i = 0; i < types.size(); ++i) {
             variant.PrimitiveTopologyType = types[i];
             describe(variant, variants[i], operation, false);
         }
+    };
+    auto const create_geometry = [&](Description const& desc, Pipeline& destination, char const* operation) {
+        describe(desc, destination, operation, true);
+        create_tail(desc, entries_.at(std::addressof(destination)).variants, operation);
     };
     auto const create_pipeline = [&](Description const& desc, Pipeline& destination, char const* operation, wchar_t const* name = nullptr) {
         describe(desc, destination, operation, false, name);
@@ -505,10 +508,10 @@ FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path
         }
         return assets / file;
     };
-    auto const create_receiver = [&](Description desc, Pipeline& destination, std::filesystem::path file, bool geometry) {
+    auto const create_receiver = [&](Description desc, Pipeline& destination, std::filesystem::path file) {
         static_cast<void>(file.replace_filename(file.stem().wstring() + L"-receiver.dxil"));
         desc.pixel = material_shader(file);
-        describe(desc, destination, "Create shadow receiver pipeline", geometry);
+        describe(desc, destination, "Create shadow receiver pipeline", false);
         entries_.at(std::addressof(destination)).recipe.instrumented = true;
     };
     auto const shadow_vs = assets / "ShadowVertex.dxil";
@@ -568,7 +571,7 @@ FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path
     desc.RTVFormats[1] = scene_color_format;
     desc.RTVFormats[2] = motion_format;
     desc.RTVFormats[3] = surface_id_format;
-    create_geometry(desc, surface_pipeline_, "Create camera surface pipelines");
+    create_tail(desc, surface_pipeline_, "Create point and line surface pipelines");
 
     auto shared_surface = desc;
     shared_surface.pixel = shared_surface_ps;
@@ -577,14 +580,7 @@ FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path
     shared_surface.RTVFormats[5] = DXGI_FORMAT_R32G32B32A32_FLOAT;
     shared_surface.RTVFormats[6] = scene_color_format;
     shared_surface.RTVFormats[7] = scene_color_format;
-    create_geometry(shared_surface, shared_surface_pipeline_, "Create shared raster primary pipelines");
-    auto prepassed = desc;
-    prepassed.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
-    prepassed.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_EQUAL;
-    create_geometry(prepassed, surface_prepassed_pipeline_, "Create depth-tested camera surface pipelines");
-    auto shared_prepassed = shared_surface;
-    shared_prepassed.DepthStencilState = prepassed.DepthStencilState;
-    create_geometry(shared_prepassed, shared_surface_prepassed_pipeline_, "Create depth-tested shared primary pipelines");
+    create_tail(shared_surface, shared_surface_pipeline_, "Create shared point and line primary pipelines");
 
     Description identity(geometry_pipeline);
     identity.pRootSignature = root_.Get();
@@ -596,7 +592,7 @@ FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path
     identity.pixel = visibility_depth_ps;
     identity.NumRenderTargets = 0U;
     identity.RTVFormats[0] = DXGI_FORMAT_UNKNOWN;
-    create_geometry(identity, visibility_depth_pipeline_, "Create camera coverage depth pipelines");
+    create_pipeline(identity, visibility_depth_pipeline_, "Create camera coverage depth pipelines");
 
     auto resolved = desc;
     resolved.vertex = preview_vs;
@@ -644,7 +640,7 @@ FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path
     map_resolve.DSVFormat = DXGI_FORMAT_UNKNOWN;
     map_resolve.pixel = material_shader("ResolveMapVisibility.dxil");
     create_pipeline(map_resolve, resolved_map_visibility_, "Create directional visibility resolve");
-    create_receiver(map_resolve, receiver_resolved_map_visibility_, "ResolveMapVisibility.dxil", false);
+    create_receiver(map_resolve, receiver_resolved_map_visibility_, "ResolveMapVisibility.dxil");
     for (unsigned index = 0U; index < techniques.size(); ++index) {
         if (!techniques[index].shader_file) {
             continue;
@@ -657,23 +653,18 @@ FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path
             visibility_desc.vertex = preview_vs;
             visibility_desc.DepthStencilState.DepthEnable = FALSE;
             visibility_desc.DSVFormat = DXGI_FORMAT_UNKNOWN;
-        }
-        if (static_cast<Technique>(index) == Technique::RayTraced) {
             layout_pipelines(visibility_desc, ray_visibility_, "RayVisibility", "Create ray visibility pipeline");
+            create_receiver(visibility_desc, receiver_ray_visibility_, techniques[index].shader_file);
         } else {
-            create_geometry(visibility_desc, visibility_pipelines_[index], "Create visibility pipelines");
+            create_tail(visibility_desc, tail_visibility_[index], "Create point and line visibility pipelines");
         }
-        create_receiver(visibility_desc, receiver_visibility_pipelines_[index], techniques[index].shader_file,
-                        static_cast<Technique>(index) != Technique::RayTraced);
     }
 
     desc.RTVFormats[0] = lighting_format;
     if (extended) {
-        for (unsigned i = 0; i < raster_local_masks_.size(); ++i) {
+        for (unsigned i = 0; i < visibility_local_masks_.size(); ++i) {
             auto mask = desc;
             mask.RTVFormats[0] = local_shadow_mask_format;
-            mask.pixel = layout_shader("RasterLocalShadowMask", i);
-            create_geometry(mask, raster_local_masks_[i], "Create raster local shadow mask");
             mask.vertex = preview_vs;
             mask.InputLayout = {};
             mask.DepthStencilState.DepthEnable = FALSE;
@@ -682,8 +673,7 @@ FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path
             create_pipeline(mask, visibility_local_masks_[i], "Create visibility buffer local shadow mask");
         }
     }
-    auto const lighting_set = [&](Description lighting, LightingKernels& set, char const* extended, bool raster, LightingSet* diagnostics,
-                                  char const* normal) {
+    auto const lighting_set = [&](Description lighting, auto& set, char const* extended, LightingSet* diagnostics, char const* normal) {
         for (unsigned outputs = 0; outputs < set.general.size(); ++outputs) {
             if (!valid_receiver_outputs(outputs)) {
                 continue;
@@ -719,18 +709,18 @@ FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path
                 }
                 lighting.pixel = material_shader(shader);
                 auto& pipeline = set.select(trace)[outputs];
-                if (raster) {
-                    create_geometry(lighting, pipeline, "Create raster lighting pipelines");
+                if constexpr (std::is_same_v<decltype(pipeline), Variants&>) {
+                    create_tail(lighting, pipeline, "Create point and line lighting pipelines");
                 } else {
                     create_pipeline(lighting, pipeline, "Create surface lighting resolve");
                 }
             }
             if (diagnostics) {
-                create_receiver(lighting, (*diagnostics)[outputs], file, raster);
+                create_receiver(lighting, (*diagnostics)[outputs], file);
             }
         }
     };
-    lighting_set(desc, raster_lighting_, "ShadeScreenDiffuse.dxil", true, &receiver_raster_lighting_, "Shade.dxil");
+    lighting_set(desc, tail_lighting_, "ShadeScreenDiffuse.dxil", nullptr, "Shade.dxil");
 
     auto layer_desc = desc;
     layer_desc.vertex = surface_vs;
@@ -782,8 +772,8 @@ FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path
     primary.DepthStencilState.DepthEnable = FALSE;
     primary.DSVFormat = DXGI_FORMAT_UNKNOWN;
     layout_pipelines(primary, primary_lighting_inline_, "ShadePrimary", "Create compressed primary lighting resolve", 1U);
-    lighting_set(primary, primary_lighting_, "ShadePrimaryScreenDiffuse.dxil", false, nullptr, "ShadePrimary.dxil");
-    lighting_set(primary, visibility_lighting_, "ShadeVisibilityScreenDiffuse.dxil", false, &receiver_visibility_lighting_,
+    lighting_set(primary, primary_lighting_, "ShadePrimaryScreenDiffuse.dxil", nullptr, "ShadePrimary.dxil");
+    lighting_set(primary, visibility_lighting_, "ShadeVisibilityScreenDiffuse.dxil", &receiver_visibility_lighting_,
                  "ShadeVisibility.dxil");
     auto trial = primary;
     trial.pixel = material_shader("ShadeVisibilityCompact.dxil");
@@ -802,10 +792,10 @@ FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path
     create_pipeline(primary, primary_material_pipeline_, "Create primary material preview pipeline");
     primary.RTVFormats[0] = visibility_format;
     layout_pipelines(primary, primary_visibility_, "PrimaryVisibility", "Create primary visibility pipeline");
-    create_receiver(primary, receiver_primary_visibility_pipeline_, "PrimaryVisibility.dxil", false);
+    create_receiver(primary, receiver_primary_visibility_pipeline_, "PrimaryVisibility.dxil");
 
     desc.pixel = material_ps;
-    create_geometry(desc, material_pipeline_, "Create material preview pipelines");
+    create_tail(desc, material_pipeline_, "Create point and line material preview pipelines");
 
     desc.vertex = preview_vs;
     desc.pixel = preview_ps;
@@ -921,19 +911,18 @@ FramePipelines::Pipeline& FramePipelines::path_pipeline(FramePlan const& plan, b
 }
 
 FramePipelines::Pipeline& FramePipelines::local_mask_pipeline(FramePlan const& plan) {
-    auto& masks = plan.effective.visibility_buffer() ? visibility_local_masks_ : raster_local_masks_;
-    return masks[walk_index(plan.effective)];
+    return visibility_local_masks_[walk_index(plan.effective)];
 }
 
-FramePipelines::Pipeline& FramePipelines::lighting_pipeline(FramePlan const& plan, bool visibility, unsigned mask) {
-    if (visibility && plan.effective.split_material_trial)
+FramePipelines::Pipeline& FramePipelines::lighting_pipeline(FramePlan const& plan, unsigned mask) {
+    if (plan.effective.split_material_trial)
         return resolved_lighting_;
-    if (visibility && plan.compact_material)
+    if (plan.compact_material)
         return compact_lighting_;
     if (plan.effective.shadow_receiver) {
-        return (visibility ? receiver_visibility_lighting_ : receiver_raster_lighting_)[mask];
+        return receiver_visibility_lighting_[mask];
     }
-    return (visibility ? visibility_lighting_ : raster_lighting_).select(plan.inline_local_shadows())[mask];
+    return visibility_lighting_.select(plan.inline_local_shadows())[mask];
 }
 
 FramePipelines::Pipeline& FramePipelines::primary_lighting_pipeline(FramePlan const& plan, unsigned mask) {
@@ -944,8 +933,7 @@ FramePipelines::Pipeline& FramePipelines::primary_lighting_pipeline(FramePlan co
 
 std::string FramePipelines::lighting_shader(FramePlan const& plan) {
     auto const mask = frame_layout::receiver_outputs(plan.effective);
-    auto&      pipeline = plan.effective.software_primary() ? primary_lighting_pipeline(plan, mask)
-                                                            : lighting_pipeline(plan, plan.effective.visibility_buffer(), mask);
+    auto&      pipeline = plan.effective.software_primary() ? primary_lighting_pipeline(plan, mask) : lighting_pipeline(plan, mask);
     return entries_.at(std::addressof(pipeline)).recipe.pixel.filename().string();
 }
 
@@ -1005,17 +993,19 @@ PipelinePreparation FramePipelines::prepare(FramePlan const& plan, NonTriangleTo
     }
     std::array<Pipeline*, 32 * 3> needed{};
     std::size_t                   count = 0;
-    auto const                    add = [&](Pipeline& pipeline) {
+    auto const                    add_tail = [&](Variants& variants) {
+        for (std::size_t i = 0; i < variants.size(); ++i)
+            if (nontriangles[i])
+                needed.at(count++) = std::addressof(variants[i]);
+    };
+    auto const add = [&](Pipeline& pipeline) {
         auto* const destination = std::addressof(pipeline);
         needed.at(count++) = destination;
         if (nontriangles.none())
             return;
         auto& entry = entries_.at(destination);
-        if (entry.recipe.geometry) {
-            for (std::size_t i = 0; i < entry.variants.size(); ++i)
-                if (nontriangles[i])
-                    needed.at(count++) = std::addressof(entry.variants[i]);
-        }
+        if (entry.recipe.geometry)
+            add_tail(entry.variants);
     };
     if (plan.pass(Stage::Atmosphere).required) {
         add(transmittance_);
@@ -1034,18 +1024,15 @@ PipelinePreparation FramePipelines::prepare(FramePlan const& plan, NonTriangleTo
     if (plan.pass(Stage::Surface).required) {
         if (frame.visibility_buffer()) {
             add(plan.shared_surfaces ? visibility_resolve_shared_pipeline_ : visibility_guides_[plan.guide_mask()]);
-        } else if (frame.software_primary()) {
-            add(software_primary_pipeline_);
         } else {
-            add(depth_prepass ? (plan.shared_surfaces ? shared_surface_prepassed_pipeline_ : surface_prepassed_pipeline_) : raster_surface);
+            add(software_primary_pipeline_);
         }
-        if (nontriangles.any() && (frame.visibility_buffer() || frame.software_primary()))
-            add(raster_surface);
+        add_tail(raster_surface);
     }
     if (plan.pass(Stage::Visibility).required && frame.technique != Technique::Off) {
         add(visibility_pipeline(frame));
         if (nontriangles.any() && resolves_map_visibility(frame))
-            add(visibility_pipeline(frame, true));
+            add_tail(tail_visibility_[static_cast<unsigned>(frame.technique)]);
     }
     if (plan.pass(Stage::Occlusion).required) {
         add(occlusion_pipeline(frame));
@@ -1090,12 +1077,9 @@ PipelinePreparation FramePipelines::prepare(FramePlan const& plan, NonTriangleTo
             if (frame.software_primary()) {
                 add(primary_lighting_pipeline(plan, mask));
             } else {
-                if (frame.visibility_buffer()) {
-                    add(lighting_pipeline(plan, true, mask));
-                }
-                if (!frame.visibility_buffer() || nontriangles.any()) {
-                    add(lighting_pipeline(plan, false, mask));
-                }
+                add(lighting_pipeline(plan, mask));
+                if (nontriangles.any())
+                    add_tail(tail_lighting_.select(plan.inline_local_shadows())[mask]);
             }
         }
         if (outputs & diffuse_output) {
@@ -1111,10 +1095,9 @@ PipelinePreparation FramePipelines::prepare(FramePlan const& plan, NonTriangleTo
         add(reflection_pipeline(frame, reflection_counters));
     }
     if (plan.pass(Stage::Materials).required) {
+        add(frame.software_primary() ? primary_material_pipeline_ : visibility_material_);
         if (frame.visibility_buffer())
-            add(visibility_material_);
-        if (!frame.visibility_buffer() || nontriangles.any())
-            add(frame.software_primary() ? primary_material_pipeline_ : material_pipeline_);
+            add_tail(material_pipeline_);
     }
     bool const instrument = reflection_counters || (ray_counters && plan.pass(Stage::Reference).required);
     if (plan.pass(Stage::Reference).required) {

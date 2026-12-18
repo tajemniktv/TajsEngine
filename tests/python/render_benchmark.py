@@ -8,7 +8,7 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools" / "benchmarks"))
-from render import CONTROLS, HARDWARE_KEYS, PRIMITIVES, check_equivalence, compare_case, identity, validate
+from render import CONTROLS, HARDWARE_KEYS, PRIMITIVES, check_equivalence, compare_case, identity, validate, validate_primary
 
 
 class RendererBenchmarkTests(unittest.TestCase):
@@ -30,8 +30,26 @@ class RendererBenchmarkTests(unittest.TestCase):
             })
         self.data = dict(**options, schema=1, fixture="streaming", hardware=hardware, present=False,
                          configuration="RelWithDebInfo", compiler="Clang", diagnostic=False, frames=frames,
-                         settings=[dict(denied_resources=[], fallback_reasons=[], effective_settings={"shadow": "hard"},
-                                        requested_settings={"shadow": "hard"}, providers={})])
+                         settings=[dict(denied_resources=[], fallback_reasons=[], effective_settings={"shadow": "hard", "primary_visibility": "raster"},
+                                        requested_settings={"shadow": "hard"}, providers={"primary": {"effective": "raster"}})])
+
+    def test_primary_provider_and_ordered_culling_must_execute(self):
+        effective = dict(primary_visibility="raster", gpu_frustum_culling=True,
+                         gpu_occlusion_culling=True, depth_prediction="ordered_prefix")
+        decision = dict(effective_settings=effective, providers=dict(primary=dict(effective="raster")))
+        gpu = dict.fromkeys(("culling", "depth_prepass", "depth_pyramid", "occlusion_culling"), .1)
+        validate_primary("geometry-depth", decision, gpu)
+        for stage in gpu:
+            with self.subTest(stage=stage), self.assertRaisesRegex(ValueError, "ordered Hi-Z"):
+                validate_primary("geometry-depth", decision, {k: v for k, v in gpu.items() if k != stage})
+        with self.assertRaisesRegex(ValueError, "provider"):
+            validate_primary("directional-software", decision, gpu)
+        effective["primary_visibility"] = "software_ray"
+        with self.assertRaisesRegex(ValueError, "provider"):
+            validate_primary("directional-software", decision, gpu)
+        decision["providers"]["primary"]["effective"] = "software_primary"
+        validate_primary("directional-software", decision, gpu)
+        validate_primary("cornell", decision, gpu)
 
     def test_every_engine_primitive_has_an_independent_depth_control(self):
         self.assertEqual(len(set(PRIMITIVES)), 7)

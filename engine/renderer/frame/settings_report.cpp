@@ -26,8 +26,6 @@ std::string_view provider_id(FrameProvider provider) {
             return "visibility_buffer";
         case FrameProvider::HardwareRaster:
             return "raster";
-        case FrameProvider::ForwardSurfaces:
-            return "forward_control";
         case FrameProvider::ScreenSpaceOcclusion:
             return "screen_space_occlusion";
         case FrameProvider::RayTracedOcclusion:
@@ -197,8 +195,6 @@ std::string_view ray_geometry_id(scene::RayGeometryMode mode) {
 ProviderChoice const* setting_provider(FramePlan const& plan, std::string_view key) {
     if (key == "primary_visibility")
         return &plan.primary;
-    if (key == "opaque_shading")
-        return &plan.opaque_shading;
     if (key == "shadow_method")
         return &plan.visibility;
     if (key == "ao_method")
@@ -346,7 +342,6 @@ Json frame_settings(FrameOptions const& frame, FramePlan const* resolved) {
         {"adaptive_reflections", frame.adaptive_reflections},
         {"reflection_allocation_mask", frame.reflection_allocation_mask},
         {"primary_visibility", frame.software_primary() ? "software_ray" : "raster"},
-        {"opaque_shading", frame.opaque_shading == scene::OpaqueShading::VisibilityBuffer ? "visibility_buffer" : "forward_control"},
         {"lighting_transport", frame.path_transport ? "path" : "composable"},
         {"shadows_enabled", shadows},
         {"shadow_method", scene::shadow_method_names.at(index(frame.technique))},
@@ -441,8 +436,6 @@ Json frame_settings(FrameOptions const& frame, FramePlan const* resolved) {
                                                                               : "fused";
         if (!resolved->transport.surface && !paths)
             settings["lighting_transport"] = nullptr;
-        if (resolved->opaque_shading.effective == FrameProvider::Unavailable)
-            settings["opaque_shading"] = nullptr;
         if (resolved->primary.effective == FrameProvider::Unavailable && !paths)
             settings["primary_visibility"] = nullptr;
         if (!resolved->pass(Stage::Reflections).required)
@@ -520,7 +513,6 @@ FrameSettingsReport settings_report(FramePlan const& plan) {
                             {"reflections", provider_record(plan.reflections)},
                             {"diffuse", provider_record(plan.diffuse)},
                             {"primary", provider_record(plan.primary)},
-                            {"opaque_shading", provider_record(plan.opaque_shading)},
                             {"reconstruction", provider_record(plan.reconstruction)}}
                            .dump();
     auto reasons = Json::array();

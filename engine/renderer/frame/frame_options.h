@@ -232,7 +232,6 @@ struct FrameOptions {
     unsigned                 geometry_detail_commands = ~0U;
     unsigned                 material_mip_upload_kib = 0;
     scene::PrimaryVisibility primary_visibility = scene::PrimaryVisibility::Raster;
-    scene::OpaqueShading     opaque_shading = scene::OpaqueShading::VisibilityBuffer;
     // Explicit readback of auxiliary guides after drawing another output.
     bool capture_guides = false;
     // A native depth benchmark can omit the otherwise readable triangle IDs.
@@ -299,8 +298,13 @@ struct FrameOptions {
         return depth_only && output == Output::Depth && !capture_guides && visibility_buffer() && !has_nontriangles;
     }
     [[nodiscard]] constexpr bool software_primary() const { return primary_visibility == scene::PrimaryVisibility::SoftwareRay; }
-    [[nodiscard]] constexpr bool visibility_buffer() const {
-        return !software_primary() && opaque_shading == scene::OpaqueShading::VisibilityBuffer;
+    [[nodiscard]] constexpr bool visibility_buffer() const { return !software_primary(); }
+
+    [[nodiscard]] constexpr bool identity_only(bool has_nontriangles) const {
+        return (output == Output::SurfaceId || visibility_output(output)) && !capture_guides && visibility_buffer() && !has_nontriangles;
+    }
+    [[nodiscard]] constexpr bool needs_triangle_decode(bool has_nontriangles) const {
+        return visibility_buffer() && output != Output::ShadowMap && !isolated_depth(has_nontriangles) && !identity_only(has_nontriangles);
     }
 
     // Disabled terms are bits in frame_data.composable_controls. Bits 2..7

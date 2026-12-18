@@ -142,11 +142,9 @@ void verify_reconstruction(renderer::Renderer& renderer, graphics::Device& devic
     EXPECT_TRUE(renderer.frame_plan().executes(renderer::Stage::Reference));
     EXPECT_TRUE(renderer.frame_plan().executes(renderer::Stage::Denoise));
     EXPECT_EQ(renderer.latest_completed_frame()->path_sample_begin, 0U);
-    frame.primary_visibility = tajs::scene::PrimaryVisibility::Raster;
     frame.reference_denoise = false;
-    for (bool visibility_buffer : {false, true, false}) {
-        frame.opaque_shading =
-            visibility_buffer ? tajs::scene::OpaqueShading::VisibilityBuffer : tajs::scene::OpaqueShading::ForwardControl;
+    for (bool visibility_buffer : {true, false, true}) {
+        frame.primary_visibility = visibility_buffer ? tajs::scene::PrimaryVisibility::Raster : tajs::scene::PrimaryVisibility::SoftwareRay;
         renderer.draw(world.camera, frame);
         EXPECT_EQ(renderer.frame_plan().effective.visibility_buffer(), visibility_buffer);
         EXPECT_TRUE(renderer.frame_plan().executes(renderer::Stage::Reference));

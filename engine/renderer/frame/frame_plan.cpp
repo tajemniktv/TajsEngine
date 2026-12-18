@@ -206,17 +206,6 @@ void choose_providers(FramePlan& plan, FrameNeeds const& needs, FrameAvailabilit
     }
     plan.effective.primary_visibility =
         plan.primary.effective == Provider::SoftwarePrimary ? scene::PrimaryVisibility::SoftwareRay : scene::PrimaryVisibility::Raster;
-    if (plan.primary.effective == Provider::HardwareRaster) {
-        if (plan.effective.visibility_buffer() && (!availability.visibility_addressable || !availability.visibility_fits_budget)) {
-            plan.effective.opaque_shading = scene::OpaqueShading::ForwardControl;
-            plan.opaque_shading = {Provider::VisibilityBufferSurfaces, Provider::ForwardSurfaces,
-                                   availability.visibility_addressable ? FrameFallback::VisibilityBudget
-                                                                       : FrameFallback::VisibilityAddressLimit};
-        } else {
-            plan.opaque_shading =
-                unchanged(plan.effective.visibility_buffer() ? Provider::VisibilityBufferSurfaces : Provider::ForwardSurfaces);
-        }
-    }
     if (needs.visibility) {
         if (requested.output == Output::Visibility && !availability.has_shadow_casting_sun) {
             // The directional diagnostic still exports a unit visibility image.
@@ -559,7 +548,6 @@ FrameOptions frame_options(scene::RenderSettings const& settings) {
             .gpu_frustum_culling = settings.gpu_frustum_culling,
             .gpu_occlusion_culling = settings.gpu_occlusion_culling,
             .depth_prediction = settings.gpu_occlusion_culling && settings.gpu_frustum_culling &&
-                                        settings.opaque_shading == scene::OpaqueShading::VisibilityBuffer &&
                                         settings.primary_visibility == scene::PrimaryVisibility::Raster &&
                                         settings.lighting_transport == scene::LightingTransport::Composable
                                     ? DepthPrediction::Enabled
@@ -574,7 +562,6 @@ FrameOptions frame_options(scene::RenderSettings const& settings) {
             .mesh_page_budget_kib = settings.mesh_paging_enabled ? settings.mesh_page_budget_kib : 0,
             .material_mip_upload_kib = settings.mip_streaming_enabled ? settings.material_mip_upload_kib : 0,
             .primary_visibility = settings.primary_visibility,
-            .opaque_shading = settings.opaque_shading,
             .reference_samples = settings.path_sample_limit,
             .continuous_reference = settings.path_continuous,
             .path_seed = settings.path_seed,
@@ -743,8 +730,6 @@ FramePlan plan_passes(FrameOptions requested, FrameAvailability const& published
         requested.transmission = true;
         requested.participating_media = true;
         requested.primary_visibility = scene::PrimaryVisibility::SoftwareRay;
-        // Only the native point/line fallback uses rasterization in Reference.
-        requested.opaque_shading = scene::OpaqueShading::ForwardControl;
         requested.path_transport = true;
         requested.reference_denoise = false;
         requested.temporal_antialiasing = false;
@@ -872,6 +857,15 @@ FramePlan plan_passes(FrameOptions requested, FrameAvailability const& published
                                plan.effective.fsr_quality != 0U || plan.effective.frame_generation || availability.has_view_layers);
 
     describe_output(plan);
+    // Admission follows the resolved primary. A software request may need
+    // raster coverage after ray admission or for point and line primaries.
+    if (plan.primary.effective == Provider::HardwareRaster && plan.available() &&
+        plan.effective.needs_triangle_decode(availability.has_nontriangles) &&
+        (!availability.visibility_addressable || !availability.visibility_fits_budget)) {
+        plan.output_producer.effective = Provider::Unavailable;
+        plan.output_producer.fallback =
+            availability.visibility_addressable ? FrameFallback::VisibilityBudget : FrameFallback::VisibilityAddressLimit;
+    }
     if (availability.ray_build_pending && !ray_ready) {
         for (auto* choice : {&plan.output_producer, &plan.primary, &plan.visibility, &plan.diffuse, &plan.occlusion, &plan.reflections}) {
             if (choice->fallback == FrameFallback::RaySceneUnavailable) {
@@ -938,9 +932,7 @@ FramePlan plan_passes(FrameOptions requested, FrameAvailability const& published
     plan.shared_surfaces = surfaces && (plan.effective.software_primary() || plan.path_uses_surface());
     plan.effective.gpu_occlusion_culling = surfaces && !plan.effective.software_primary() && availability.has_instances &&
                                            requested.gpu_occlusion_culling && plan.consumes_occlusion_results();
-    bool const depth_prepass = surfaces && (plan.effective.visibility_buffer() || plan.effective.gpu_occlusion_culling);
-    // Retain the prepared depth-only PSO on admission failure. The camera
-    // can still shade all surviving frustum draws against that prepass.
+    bool const depth_prepass = surfaces && plan.effective.visibility_buffer();
     plan.effective.gpu_occlusion_culling &= availability.depth_pyramid_supported;
     plan.effective.mesh_cluster_culling &= uses_mesh_clusters(plan.effective);
     bool const culling = surfaces && !plan.effective.software_primary() && availability.has_instances && requested.gpu_frustum_culling;
@@ -989,10 +981,9 @@ FramePlan plan_passes(FrameOptions requested, FrameAvailability const& published
         schedule(plan, Stage::Occlusion, source | Product::CameraDepth, Product::Occlusion);
     }
     auto const shared_interaction = Product::SurfaceMaterial | Product::GeometricNormals | Product::SurfaceNormals;
-    auto const lighting_geometry = plan.effective.software_primary() ? shared_interaction | Product::RayScene
-                                   : plan.effective.visibility_buffer()
-                                       ? Product::PrimitiveVisibility | (availability.has_nontriangles ? geometry : Product::RasterScene)
-                                       : geometry;
+    auto const lighting_geometry = plan.effective.software_primary()
+                                       ? shared_interaction | Product::RayScene
+                                       : Product::PrimitiveVisibility | (availability.has_nontriangles ? geometry : Product::RasterScene);
     schedule_lighting(plan, availability, lighting_geometry, needs.lighting, local_maps);
     if (needs.reflections && plan.effective.has_reflections()) {
         auto inputs = Product::CameraDepth | Product::SurfaceNormals | Product::GeometricNormals;
@@ -1103,7 +1094,7 @@ FramePlan plan_passes(FrameOptions requested, FrameAvailability const& published
              Product::DisplayImage | (plan.effective.frame_generation ? Product::PresentationLayers : Product::None));
     // Visibility identities already contain the winning source row. Only
     // materialize additional guides for actual downstream readers. A mixed
-    // topology draw shares the forward tail's native MRT layout.
+    // topology draw shares the point and line targets.
     if (surfaces && plan.effective.visibility_buffer() && !plan.shared_surfaces && !availability.has_nontriangles) {
         Product demand = requested.capture_guides ? Product::SurfaceNormals | Product::MotionVectors : Product::None;
         for (auto const& consumer : plan.passes)
@@ -1326,8 +1317,8 @@ bool same_temporal_lighting_inputs(FrameOptions const& left, FrameOptions const&
            left.directional_shadow_pages == right.directional_shadow_pages &&
            (!filtered || left.shadow_filter_scale == right.shadow_filter_scale) &&
            (left.technique != Technique::NearRaysFarMaps || left.shadow_ray_distance_m == right.shadow_ray_distance_m) &&
-           left.primary_visibility == right.primary_visibility && left.visibility_buffer() == right.visibility_buffer() &&
-           left.secondary.reduce_normals == right.secondary.reduce_normals && left.ambient_occlusion == right.ambient_occlusion &&
+           left.primary_visibility == right.primary_visibility && left.secondary.reduce_normals == right.secondary.reduce_normals &&
+           left.ambient_occlusion == right.ambient_occlusion &&
            (!left.ambient_occlusion || (left.ray_ambient_occlusion == right.ray_ambient_occlusion && left.ao_radius == right.ao_radius &&
                                         left.ao_intensity == right.ao_intensity)) &&
            left.indirect_ray_budget == right.indirect_ray_budget && left.specular_indirect == right.specular_indirect &&
@@ -1365,8 +1356,6 @@ std::wstring_view provider_label(FrameProvider const provider) {
             return L"Visibility buffer";
         case Provider::HardwareRaster:
             return L"Hardware rasterization";
-        case Provider::ForwardSurfaces:
-            return L"Forward (control)";
         case Provider::ScreenSpaceOcclusion:
             return L"Screen-space AO";
         case Provider::RayTracedOcclusion:
@@ -1414,9 +1403,9 @@ std::vector<FrameFallback> FramePlan::fallback_reasons() const {
         if (reason != None && !std::ranges::contains(reasons, reason))
             reasons.push_back(reason);
     };
-    for (auto reason : {output_producer.fallback, primary.fallback, opaque_shading.fallback, visibility.fallback, occlusion.fallback,
-                        reflections.fallback, diffuse.fallback, reconstruction.fallback, direct_sampling_fallback, generation_fallback,
-                        ray_layout_fallback, ray_builder_fallback, depth_prediction_fallback})
+    for (auto reason : {output_producer.fallback, primary.fallback, visibility.fallback, occlusion.fallback, reflections.fallback,
+                        diffuse.fallback, reconstruction.fallback, direct_sampling_fallback, generation_fallback, ray_layout_fallback,
+                        ray_builder_fallback, depth_prediction_fallback})
         add(reason);
     if (!available())
         return reasons;
@@ -1459,7 +1448,8 @@ std::vector<FrameFallback> FramePlan::fallback_reasons() const {
     }
     if (availability.has_instances) {
         if (requested.output != Output::ShadowMap && requested.output != Output::PathReference) {
-            if (requested.gpu_occlusion_culling && !effective.gpu_occlusion_culling && consumes_occlusion_results())
+            if (requested.gpu_occlusion_culling && !effective.gpu_occlusion_culling &&
+                (effective.software_primary() || consumes_occlusion_results()))
                 add(effective.software_primary() ? RasterCullingRequired : DepthPyramidUnavailable);
             if (requested.mesh_cluster_culling && !effective.mesh_cluster_culling)
                 add(MeshClustersUnavailable);

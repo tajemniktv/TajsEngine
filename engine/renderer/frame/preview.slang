@@ -128,8 +128,7 @@ float4 PreviewPixel(PreviewVertexOutput input) : SV_Target
         if (!(value.r >= 0.0 && value.r < 1.0))
             return float4(0,0,0,1);
         if (preview_mode == 25u)
-            return float4(exposure_ev == 3.0 ? float3(1,.4,.1) :
-                exposure_ev == 2.0 ? float3(.1,.8,1) : float3(.25,1,.35),1);
+            return float4(exposure_ev == 3.0 ? float3(1,.4,.1) : float3(.1,.8,1),1);
         uint width, height;
         pass_input.GetDimensions(width,height);
         const float2 uv = (floor(input.uv * float2(width,height)) + .5) / float2(width,height);

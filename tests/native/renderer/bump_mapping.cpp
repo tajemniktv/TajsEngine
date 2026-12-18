@@ -281,5 +281,5 @@ TEST(RendererBumpMappingGpu, Contracts) {
     graphics::Device device(validation);
     verify_rendering(device, tajs::test::shader_assets());
     device.wait_idle();
-    std::cout << "Native bump inheritance, signed physical heights, UV transforms and raster/VisBuffer/ray normals passed.\n";
+    std::cout << "Native bump inheritance, signed physical heights, UV transforms and VisBuffer/software ray normals passed.\n";
 }

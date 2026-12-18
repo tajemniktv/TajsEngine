@@ -29,10 +29,6 @@ template <class T> Choices choices() {
         static constexpr std::array names{"raster"sv, "software_ray"sv};
         static constexpr std::array labels{"Hardware rasterization"sv, "Software ray tracing"sv};
         return {names, labels};
-    } else if constexpr (std::is_same_v<T, OpaqueShading>) {
-        static constexpr std::array names{"visibility_buffer"sv, "forward_control"sv};
-        static constexpr std::array labels{"Visibility buffer"sv, "Forward (control)"sv};
-        return {names, labels};
     } else if constexpr (std::is_same_v<T, DescriptorBinding>) {
         static constexpr std::array names{"automatic"sv, "bounded"sv};
         static constexpr std::array labels{"Automatic"sv, "Bounded descriptors"sv};
@@ -166,16 +162,15 @@ std::array const schema{
     field<&Settings::indirect_work>(
         "indirect_work", "Indirect work",
         "Sets the probe and reflection ray allowances per frame. Custom uses the individual query and probe limits.", Group::Quality),
-    field<&Settings::primary_visibility>("primary_visibility", "Primary visibility", "Selects how the first visible surface is found.",
-                                         Group::Geometry),
-    field<&Settings::opaque_shading>("opaque_shading", "Raster opaque shading",
-                                     "Resolve visible triangles from stored IDs or shade them directly for comparison.", Group::Geometry),
+    field<&Settings::primary_visibility>(
+        "primary_visibility", "Primary visibility",
+        "Rasterization stores visible triangle IDs and depth. Software rays find the first surface by tracing the camera ray.",
+        Group::Geometry),
     field<&Settings::gpu_frustum_culling>("gpu_frustum_culling", "GPU frustum culling", "Culls objects outside the camera frustum.",
                                           Group::Geometry),
-    field<&Settings::gpu_occlusion_culling>(
-        "gpu_occlusion_culling", "GPU occlusion culling",
-        "Use previous depth to predict visible triangles and current depth to recover missed draws. Forward shading uses current depth.",
-        Group::Geometry),
+    field<&Settings::gpu_occlusion_culling>("gpu_occlusion_culling", "GPU occlusion culling",
+                                            "Use previous depth to predict visible triangles and current depth to recover missed draws.",
+                                            Group::Geometry),
     field<&Settings::wave_culling>("wave_culling", "Wave operations for culling",
                                    "Use wave operations to compact visible objects and clusters. Unsupported GPUs use scalar operations.",
                                    Group::Implementation),

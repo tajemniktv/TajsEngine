@@ -467,10 +467,11 @@ TEST(RendererOutdoorHardware, FoliageAndStreamedRegions) {
     renderer::Renderer  viewer(device, test::shader_assets(), resources);
     viewer.resize(640, 360);
     static_cast<void>(test::publish(viewer, world, true));
-    auto const draw = [&](unsigned provider) {
+    auto const draw = [&](test::PrimaryCase const& provider) {
         renderer::FrameOptions frame{.output = renderer::Output::Lighting, .ambient_occlusion = false};
-        tajs::test::primary_cases[provider].apply(frame);
+        provider.apply(frame);
         viewer.draw(world.camera, frame);
+        EXPECT_TRUE(provider.matches(viewer.frame_plan()));
         auto const ids = viewer.capture_surface_ids();
         auto const colors = viewer.capture_linear();
         EXPECT_TRUE(std::ranges::all_of(colors.pixels, [](float v) { return std::isfinite(v); }));
@@ -480,12 +481,13 @@ TEST(RendererOutdoorHardware, FoliageAndStreamedRegions) {
     for (auto const& instance : sample.level.foliage) {
         plants.insert(instance.id);
     }
-    for (unsigned provider = 0; provider < 3; ++provider) {
+    for (auto const& provider : test::primary_cases) {
+        SCOPED_TRACE(provider.label);
         auto const pixels = draw(provider);
         EXPECT_TRUE(std::ranges::contains(pixels, sample.west));
         EXPECT_TRUE(std::ranges::contains(pixels, sample.east));
         EXPECT_TRUE(std::ranges::any_of(pixels, [&](auto id) { return plants.contains(id); }));
-        if (provider == 0) {
+        if (provider.primary_visibility == scene::PrimaryVisibility::Raster) {
             platform::write_png(evidence.path() / "approach.png", 640, 360, viewer.capture());
         }
     }
@@ -517,7 +519,7 @@ TEST(RendererOutdoorHardware, FoliageAndStreamedRegions) {
                 EXPECT_FALSE(std::ranges::contains(world.sections, instance.id, &EvaluatedStaticMeshSection::id));
             }
         }
-        auto const pixels = draw(2);
+        auto const pixels = draw(test::software_primary);
         EXPECT_FALSE(std::ranges::contains(pixels, absent));
         EXPECT_TRUE(std::ranges::contains(pixels, x < 0 ? sample.west : sample.east));
     }

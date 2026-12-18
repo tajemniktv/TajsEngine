@@ -17,7 +17,7 @@
 #include <vector>
 
 namespace tajs::test::benchmark {
-inline constexpr std::array<std::string_view, 41> names{"empty",
+inline constexpr std::array<std::string_view, 39> names{"empty",
                                                         "direct-1080",
                                                         "direct-split",
                                                         "unlit",
@@ -47,13 +47,11 @@ inline constexpr std::array<std::string_view, 41> names{"empty",
                                                         "shadow-off",
                                                         "studio",
                                                         "courtyard",
-                                                        "point-visibility",
                                                         "directional-depth",
                                                         "geometry-depth",
                                                         "geometry-split-depth",
                                                         "geometry-degenerate-depth",
                                                         "directional-cpu",
-                                                        "directional-visibility",
                                                         "directional-software",
                                                         "point-software",
                                                         "many-spread-raster",
@@ -62,10 +60,9 @@ inline constexpr unsigned                         period = 12;
 
 struct Fixture {
     scene::RenderWorldSnapshot world{};
-    // Keep the historical forward baseline for the matched visibility and software trials.
-    renderer::FrameOptions frame{.opaque_shading = scene::OpaqueShading::ForwardControl};
-    std::string_view       name;
-    bool                   changing = false;
+    renderer::FrameOptions     frame{};
+    std::string_view           name;
+    bool                       changing = false;
 };
 
 namespace detail {
@@ -204,15 +201,13 @@ inline void direct_fixture(Fixture& fixture) {
     bool const clustered = name == "point-cluster" || name == "many-spread" || name == "many-overlap";
     if (name.ends_with("-depth")) {
         frame.gpu_occlusion_culling = true;
+        frame.depth_prediction = renderer::DepthPrediction::OrderedPrefix;
     } else if (name == "directional-cpu") {
         frame.gpu_frustum_culling = false;
     } else if (name.ends_with("-software")) {
         frame.primary_visibility = scene::PrimaryVisibility::SoftwareRay;
-    } else if (name.ends_with("-visibility") || clustered) {
-        frame.opaque_shading = scene::OpaqueShading::VisibilityBuffer;
-        if (clustered) {
-            frame.light_trial = renderer::AnalyticLightTrial::ReceiverClusters;
-        }
+    } else if (clustered) {
+        frame.light_trial = renderer::AnalyticLightTrial::ReceiverClusters;
     }
     bool const local = many || name.starts_with("point") || name == "spot";
     if (local) {
@@ -407,7 +402,6 @@ inline Fixture make_fixture(std::string_view name, unsigned instances = 0) {
         auto& sun = world.lights.front().properties.direction;
         DirectX::XMStoreFloat3(&sun, DirectX::XMVector3Normalize(DirectX::XMLoadFloat3(&sun)));
         if (name == "direct-1080" || name == "direct-split") {
-            frame.opaque_shading = scene::OpaqueShading::VisibilityBuffer;
             frame.technique = renderer::Technique::Hard;
             frame.split_material_trial = name == "direct-split";
             world.sections.front().material.base_color_texture.image = detail::checker(16);

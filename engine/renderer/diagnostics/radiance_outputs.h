@@ -41,7 +41,7 @@ inline void transform_trace_output(Output output, core::LinearImage& image, Fram
             bool const hit = p[0] >= 0.F && p[0] < 1.F;
             float      value = 0.F;
             if (hit && output == Output::TraceType)
-                value = options.software_primary() ? 3.F : options.visibility_buffer() ? 2.F : 1.F;
+                value = options.software_primary() ? 3.F : 2.F;
             else if (hit) {
                 auto point = XMVectorSet(2.F * (float(x) + .5F) / float(image.width) - 1.F,
                                          1.F - 2.F * (float(y) + .5F) / float(image.height), p[0], 1.F);

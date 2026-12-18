@@ -494,7 +494,7 @@ TEST(RendererScreenDiffuseGpu, CurrentFrameBounce) {
         EXPECT_GT(blue[2], 1.);
     }
 
-    tajs::test::forward_control.apply(frame);
+    tajs::test::visibility_buffer.apply(frame);
     auto world = corner();
     static_cast<void>(test::publish(viewer, world, false));
     auto const red = receiver_energy(viewer, world, frame);

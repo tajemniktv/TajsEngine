@@ -285,7 +285,7 @@ void first_receiver(renderer::Renderer& viewer) {
         return mean(viewer.capture_linear(frame.output));
     };
     for (bool software : {true, false}) {
-        (software ? tajs::test::software_primary : tajs::test::forward_control).apply(frame);
+        (software ? tajs::test::software_primary : tajs::test::visibility_buffer).apply(frame);
         auto const full = sample();
         require(viewer.frame_plan().path_uses_surface() == !software, "Both path primary estimators must be exercised.");
         frame.direct_specular = false;

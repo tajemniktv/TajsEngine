@@ -95,7 +95,6 @@ enum class Mode {
     Near,
     Sparse,
     SparseFsr,
-    ForwardControl,
     Prediction,
     Lists,
     Maps,
@@ -119,7 +118,6 @@ constexpr Trial trials[] = {{Mode::High, "high"},
                             {Mode::Near, "near-2m"},
                             {Mode::Sparse, "sparse"},
                             {Mode::SparseFsr, "sparse-fsr"},
-                            {Mode::ForwardControl, "raster-primary"},
                             {Mode::Prediction, "depth-prediction"},
                             {Mode::Lists, "receiver-lists"},
                             {Mode::Maps, "maps"},
@@ -143,8 +141,6 @@ FrameOptions options(Mode mode) {
     frame.ambient_occlusion = false;
     frame.temporal_antialiasing = mode != Mode::NoTaa;
     frame.fsr_quality = mode == Mode::Fsr || mode == Mode::SparseFsr ? 2U : 0U;
-    frame.opaque_shading =
-        !cheap && mode != Mode::ForwardControl ? tajs::scene::OpaqueShading::VisibilityBuffer : tajs::scene::OpaqueShading::ForwardControl;
     frame.gpu_occlusion_culling = !cheap;
     frame.depth_prediction = mode == Mode::Prediction ? DepthPrediction::Enabled : DepthPrediction::Off;
     frame.light_trial = mode == Mode::Lists ? AnalyticLightTrial::ReceiverClusters : AnalyticLightTrial::None;
@@ -306,9 +302,7 @@ void check(CompletedRenderFrame const& frame, FrameOptions const& options, Mode 
     } else {
         require(frame.render_width == width && frame.render_height == height, "Non-native timing in native route");
     }
-    require(plan.primary.effective == Provider::HardwareRaster &&
-                plan.opaque_shading.effective ==
-                    (options.visibility_buffer() ? Provider::VisibilityBufferSurfaces : Provider::ForwardSurfaces) &&
+    require(plan.primary.effective == Provider::HardwareRaster && actual.visibility_buffer() &&
                 actual.gpu_occlusion_culling == (options.gpu_occlusion_culling && plan.consumes_occlusion_results()) &&
                 actual.mesh_cluster_culling && actual.mesh_page_budget_kib == options.mesh_page_budget_kib &&
                 actual.shadow_update_budget == options.shadow_update_budget && actual.light_trial == options.light_trial &&
@@ -510,14 +504,13 @@ bool replay(graphics::Device& device, scene::RenderWorldSnapshot world, bool out
             if (!i) {
                 auto const& e = plan.effective;
                 std::cout << std::format(
-                    "{} plan internal={}x{} output={}x{} primary={} opaque={} shadows={} diffuse={} glossy={} resolve={} "
+                    "{} plan internal={}x{} output={}x{} primary={} shadows={} diffuse={} glossy={} resolve={} "
                     "fsr={} provider=\"{}\" page_KiB={} shadow_views={} ray_distance_m={} probe_updates={} indirect_limit={} "
                     "ray_fallback={} luid={:08x}{:08x} settings={:016x}\n",
-                    tag, current->render_width, current->render_height, width, height, label(plan.primary), label(plan.opaque_shading),
-                    label(plan.visibility), label(plan.diffuse), label(plan.reflections), label(plan.output_producer),
-                    size.effective_quality, size.provider, e.mesh_page_budget_kib, e.shadow_update_budget, e.shadow_ray_distance_m,
-                    e.probe_updates_per_frame, e.indirect_ray_budget,
-                    plan.visibility.fallback == FrameFallback::RaySceneUnavailable ? "scene_unavailable" : "none",
+                    tag, current->render_width, current->render_height, width, height, label(plan.primary), label(plan.visibility),
+                    label(plan.diffuse), label(plan.reflections), label(plan.output_producer), size.effective_quality, size.provider,
+                    e.mesh_page_budget_kib, e.shadow_update_budget, e.shadow_ray_distance_m, e.probe_updates_per_frame,
+                    e.indirect_ray_budget, plan.visibility.fallback == FrameFallback::RaySceneUnavailable ? "scene_unavailable" : "none",
                     current->adapter_luid_high, current->adapter_luid_low, current->render_settings_identity);
             }
             auto image = viewer.capture_linear();
@@ -657,19 +650,16 @@ platform::LinearImage capture_static(graphics::Device& device, scene::RenderWorl
                     actual.mesh_light_sampling && actual.reference_bounces == 3 && current->path_samples_total == 32,
                 "Expected raw exhaustive path transport with mesh lights");
     } else {
-        require(plan.primary.effective == Provider::HardwareRaster &&
-                    plan.opaque_shading.effective ==
-                        (frame.visibility_buffer() ? Provider::VisibilityBufferSurfaces : Provider::ForwardSurfaces) &&
-                    actual.technique == frame.technique && actual.diffuse_indirect == frame.diffuse_indirect &&
-                    actual.specular_indirect == frame.specular_indirect && plan.visibility.fallback == FrameFallback::None &&
-                    plan.diffuse.fallback == FrameFallback::None && plan.reflections.fallback == FrameFallback::None,
+        require(plan.primary.effective == Provider::HardwareRaster && actual.visibility_buffer() && actual.technique == frame.technique &&
+                    actual.diffuse_indirect == frame.diffuse_indirect && actual.specular_indirect == frame.specular_indirect &&
+                    plan.visibility.fallback == FrameFallback::None && plan.diffuse.fallback == FrameFallback::None &&
+                    plan.reflections.fallback == FrameFallback::None,
                 "Unexpected static lighting fallback");
     }
-    std::cout << std::format(
-        "{} extent={}x{} geometry=source draws={} primary={} opaque={} visibility={} diffuse={} reflections={} output={}{}\n", tag,
-        current->render_width, current->render_height, draws, label(plan.primary), label(plan.opaque_shading), label(plan.visibility),
-        label(plan.diffuse), label(plan.reflections), label(plan.output_producer),
-        path ? " spp=32 bounces=3 direct=exhaustive mesh_lights=on denoise=off" : "");
+    std::cout << std::format("{} extent={}x{} geometry=source draws={} primary={} visibility={} diffuse={} reflections={} output={}{}\n",
+                             tag, current->render_width, current->render_height, draws, label(plan.primary), label(plan.visibility),
+                             label(plan.diffuse), label(plan.reflections), label(plan.output_producer),
+                             path ? " spp=32 bounces=3 direct=exhaustive mesh_lights=on denoise=off" : "");
     auto image = viewer.capture_linear(path ? Output::PathReference : Output::Lighting);
     require(image.width == reference_width && image.height == reference_height, "Wrong static image extent");
     return image;
@@ -738,7 +728,6 @@ TEST(RendererLightingFrameHardware, ReferenceLighting) {
     auto interactive = path;
     interactive.output = Output::Lighting;
     interactive.path_transport = true;
-    interactive.opaque_shading = tajs::scene::OpaqueShading::VisibilityBuffer;
     for (bool outside : {false, true}) {
         auto world = fixture(outside);
         for (unsigned index : {0U, 4U, 10U}) {
@@ -778,7 +767,7 @@ TEST(RendererLightingFrameHardware, FusionComparison) {
     if (!device.timestamp_frequency() || !settings.gpu_timestamps || settings.ray_counters || device.diagnostics_status().api_validation)
         GTEST_SKIP() << "Needs direct queue timestamps without validation or ray instrumentation.";
     constexpr unsigned   w = 1920, h = 1080;
-    constexpr std::array methods{"fused", "split", "forward"};
+    constexpr std::array methods{"fused", "split"};
     for (std::string_view name :
          {"directional", "layered", "many-overlap-raster", "interior", "exterior", "interior-motion", "exterior-motion"}) {
         SCOPED_TRACE(name);
@@ -792,13 +781,12 @@ TEST(RendererLightingFrameHardware, FusionComparison) {
             pose(source.world, outside, 0);
         std::vector<platform::LinearImage> reference;
         for (unsigned repeat = 0; repeat < 3; ++repeat) {
-            // Rotate the method order so every variant runs first once.
+            // Alternate the first method across repeats.
             for (unsigned slot = 0; slot < methods.size(); ++slot) {
-                unsigned const mode = (slot + repeat) % 3U;
+                auto const mode = (slot + repeat) % methods.size();
                 SCOPED_TRACE(methods[mode]);
                 auto world = source.world;
                 auto frame = source.frame;
-                frame.opaque_shading = mode == 2 ? scene::OpaqueShading::ForwardControl : scene::OpaqueShading::VisibilityBuffer;
                 frame.split_material_trial = mode == 1;
                 Renderer view(device, test::shader_assets());
                 view.resize(w, h);
@@ -819,8 +807,8 @@ TEST(RendererLightingFrameHardware, FusionComparison) {
                     ASSERT_TRUE(result && result->frame_id == view.last_recorded_frame_id());
                     auto const& plan = result->plan;
                     ASSERT_TRUE(plan.available() && plan.primary.effective == Provider::HardwareRaster);
-                    ASSERT_EQ(plan.effective.opaque_shading, frame.opaque_shading);
-                    ASSERT_EQ(plan.compact_material, mode != 2);
+                    ASSERT_TRUE(plan.effective.visibility_buffer());
+                    ASSERT_TRUE(plan.compact_material);
                     ASSERT_EQ(plan.executes(Stage::MaterialResolve), frame.split_material_trial);
                     ASSERT_EQ(plan.effective.temporal_antialiasing, moving);
                     ASSERT_EQ(result->render_width, w);
@@ -858,7 +846,6 @@ TEST(RendererLightingFrameHardware, FusionComparison) {
                     ASSERT_TRUE(std::isfinite(error) && std::isfinite(energy) && energy > 0);
                     auto const relative = std::sqrt(error / energy);
                     std::cout << std::format(" linear_rmse_relative={} peak={}", relative, peak);
-                    // Forward rasterization can choose another shadow texel at boundaries.
                     if (mode == 1)
                         EXPECT_LE(relative, 2.e-6);
                 }

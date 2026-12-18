@@ -30,9 +30,7 @@ char const* provider(renderer::FrameOptions const& frame) {
     if (frame.path_transport) {
         return "visibility path";
     }
-    return frame.software_primary()    ? "software primary"
-           : frame.visibility_buffer() ? "raster visibility buffer"
-                                       : "raster forward control";
+    return frame.software_primary() ? "software primary" : "raster visibility buffer";
 }
 
 using tajs::test::require;
@@ -87,8 +85,8 @@ std::shared_ptr<assets::MeshAsset const> sheet(DirectX::XMFLOAT4 tangent = {1, 0
     return result;
 }
 
-std::array<renderer::FrameOptions, 5U> modes() {
-    std::array<renderer::FrameOptions, 5U> result{};
+std::array<renderer::FrameOptions, tajs::test::primary_cases.size() + 2> modes() {
+    std::array<renderer::FrameOptions, tajs::test::primary_cases.size() + 2> result{};
     for (auto& frame : result) {
         frame.ambient_occlusion = false;
         frame.reference_bounces = 1U;
@@ -96,9 +94,8 @@ std::array<renderer::FrameOptions, 5U> modes() {
     }
     for (std::size_t i = 0; i < tajs::test::primary_cases.size(); ++i)
         tajs::test::primary_cases[i].apply(result[i]);
-    result[3U].opaque_shading = tajs::scene::OpaqueShading::VisibilityBuffer;
-    result[3U].path_transport = true;
-    result[4U].output = renderer::Output::PathReference;
+    result[tajs::test::primary_cases.size()].path_transport = true;
+    result.back().output = renderer::Output::PathReference;
     return result;
 }
 
@@ -124,9 +121,6 @@ void draw_material(renderer::Renderer& viewer, scene::RenderWorldSnapshot const&
     // Independent camera rays bypass the surface pass entirely.
     auto const primary = independent || frame.software_primary() ? Provider::SoftwarePrimary : Provider::HardwareRaster;
     EXPECT_EQ(plan.primary.effective, primary);
-    if (primary == Provider::HardwareRaster)
-        EXPECT_EQ(plan.opaque_shading.effective,
-                  frame.visibility_buffer() ? Provider::VisibilityBufferSurfaces : Provider::ForwardSurfaces);
     EXPECT_EQ(plan.primary.fallback, renderer::FrameFallback::None);
     auto const output = path ? Provider::PathIntegration : lighting ? Provider::SurfaceLighting : primary;
     EXPECT_EQ(plan.output_producer.effective, output);
@@ -343,7 +337,7 @@ void verify_materials(renderer::Renderer& viewer) {
     world.sections[1U].mesh = sheet({0, 1, 0, -1});
     material = {};
     material.normal_texture.image = texel({255, 128, 255, 255});
-    for (unsigned mode = 0; mode < 3; ++mode) {
+    for (unsigned mode = 0; mode < tajs::test::primary_cases.size(); ++mode) {
         progress("authored normal tangent: publish");
         auto options = provider_modes[mode];
         options.output = renderer::Output::Normals;
@@ -353,7 +347,7 @@ void verify_materials(renderer::Renderer& viewer) {
         progress("readback normal diagnostic");
         auto const normal = center(viewer.capture_linear(renderer::Output::Normals));
         require(std::abs(normal[0]) < .01 && normal[1] > .7 && normal[2] < -.7,
-                "Normal maps must use the authored tangent and handedness in raster, VisBuffer and software primary.");
+                "Normal maps must use the authored tangent and handedness in VisBuffer and software primary.");
     }
 
     world.sections[1U].mesh = sheet();
@@ -388,7 +382,7 @@ void verify_materials(renderer::Renderer& viewer) {
                                                                                                   : renderer::Output::Lighting;
         expect(center(viewer.capture_linear(output)), wanted, .005, "Shared masked overlay with independent linear mask");
     }
-    for (auto mode : std::span(provider_modes).first(3)) {
+    for (auto mode : std::span(provider_modes).first(tajs::test::primary_cases.size())) {
         mode.output = renderer::Output::Normals;
         draw_material(viewer, world, mode);
         auto const linear = viewer.capture_linear(mode.output);
@@ -413,7 +407,7 @@ void verify_materials(renderer::Renderer& viewer) {
                                                                                                   : renderer::Output::Lighting;
         expect(center(viewer.capture_linear(output)), composed, .006, "Ordered overlays and independent tint agree across providers");
     }
-    for (auto mode : std::span(provider_modes).first(3)) {
+    for (auto mode : std::span(provider_modes).first(tajs::test::primary_cases.size())) {
         mode.output = renderer::Output::Normals;
         draw_material(viewer, world, mode);
         auto const linear = viewer.capture_linear(mode.output);

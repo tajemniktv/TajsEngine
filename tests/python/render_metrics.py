@@ -142,7 +142,7 @@ class DirectQualificationTests(unittest.TestCase):
         self.cases = {}
         for name in ("direct-1080", "direct-split"):
             split = name == "direct-split"
-            settings = dict(primary_visibility="raster", opaque_shading="visibility_buffer",
+            settings = dict(primary_visibility="raster",
                             material_resolve="split_trial" if split else "fused",
                             lighting_transport="composable", direct_diffuse=True, direct_specular=True,
                             surface_emission=True, shadows_enabled=True, shadow_method="hard",

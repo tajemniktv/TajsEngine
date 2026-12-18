@@ -241,16 +241,15 @@ With `$exe` set to the Development executable above, isolate the failing layer.
   to reproduce widget behavior outside the workspace.
 - **Frame** — Check Diagnostics for the effective provider and completed GPU timings.
   On the GPU page, inspect active and cached stages and the selected shader.
-  Select Hardware rasterization under Primary visibility to compare
-  Visibility buffer and Forward (control) under Raster opaque shading.
-  The former primary_visibility value visibility_buffer is retired. Native
-  projects now store primary_visibility as raster or software_ray and
-  opaque_shading as visibility_buffer or forward_control. Software primary
-  keeps the raster choice inactive.
+  Use Primary visibility to switch between hardware rasterization and
+  software rays. The project stores `primary_visibility` as `raster` or
+  `software_ray`. Raster triangles always use a visibility buffer. Remove
+  the retired `opaque_shading` key from project settings. For comparisons
+  against the historical forward control use the original build and settings.
 
   Run the hardware comparison with
   `& $exe --test '--gtest_filter=RendererVisibilityPipelineGpu.MaterialResolveComparison'`.
-  It times the forward control, fused resolve and split trial with the
+  It times fused and split resolves with the
   same 720p Cornell fixture. Include both material and lighting draws in
   the split cost. The trial accepts common opaque triangle materials with
   one lighting target and no inline local rays, receiver diagnostics or
@@ -311,7 +310,7 @@ Use the viewport output picker or capture one diagnostic with `--output` and
 `--linear`. The PFM preserves numeric channels before preview colouring.
 `linear-depth` measures axial depth in metres. `ray-hit-distance` measures
 primary distance from the eye (orthographic uses the near plane). For
-`trace-type`, zero means background, 1 forward (green), 2 visibility buffer
+`trace-type`, zero means background, 2 visibility buffer
 (cyan), 3 software primary (orange). This is the frame provider, including
 any specialized raster tail. `material-id` identifies a one-based source
 row and can differ between placements sharing a material.
@@ -353,7 +352,7 @@ To inspect one shadow, use `--shadow-receiver X,Y,LIGHT` with
 Pixels start at the top left of the internal render grid. Slot zero is the
 first directional light. The other lights follow in scene order from one.
 The report includes the authored light ID. Use a single composable raster
-view with forward or visibility-buffer shading and opaque or masked triangles.
+view with opaque or masked triangles.
 Read the `shadow_receiver` source and ray result separately. A null caster alone
 does not establish visibility. Keep these instrumented captures out of timings.
 
@@ -659,7 +658,7 @@ uses RelWithDebInfo. Release remains test-free.
 python tools/tajs.py benchmark render --list
 python tools/tajs.py benchmark render --profile-shaders --size 1280x720
 python tools/tajs.py benchmark render --fixture directional --fixture geometry --fixture coverage
-python tools/tajs.py benchmark render --fixture directional --fixture directional-visibility --fixture directional-software
+python tools/tajs.py benchmark render --fixture directional --fixture directional-software
 python tools/tajs.py benchmark render --fixture directional-depth --fixture geometry-depth --fixture directional-cpu
 python tools/tajs.py benchmark render --out .codex/temp/baseline
 python tools/tajs.py benchmark render --fixture streaming --compare $previousRenderJson
@@ -709,14 +708,14 @@ one-sample update in each submission.
 | --- | --- |
 | Empty, unlit, PBR | No geometry, one unlit triangle, one standard triangle with no incident light |
 | Directional, geometry, coverage | 1 or 4,096 triangles at half coverage, then one at one-eighth coverage |
-| Directional-depth, geometry-depth | Time the camera depth prepass separately from pyramid generation, culling and surface evaluation |
+| Directional-depth, geometry-depth | Use ordered-prefix Hi-Z. Require camera culling, depth and triangle IDs, pyramid generation and occlusion culling |
 | Geometry-split-depth | Same 4,096 triangles and attributes with a distinct vertex per index |
 | Geometry-degenerate-depth | Append 4,096 zero-area primitives without adding vertices or pixels. Measures early rejection and assembly, excluding filled-triangle setup |
 | Directional-cpu | Submit the same triangle without GPU frustum culling |
-| Directional or point with -visibility or -software | Compare forward control, visibility-buffer shading and software primary with the same analytic light and receiver |
+| Directional or point with -software | Compare raster and software primary with the same analytic light and receiver |
 | Many-spread-raster, many-overlap-raster | Raster controls for the same 32 lights without receiver lists |
 | Directional, textured, layered | Add a checker, then a second masked material |
-| Point, spot, point-visibility, point-cluster | Cone restriction, opaque shading and receiver list construction |
+| Point, spot, point-cluster | Cone restriction and receiver list construction |
 | Many-spread, many-overlap | Same 32 lights, ranges and powers. Vary lateral spacing to exercise tile overflow |
 | Shadow-off, shadow-static, shadow-moving | Same caster with visibility off, reusable maps, then moving geometry |
 | Cornell, material, penumbra, energy | PBRT rooms and swatches, area-light shadow and diffuse white furnace |
@@ -755,7 +754,7 @@ directory including the native samples and scene-linear PFMs.
   timing samples to the ordinary run.
 - Each scene validates native image invariants and requires exact scene-linear
   endpoint replay. Selecting matching geometry and point-light controls also
-  checks radiance across subdivisions, opaque shading and receiver lists.
+  checks radiance across subdivisions, primary visibility methods and receiver lists.
   For software rays, retain the full error and test the interior separately
   when silhouette ties differ. Coverage is checked independently.
   `--compare` checks matching inputs, hardware, driver, build

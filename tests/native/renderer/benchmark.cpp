@@ -259,7 +259,6 @@ void run(bool present) {
             auto& frame = fixture->frame;
             require(frame.primary_visibility == scene::PrimaryVisibility::Raster && frame.output != renderer::Output::PathReference,
                     "Geometry trials require raster visibility.");
-            frame.opaque_shading = scene::OpaqueShading::VisibilityBuffer;
             frame.gpu_frustum_culling = request.culling != "off";
             frame.gpu_geometry = request.geometry == "gpu";
             frame.mesh_cluster_culling = frame.gpu_geometry;
@@ -398,6 +397,16 @@ void run(bool present) {
             require(frame && frame->frame_id == viewer->last_recorded_frame_id() && frame->submission_id == submission.submission_id &&
                         frame->plan.available() && !frame->plan.effective.frame_generation,
                     "Missing or unrelated source frame.");
+            bool const software = fixture->frame.output == renderer::Output::PathReference || fixture->frame.software_primary();
+            require(frame->plan.primary.effective ==
+                        (software ? renderer::FrameProvider::SoftwarePrimary : renderer::FrameProvider::HardwareRaster),
+                    "Unexpected benchmark primary visibility provider.");
+            if (request.name.ends_with("-depth")) {
+                require(frame->plan.effective.depth_prediction == renderer::DepthPrediction::OrderedPrefix &&
+                            frame->plan.executes(renderer::Stage::Culling) && frame->plan.executes(renderer::Stage::DepthPrepass) &&
+                            frame->plan.executes(renderer::Stage::DepthPyramid) && frame->plan.executes(renderer::Stage::OcclusionCulling),
+                        "Missing ordered Hi-Z work.");
+            }
             if (fixture->frame.light_trial == renderer::AnalyticLightTrial::ReceiverClusters)
                 require(frame->plan.executes(renderer::Stage::ReceiverLights), "Receiver lists unavailable.");
             auto const& pages = frame->workload.detail_pages;
@@ -542,7 +551,6 @@ void light_scaling(bool direct_only) {
             world.camera.projection_kind = scene::CameraProjection::Perspective;
         }
         frame.technique = technique;
-        frame.opaque_shading = scene::OpaqueShading::VisibilityBuffer;
         bool const lists = variant.ends_with("-lists");
         if (lists)
             frame.light_trial = AnalyticLightTrial::ReceiverClusters;

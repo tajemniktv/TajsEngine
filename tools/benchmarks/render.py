@@ -25,9 +25,9 @@ CONTROLS = {
     "directional-diffuse": "directional", "directional-specular": "directional",
     "directional-depth": "directional", "geometry-depth": "geometry", "directional-cpu": "directional",
     "geometry-split-depth": "geometry-depth", "geometry-degenerate-depth": "geometry-depth",
-    "directional-visibility": "directional", "directional-software": "directional",
+    "directional-software": "directional",
     "textured": "directional", "layered": "textured", "point": "pbr", "spot": "point",
-    "point-visibility": "point", "point-cluster": "point-visibility", "many-spread": "point-cluster", "many-overlap": "many-spread",
+    "point-cluster": "point", "many-spread": "point-cluster", "many-overlap": "many-spread",
     "point-software": "point", "many-spread-raster": "many-spread", "many-overlap-raster": "many-overlap",
     "shadow-off": None, "shadow-static": "shadow-off", "shadow-moving": "shadow-static",
     "cornell": None, "material": None, "energy": None, "penumbra": None,
@@ -80,6 +80,20 @@ def request(args, name):
     return dict(schema=VERSION, fixture=name, geometry_policy=args.geometry_policy,
                 geometry_culling=args.geometry_culling, geometry_instances=args.geometry_instances, width=width, height=height, warmup=args.warmup,
                 frames=args.frames, present=args.present or name == "clear")
+
+
+def validate_primary(name, decision, gpu):
+    software = name in REFERENCE or name.endswith("-software")
+    provider = "software_primary" if software else "raster"
+    effective = decision["effective_settings"]
+    if (decision["providers"]["primary"]["effective"] != provider
+            or effective["primary_visibility"] != ("software_ray" if software else "raster")):
+        raise ValueError(f"{name}: unexpected primary visibility provider")
+    if name.endswith("-depth"):
+        required = {"culling", "depth_prepass", "depth_pyramid", "occlusion_culling"}
+        if (not required <= gpu.keys() or not effective["gpu_frustum_culling"]
+                or not effective["gpu_occlusion_culling"] or effective["depth_prediction"] != "ordered_prefix"):
+            raise ValueError(f"{name}: missing ordered Hi-Z work")
 
 
 def validate(data, config, diagnostic):
@@ -169,17 +183,6 @@ def validate(data, config, diagnostic):
             active = [key for key in forbidden if counters[key]]
             if active or row["cached_stages"]:
                 raise ValueError(f"{name} frame {i}: unexpected work {active}, cached stages {row['cached_stages']}")
-        if name.endswith("-depth"):
-            if "depth_prepass" not in gpu:
-                raise ValueError("Missing depth prepass")
-            # Triangle-only visibility writes the winning IDs during depth.
-            # Only the forward fixture consumes a separate occlusion list.
-            occlusion = {"depth_pyramid", "occlusion_culling"}
-            if config["geometry_policy"] == "fixture":
-                if not occlusion <= gpu.keys():
-                    raise ValueError("Missing forward occlusion work")
-            elif occlusion.intersection(gpu):
-                raise ValueError("Unused occlusion work in visibility-buffer trial")
         if name == "directional-cpu" and "culling" in gpu:
             raise ValueError("Unexpected GPU camera culling")
         if name.endswith("-raster") and "receiver_lights" in gpu:
@@ -193,6 +196,7 @@ def validate(data, config, diagnostic):
             if type(index) is not int or not 0 <= index < len(data["settings"]):
                 raise ValueError(f"{name} frame {i}: invalid settings index")
             decision = data["settings"][index]
+            validate_primary(name, decision, gpu)
             if config["geometry_policy"] != "fixture":
                 effective = decision["effective_settings"]
                 if effective["gpu_geometry"] != (config["geometry_policy"] == "gpu"):
@@ -424,8 +428,8 @@ def check_equivalence(output, cases):
                 raise ValueError(f"{name}: offscreen placements changed route images")
             reference = hashes
     for name in ("geometry", "geometry-depth", "geometry-split-depth", "geometry-degenerate-depth",
-                 "point-visibility", "point-cluster", "directional-depth", "directional-cpu",
-                 "directional-visibility", "directional-software", "point-software", "many-spread-raster", "many-overlap-raster"):
+                 "point-cluster", "directional-depth", "directional-cpu",
+                 "directional-software", "point-software", "many-spread-raster", "many-overlap-raster"):
         if name not in cases or CONTROLS[name] not in cases:
             continue
         result, control = cases[name], cases[CONTROLS[name]]
@@ -452,7 +456,7 @@ def qualify_direct(root, cases):
     for name in ("direct-1080", "direct-split"):
         case = cases[name]
         split = name == "direct-split"
-        expected = dict(primary_visibility="raster", opaque_shading="visibility_buffer",
+        expected = dict(primary_visibility="raster",
                         material_resolve="split_trial" if split else "fused",
                         lighting_transport="composable", direct_diffuse=True, direct_specular=True,
                         surface_emission=True, shadows_enabled=True, shadow_method="hard",
@@ -605,7 +609,7 @@ def main():
         if args.fixture or args.size not in (None, "1920x1080") or args.frames < 120 or args.warmup < 36 or args.runs < 3:
             parser.error("Direct qualification fixes fixtures and 1080p and requires at least 3 runs, 36 warmup and 120 frames.")
         args.size, args.present = "1920x1080", True
-        args.fixture = ["clear", "empty", "unlit", "pbr", "directional-visibility", "direct-1080", "direct-split"]
+        args.fixture = ["clear", "empty", "unlit", "pbr", "directional", "direct-1080", "direct-split"]
     args.size = tuple(map(int, (args.size or "640x360").split("x")))
     width, height = args.size
     if width * 9 != height * 16 or not 256 <= width <= 8192:

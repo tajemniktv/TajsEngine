@@ -1,6 +1,7 @@
 #include "engine/assets/native_asset_codec.h"
 #include "tests/native/renderer/material_trial_fixture.h"
 #include "tests/support/graphics.h"
+#include "tests/support/primary_cases.h"
 
 #include <array>
 #include <cmath>
@@ -135,19 +136,21 @@ TEST(RendererMaterialCoverageGpu, LayeredCutoutsAcrossMipPromotions) {
         raster.set_interactive_world(world, frame);
         for (unsigned const mip : {2U, 1U, 0U}) {
             SCOPED_TRACE(mip);
-            // Hold each published state for both controls, then promote exactly one level.
+            // Keep the published mip stable until the explicit promotion below.
             frame.material_mip_upload_kib = 1U;
-            frame.opaque_shading = tajs::scene::OpaqueShading::ForwardControl;
+            frame.gpu_frustum_culling = false;
             auto const direct = draw(raster, world.camera, frame, footprint);
+            ASSERT_FALSE(raster.frame_plan().executes(renderer::Stage::Culling));
             EXPECT_EQ(raster.material_mips().resident_mip, mip);
-            frame.opaque_shading = tajs::scene::OpaqueShading::VisibilityBuffer;
-            auto const visible = draw(raster, world.camera, frame, footprint);
+            frame.gpu_frustum_culling = true;
+            auto const culled = draw(raster, world.camera, frame, footprint);
+            ASSERT_TRUE(raster.frame_plan().executes(renderer::Stage::Culling));
+            test::require_close_images(culled, direct, 3U, rgb_tolerance, "Culled versus direct raster coverage at the same mip");
             auto const stats = raster.material_mips();
             EXPECT_EQ(stats.streamed, 1U);
             EXPECT_EQ(stats.pinned, 2U);
             EXPECT_EQ(stats.resident_mip, mip);
             EXPECT_EQ(stats.requested_mip, 0U);
-            test::require_close_images(visible, direct, 3U, rgb_tolerance, "Visibility vs raster");
             if (mip == 0U) {
                 test::require_close_images(direct, full, 3U, rgb_tolerance, "Raster vs software primary");
                 continue;
@@ -244,8 +247,8 @@ TEST(RendererMaterialCoverageGpu, NativeMaterialChart) {
     graphics::Device   device(test::validation());
     auto const         world = material_chart();
     constexpr unsigned size = 32, width = size * paints.size();
-    for (unsigned path = 0; path < 3; ++path) {
-        SCOPED_TRACE(path);
+    for (auto const& path : test::primary_cases) {
+        SCOPED_TRACE(path.label);
         Renderer view(device, test::shader_assets());
         view.resize(width, size);
         for (auto channel : {Output::BaseColor, Output::Metallic, Output::Roughness, Output::Emission}) {
@@ -255,16 +258,12 @@ TEST(RendererMaterialCoverageGpu, NativeMaterialChart) {
             frame.technique = Technique::Off;
             frame.output = channel;
             frame.surface_emission = true;
-            frame.opaque_shading = path == 0 ? scene::OpaqueShading::ForwardControl : scene::OpaqueShading::VisibilityBuffer;
-            if (path == 2)
-                frame.primary_visibility = scene::PrimaryVisibility::SoftwareRay;
+            path.apply(frame);
             view.set_capture_world(world, {&frame, 1});
             view.draw(world.camera, frame);
             auto const& plan = view.frame_plan();
             ASSERT_TRUE(plan.available());
-            ASSERT_EQ(plan.primary.effective, path == 2 ? FrameProvider::SoftwarePrimary : FrameProvider::HardwareRaster);
-            if (path != 2)
-                ASSERT_EQ(plan.effective.opaque_shading, frame.opaque_shading);
+            ASSERT_TRUE(path.matches(plan));
             ASSERT_FALSE(plan.executes(Stage::Lighting));
             auto pixels = view.capture_linear(channel);
             for (unsigned patch = 0; patch < paints.size(); ++patch) {

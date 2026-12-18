@@ -1011,7 +1011,7 @@ does not need.
 
 | View | Primary visibility | Lighting and visibility | Reconstruction |
 | --- | --- | --- | --- |
-| Final with composable lighting | Hardware rasterization with visibility-buffer shading by default, forward control, or software camera rays | Independent direct lobes, shadow method, diffuse and specular estimators, residual ambient visibility and ordered layers | Native, temporal AA, or FSR upscaling for eligible perspective views |
+| Final with composable lighting | Hardware rasterization with triangle visibility IDs or software camera rays | Independent direct lobes, shadow method, diffuse and specular estimators, residual ambient visibility and ordered layers | Native, temporal AA, or FSR upscaling for eligible perspective views |
 | Final with interactive path transport | Raster first hit or software camera rays | The path integrator honors contribution switches and owns direct sampling, visibility and continuation. Composable map, AO and indirect estimators are inactive. | Native progressive accumulation with optional path denoising. No temporal upscaling or frame generation. |
 | Path Reference override | Independent software camera rays for triangles, subject to the geometry rules below | Complete contribution set, exhaustive analytic lights and fixed work. Bypasses interactive caches, sampling shortcuts and work limits. | Native raw progressive output. Capture linear radiance before display exposure. |
 | Material, visibility and indirect diagnostics | Determined by the requested product | Only declared dependencies run. A raw hit view requires a tracer. An unavailable diagnostic cannot substitute a lit image. | Native diagnostic output |
@@ -1041,8 +1041,8 @@ Final view, presentation support and valid inputs. Native rendering can
 supply those inputs without upscaling. Orthographic Final can use temporal
 AA. Confirm display cadence separately from submitted frames.
 
-**Controls and experiments.** Forward opaque shading is a comparison control.
-Native raster coverage for lines, points, ordered layers, maps and overlays
+**Controls and experiments.** Native raster coverage for lines, points,
+ordered layers, maps and overlays
 remains independent. The full-precision split resolve, receiver-list trials,
 adaptive reflection allocation, secondary shading reuse, reduced detail
 normals and proposal reprojection are measurement variants. They do not
@@ -1229,8 +1229,8 @@ own vertex streams except where raster path transport includes them in
 primary visibility. Small sets, deformation and descriptor-limited views
 use a packed atlas. If the required representation exceeds the 32-bit
 address range or available local memory, the planner reports
-`visibility_address_limit` or `visibility_budget` and uses indexed forward
-shading. These frames do not qualify visibility-buffer performance.
+`visibility_address_limit` or `visibility_budget` and marks dependent output
+unavailable. Independent outputs such as shadow maps remain eligible.
 
 Static triangle streams can store a single secondary UV and vertex color
 when every vertex has bit-identical values for both. The indexed draw
@@ -1719,10 +1719,9 @@ combines the same layers for a filtered source and the analytic hemisphere.
 Their convolution estimates differ because the hemisphere has no texture
 or prefiltered mip chain. Path transport samples incident radiance directly.
 
-Primary visibility and raster opaque shading are independent choices.
-Software primary retains the authored raster choice and uses it on a
-fallback to hardware. Retiring the forward control requires correctness,
-coverage and cost evidence across representative content and devices.
+Primary visibility selects hardware rasterization or software camera rays.
+Rasterization always uses the visibility buffer for opaque triangles,
+including when a software primary request falls back to hardware.
 
 For raster triangles the visibility buffer records the winning source row,
 primitive and orientation. The material preview and lighting resolve that
@@ -1734,7 +1733,7 @@ Native raster interpolation can round those values differently. A small
 change in projected position or bias can cross a shadow texel or depth
 threshold and flip a hard-shadow sample. Check scene-linear differences
 alongside exact coverage, triangle IDs and an unshadowed control when
-comparing with forward rasterization. Points and lines use a native
+comparing historical results. Points and lines use a native
 depth-tested draw.
 Post-depth occlusion requires a consuming geometry pass, depth prediction
 or explicit measurement. With composable visibility-buffer shading and
@@ -2068,8 +2067,8 @@ The frame graph selects the guide attachments read by consumers of
 triangle visibility. With no guide demand the depth and identity draw
 feeds lighting directly. Picking can recover the entity from the original
 source row while that publication is current. Explicit auxiliary readback
-requests retain normals and motion. The forward control, native point and
-line tail, and shared path or software interactions keep their matched
+requests retain normals and motion. The native point and line
+tail and shared path or software interactions keep their matched
 attachment layouts. Missing
 vertex normals fall back to the triangle plane. Two-sided sheets orient
 that plane toward the viewer. Procedural meshes with mixed winding use

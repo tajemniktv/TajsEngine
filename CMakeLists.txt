@@ -260,7 +260,7 @@ function(tajs_shader source entry stage)
         string(PREPEND variant "-receiver")
         list(APPEND shader_defines "-DTAJS_SHADOW_RECEIVER=1")
     elseif(NOT "COMPACT8" IN_LIST ARGN AND NOT "COMPRESSED8" IN_LIST ARGN AND NOT "NO_LOCAL_RAYS" IN_LIST ARGN AND NOT "DIFFUSE_ONLY" IN_LIST ARGN AND NOT "SPECULAR_ONLY" IN_LIST ARGN AND NOT "REFLECTION_SOURCE" IN_LIST ARGN AND
-           entry MATCHES "^(HardVisibility|FilteredVisibility|SoftVisibility|ResolveMapVisibility|RayVisibility|PrimaryVisibility|Shade(Visibility)?(ScreenDiffuse)?)$")
+           entry MATCHES "^(ResolveMapVisibility|RayVisibility|PrimaryVisibility|ShadeVisibility(ScreenDiffuse)?)$")
         tajs_shader("${source}" "${entry}" "${stage}" ${ARGN} RECEIVER)
     endif()
     # Give each admitted set a compact shader output signature. Diffuse
@@ -410,7 +410,6 @@ tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/transport/path_referenc
 tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/transport/path_reference.slang" TraceReferenceOpaqueCounters fragment)
 tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/transport/path_reference.slang" TraceReferenceThinCounters fragment)
 foreach(binding IN ITEMS EXTENDED BINDLESS)
-    tajs_shader("${shader_frame_dir}/local-shadow-mask.slang" RasterLocalShadowMask fragment ${binding})
     tajs_shader("${shader_frame_dir}/local-shadow-mask.slang" VisibilityLocalShadowMask fragment ${binding})
 endforeach()
 tajs_shader("${shader_frame_dir}/lighting.slang" ViewVertex vertex)

@@ -49,11 +49,6 @@ float4 preview_geometry(float depth, float3 world, float3 geometric, uint row)
 }
 
 #ifndef TAJS_PRIMARY_PREVIEW
-cbuffer PreviewRange : register(b2)
-{
-    uint first_primitive;
-};
-
 float4 preview_attribute(Surface input)
 {
     if (channel == 4u)
@@ -62,11 +57,9 @@ float4 preview_attribute(Surface input)
     return float4(dot(axis, axis) > 1e-12 ? normalize(axis) : float3(0), channel == 5u ? 1 : input.tangent.w);
 }
 
-float4 MaterialPreview(Surface input, uint primitive : SV_PrimitiveID, bool front_face : SV_IsFrontFace) : SV_Target
+float4 MaterialPreview(Surface input, bool front_face : SV_IsFrontFace) : SV_Target
 {
     require_coverage(input, front_face);
-    if (channel == 11u)
-        return preview_triangle(input.source_row, first_primitive + primitive);
     if (channel >= 7u)
         return preview_geometry(input.position.z, input.world, material_geometric_normal(input, front_face), input.source_row);
     if (channel >= 4u) return preview_attribute(input);

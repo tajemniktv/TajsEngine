@@ -49,7 +49,6 @@ void verify_modes(renderer::Renderer& renderer) {
     world.sections.push_back(object);
     static_cast<void>(test::publish(renderer, world, true));
     renderer::FrameOptions frame;
-    frame.opaque_shading = scene::OpaqueShading::ForwardControl;
     frame.ambient_occlusion = false;
     renderer.draw(world.camera, frame);
     require_color(renderer);
@@ -114,15 +113,13 @@ void verify_modes(renderer::Renderer& renderer) {
     static_cast<void>(test::publish(renderer, world, false));
     frame.path_transport = false;
     frame.reference_denoise = false;
-    for (auto const& fallback : {test::forward_control, test::visibility_buffer}) {
-        SCOPED_TRACE(fallback.label);
-        frame.opaque_shading = fallback.opaque_shading;
+    {
         renderer.draw(world.camera, frame);
         require_color(renderer);
         auto const& plan = renderer.frame_plan();
-        require(plan.requested.software_primary() && !plan.effective.software_primary() && fallback.matches(plan) &&
+        require(plan.requested.software_primary() && !plan.effective.software_primary() && test::visibility_buffer.matches(plan) &&
                     plan.primary.fallback == renderer::FrameFallback::RaySceneUnavailable,
-                "Missing ray data must select hardware rasterization and honor the retained opaque shading choice.");
+                "Missing ray data must select hardware rasterization with visibility-buffer shading.");
     }
 
     // A back-facing, single-sided unlit sheet must not become an optical-volume

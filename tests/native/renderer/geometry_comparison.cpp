@@ -146,7 +146,6 @@ TEST(RendererGeometryComparisonGpu, FoliageImpostorQualification) {
         }
     }
     renderer::FrameOptions options{.technique = renderer::Technique::Off, .ambient_occlusion = false};
-    options.opaque_shading = scene::OpaqueShading::VisibilityBuffer;
     options.gpu_occlusion_culling = false;
     auto plant = test::section(27);
     plant.mesh = leaves;
@@ -278,7 +277,6 @@ TEST(RendererGeometryComparisonGpu, ScalarAndWaveFrustumMasks) {
     auto const world = textured_grid();
     static_cast<void>(test::publish(viewer, world, false));
     renderer::FrameOptions options;
-    options.opaque_shading = tajs::scene::OpaqueShading::ForwardControl;
     options.technique = renderer::Technique::Off;
     options.ambient_occlusion = false;
     options.mesh_cluster_culling = true;
@@ -339,7 +337,6 @@ TEST(RendererGeometryComparisonGpu, ClusteredVisibilityResolvesOriginalTriangles
     test::publish(direct, world, false);
     test::publish(culled, world, false);
     renderer::FrameOptions control;
-    control.opaque_shading = tajs::scene::OpaqueShading::VisibilityBuffer;
     control.capture_guides = true;
     control.gpu_frustum_culling = control.gpu_shadow_culling = control.ambient_occlusion = false;
     control.technique = renderer::Technique::Off;
@@ -801,7 +798,6 @@ TEST(RendererGeometryComparisonGpu, ResidentHierarchyMatchesCpuCuts) {
     auto const             projection = world.camera.projection(float(width) / height);
     auto const             focal = renderer::geometry_focal_pixels(world.camera, width, height);
     renderer::FrameOptions options;
-    options.opaque_shading = scene::OpaqueShading::VisibilityBuffer;
     options.capture_guides = true;
     options.gpu_frustum_culling = options.capture_occlusion_counts = true;
     options.mesh_cluster_culling = options.gpu_occlusion_culling = options.gpu_shadow_culling = options.ambient_occlusion = false;
@@ -919,7 +915,6 @@ TEST(RendererGeometryComparisonGpu, VisiblePagesOutrankTurnPrefetch) {
     world.sections.push_back(center);
     FrameOptions frame;
     frame.gpu_geometry = frame.mesh_cluster_culling = frame.gpu_frustum_culling = true;
-    frame.opaque_shading = scene::OpaqueShading::VisibilityBuffer;
     frame.technique = Technique::Off;
     frame.static_mesh_lod_error_pixels = .001F;
     frame.mesh_page_budget_kib = 1;
@@ -1040,7 +1035,6 @@ TEST(RendererGeometryComparisonGpu, FragmentedHierarchyKeepsExactSource) {
     section.mesh = islands;
     FrameOptions frame;
     frame.gpu_geometry = frame.mesh_cluster_culling = frame.gpu_frustum_culling = true;
-    frame.opaque_shading = scene::OpaqueShading::VisibilityBuffer;
     frame.technique = Technique::Off;
     frame.static_mesh_lod_error_pixels = 1.F;
     frame.mesh_page_budget_kib = 1024;
@@ -1063,7 +1057,6 @@ TEST(RendererGeometryComparisonGpu, StreamedHierarchyReplacesOnlyFundedPage) {
     world.camera.position.z = -24.F;
     FrameOptions frame;
     frame.gpu_geometry = frame.mesh_cluster_culling = frame.gpu_frustum_culling = true;
-    frame.opaque_shading = scene::OpaqueShading::VisibilityBuffer;
     frame.technique = Technique::Off;
     frame.static_mesh_lod_error_pixels = .001F;
     frame.mesh_page_budget_kib = 1;
@@ -1286,7 +1279,6 @@ TEST(RendererGeometryComparisonGpu, BackgroundCookDropsObsoleteSources) {
     auto             world = textured_grid();
     FrameOptions     frame;
     frame.gpu_geometry = frame.mesh_cluster_culling = frame.gpu_frustum_culling = true;
-    frame.opaque_shading = scene::OpaqueShading::VisibilityBuffer;
     frame.technique = Technique::Off;
     frame.static_mesh_lod_error_pixels = .001F;
     frame.mesh_page_budget_kib = 16384;
@@ -1935,7 +1927,6 @@ TEST(RendererGeometryComparisonGpu, StreamedHierarchyViewport) {
     auto world = textured_grid();
     world.camera.position.z = -24.F;
     renderer::FrameOptions frame;
-    frame.opaque_shading = scene::OpaqueShading::VisibilityBuffer;
     frame.technique = renderer::Technique::Off;
     frame.ambient_occlusion = false;
     frame.capture_guides = true;
@@ -2005,7 +1996,6 @@ TEST(RendererGeometryComparisonGpu, CameraPagePatchMatchesFreshPublication) {
         }
         FrameOptions frame;
         frame.gpu_geometry = frame.mesh_cluster_culling = frame.gpu_frustum_culling = true;
-        frame.opaque_shading = scene::OpaqueShading::VisibilityBuffer;
         frame.technique = Technique::Off;
         frame.capture_guides = true;
         frame.static_mesh_lod_error_pixels = .001F;
@@ -2047,11 +2037,10 @@ TEST(RendererGeometryComparisonGpu, GeometryPreviewChannels) {
     auto world = scene::geometry_fixture("geo-cube");
     world.sections.front().id = 42;
     auto const z = world.sections.front().bounds.min.z;
-    for (unsigned provider = 0; provider < 3; ++provider) {
-        SCOPED_TRACE(provider);
+    for (bool software : {false, true}) {
+        SCOPED_TRACE(software);
         auto frame = geometry_fixture_options(Output::LinearDepth);
-        frame.primary_visibility = provider == 2 ? scene::PrimaryVisibility::SoftwareRay : scene::PrimaryVisibility::Raster;
-        frame.opaque_shading = provider == 0 ? scene::OpaqueShading::ForwardControl : scene::OpaqueShading::VisibilityBuffer;
+        frame.primary_visibility = software ? scene::PrimaryVisibility::SoftwareRay : scene::PrimaryVisibility::Raster;
         view.set_capture_world(world, {&frame, 1});
         frame.output = Output::SurfaceId;
         view.draw(world.camera, frame);
@@ -2062,7 +2051,7 @@ TEST(RendererGeometryComparisonGpu, GeometryPreviewChannels) {
         for (std::size_t i = 0; i < integer_ids.pixels.size(); ++i) {
             ASSERT_EQ(ids.pixels[i * 4], float(integer_ids.pixels[i]));
             ASSERT_EQ(ids.pixels[i * 4 + 3], integer_ids.pixels[i] ? 1.F : 0.F);
-            if (provider != 1 && integer_ids.pixels[i]) {
+            if (software && integer_ids.pixels[i]) {
                 ASSERT_EQ(ids.pixels[i * 4 + 1], -1.F);
                 ASSERT_EQ(ids.pixels[i * 4 + 2], -1.F);
             }
@@ -2073,8 +2062,6 @@ TEST(RendererGeometryComparisonGpu, GeometryPreviewChannels) {
             frame.output = channel;
             view.draw(world.camera, frame);
             ASSERT_EQ(view.frame_plan().effective.primary_visibility, frame.primary_visibility);
-            if (provider != 2)
-                ASSERT_EQ(view.frame_plan().effective.opaque_shading, frame.opaque_shading);
             auto const image = view.capture_linear(channel);
             ASSERT_EQ(image.pixels.size(), 4U * size * size);
             auto const* sample = image.pixels.data() + center;
@@ -2082,12 +2069,12 @@ TEST(RendererGeometryComparisonGpu, GeometryPreviewChannels) {
             if (trace_output(channel)) {
                 auto const preview = view.capture();
                 ASSERT_EQ(preview.size(), image.pixels.size());
-                float const     far_plane = world.camera.far_distance_m > 0 ? world.camera.far_distance_m : 1000.F;
-                constexpr float palette[][3] = {{.25F, 1, .35F}, {.1F, .8F, 1}, {1, .4F, .1F}};
+                float const far_plane = world.camera.far_distance_m > 0 ? world.camera.far_distance_m : 1000.F;
+                auto const  tint = software ? std::array{1.F, .4F, .1F} : std::array{.1F, .8F, 1.F};
                 for (std::size_t i = 0; i < preview.size(); i += 4) {
                     float const shade = std::clamp(1.F - std::log2(1.F + image.pixels[i]) / std::log2(1.F + far_plane), 0.F, 1.F);
                     for (unsigned c = 0; c < 3; c++) {
-                        float const value = channel == Output::TraceType ? palette[provider][c] : shade;
+                        float const value = channel == Output::TraceType ? tint[c] : shade;
                         ASSERT_NEAR(float(preview[i + c]), image.pixels[i + 3] * value * 255.F, 1.F) << i / 4;
                     }
                 }
@@ -2097,7 +2084,7 @@ TEST(RendererGeometryComparisonGpu, GeometryPreviewChannels) {
                 EXPECT_EQ(view.capture(), preview);
             }
             if (channel == Output::TraceType)
-                EXPECT_EQ(sample[0], float(provider + 1));
+                EXPECT_EQ(sample[0], software ? 3.F : 2.F);
             else if (channel == Output::RayHitDistance)
                 EXPECT_NEAR(sample[0], z - world.camera.position.z, .001F);
             else if (channel == Output::LinearDepth)
@@ -2260,7 +2247,6 @@ TEST(RendererGeometryComparisonGpu, AnimatedResidentRaySource) {
     world.animation_layout = std::make_shared<scene::AnimationLayout const>(scene::AnimationLayout{{0}});
     FrameOptions frame;
     frame.gpu_geometry = frame.mesh_cluster_culling = frame.gpu_frustum_culling = true;
-    frame.opaque_shading = scene::OpaqueShading::VisibilityBuffer;
     frame.technique = Technique::RayTraced;
     frame.static_mesh_lod_error_pixels = .001F;
     frame.mesh_page_budget_kib = 32768;
@@ -2321,7 +2307,6 @@ TEST(RendererGeometryComparisonGpu, RaySourceSurvivesCameraPageTransitions) {
     world.sections.front().primitive = 17;
     FrameOptions frame;
     frame.gpu_geometry = frame.mesh_cluster_culling = frame.gpu_frustum_culling = true;
-    frame.opaque_shading = scene::OpaqueShading::VisibilityBuffer;
     frame.technique = Technique::RayTraced;
     frame.static_mesh_lod_error_pixels = .001F;
     frame.mesh_page_budget_kib = 1;
@@ -2365,7 +2350,6 @@ TEST(RendererGeometryComparisonGpu, ReferenceReplacesCoarsePagesWithAuthoredTria
     world.sections.front().primitive = 17;
     FrameOptions frame;
     frame.gpu_geometry = frame.mesh_cluster_culling = frame.gpu_frustum_culling = true;
-    frame.opaque_shading = scene::OpaqueShading::VisibilityBuffer;
     frame.technique = Technique::Off;
     frame.static_mesh_lod_error_pixels = .001F;
     frame.mesh_page_budget_kib = 1;
@@ -2419,7 +2403,6 @@ TEST(RendererGeometryComparisonGpu, ShadowOnlySingletonCannotBypassCameraFilter)
     }
     FrameOptions frame;
     frame.technique = Technique::Off;
-    frame.opaque_shading = scene::OpaqueShading::VisibilityBuffer;
     frame.capture_guides = true;
     frame.gpu_frustum_culling = false;
     viewer.set_interactive_world(world, frame);
@@ -2455,7 +2438,6 @@ TEST(RendererGeometryComparisonGpu, RepeatedOpaqueMeshesShareCommandsAndPreserve
         row.bounds = test::bounds(row);
     }
     FrameOptions frame;
-    frame.opaque_shading = scene::OpaqueShading::VisibilityBuffer;
     frame.technique = Technique::Off;
     frame.ambient_occlusion = false;
     frame.mesh_page_budget_kib = 1024;
@@ -2504,7 +2486,6 @@ TEST(RendererGeometryComparisonGpu, CameraPageReplacementPreservesSourceShadow) 
         gpu.resize(width, height);
         fresh.resize(width, height);
         FrameOptions frame;
-        frame.opaque_shading = scene::OpaqueShading::VisibilityBuffer;
         frame.technique = Technique::Hard;
         frame.gpu_shadow_culling = indirect;
         frame.ambient_occlusion = false;
@@ -2585,7 +2566,6 @@ TEST(RendererGeometryComparisonGpu, IndexedLodClustersAndPages) {
     for (auto const& variant : variants) {
         SCOPED_TRACE(variant.name);
         renderer::FrameOptions options;
-        options.opaque_shading = tajs::scene::OpaqueShading::ForwardControl;
         options.technique = renderer::Technique::Off;
         options.ambient_occlusion = false;
         options.static_mesh_lod_error_pixels = variant.error_pixels;
@@ -2598,7 +2578,7 @@ TEST(RendererGeometryComparisonGpu, IndexedLodClustersAndPages) {
         }
         auto const warm = viewer.latest_completed_frame();
         ASSERT_TRUE(warm);
-        Series culling{}, surface{}, lighting{}, total{};
+        Series culling{}, visibility{}, lighting{}, total{};
         for (unsigned i = 0; i < samples; ++i) {
             viewer.draw(world.camera, options);
             auto const frame = viewer.latest_completed_frame();
@@ -2608,16 +2588,16 @@ TEST(RendererGeometryComparisonGpu, IndexedLodClustersAndPages) {
             ASSERT_EQ(frame->status, diagnostics::Status::Valid);
             ASSERT_EQ(frame->gpu.status, diagnostics::Status::Valid);
             auto const& times = frame->timings;
-            ASSERT_TRUE(times.measured(Stage::Culling) && times.measured(Stage::Surface) && times.measured(Stage::Lighting));
+            ASSERT_TRUE(times.measured(Stage::Culling) && times.measured(Stage::DepthPrepass) && times.measured(Stage::Lighting));
             culling[i] = times.stage(Stage::Culling);
-            surface[i] = times.stage(Stage::Surface);
+            visibility[i] = times.stage(Stage::DepthPrepass);
             lighting[i] = times.stage(Stage::Lighting);
             total[i] = std::accumulate(times.milliseconds.begin(), times.milliseconds.end(), 0.);
             ASSERT_EQ(viewer.mesh_lods().paging.loads, 0U);
             ASSERT_EQ(viewer.mesh_lods().rendered_triangles, initial.rendered_triangles);
         }
         auto const& effective = viewer.frame_plan().effective;
-        ASSERT_TRUE(effective.gpu_frustum_culling && !effective.gpu_occlusion_culling && !effective.visibility_buffer());
+        ASSERT_TRUE(effective.gpu_frustum_culling && !effective.gpu_occlusion_culling && effective.visibility_buffer());
         ASSERT_EQ(effective.mesh_cluster_culling, variant.clusters);
         ASSERT_EQ(effective.static_mesh_lod_error_pixels, variant.error_pixels);
         ASSERT_EQ(effective.mesh_page_budget_kib, variant.budget_kib);
@@ -2686,15 +2666,15 @@ TEST(RendererGeometryComparisonGpu, IndexedLodClustersAndPages) {
             ASSERT_LE(status.maximum_error_pixels, variant.error_pixels);
             ASSERT_GT(status.derived_bytes, 0U);
         }
-        std::cout << std::format("geometry {} wave={} triangles={} draws_kept={}/{} derived_bytes={} geometry_committed_bytes={} "
-                                 "threshold_px={} max_error_px={} budget_kib={} pages={} requests={} initial_loads={} resident={} "
-                                 "denied={} resident_bytes={} fallback_index_bytes={} relative_linear_rgb_rmse={:.7f} "
-                                 "median_gpu_ms cull={:.6f} surface={:.6f} lighting={:.6f} executed_passes={:.6f} range=[{:.6f},{:.6f}]\n",
-                                 variant.name, effective.wave_culling, triangles, kept, counts.size(), status.derived_bytes,
-                                 memory.allocated_bytes, variant.error_pixels, status.maximum_error_pixels, variant.budget_kib, pages.pages,
-                                 pages.requested, initial.paging.loads, pages.resident, pages.over_budget, pages.resident_bytes,
-                                 pages.fallback_bytes, error, median(culling), median(surface), median(lighting), median(total),
-                                 std::ranges::min(total), std::ranges::max(total));
+        std::cout << std::format(
+            "geometry {} wave={} triangles={} draws_kept={}/{} derived_bytes={} geometry_committed_bytes={} "
+            "threshold_px={} max_error_px={} budget_kib={} pages={} requests={} initial_loads={} resident={} "
+            "denied={} resident_bytes={} fallback_index_bytes={} relative_linear_rgb_rmse={:.7f} "
+            "median_gpu_ms cull={:.6f} visibility={:.6f} lighting={:.6f} executed_passes={:.6f} range=[{:.6f},{:.6f}]\n",
+            variant.name, effective.wave_culling, triangles, kept, counts.size(), status.derived_bytes, memory.allocated_bytes,
+            variant.error_pixels, status.maximum_error_pixels, variant.budget_kib, pages.pages, pages.requested, initial.paging.loads,
+            pages.resident, pages.over_budget, pages.resident_bytes, pages.fallback_bytes, error, median(culling), median(visibility),
+            median(lighting), median(total), std::ranges::min(total), std::ranges::max(total));
     }
     device.wait_idle();
 }

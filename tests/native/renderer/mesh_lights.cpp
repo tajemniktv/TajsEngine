@@ -231,7 +231,7 @@ TEST(RendererMeshLightsGpu, DiffuseSquareAndBlocker) {
 
     frame.output = renderer::Output::PathReference;
     frame.path_transport = false;
-    tajs::test::forward_control.apply(frame);
+    tajs::test::visibility_buffer.apply(frame);
     world.sections.front() = receiver;
     world.sections[1].material.emission_strength = 2;
     test::publish(viewer, world, true);

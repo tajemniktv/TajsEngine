@@ -263,9 +263,8 @@ bool same_reflection_inputs(FrameOptions const& current, FrameOptions const& pre
     }
     // World-only reflection hits read surface guides, secondary shading and
     // camera extinction. AO, shadow maps and camera-visible emission are downstream.
-    return current.primary_visibility == previous.primary_visibility && current.visibility_buffer() == previous.visibility_buffer() &&
-           current.reflection_range == previous.reflection_range && same_secondary_direct(current, previous) &&
-           (current.technique == Technique::Off) == (previous.technique == Technique::Off) &&
+    return current.primary_visibility == previous.primary_visibility && current.reflection_range == previous.reflection_range &&
+           same_secondary_direct(current, previous) && (current.technique == Technique::Off) == (previous.technique == Technique::Off) &&
            current.participating_media == previous.participating_media && current.environment_lighting == previous.environment_lighting &&
            (!current.environment_lighting ||
             (current.diffuse_indirect == scene::DiffuseIndirect::Off) == (previous.diffuse_indirect == scene::DiffuseIndirect::Off));
@@ -333,7 +332,6 @@ std::uint64_t settings_identity(FramePlan const& plan, bool instrumented, bool d
         mix(o.mesh_page_budget_kib);
         mix(o.geometry_detail_commands);
         mix(o.material_mip_upload_kib);
-        mix(o.visibility_buffer());
         mix(o.reference_samples);
         mix(o.continuous_reference);
         mix(o.reference_bounces);
@@ -372,7 +370,7 @@ std::uint64_t settings_identity(FramePlan const& plan, bool instrumented, bool d
         mix(o.ray_build.gpu_binary);
     }
     for (auto const* choice : {&plan.output_producer, &plan.visibility, &plan.occlusion, &plan.reflections, &plan.diffuse, &plan.primary,
-                               &plan.opaque_shading, &plan.reconstruction}) {
+                               &plan.reconstruction}) {
         mix(choice->requested);
         mix(choice->effective);
         mix(choice->fallback);
@@ -1260,15 +1258,13 @@ void Renderer::prepare(Camera const& camera, FrameOptions const& requested) {
     }
 }
 
-static bool identity_only(FrameOptions const& frame, bool has_nontriangles) {
-    return (frame.output == Output::SurfaceId || visibility_output(frame.output)) && !frame.capture_guides && frame.visibility_buffer() &&
-           !has_nontriangles;
-}
-
 FrameAvailability Renderer::availability(Camera const& camera, FrameOptions const& requested) const {
-    bool const atlas = !requested.isolated_depth(scene_.has_nontriangles()) && !identity_only(requested, scene_.has_nontriangles()) &&
-                       requested.opaque_shading == scene::OpaqueShading::VisibilityBuffer && requested.output != Output::ShadowMap &&
-                       requested.output != Output::PathReference;
+    // Check the raster candidate even for a software request. The planner
+    // can require it when rays are unavailable or Reference has native lines.
+    auto raster = requested;
+    raster.primary_visibility = scene::PrimaryVisibility::Raster;
+    bool const atlas =
+        raster.needs_triangle_decode(scene_.has_nontriangles()) && (requested.output != Output::PathReference || scene_.has_nontriangles());
     auto const ray_scene = !scene_.ray_ready()         ? RaySceneStatus::Unavailable
                            : scene_.has_ray_geometry() ? RaySceneStatus::Populated
                                                        : RaySceneStatus::Empty;
@@ -1741,7 +1737,7 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
     visibility_upload = {};
     if (plan.executes(Stage::DepthPrepass) && options.visibility_buffer() && !options.depth_only) {
         targets_.prepare_visibility();
-        if (!identity_only(options, scene_.has_nontriangles()))
+        if (!options.identity_only(scene_.has_nontriangles()))
             scene_.prepare_visibility(list, visibility_upload, plan.integrates_paths());
     }
     std::uint64_t surface_upload_bytes = 0;
@@ -1850,9 +1846,8 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
     }
     camera_culling_ = begin_stage(Stage::Culling);
     bool const  predict = options.depth_prediction != DepthPrediction::Off;
-    auto* const identity =
-        (options.visibility_buffer() || options.output == Output::TriangleIdentity) ? pipelines_.identity_draws_.Get() : nullptr;
-    bool const history_prediction = predict && options.depth_prediction != DepthPrediction::OrderedPrefix;
+    auto* const identity = options.visibility_buffer() ? pipelines_.identity_draws_.Get() : nullptr;
+    bool const  history_prediction = predict && options.depth_prediction != DepthPrediction::OrderedPrefix;
     if (camera_culling_) {
         // The current frustum owns eligibility. Project this publication's
         // bounds through the matrix that produced the previous depth.
@@ -2343,23 +2338,14 @@ void Renderer::draw_camera_depth(ID3D12GraphicsCommandList& list, FramePlan cons
         list.ClearDepthStencilView(depth, D3D12_CLEAR_FLAG_DEPTH, 1.0F, 0U, 0U, nullptr);
     list.SetGraphicsRootShaderResourceView(surface_instances_root, surface_instances_address_);
     list.SetPipelineState(identity ? pipelines_.visibility_identity_pipeline_.Get() : pipelines_.visibility_depth_pipeline_.Get());
-    if (plan.effective.visibility_buffer()) {
-        // The visibility atlas encodes triangle identities only. Point and line
-        // camera coverage is rasterized into the resolved products afterward.
-        // Direct draws and whole-mesh indirect draws start at primitive zero.
-        list.SetGraphicsRoot32BitConstant(primitive_base_root, 0U, 0U);
-        {
-            auto const detail = gpu_detail(list, "Depth and triangle ID geometry");
-            if (ordered)
-                scene_.draw_ordered_depth(list, recovery);
-            else
-                scene_.draw(list, camera_culling_, plan.integrates_paths());
-        }
-    } else {
-        {
-            auto const detail = gpu_detail(list, "Depth geometry");
-            scene_.draw(list, camera_culling_, pipelines_.geometry(pipelines_.visibility_depth_pipeline_.Get()), plan.integrates_paths());
-        }
+    // Point and line coverage is added to the resolved products afterward.
+    list.SetGraphicsRoot32BitConstant(primitive_base_root, 0U, 0U);
+    {
+        auto const detail = gpu_detail(list, identity ? "Depth and triangle ID geometry" : "Depth geometry");
+        if (ordered)
+            scene_.draw_ordered_depth(list, recovery);
+        else
+            scene_.draw(list, camera_culling_, plan.integrates_paths());
     }
     if (identity) {
         Device::transition(list, *targets_.visibility_buffer_.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET,
@@ -2425,7 +2411,7 @@ void Renderer::draw_surfaces(ID3D12GraphicsCommandList& list, FramePlan const& p
             auto const detail = gpu_detail(list, "Fullscreen surface draw");
             list.DrawInstanced(3U, 1U, 0U, 0U);
         }
-    } else if (plan.effective.software_primary()) {
+    } else {
         XMFLOAT4X4 inverse{};
         XMStoreFloat4x4(&inverse, centered_inverse_projection);
         list.SetGraphicsRoot32BitConstants(2U, pass_constant_count, &inverse, 0U);
@@ -2440,18 +2426,8 @@ void Renderer::draw_surfaces(ID3D12GraphicsCommandList& list, FramePlan const& p
             auto const detail = gpu_detail(list, "Fullscreen surface draw");
             list.DrawInstanced(3U, 1U, 0U, 0U);
         }
-    } else {
-        auto* pipeline = prepassed
-                             ? (plan.shared_surfaces ? pipelines_.shared_surface_prepassed_pipeline_.Get()
-                                                     : pipelines_.surface_prepassed_pipeline_.Get())
-                             : (plan.shared_surfaces ? pipelines_.shared_surface_pipeline_.Get() : pipelines_.surface_pipeline_.Get());
-        list.SetPipelineState(pipeline);
-        {
-            auto const detail = gpu_detail(list, "Surface geometry");
-            scene_.draw(list, camera_culling_, pipelines_.geometry(pipeline), plan.integrates_paths());
-        }
     }
-    if (scene_.has_nontriangles() && (plan.effective.visibility_buffer() || plan.effective.software_primary())) {
+    if (scene_.has_nontriangles()) {
         // Exact D3D point/line raster coverage shares depth, material IDs, motion,
         // selection and normals with the triangle primary provider. It never
         // interprets a point/line primitive ID as a triangle atlas offset.
@@ -2460,10 +2436,10 @@ void Renderer::draw_surfaces(ID3D12GraphicsCommandList& list, FramePlan const& p
             Device::transition(list, *targets_.view_depth_.Get(), sampled_depth, D3D12_RESOURCE_STATE_DEPTH_WRITE);
         auto const writable_depth = dsvs_.cpu(1U);
         list.OMSetRenderTargets(product_count, targets.data(), FALSE, &writable_depth);
-        auto* pipeline = plan.shared_surfaces ? pipelines_.shared_surface_pipeline_.Get() : pipelines_.surface_pipeline_.Get();
+        auto const& pipeline = plan.shared_surfaces ? pipelines_.shared_surface_pipeline_ : pipelines_.surface_pipeline_;
         {
             auto const detail = gpu_detail(list, "Point and line surfaces");
-            scene_.draw(list, camera_culling_, pipelines_.geometry(pipeline), plan.integrates_paths(), true);
+            scene_.draw(list, camera_culling_, pipelines_.tail(pipeline), plan.integrates_paths(), true);
         }
         if (read_depth)
             Device::transition(list, *targets_.view_depth_.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE, sampled_depth);
@@ -2489,7 +2465,7 @@ void Renderer::draw_visibility(ID3D12GraphicsCommandList& list, FrameOptions con
     bool const ray_traced = traces_shadows(technique);
     bool const primary = uses_primary_visibility_pass(options);
     bool const resolve = resolves_map_visibility(options);
-    list.OMSetRenderTargets(1U, &target, FALSE, ray_traced || primary || resolve ? nullptr : &depth);
+    list.OMSetRenderTargets(1U, &target, FALSE, nullptr);
     auto* const pipeline = pipelines_.visibility_pipeline(options).Get();
     list.SetPipelineState(pipeline);
     if (resolve) {
@@ -2505,10 +2481,10 @@ void Renderer::draw_visibility(ID3D12GraphicsCommandList& list, FrameOptions con
         if (scene_.has_nontriangles()) {
             list.OMSetRenderTargets(1U, &target, FALSE, &depth);
             list.SetGraphicsRoot32BitConstant(2U, std::bit_cast<std::uint32_t>(options.shadow_filter_scale), 0U);
-            auto* const tail = pipelines_.visibility_pipeline(options, true).Get();
+            auto const& tail = pipelines_.tail_visibility_[static_cast<unsigned>(technique)];
             {
                 auto const detail = gpu_detail(list, "Point and line receivers");
-                scene_.draw(list, camera_culling_, pipelines_.geometry(tail), false, true);
+                scene_.draw(list, camera_culling_, pipelines_.tail(tail), false, true);
             }
         }
     } else if (primary) {
@@ -2529,16 +2505,6 @@ void Renderer::draw_visibility(ID3D12GraphicsCommandList& list, FrameOptions con
         {
             auto const detail = gpu_detail(list, "Fullscreen shadow draw");
             list.DrawInstanced(3U, 1U, 0U, 0U);
-        }
-    } else {
-        list.SetGraphicsRootDescriptorTable(1U, srvs_.gpu(static_cast<unsigned>(Output::ShadowMap)));
-        if (technique == Technique::Filtered || technique == Technique::ContactHardening) {
-            std::array<float, pass_constant_count> const parameters{options.shadow_filter_scale};
-            list.SetGraphicsRoot32BitConstants(2U, pass_constant_count, parameters.data(), 0U);
-        }
-        {
-            auto const detail = gpu_detail(list, "Receiver geometry");
-            scene_.draw(list, camera_culling_, pipelines_.geometry(pipeline));
         }
     }
     Device::transition(list, *targets_.visibility_.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
@@ -2573,27 +2539,17 @@ void Renderer::draw_local_shadow_mask(ID3D12GraphicsCommandList& list, FramePlan
     auto const& frame = plan.effective;
     auto&       mask = *targets_.local_shadow_mask_.Get();
     auto const  target = rtvs_.cpu(local_shadow_mask_rtv);
-    auto const  depth = dsvs_.cpu(2U);
     Device::transition(list, mask, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
-    list.OMSetRenderTargets(1U, &target, FALSE, frame.visibility_buffer() ? nullptr : &depth);
+    list.OMSetRenderTargets(1U, &target, FALSE, nullptr);
     list.SetGraphicsRootDescriptorTable(4U, srvs_.gpu(ray_nodes_srv));
     list.SetGraphicsRootDescriptorTable(5U, srvs_.gpu(ray_triangles_srv));
     std::array<std::uint32_t, pass_constant_count> const options{maps_shadows(frame.technique) && shadows_.has_local_views() ? 1U : 0U,
                                                                  frame.transmission && scene_.has_back_transmission() ? 1U : 0U};
     list.SetGraphicsRoot32BitConstants(2U, pass_constant_count, options.data(), 0U);
-    auto* const pipeline = pipelines_.local_mask_pipeline(plan).Get();
-    list.SetPipelineState(pipeline);
-    if (frame.visibility_buffer()) {
-        {
-            auto const detail = gpu_detail(list, "Fullscreen local mask");
-            list.DrawInstanced(3U, 1U, 0U, 0U);
-        }
-    } else {
-        list.SetGraphicsRootShaderResourceView(surface_instances_root, surface_instances_address_);
-        {
-            auto const detail = gpu_detail(list, "Local mask geometry");
-            scene_.draw(list, camera_culling_, pipelines_.geometry(pipeline));
-        }
+    list.SetPipelineState(pipelines_.local_mask_pipeline(plan).Get());
+    {
+        auto const detail = gpu_detail(list, "Fullscreen local mask");
+        list.DrawInstanced(3U, 1U, 0U, 0U);
     }
     Device::transition(list, mask, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
 }
@@ -2602,7 +2558,6 @@ void Renderer::draw_lighting(ID3D12GraphicsCommandList& list, FramePlan const& p
                              DiagnosticBuffer const* receiver) {
     auto const&    frame = plan.effective;
     bool const     show_probes = frame.output == Output::ProbeDiffuse;
-    bool const     fullscreen = frame.software_primary() || frame.visibility_buffer();
     bool const     diffuse = diffuse_inputs(frame) || captures_probe_diffuse(frame);
     auto const     outputs = receiver_outputs(frame);
     constexpr auto sampled = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
@@ -2644,7 +2599,7 @@ void Renderer::draw_lighting(ID3D12GraphicsCommandList& list, FramePlan const& p
         bind_view(list, constants, true);
         list.SetGraphicsRootUnorderedAccessView(ray_diagnostics_root, receiver->address());
     }
-    list.OMSetRenderTargets(count, colors.data(), FALSE, fullscreen ? nullptr : &depth);
+    list.OMSetRenderTargets(count, colors.data(), FALSE, nullptr);
     list.SetGraphicsRootDescriptorTable(1U, srvs_.gpu(static_cast<unsigned>(Output::Visibility)));
     list.SetGraphicsRootDescriptorTable(3U, srvs_.gpu(static_cast<unsigned>(Output::Occlusion)));
     list.SetGraphicsRootDescriptorTable(4U, srvs_.gpu(ray_nodes_srv));
@@ -2653,7 +2608,6 @@ void Renderer::draw_lighting(ID3D12GraphicsCommandList& list, FramePlan const& p
         frame.ambient_occlusion ? 1U : 0U, plan.trace_local_shadows ? 1U : 0U, frame.technique == Technique::Hard ? 0U : 1U,
         maps_shadows(frame.technique) && shadows_.has_local_views() ? 1U : 0U, frame.output == Output::ProbeDiffuse ? 1U : 0U};
     list.SetGraphicsRoot32BitConstants(2U, pass_constant_count, options.data(), 0U);
-    auto* const raster = pipelines_.lighting_pipeline(plan, false, outputs).Get();
     if (frame.software_primary()) {
         list.SetPipelineState(pipelines_.primary_lighting_pipeline(plan, outputs).Get());
         {
@@ -2661,8 +2615,8 @@ void Renderer::draw_lighting(ID3D12GraphicsCommandList& list, FramePlan const& p
             list.DrawInstanced(3U, 1U, 0U, 0U);
         }
         ++lighting_draws_.fullscreen_resolves;
-    } else if (frame.visibility_buffer()) {
-        list.SetPipelineState(pipelines_.lighting_pipeline(plan, true, outputs).Get());
+    } else {
+        list.SetPipelineState(pipelines_.lighting_pipeline(plan, outputs).Get());
         {
             auto const detail = gpu_detail(list, "Triangle lighting resolve");
             list.DrawInstanced(3U, 1U, 0U, 0U);
@@ -2674,15 +2628,10 @@ void Renderer::draw_lighting(ID3D12GraphicsCommandList& list, FramePlan const& p
             // only where that primitive won, without replaying triangle draws.
             list.OMSetRenderTargets(count, colors.data(), FALSE, &depth);
             {
-                auto const detail = gpu_detail(list, "Point and line lighting");
-                scene_.draw(list, camera_culling_, pipelines_.geometry(raster), false, true, &lighting_draws_.geometry);
+                auto const  detail = gpu_detail(list, "Point and line lighting");
+                auto const& tail = pipelines_.tail_lighting_.select(plan.inline_local_shadows())[outputs];
+                scene_.draw(list, camera_culling_, pipelines_.tail(tail), false, true, &lighting_draws_.geometry);
             }
-        }
-    } else {
-        list.SetPipelineState(raster);
-        {
-            auto const detail = gpu_detail(list, "Forward lighting geometry");
-            scene_.draw(list, camera_culling_, pipelines_.geometry(raster), false, false, &lighting_draws_.geometry);
         }
     }
     Device::transition(list, color, writable, sampled);
@@ -2747,32 +2696,19 @@ void Renderer::draw_material_preview(ID3D12GraphicsCommandList& list, FrameOptio
                        D3D12_RESOURCE_STATE_RENDER_TARGET);
     auto const target = rtvs_.cpu(6U);
     auto const depth = dsvs_.cpu(2U);
-    list.OMSetRenderTargets(1U, &target, FALSE, options.software_primary() || options.visibility_buffer() ? nullptr : &depth);
+    list.OMSetRenderTargets(1U, &target, FALSE, nullptr);
     list.ClearRenderTargetView(target, empty_background.data(), 0U, nullptr);
     std::array<std::uint32_t, pass_constant_count> const parameters{material_channel(options.output)};
-    list.SetGraphicsRoot32BitConstant(primitive_base_root, 0U, 0U);
     list.SetGraphicsRoot32BitConstants(2U, pass_constant_count, parameters.data(), 0U);
-    if (options.software_primary()) {
-        list.SetPipelineState(pipelines_.primary_material_pipeline_.Get());
-        {
-            auto const detail = gpu_detail(list, "Material preview draw");
-            list.DrawInstanced(3U, 1U, 0U, 0U);
-        }
-    } else {
-        if (options.visibility_buffer()) {
-            list.SetPipelineState(pipelines_.visibility_material_.Get());
-            {
-                auto const detail = gpu_detail(list, "Triangle material preview");
-                list.DrawInstanced(3U, 1U, 0U, 0U);
-            }
-        }
-        if (!options.visibility_buffer() || scene_.has_nontriangles()) {
-            list.OMSetRenderTargets(1U, &target, FALSE, &depth);
-            list.SetPipelineState(pipelines_.material_pipeline_.Get());
-            auto const scope = gpu_detail(list, "Material preview geometry");
-            scene_.draw(list, camera_culling_, pipelines_.geometry(pipelines_.material_pipeline_.Get()), false,
-                        options.visibility_buffer());
-        }
+    list.SetPipelineState(options.software_primary() ? pipelines_.primary_material_pipeline_.Get() : pipelines_.visibility_material_.Get());
+    {
+        auto const detail = gpu_detail(list, "Material preview draw");
+        list.DrawInstanced(3U, 1U, 0U, 0U);
+    }
+    if (options.visibility_buffer() && scene_.has_nontriangles()) {
+        list.OMSetRenderTargets(1U, &target, FALSE, &depth);
+        auto const scope = gpu_detail(list, "Point and line material preview");
+        scene_.draw(list, camera_culling_, pipelines_.tail(pipelines_.material_pipeline_), false, true);
     }
     Device::transition(list, *targets_.material_preview_.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET,
                        D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
@@ -2930,10 +2866,8 @@ void Renderer::draw_preview(ID3D12GraphicsCommandList& list, FramePlan const& pl
         list.SetGraphicsRootDescriptorTable(1U, srvs_.gpu(inputs.source));
         list.SetGraphicsRootDescriptorTable(3U, srvs_.gpu(cluster_output(output) ? cluster_preview_srv : eye_adaptation_srv));
         PreviewConstants const constants{.mode = outputs[index].preview_mode,
-                                         .exposure_ev = trace_output(output) ? (options.software_primary()    ? 3.F
-                                                                                : options.visibility_buffer() ? 2.F
-                                                                                                              : 1.F)
-                                                                             : options.exposure_ev,
+                                         .exposure_ev =
+                                             trace_output(output) ? (options.software_primary() ? 3.F : 2.F) : options.exposure_ev,
                                          .eye_adaptation = options.eye_adaptation ? 1U : 0U,
                                          .camera_near = inputs.near_distance_m,
                                          .camera_far = inputs.far_distance_m,

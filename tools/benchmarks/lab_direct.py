@@ -14,7 +14,7 @@ from motion import summarize, verify_route_products
 
 
 SIZE = [1920, 1080]
-SETTINGS = dict(primary_visibility="raster", opaque_shading="visibility_buffer",
+SETTINGS = dict(primary_visibility="raster",
                 lighting_transport="composable", surface_emission=True, direct_diffuse=True,
                 direct_specular=True, shadows_enabled=True, shadow_updates="custom",
                 shadow_update_budget=0, directional_shadow_pages=False, ao_enabled=False,

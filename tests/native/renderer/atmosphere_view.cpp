@@ -130,8 +130,7 @@ void check_primary_provider_parity(renderer::Renderer& view, bool has_silhouette
         test::set_scale(object, {3.0F, 3.0F, .25F});
     }
     FrameOptions frame{.ambient_occlusion = false, .reference_samples = 1U, .reference_bounces = 1U};
-    frame.opaque_shading = tajs::scene::OpaqueShading::ForwardControl;
-    float builtin_red = 0.F;
+    float        builtin_red = 0.F;
     if (authored_sky) {
         auto control = world;
         control.environment = {};
@@ -141,16 +140,16 @@ void check_primary_provider_parity(renderer::Renderer& view, bool has_silhouette
     }
     static_cast<void>(test::publish(view, world, true));
     view.draw(world.camera, frame);
-    auto const forward = view.capture_linear();
-    auto const center = 4U * ((forward.height / 2U) * forward.width + forward.width / 2U);
+    auto const raster_baseline = view.capture_linear();
+    auto const center = 4U * ((raster_baseline.height / 2U) * raster_baseline.width + raster_baseline.width / 2U);
     if (authored_sky) {
         // The corner misses the silhouette. Require a visible difference well above FP16 rounding
         // so agreement between providers cannot hide a shared fallback to the built-in gradient.
-        EXPECT_GT(std::abs(forward.pixels[0] - builtin_red), .01F);
+        EXPECT_GT(std::abs(raster_baseline.pixels[0] - builtin_red), .01F);
     } else {
-        EXPECT_NEAR(forward.pixels[0], static_cast<float>((ground[0] + zenith[0]) * .5), 1e-5F);
+        EXPECT_NEAR(raster_baseline.pixels[0], static_cast<float>((ground[0] + zenith[0]) * .5), 1e-5F);
     }
-    EXPECT_NEAR(forward.pixels[center], has_silhouette ? .72F : forward.pixels[0], 1e-5F);
+    EXPECT_NEAR(raster_baseline.pixels[center], has_silhouette ? .72F : raster_baseline.pixels[0], 1e-5F);
     for (bool const path : {false, true}) {
         frame.path_transport = path;
         for (auto const& provider : tajs::test::primary_cases) {
@@ -181,13 +180,14 @@ void check_primary_provider_parity(renderer::Renderer& view, bool has_silhouette
                 // both stable regions at the matched total, including when a
                 // raster batch shares one edge sample across several paths.
                 if (!has_silhouette) {
-                    test::require_close_images(image, forward, 3, [](float, float) { return 1e-5F; }, "Sky-only primary provider parity");
+                    test::require_close_images(
+                        image, raster_baseline, 3, [](float, float) { return 1e-5F; }, "Sky-only primary provider parity");
                 } else {
                     for (unsigned channel = 0; channel < 3; ++channel) {
-                        EXPECT_NEAR(image.pixels[channel], forward.pixels[channel], 1e-5F);
+                        EXPECT_NEAR(image.pixels[channel], raster_baseline.pixels[channel], 1e-5F);
                         // The raster guides store vertex modulation in FP16.
                         // Allow the adjacent value below unity and FP32 accumulation error.
-                        auto const expected = forward.pixels[center + channel];
+                        auto const expected = raster_baseline.pixels[center + channel];
                         EXPECT_NEAR(image.pixels[center + channel], expected, expected / 2048.0F + 1e-6F);
                     }
                 }

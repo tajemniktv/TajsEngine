@@ -45,7 +45,7 @@ fixed except for the indicated change. Save each run in a separate directory.
 
 | Comparison | What to inspect |
 | --- | --- |
-| Raster visibility buffer, raster forward control, software primary | Confirm effective providers, then inspect silhouettes, material transitions and hard-shadow boundaries. Coverage rules can move individual boundary samples. Compare scene-linear RGB and inspect peak differences as well as mean error. |
+| Raster visibility buffer and software primary | Confirm effective providers, then inspect silhouettes, material transitions and hard-shadow boundaries. Coverage rules can move individual boundary samples. Compare scene-linear RGB and inspect peak differences as well as mean error. |
 | Direct diffuse and specular off | Check that emitters and environment shading survive. |
 | Display exposure increased by two stops | The displayed PNG should change and the linear PFM should remain identical. |
 | Path Reference with interactive contributions enabled and disabled | Use equal samples, bounces and resolution. Compare raw PFM bytes across fresh processes. |

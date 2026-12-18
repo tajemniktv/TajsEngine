@@ -589,7 +589,6 @@ TEST(RendererTexturedSceneGpu, OcclusionQueryCostAndCoverage) {
         test::set_translation(world.sections.front(), {covered ? 0.F : 30.F, 0, 0});
         test::publish(view, world, false);
         FrameOptions frame{.technique = Technique::Off, .ambient_occlusion = false};
-        frame.opaque_shading = scene::OpaqueShading::VisibilityBuffer;
         frame.gpu_frustum_culling = true;
         frame.gpu_occlusion_culling = false;
         view.draw(world.camera, frame);

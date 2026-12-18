@@ -87,8 +87,8 @@ void verify(graphics::Device& device, std::filesystem::path const& shaders) {
     sparse_rays(triangles);
     auto               resources = std::make_shared<renderer::RenderResources>(device);
     renderer::Renderer direct(device, shaders, resources), visibility(device, shaders, resources), software(device, shaders, resources);
-    std::array         views{&direct, &visibility, &software};
-    std::array<renderer::FrameOptions, 3> options{};
+    std::array         views{&visibility, &software};
+    std::array<renderer::FrameOptions, tajs::test::primary_cases.size()> options{};
     for (auto& option : options) {
         option.capture_guides = true;
         option.ambient_occlusion = false;
@@ -119,10 +119,8 @@ void verify(graphics::Device& device, std::filesystem::path const& shaders) {
         test::publish(view, world, true);
         view.draw(world.camera, options[mode]);
         auto const& draws = view.lighting_draws();
+        ASSERT_TRUE(tajs::test::primary_cases[mode].matches(view.frame_plan()));
         if (mode == 0) {
-            require(draws.geometry.triangles > 0 && draws.geometry.lines > 0 && draws.geometry.points > 0 && draws.fullscreen_resolves == 0,
-                    "The direct lighting control must record native draws for every populated primitive topology.");
-        } else if (mode == 1) {
             require(draws.geometry.triangles == 0 && draws.geometry.lines > 0 && draws.geometry.points > 0 &&
                         draws.fullscreen_resolves == 1,
                     "VisBuffer lighting must replace triangle replay while retaining native depth-tested point and line draws.");
@@ -131,8 +129,7 @@ void verify(graphics::Device& device, std::filesystem::path const& shaders) {
         if (mode == 0)
             reference_ids = ids.pixels;
         else
-            require(ids.pixels == reference_ids,
-                    "Direct raster, VisBuffer and software primary must agree on point/line coverage and depth.");
+            require(ids.pixels == reference_ids, "VisBuffer and software primary must agree on point/line coverage and depth.");
         require(std::ranges::count(ids.pixels, point_id) == 1 && std::ranges::count(ids.pixels, line_id) > 25 &&
                     std::ranges::count(ids.pixels, hidden_id) == 0,
                 "One-pixel point and line geometry must remain visible while hidden geometry respects triangle depth.");
@@ -144,7 +141,7 @@ void verify(graphics::Device& device, std::filesystem::path const& shaders) {
                         "Normal-less point/line shading must add authored emission to vertex-modulated base color.");
             }
     }
-    auto predicted = options[1];
+    auto predicted = options[0];
     predicted.gpu_frustum_culling = true;
     predicted.gpu_occlusion_culling = true;
     predicted.depth_prediction = renderer::DepthPrediction::Enabled;
@@ -154,6 +151,8 @@ void verify(graphics::Device& device, std::filesystem::path const& shaders) {
     visibility.draw(camera, predicted);
     require(visibility.frame_plan().effective.depth_prediction == renderer::DepthPrediction::Enabled,
             "Mixed topology must exercise depth prediction with completed history.");
+    direct.resize(width, height);
+    test::publish(direct, world, true);
     direct.draw(camera, options[0]);
     require(visibility.capture_surface_ids().pixels == direct.capture_surface_ids().pixels,
             "Recovered triangle depth must preserve point and line coverage after a camera move.");

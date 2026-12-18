@@ -385,8 +385,6 @@ void gpu_intervals(Readouts& rows, DiagnosticsView const& state, renderer::Compl
     auto const total = frame.scene_gpu_ms();
     heading(rows, L"Scene GPU", scene_time(frame));
     row(rows, L"Primary visibility", std::wstring(renderer::provider_label(frame.plan.primary.effective)));
-    if (frame.plan.opaque_shading.effective != renderer::FrameProvider::Unavailable)
-        row(rows, L"Raster opaque shading", std::wstring(renderer::provider_label(frame.plan.opaque_shading.effective)));
     row(rows, L"Render size",
         std::format(L"{} × {} · display {} × {}", frame.render_width, frame.render_height, frame.display_width, frame.display_height));
     if (auto const* snapshot = state.snapshot(); snapshot && frame.submission_id) {
@@ -893,7 +891,6 @@ void gpu_rows(Readouts& rows, DiagnosticsView const& state) {
         std::string_view key;
     };
     constexpr Selector choices[]{{L"Primary visibility", "primary_visibility"},
-                                 {L"Raster opaque shading", "opaque_shading"},
                                  {L"Shadows", "shadow_method"},
                                  {L"AO", "ao_method"},
                                  {L"Specular indirect", "specular_indirect"},

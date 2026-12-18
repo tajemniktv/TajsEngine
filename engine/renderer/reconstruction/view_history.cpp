@@ -111,19 +111,17 @@ void ViewHistory::begin_path(XMFLOAT4X4 const& view_projection, scene::Camera co
     // or running mean. A longer mean also cannot satisfy a shorter capture.
     if (path_seed_ != options.path_seed || (options.path_restart_at_target && path_.samples() >= path_sample_limit(options)) ||
         path_output_ != options.output || path_.samples() > path_sample_limit(options) || path_bounces_ != options.reference_bounces ||
-        path_raster_primary_ != raster_primary || path_visibility_buffer_ != options.visibility_buffer() ||
-        path_contributions_ != options.contribution_mask() || path_reprojection_ != options.reproject_light_proposals ||
-        path_mesh_light_sampling_ != options.mesh_light_sampling || path_spectral_absorption_ != options.spectral_absorption ||
-        path_direct_light_sampling_ != options.direct_light_sampling || path_light_trial_ != options.light_trial ||
-        path_near_ != camera.near_distance_m || path_far_ != camera.far_distance_m || medium_changed ||
-        !same_history_transform(path_view_, view_projection)) {
+        path_raster_primary_ != raster_primary || path_contributions_ != options.contribution_mask() ||
+        path_reprojection_ != options.reproject_light_proposals || path_mesh_light_sampling_ != options.mesh_light_sampling ||
+        path_spectral_absorption_ != options.spectral_absorption || path_direct_light_sampling_ != options.direct_light_sampling ||
+        path_light_trial_ != options.light_trial || path_near_ != camera.near_distance_m || path_far_ != camera.far_distance_m ||
+        medium_changed || !same_history_transform(path_view_, view_projection)) {
         path_view_ = view_projection;
         path_output_ = options.output;
         path_bounces_ = options.reference_bounces;
         path_seed_ = options.path_seed;
         path_contributions_ = options.contribution_mask();
         path_raster_primary_ = raster_primary;
-        path_visibility_buffer_ = options.visibility_buffer();
         path_reprojection_ = options.reproject_light_proposals;
         path_mesh_light_sampling_ = options.mesh_light_sampling;
         path_spectral_absorption_ = options.spectral_absorption;

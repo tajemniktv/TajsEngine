@@ -185,10 +185,10 @@ void run(graphics::Device& device, std::filesystem::path const& shaders) {
         auto const ids = actual.capture_surface_ids();
         auto const pixel = static_cast<std::size_t>(ids.height / 2U) * ids.width + ids.width / 2U;
         require(ids.pixels[pixel] == 0 && ids.pixels[pixel + 29U] >= first_id && ids.pixels[pixel + 29U] < first_id + 12U,
-                "Raster, VisBuffer and software primary must all see the same opening with preserved terrain beside it.");
+                "VisBuffer and software primary must both see the same opening with preserved terrain beside it.");
     }
     std::cout << "Terrain GPU publication: near " << near_triangles << ", far " << far_triangles
-              << ", reference 1536 triangles; raster/visibility/ray, resize and history passed.\n";
+              << ", reference 1536 triangles; visibility buffer/software rays, resize and history passed.\n";
 }
 } // namespace
 

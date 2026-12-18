@@ -136,17 +136,13 @@ def main():
             perform(setting("exposure_ev") + ".value", "set-value", "1.5"),
             category(0),
             "assert\tproject.render.primary_visibility.value\tlabel\tHardware rasterization",
-            "assert\tproject.render.opaque_shading.value\tlabel\tVisibility buffer",
-            *choose("opaque_shading", "forward_control"),
             *choose("primary_visibility", "software_ray"),
             "assert\tproject.render.primary_visibility.value\tlabel\tSoftware ray tracing",
             "assert\tproject.render.primary_visibility.reset\trole\tbutton",
-            "assert\tproject.render.opaque_shading.inactive\trole\tlabel",
-            "assert\tproject.render.opaque_shading.value\tlabel\tForward (control)",
+            "assert-missing\tproject.render.opaque_shading.value",
             perform(setting("primary_visibility") + ".reset"),
             "assert\tproject.render.primary_visibility.value\tlabel\tHardware rasterization",
-            "assert-missing\tproject.render.opaque_shading.inactive",
-            "assert\tproject.render.opaque_shading.value\tlabel\tForward (control)",
+            "assert-missing\tproject.render.opaque_shading.value",
             category(9),
             "assert\tproject.render.descriptor_binding.value\tlabel\tAutomatic",
             *binding_roundtrip("bounded", "Bounded descriptors"),
@@ -243,7 +239,7 @@ def main():
                    for node in event["nodes"]):
                 raise RuntimeError("Project Settings still exposes a layer/override row")
         saved = json.loads(fixture_io.read(project))
-        expected = {"exposure_ev": 1.5, "primary_visibility": "raster", "opaque_shading": "forward_control",
+        expected = {"exposure_ev": 1.5, "primary_visibility": "raster",
                     "descriptor_binding": "bounded",
                     "ray_build_method": "binned_sah", "ray_traversal": "compressed8", "ray_traversal_order": "near_first", "async_software_blas": True,
                     "ray_instance_builder": "morton", "ray_instance_rebuild_enabled": True, "ray_instance_rebuild_percent": 75,
@@ -252,7 +248,7 @@ def main():
                     "ao_enabled": False, "ao_method": "ray_traced", "lighting_transport": "composable",
                     "path_sample_limit": 3, "path_max_bounces": 1, "path_samples_per_frame": 2,
                     "path_denoise": True, "path_continuous": False}
-        if any(saved["render_settings"].get(key) != value for key, value in expected.items()):
+        if "opaque_shading" in saved["render_settings"] or any(saved["render_settings"].get(key) != value for key, value in expected.items()):
             raise RuntimeError(f"Saved settings differ from the actual UI edits: {saved}")
         if any(key in saved for key in ("render_defaults", "quality_profiles", "quality_profile")):
             raise RuntimeError("New project settings retained obsolete profile data")
@@ -288,8 +284,7 @@ def main():
             "assert\tproject.render.exposure_ev.reset\trole\tbutton",
             category(0),
             "assert\tproject.render.primary_visibility.value\tlabel\tHardware rasterization",
-            "assert\tproject.render.opaque_shading.value\tlabel\tForward (control)",
-            "assert\tproject.render.opaque_shading.reset\trole\tbutton",
+            "assert-missing\tproject.render.opaque_shading.value",
             category(9),
             "assert\tproject.render.descriptor_binding.value\tlabel\tBounded descriptors",
             "assert\tproject.render.ray_build_method.inactive\trole\tlabel",
