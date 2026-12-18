@@ -342,7 +342,13 @@ public bool ray_triangle_geometry(RaySegment ray, RayTriangleVertices vertices, 
     const float inverse_determinant = rcp(determinant);
     const float u = dot(relative_origin, perpendicular) * inverse_determinant;
     const float v = dot(ray.direction, origin_cross) * inverse_determinant;
-    const float t = dot(edge_ac, origin_cross) * inverse_determinant;
+    // A reciprocal product can fall one ULP outside a closed segment even
+    // for an exactly representable endpoint. Refine the quotient without
+    // widening the segment or accepting blockers beyond its end.
+    precise float numerator = dot(edge_ac, origin_cross);
+    precise float estimate = numerator * inverse_determinant;
+    precise float residual = mad(-estimate, determinant, numerator);
+    precise float t = mad(residual, inverse_determinant, estimate);
     if (!(u >= -barycentric_tolerance && v >= -barycentric_tolerance &&
             u + v <= 1.0 + barycentric_tolerance && t >= ray.minimum && t <= maximum))
     {

@@ -40,16 +40,16 @@ struct Query {
 };
 static_assert(sizeof(Query) == 32);
 
-auto layered_mesh(unsigned layers = 128, scene::RayBuildMethod method = scene::RayBuildMethod::Median) {
+auto layered_mesh(unsigned layers = 128, scene::RayBuildMethod method = scene::RayBuildMethod::Median, float height = 3.F) {
     // All depth layers overlap for the central rays. The first descent needs
     // more than two pending items, even though the closest hit later prunes most.
     std::vector<assets::MeshVertex> vertices;
     std::vector<std::uint32_t>      indices;
     for (unsigned i = 0; i < layers; ++i) {
         float const z = .25F * static_cast<float>((i * 73U) % 128U);
-        vertices.push_back({.position = {-4, -3, z}});
-        vertices.push_back({.position = {4, -3, z}});
-        vertices.push_back({.position = {0, 3, z}});
+        vertices.push_back({.position = {-4, -height, z}});
+        vertices.push_back({.position = {4, -height, z}});
+        vertices.push_back({.position = {0, height, z}});
         indices.insert(indices.end(), {3U * i, 3U * i + 1U, 3U * i + 2U});
     }
     return build_ray_blas(vertices, indices, {}, method);
@@ -554,6 +554,99 @@ auto dispatch(graphics::Device& device, ID3D12RootSignature& root, RayBlas const
     device.submit(true);
     return device.read_texture_2d(*output.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 }
+
+void verify_segments(float height) {
+    graphics::Device device(test::validation());
+    auto             mesh = layered_mesh(128, scene::RayBuildMethod::Median, height);
+    // At y=0 the cross section remains [-2,2] at either height.
+    // The 128 planes are spaced by 1/4. Source index 121*k maps to plane k
+    // because 73*121 = 1 mod 128. Use exact binary fractions at endpoints.
+    std::array<Query, query_count> queries{};
+    for (unsigned i = 0; i < query_count; ++i) {
+        bool  reverse = i % 2;
+        float t = 1.F + float((i / 2) % 128) * .25F;
+        float lo = t, hi = t;
+        switch ((i / 2) % 5) {
+            case 0:
+                lo = t - .125F;
+                break;
+            case 1:
+                hi = t + .125F;
+                break;
+            case 2:
+                lo = t + .0625F;
+                hi = t + .125F;
+                break;
+            case 3:
+                hi = t + 2;
+                break;
+        }
+        queries[i] = {{.5F, 0, reverse ? 32.75F : -1.F}, lo, {0, 0, reverse ? -1.F : 1.F}, hi};
+    }
+    // The adjacent representable values strictly exclude the plane at t=1.25.
+    queries[254] = {{.5F, 0, -1}, 1.125F, {0, 0, 1}, std::nextafter(1.25F, 0.F)};
+    queries[255] = {{.5F, 0, -1}, std::nextafter(1.25F, 2.F), {0, 0, 1}, 1.375F};
+    queries[256] = {{0, 0, .125F}, 0, {1, 0, 0}, 10};
+    queries[257] = {{0, 0, -.0009765625F}, 0, {1, 0, .0009765625F}, 2};
+    queries[258] = {{0, 0, .125F}, 0, {0, 0, -1}, 1};
+    auto const          root = traversal_root(device);
+    auto const          pipeline = test::compute_pipeline(device, *root.Get(), test::shader_assets() / "ValidateRayTraversal.dxil");
+    auto                bytes = dispatch(device, *root.Get(), *mesh, queries, query_count, 4U * modes, [&](auto& list, auto*) {
+        list.SetPipelineState(pipeline.Get());
+        list.Dispatch((query_count + 63U) / 64U, modes, 2U);
+    });
+    DirectX::XMFLOAT4X4 identity;
+    DirectX::XMStoreFloat4x4(&identity, DirectX::XMMatrixIdentity());
+    RayAcceleration  cpu;
+    std::array const instances{RayInstanceInput{mesh, identity}};
+    cpu.set_instances(instances);
+    using Pixel = std::array<std::uint32_t, 4>;
+    ASSERT_EQ(bytes.size(), query_count * 4U * modes * sizeof(Pixel));
+    for (unsigned i = 0; i < query_count; ++i) {
+        SCOPED_TRACE(i);
+        auto const& q = queries[i];
+        // All candidate points lie inside the triangles at y=0.
+        auto     parameter = [&](unsigned source) { return (.25 * double((source * 73U) % 128U) - q.origin.z) / q.direction.z; };
+        unsigned first = invalid;
+        if (q.direction.z != 0) {
+            for (unsigned k = 0; k < 128; ++k) {
+                unsigned source = (k * 121U) % 128U;
+                double   t = parameter(source);
+                if (t >= q.minimum && t <= q.maximum && (first == invalid || t < parameter(first)))
+                    first = source;
+            }
+        }
+        RayQuery ray{q.origin, q.direction, q.minimum, q.maximum};
+        auto     h = cpu.trace_nearest(ray);
+        ASSERT_EQ(h.has_value(), first != invalid);
+        EXPECT_EQ(cpu.trace_any(ray), first != invalid);
+        if (h) {
+            EXPECT_EQ(cpu.triangle(*h).source_triangle, first);
+            EXPECT_NEAR(h->distance, parameter(first), 1e-5);
+        }
+        for (unsigned any = 0; any < 2; ++any)
+            for (unsigned mode = 0; mode < modes; ++mode) {
+                SCOPED_TRACE(any);
+                SCOPED_TRACE(mode);
+                auto r = test::read_pixel<Pixel>(bytes, i + 2U * (any * modes + mode) * query_count);
+                ASSERT_EQ(r[0] != invalid, first != invalid);
+                if (first == invalid)
+                    continue;
+                ASSERT_LT(r[0], 128U);
+                if (!any)
+                    EXPECT_EQ(r[0], first);
+                double t = parameter(r[0]);
+                EXPECT_GE(t, q.minimum);
+                EXPECT_LE(t, q.maximum);
+                EXPECT_NEAR(std::bit_cast<float>(r[1]), t, 1e-5);
+                EXPECT_NEAR(std::bit_cast<float>(r[2]), (q.origin.x + t * q.direction.x + 2) / 8, 1e-6);
+                EXPECT_NEAR(std::bit_cast<float>(r[3]), .5, 1e-6);
+            }
+    }
+}
+
+TEST(RendererL2SegmentsGpu, ClosedIntervalsAndOcclusion) { verify_segments(3.F); }
+TEST(RendererL2SegmentsGpu, SlenderTriangles) { verify_segments(3.F / 65536.F); }
 
 TEST(RendererRayTraversalGpu, MatchedQueries) {
     graphics::Device device(test::validation());

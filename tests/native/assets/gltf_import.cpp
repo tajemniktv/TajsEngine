@@ -1,5 +1,6 @@
 #include "tests/support/environment.h"
 #include "engine/assets/gltf.h"
+#include "engine/renderer/transport/ray_acceleration.h"
 #include "engine/assets/blend_stream.h"
 #include "engine/assets/native_asset_codec.h"
 #include "tests/fixtures/gltf_codec_fixtures.h"
@@ -545,6 +546,45 @@ void check_compressed_geometry(std::filesystem::path const& directory) {
     check_rejected(path, "glTF document is invalid");
 }
 } // namespace
+
+TEST(AssetsL2Geometry, SparseGltfInstanceHits) {
+    tajs::test::TestDirectory temp;
+    auto                      path = temp.path() / "instances.glb";
+    write(path, make_glb());
+    auto asset = tajs::assets::load_gltf(path);
+    ASSERT_EQ(asset.instances.size(), 2U);
+    ASSERT_TRUE(asset.meshes.at(0));
+    auto const& mesh = *asset.meshes.at(0);
+    using namespace tajs::renderer;
+    auto                            blas = build_ray_blas(mesh.vertices, mesh.indices);
+    std::array<RayInstanceInput, 2> instances{};
+    for (unsigned i = 0; i < 2; ++i) {
+        ASSERT_EQ(asset.instances[i].mesh, 0U);
+        instances[i] = {blas, asset.instances[i].transform};
+    }
+    RayAcceleration cpu;
+    cpu.set_instances(instances);
+    // Sparse source vertices (0,0,1), (2,0,1), (0,1,1). In the engine's
+    // handedness, the nested node spans (7,1,-15) to (11,4,-15) and
+    // the reflected one spans (2,0,2) to (0,1,2). Ignore material coverage.
+    for (unsigned i = 0; i < 2; ++i) {
+        SCOPED_TRACE(i);
+        RayQuery ray = i == 0 ? RayQuery{{8, 2.5F, 0}, {0, 0, -1}, 0, 16} : RayQuery{{1.5F, .5F, 0}, {0, 0, 1}, 0, 3};
+        auto     hit = cpu.trace_nearest(ray);
+        ASSERT_TRUE(hit);
+        EXPECT_EQ(hit->instance, i);
+        EXPECT_EQ(cpu.triangle(*hit).source_triangle, 0U);
+        EXPECT_NEAR(hit->distance, i == 0 ? 15. : 2., 1e-5);
+        EXPECT_NEAR(hit->barycentrics.x, .5, 1e-6);
+        EXPECT_NEAR(hit->barycentrics.y, .25, 1e-6);
+        EXPECT_TRUE(cpu.trace_any(ray));
+        ray.maximum = i == 0 ? 14.F : 1.F;
+        EXPECT_FALSE(cpu.trace_any(ray));
+        ray.maximum = 16;
+        ray.origin.x = i == 0 ? 10.5F : .25F;
+        EXPECT_FALSE(cpu.trace_nearest(ray));
+    }
+}
 
 TEST(AssetsGltfImport, NormalizeNodeRotations) {
     tajs::test::TestDirectory temp;
