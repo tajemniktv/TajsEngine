@@ -45,16 +45,16 @@ bool needs_mesh_lods(FrameOptions const& options) {
                                                        uses_mesh_clusters(options) || options.mesh_page_budget_kib > 0);
 }
 
-bool MeshLodWindow::covers(scene::Camera const& next, unsigned w, unsigned h, FrameOptions const& options) const {
+bool MeshLodWindow::covers(scene::Camera const& next, unsigned w, unsigned h, FrameOptions const& options, bool shadow_maps) const {
     if (path_mesh_error_m != options.path_mesh_error_m)
         return false;
     if (path_mesh_error_m > 0)
         return needs_mesh_lods(options) && uses_mesh_clusters(options) == clusters;
     float const distance = translation_m;
     // The sum of Euler deltas bounds the total rotation angle.
-    return gpu_geometry == options.gpu_geometry && (!gpu_geometry || mapped_shadows == maps_shadows(options.technique)) && width == w &&
-           height == h && needs_mesh_lods(options) && options.static_mesh_lod_error_pixels == error_pixels &&
-           options.mesh_page_budget_kib == budget_kib && uses_mesh_clusters(options) == clusters &&
+    return gpu_geometry == options.gpu_geometry && (!gpu_geometry || mapped_shadows == shadow_maps) && width == w && height == h &&
+           needs_mesh_lods(options) && options.static_mesh_lod_error_pixels == error_pixels && options.mesh_page_budget_kib == budget_kib &&
+           uses_mesh_clusters(options) == clusters &&
            (view_independent || std::hypot(camera.position.x - next.position.x, camera.position.y - next.position.y,
                                            camera.position.z - next.position.z) <= distance) &&
            camera.near_distance_m == next.near_distance_m && camera.far_distance_m == next.far_distance_m &&
@@ -332,7 +332,7 @@ bool exact_sources_fit(scene::RenderWorldSnapshot const& world, FrameOptions con
 
 MeshLodSelection MeshLodCache::select(scene::RenderWorldSnapshot const& world, scene::Camera const& camera, unsigned width, unsigned height,
                                       FrameOptions const& options, std::span<MeshChoice const> previous, float turn_radians,
-                                      bool interactive, bool ray_scene) {
+                                      bool interactive, MeshReaderRequest readers) {
     TAJS_PROFILE_SCOPE_CATEGORY("Renderer.SelectGeometry", diagnostics::Category::Scene);
     MeshLodSelection result;
     if (!needs_mesh_lods(options)) {
@@ -353,9 +353,9 @@ MeshLodSelection MeshLodCache::select(scene::RenderWorldSnapshot const& world, s
         choice.terrain = section.terrain_lods.get();
     }
     auto const pin_ray_sources = [&] {
-        if (ray_scene && options.gpu_geometry) {
+        if (readers.rays && options.gpu_geometry) {
             for (auto& choice : result.choices)
-                choice.source_caster |= choice.pages || (choice.mesh && choice.mesh.get() != choice.source);
+                choice.source_rays = choice.pages || (choice.mesh && choice.mesh.get() != choice.source);
         }
     };
     bool const fixed = options.path_mesh_error_m > 0;
@@ -375,8 +375,7 @@ MeshLodSelection MeshLodCache::select(scene::RenderWorldSnapshot const& world, s
     } else {
         pages_.select(world, camera, width, height, options, result, resources_, turn_radians, interactive);
     }
-    bool const fixed_casters = options.gpu_geometry && maps_shadows(options.technique) &&
-                               std::ranges::any_of(world.lights, [](auto const& light) { return light.properties.shadows; });
+    bool const fixed_casters = options.gpu_geometry && readers.shadow_maps;
     if (fixed_casters) {
         for (std::size_t i = 0; i < result.choices.size(); ++i) {
             auto& choice = result.choices[i];
@@ -454,7 +453,7 @@ MeshLodSelection MeshLodCache::select(scene::RenderWorldSnapshot const& world, s
         } else if (levels.size() > 1 && !status.paging.fully_resident && options.static_mesh_lod_error_pixels > 0) {
             proxy.transform = section.transform;
             proxy.bounds = turn_bounds(section.bounds, camera, turn_radians, turn_radians > 0 ? MeshLodWindow::translation_m : 0.F);
-            bool const   radial = interactive && ray_scene && !options.mesh_page_budget_kib;
+            bool const   radial = interactive && readers.rays && !options.mesh_page_budget_kib;
             double const scale = radial ? 1. : mesh_projected_error(proxy, camera, width, height, 1.F, turn_radians);
             auto const   projected = [&](float e) { return radial ? radial_error(section, camera, width, height, e) : scale * e; };
             bool const   known = index < previous.size() && previous[index].source == choice.source && previous[index].key == choice.key;
@@ -519,7 +518,7 @@ MeshLodSelection MeshLodCache::select(scene::RenderWorldSnapshot const& world, s
 void MeshChoice::apply_row(scene::EvaluatedStaticMeshSection& row, std::size_t index) const {
     if (!mesh)
         return;
-    if (source_caster) {
+    if (retains_source()) {
         if (!index) {
             row.shadow_only = true;
             return;

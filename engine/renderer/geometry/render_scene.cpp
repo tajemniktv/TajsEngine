@@ -99,11 +99,11 @@ std::uint32_t sidedness(SceneInstance const& instance) {
 }
 
 // Bit zero enables shadow projections. Bit one excludes camera projections.
-unsigned projection_flags(SceneInstance const& row) { return (row.casts_shadows ? 1U : 0U) | (row.shadow_only ? 2U : 0U); }
+unsigned projection_flags(GeometryReaders readers) { return (readers.caster ? 1U : 0U) | (readers.camera ? 0U : 2U); }
 
-CullingBounds placement_bounds(SceneInstance const& row, unsigned cluster_index) {
+CullingBounds placement_bounds(SceneInstance const& row, GeometryReaders readers, unsigned cluster_index) {
     if (cluster_index == ~0U)
-        return {row.bounds.min, row.bounds.max, projection_flags(row)};
+        return {row.bounds.min, row.bounds.max, projection_flags(readers)};
     auto const&       cluster = row.mesh_clusters->clusters.at(cluster_index);
     assets::MeshAsset local_box;
     local_box.min = cluster.min;
@@ -111,11 +111,11 @@ CullingBounds placement_bounds(SceneInstance const& row, unsigned cluster_index)
     auto const  transform = XMLoadFloat4x4(&row.transform);
     auto const  box = scene::mesh_bounds(local_box, transform);
     float const error = cluster.shadow_error_m > 0.F ? cluster.shadow_error_m * geometry_transform_scale(transform) : 0.F;
-    return {box.min, box.max, projection_flags(row), error};
+    return {box.min, box.max, projection_flags(readers), error};
 }
 
-void visibility_commands(std::span<SceneInstance const> sections, std::span<CullingBatch> batches, std::vector<CullingBounds>& bounds,
-                         std::vector<CullingCommand>& commands) {
+void visibility_commands(std::span<SceneInstance const> sections, std::span<GeometryRow const> membership, std::span<CullingBatch> batches,
+                         std::vector<CullingBounds>& bounds, std::vector<CullingCommand>& commands) {
     // Reserve room for one full-mesh draw per remaining batch. If a heavily
     // instanced mesh would overflow the visibility budget, cull whole instances.
     constexpr std::size_t row_limit = std::numeric_limits<UINT>::max() / sizeof(InstanceData);
@@ -161,8 +161,8 @@ void visibility_commands(std::span<SceneInstance const> sections, std::span<Cull
             // command budget cannot admit every replacement candidate.
             batch.index_count = terminal_indices(clustered.get(), batch.index_count);
             commands.push_back({static_cast<unsigned>(bounds.size()), batch.count, batch.index_count, batch.first, 0U});
-            for (auto const& row : rows) {
-                bounds.push_back(placement_bounds(row, ~0U));
+            for (unsigned i = 0; i < batch.count; ++i) {
+                bounds.push_back(placement_bounds(rows[i], membership[batch.first + i].readers, ~0U));
             }
             continue;
         }
@@ -186,8 +186,8 @@ void visibility_commands(std::span<SceneInstance const> sections, std::span<Cull
             }
             commands.back().refine_below_w = cluster.refine_below_w;
             auto const cluster_index = static_cast<unsigned>(commands.size() - 1) - batch.first_command;
-            for (auto const& row : rows)
-                bounds.push_back(placement_bounds(row, cluster_index));
+            for (unsigned i = 0; i < batch.count; ++i)
+                bounds.push_back(placement_bounds(rows[i], membership[batch.first + i].readers, cluster_index));
         }
         if (end != batch.index_count) {
             throw std::invalid_argument("Mesh clusters must cover the entire index buffer.");
@@ -195,18 +195,18 @@ void visibility_commands(std::span<SceneInstance const> sections, std::span<Cull
     }
 }
 
-std::vector<CullingBatch> caster_batches(std::span<CullingBatch const> const batches, std::span<SceneInstance const> const sections) {
+std::vector<CullingBatch> caster_batches(std::span<CullingBatch const> const batches, std::span<GeometryRow const> membership) {
     std::vector<CullingBatch> result;
     result.reserve(batches.size());
     for (auto const& batch : batches) {
         auto const end = batch.first + batch.count;
         auto       cursor = batch.first;
         while (cursor < end) {
-            while (cursor < end && !sections[cursor].casts_shadows) {
+            while (cursor < end && !membership[cursor].readers.caster) {
                 ++cursor;
             }
             auto const first = cursor;
-            while (cursor < end && sections[cursor].casts_shadows) {
+            while (cursor < end && membership[cursor].readers.caster) {
                 ++cursor;
             }
             if (cursor != first) {
@@ -1118,13 +1118,14 @@ void RenderScene::upload_meshes(std::span<SceneInstance const* const> sources, M
     }
 }
 
-bool RenderScene::prepare_ray_meshes(std::span<SceneInstance const> sections, MeshMap const& meshes, bool defer_rays,
-                                     SceneUploadStats& stats) {
+bool RenderScene::prepare_ray_meshes(std::span<SceneInstance const> sections, std::span<GeometryRow const> membership,
+                                     MeshMap const& meshes, bool defer_rays, SceneUploadStats& stats) {
     stats.ray_blas_pending = 0;
     std::unordered_set<assets::MeshAsset const*> seen;
-    for (auto const& instance : sections) {
+    for (std::size_t i = 0; i < sections.size(); ++i) {
+        auto const& instance = sections[i];
         auto const* source = instance.mesh.get();
-        if (instance.camera_only || !seen.insert(source).second)
+        if (!membership[i].readers.rays || !seen.insert(source).second)
             continue;
         auto const& mesh = meshes.at(source);
         if (source->deformation_active || source->topology != assets::MeshTopology::Triangles) {
@@ -1154,12 +1155,13 @@ bool RenderScene::prepare_ray_meshes(std::span<SceneInstance const> sections, Me
     return stats.ray_blas_pending == 0;
 }
 
-std::vector<RayInstanceInput> RenderScene::ray_placements(std::span<SceneInstance const> sections, MeshMap const& meshes,
-                                                          SceneUploadStats& stats) {
+std::vector<RayInstanceInput> RenderScene::ray_placements(std::span<SceneInstance const> sections, std::span<GeometryRow const> membership,
+                                                          MeshMap const& meshes, SceneUploadStats& stats) {
     std::vector<RayInstanceInput> placements;
     placements.reserve(sections.size());
-    for (auto const& instance : sections) {
-        if (instance.camera_only) {
+    for (std::size_t i = 0; i < sections.size(); ++i) {
+        auto const& instance = sections[i];
+        if (!membership[i].readers.rays) {
             // Reserve the material/instance slot but never insert a duplicate
             // page in the TLAS or build a BLAS for the raster hierarchy.
             placements.emplace_back();
@@ -1212,12 +1214,12 @@ static bool can_defer_atlas(std::span<SceneInstance const> sections, bool split)
 }
 
 bool RenderScene::complete_ray_builds(bool wait, SceneUploadStats& stats) {
-    if (!ray_build_pending_ || !prepare_ray_meshes(instances_, meshes_, !wait, stats)) {
+    if (!ray_build_pending_ || !prepare_ray_meshes(instances_, records_.rows(), meshes_, !wait, stats)) {
         return false;
     }
     // Read the current instance rows at delivery, never those of the frame
     // that queued the builds. Only immutable source data crosses threads.
-    auto                                      placements = ray_placements(instances_, meshes_, stats);
+    auto                                      placements = ray_placements(instances_, records_.rows(), meshes_, stats);
     std::vector<graphics::StaticBufferUpload> uploads;
     auto publication = rays_.prepare(placements, instance_data_, uploads, stats, split_ray_geometry_, effective_ray_build(),
                                      !wait && can_defer_atlas(instances_, split_ray_geometry_));
@@ -1249,12 +1251,13 @@ void RenderScene::invalidate_visibility(bool retain) {
 }
 
 namespace {
-FrustumCulling::Publication prepare_draw_ranges(FrustumCulling& culling, std::span<SceneInstance const> sections, ID3D12Resource* generated,
+FrustumCulling::Publication prepare_draw_ranges(FrustumCulling& culling, std::span<SceneInstance const> sections,
+                                                std::span<GeometryRow const> membership, ID3D12Resource* generated,
                                                 std::vector<CullingBatch>& batches, std::vector<CullingBatch>& shadow_batches,
                                                 bool animated, bool writable_bounds = false) {
     std::vector<CullingBounds>  culling_bounds;
     std::vector<CullingCommand> commands;
-    visibility_commands(sections, batches, culling_bounds, commands);
+    visibility_commands(sections, membership, batches, culling_bounds, commands);
     auto publication = culling.prepare(culling_bounds, batches, std::move(commands), sections.size(), generated, animated, writable_bounds);
     // Direct and shadow fallbacks use only terminal groups.
     // Residency may make a coarse group terminal.
@@ -1262,17 +1265,17 @@ FrustumCulling::Publication prepare_draw_ranges(FrustumCulling& culling, std::sp
     for (auto& batch : batches)
         if (batch.command_count > 1)
             batch.index_count = terminal_indices(sections[batch.first].mesh_clusters.get(), batch.index_count);
-    shadow_batches = caster_batches(batches, sections);
+    shadow_batches = caster_batches(batches, membership);
 
     return publication;
 }
 
 } // namespace
 
-FrustumCulling::Publication RenderScene::prepare_batches(std::span<SceneInstance const> sections, MeshMap const& meshes,
-                                                         ID3D12Resource* generated, std::vector<CullingBatch>& batches,
-                                                         std::vector<CullingBatch>& shadow_batches, bool animated,
-                                                         SceneUploadStats& stats) {
+FrustumCulling::Publication RenderScene::prepare_batches(std::span<SceneInstance const> sections, std::span<GeometryRow const> membership,
+                                                         MeshMap const& meshes, ID3D12Resource* generated,
+                                                         std::vector<CullingBatch>& batches, std::vector<CullingBatch>& shadow_batches,
+                                                         bool animated, SceneUploadStats& stats) {
     std::vector<std::pair<unsigned, RenderMesh const*>> deformed;
     std::size_t                                         first = 0U;
     while (first < sections.size()) {
@@ -1292,7 +1295,7 @@ FrustumCulling::Publication RenderScene::prepare_batches(std::span<SceneInstance
                            .pool = mesh->pooled && !view_layer(instance) ? mesh->vertex_view.BufferLocation : 0U});
         first = end;
     }
-    auto publication = prepare_draw_ranges(culling_, sections, generated, batches, shadow_batches, animated, !deformed.empty());
+    auto publication = prepare_draw_ranges(culling_, sections, membership, generated, batches, shadow_batches, animated, !deformed.empty());
     if (!publication.bounds || deformed.empty())
         return publication;
     // Hierarchical blocks need matching parent reductions. Keep their entire
@@ -1344,7 +1347,7 @@ std::optional<ScenePublication> RenderScene::replace_pages(std::span<MeshChoice 
         if (a == b)
             continue;
         if (!a.pages || !b.pages || a.source != b.source || a.key != b.key || a.terrain != b.terrain ||
-            a.source_caster != b.source_caster || (retained_consumers && !a.source_caster) || a.pages->size() != b.pages->size())
+            a.retains_source() != b.retains_source() || (retained_consumers && !a.retains_source()) || a.pages->size() != b.pages->size())
             return std::nullopt;
         for (std::size_t j = 0; j < a.pages->size(); ++j) {
             auto const& old = a.pages->at(j);
@@ -1499,7 +1502,7 @@ std::optional<ScenePublication> RenderScene::replace_pages(std::span<MeshChoice 
             }
             batches.push_back(batch);
         }
-        prepared = prepare_draw_ranges(culling_, instances_, nullptr, batches, shadows, animation_layout_ != nullptr);
+        prepared = prepare_draw_ranges(culling_, instances_, records_.rows(), nullptr, batches, shadows, animation_layout_ != nullptr);
         auto const buffers = culling_.retired_resources(*prepared);
         retiring.insert(retiring.end(), buffers.begin(), buffers.end());
         if (visibility_geometry_)
@@ -1827,6 +1830,12 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     }
     bool const geometry_changed = changes.geometry;
     bool const layer_flags_changed = !same_sections([](auto const& a, auto const& b) { return view_layer(a) == view_layer(b); });
+    std::optional<GeometryRecords> staged_records;
+    if (changes.membership || !same_sections([](auto const& a, auto const& b) {
+            return a.surface_key() == b.surface_key() && GeometryRecords::readers(a) == GeometryRecords::readers(b);
+        }))
+        staged_records.emplace(records_.stage(sections));
+    auto const membership = (staged_records ? *staged_records : records_).rows();
     bool const caster_flags_changed = !same_sections([](auto const& a, auto const& b) { return a.casts_shadows == b.casts_shadows; });
     // Residency and projected error policy can change without replacing vertex/index storage.
     bool const selection_changed = !same_sections(
@@ -1834,8 +1843,9 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     bool const layout_changed = roles_changed || layer_flags_changed || caster_flags_changed || bindings_changed || selection_changed;
     std::optional<FrustumCulling::BoundsPatch> bounds_patch;
     if (geometry_changed && !layout_changed && retain_meshes) {
-        bounds_patch = culling_.prepare_patch(batches_, refreshed,
-                                              [&](unsigned i, unsigned cluster) { return placement_bounds(sections[i], cluster); });
+        bounds_patch = culling_.prepare_patch(batches_, refreshed, [&](unsigned i, unsigned cluster) {
+            return placement_bounds(sections[i], membership[i].readers, cluster);
+        });
     }
     bool const                batches_changed = layout_changed || (geometry_changed && !bounds_patch);
     std::vector<CullingBatch> batches, shadow_batches;
@@ -1920,17 +1930,12 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     changes.materials = materials_changed;
     changes.lights = lights_changed;
     changes.environment = environment_changed;
-    std::optional<GeometryRecords> staged_records;
-    if (changes.membership || !same_sections([](auto const& a, auto const& b) {
-            return a.surface_key() == b.surface_key() && GeometryRecords::readers(a) == GeometryRecords::readers(b);
-        }))
-        staged_records.emplace(records_.stage(sections));
     bool const                    replace_instances = instances_.size() != sections.size() || generated != particles_;
     std::vector<RayInstanceInput> placements;
     bool const                    background = defer_rays && ray_build_.asynchronous;
-    bool                          pending = ray_queries && !prepare_ray_meshes(sections, new_meshes, background, stats);
+    bool                          pending = ray_queries && !prepare_ray_meshes(sections, membership, new_meshes, background, stats);
     if (ray_queries && !pending) {
-        placements = ray_placements(sections, new_meshes, stats);
+        placements = ray_placements(sections, membership, new_meshes, stats);
     }
 
     using InstanceUpdate = FrustumCulling::UpdateRange;
@@ -2022,8 +2027,8 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     std::optional<FrustumCulling::Publication> culling_publication;
 
     if (batches_changed) {
-        culling_publication = prepare_batches(sections, new_meshes, generated ? generated->bounds.Get() : nullptr, batches, shadow_batches,
-                                              world.animation_layout != nullptr, stats);
+        culling_publication = prepare_batches(sections, membership, new_meshes, generated ? generated->bounds.Get() : nullptr, batches,
+                                              shadow_batches, world.animation_layout != nullptr, stats);
         // Include all aliases of a page payload. A non-page alias must
         // reject replacement before removing the shared mesh resource.
         if (!next_ranges.empty()) {
@@ -2684,9 +2689,10 @@ void RenderScene::draw_batches(ID3D12GraphicsCommandList& list, std::span<Cullin
         // before the direct singleton fallback can bypass the GPU role test.
         // Pooled submissions can mix roles, and instanced rows can differ
         // in shadow participation even when the mesh is shared.
-        if (!visibility.shadow && instance.shadow_only && (!visibility.indirect || batch.submission_span == 1))
+        if (!visibility.shadow && !records_.rows()[batch.first].readers.camera && (!visibility.indirect || batch.submission_span == 1))
             continue;
-        if (visibility.shadow && visibility.indirect && batch.submission_span == 1 && batch.count == 1 && !instance.casts_shadows)
+        if (visibility.shadow && visibility.indirect && batch.submission_span == 1 && batch.count == 1 &&
+            !records_.rows()[batch.first].readers.caster)
             continue;
         if (opaque_only && view_layer(instance)) {
             continue;

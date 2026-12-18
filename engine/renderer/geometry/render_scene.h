@@ -250,12 +250,14 @@ private:
     void invalidate_visibility(bool retain);
     void publish_changes(scene::WorldChanges& changes, ShadowSystem& shadows, float near_distance, bool reset_atlas,
                          std::span<scene::Bounds const> overflow_casters);
-    FrustumCulling::Publication prepare_batches(std::span<SceneInstance const> sections, MeshMap const& meshes, ID3D12Resource* generated,
-                                                std::vector<CullingBatch>& batches, std::vector<CullingBatch>& shadows, bool animated,
-                                                SceneUploadStats& stats);
+    FrustumCulling::Publication prepare_batches(std::span<SceneInstance const> sections, std::span<GeometryRow const> membership,
+                                                MeshMap const& meshes, ID3D12Resource* generated, std::vector<CullingBatch>& batches,
+                                                std::vector<CullingBatch>& shadows, bool animated, SceneUploadStats& stats);
     void upload_meshes(std::span<SceneInstance const* const> sources, MeshMap& meshes);
-    bool prepare_ray_meshes(std::span<SceneInstance const> sections, MeshMap const& meshes, bool defer_rays, SceneUploadStats& stats);
-    std::vector<RayInstanceInput> ray_placements(std::span<SceneInstance const> sections, MeshMap const& meshes, SceneUploadStats& stats);
+    bool prepare_ray_meshes(std::span<SceneInstance const> sections, std::span<GeometryRow const> membership, MeshMap const& meshes,
+                            bool defer_rays, SceneUploadStats& stats);
+    std::vector<RayInstanceInput> ray_placements(std::span<SceneInstance const> sections, std::span<GeometryRow const> membership,
+                                                 MeshMap const& meshes, SceneUploadStats& stats);
     Microsoft::WRL::ComPtr<ID3D12Resource>                                                 instance_buffer_;
     NonTriangleTopologies                                                                  nontriangles_;
     scene::WorldChangeHistory                                                              changes_;

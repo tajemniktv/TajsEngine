@@ -24,6 +24,12 @@ struct MeshLodStatus {
     double         maximum_error_m = 0;
 };
 
+// Derived from the frame planner. Ray publication may span several captures.
+struct MeshReaderRequest {
+    bool rays = false;
+    bool shadow_maps = false;
+};
+
 struct MeshChoice {
     assets::MeshAsset const* source = nullptr;
     // Every section has a logical owner, even when it needs no replacement.
@@ -35,9 +41,12 @@ struct MeshChoice {
     std::shared_ptr<MeshPageSet const>           pages{};
     std::shared_ptr<std::vector<unsigned> const> source_triangles{};
 
+    // A single retained source may satisfy either request or both.
     bool source_caster = false;
+    bool source_rays = false;
+    [[nodiscard]] bool retains_source() const { return source_caster || source_rays; }
 
-    [[nodiscard]] std::size_t row_count() const { return (pages ? pages->size() : 1U) + source_caster; }
+    [[nodiscard]] std::size_t row_count() const { return (pages ? pages->size() : 1U) + retains_source(); }
     void apply_row(scene::EvaluatedStaticMeshSection& row, std::size_t index) const;
     bool operator==(MeshChoice const&) const = default;
 };
@@ -90,7 +99,7 @@ struct MeshLodWindow {
     bool                   view_independent = false;
     float                  path_mesh_error_m = 0;
 
-    bool covers(scene::Camera const& next, unsigned w, unsigned h, FrameOptions const& options) const;
+    bool covers(scene::Camera const& next, unsigned w, unsigned h, FrameOptions const& options, bool shadow_maps = false) const;
 };
 
 class MeshLodCache {
@@ -99,7 +108,7 @@ public:
     explicit MeshLodCache(RenderResources* resources) : resources_(resources) {}
     MeshLodSelection select(scene::RenderWorldSnapshot const& world, scene::Camera const& camera, unsigned width, unsigned height,
                             FrameOptions const& options, std::span<MeshChoice const> previous = {}, float turn_radians = 0.F,
-                            bool interactive = false, bool ray_scene = false);
+                            bool interactive = false, MeshReaderRequest readers = {});
     bool cooks_ready() const { return pages_.cooks_ready(); }
     void retire_unused() {
         if (resources_)

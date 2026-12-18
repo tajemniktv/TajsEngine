@@ -113,7 +113,8 @@ TEST(RendererMeshLod, WholeMeshFallbackKeepsOneCasterAcrossLodChanges) {
     renderer::MeshLodCache cache;
     auto                   publish = [&](float error) {
         frame.static_mesh_lod_error_pixels = error;
-        auto selection = cache.select(world, world.camera, 640, 480, frame);
+        auto selection =
+            cache.select(world, world.camera, 640, 480, frame, {}, 0.F, false, {.shadow_maps = renderer::maps_shadows(frame.technique)});
         auto view = world;
         renderer::apply_mesh_lods(view, selection.choices);
         return view;
@@ -130,6 +131,31 @@ TEST(RendererMeshLod, WholeMeshFallbackKeepsOneCasterAcrossLodChanges) {
         EXPECT_NE(camera.surface_key(), caster.surface_key());
     }
     EXPECT_LT(near_view.sections.back().static_mesh_lod, far_view.sections.back().static_mesh_lod);
+    for (bool maps : {false, true}) {
+        for (bool rays : {false, true}) {
+            for (bool casts : {false, true}) {
+                SCOPED_TRACE(std::format("maps={} rays={} casts={}", maps, rays, casts));
+                frame.technique = maps ? renderer::Technique::Hard : renderer::Technique::Off;
+                section.casts_shadows = casts;
+                auto selection = cache.select(world, world.camera, 640, 480, frame, {}, 0.F, false, {.rays = rays, .shadow_maps = maps});
+                auto const& choice = selection.choices.at(0);
+                ASSERT_NE(choice.mesh.get(), section.mesh.get());
+                EXPECT_EQ(choice.source_caster, maps && casts);
+                EXPECT_EQ(choice.source_rays, rays);
+                EXPECT_EQ(choice.row_count(), 1U + unsigned(rays || (maps && casts)));
+                auto view = world;
+                renderer::apply_mesh_lods(view, selection.choices);
+                auto const records = renderer::GeometryRecords{}.stage(view.sections);
+                EXPECT_TRUE(records.rows().back().readers.camera);
+                if (rays) {
+                    EXPECT_EQ(view.sections.front().mesh, section.mesh);
+                    EXPECT_TRUE(records.rows().front().readers.rays);
+                    EXPECT_FALSE(records.rows().back().readers.rays);
+                    EXPECT_EQ(records.rows().front().readers.caster, casts);
+                }
+            }
+        }
+    }
     frame.technique = renderer::Technique::Off;
     EXPECT_EQ(publish(100.F).sections.size(), 1U);
     frame.technique = renderer::Technique::Hard;
@@ -363,12 +389,12 @@ TEST(RendererMeshLod, TurnWindowBoundsErrorAndRejectsChangedInputs) {
     auto cpu_options = options;
     cpu_options.gpu_geometry = false;
     ASSERT_TRUE(window.covers(moved, 640, 480, cpu_options));
-    ASSERT_TRUE(gpu.covers(moved, 640, 480, options));
+    ASSERT_TRUE(gpu.covers(moved, 640, 480, options, gpu.mapped_shadows));
     padded.bounds = renderer::turn_bounds(row.bounds, eye, gpu.turn_radians, gpu.translation_m);
     EXPECT_GE(renderer::mesh_projected_error(padded, eye, 640, 480, 1.F, gpu.turn_radians),
               renderer::mesh_projected_error(row, moved, 640, 480, 1.F));
     moved.position.y += .08F;
-    EXPECT_FALSE(gpu.covers(moved, 640, 480, options));
+    EXPECT_FALSE(gpu.covers(moved, 640, 480, options, gpu.mapped_shadows));
     options.gpu_geometry = false;
     options.output = renderer::Output::PathReference;
     EXPECT_FALSE(window.covers(eye, 640, 480, options));
@@ -1000,7 +1026,7 @@ TEST(RendererMeshLod, SubPageSourcesStayExactAcrossPrimaryMethods) {
     frame.mesh_page_budget_kib = 1024;
     for (bool rays : {false, true}) {
         frame.primary_visibility = rays ? scene::PrimaryVisibility::SoftwareRay : scene::PrimaryVisibility::Raster;
-        auto const selection = cache.select(world, world.camera, 854, 480, frame, {}, 0.F, false, rays);
+        auto const selection = cache.select(world, world.camera, 854, 480, frame, {}, 0.F, false, {.rays = rays});
         ASSERT_EQ(selection.choices.size(), 1U);
         EXPECT_EQ(selection.choices.front().mesh, row.mesh);
         EXPECT_EQ(selection.status.coarsened_sections, 0U);
@@ -1256,13 +1282,13 @@ TEST(RendererMeshLod, FixedPathCutIsIndependentOfProjectionAndCamera) {
     auto frame = renderer::resolve_work_limits(authored);
     ASSERT_EQ(frame.mesh_page_budget_kib, 0U);
     EXPECT_EQ(frame.static_mesh_lod_error_pixels, 0.F);
-    auto a = cache.select(world, world.camera, 640, 480, frame, {}, 0.F, true, true);
+    auto a = cache.select(world, world.camera, 640, 480, frame, {}, 0.F, true, {.rays = true});
     ASSERT_GT(a.choices.at(0).level, 0U);
     EXPECT_LE(a.status.maximum_error_m, frame.path_mesh_error_m);
     world.camera.position = {500, 300, -40};
     world.camera.yaw = 2.F;
     world.camera.vertical_fov_degrees = 35;
-    auto b = cache.select(world, world.camera, 1920, 1080, frame, a.choices, 0.F, true, true);
+    auto b = cache.select(world, world.camera, 1920, 1080, frame, a.choices, 0.F, true, {.rays = true});
     EXPECT_EQ(a.choices, b.choices);
     authored.output = renderer::Output::PathReference;
     auto exact = renderer::resolve_work_limits(authored);
@@ -1290,7 +1316,7 @@ TEST(RendererMeshLod, OrthographicNearPlaneKeepsSourceDetail) {
     renderer::FrameOptions frame;
     frame.static_mesh_lod_error_pixels = 64.F;
     auto select = [&](bool rays) {
-        return cache.select(world, camera, 640, 480, frame, {}, rays ? renderer::MeshLodWindow::turn_radians : 0.F, rays, rays);
+        return cache.select(world, camera, 640, 480, frame, {}, rays ? renderer::MeshLodWindow::turn_radians : 0.F, rays, {.rays = rays});
     };
     camera.position.z = -100.F;
     EXPECT_GT(select(false).choices.at(0).level, 0U);
@@ -1316,7 +1342,9 @@ TEST(RendererMeshLod, InteractiveRayDetailIsRotationInvariant) {
     renderer::FrameOptions frame;
     frame.static_mesh_lod_error_pixels = 8.F;
     world.camera.position = {0, 0, -200};
-    auto select = [&] { return cache.select(world, world.camera, 640, 480, frame, {}, renderer::MeshLodWindow::turn_radians, true, true); };
+    auto select = [&] {
+        return cache.select(world, world.camera, 640, 480, frame, {}, renderer::MeshLodWindow::turn_radians, true, {.rays = true});
+    };
     auto distant = select();
     ASSERT_GT(distant.choices.at(0).level, 0U);
     world.camera.yaw = 3.14F;
@@ -1545,6 +1573,75 @@ TEST(RendererMeshLodGpu, CrossPageCarrierReplacementPeak) {
     device.wait_idle();
     EXPECT_EQ(memory().pending_retirement_bytes, 0U);
     EXPECT_EQ(memory().allocated_bytes, committed);
+}
+
+TEST(RendererMeshLodGpu, FinalReaderReleasesSourceBehindQueuedFrame) {
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    auto             world = scene::geometry_fixture("geo-relief");
+    auto const&      source = *world.sections.front().mesh;
+    world.sections.front().casts_shadows = true;
+    auto& light = world.lights.emplace_back();
+    light.entity = 40;
+    light.kind = scene::LightKind::Point;
+    light.position = {0, 0, -4};
+    light.properties.range = 16;
+    light.properties.intensity = 120;
+    light.properties.shadows = true;
+    for (bool maps_last : {true, false}) {
+        SCOPED_TRACE(maps_last);
+        auto     resources = std::make_shared<RenderResources>(device);
+        Renderer view(device, test::shader_assets(), resources);
+        view.resize(128, 80);
+        FrameOptions frame;
+        frame.technique = Technique::Hard;
+        frame.paged_local_shadows = true;
+        frame.ambient_occlusion = false;
+        frame.diffuse_indirect = scene::DiffuseIndirect::Probes;
+        frame.gpu_geometry = frame.mesh_cluster_culling = frame.gpu_frustum_culling = true;
+        frame.static_mesh_lod_error_pixels = .001F;
+        frame.mesh_page_budget_kib = 32768;
+        auto publish = [&] { view.set_capture_world(world, {&frame, 1}); };
+        publish();
+        view.draw(world.camera, frame);
+        ASSERT_TRUE(view.frame_plan().effective.gpu_geometry);
+        ASSERT_TRUE(view.frame_plan().pass(Stage::LocalShadows).required);
+        ASSERT_TRUE(view.frame_plan().pass(Stage::Probes).required);
+        std::weak_ptr<RenderMesh> retained = resources->find_mesh(source);
+        ASSERT_FALSE(retained.expired());
+        if (maps_last)
+            frame.diffuse_indirect = scene::DiffuseIndirect::Off;
+        else
+            frame.technique = Technique::Off;
+        publish();
+        view.draw(world.camera, frame);
+        ASSERT_EQ(view.frame_plan().pass(Stage::LocalShadows).required, maps_last);
+        ASSERT_EQ(view.frame_plan().pass(Stage::Probes).required, !maps_last);
+        ASSERT_FALSE(retained.expired());
+        auto memory = [&] { return device.gpu_memory_snapshot().subsystem(graphics::MemorySubsystem::Geometry); };
+        device.wait_idle();
+        auto const baseline = memory();
+        test::run_with_gpu_held(device, [&] {
+            view.draw(world.camera, frame, FrameExecution::Queued);
+            auto const queued = device.last_submission();
+            frame.technique = Technique::Off;
+            frame.diffuse_indirect = scene::DiffuseIndirect::Off;
+            publish();
+            EXPECT_FALSE(device.submission_complete(queued));
+            EXPECT_TRUE(retained.expired());
+            EXPECT_GT(memory().pending_retirement_bytes, baseline.pending_retirement_bytes);
+        });
+        device.wait_idle();
+        EXPECT_EQ(memory().pending_retirement_bytes, baseline.pending_retirement_bytes);
+        EXPECT_LT(memory().allocated_bytes, baseline.allocated_bytes);
+        std::cout << "last_reader=" << (maps_last ? "maps" : "rays") << " geometry_before=" << baseline.allocated_bytes
+                  << " geometry_after=" << memory().allocated_bytes << " retiring_after=" << memory().pending_retirement_bytes << '\n';
+        view.draw(world.camera, frame);
+        EXPECT_FALSE(view.frame_plan().pass(Stage::LocalShadows).required);
+        EXPECT_FALSE(view.frame_plan().pass(Stage::Probes).required);
+        EXPECT_FALSE(resources->find_mesh(source));
+        EXPECT_GT(view.mesh_lods().paging.resident, 0U);
+    }
 }
 
 TEST(RendererMeshLodGpu, IndexedPagesRetireBehindTheQueuedFrame) {

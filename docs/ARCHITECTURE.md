@@ -1118,6 +1118,13 @@ owner, primitive and source page) and its source mesh, including sections
 that draw unchanged. Publication validates the entire selection before
 expanding any section. Terrain owns its selected level within the source
 chunk. Physical page and caster rows never replace that source identity.
+Within a renderer publication history, [geometry records](../engine/renderer/geometry/geometry_records.h)
+assign a placement handle to the entity and foliage owner, then a section
+handle to each primitive of that placement. Regrouping and page replacement
+preserve the handles. Removing and reinserting a section allocates a fresh
+handle. Compare logical keys across views because numeric handles are local.
+The row table describes eligibility for camera, caster and ray work. The
+frame plan determines which readers actually run or use cached products.
 The renderer retains an ordered list of physical slots per source, including
 the pinned caster and every camera page. A compatible animation layout
 reuses this permutation and refreshes the mapped dynamic slots. Changes to
@@ -1172,11 +1179,24 @@ It requires paging, cluster and frustum culling and a compatible raster view.
 Secondary ray consumers use the original source placement when the camera
 selects a reduced mesh or a page hierarchy. Camera rows have no BLAS or
 emissive sampling weight. A source may serve both rays and shadow maps.
+The frame planner supplies map demand independently of the ray publication
+request. A capture batch reserves rays across its requested outputs and
+selects map inputs per output. A change to active map demand invalidates
+camera selection reuse even when the authored shadow method is unchanged.
+After the final source reader leaves, camera pages may remain resident.
+The renderer retires dropped source buffers behind submitted commands.
+Ray acceleration storage has its own cache lifetime.
 One-to-one camera page replacements and threshold edits preserve live ray
 placements and emitter slots when the source stays pinned. Changes to row
 count or consumer roles require a new publication.
 Source residency costs memory even when all camera pages are rejected,
 and instance row changes can still update the TLAS.
+Independent cuts can cause false self-shadowing when a coarse receiver
+lies inside its exact caster. Matching logical identity alone does not
+guarantee agreement at the surface. The opt-in geometry trace records
+published streams, pose, per-command submissions and visibility winners.
+The directional receiver diagnostic exposes the primary hard tap, including
+world bias, projected depth, plane correction result and stored depth.
 Geometry owns residency and the mapping from a
 durable source and placement to physical streams. Consumers own their
 projection, error tolerance and validity requirements. Camera rejection

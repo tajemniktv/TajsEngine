@@ -2486,6 +2486,42 @@ TEST(RendererGeometryComparisonGpu, ReliefReaderOrder) {
     }
 }
 
+TEST(RendererGeometryComparisonGpu, ReliefCaptureReadersFollowPlannedPasses) {
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    auto const       world = relief_readers();
+    auto             geometry = geometry_fixture_options(Output::VisibilityRow);
+    geometry.gpu_geometry = geometry.mesh_cluster_culling = geometry.gpu_frustum_culling = true;
+    geometry.static_mesh_lod_error_pixels = .001F;
+    geometry.mesh_page_budget_kib = 1;
+    // Both requests name the same map method. Only the lighting output
+    // requires a shadow projection, including after a selection cache hit.
+    geometry.technique = Technique::Hard;
+    auto lighting = geometry;
+    lighting.direct_diffuse = true;
+    lighting.output = Output::Lighting;
+    lighting.paged_local_shadows = true;
+    for (bool reverse : {false, true}) {
+        Renderer view(device, test::shader_assets());
+        view.resize(128, 80);
+        std::array requests{geometry, lighting};
+        if (reverse)
+            std::ranges::reverse(requests);
+        view.set_capture_world(world, requests);
+        for (auto const& frame : requests) {
+            view.draw(world.camera, frame);
+            ASSERT_TRUE(view.frame_plan().effective.gpu_geometry);
+            bool const maps = frame.output == Output::Lighting;
+            ASSERT_EQ(view.frame_plan().pass(Stage::LocalShadows).required, maps);
+            auto const trace = view.capture_geometry_trace();
+            EXPECT_EQ(
+                std::ranges::count_if(
+                    trace.rows, [](auto const& row) { return !row.logical.readers.camera && row.logical.readers.caster && !row.key.page; }),
+                maps ? 2 : 0);
+        }
+    }
+}
+
 TEST(RendererGeometryComparisonGpu, ReliefCameraChangesPreserveFixedReaders) {
     using namespace renderer;
     graphics::Device device(test::validation());
@@ -2622,6 +2658,114 @@ TEST(RendererGeometryComparisonGpu, ReliefCameraChangesPreserveFixedReaders) {
         EXPECT_EQ(hit.source_triangle, triangle);
     }
     device.wait_idle();
+}
+
+TEST(RendererGeometryComparisonGpu, ReliefCasterEditDependencies) {
+    using namespace renderer;
+    using namespace DirectX;
+    graphics::Device device(test::validation());
+    for (bool directional : {false, true}) {
+        SCOPED_TRACE(directional);
+        Renderer view(device, test::shader_assets());
+        view.resize(128, 80);
+        auto world = relief_readers();
+        world.camera.far_distance_m = 20;
+        // The line from the center to the light crosses z=-1 at (2/3,1/3).
+        // Keep the receiver's cut independent of the only blocker.
+        for (auto& receiver : world.sections)
+            receiver.casts_shadows = false;
+        auto& light = world.lights.front();
+        if (directional) {
+            light.kind = scene::LightKind::Directional;
+            XMStoreFloat3(&light.properties.direction, XMVector3Normalize(XMLoadFloat3(&light.position)));
+        }
+        auto& blocker = world.sections.emplace_back(test::section(3, assets::PrimitiveKind::Plane));
+        XMStoreFloat4x4(&blocker.transform, XMMatrixScaling(.5F, 1, .5F) * XMMatrixRotationX(-XM_PIDIV2));
+        blocker.material.double_sided = true;
+        blocker.material.alpha_cutoff = .5F;
+        blocker.material.opacity = 1;
+        world.bounds.min.z = -1.1F;
+        FrameOptions frame;
+        frame.technique = Technique::Hard;
+        frame.paged_local_shadows = !directional;
+        frame.ambient_occlusion = false;
+        frame.diffuse_indirect = scene::DiffuseIndirect::Probes;
+        frame.gpu_geometry = frame.mesh_cluster_culling = frame.gpu_frustum_culling = true;
+        frame.static_mesh_lod_error_pixels = .001F;
+        frame.mesh_page_budget_kib = 32768;
+        frame.shadow_receiver = ShadowReceiverRequest{64, 40, directional ? 0U : 1U};
+        auto const       stage = directional ? Stage::Shadow : Stage::LocalShadows;
+        GeometryTraceRow previous{};
+        enum class Edit { Initial, Repeat, Move, Coverage, Color, WithinCoverage, BeyondCoverage };
+        auto draw = [&](Edit edit, bool blocked) {
+            SCOPED_TRACE(static_cast<int>(edit));
+            auto const revision = view.world_revision();
+            if (edit != Edit::WithinCoverage && edit != Edit::BeyondCoverage && edit != Edit::Repeat) {
+                blocker.bounds = test::bounds(blocker);
+                view.set_capture_world(world, {&frame, 1});
+            }
+            view.draw(world.camera, frame);
+            auto const& plan = view.frame_plan();
+            ASSERT_TRUE(plan.available() && plan.effective.gpu_geometry);
+            ASSERT_TRUE(plan.pass(stage).required);
+            bool const changed = edit == Edit::Move || edit == Edit::Coverage;
+            bool const redraw = changed || edit == Edit::Initial || (directional && edit == Edit::BeyondCoverage);
+            EXPECT_EQ(plan.executes(stage), redraw);
+            if (!directional)
+                EXPECT_EQ(view.local_shadow_pages().updated_pages != 0, redraw);
+            if (edit != Edit::Initial) {
+                auto const invalidation = view.world_changes().since(revision, scene::ChangeConsumer::ShadowCasters);
+                EXPECT_FALSE(invalidation.full);
+                EXPECT_EQ(invalidation.count != 0, changed);
+                auto const completed = view.latest_completed_frame();
+                ASSERT_TRUE(completed);
+                EXPECT_EQ(completed->geometry_updates.repacks, 0U);
+                EXPECT_EQ(completed->geometry_updates.upload_bytes, 0U);
+            }
+            auto const trace = view.capture_geometry_trace();
+            auto const it = std::ranges::find_if(trace.rows, [](auto const& row) { return row.key.entity == 3 && !row.key.page; });
+            ASSERT_NE(it, trace.rows.end());
+            if (edit != Edit::Initial) {
+                EXPECT_EQ(it->logical.placement, previous.logical.placement);
+                EXPECT_EQ(it->logical.section, previous.logical.section);
+                EXPECT_EQ(it->source_hash, previous.source_hash);
+                EXPECT_EQ(it->transform_hash != previous.transform_hash, edit == Edit::Move);
+                EXPECT_EQ(it->material_hash != previous.material_hash, edit == Edit::Coverage || edit == Edit::Color);
+            }
+            previous = *it;
+            auto const hit = view.trace_shadow_segment({0, 0, -.1F}, light.position);
+            bool const fixed_ray_blocked = blocker.transform._41 < 1.F && blocker.material.opacity >= blocker.material.alpha_cutoff;
+            EXPECT_EQ(hit.status, fixed_ray_blocked ? ShadowSegmentStatus::Blocked : ShadowSegmentStatus::Clear);
+            if (fixed_ray_blocked)
+                EXPECT_EQ(hit.entity, 3U);
+            auto const sample = view.shadow_receiver(*frame.shadow_receiver);
+            ASSERT_TRUE(sample && sample->receiver);
+            EXPECT_EQ(sample->receiver->entity, 1U);
+            EXPECT_EQ(sample->source, ReceiverSource::Map);
+            EXPECT_EQ(sample->sample.visibility, blocked ? 0.F : 1.F);
+        };
+        test::set_translation(blocker, {1.5F, 1.F / 3, -1});
+        ASSERT_NO_FATAL_FAILURE(draw(Edit::Initial, false));
+        ASSERT_NO_FATAL_FAILURE(draw(Edit::Repeat, false));
+        test::set_translation(blocker, {2.F / 3, 1.F / 3, -1});
+        ASSERT_NO_FATAL_FAILURE(draw(Edit::Move, true));
+        blocker.material.opacity = .25F;
+        ASSERT_NO_FATAL_FAILURE(draw(Edit::Coverage, false));
+        blocker.material.opacity = 1;
+        ASSERT_NO_FATAL_FAILURE(draw(Edit::Coverage, true));
+        blocker.material.base_color = {.8F, .1F, .05F};
+        ASSERT_NO_FATAL_FAILURE(draw(Edit::Color, true));
+        world.camera.position.x = .15F;
+        // A short translation stays inside cached cascade coverage.
+        ASSERT_NO_FATAL_FAILURE(draw(Edit::WithinCoverage, true));
+        ASSERT_NO_FATAL_FAILURE(draw(Edit::Repeat, true));
+        // The camera leaves that coverage and sees past the blocker. The
+        // fixed world-space query still hits it and local projections stay put.
+        world.camera.position.x = 3.F;
+        ASSERT_NO_FATAL_FAILURE(draw(Edit::BeyondCoverage, false));
+        ASSERT_NO_FATAL_FAILURE(draw(Edit::Repeat, false));
+        device.wait_idle();
+    }
 }
 
 TEST(RendererGeometryComparisonGpu, SphereShadowCutIsolation) {

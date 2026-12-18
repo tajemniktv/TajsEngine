@@ -800,7 +800,9 @@ std::vector<std::shared_ptr<CompletedRenderFrame const>> Renderer::diagnostics_h
 SceneUploadStats Renderer::set_world(scene::RenderWorldSnapshot world, bool const ray_queries) {
     // Low-level world updates carry no new view request. Keep the last
     // requested LOD until prepare can select pages for the next camera.
-    return stage_world(std::move(world), last_plan_.requested, {.ray_scene = ray_queries}, false);
+    auto publication = last_plan_.requested.gpu_geometry ? world_requirements(world, last_plan_.requested) : FramePublication{};
+    publication.ray_scene = ray_queries;
+    return stage_world(std::move(world), last_plan_.requested, publication, false);
 }
 
 FramePublication world_requirements(scene::RenderWorldSnapshot const& world, FrameOptions const& frame) {
@@ -814,9 +816,11 @@ SceneUploadStats Renderer::set_capture_world(scene::RenderWorldSnapshot world, s
     if (frames.empty()) {
         throw std::invalid_argument("Capture publication requires at least one frame.");
     }
-    bool const rays =
-        allow_rays && std::ranges::any_of(frames, [&](auto const& frame) { return world_requirements(world, frame).ray_scene; });
-    return stage_world(std::move(world), frames.front(), {.ray_scene = rays}, false);
+    auto publication = world_requirements(world, frames.front());
+    publication.ray_scene = allow_rays && (publication.ray_scene || std::ranges::any_of(frames.subspan(1), [&](auto const& frame) {
+                                               return world_requirements(world, frame).ray_scene;
+                                           }));
+    return stage_world(std::move(world), frames.front(), publication, false);
 }
 
 InteractiveWorld PosePublisher::capture(scene::RenderWorldSnapshot const& world) {
@@ -889,7 +893,7 @@ bool pose_independent(MeshLodStatus const& status) {
 }
 
 MeshLodWindow selection_window(Camera const& camera, unsigned width, unsigned height, FrameOptions const& detail,
-                               MeshLodSelection const& selection) {
+                               MeshLodSelection const& selection, bool shadow_maps) {
     return {camera,
             width,
             height,
@@ -897,7 +901,7 @@ MeshLodWindow selection_window(Camera const& camera, unsigned width, unsigned he
             detail.mesh_page_budget_kib,
             uses_mesh_clusters(detail),
             detail.gpu_geometry,
-            maps_shadows(detail.technique),
+            shadow_maps,
             pose_independent(selection.status),
             detail.path_mesh_error_m};
 }
@@ -906,14 +910,16 @@ MeshLodWindow selection_window(Camera const& camera, unsigned width, unsigned he
 SceneUploadStats Renderer::stage_world(scene::RenderWorldSnapshot world, FrameOptions const& request, FramePublication publication,
                                        bool interactive, scene::RenderWorldSnapshot const* base) {
     TAJS_PROFILE_SCOPE_CATEGORY("Renderer.SetWorld", diagnostics::Category::Scene);
+    // Capture batches and explicit low-level updates need their ray inputs
+    // ready even when the interactive request allows background preparation.
+    if (!interactive)
+        publication.defer_rays = false;
     auto options = resolve_work_limits(request);
     options.gpu_geometry &= publication.permits_camera_cut();
-    auto const& layout = mesh_selection_.layout;
-    auto const  shadow_sources = [](auto const& snapshot) {
-        return std::ranges::any_of(snapshot.lights, [](auto const& light) { return light.properties.shadows; });
-    };
-    auto const source_count = base ? base->sections.size() : world.sections.size();
-    auto const pose_rows =
+    auto const&             layout = mesh_selection_.layout;
+    MeshReaderRequest const readers{publication.ray_scene, publication.directional_casters || publication.local_casters};
+    auto const              source_count = base ? base->sections.size() : world.sections.size();
+    auto const              pose_rows =
         world.animation_layout ? std::span<std::size_t const>(world.animation_layout->dynamic_sections) : std::span<std::size_t const>{};
     auto const source_index = [&](std::size_t n) { return base ? n : pose_rows[n]; };
     // A pose cannot change static rows within an AnimationLayout. Reuse an
@@ -922,10 +928,11 @@ SceneUploadStats Renderer::stage_world(scene::RenderWorldSnapshot world, FrameOp
         interactive && interactive_world_ && options.gpu_geometry && !options.path_mesh_error_m && world.animation_layout && lod_source_ &&
         world.animation_layout == lod_source_->animation_layout && layout && layout->grouped && !terrain_layout_.size() &&
         !world.particle_batch && !world.cell_source && source_count == mesh_selection_.choices.size() && mesh_window_ &&
-        mesh_window_->view_independent && mesh_window_->covers(world.camera, targets_.display_width_, targets_.display_height_, options) &&
+        mesh_window_->view_independent &&
+        mesh_window_->covers(world.camera, targets_.display_width_, targets_.display_height_, options, readers.shadow_maps) &&
         publication.ray_scene == lod_ray_queries_ && !mesh_transfers_pending_ && !mesh_selection_.retry_admission &&
         !mesh_selection_.status.paging.pending_sources && mesh_selection_.watch.empty() && !mesh_cache_.cooks_ready() &&
-        (!maps_shadows(options.technique) || shadow_sources(world) == shadow_sources(*lod_source_)) &&
+
         std::ranges::all_of(std::views::iota(std::size_t{}, pose_rows.size()), [&](auto n) {
             auto const  i = pose_rows[n];
             auto const& old = lod_source_->sections.at(i);
@@ -941,7 +948,7 @@ SceneUploadStats Renderer::stage_world(scene::RenderWorldSnapshot world, FrameOp
                 layout->rows(i).size() != choice.row_count())
                 return false;
             if (!candidate)
-                return !choice.mesh && !choice.pages && !choice.source_caster;
+                return !choice.mesh && !choice.pages && !choice.retains_source();
             // Page error thresholds are shared at the maximum placement
             // scale. A change can affect every instance of the source.
             return row.casts_shadows == old.casts_shadows && (row.material.alpha_cutoff > 0.F) == (old.material.alpha_cutoff > 0.F) &&
@@ -997,7 +1004,7 @@ SceneUploadStats Renderer::stage_world(scene::RenderWorldSnapshot world, FrameOp
     TerrainLodSelection                       selection;
     auto                                      meshes =
         mesh_cache_.select(world, world.camera, targets_.display_width_, targets_.display_height_, options, mesh_selection_.choices,
-                           (interactive || options.gpu_geometry) ? MeshLodWindow::turn_radians : 0.F, interactive, publication.ray_scene);
+                           (interactive || options.gpu_geometry) ? MeshLodWindow::turn_radians : 0.F, interactive, readers);
     TerrainLodLayout terrain_layout(world);
     if (!meshes.choices.empty() || terrain_layout.size()) {
         patch_source = world.animation_layout && lod_source_ && lod_source_->animation_layout == world.animation_layout &&
@@ -1051,7 +1058,8 @@ SceneUploadStats Renderer::stage_world(scene::RenderWorldSnapshot world, FrameOp
     // still checks camera coverage, terrain changes, admission and completed cooks.
     if (patch_source && interactive && mesh_selection_.watch.empty() && needs_mesh_lods(options) &&
         pose_independent(mesh_selection_.status)) {
-        mesh_window_ = selection_window(lod_source_->camera, targets_.display_width_, targets_.display_height_, options, mesh_selection_);
+        mesh_window_ = selection_window(lod_source_->camera, targets_.display_width_, targets_.display_height_, options, mesh_selection_,
+                                        readers.shadow_maps);
     }
     mesh_transfers_pending_ = !mesh_selection_.uploads.empty();
     lod_ray_queries_ = publication.ray_scene;
@@ -1109,8 +1117,9 @@ void Renderer::prepare(Camera const& camera, FrameOptions const& requested) {
     auto const publication =
         frame_publication(requested, scene_.has_back_transmission(), shadows_.has_shadow_casting_sun() || scene_.has_local_shadow_lights());
     if (scene_.has_gpu_particles() && publication.ray_scene) {
-        static_cast<void>(stage_world(scene_.snapshot_for_lods(camera), requested, {.ray_scene = true}, false));
+        static_cast<void>(stage_world(scene_.snapshot_for_lods(camera), requested, publication, false));
     }
+    MeshReaderRequest const readers{lod_ray_queries_, publication.directional_casters || publication.local_casters};
     detail.gpu_geometry &= publication.permits_camera_cut();
     auto const mip_budget = interactive_world_ && !lod_ray_queries_ ? publication.mip_upload_kib : 0U;
     if (!lod_source_ && needs_mesh_lods(detail) && scene_.has_instances()) {
@@ -1119,7 +1128,8 @@ void Renderer::prepare(Camera const& camera, FrameOptions const& requested) {
         terrain_levels_.resize(terrain_layout_.size());
     }
     bool const refresh = mesh_selection_.feedback && mesh_selection_.feedback->visible.load();
-    if (mesh_window_ && (refresh || !mesh_window_->covers(camera, targets_.display_width_, targets_.display_height_, detail))) {
+    if (mesh_window_ &&
+        (refresh || !mesh_window_->covers(camera, targets_.display_width_, targets_.display_height_, detail, readers.shadow_maps))) {
         mesh_window_.reset();
     }
     if (lod_source_ && mesh_window_ && !mesh_transfers_pending_) {
@@ -1148,7 +1158,7 @@ void Renderer::prepare(Camera const& camera, FrameOptions const& requested) {
         auto const& selection_camera = mesh_window_ ? mesh_window_->camera : camera;
         auto        meshes = mesh_cache_.select(
             *lod_source_, selection_camera, targets_.display_width_, targets_.display_height_, detail, mesh_selection_.choices,
-            (interactive_world_ || detail.gpu_geometry) ? MeshLodWindow::turn_radians : 0.F, interactive_world_, lod_ray_queries_);
+            (interactive_world_ || detail.gpu_geometry) ? MeshLodWindow::turn_radians : 0.F, interactive_world_, readers);
         auto const selection_end = diagnostics::now();
         auto&      timings = meshes.status.paging.preparation;
         timings.select_ms = diagnostics::milliseconds(selection_begin, selection_end);
@@ -1199,7 +1209,8 @@ void Renderer::prepare(Camera const& camera, FrameOptions const& requested) {
         mesh_cache_.retire_unused();
         // Terrain still evaluates its own screen error every frame.
         if ((interactive_world_ || detail.gpu_geometry) && !mesh_window_ && needs_mesh_lods(detail)) {
-            mesh_window_ = selection_window(camera, targets_.display_width_, targets_.display_height_, detail, mesh_selection_);
+            mesh_window_ =
+                selection_window(camera, targets_.display_width_, targets_.display_height_, detail, mesh_selection_, readers.shadow_maps);
         } else if (mesh_window_) {
             mesh_window_->view_independent = pose_independent(mesh_selection_.status);
         }
