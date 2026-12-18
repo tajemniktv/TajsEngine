@@ -330,20 +330,29 @@ RayGeometryBinding RenderResources::ray_geometry(std::span<RayInstanceInput cons
     // GPU builds use the packed triangle order for stable primitive identities.
     // Upload only the triangle payload in this case, retaining the CPU tree for queries.
     bool const gpu = gpu_requested && gpu_bvh_supported(*atlas);
-    bool const refit = range_updates && !packed.changed && gpu && previous && previous->gpu_built && previous->kind == kind &&
+    bool const refit = range_updates && packed.changed.empty() && gpu && previous && previous->gpu_built && previous->kind == kind &&
                        previous->traversal == settings.traversal &&
                        (compressed ? previous->compressed && previous->compressed->partitions == packed.compressed
                                    : gpu_bvh_can_refit(*previous->atlas, *atlas));
-    if (packed.changed) {
+    std::vector<graphics::StaticBufferEdit> positions_edits, attributes_edits;
+    if (!packed.changed.empty()) {
         if (!gpu || !compatible)
             throw std::logic_error("A ray range update lost its predecessor.");
-        std::size_t const first = atlas->first_triangle(*packed.changed);
-        uploads[0].predecessor = previous->triangles.Get();
-        uploads[0].offset = first * (separate ? ray_vertex_stride : sizeof(RayGeometryTriangle));
-        if (separate) {
-            uploads[2].predecessor = previous->attributes.Get();
-            uploads[2].offset = first * ray_attribute_stride;
-        }
+        auto patch_stream = [&](auto& upload, auto& edits, ID3D12Resource* predecessor, std::size_t stride) {
+            for (auto slot : packed.changed) {
+                auto const offset = atlas->first_triangle(slot) * stride;
+                auto const length = atlas->meshes()[slot]->triangles().size() * stride;
+                if (!edits.empty() && edits.back().offset + edits.back().size == offset)
+                    edits.back().size += length;
+                else
+                    edits.push_back({offset, length});
+            }
+            upload.predecessor = predecessor;
+            upload.edits = edits;
+        };
+        patch_stream(uploads[0], positions_edits, previous->triangles.Get(), separate ? ray_vertex_stride : sizeof(RayGeometryTriangle));
+        if (separate)
+            patch_stream(uploads[2], attributes_edits, previous->attributes.Get(), ray_attribute_stride);
     }
     if (gpu && separate) {
         uploads[1] = uploads[2];
@@ -357,13 +366,14 @@ RayGeometryBinding RenderResources::ray_geometry(std::span<RayInstanceInput cons
         }
         if (compressed) {
             std::optional<CompressedPatch> patch;
-            if (packed.changed)
-                patch = CompressedPatch{previous->nodes.Get(), *packed.changed};
+            if (!packed.changed.empty())
+                patch = CompressedPatch{previous->nodes.Get(), packed.changed};
             built = builder->build_compressed(*atlas, *buffers.front().Get(), separate, packed.compressed,
                                               refit || patch ? previous->compressed : nullptr, false, patch);
         } else {
-            built = builder->build(*atlas, *buffers.front().Get(), separate, refit || packed.changed ? previous->nodes.Get() : nullptr,
-                                   partitioned ? &packed.partitions : nullptr);
+            built =
+                builder->build(*atlas, *buffers.front().Get(), separate, refit || !packed.changed.empty() ? previous->nodes.Get() : nullptr,
+                               partitioned ? &packed.partitions : nullptr);
         }
     } else {
         built.node_count = static_cast<unsigned>(nodes.size());
@@ -387,8 +397,8 @@ RayGeometryBinding RenderResources::ray_geometry(std::span<RayInstanceInput cons
                           .binary_fallbacks = packed.binary_fallbacks,
                           .node_count = built.node_count,
                           .gpu_built = built.work.dispatches != 0,
-                          .gpu_refitted = refit || (packed.changed && atlas->meshes()[*packed.changed]->refit_count() != 0),
-                          .updated_slot = packed.changed,
+                          .gpu_refitted = refit || (!packed.changed.empty() && atlas->meshes()[packed.changed.front()]->refit_count() != 0),
+                          .updated_slots = packed.changed,
                           .gpu_unavailable = gpu_requested && !gpu,
                           .rigid = rigid,
                           .cpu_layouts = std::move(cpu_layouts),
@@ -402,14 +412,14 @@ RayGeometryBinding RenderResources::ray_geometry(std::span<RayInstanceInput cons
                           .attributes = separate ? std::move(buffers.back()) : Microsoft::WRL::ComPtr<ID3D12Resource>{}});
     ray_geometry_.push_back(resident);
     RayAtlasUpdateStats update;
-    update.action = packed.changed ? RayAtlasAction::Range : RayAtlasAction::Repack;
+    update.action = !packed.changed.empty() ? RayAtlasAction::Range : RayAtlasAction::Repack;
     update.reason = packed.reason;
     update.jobs = built.work.jobs;
     update.upload_bytes = triangles.size_bytes() + attributes.size() + built.work.topology_bytes + built.work.node_upload_bytes;
     update.capacity_bytes = capacity(*resident);
     update.overlap_bytes = update.capacity_bytes + (previous ? capacity(*previous) : 0U);
     update.retained_bytes = slack(*resident->atlas);
-    if (packed.changed)
+    if (!packed.changed.empty())
         update.gpu_copy_bytes = update.capacity_bytes - triangles.size_bytes() - attributes.size();
     return {.buffers = std::move(resident), .uploaded = true, .background = background, .update = update};
 }

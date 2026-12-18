@@ -195,7 +195,11 @@ void publish_mesh_choices(scene::RenderWorldSnapshot& world, MeshLodSelection& s
             destination.push_back(i);
     }
     if (world.animation_layout) {
-        for (auto source : world.animation_layout->dynamic_sections) {
+        auto sources = world.animation_layout->dynamic_sections;
+        std::ranges::sort(sources);
+        if ((!sources.empty() && sources.back() >= selection.choices.size()) || std::ranges::adjacent_find(sources) != sources.end())
+            throw std::invalid_argument("Invalid animation source rows.");
+        for (auto source : sources) {
             auto const slots = layout->rows(source);
             layout->dynamic_rows.insert(layout->dynamic_rows.end(), slots.begin(), slots.end());
         }
@@ -861,6 +865,12 @@ InteractiveWorld PosePublisher::capture(scene::RenderWorldSnapshot const& world)
     pose.bounds = world.bounds;
     pose.lights = world.lights;
     pose.terrain_cell_proxies = world.terrain_cell_proxies;
+    pose.excluded_cells = world.excluded_cells;
+    pose.proxy_cells = world.proxy_cells;
+    pose.resident_proxy_bytes = world.resident_proxy_bytes;
+    pose.resident_terrain_bytes = world.resident_terrain_bytes;
+    pose.resident_cell_bytes = world.resident_cell_bytes;
+    pose.resident_cell_count = world.resident_cell_count;
     pose.sections.reserve(layout->dynamic_sections.size());
     for (auto i : layout->dynamic_sections)
         pose.sections.push_back(world.sections.at(i));
@@ -962,18 +972,19 @@ SceneUploadStats Renderer::stage_world(scene::RenderWorldSnapshot world, FrameOp
     if (reusable) {
         auto source_rows = std::move(world.sections);
         auto source = world;
-        world.sections = std::move(mesh_selection_.pose_rows);
-        if (world.sections.empty()) {
-            auto const resident = scene_.source_instances();
-            world.sections.assign(resident.begin(), resident.end());
-        }
+        // A pose contains only the changed physical rows, in publication
+        // order. The resident static table stays in RenderScene.
+        world.sections.resize(layout->dynamic_rows.size());
         for (std::size_t n = 0; n < pose_rows.size(); ++n) {
             auto const i = pose_rows[n];
             auto&      current = source_rows[source_index(n)];
             current.animation_source_row = 0;
             auto const destinations = layout->rows(i);
             for (std::size_t j = 0; j < destinations.size(); ++j) {
-                auto& row = world.sections[destinations[j]];
+                auto const slot = std::ranges::lower_bound(layout->dynamic_rows, destinations[j]);
+                if (slot == layout->dynamic_rows.end() || *slot != destinations[j])
+                    throw std::logic_error("Pose destination outside the published dynamic rows.");
+                auto& row = world.sections[static_cast<std::size_t>(slot - layout->dynamic_rows.begin())];
                 row = current;
                 mesh_selection_.choices[i].apply_row(row, j);
             }
@@ -983,7 +994,6 @@ SceneUploadStats Renderer::stage_world(scene::RenderWorldSnapshot world, FrameOp
         recycled.status.pose_reused = true;
         auto const stats =
             publish_world(std::move(world), publication.ray_scene, publication.defer_rays, publication.mip_upload_kib != 0U, &recycled);
-        mesh_selection_.pose_rows = std::move(recycled.pose_rows);
         source.sections = std::move(lod_source_->sections);
         for (std::size_t n = 0; n < pose_rows.size(); ++n)
             source.sections[pose_rows[n]] = std::move(source_rows[source_index(n)]);

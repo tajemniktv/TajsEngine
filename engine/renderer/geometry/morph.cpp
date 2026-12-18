@@ -1,5 +1,6 @@
 #include "engine/renderer/geometry/render_resources.h"
 #include <algorithm>
+#include <cstring>
 #include "engine/graphics/d3d12/device.h"
 #include "engine/graphics/diagnostics/device_removed.h"
 #include "engine/graphics/resources/resource.h"
@@ -15,13 +16,15 @@ struct MorphPipeline {
     ComPtr<ID3D12PipelineState> state;
     MorphPipeline(Device& device, std::filesystem::path const& shaders) {
         using graphics::check;
-        D3D12_ROOT_PARAMETER p[3]{};
+        D3D12_ROOT_PARAMETER p[4]{};
         p[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
         p[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
         p[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-        p[2].Constants.Num32BitValues = 3;
+        p[2].Constants.Num32BitValues = 4;
+        p[3].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
+        p[3].Descriptor.ShaderRegister = 1;
         D3D12_ROOT_SIGNATURE_DESC desc{};
-        desc.NumParameters = 3;
+        desc.NumParameters = 4;
         desc.pParameters = p;
         ComPtr<ID3DBlob> bytes, errors;
         check(D3D12SerializeRootSignature(&desc, D3D_ROOT_SIGNATURE_VERSION_1, &bytes, &errors), "Serialize morph signature");
@@ -39,6 +42,8 @@ struct MorphStreams {
     struct Slot {
         ComPtr<ID3D12Resource>    output;
         std::weak_ptr<RenderMesh> owner;
+        // A failed parameter upload can leave an allocated slot in COMMON.
+        bool initialized = false;
     };
     std::shared_ptr<assets::MeshAsset const> bind;
     ComPtr<ID3D12Resource>                   input, indices;
@@ -51,12 +56,23 @@ std::shared_ptr<RenderMesh> RenderResources::morph_mesh(std::shared_ptr<assets::
     if (!recipe || recipe->evaluated.lock() != source || source->vertices.empty() || source->vertices.size() > 65535U * 64U)
         return {};
     auto const& bind = *recipe->bind;
-    float       previous = recipe->weight;
+    auto        previous = recipe;
+    static_assert(sizeof(assets::MeshSkinVertex) == 8 && sizeof(assets::MeshSkinInfluence) == 8);
+    // Raw byte addresses are 32-bit. Keep the two pose records inside
+    // the reusable upload arena and the dispatch inside D3D12's X limit.
+    auto const input_bytes = bind.vertices.size() * (sizeof(assets::MeshVertex) + sizeof(DirectX::XMFLOAT3) * recipe->weights.size()) +
+                             bind.skin_vertices.size() * sizeof(assets::MeshSkinVertex) +
+                             bind.skin_influences.size() * sizeof(assets::MeshSkinInfluence);
+    auto const pose_bytes = recipe->weights.size() * sizeof(float) + recipe->palette.size() * sizeof(DirectX::XMFLOAT4X4);
+    if (input_bytes > UINT_MAX || pose_bytes == 0 || pose_bytes > 8U * 1024U * 1024U)
+        return {};
     if (source->previous_pose_valid) {
         auto const prior = source->previous_pose_source.lock();
         if (!prior || !prior->morph_pose || prior->morph_pose->evaluated.lock() != prior || prior->morph_pose->bind != recipe->bind)
             return {};
-        previous = prior->morph_pose->weight;
+        previous = prior->morph_pose;
+        if (previous->palette.size() != recipe->palette.size())
+            return {};
     }
     auto& pipeline = morph_pipelines_[shaders];
     if (!pipeline)
@@ -67,13 +83,15 @@ std::shared_ptr<RenderMesh> RenderResources::morph_mesh(std::shared_ptr<assets::
     auto const vertex_bytes = static_cast<unsigned>(sizeof(assets::MeshVertex) * count);
     auto const motion_bytes = static_cast<unsigned>(sizeof(DirectX::XMFLOAT3) * count);
     if (!bank) {
-        // Position-only morphs preserve the CPU evaluator's normalized frame.
-        auto base = source->vertices;
-        for (unsigned i = 0; i < count; ++i)
-            base[i].position = bind.vertices[i].position;
-        std::array                   tails{std::as_bytes(std::span(bind.morph_targets.front().positions))};
+        std::vector<std::span<std::byte const>> tails;
+        for (auto const& target : bind.morph_targets)
+            tails.push_back(std::as_bytes(std::span(target.positions)));
+        if (!recipe->palette.empty()) {
+            tails.push_back(std::as_bytes(std::span(bind.skin_vertices)));
+            tails.push_back(std::as_bytes(std::span(bind.skin_influences)));
+        }
         graphics::StaticBufferUpload inputs[] = {
-            {.bytes = std::as_bytes(std::span(base)),
+            {.bytes = std::as_bytes(std::span(bind.vertices)),
              .final_state = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
              .name = L"Morph bind and deltas",
              .subsystem = graphics::MemorySubsystem::Geometry,
@@ -121,9 +139,25 @@ std::shared_ptr<RenderMesh> RenderResources::morph_mesh(std::shared_ptr<assets::
     constexpr auto state = D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
     constexpr auto write = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
     struct Constants {
-        unsigned count;
-        float    current, previous;
-    } params{count, recipe->weight, previous};
+        unsigned count, targets, skinned, pose_stride;
+    } params{count, static_cast<unsigned>(recipe->weights.size()), !recipe->palette.empty(), static_cast<unsigned>(pose_bytes)};
+    auto                  inputs = device_.stage_upload(pose_bytes * 2);
+    void*                 mapped = nullptr;
+    constexpr D3D12_RANGE no_read{};
+    graphics::check(inputs->Map(0, &no_read, &mapped), "Map deformation parameters");
+    auto cursor = static_cast<std::byte*>(mapped);
+    auto append = [&](auto const& values) {
+        auto const bytes = std::as_bytes(std::span(values));
+        if (!bytes.empty())
+            std::memcpy(cursor, bytes.data(), bytes.size());
+        cursor += bytes.size();
+    };
+    append(recipe->weights);
+    append(recipe->palette);
+    append(previous->weights);
+    append(previous->palette);
+    D3D12_RANGE const written{0U, pose_bytes * 2};
+    inputs->Unmap(0, &written);
     auto& list = device_.begin();
     try {
         // The queue retains one owner per submission. Keep the exact
@@ -133,15 +167,17 @@ std::shared_ptr<RenderMesh> RenderResources::morph_mesh(std::shared_ptr<assets::
             ComPtr<ID3D12Resource>         input, output;
         };
         device_.retain_recording_owner(std::make_shared<Submission>(Submission{pipeline, bank->input, output}));
-        Device::transition(list, *output.Get(), fresh ? D3D12_RESOURCE_STATE_COMMON : state, write);
+        Device::transition(list, *output.Get(), it->initialized ? state : D3D12_RESOURCE_STATE_COMMON, write);
         list.SetComputeRootSignature(pipeline->root.Get());
         list.SetPipelineState(pipeline->state.Get());
         list.SetComputeRootShaderResourceView(0, bank->input->GetGPUVirtualAddress());
         list.SetComputeRootUnorderedAccessView(1, output->GetGPUVirtualAddress());
-        list.SetComputeRoot32BitConstants(2, 3, &params, 0);
+        list.SetComputeRoot32BitConstants(2, 4, &params, 0);
+        list.SetComputeRootShaderResourceView(3, inputs->GetGPUVirtualAddress());
         list.Dispatch((count + 63) / 64, 1, 1);
         Device::transition(list, *output.Get(), write, state);
         device_.submit(false);
+        it->initialized = true;
     } catch (...) {
         device_.cancel_recording();
         if (fresh)

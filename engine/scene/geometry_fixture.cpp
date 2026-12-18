@@ -99,15 +99,16 @@ std::shared_ptr<assets::MeshAsset const> posed_sheet(std::string_view name, floa
                                                      std::shared_ptr<assets::MeshAsset const> const& previous) {
     if (name == "geo-rigid")
         return std::make_shared<assets::MeshAsset const>(bind_sheet(name));
-    static auto const   skin = bind_sheet("geo-skin"), combined = bind_sheet("geo-deform");
+    static auto const   skin = std::make_shared<assets::MeshAsset const>(bind_sheet("geo-skin"));
     static auto const   morph = std::make_shared<assets::MeshAsset const>(bind_sheet("geo-morph"));
-    auto const&         bind = name == "geo-morph" ? *morph : name == "geo-skin" ? skin : combined;
+    static auto const   combined = std::make_shared<assets::MeshAsset const>(bind_sheet("geo-deform"));
+    auto const&         bind = name == "geo-morph" ? morph : name == "geo-skin" ? skin : combined;
     DirectX::XMFLOAT4X4 joint;
     DirectX::XMStoreFloat4x4(&joint, DirectX::XMMatrixTranslation(.25F * amplitude, 0, 0));
-    auto mesh = std::make_shared<assets::MeshAsset>(assets::deform_mesh(
-        bind, std::span(&amplitude, bind.morph_targets.size()), std::span(&joint, bind.skin_vertices.empty() ? 0U : 1U), previous.get()));
-    if (name == "geo-morph")
-        assets::record_morph_pose(mesh, morph, std::span(&amplitude, 1));
+    auto const weights = std::span(&amplitude, bind->morph_targets.size());
+    auto const palette = std::span(&joint, bind->skin_vertices.empty() ? 0U : 1U);
+    auto       mesh = std::make_shared<assets::MeshAsset>(assets::deform_mesh(*bind, weights, palette, previous.get()));
+    assets::record_morph_pose(mesh, bind, weights, palette);
     mesh->previous_pose_source = previous;
     return mesh;
 }

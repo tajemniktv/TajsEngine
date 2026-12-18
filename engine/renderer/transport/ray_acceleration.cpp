@@ -637,27 +637,29 @@ unsigned PackedRayGeometry::first_triangle(unsigned slot) const {
     return nodes_[index].left_or_first;
 }
 
-PackedRayGeometry::PackedRayGeometry(PackedRayGeometry const& source, unsigned slot, std::shared_ptr<RayBlas const> replacement)
+PackedRayGeometry::PackedRayGeometry(PackedRayGeometry const& source, std::span<Replacement const> replacements)
     : PackedRayGeometry(source) {
-    auto& old = meshes_.at(slot);
-    if (!replacement || contains(*replacement) || old->nodes().size() != replacement->nodes().size() ||
-        old->triangles().size() != replacement->triangles().size())
-        throw std::invalid_argument("A rigid atlas edit requires a unique, same-capacity replacement.");
-    auto const node_base = root(*old);
-    auto const triangle_base = first_triangle(slot);
-    roots_.erase(old.get());
-    roots_.emplace(replacement.get(), node_base);
-    old = std::move(replacement);
-    std::ranges::copy(old->triangles(), triangles_.begin() + triangle_base);
-    auto index = node_base;
-    for (auto node : old->nodes()) {
-        if (leaf(node))
-            node.left_or_first += triangle_base;
-        else {
-            node.left_or_first += node_base;
-            node.right_or_count += node_base;
+    for (auto const& [slot, replacement] : replacements) {
+        auto& old = meshes_.at(slot);
+        if (!replacement || contains(*replacement) || old->nodes().size() != replacement->nodes().size() ||
+            old->triangles().size() != replacement->triangles().size())
+            throw std::invalid_argument("A rigid atlas edit requires a unique, same-capacity replacement.");
+        auto const node_base = root(*old);
+        auto const triangle_base = first_triangle(slot);
+        roots_.erase(old.get());
+        roots_.emplace(replacement.get(), node_base);
+        old = replacement;
+        std::ranges::copy(old->triangles(), triangles_.begin() + triangle_base);
+        auto index = node_base;
+        for (auto node : old->nodes()) {
+            if (leaf(node))
+                node.left_or_first += triangle_base;
+            else {
+                node.left_or_first += node_base;
+                node.right_or_count += node_base;
+            }
+            nodes_[index++] = node;
         }
-        nodes_[index++] = node;
     }
 }
 

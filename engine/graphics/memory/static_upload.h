@@ -12,6 +12,9 @@
 namespace tajs::graphics {
 class Device;
 
+struct StaticBufferEdit {
+    std::size_t offset, size;
+};
 struct StaticBufferUpload {
     std::span<std::byte const> bytes;
     D3D12_RESOURCE_STATES      final_state = D3D12_RESOURCE_STATE_COMMON;
@@ -23,6 +26,9 @@ struct StaticBufferUpload {
     // same-size buffer and copy the prefix and suffix around this edit.
     ID3D12Resource* predecessor = nullptr;
     std::size_t     offset = 0;
+    // Disjoint sorted destination edits consume the staging stream in
+    // order. Empty uses the single offset above.
+    std::span<StaticBufferEdit const> edits{};
     // Append borrowed spans after bytes in the same staging range. All
     // source ranges are consumed synchronously before command submission.
     std::span<std::span<std::byte const> const> additional{};

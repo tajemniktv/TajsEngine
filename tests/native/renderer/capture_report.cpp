@@ -570,8 +570,15 @@ TEST(RendererCaptureReportGpu, StationaryRoutePreservesSceneCamera) {
                                     .technique = renderer::Technique::Hard,
                                     .camera_entity = {},
                                     .camera_route = route};
-    auto const              report = capture::capture_batch(options, test::shader_assets());
-    std::ostringstream      stream;
+    auto                    report = capture::capture_batch(options, test::shader_assets());
+    // Distinct nonzero values catch swaps and stale endpoint residency in
+    // both representations of the same captured publication.
+    auto& first = report.scenes.at(0).captures.at(0);
+    first.pages.requested = first.pages.resident = 3;
+    first.pages.degraded = 2;
+    first.pages.partial_pages = 1;
+    first.route_sample.value().mesh_lod.paging = first.pages;
+    std::ostringstream stream;
     capture::write_capture_report(stream, report);
     auto const  data = document_json::Json::parse(stream.str());
     auto const& frames = data.at("scenes").at(0).at("captures");
@@ -583,6 +590,14 @@ TEST(RendererCaptureReportGpu, StationaryRoutePreservesSceneCamera) {
     EXPECT_GT(frames.at(0).at("route_sample").at("geometry_updates").at("publications").get<unsigned>(), 0U);
     EXPECT_EQ(frames.at(1).at("route_sample").at("geometry_updates").at("publications").get<unsigned>(), 0U);
     ASSERT_EQ(frames.size(), 2U);
+    for (unsigned i = 0; i < 2; ++i) {
+        auto const& residency = frames.at(i).at("mesh_residency");
+        auto const& sample = frames.at(i).at("route_sample").at("detail_pages");
+        EXPECT_EQ(residency.at("partial_pages"), i ? 0U : 1U);
+        EXPECT_EQ(residency.at("degraded"), i ? 0U : 2U);
+        EXPECT_EQ(sample.at("partial_pages"), residency.at("partial_pages"));
+        EXPECT_EQ(sample.at("degraded"), residency.at("degraded"));
+    }
     EXPECT_EQ(frames.at(0).at("camera"), frames.at(1).at("camera"));
     std::ofstream(route) << "[null,[0,0,0,0,0]]";
     EXPECT_THROW(static_cast<void>(capture::capture_batch(options, test::shader_assets())), std::invalid_argument);

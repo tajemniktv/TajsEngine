@@ -5,6 +5,7 @@
 #include "engine/renderer/frame/frame_layout.h"
 #include "engine/renderer/geometry/render_resources.h"
 
+#include <algorithm>
 #include <unordered_map>
 
 namespace tajs::renderer {
@@ -95,7 +96,8 @@ std::vector<RayMeshLayout> RayScene::mesh_layouts(std::span<SceneInstance const>
                 else if (row.traversal != bound->traversal)
                     row.fallback = RayMeshFallback::CompressionEncoding;
             }
-            row.gpu_refitted = row.gpu_built && bound->gpu_refitted && (!bound->updated_slot || *bound->updated_slot == index);
+            row.gpu_refitted = row.gpu_built && bound->gpu_refitted &&
+                               (bound->updated_slots.empty() || std::ranges::binary_search(bound->updated_slots, index));
         }
         for (unsigned i = 0; i < sections.size(); ++i) {
             auto const& instance = acceleration_.instances()[i];
@@ -166,7 +168,8 @@ std::optional<RayScene::Publication> RayScene::prepare(std::span<RayInstanceInpu
             bool const uploaded = bound == publication.geometry.get() ? geometry.uploaded : stats.ray_deformed_atlas_uploaded;
             if (uploaded) {
                 if (bound->gpu_refitted)
-                    stats.ray_gpu_refit_meshes += bound->updated_slot ? 1U : gpu_meshes;
+                    stats.ray_gpu_refit_meshes +=
+                        bound->updated_slots.empty() ? gpu_meshes : static_cast<unsigned>(bound->updated_slots.size());
                 stats.ray_gpu_dispatches += bound->work.dispatches;
                 stats.ray_gpu_scratch_bytes += bound->work.scratch_bytes;
                 stats.ray_gpu_topology_bytes += bound->work.topology_bytes;

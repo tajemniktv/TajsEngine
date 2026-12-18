@@ -412,6 +412,11 @@ void run(bool present) {
             row["counters"]["detail_cached_payload_bytes"] = pages.cached_payload_bytes;
             row["counters"]["detail_page_staging_bytes"] = pages.staging_bytes;
             row["counters"]["detail_pages_resident"] = pages.resident;
+            row["counters"]["detail_pages_requested"] = pages.requested;
+            row["counters"]["detail_pages_partial"] = pages.partial_pages;
+            row["counters"]["detail_pages_degraded"] = pages.degraded;
+            require(pages.partial_pages <= pages.degraded && pages.degraded <= pages.resident && (!pages.fully_resident || !pages.degraded),
+                    "Inconsistent partial, degraded or fully resident page counts.");
             row["counters"]["detail_resident_bytes"] = pages.resident_bytes;
             row["counters"]["detail_fallback_bytes"] = pages.fallback_bytes;
             row["counters"]["detail_committed_bytes"] = pages.committed_bytes;

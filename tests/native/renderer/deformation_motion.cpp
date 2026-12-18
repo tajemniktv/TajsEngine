@@ -258,13 +258,7 @@ TEST(RendererDeformationMotionGpu, ResidentMorphStreams) {
     current.resize(width, height);
     held.resize(width, height);
     auto frame = geometry_fixture_options(Output::MotionVectors);
-    auto world = scene::geometry_fixture("geo-morph");
-    held.set_interactive_world(world, frame);
-    held.draw(world.camera, frame);
-    auto first = resources->find_mesh(*world.sections.front().mesh);
-    ASSERT_TRUE(first);
-    ASSERT_TRUE(first->morph_streams);
-    auto verify = [&](RenderMesh const& mesh) {
+    auto verify = [&](RenderMesh const& mesh, bool exact = true) {
         auto const&    source = *mesh.source;
         auto&          output = *mesh.vertices.Get();
         auto const     bytes = output.GetDesc().Width;
@@ -280,36 +274,85 @@ TEST(RendererDeformationMotionGpu, ResidentMorphStreams) {
         ASSERT_GE(bytes, vertices.size() + positions.size());
         void* data = nullptr;
         graphics::check(readback->Map(0, nullptr, &data), "Read back morph output");
-        EXPECT_EQ(std::memcmp(data, vertices.data(), vertices.size()), 0);
+        auto compare = [&](std::span<std::byte const> reference, std::size_t offset) {
+            auto const* gpu = static_cast<std::byte const*>(data) + offset;
+            for (std::size_t i = 0; i < reference.size(); i += sizeof(float)) {
+                float actual, expected;
+                std::memcpy(&actual, gpu + i, sizeof(float));
+                std::memcpy(&expected, reference.data() + i, sizeof(float));
+                if (exact)
+                    EXPECT_EQ(actual, expected) << "byte " << offset + i;
+                else
+                    EXPECT_NEAR(actual, expected, .00001F) << "byte " << offset + i;
+            }
+        };
+        compare(vertices, 0);
         if (source.previous_pose_valid)
-            EXPECT_EQ(std::memcmp(static_cast<std::byte*>(data) + vertices.size(), positions.data(), positions.size()), 0);
+            compare(positions, vertices.size());
         D3D12_RANGE no_write{};
         readback->Unmap(0, &no_write);
     };
-    verify(*first);
-    std::set<D3D12_GPU_VIRTUAL_ADDRESS> slots;
-    for (unsigned step : {16U, 32U, 48U, 64U, 80U, 96U}) {
-        SCOPED_TRACE(step);
-        scene::pose_geometry_fixture(world, step);
+    for (auto const name : {"geo-morph", "geo-skin", "geo-deform"}) {
+        SCOPED_TRACE(name);
+        auto world = scene::geometry_fixture(name);
+        held.set_interactive_world(world, frame);
+        held.draw(world.camera, frame);
+        auto first = resources->find_mesh(*world.sections.front().mesh);
+        ASSERT_TRUE(first);
+        ASSERT_TRUE(first->morph_streams);
+        verify(*first);
+        std::set<D3D12_GPU_VIRTUAL_ADDRESS> slots;
+        for (unsigned step : {16U, 32U, 48U, 64U, 80U, 96U}) {
+            SCOPED_TRACE(step);
+            scene::pose_geometry_fixture(world, step);
+            current.set_interactive_world(world, frame);
+            current.draw(world.camera, frame);
+            auto mesh = resources->find_mesh(*world.sections.front().mesh);
+            ASSERT_TRUE(mesh);
+            ASSERT_EQ(mesh->morph_streams, first->morph_streams);
+            EXPECT_EQ(mesh->indices.Get(), first->indices.Get());
+            EXPECT_NE(mesh->vertices.Get(), first->vertices.Get());
+            slots.insert(mesh->vertex_view.BufferLocation);
+            verify(*mesh);
+        }
+        EXPECT_EQ(slots.size(), 2U);
+        verify(*first);
+        auto edited = std::make_shared<assets::MeshAsset>(*world.sections.front().mesh);
+        edited->vertices.front().color.x = .25F;
+        world.sections.front().mesh = edited;
         current.set_interactive_world(world, frame);
-        current.draw(world.camera, frame);
-        auto mesh = resources->find_mesh(*world.sections.front().mesh);
-        ASSERT_TRUE(mesh);
-        ASSERT_EQ(mesh->morph_streams, first->morph_streams);
-        EXPECT_EQ(mesh->indices.Get(), first->indices.Get());
-        EXPECT_NE(mesh->vertices.Get(), first->vertices.Get());
-        slots.insert(mesh->vertex_view.BufferLocation);
-        verify(*mesh);
+        auto cpu = resources->find_mesh(*edited);
+        ASSERT_TRUE(cpu);
+        EXPECT_FALSE(cpu->morph_streams);
     }
-    EXPECT_EQ(slots.size(), 2U);
-    verify(*first);
-    auto edited = std::make_shared<assets::MeshAsset>(*world.sections.front().mesh);
-    edited->vertices.front().color.x = .25F;
-    world.sections.front().mesh = edited;
-    current.set_interactive_world(world, frame);
-    auto cpu = resources->find_mesh(*edited);
-    ASSERT_TRUE(cpu);
-    EXPECT_FALSE(cpu->morph_streams);
+    // Exercise two independent morph weights, a vertex blend and an
+    // orientation-reversing transform with different prior/current palettes.
+    auto world = scene::geometry_fixture("geo-deform");
+    auto bind = std::make_shared<assets::MeshAsset>(*world.sections.front().mesh->morph_pose->bind);
+    bind->morph_targets.emplace_back().positions.assign(bind->vertices.size(), {0, .25F, .5F});
+    bind->skin_vertices.assign(bind->vertices.size(), {0, 2});
+    bind->skin_influences = {{0, .25F}, {1, .75F}};
+    assets::validate_mesh_deformation(*bind);
+    std::shared_ptr<assets::MeshAsset const> prior;
+    for (float amplitude : {.5F, -.75F, 1.F}) {
+        using namespace DirectX;
+        std::array<float, 2>      weights{amplitude, 1.F - amplitude};
+        std::array<XMFLOAT4X4, 2> joints;
+        XMStoreFloat4x4(&joints[0], XMMatrixTranslation(amplitude, 0, 0));
+        XMStoreFloat4x4(&joints[1], XMMatrixScaling(-2.F, 1.F, .5F) * XMMatrixRotationY(amplitude) * XMMatrixTranslation(0, amplitude, 0));
+        auto evaluated = std::make_shared<assets::MeshAsset>(assets::deform_mesh(*bind, weights, joints, prior.get()));
+        evaluated->previous_pose_source = prior;
+        assets::record_morph_pose(evaluated, bind, weights, joints);
+        auto& row = world.sections.front();
+        row.mesh = evaluated;
+        world.bounds = row.bounds = test::bounds(row);
+        current.set_interactive_world(world, frame);
+        auto mesh = resources->find_mesh(*evaluated);
+        ASSERT_TRUE(mesh);
+        ASSERT_TRUE(mesh->morph_streams);
+        verify(*mesh, false);
+        prior = evaluated;
+    }
     device.wait_idle();
 }
 

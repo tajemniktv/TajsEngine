@@ -24,7 +24,7 @@ namespace tajs::renderer {
 void MeshPageDraw::apply_to(scene::EvaluatedStaticMeshSection& row) const {
     row.mesh = mesh;
     row.mesh_clusters = clusters;
-    row.static_mesh_lod = level;
+    row.static_mesh_lod = partial ? 1U : level;
     row.page_residency = pinned ? scene::PageResidency::Pinned : scene::PageResidency::Detail;
     row.source_triangles = source_triangles;
     row.bounds = scene::mesh_bounds(*mesh, DirectX::XMLoadFloat4x4(&row.transform));
@@ -59,7 +59,7 @@ assets::MeshPageHierarchy hierarchy_pages(std::shared_ptr<assets::MeshAsset cons
 }
 
 std::shared_ptr<MeshPageDraw> cook_page(assets::MeshPageHierarchy const& hierarchy, std::size_t group, std::uint8_t level, bool clustered,
-                                        float scale) {
+                                        float scale, bool partial = false) {
     auto draw = std::make_shared<MeshPageDraw>();
     draw->level = level;
     draw->pinned = level == hierarchy.pages[group].fallback_level();
@@ -75,11 +75,29 @@ std::shared_ptr<MeshPageDraw> cook_page(assets::MeshPageHierarchy const& hierarc
             auto const& root = groups.back();
             commands.clusters.push_back({root.min, root.max, 0, root.index_count});
         } else {
-            auto const&             b = hierarchy.pages[group].bounds;
-            auto const              faces = std::span(hierarchy.source_triangles).subspan(b.first_index / 3, b.index_count / 3);
-            assets::VirtualGeometry page{draw->mesh, groups, {faces.begin(), faces.end()}};
-            auto                    selection = resident_geometry(page, scale, 1.F);
+            auto const&                b = hierarchy.pages[group].bounds;
+            auto const                 faces = std::span(hierarchy.source_triangles).subspan(b.first_index / 3, b.index_count / 3);
+            assets::VirtualGeometry    page{draw->mesh, groups, {faces.begin(), faces.end()}};
+            std::vector<unsigned char> available;
+            if (partial) {
+                // Keep one exact branch and the complete sibling set at every
+                // split along its path. Every other subtree terminates at the
+                // sibling root. Physical compaction remaps both indices and IDs.
+                available.resize(groups.size());
+                std::vector<bool> split(groups.size());
+                for (unsigned node = groups.front().parent; node != ~0U; node = groups.at(node).parent)
+                    split[node] = true;
+                for (unsigned i = 0; i < groups.size(); ++i)
+                    available[i] = groups[i].parent == ~0U || split.at(groups[i].parent);
+            }
+            auto selection = resident_geometry(page, scale, 1.F, available);
             commands = std::move(selection.draws);
+            if (partial) {
+                if (local.ancestor_indices || selection.cooked_groups.size() == groups.size())
+                    return {};
+                draw->partial = true;
+                draw->mesh = commands.mesh;
+            }
             selection.source_triangles.resize(draw->mesh->indices.size() / 3, ~0U);
             draw->source_triangles = std::make_shared<std::vector<unsigned> const>(std::move(selection.source_triangles));
         }
@@ -214,6 +232,7 @@ void MeshPageCache::publish(Entry& entry, RenderResources& resources, bool clust
     };
     auto const original = [&] {
         entry.published.reset();
+        entry.partial_group = SIZE_MAX;
         entry.pinned.clear();
         for (std::size_t i = 0; i < count; ++i) {
             entry.resident[i] = hierarchy.pages[i].fallback_level();
@@ -254,8 +273,9 @@ void MeshPageCache::publish(Entry& entry, RenderResources& resources, bool clust
             pending.push_back({page, pending.front().buffer, entry.source_order, group});
             return page;
         }
-        auto const desc =
-            graphics::buffer_description(pinned_range ? pinned_bytes : hierarchy.pages[group].bytes(level), D3D12_RESOURCE_FLAG_NONE);
+        bool const partial = !pinned_range && entry.partial_group == group;
+        auto const physical_bytes = partial ? assets::mesh_geometry_bytes(*entry.partial->mesh) : hierarchy.pages[group].bytes(level);
+        auto const desc = graphics::buffer_description(pinned_range ? pinned_bytes : physical_bytes, D3D12_RESOURCE_FLAG_NONE);
         auto const bytes = current ? current->committed_bytes : device.native().GetResourceAllocationInfo(0, 1, &desc).SizeInBytes;
         if (bytes > backing_limit - stats.committed_bytes - committed) {
             fail(MeshPageFallback::BackingLimit);
@@ -283,7 +303,9 @@ void MeshPageCache::publish(Entry& entry, RenderResources& resources, bool clust
             return current;
         }
         std::shared_ptr<MeshPageDraw> page;
-        bool const                    cacheable = entry.gpu_geometry && !pinned_range && !level;
+        if (partial)
+            page = std::make_shared<MeshPageDraw>(*entry.partial);
+        bool const cacheable = entry.gpu_geometry && !pinned_range && !level && !partial;
         if (cacheable) {
             auto const match = std::ranges::find_if(recent_, [&](RecentCut const& cut) {
                 return cut.group == group && cut.scale == entry.projection_scale && cut.source.lock() == hierarchy.source;
@@ -374,11 +396,15 @@ void MeshPageCache::publish(Entry& entry, RenderResources& resources, bool clust
     for (std::size_t i = 0; i < count; ++i) {
         auto& level = entry.selected[i];
         if (level != pinned[i]->level) {
-            auto page = admit(i, level, reuse && entry.resident[i] == level ? entry.published->at(i) : nullptr);
+            auto const current = reuse && entry.resident[i] == level ? entry.published->at(i) : nullptr;
+            bool const same = current && current->partial == (i == entry.partial_group) && (!current->partial || !reproject);
+            auto       page = admit(i, level, same ? current : nullptr);
             if (page) {
                 next[i] = std::move(page);
             } else {
                 level = pinned[i]->level;
+                if (entry.partial_group == i)
+                    entry.partial_group = SIZE_MAX;
             }
         }
     }
@@ -393,7 +419,7 @@ void MeshPageCache::publish(Entry& entry, RenderResources& resources, bool clust
     std::size_t payload = pinned_bytes;
     for (std::size_t i = 0; i < count; ++i)
         if (next[i] != pinned[i])
-            payload += hierarchy.pages[i].bytes(next[i]->level);
+            payload += assets::mesh_geometry_bytes(*next[i]->mesh);
     if (payload > committed)
         throw std::logic_error("Page payload exceeds admitted backing.");
     stats.allocation_slack_bytes += committed - payload;
@@ -591,6 +617,8 @@ void MeshPageCache::select(scene::RenderWorldSnapshot const& world, scene::Camer
                 demand.current *= entry->projection_scale * threshold;
             }
         }
+        entry->partial_group = SIZE_MAX;
+        entry->partial.reset();
         auto const& hierarchy = entry->hierarchy;
         if (hierarchy.source != entry->original) {
             status.derived_bytes += assets::mesh_geometry_bytes(*hierarchy.source);
@@ -657,7 +685,7 @@ void MeshPageCache::select(scene::RenderWorldSnapshot const& world, scene::Camer
                     auto const bytes = page.bytes(0);
                     all += bytes;
                     backing += rounded(bytes);
-                    if (!entry->published || entry->resident[i])
+                    if (!entry->published || entry->resident[i] || entry->published->at(i)->partial)
                         growth += rounded(bytes);
                 }
             }
@@ -697,6 +725,30 @@ void MeshPageCache::select(scene::RenderWorldSnapshot const& world, scene::Camer
         entry.selected[request.page] = selected;
         payload += page.bytes(selected);
     }
+    // A whole detail page always wins. Only spend a sub-page budget when
+    // no requested detail fits. Preserve the upper carrier unchanged and
+    // bound extra CPU packing to one eligible branch per admission round.
+    if (!payload && !complete && resources && options.gpu_geometry && uses_mesh_clusters(options) &&
+        stats.fallback == MeshPageFallback::DetailBudget) {
+        for (auto const& request : requests) {
+            auto&       entry = *request.entry;
+            auto const  i = request.page;
+            auto const& page = entry.hierarchy.pages[i];
+            if (!request.current || request.desired || page.ancestor_indices || page.groups.empty() ||
+                budget <= page.bytes(page.fallback_level()))
+                continue;
+            auto const                          prior = entry.published ? entry.published->at(i) : nullptr;
+            std::shared_ptr<MeshPageDraw const> cut = prior && prior->partial && entry.published_scale == entry.projection_scale
+                                                          ? prior
+                                                          : cook_page(entry.hierarchy, i, 0, true, entry.projection_scale, true);
+            if (cut && assets::mesh_geometry_bytes(*cut->mesh) <= budget) {
+                entry.partial_group = i;
+                entry.partial = std::move(cut);
+                entry.selected[i] = 0;
+            }
+            break;
+        }
+    }
     // A funded GPU subtree already contains its coarse cut. Keep it
     // resident on turns away from detail when no fresh allocation is
     // needed. Never let speculative retention compete with admission,
@@ -712,7 +764,9 @@ void MeshPageCache::select(scene::RenderWorldSnapshot const& world, scene::Camer
             device.optional_resources_enabled()) {
             for (auto* entry : order) {
                 for (std::size_t i = 0; i < entry->resident.size(); ++i) {
-                    if (entry->resident[i] != 0 || !entry->selected[i])
+                    // A mixed page shares level zero's source identity, but
+                    // retaining it as a full page would allocate a new cut.
+                    if (entry->resident[i] != 0 || entry->published->at(i)->partial || !entry->selected[i])
                         continue;
                     auto const bytes = entry->hierarchy.pages[i].bytes(0);
                     if (bytes > budget - payload)
@@ -767,14 +821,18 @@ void MeshPageCache::select(scene::RenderWorldSnapshot const& world, scene::Camer
                 result.watch.push_back(entry.published->at(request.page)->mesh.get());
             continue;
         }
-        stats.resident_bytes += page.bytes(level);
-        stats.loads += entry.resident[request.page] != level;
-        stats.degraded += level != request.desired;
+        bool const partial = entry.partial_group == request.page;
+        stats.resident_bytes += partial ? assets::mesh_geometry_bytes(*entry.partial->mesh) : page.bytes(level);
+        stats.partial_pages += partial;
+        stats.loads += entry.resident[request.page] != level || partial != (entry.prior_partial == request.page);
+        stats.degraded += level != request.desired || partial;
         ++stats.resident;
     }
     stats.fully_resident = complete && stats.resident == stats.pages && stats.fallback == MeshPageFallback::None;
     for (auto* entry : order) {
         entry->level = 0;
+        entry->partial.reset();
+        entry->prior_partial = entry->partial_group;
         if (resources) {
             if (!entry->published) {
                 continue;
@@ -797,7 +855,8 @@ void MeshPageCache::select(scene::RenderWorldSnapshot const& world, scene::Camer
             status.derived_bytes += assets::mesh_geometry_bytes(*entry->assembled);
         }
         for (std::size_t i = 0; i < entry->resident.size(); ++i) {
-            auto const level = entry->resident[i];
+            // Bound mixed-cut error by the enclosing pinned root.
+            auto const level = entry->partial_group == i ? entry->hierarchy.pages[i].fallback_level() : entry->resident[i];
             if (!entry->hierarchy.pages[i].reductions.empty()) {
                 ++stats.level_counts.at(level);
                 entry->level = std::max(entry->level, static_cast<unsigned>(level));

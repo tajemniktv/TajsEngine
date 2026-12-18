@@ -108,6 +108,24 @@ def distribution(values):
             "p99": ordered[math.ceil(0.99 * len(values)) - 1], "max": ordered[-1]}
 
 
+def page_quality_metrics(captures, warmups):
+    """Count reduced-quality frames separately from upload and cooking activity."""
+    pages = [frame["route_sample"]["detail_pages"] for frame in captures[warmups:]]
+    for sample in pages:
+        if not (0 <= sample["partial_pages"] <= sample["degraded"] <= sample["resident"] <= sample["requested"]):
+            raise ValueError("Inconsistent detail page counts")
+        if sample["fully_resident"] and (sample["degraded"] or sample["over_budget"]):
+            raise ValueError("Fully resident detail pages include degraded or unfunded ranges")
+    return {
+        "partial_frames": sum(bool(p["partial_pages"]) for p in pages),
+        "degraded_frames": sum(bool(p["degraded"]) for p in pages),
+        "unfunded_frames": sum(bool(p["over_budget"]) for p in pages),
+        "peak_partial_pages": max(p["partial_pages"] for p in pages),
+        "peak_degraded_pages": max(p["degraded"] for p in pages),
+        "endpoint": pages[-1],
+    }
+
+
 def cooking_metrics(captures, warmups, initial):
     samples = [frame["route_sample"] for frame in captures]
     pending = [s["detail_pages"]["pending_sources"] for s in samples]
@@ -536,6 +554,7 @@ def measure_route(args, directory, name, project, relative_scene, fixed_poses=No
     summary["peak_material_payload_bytes"] = max(
         frame["material_mips"]["resident_bytes"] + frame["material_mips"]["pending_bytes"]
         for frame in report["captures"][args.warmups:])
+    summary["page_quality"] = page_quality_metrics(report["captures"], args.warmups)
     summary["geometry_cooking"] = cooking_metrics(report["captures"], args.warmups, report["pending_at_publication"])
     if args.instrumentation == "timing":
         for frame in report["captures"]:

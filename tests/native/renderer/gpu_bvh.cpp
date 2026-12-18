@@ -842,9 +842,10 @@ TEST(RendererGpuBvhGpu, AnimatedAtlasSlotRefits) {
             RayAtlasRequest               request{.kind = split ? RayAtlasKind::Deformed : RayAtlasKind::Unified,
                                                   .settings = {.traversal = method, .gpu_binary = true},
                                                   .shaders = shaders};
-            auto                          edit = make_mesh(257);
-            std::vector<RayInstanceInput> placements{
-                {.blas = build_mesh(*make_mesh(1031))}, {.blas = build_mesh(*edit)}, {.blas = build_mesh(*make_mesh(173))}};
+            std::array                    sources{make_mesh(1031), make_mesh(257), make_mesh(173), make_mesh(87), make_mesh(29)};
+            std::vector<RayInstanceInput> placements;
+            for (auto const& source : sources)
+                placements.push_back({.blas = build_mesh(*source)});
             for (auto& row : placements) {
                 row.deformed = split;
                 row.animated = true;
@@ -869,19 +870,33 @@ TEST(RendererGpuBvhGpu, AnimatedAtlasSlotRefits) {
                 ASSERT_NO_FATAL_FAILURE(check_compact_tree(device, packed, tree, split));
             };
             for (unsigned step = 0; step < 3; ++step) {
-                auto pose = std::make_shared<assets::MeshAsset>(*edit);
-                pose->deformation_active = true;
-                pose->previous_pose_valid = true;
-                pose->previous_pose_source = edit;
-                pose->previous_positions.clear();
-                for (auto& vertex : pose->vertices) {
-                    pose->previous_positions.push_back(vertex.position);
-                    vertex.position.z += 1.F;
+                // Single, disjoint then adjacent edits exercise both transfer
+                // gaps and coalescing while keeping slots zero and four intact.
+                std::vector<unsigned> changed{1U};
+                if (step)
+                    changed.push_back(step == 1 ? 3U : 2U);
+                std::size_t changed_bytes = 0;
+                unsigned    jobs = 0;
+                for (auto slot : changed) {
+                    auto& source = sources[slot];
+                    auto  pose = std::make_shared<assets::MeshAsset>(*source);
+                    pose->deformation_active = true;
+                    pose->previous_pose_valid = true;
+                    pose->previous_pose_source = source;
+                    pose->previous_positions.clear();
+                    for (auto& vertex : pose->vertices) {
+                        pose->previous_positions.push_back(vertex.position);
+                        vertex.position.z += float(slot);
+                    }
+                    auto& blas = placements[slot].blas;
+                    blas = blas->try_refit(*pose);
+                    ASSERT_TRUE(blas);
+                    EXPECT_EQ(blas->refit_count(), slot == 1 ? step + 1U : 1U);
+                    source = std::move(pose);
+                    changed_bytes += blas->triangles().size_bytes();
+                    for (auto range : current.buffers->compressed->partitions->intervals(slot))
+                        jobs += range.end - range.first;
                 }
-                placements[1].blas = placements[1].blas->try_refit(*pose);
-                ASSERT_TRUE(placements[1].blas);
-                EXPECT_EQ(placements[1].blas->refit_count(), step + 1U);
-                edit = std::move(pose);
                 request.previous = current.buffers.get();
                 RayGeometryBinding next;
                 device.wait_idle();
@@ -891,7 +906,9 @@ TEST(RendererGpuBvhGpu, AnimatedAtlasSlotRefits) {
                 });
                 ASSERT_TRUE(next.buffers && next.buffers->gpu_refitted);
                 ASSERT_EQ(next.update.action, RayAtlasAction::Range);
-                EXPECT_EQ(next.buffers->updated_slot, 1U);
+                EXPECT_EQ(next.buffers->updated_slots, changed);
+                EXPECT_EQ(next.update.jobs, jobs);
+                EXPECT_EQ(next.update.upload_bytes, changed_bytes);
                 EXPECT_EQ(next.buffers->compressed, current.buffers->compressed);
                 EXPECT_EQ(next.buffers->gpu_roots, current.buffers->gpu_roots);
                 EXPECT_GT(next.update.jobs, 0U);
@@ -900,8 +917,7 @@ TEST(RendererGpuBvhGpu, AnimatedAtlasSlotRefits) {
                 // Static upload copies the prefix and suffix of each triangle stream.
                 // The GPU seeds all node bytes before rebuilding the changed groups.
                 auto const copied = current.buffers->nodes->GetDesc().Width + current.buffers->triangles->GetDesc().Width +
-                                    (split ? current.buffers->attributes->GetDesc().Width : 0U) -
-                                    placements[1].blas->triangles().size_bytes();
+                                    (split ? current.buffers->attributes->GetDesc().Width : 0U) - changed_bytes;
                 EXPECT_EQ(next.update.gpu_copy_bytes, copied);
                 ASSERT_NO_FATAL_FAILURE(check(*next.buffers));
                 ASSERT_NO_FATAL_FAILURE(check(*current.buffers));

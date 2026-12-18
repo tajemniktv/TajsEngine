@@ -251,7 +251,7 @@ GpuBvhResult GpuBvhBuilder::build_compressed(PackedRayGeometry const& atlas, ID3
     if (!plan || plan->meshes.size() != atlas.meshes().size() || !gpu_bvh_supported(atlas) ||
         triangles.GetDesc().Dimension != D3D12_RESOURCE_DIMENSION_BUFFER || triangles.GetDesc().Width < atlas.triangles().size() * stride ||
         (previous && previous->partitions != plan) ||
-        (patch && (!previous || !patch->predecessor || patch->predecessor == &triangles ||
+        (patch && (patch->slots.empty() || !previous || !patch->predecessor || patch->predecessor == &triangles ||
                    patch->predecessor->GetDesc().Dimension != D3D12_RESOURCE_DIMENSION_BUFFER ||
                    patch->predecessor->GetDesc().Width != plan->node_count * sizeof(RayBvhNode)))) {
         throw std::invalid_argument("Compressed BVH build requires matching partitions and triangle storage.");
@@ -279,14 +279,26 @@ GpuBvhResult GpuBvhBuilder::build_compressed(PackedRayGeometry const& atlas, ID3
     }
     owner->triangles = &triangles;
     owner->nodes = result.nodes;
-    std::vector<CompressedPartitions::Interval> ranges;
+    std::vector<std::vector<CompressedPartitions::Interval>> ranges;
     if (patch) {
         owner->predecessor = patch->predecessor;
-        ranges = plan->intervals(patch->slot);
+        for (auto slot : patch->slots) {
+            auto chain = plan->intervals(slot);
+            if (ranges.size() < chain.size())
+                ranges.resize(chain.size());
+            for (std::size_t level = 0; level < chain.size(); ++level) {
+                auto& row = ranges[level];
+                auto  interval = chain[level];
+                if (!row.empty() && row.back().end == interval.first)
+                    row.back().end = interval.end;
+                else
+                    row.push_back(interval);
+            }
+        }
     } else {
         unsigned begin = 0;
         for (auto end : plan->levels) {
-            ranges.push_back({begin, end});
+            ranges.push_back({{begin, end}});
             begin = end;
         }
     }
@@ -369,16 +381,17 @@ GpuBvhResult GpuBvhBuilder::build_compressed(PackedRayGeometry const& atlas, ID3
             if (level != ranges.size()) {
                 tajs::graphics::Device::order_uav(list, nullptr, D3D12_BARRIER_SYNC_COMPUTE_SHADING);
             }
-            auto const range = ranges[level - 1U];
-            auto const end = range.end;
-            for (auto first = range.first; first < end;) {
-                auto const       count = std::min(end - first, limit);
-                std::array const controls{stride, 4U * static_cast<unsigned>(plan->jobs.size()), first, first + count};
-                list.SetComputeRoot32BitConstants(6U, 4U, controls.data(), 0U);
-                list.Dispatch((count + batch - 1U) / batch, 1U, 1U);
-                ++result.work.dispatches;
-                result.work.jobs += count;
-                first += count;
+            for (auto const range : ranges[level - 1U]) {
+                auto const end = range.end;
+                for (auto first = range.first; first < end;) {
+                    auto const       count = std::min(end - first, limit);
+                    std::array const controls{stride, 4U * static_cast<unsigned>(plan->jobs.size()), first, first + count};
+                    list.SetComputeRoot32BitConstants(6U, 4U, controls.data(), 0U);
+                    list.Dispatch((count + batch - 1U) / batch, 1U, 1U);
+                    ++result.work.dispatches;
+                    result.work.jobs += count;
+                    first += count;
+                }
             }
         }
         Device::transition(list, triangles, read, sampled);

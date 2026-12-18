@@ -102,7 +102,15 @@ void run(const std::filesystem::path& assets_dir, graphics::ValidationMode valid
         require(upload.texture_uploads == 1, "A replacement SRGB view should stage once across both instances.");
         require(device.upload_staging_stats().deferred_resources > 0, "The old texture must survive the queued draw.");
     });
-    require(viewer.capture() == original, "Changing a typed binding must leave submitted shader descriptors intact.");
+    // Publication invalidates captures of the current scene. The submitted
+    // preview must still be readable by the compositor until the next draw.
+    auto submitted_preview = [&] {
+        EXPECT_THROW(static_cast<void>(viewer.capture()), std::logic_error);
+        auto const preview = viewer.preview_texture();
+        require(preview.resource != nullptr, "The submitted preview must remain available.");
+        return device.read_rgba(*preview.resource, renderer::PreviewTexture::state);
+    };
+    require(submitted_preview() == original, "Changing a typed binding must leave submitted shader descriptors intact.");
     viewer.draw(document.camera, frame);
     const auto recolored = viewer.capture();
     require(recolored != original, "The next draw must sample the replacement texture.");
@@ -114,7 +122,7 @@ void run(const std::filesystem::path& assets_dir, graphics::ValidationMode valid
         test::publish(viewer, empty, false);
         require(device.upload_staging_stats().deferred_resources >= 2, "Submitted geometry buffers must survive removal.");
     });
-    require(viewer.capture() == recolored, "Submitted indirect draws must retain removed geometry and material textures.");
+    require(submitted_preview() == recolored, "Submitted indirect draws must retain removed geometry and material textures.");
     viewer.draw(empty.camera, frame);
     require(viewer.capture() != recolored, "The next draw must drop removed geometry.");
 

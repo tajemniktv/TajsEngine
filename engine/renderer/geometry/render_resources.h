@@ -1,5 +1,4 @@
 #pragma once
-#include <optional>
 
 #include "engine/assets/mesh_asset.h"
 #include "engine/assets/surface_material.h"
@@ -87,7 +86,7 @@ struct RenderRayGeometry {
     unsigned                                  node_count;
     bool                                      gpu_built = false;
     bool                                      gpu_refitted = false;
-    std::optional<unsigned>                   updated_slot;
+    std::vector<unsigned>                     updated_slots;
     bool                                      gpu_unavailable = false;
     bool                                      rigid = false;
     std::vector<scene::RayTraversalMethod>    cpu_layouts;

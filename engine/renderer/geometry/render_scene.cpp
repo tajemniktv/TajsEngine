@@ -1397,6 +1397,26 @@ std::optional<ScenePublication> RenderScene::replace_pages(std::span<MeshChoice 
         .stats = {.meshes_in_use = static_cast<unsigned>(meshes_.size())}, .radiance_changed = true, .temporal_changed = true};
 }
 
+namespace {
+// Publication runs exclusively on the render thread. Stage changed rows
+// in the contiguous resident table so existing consumers can still read a
+// full span. The incoming vector owns their predecessors until commit.
+struct PoseTransaction {
+    std::span<SceneInstance>  resident, edits;
+    std::span<unsigned const> indices;
+    bool                      staged = false;
+    void exchange() noexcept {
+        static_assert(std::is_nothrow_swappable_v<SceneInstance>);
+        for (std::size_t n = 0; n < indices.size(); ++n)
+            std::swap(resident[indices[n]], edits[n]);
+    }
+    ~PoseTransaction() {
+        if (staged)
+            exchange();
+    }
+};
+}
+
 ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray_queries, ShadowSystem& shadows, bool defer_rays,
                                       bool stream_materials, MeshLodSelection* stable_selection) {
     resources_.prune();
@@ -1435,8 +1455,30 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
             scene::materialize_particles(world);
         }
     }
-    bool const particle_change = world.particle_batch != (particles_ ? particles_->source : nullptr);
-    auto&      sections = world.sections;
+    bool const          particle_change = world.particle_batch != (particles_ ? particles_->source : nullptr);
+    auto const*         stable_layout = stable_selection ? stable_selection->layout.get() : nullptr;
+    bool const          compact_pose = stable_selection && stable_selection->status.pose_reused;
+    PoseTransaction     transaction{instances_, world.sections, {}};
+    scene::WorldChanges pose_changes;
+    if (compact_pose) {
+        if (!stable_layout || !world.animation_layout || world.animation_layout != animation_layout_ || generated || particles_ ||
+            stable_layout->destinations.size() != instances_.size() || stable_layout->dynamic_rows.size() != world.sections.size())
+            throw std::logic_error("Pose publication does not match the resident scene.");
+        transaction.indices = stable_layout->dynamic_rows;
+        if (std::ranges::adjacent_find(transaction.indices, std::greater_equal<>{}) != transaction.indices.end())
+            throw std::logic_error("Pose destinations must be strictly increasing.");
+        std::vector<SceneInstance> before;
+        before.reserve(transaction.indices.size());
+        for (auto index : transaction.indices)
+            before.push_back(instances_.at(index));
+        pose_changes = scene::compare_world_sections(before, world.sections);
+        transaction.exchange();
+        transaction.staged = true;
+    }
+    auto&      sections = compact_pose ? instances_ : world.sections;
+    auto const old_row = [&](std::size_t n, unsigned i) -> SceneInstance const& {
+        return compact_pose ? world.sections[n] : instances_[i];
+    };
     if (sections.size() > std::numeric_limits<UINT>::max() / sizeof(InstanceData)) {
         throw std::length_error("The scene exceeds the D3D12 instance view limit.");
     }
@@ -1445,17 +1487,17 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     bool const            streaming = stream_materials && !ray_queries;
     bool                  reuse = world.animation_layout && world.animation_layout == animation_layout_ && !generated && !particles_ &&
                                   sections.size() == instances_.size() && streaming == material_textures_.current().streaming;
-    bool                  stable_rows = reuse;
+    bool                  stable_rows = reuse || compact_pose;
     std::vector<unsigned> refreshed;
-    auto const*           stable_layout = stable_selection ? stable_selection->layout.get() : nullptr;
     if (stable_rows && stable_layout) {
         // The source layout guarantees unchanged static sections. The
         // renderer has also verified the cut, roles and grouping policy.
         refreshed = stable_layout->dynamic_rows;
-        for (auto i : refreshed) {
+        for (std::size_t n = 0; n < refreshed.size(); ++n) {
+            auto const  i = refreshed[n];
             auto const& row = sections[i];
             MaterialTextures::validate_bindings(std::span(&row, 1));
-            reuse &= MaterialTextures::same_bindings(row.material, instances_[i].material);
+            reuse &= MaterialTextures::same_bindings(row.material, old_row(n, i).material);
         }
     } else if (stable_rows) {
         for (unsigned i = 0; i < sections.size(); ++i) {
@@ -1512,10 +1554,19 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     SceneUploadStats stats;
     // Stable slots retain the actual resident resources. A changed mesh
     // on any dynamic row requires staging a new table before publication.
-    bool const retain_meshes =
-        stable_rows && stable_layout && std::ranges::all_of(refreshed, [&](unsigned i) { return sections[i].mesh == instances_[i].mesh; });
-    MeshMap                           staged_meshes;
-    auto&                             new_meshes = retain_meshes ? meshes_ : staged_meshes;
+    auto const same_sections = [&](auto same) {
+        if (!stable_rows)
+            return std::ranges::equal(instances_, sections, same);
+        for (std::size_t n = 0; n < refreshed.size(); ++n) {
+            auto i = refreshed[n];
+            if (!same(old_row(n, i), sections[i]))
+                return false;
+        }
+        return true;
+    };
+    bool const retain_meshes = stable_rows && stable_layout && same_sections([](auto const& a, auto const& b) { return a.mesh == b.mesh; });
+    MeshMap    staged_meshes;
+    auto&      new_meshes = retain_meshes ? meshes_ : staged_meshes;
     std::vector<SceneInstance const*> new_mesh_sources;
     if (!retain_meshes) {
         for (auto const& instance : sections) {
@@ -1550,8 +1601,7 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
             return std::ranges::equal(before, after, same);
         return std::ranges::all_of(refreshed, [&](unsigned i) { return same(before[i], after[i]); });
     };
-    bool const roles_changed =
-        !rows_equal(instances_, sections, [](auto const& a, auto const& b) { return a.shadow_only == b.shadow_only; });
+    bool const roles_changed = !same_sections([](auto const& a, auto const& b) { return a.shadow_only == b.shadow_only; });
     // Compare the sources actually used for reconstruction. Reordering
     // placements or replacing a layer-only mesh cannot invalidate opaque data.
     bool const visibility_sources_changed = visibility_geometry_ && [&] {
@@ -1576,7 +1626,7 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     std::optional<std::span<unsigned const>> candidates;
     if (stable_rows)
         candidates.emplace(refreshed);
-    auto changes = scene::compare_world_sections(instances_, sections, candidates);
+    auto changes = compact_pose ? pose_changes : scene::compare_world_sections(instances_, sections, candidates);
     if (particle_change) {
         changes.geometry = changes.mesh_or_pose = changes.unknown_bounds = true;
         changes.casters |= (particles_ && particles_->source->prototype.casts_shadows) ||
@@ -1601,8 +1651,9 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
             return true;
         };
         if (stable_rows) {
-            for (auto i : refreshed) {
-                if (!include(&instances_[i], &sections[i])) {
+            for (std::size_t n = 0; n < refreshed.size(); ++n) {
+                auto i = refreshed[n];
+                if (!include(&old_row(n, i), &sections[i])) {
                     overflow_casters.clear();
                     break;
                 }
@@ -1628,14 +1679,11 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
         }
     }
     bool const geometry_changed = changes.geometry;
-    bool const layer_flags_changed =
-        !rows_equal(instances_, sections, [](auto const& a, auto const& b) { return view_layer(a) == view_layer(b); });
-    bool const caster_flags_changed =
-        !rows_equal(instances_, sections, [](auto const& a, auto const& b) { return a.casts_shadows == b.casts_shadows; });
+    bool const layer_flags_changed = !same_sections([](auto const& a, auto const& b) { return view_layer(a) == view_layer(b); });
+    bool const caster_flags_changed = !same_sections([](auto const& a, auto const& b) { return a.casts_shadows == b.casts_shadows; });
     // Residency and projected error policy can change without replacing vertex/index storage.
-    bool const selection_changed = !rows_equal(instances_, sections, [](auto const& a, auto const& b) {
-        return a.mesh_clusters == b.mesh_clusters && position_coverage(a) == position_coverage(b);
-    });
+    bool const selection_changed = !same_sections(
+        [](auto const& a, auto const& b) { return a.mesh_clusters == b.mesh_clusters && position_coverage(a) == position_coverage(b); });
     bool const layout_changed = roles_changed || layer_flags_changed || caster_flags_changed || bindings_changed || selection_changed;
     std::optional<FrustumCulling::BoundsPatch> bounds_patch;
     if (geometry_changed && !layout_changed && retain_meshes) {
@@ -1710,8 +1758,8 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     bool const advanced_changed = !staged_equal(advanced_materials_, new_advanced, compact_advanced, [](auto const& a, auto const& b) {
         return std::memcmp(&a, &b, sizeof(GpuAdvancedMaterial)) == 0;
     });
-    bool const surfaces_changed = !rows_equal(instances_, sections, same_surface);
-    bool const medium_changed = !rows_equal(instances_, sections, [](auto const& a, auto const& b) {
+    bool const surfaces_changed = !same_sections(same_surface);
+    bool const medium_changed = !same_sections([](auto const& a, auto const& b) {
         return a.material.medium_inside_density == b.material.medium_inside_density &&
                a.material.medium_inside_spectrum == b.material.medium_inside_spectrum &&
                a.material.medium_outside_spectrum == b.material.medium_outside_spectrum &&
@@ -1922,18 +1970,6 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
         rays_.retiring_resources(*ray_publication, retiring);
     }
     graphics_.defer_release(retiring);
-    if (invalidate_path_data) {
-        mesh_light_count_.reset();
-        path_media_ = {};
-        static_cast<void>(path_data_.Reset());
-        structured_view(graphics_.native(), nullptr, 1U, graphics::d3d_uint<sizeof(PathWord)>(), srvs_.cpu(path_data_srv));
-    }
-    if (previous_visibility_ && !std::ranges::any_of(sections, [](auto const& row) { return row.mesh_page != 0; }))
-        previous_visibility_.reset();
-    if (visibility_sources_changed) {
-        invalidate_visibility(std::ranges::any_of(sections, [](auto const& row) { return row.mesh_page != 0; }));
-    }
-
     if (!updates.empty() || !material_updates.empty() || bounds_patch) {
         stats.culling_patch_bytes = bounds_patch ? bounds_patch->data.size() * sizeof(CullingBounds) : 0;
         auto const            total_bytes = instance_bytes.size() + material_bytes.size() + stats.culling_patch_bytes;
@@ -1977,6 +2013,18 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
         if (bounds_patch)
             culling_.invalidate_decisions();
     }
+    if (invalidate_path_data) {
+        mesh_light_count_.reset();
+        path_media_ = {};
+        static_cast<void>(path_data_.Reset());
+        structured_view(graphics_.native(), nullptr, 1U, graphics::d3d_uint<sizeof(PathWord)>(), srvs_.cpu(path_data_srv));
+    }
+    if (previous_visibility_ && !std::ranges::any_of(sections, [](auto const& row) { return row.mesh_page != 0; }))
+        previous_visibility_.reset();
+    if (visibility_sources_changed) {
+        invalidate_visibility(std::ranges::any_of(sections, [](auto const& row) { return row.mesh_page != 0; }));
+    }
+
     if (replace_instances) {
         instance_buffer_ = generated                ? generated->instances
                            : instance_bytes.empty() ? ComPtr<ID3D12Resource>{}
@@ -2076,8 +2124,9 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
         previous_surfaces_.swap(*still_present);
     }
     if (stable_rows) {
-        for (auto i : refreshed) {
-            transport_.apply(instances_[i], -1);
+        for (std::size_t n = 0; n < refreshed.size(); ++n) {
+            auto i = refreshed[n];
+            transport_.apply(old_row(n, i), -1);
             transport_.apply(sections[i], 1);
         }
         stats.transport_rows = refreshed.size();
@@ -2089,12 +2138,10 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     }
     animation_layout_ = std::move(world.animation_layout);
     pending_surface_rows_.clear();
-    if (stable_selection && stable_selection->status.pose_reused) {
-        stable_selection->pose_rows = std::move(instances_);
-        for (auto i : stable_layout->dynamic_rows)
-            stable_selection->pose_rows[i] = {};
-    }
-    instances_ = std::move(sections);
+    if (compact_pose)
+        transaction.staged = false;
+    else
+        instances_ = std::move(sections);
     if (bool(particles_) != bool(generated))
         reset_surface_history();
     if (generated)

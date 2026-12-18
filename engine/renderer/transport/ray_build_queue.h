@@ -20,19 +20,14 @@ struct PreparedRayAtlas {
     std::shared_ptr<CompressedPartitions const> compressed;
     std::vector<std::byte>                      positions, attributes;
     unsigned                                    single_leaves = 0, binary_fallbacks = 0;
-    std::optional<unsigned>                     changed;
+    std::vector<unsigned>                       changed;
     RayAtlasReason                              reason = RayAtlasReason::Initial;
-
-    [[nodiscard]] std::span<RayGeometryTriangle const> upload_triangles() const {
-        return changed ? atlas->triangles().subspan(atlas->first_triangle(*changed), atlas->meshes()[*changed]->triangles().size())
-                       : atlas->triangles();
-    }
 
     [[nodiscard]] std::span<RayBvhNode const> nodes() const {
         return alternate.nodes.empty() ? atlas->nodes() : std::span<RayBvhNode const>(alternate.nodes);
     }
     [[nodiscard]] std::span<std::byte const> triangle_bytes() const {
-        return positions.empty() ? std::as_bytes(upload_triangles()) : std::span<std::byte const>(positions);
+        return positions.empty() ? std::as_bytes(atlas->triangles()) : std::span<std::byte const>(positions);
     }
 };
 

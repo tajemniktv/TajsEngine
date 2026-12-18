@@ -61,11 +61,9 @@ struct MeshLodSelection {
     std::shared_ptr<PageFeedback>            feedback;
     std::vector<MeshChoice>                  choices;
     std::shared_ptr<GeometryRowLayout const> layout;
-    // Previous expanded pose, valid only for this exact selection.
-    std::vector<scene::EvaluatedStaticMeshSection> pose_rows;
-    MeshLodStatus                                  status;
-    std::vector<MeshPageUploadRange>               uploads;
-    bool                                           retry_admission = false;
+    MeshLodStatus                            status;
+    std::vector<MeshPageUploadRange>         uploads;
+    bool                                     retry_admission = false;
 };
 
 inline constexpr std::size_t mesh_page_row_limit = 4096;

@@ -41,6 +41,7 @@ struct MeshPageDraw {
     std::size_t                                  reserved_tiles = 0;
     std::uint8_t                                 level = 0;
     bool                                         pinned = false;
+    bool                                         partial = false;
 };
 using MeshPageSet = std::vector<std::shared_ptr<MeshPageDraw const>>;
 struct MeshPageUploadRange {
@@ -87,6 +88,7 @@ struct MeshPageStatus {
     std::size_t      resident = 0;
     std::size_t      over_budget = 0;
     std::size_t      resident_bytes = 0;
+    std::size_t      partial_pages = 0;
     std::size_t      fallback_bytes = 0; // Requested fallback indices only.
     // Bytes of the active publication. Ancestors are a subset, counted in
     // both allocations when the first detail page and pinned page coexist.
@@ -128,6 +130,10 @@ private:
     std::vector<std::weak_ptr<Cook>> batch_;
     bool                             retry_queue_ = false;
     struct Entry {
+        // At most one mixed cut is staged across an admission round.
+        std::size_t                              partial_group = SIZE_MAX;
+        std::shared_ptr<MeshPageDraw const>      partial;
+        std::size_t                              prior_partial = SIZE_MAX;
         std::shared_ptr<Cook>                    cook;
         std::shared_ptr<assets::MeshAsset const> original;
         assets::MeshPageHierarchy                hierarchy;

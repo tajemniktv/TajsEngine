@@ -1851,6 +1851,11 @@ TEST(RendererVisibilityPipelineGpu, QueuedPoseOwnership) {
         row.bounds = test::bounds(row);
     };
     move(17);
+    auto bad = world;
+    bad.sections[35].bounds.min.x = bad.sections[35].bounds.max.x + 1.F;
+    EXPECT_THROW(view.publish_interactive(publisher.capture(bad), frame), std::invalid_argument);
+    view.draw(world.camera, frame);
+    ASSERT_TRUE(original == view.capture_source_hits());
     auto second = publisher.capture(world);
     ASSERT_EQ(second.queued_rows(), 2U);
     // A subsequent layout is independent even if a pending request still
@@ -1910,6 +1915,9 @@ TEST(RendererVisibilityPipelineGpu, OneMoverAmongHundredThousand) {
         row.bounds = test::bounds(row);
         auto queued = publisher.capture(world);
         ASSERT_EQ(queued.queued_rows(), 1U);
+        std::cout << "pose_record_bytes=" << sizeof(scene::EvaluatedStaticMeshSection)
+                  << " full_table_bytes=" << sizeof(scene::EvaluatedStaticMeshSection) * count
+                  << " queued_bytes=" << sizeof(scene::EvaluatedStaticMeshSection) * queued.queued_rows() << '\n';
         auto const stats = view.publish_interactive(std::move(queued), frame);
         ASSERT_TRUE(view.mesh_lods().pose_reused);
         EXPECT_EQ(stats.culling_patch_bytes, (2U + 2U * (IndirectDrawLayout::instance_block_rows / 64U)) * sizeof(CullingBounds));

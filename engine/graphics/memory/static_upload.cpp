@@ -41,7 +41,21 @@ std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>> upload_static_buffers(Device
             if (desc.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER || request.offset > desc.Width ||
                 lengths.back() > desc.Width - request.offset)
                 throw std::invalid_argument("Static buffer edit exceeds its immutable predecessor.");
-        } else if (request.offset) {
+            if (!request.edits.empty()) {
+                if (request.offset)
+                    throw std::invalid_argument("Multiple edits specify absolute offsets.");
+                std::size_t end = 0, remaining = lengths.back();
+                for (auto const& edit : request.edits) {
+                    if (!edit.size || edit.offset < end || edit.offset > desc.Width || edit.size > desc.Width - edit.offset ||
+                        edit.size > remaining)
+                        throw std::invalid_argument("Invalid static buffer edit interval.");
+                    end = edit.offset + edit.size;
+                    remaining -= edit.size;
+                }
+                if (remaining)
+                    throw std::invalid_argument("Static buffer edits must consume all staged bytes.");
+            }
+        } else if (request.offset || !request.edits.empty()) {
             throw std::invalid_argument("A static buffer offset requires a predecessor.");
         }
     }
@@ -108,18 +122,28 @@ std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>> upload_static_buffers(Device
         if (request.destination && request.subsystem == MemorySubsystem::MeshPages)
             map_reserved_buffer(device.mapping_queue(), *destination);
         // The copy promotes this DEFAULT buffer from COMMON to COPY_DEST.
-        list.CopyBufferRegion(destination, request.offset, staging.Get(), offset, lengths[index]);
         if (auto* source = request.predecessor) {
             constexpr auto read = D3D12_RESOURCE_STATE_COPY_SOURCE;
-            auto const     end = request.offset + lengths[index];
             auto const     size = source->GetDesc().Width;
             Device::transition(list, *source, request.final_state, read);
-            if (request.offset)
-                list.CopyBufferRegion(destination, 0U, source, 0U, request.offset);
-            if (end < size)
-                list.CopyBufferRegion(destination, end, source, end, size - end);
+            std::size_t cursor = 0, staged = offset;
+            auto        copy = [&](StaticBufferEdit edit) {
+                if (cursor < edit.offset)
+                    list.CopyBufferRegion(destination, cursor, source, cursor, edit.offset - cursor);
+                list.CopyBufferRegion(destination, edit.offset, staging.Get(), staged, edit.size);
+                staged += edit.size;
+                cursor = edit.offset + edit.size;
+            };
+            if (request.edits.empty())
+                copy({request.offset, lengths[index]});
+            else
+                for (auto edit : request.edits)
+                    copy(edit);
+            if (cursor < size)
+                list.CopyBufferRegion(destination, cursor, source, cursor, size - cursor);
             Device::transition(list, *source, read, request.final_state);
-        }
+        } else
+            list.CopyBufferRegion(destination, 0U, staging.Get(), offset, lengths[index]);
         offset += lengths[index];
         if (request.final_state != D3D12_RESOURCE_STATE_COPY_DEST) {
             Device::transition(list, *destination, D3D12_RESOURCE_STATE_COPY_DEST, request.final_state);
@@ -136,7 +160,7 @@ std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>> upload_fresh_buffers(Device&
     std::size_t              used = 0;
     for (std::size_t i = 0; i < requests.size(); ++i) {
         auto const& request = requests[i];
-        if (request.destination || request.predecessor || request.offset || request.bytes.empty())
+        if (request.destination || request.predecessor || request.offset || !request.edits.empty() || request.bytes.empty())
             throw std::invalid_argument("Fresh uploads require independent nonempty buffers.");
         auto bytes = request.primary_bytes();
         for (auto const range : request.additional) {

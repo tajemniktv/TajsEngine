@@ -14,6 +14,85 @@ namespace {
 using namespace tajs;
 using namespace tajs::renderer;
 
+TEST(RendererVisibilityPipelineGpu, PhysicalPartialDetail) {
+    graphics::Device device(test::validation());
+    Renderer         view(device, test::shader_assets());
+    view.resize(512, 256);
+    auto world = scene::geometry_fixture("geo-relief");
+    world.camera.projection_kind = scene::CameraProjection::Orthographic;
+    world.camera.orthographic_width_m = 16;
+    world.camera.orthographic_height_m = 8;
+    auto frame = geometry_fixture_options(Output::PageResidency);
+    frame.gpu_geometry = frame.mesh_cluster_culling = frame.gpu_frustum_culling = true;
+    frame.static_mesh_lod_error_pixels = .00001F;
+    frame.mesh_page_budget_kib = 32768;
+    view.set_capture_world(world, {&frame, 1});
+    auto select = [&](unsigned budget) {
+        frame.mesh_page_budget_kib = budget;
+        view.draw(world.camera, frame);
+        return view.mesh_lods().paging;
+    };
+    auto const full = select(32768);
+    ASSERT_TRUE(full.fully_resident);
+    auto const exact = view.capture_source_hits();
+    auto const single = select(256);
+    ASSERT_EQ(single.resident, 1U);
+    ASSERT_EQ(single.partial_pages, 0U);
+    auto const pinned = select(1);
+    ASSERT_EQ(pinned.resident, 0U);
+    // Find a sub-page budget independently of the vertex stride. The fixed
+    // scene has a single visible page carrier and seven ordinary pages.
+    unsigned budget = 0;
+    for (unsigned kib = 8; kib < 256; kib += 8) {
+        if (select(kib).partial_pages) {
+            budget = kib;
+            break;
+        }
+    }
+    ASSERT_GT(budget, 0U);
+    for (unsigned pass = 0; pass < 2; ++pass) {
+        auto const mixed = select(budget);
+        EXPECT_EQ(mixed.partial_pages, 1U);
+        EXPECT_EQ(mixed.resident, 1U);
+        EXPECT_EQ(mixed.degraded, 1U);
+        EXPECT_FALSE(mixed.fully_resident);
+        EXPECT_EQ(mixed.fallback, MeshPageFallback::DetailBudget);
+        EXPECT_LE(mixed.resident_bytes, budget * 1024U);
+        EXPECT_LT(mixed.resident_bytes, single.resident_bytes);
+        EXPECT_LT(mixed.committed_bytes, single.committed_bytes);
+        EXPECT_EQ(mixed.pinned_bytes, pinned.pinned_bytes);
+        EXPECT_EQ(mixed.committed_bytes, mixed.resident_bytes + mixed.pinned_bytes + mixed.allocation_slack_bytes);
+        auto const hits = view.capture_source_hits();
+        auto const backing = view.capture_linear(Output::PageResidency);
+        ASSERT_EQ(hits.size(), exact.size());
+        unsigned leaves = 0, parents = 0;
+        for (std::size_t i = 0; i < hits.size(); ++i) {
+            ASSERT_EQ(hits[i].entity, world.sections.front().id);
+            if (backing.pixels[4 * i] != float(scene::PageResidency::Detail))
+                continue;
+            if (hits[i].triangle == ~0U)
+                ++parents;
+            else {
+                ASSERT_EQ(hits[i], exact[i]);
+                ++leaves;
+            }
+        }
+        EXPECT_GT(leaves, 0U);
+        EXPECT_GT(parents, 0U);
+        EXPECT_EQ(leaves + parents, hits.size() / 8);
+        auto const dropped = select(1);
+        EXPECT_EQ(dropped.resident, 0U);
+        EXPECT_EQ(dropped.partial_pages, 0U);
+        EXPECT_EQ(dropped.degraded, 0U);
+        auto const restored = select(32768);
+        EXPECT_TRUE(restored.fully_resident);
+        EXPECT_EQ(restored.partial_pages, 0U);
+        EXPECT_EQ(restored.degraded, 0U);
+        EXPECT_TRUE(view.capture_source_hits() == exact);
+    }
+    device.wait_idle();
+}
+
 TEST(RendererVisibilityPipelineGpu, ResidentDetailCommandBudget) {
     graphics::Device device(test::validation());
     Renderer         view(device, test::shader_assets());

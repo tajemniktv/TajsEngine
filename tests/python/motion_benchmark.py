@@ -7,10 +7,24 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools" / "benchmarks"))
 from lab_direct import check_device_failure, survey_settings
-from motion import transport_rates, linear_grid, verify_extent, atlas_metrics, check_limits, configuration_trace, cooking_metrics, distribution, endpoint_error, geometry_pose, geometry_settings, pair_statistics, pose, spikes, summarize
+from motion import page_quality_metrics, transport_rates, linear_grid, verify_extent, atlas_metrics, check_limits, configuration_trace, cooking_metrics, distribution, endpoint_error, geometry_pose, geometry_settings, pair_statistics, pose, spikes, summarize
 
 
 class QualificationTests(unittest.TestCase):
+    def test_partial_detail_is_subset_of_degraded_without_stale_counts(self):
+        def sample(partial, degraded, unfunded, full=False):
+            pages = dict(partial_pages=partial, degraded=degraded, over_budget=unfunded,
+                         fully_resident=full, requested=8, resident=8-unfunded)
+            return {"route_sample": {"detail_pages": pages}}
+        route = [sample(5, 6, 2), sample(1, 2, 1), sample(0, 0, 8), sample(0, 0, 0, True)]
+        result = page_quality_metrics(route, 1)
+        self.assertEqual((result["partial_frames"], result["degraded_frames"], result["unfunded_frames"]), (1, 1, 2))
+        self.assertEqual((result["peak_partial_pages"], result["peak_degraded_pages"]), (1, 2))
+        self.assertEqual(result["endpoint"]["partial_pages"], 0)
+        for invalid in [sample(2, 1, 0), sample(1, 1, 0, True)]:
+            with self.assertRaises(ValueError):
+                page_quality_metrics([invalid], 0)
+
     def test_counts_multiple_updates_without_replaying_previous_stats(self):
         def sample(count, repacks):
             return {"route_sample": {"geometry_updates": {"publications": count, "repacks": repacks,

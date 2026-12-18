@@ -84,10 +84,11 @@ struct MeshAsset {
 struct MorphPose {
     std::weak_ptr<MeshAsset const>   evaluated;
     std::shared_ptr<MeshAsset const> bind;
-    float                            weight;
+    std::vector<float>               weights;
+    std::vector<DirectX::XMFLOAT4X4> palette;
 };
 void record_morph_pose(std::shared_ptr<MeshAsset> const& evaluated, std::shared_ptr<MeshAsset const> const& bind,
-                       std::span<float const> weights);
+                       std::span<float const> weights, std::span<DirectX::XMFLOAT4X4 const> palette);
 
 class GeometryStaging {
 public:

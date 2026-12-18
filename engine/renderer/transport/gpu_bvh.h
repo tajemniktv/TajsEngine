@@ -10,6 +10,7 @@
 #include <filesystem>
 #include <memory>
 #include <mutex>
+#include <span>
 #include <unordered_map>
 
 namespace tajs::graphics {
@@ -30,8 +31,8 @@ struct GpuBvhWork {
 };
 
 struct CompressedPatch {
-    ID3D12Resource* predecessor;
-    unsigned        slot;
+    ID3D12Resource*           predecessor;
+    std::span<unsigned const> slots;
 };
 
 struct GpuBvhResult {

@@ -106,7 +106,11 @@ struct RayInstanceInput {
 class PackedRayGeometry {
 public:
     explicit PackedRayGeometry(std::span<std::shared_ptr<RayBlas const> const> meshes);
-    PackedRayGeometry(PackedRayGeometry const& source, unsigned slot, std::shared_ptr<RayBlas const> replacement);
+    struct Replacement {
+        unsigned                       slot;
+        std::shared_ptr<RayBlas const> mesh;
+    };
+    PackedRayGeometry(PackedRayGeometry const& source, std::span<Replacement const> replacements);
     [[nodiscard]] unsigned first_triangle(unsigned slot) const;
 
     [[nodiscard]] bool contains(RayBlas const& mesh) const { return roots_.contains(&mesh); }

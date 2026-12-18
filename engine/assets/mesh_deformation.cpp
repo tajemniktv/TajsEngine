@@ -111,13 +111,20 @@ void validate_mesh_deformation(MeshAsset const& mesh) {
 }
 
 void record_morph_pose(std::shared_ptr<MeshAsset> const& evaluated, std::shared_ptr<MeshAsset const> const& bind,
-                       std::span<float const> weights) {
-    if (weights.size() != 1 || bind->morph_targets.size() != 1 || !bind->skin_vertices.empty() || bind->recompute_deformed_normals)
+                       std::span<float const> weights, std::span<DirectX::XMFLOAT4X4 const> palette) {
+    // Match the evaluated topology. Generated normal frames, morph-frame
+    // deltas and non-affine palettes still use the CPU publication.
+    if ((weights.empty() && palette.empty()) || weights.size() != bind->morph_targets.size() || bind->recompute_deformed_normals ||
+        palette.empty() != bind->skin_vertices.empty() || (!palette.empty() && bind->skin_vertices.size() != bind->vertices.size()))
         return;
-    auto const& target = bind->morph_targets.front();
-    if (target.positions.size() != bind->vertices.size() || !target.normals.empty() || !target.tangents.empty())
-        return;
-    evaluated->morph_pose = std::make_shared<MorphPose const>(MorphPose{evaluated, bind, weights.front()});
+    for (auto const& matrix : palette)
+        if (matrix._14 != 0.F || matrix._24 != 0.F || matrix._34 != 0.F || matrix._44 != 1.F)
+            return;
+    for (auto const& target : bind->morph_targets)
+        if (target.positions.size() != bind->vertices.size() || !target.normals.empty() || !target.tangents.empty())
+            return;
+    evaluated->morph_pose =
+        std::make_shared<MorphPose const>(MorphPose{evaluated, bind, {weights.begin(), weights.end()}, {palette.begin(), palette.end()}});
 }
 
 MeshAsset deform_mesh(MeshAsset const& source, std::span<float const> const morph_weights, std::span<XMFLOAT4X4 const> const joint_matrices,

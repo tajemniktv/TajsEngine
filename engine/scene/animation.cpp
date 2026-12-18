@@ -705,8 +705,8 @@ std::shared_ptr<assets::MeshAsset const> AnimationSystem::mesh(EntityId entity, 
     auto const previous = cached.source == source && cached.history_epoch == history_epoch && same_space ? cached.posed : nullptr;
     auto       posed = std::make_shared<assets::MeshAsset>(
         assets::deform_mesh(*source, weights, palette, previous.get(), world_space && palette.empty() ? &output_transform : nullptr));
-    if (!world_space && palette.empty())
-        assets::record_morph_pose(posed, source, weights);
+    if (!world_space || !palette.empty())
+        assets::record_morph_pose(posed, source, weights, palette);
     if (posed->previous_pose_valid) {
         posed->previous_pose_source = previous;
     }

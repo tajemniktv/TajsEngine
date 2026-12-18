@@ -957,6 +957,9 @@ void gpu_rows(Readouts& rows, DiagnosticsView const& state) {
         row(rows, detail.fully_resident ? L"Mesh pages (all resident)" : L"Mesh pages",
             std::format(L"{} / {} resident · {} uploaded · {} retained", detail.resident, detail.requested, detail.uploads,
                         detail.retained));
+        if (detail.degraded || detail.over_budget)
+            row(rows, L"Page quality",
+                std::format(L"{} degraded ({} partial) · {} unfunded", detail.degraded, detail.partial_pages, detail.over_budget));
         row(rows, L"Sparse buffer tiles", std::format(L"{} · {}", detail.reserved_tiles, bytes(detail.reserved_tiles * 65536ULL)));
         row(rows, L"Page payload", std::format(L"{} pinned · {} detail", bytes(detail.pinned_bytes), bytes(detail.resident_bytes)));
         if (detail.ancestor_bytes)

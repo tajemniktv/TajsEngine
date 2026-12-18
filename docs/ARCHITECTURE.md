@@ -1198,10 +1198,20 @@ selection. The parent replaces its entire sibling group. Descendants must
 check every ancestor when a group is incomplete. This limits selectable
 work and leaves physical page allocations intact.
 
-Single-target position morphs can reuse bind vertices, deltas and topology
-on the GPU. Each output carries the current vertices and previous positions.
-A view retaining an earlier pose keeps its output alive. Skinning, normal
-recomputation, bounds and software ray geometry still use CPU evaluation.
+When the detail budget cannot fund a full page, one eligible local
+hierarchy can instead retain a compact branch with all sibling groups
+needed for coverage. Cross-page carriers keep their pinned backing.
+This changes physical residency independently of the command limit.
+
+Stable pose publication stages only dynamic destination rows. The renderer
+exchanges them with the resident table on its owning thread and restores
+the preceding rows if publication fails before commit.
+
+Position morph targets and affine skinning can reuse bind vertices,
+deltas, joint influences and topology on the GPU. Each output carries
+current vertices and previous positions. A retained view keeps its pose
+alive. CPU evaluation still supplies bounds and software ray geometry,
+and handles normal or tangent deltas and regenerated normal frames.
 
 On devices with direct heap indexing, large static sets can reconstruct
 visibility from the same immutable buffers used for indexed drawing.
@@ -1548,11 +1558,11 @@ identity and closest-hit ties remain independent of visit order. Capture
 reports identify the actual layout and build path of each bound mesh,
 including binary fallbacks. TinyBVH is an offline comparison source only.
 
-Compressed8 and Compact8 can replace one compatible slot when the existing
+Compressed8 and Compact8 can replace multiple compatible slots when the existing
 leaf ranges, internal links and partition encoding remain valid. The GPU
 copies unchanged ranges from an immutable predecessor and updates the
 affected nodes. Frame totals include both primary and deformation atlases
-and distinguish host uploads from GPU copies. The new triangle
+and distinguish host uploads from GPU copies. The combined replacement
 payload must occupy at most half the atlas. CPU query arrays still need
 a new generation. Growth, changed membership or incompatible topology
 can require a full pack. A retained subset reports its unused bytes.
