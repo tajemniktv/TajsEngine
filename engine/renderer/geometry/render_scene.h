@@ -148,9 +148,9 @@ public:
     [[nodiscard]] bool has_ray_geometry() const { return rays_.has_geometry(); }
     [[nodiscard]] bool has_back_transmission() const { return transport_.back != 0; }
     [[nodiscard]] bool has_medium_interfaces() const { return transport_.interfaces != 0; }
-    [[nodiscard]] bool has_explicit_optical_interfaces() const { return explicit_optical_interfaces_; }
-    [[nodiscard]] bool needs_extended_material() const { return extended_material_; }
-    [[nodiscard]] bool has_unsupported_reflection_lobes() const { return unsupported_reflection_lobes_; }
+    [[nodiscard]] bool has_explicit_optical_interfaces() const { return transport_.explicit_optical_interfaces != 0; }
+    [[nodiscard]] bool needs_extended_material() const { return transport_.extended_material != 0; }
+    [[nodiscard]] bool has_unsupported_reflection_lobes() const { return transport_.unsupported_reflection_lobes != 0; }
     [[nodiscard]] bool has_complex_path_transport() const { return transport_.complex != 0; }
     [[nodiscard]] bool has_thin_path_transport() const { return !transport_.complex && transport_.thin != 0; }
     [[nodiscard]] bool ray_ready() const { return rays_.ready(); }
@@ -159,8 +159,8 @@ public:
         return {publication, rays_.prepared_acceleration(), instances_, excluded_cells_, cell_source_.get()};
     }
     [[nodiscard]] bool has_view_layers() const { return !view_layers_.empty(); }
-    [[nodiscard]] bool has_refractive_layers() const { return refractive_layers_; }
-    [[nodiscard]] bool has_blended_refractive_layers() const { return blended_refractive_layers_; }
+    [[nodiscard]] bool has_refractive_layers() const { return transport_.refractive_layers != 0; }
+    [[nodiscard]] bool has_blended_refractive_layers() const { return transport_.blended_refractive_layers != 0; }
     [[nodiscard]] scene::Bounds const& bounds() const { return world_bounds_; }
     // Borrowed until the next publication. Fine pages require complete caster coverage.
     [[nodiscard]] std::span<SceneInstance const> source_instances() const { return instances_; }
@@ -245,11 +245,6 @@ private:
     std::vector<CullingBatch>                                                              batches_;
     std::vector<CullingBatch>                                                              shadow_batches_;
     std::vector<unsigned>                                                                  view_layers_;
-    bool                                                                                   refractive_layers_ = false;
-    bool                                                                                   blended_refractive_layers_ = false;
-    bool                                                                                   explicit_optical_interfaces_ = false;
-    bool                                                                                   extended_material_ = false;
-    bool                                                                                   unsupported_reflection_lobes_ = false;
 
     struct PreviousSurface {
         std::shared_ptr<assets::MeshAsset const> mesh;
@@ -266,6 +261,8 @@ private:
 
     struct TransportCounts {
         std::int64_t back = 0, interfaces = 0, complex = 0, thin = 0, density = 0, spectra = 0;
+        std::int64_t refractive_layers = 0, blended_refractive_layers = 0, explicit_optical_interfaces = 0, extended_material = 0,
+                     unsupported_reflection_lobes = 0;
         void apply(SceneInstance const& row, int delta);
     } transport_;
 

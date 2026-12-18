@@ -1722,6 +1722,47 @@ TEST(RendererVisibilityPipelineGpu, IncrementalTransportClassification) {
     device.wait_idle();
 }
 
+TEST(RendererVisibilityPipelineGpu, AnimatedLayerAdmission) {
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    Renderer         view(device, test::shader_assets()), fresh(device, test::shader_assets());
+    view.resize(128, 128);
+    fresh.resize(128, 128);
+    auto world = scene::geometry_fixture("geo-grid", 64);
+    world.sections[17].mesh = std::make_shared<assets::MeshAsset>(*world.sections[17].mesh);
+    world.animation_layout = std::make_shared<scene::AnimationLayout const>(scene::AnimationLayout{{17, 18}});
+    auto frame = geometry_fixture_options(Output::Roughness);
+    frame.gpu_geometry = frame.mesh_cluster_culling = frame.gpu_frustum_culling = true;
+    frame.mesh_page_budget_kib = 32768;
+    for (unsigned mask : {1U, 0U, 2U, 6U, 4U, 0U, 1U, 0U}) {
+        SCOPED_TRACE(mask);
+        auto& m = world.sections[17].material;
+        m.alpha_blend = (mask & 1) != 0;
+        m.coat = (mask & 2) ? .5F : 0.F;
+        world.sections[18].material.anisotropy = (mask & 4) ? .5F : 0.F;
+        view.set_interactive_world(world, frame);
+        view.draw(world.camera, frame);
+        auto const& a = view.frame_plan().availability;
+        EXPECT_EQ(a.has_view_layers, bool(mask & 1));
+        EXPECT_EQ(a.needs_extended_material, bool(mask & 6));
+        EXPECT_EQ(a.has_unsupported_reflection_lobes, bool(mask & 5));
+        ASSERT_TRUE(view.frame_plan().effective.visibility_buffer());
+        if (!m.alpha_blend) {
+            auto const ids = view.capture_linear(Output::SurfaceId);
+            bool       covered = false;
+            for (std::size_t p = 0; p < ids.pixels.size(); p += 4)
+                covered |= ids.pixels[p] == static_cast<float>(world.sections[17].id);
+            ASSERT_TRUE(covered);
+        }
+        auto full = world;
+        full.animation_layout.reset();
+        fresh.set_capture_world(std::move(full), {&frame, 1});
+        fresh.draw(world.camera, frame);
+        EXPECT_TRUE(view.capture_linear(frame.output).pixels == fresh.capture_linear(frame.output).pixels);
+    }
+    device.wait_idle();
+}
+
 TEST(RendererVisibilityPipelineGpu, SparseAnimationMatchesFullMaterialPublication) {
     using namespace renderer;
     graphics::Device device(test::validation());

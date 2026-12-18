@@ -415,6 +415,26 @@ bool RenderScene::has_back_receiver(std::span<SceneInstance const> sections) { r
 
 void RenderScene::TransportCounts::apply(SceneInstance const& row, int delta) {
     auto const& m = row.material;
+    bool const  layer = view_layer(row);
+    if (layer) {
+        bool const refracts = !m.alpha_blend || refractive(row);
+        if (!m.alpha_blend)
+            refractive_layers += delta;
+        if (m.alpha_blend && refracts)
+            blended_refractive_layers += delta;
+        if (refracts && m.interface_ior > 0.F && !m.null_interface)
+            explicit_optical_interfaces += delta;
+    }
+    // Compact resolve supports only the isotropic substrate.
+    auto const sheen = m.sheen_color;
+    if (row.fiber_surface() || m.coat != 0.F || sheen.x != 0.F || sheen.y != 0.F || sheen.z != 0.F || m.transmission != 0.F ||
+        m.diffuse_transmission != 0.F || m.scatter != 0.F || m.iridescence != 0.F || m.anisotropy != 0.F || m.retroreflection != 0.F ||
+        m.medium_interface || m.null_interface || m.interface_ior != 0.F)
+        extended_material += delta;
+    if (row.fiber_surface() || (row.mesh->shading != assets::MeshShading::Unlit && !m.unlit && !m.null_interface &&
+                                (layer || m.anisotropy > 0.F || m.retroreflection > 0.F)))
+        unsupported_reflection_lobes += delta;
+
     if (m.medium_inside_density || m.medium_outside_density)
         density += delta;
     if (m.medium_inside_spectrum || m.medium_outside_spectrum)
@@ -1494,10 +1514,15 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
                 return it == new_meshes.end() || (atlas.direct() && it->second != meshes_.at(source.get()));
             }))
             return true;
-        return std::ranges::any_of(sections, [&](auto const& row) {
+        auto missing = [&](auto const& row) {
             return row.mesh->topology == assets::MeshTopology::Triangles &&
                    (generated || (!row.shadow_only && (visibility_layers_ || !view_layer(row)))) && !atlas.contains(*row.mesh);
-        });
+        };
+        // Immutable rows were covered at publication. Mesh removals and
+        // direct stream replacements were checked above.
+        if (stable_rows)
+            return std::ranges::any_of(refreshed, [&](unsigned i) { return missing(sections[i]); });
+        return std::ranges::any_of(sections, missing);
     }();
     stats.mesh_uploads = static_cast<unsigned>(new_mesh_sources.size());
     stats.meshes_in_use = static_cast<unsigned>(new_meshes.size());
@@ -1573,48 +1598,26 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
             return CullingBounds{row.bounds.min, row.bounds.max, projection_flags(row)};
         });
     }
-    bool const                 batches_changed = layout_changed || (geometry_changed && !bounds_patch);
-    std::vector<CullingBatch>  batches, shadow_batches;
-    std::vector<unsigned>      view_layers;
-    bool                       refractive_layers = false;
-    bool                       blended_refractive_layers = false;
-    bool                       explicit_optical_interfaces = false;
-    bool                       extended_material = false;
-    bool                       unsupported_reflection_lobes = false;
-    NonTriangleTopologies      nontriangles;
-    decltype(page_placements_) next_ranges;
-    view_layers.reserve(sections.size());
-    for (unsigned row = 0U; row < sections.size(); ++row) {
-        auto const& instance = sections[row];
-        if (batches_changed && instance.mesh_page)
-            next_ranges.try_emplace(instance.mesh.get());
-        auto const& material = instance.material;
-        auto const  topology = instance.mesh->topology;
-        if (topology != assets::MeshTopology::Triangles)
-            nontriangles.set(static_cast<unsigned>(topology));
-        bool const layer = view_layer(instance);
-        if (layer) {
-            view_layers.push_back(row);
-            bool const refracts = !material.alpha_blend || refractive(instance);
-            refractive_layers |= !material.alpha_blend;
-            blended_refractive_layers |= material.alpha_blend && refracts;
-            explicit_optical_interfaces |= refracts && material.interface_ior > 0.F && !material.null_interface;
+    bool const                batches_changed = layout_changed || (geometry_changed && !bounds_patch);
+    std::vector<CullingBatch> batches, shadow_batches;
+    // Topology belongs to the resident mesh set. Layer indices depend on
+    // membership and row order, not on transforms or other material edits.
+    NonTriangleTopologies nontriangles;
+    if (bindings_changed)
+        for (auto const& entry : new_meshes) {
+            auto const topology = entry.first->topology;
+            if (topology != assets::MeshTopology::Triangles)
+                nontriangles.set(static_cast<unsigned>(topology));
         }
-        // The compact resolve carries the evaluated isotropic substrate only. Reject
-        // specialization before allocation if any row can require another
-        // lobe. Masked paint, normal maps and specular-glossiness are resolved
-        // by the common evaluator and need no extra fields.
-        auto const sheen = material.sheen_color;
-        extended_material |= instance.fiber_surface() || material.coat != 0.F || sheen.x != 0.F || sheen.y != 0.F || sheen.z != 0.F ||
-                             material.transmission != 0.F || material.diffuse_transmission != 0.F || material.scatter != 0.F ||
-                             material.iridescence != 0.F || material.anisotropy != 0.F || material.retroreflection != 0.F ||
-                             material.medium_interface || material.null_interface || material.interface_ior != 0.F;
-        // Scene reflection traces replace only opaque isotropic substrate lighting.
-        // Textures can reduce the directional terms on a per-pixel basis.
-        if (instance.fiber_surface()) {
-            unsupported_reflection_lobes = true;
-        } else if (instance.mesh->shading != assets::MeshShading::Unlit && !material.unlit && !material.null_interface) {
-            unsupported_reflection_lobes |= layer || material.anisotropy > 0.F || material.retroreflection > 0.F;
+    std::vector<unsigned>      view_layers;
+    decltype(page_placements_) next_ranges;
+    if (batches_changed) {
+        for (unsigned row = 0; row < sections.size(); ++row) {
+            auto const& instance = sections[row];
+            if (instance.mesh_page)
+                next_ranges.try_emplace(instance.mesh.get());
+            if (layer_flags_changed && view_layer(instance))
+                view_layers.push_back(row);
         }
     }
     if (!reuse && !pending_textures)
@@ -1976,19 +1979,22 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
         batches_ = std::move(batches);
         shadow_batches_ = std::move(shadow_batches);
     }
-    nontriangles_ = nontriangles;
-    std::erase_if(layer_ranges_, [&](auto const& item) { return !new_meshes.contains(item.first); });
-    view_layers_ = std::move(view_layers);
-    refractive_layers_ = refractive_layers;
-    blended_refractive_layers_ = blended_refractive_layers;
-    explicit_optical_interfaces_ = explicit_optical_interfaces;
-    extended_material_ = extended_material;
-    unsupported_reflection_lobes_ = unsupported_reflection_lobes;
+    if (bindings_changed) {
+        nontriangles_ = nontriangles;
+        std::erase_if(layer_ranges_, [&](auto const& item) { return !new_meshes.contains(item.first); });
+    }
+    if (layer_flags_changed)
+        view_layers_ = std::move(view_layers);
     if (!reuse)
         material_textures_.publish(std::move(*pending_textures));
     if (!retain_meshes)
         meshes_ = std::move(staged_meshes);
-    visibility_bytes_ = {};
+    // A pose cannot change stream sizes or pool identity. Camera roles
+    // affect both source sets. Ordered layers are included in path views.
+    if (!retain_meshes || roles_changed)
+        visibility_bytes_ = {};
+    else if (layer_flags_changed)
+        visibility_bytes_[0].reset();
     if (lights_changed) {
         auto const unshadowed_directionals = std::ranges::count_if(std::span(lights).subspan(1), [](AnalyticLight const& light) {
             return light.kind == 0U && light.shadows != 0U && light.shadow_slice == no_local_shadow_slice;
