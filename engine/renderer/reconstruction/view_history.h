@@ -30,6 +30,7 @@ public:
     [[nodiscard]] unsigned path_samples() const { return path_.samples(); }
     [[nodiscard]] unsigned path_phase() const { return path_.phase(); }
     [[nodiscard]] bool temporal_pending() const { return temporal_settle_ != 0; }
+    [[nodiscard]] unsigned temporal_frames() const { return temporal_frames_; }
     [[nodiscard]] bool temporal_valid() const { return temporal_frames_ != 0; }
     [[nodiscard]] DirectX::XMFLOAT4X4 const& previous_view() const { return temporal_previous_view_; }
 

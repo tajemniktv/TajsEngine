@@ -237,6 +237,7 @@ private:
     LightingDrawCounts                       lighting_draws_;
     PreviewInputs                            last_preview_inputs_{};
     scene::Camera                            last_camera_{};
+    DirectX::XMFLOAT4X4                      last_inverse_view_projection_{};
     // Authoring/collision snapshots stay full resolution. Only the renderer's
     // transactional publication substitutes camera-selected meshes.
     std::optional<scene::RenderWorldSnapshot> lod_source_;

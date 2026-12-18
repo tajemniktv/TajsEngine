@@ -4,6 +4,7 @@ import frame.primary_surface;
 import frame.surface_history;
 import visibility.visibility_surface;
 #endif
+import frame.frame_data;
 import frame.raster_surface;
 import materials.surface_eval;
 
@@ -27,6 +28,19 @@ float4 preview_material(EvaluatedMaterial material)
     }
 }
 
+// IDs address the GPU material table for this publication. Reserve zero
+// for uncovered pixels and keep the raw slot exact in the float target.
+float4 preview_geometry(float depth, float3 world, float3 geometric, uint row)
+{
+    if (channel == 7u)
+        return float4(camera_linear_depth(depth).xxx, 1);
+    if (channel == 8u)
+        return float4(world, 1);
+    if (channel == 9u)
+        return float4(geometric, 1);
+    return float4(float(row + 1u), 0, 0, 1);
+}
+
 #ifndef TAJS_PRIMARY_PREVIEW
 float4 preview_attribute(Surface input)
 {
@@ -39,6 +53,8 @@ float4 preview_attribute(Surface input)
 float4 MaterialPreview(Surface input, bool front_face : SV_IsFrontFace) : SV_Target
 {
     require_coverage(input, front_face);
+    if (channel >= 7u)
+        return preview_geometry(input.position.z, input.world, material_geometric_normal(input, front_face), input.source_row);
     if (channel >= 4u) return preview_attribute(input);
     return preview_material(evaluate_material(input, front_face));
 }
@@ -50,6 +66,9 @@ float4 VisibilityMaterial(float4 pixel : SV_Position) : SV_Target
     bool front_face;
     if (!reconstruct_visibility(pixel, input, derivatives, front_face))
         discard;
+    if (channel >= 7u)
+        return preview_geometry(input.surface.position.z, input.surface.world,
+            material_geometric_normal(input.surface, front_face, derivatives), input.surface.source_row);
     if (channel >= 4u) return preview_attribute(input.surface);
     return preview_material(evaluate_material(input.surface, front_face, derivatives));
 }
@@ -57,6 +76,16 @@ float4 VisibilityMaterial(float4 pixel : SV_Position) : SV_Target
 #else
 float4 PrimaryMaterial(float4 pixel : SV_Position) : SV_Target
 {
+    if (channel >= 7u)
+    {
+        const int3 address = int3(pixel.xy, 0);
+        const uint reference_id = primary_reference.Load(address).x;
+        if (reference_id == 0u)
+            discard;
+        const float depth = primary_depth.Load(address);
+        const float4 geometry = primary_geometric_normal.Load(address);
+        return preview_geometry(depth, surface_position(pixel.xy, depth, geometry), normalize(geometry.xyz), reference_id - 1u);
+    }
     PrimarySurface primary;
     if (!load_primary(int2(pixel.xy), primary))
         discard;

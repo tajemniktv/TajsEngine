@@ -45,6 +45,9 @@ public struct LightingTargets
 #endif
 };
 
+// Packed composable controls carry the isolated receiver view and light slot.
+uint receiver_view() { return (composable_controls >> 19u) & 7u; }
+
 float3 shade_analytic(Surface input, EvaluatedMaterial material, float3 geometric_normal, float3 view,
         float visibility, uint trace_local_shadows, uint filter_local_shadows, uint raster_local_shadows,
         bool selected, out float3 direct_diffuse)
@@ -52,6 +55,8 @@ float3 shade_analytic(Surface input, EvaluatedMaterial material, float3 geometri
     direct_diffuse = 0.0;
     if (!analytic_lighting_enabled())
         return 0.0;
+    const bool shadow_view = receiver_view() == 5u;
+    const uint shadow_slot = composable_controls >> 22u;
     DirectLightSampler samples = direct_light_sampler(input.world);
     const float3 primary_radiance = samples.rows.light_count > 0u ? scene_lights[0].radiance : float3(0.0);
     const float bias = world_ray_bias(input.world);
@@ -88,6 +93,8 @@ float3 shade_analytic(Surface input, EvaluatedMaterial material, float3 geometri
                 break;
         }
         const uint index = candidate.row;
+        if (shadow_view && index != shadow_slot)
+            continue;
         const AnalyticLight light = candidate.light;
         const float3 direction = candidate.direction;
         const float side = dot(geometric_normal, direction) > 0.0 ? 1.0 : -1.0;
@@ -100,6 +107,8 @@ float3 shade_analytic(Surface input, EvaluatedMaterial material, float3 geometri
         const float3 response = pbr_composable_direct(material.pbr, geometric_normal, view, direction, enabled, diffuse);
         if (index == 0u)
         {
+            if (shadow_view)
+                return float3(directional_visibility);
             direct = response * candidate.incident * directional_visibility;
             direct_diffuse = diffuse * candidate.incident * directional_visibility;
             continue;
@@ -146,6 +155,8 @@ float3 shade_analytic(Surface input, EvaluatedMaterial material, float3 geometri
             record_shadow_evidence(input.position.xy, index, evidence);
         }
         record_receiver_visibility(selected, index, light.shadows != 0u ? 1u : 5u, local_visibility);
+        if (shadow_view)
+            return float3(local_visibility);
         if (local_visibility > 0.0)
         {
             direct += response * candidate.incident * local_visibility;
@@ -172,7 +183,7 @@ public LightingTargets shade_surface(Surface input, EvaluatedMaterial material, 
     if (material.pbr.unlit)
     {
         record_receiver_visibility(selected, 0xffffffffu, 2u, 0.0);
-        if (show_probe_diffuse != 0u)
+        if (show_probe_diffuse != 0u || receiver_view() != 0u)
         {
             return output;
         }
@@ -216,6 +227,11 @@ public LightingTargets shade_surface(Surface input, EvaluatedMaterial material, 
     float3 direct_diffuse;
     const float3 direct = shade_analytic(input, material, geometric_normal, view, visibility, trace_local_shadows,
             filter_local_shadows, raster_local_shadows, selected, direct_diffuse);
+    if (receiver_view() != 0u)
+    {
+        output.lighting.rgb = direct + ambient * material.ao;
+        return output;
+    }
     const float3 emission = pbr_emission(material.pbr, material.emission, view);
     const float3 scattered = ambient * material.ao + direct;
     const float3 radiance = surface_emission_enabled() ? scattered + emission : scattered;

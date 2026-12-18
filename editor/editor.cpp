@@ -4670,7 +4670,7 @@ private:
         host_workspace(view->host).refresh_settings();
     }
 
-    void set_view_output(int index) {
+    void set_view_output(int index, unsigned light_slot = 0) {
         if (!active_level_id() || !level_runtime().viewport.available() || index < 0 || static_cast<std::size_t>(index) >= outputs.size()) {
             return;
         }
@@ -4678,7 +4678,7 @@ private:
         auto&      viewport = level_runtime().viewport;
         auto const previous = viewport.frame().output;
         auto const previous_renderer = viewport.diagnostics_id();
-        viewport.set_output(level_document(), *project_.session().database(), level_view(), output);
+        viewport.set_output(level_document(), *project_.session().database(), level_view(), output, light_slot);
         if (previous_renderer != viewport.diagnostics_id())
             level_runtime().completed_frame.reset();
         sync_outline(selection_index());
@@ -4943,7 +4943,7 @@ private:
                 save_preferences();
                 break;
             case Action::SetOutput:
-                set_view_output(event.index);
+                set_view_output(event.index, event.light_slot);
                 break;
             case Action::Bookmark:
                 if (!level_view().preview_camera) {

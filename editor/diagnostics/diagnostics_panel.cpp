@@ -1,4 +1,5 @@
 #include "engine/renderer/frame/settings_report.h"
+#include "engine/renderer/indirect/probe_updates.h"
 #include "editor/workspace_internal.h"
 #include "editor/diagnostics/viewport_gpa.h"
 #include "editor/diagnostics/viewport_timeline.h"
@@ -1007,8 +1008,16 @@ void gpu_rows(Readouts& rows, DiagnosticsView const& state) {
         if (particles.route == renderer::ParticleRoute::Gpu)
             row(rows, L"Particle generation queue", particles.async_compute ? L"Compute" : L"Direct");
     }
+    if (frame->temporal_history_frames)
+        row(rows, L"Temporal history",
+            std::format(L"{} frames since reset · {}", frame->temporal_history_frames,
+                        frame->plan.temporal_history_used ? L"history enabled" : L"first frame"));
     auto const& gi = frame->plan.indirect;
     if (frame->plan.uses_probes) {
+        auto const valid = gi.retained_cells + gi.probe_updates;
+        row(rows, L"Active probe cache",
+            std::format(L"{} / {} cells · {:.1f}% covered", valid, renderer::probe_cells_per_volume,
+                        100.0 * valid / renderer::probe_cells_per_volume));
         row(rows, L"Probe work",
             std::format(L"{} / {} refreshed · {} retained · oldest {} frames", gi.probe_updates, gi.probe_requests, gi.retained_cells,
                         gi.oldest_retained_frames));

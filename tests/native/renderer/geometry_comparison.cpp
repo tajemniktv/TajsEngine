@@ -1760,6 +1760,53 @@ TEST(RendererGeometryComparisonGpu, CameraPagePatchMatchesFreshPublication) {
     device.wait_idle();
 }
 
+TEST(RendererGeometryComparisonGpu, GeometryPreviewChannels) {
+    using namespace renderer;
+    graphics::Device   device(test::validation());
+    Renderer           view(device, test::shader_assets());
+    constexpr unsigned size = 65;
+    constexpr auto     center = 4U * (size * (size / 2) + size / 2);
+    view.resize(size, size);
+    auto world = scene::geometry_fixture("geo-cube");
+    world.sections.front().id = 42;
+    auto const z = world.sections.front().bounds.min.z;
+    for (unsigned provider = 0; provider < 3; ++provider) {
+        SCOPED_TRACE(provider);
+        auto frame = geometry_fixture_options(Output::LinearDepth);
+        frame.primary_visibility = provider == 2 ? scene::PrimaryVisibility::SoftwareRay : scene::PrimaryVisibility::Raster;
+        frame.opaque_shading = provider == 0 ? scene::OpaqueShading::ForwardControl : scene::OpaqueShading::VisibilityBuffer;
+        view.set_capture_world(world, {&frame, 1});
+        for (auto channel : {Output::LinearDepth, Output::WorldPosition, Output::GeometricNormal, Output::MaterialId,
+                             Output::RayHitDistance, Output::TraceType}) {
+            SCOPED_TRACE(static_cast<int>(channel));
+            frame.output = channel;
+            view.draw(world.camera, frame);
+            ASSERT_EQ(view.frame_plan().effective.primary_visibility, frame.primary_visibility);
+            if (provider != 2)
+                ASSERT_EQ(view.frame_plan().effective.opaque_shading, frame.opaque_shading);
+            auto const image = view.capture_linear(channel);
+            ASSERT_EQ(image.pixels.size(), 4U * size * size);
+            auto const* sample = image.pixels.data() + center;
+            EXPECT_EQ(sample[3], 1.F);
+            if (channel == Output::TraceType)
+                EXPECT_EQ(sample[0], float(provider + 1));
+            else if (channel == Output::RayHitDistance)
+                EXPECT_NEAR(sample[0], z - world.camera.position.z, .001F);
+            else if (channel == Output::LinearDepth)
+                EXPECT_NEAR(sample[0], z - world.camera.position.z, .0001F);
+            else if (channel == Output::MaterialId) {
+                EXPECT_EQ(sample[0], 1.F);
+                EXPECT_EQ(image.pixels.front(), 0.F);
+            } else {
+                EXPECT_NEAR(sample[0], 0.F, .0001F);
+                EXPECT_NEAR(sample[1], 0.F, .0001F);
+                EXPECT_NEAR(sample[2], channel == Output::WorldPosition ? z : -1.F, .0001F);
+            }
+        }
+    }
+    device.wait_idle();
+}
+
 TEST(RendererGeometryComparisonGpu, DynamicMarkerRetainsStaticPages) {
     using namespace renderer;
     graphics::Device device(test::validation());

@@ -29,6 +29,7 @@ struct CaptureOptions {
     bool                                           gpu_frustum_culling = true;
     bool                                           timings = false;
     bool                                           linear_capture = false;
+    std::optional<unsigned>                        debug_light;
     renderer::IndirectDebug                        indirect_debug = renderer::IndirectDebug::None;
     std::optional<renderer::ShadowReceiverRequest> shadow_receiver{};
     bool                                           all_scenes = false;

@@ -1,4 +1,6 @@
 #include "tests/support/primary_cases.h"
+#include "engine/renderer/diagnostics/radiance_outputs.h"
+#include <limits>
 #include "tests/support/graphics.h"
 #include "tests/support/render_fixture.h"
 #include "engine/assets/engine_content.h"
@@ -226,6 +228,44 @@ void run(const std::filesystem::path& assets, graphics::ValidationMode validate)
     require(viewer.capture_surface_ids().pixels[location] == child.id,
             "Removing the group should preserve the child's world position and surface identity.");
     check_motion(sample(viewer.capture_linear(frame.output), location), 0, 0, after_group_move.depth);
+}
+
+TEST(RendererMotionSurfaceCpu, RadianceDiagnostics) {
+    using namespace renderer;
+    std::array<float, 12> rgb{std::numeric_limits<float>::quiet_NaN(), 0, 0, 1, 0, -std::numeric_limits<float>::infinity(), 0, 1, 0, 1, 2,
+                              std::numeric_limits<float>::quiet_NaN()};
+    transform_radiance_output(Output::InvalidValues, rgb);
+    EXPECT_EQ(rgb, (std::array<float, 12>{1, 0, 0, 1, 0, 1, 0, 1, 0, 0, 0, 1}));
+    std::array<float, 4> hdr{0, 4, 0, .5F};
+    transform_radiance_output(Output::FinalHdr, hdr);
+    EXPECT_FLOAT_EQ(hdr[1], 4.F);
+    transform_radiance_output(Output::SceneLuminance, hdr);
+    EXPECT_FLOAT_EQ(hdr[0], 4.F * .7152F);
+    transform_radiance_output(Output::PreExposure, hdr);
+    EXPECT_EQ(hdr, (std::array<float, 4>{1, 1, 1, 1}));
+}
+
+TEST(RendererMotionSurfaceCpu, PrimaryTraceDiagnostics) {
+    using namespace renderer;
+    FrameOptions frame;
+    frame.primary_visibility = scene::PrimaryVisibility::SoftwareRay;
+    scene::Camera camera{};
+    camera.position = {0, 0, -1};
+    XMFLOAT4X4 inverse{};
+    XMStoreFloat4x4(&inverse, XMMatrixIdentity());
+    core::LinearImage image{2, 1, {.5F, 0, 0, 1, 1, 0, 0, 1}};
+    auto              traced = image;
+    transform_trace_output(Output::TraceType, traced, frame, camera, inverse);
+    EXPECT_EQ(traced.pixels[0], 3.F);
+    EXPECT_EQ(traced.pixels[7], 0.F);
+    traced = image;
+    camera.projection_kind = scene::CameraProjection::Perspective;
+    transform_trace_output(Output::RayHitDistance, traced, frame, camera, inverse);
+    EXPECT_NEAR(traced.pixels[0], std::sqrt(2.5F), 1e-6F);
+    camera.projection_kind = scene::CameraProjection::Orthographic;
+    transform_trace_output(Output::RayHitDistance, image, frame, camera, inverse);
+    EXPECT_FLOAT_EQ(image.pixels[0], .5F);
+    EXPECT_EQ(image.pixels[4], 0.F);
 }
 
 TEST(RendererMotionSurfaceGpu, SkinnedDisocclusion) {

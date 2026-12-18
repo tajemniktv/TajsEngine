@@ -49,7 +49,24 @@ enum class Output {
     FaceOrientation,
     PageResidency,
     ClusterId,
-    ClusterHeight
+    ClusterHeight,
+    LinearDepth,
+    WorldPosition,
+    GeometricNormal,
+    MaterialId,
+    DirectDiffuse,
+    DirectSpecular,
+    EnvironmentDiffuse,
+    EnvironmentSpecular,
+    ShadowVisibility,
+    IndirectDiffuse,
+    IndirectSpecular,
+    InvalidValues,
+    SceneLuminance,
+    PreExposure,
+    FinalHdr,
+    RayHitDistance,
+    TraceType
 };
 inline constexpr std::array attribute_outputs{Output::Uv0, Output::VertexNormal, Output::Tangent};
 inline constexpr std::array geometry_shortcuts{Output::Uv0,           Output::VertexNormal, Output::Tangent,
@@ -60,7 +77,16 @@ constexpr bool visibility_output(Output value) {
     return value == Output::VisibilityRow || value == Output::PrimitiveId || value == Output::FaceOrientation ||
            value == Output::PageResidency || cluster_output(value);
 }
-constexpr bool attribute_output(Output value) { return value == Output::Uv0 || value == Output::VertexNormal || value == Output::Tangent; }
+constexpr bool attribute_output(Output value) {
+    return value == Output::Uv0 || value == Output::VertexNormal || value == Output::Tangent ||
+           (value >= Output::LinearDepth && value <= Output::MaterialId);
+}
+constexpr bool trace_output(Output value) { return value == Output::RayHitDistance || value == Output::TraceType; }
+constexpr bool radiance_output(Output value) { return value >= Output::InvalidValues && value <= Output::FinalHdr; }
+constexpr bool contribution_output(Output value) { return value >= Output::DirectDiffuse && value <= Output::IndirectSpecular; }
+constexpr Output output_source(Output value) {
+    return trace_output(value) ? Output::Depth : (radiance_output(value) || contribution_output(value)) ? Output::Lighting : value;
+}
 
 enum class Stage : unsigned {
     Atmosphere,
@@ -136,9 +162,28 @@ static_assert(stages.size() == static_cast<unsigned>(Stage::Count));
 // Instrumented studies opt in per view. Keep the saved direct-light sampler
 // and independent Path Reference separate from these comparisons.
 enum class AnalyticLightTrial { None, ReceiverClusters, UniformAllHits, WorldAllHits };
-enum class IndirectDebug { None, DiffuseWeights, DiffuseRadiance, SpecularWeights, SpecularRadiance };
-inline constexpr std::array<std::string_view, 5> indirect_view_names{"none", "diffuse-weights", "diffuse-radiance", "specular-weights",
-                                                                     "specular-radiance"};
+enum class IndirectDebug {
+    None,
+    DiffuseWeights,
+    DiffuseRadiance,
+    SpecularWeights,
+    SpecularRadiance,
+    DirectDiffuse,
+    DirectSpecular,
+    EnvironmentDiffuse,
+    EnvironmentSpecular,
+    ShadowVisibility
+};
+inline constexpr std::array<std::string_view, 10> indirect_view_names{
+    "none",           "diffuse-weights", "diffuse-radiance",    "specular-weights",     "specular-radiance",
+    "direct-diffuse", "direct-specular", "environment-diffuse", "environment-specular", "shadow-visibility"};
+constexpr IndirectDebug contribution_mode(Output output) {
+    constexpr std::array modes{IndirectDebug::DirectDiffuse,       IndirectDebug::DirectSpecular,   IndirectDebug::EnvironmentDiffuse,
+                               IndirectDebug::EnvironmentSpecular, IndirectDebug::ShadowVisibility, IndirectDebug::DiffuseRadiance,
+                               IndirectDebug::SpecularRadiance};
+    return contribution_output(output) ? modes[static_cast<unsigned>(output) - static_cast<unsigned>(Output::DirectDiffuse)]
+                                       : IndirectDebug::None;
+}
 
 struct SecondaryTrial {
     unsigned entries = 0;
@@ -225,6 +270,7 @@ struct FrameOptions {
     bool                                 reproject_light_proposals = false;
     unsigned                             indirect_ray_budget = 0;
     IndirectDebug                        indirect_debug = IndirectDebug::None;
+    unsigned                             debug_light = 0;
     std::optional<ShadowReceiverRequest> shadow_receiver{};
     AnalyticLightTrial                   light_trial = AnalyticLightTrial::None;
     bool                                 split_material_trial = false;
@@ -484,12 +530,126 @@ inline constexpr std::array outputs{
                .file_stem = L"cluster-height",
                .name = L"Hierarchy height",
                .preview_mode = 14,
-               .stage = Stage::DepthPrepass}};
+               .stage = Stage::DepthPrepass},
+    PassOutput{
+        .label = L"Linear depth", .file_stem = L"linear-depth", .name = L"Linear depth", .preview_mode = 15, .stage = Stage::Materials},
+    PassOutput{.label = L"World position",
+               .file_stem = L"world-position",
+               .name = L"World position",
+               .preview_mode = 16,
+               .stage = Stage::Materials},
+    PassOutput{.label = L"Geometric normal",
+               .file_stem = L"geometric-normal",
+               .name = L"Geometric normal",
+               .preview_mode = 3,
+               .stage = Stage::Materials},
+    PassOutput{.label = L"Material slot ID",
+               .file_stem = L"material-id",
+               .name = L"Material slot ID",
+               .preview_mode = 17,
+               .stage = Stage::Materials},
+    PassOutput{
+        .label = L"Direct diffuse", .file_stem = L"direct-diffuse", .name = L"Direct diffuse", .preview_mode = 0, .stage = Stage::Lighting},
+    PassOutput{.label = L"Direct specular",
+               .file_stem = L"direct-specular",
+               .name = L"Direct specular",
+               .preview_mode = 0,
+               .stage = Stage::Lighting},
+    PassOutput{.label = L"Environment diffuse",
+               .file_stem = L"environment-diffuse",
+               .name = L"Environment diffuse",
+               .preview_mode = 0,
+               .stage = Stage::Lighting},
+    PassOutput{.label = L"Environment specular",
+               .file_stem = L"environment-specular",
+               .name = L"Environment specular",
+               .preview_mode = 0,
+               .stage = Stage::Lighting},
+    PassOutput{.label = L"Shadow visibility",
+               .file_stem = L"shadow-visibility",
+               .name = L"Shadow visibility",
+               .preview_mode = 1,
+               .stage = Stage::Lighting},
+    PassOutput{.label = L"Indirect diffuse",
+               .file_stem = L"indirect-diffuse",
+               .name = L"Indirect diffuse",
+               .preview_mode = 0,
+               .stage = Stage::Lighting},
+    PassOutput{.label = L"Indirect specular",
+               .file_stem = L"indirect-specular",
+               .name = L"Indirect specular",
+               .preview_mode = 0,
+               .stage = Stage::Lighting},
+    PassOutput{.label = L"Invalid values",
+               .file_stem = L"invalid-values",
+               .name = L"Invalid values",
+               .preview_mode = 20,
+               .stage = Stage::Lighting},
+    PassOutput{.label = L"Scene-linear luminance",
+               .file_stem = L"scene-luminance",
+               .name = L"Scene-linear luminance",
+               .preview_mode = 21,
+               .stage = Stage::Lighting},
+    PassOutput{.label = L"Pre-exposure multiplier",
+               .file_stem = L"pre-exposure",
+               .name = L"Pre-exposure multiplier",
+               .preview_mode = 22,
+               .stage = Stage::Lighting},
+    PassOutput{.label = L"Final HDR composition",
+               .file_stem = L"final-hdr",
+               .name = L"Final HDR composition",
+               .preview_mode = 23,
+               .stage = Stage::Lighting},
+    PassOutput{.label = L"Primary hit distance",
+               .file_stem = L"ray-hit-distance",
+               .name = L"Primary hit distance",
+               .preview_mode = 24,
+               .stage = Stage::Surface},
+    PassOutput{.label = L"Intersection provider",
+               .file_stem = L"trace-type",
+               .name = L"Intersection provider",
+               .preview_mode = 25,
+               .stage = Stage::Surface}};
 
-inline constexpr std::array viewport_outputs{Output::Lighting,        Output::Depth,         Output::Normals,       Output::ShadowMap,
-                                             Output::Visibility,      Output::Occlusion,     Output::Reflections,   Output::BaseColor,
-                                             Output::Roughness,       Output::Metallic,      Output::Emission,      Output::ProbeDiffuse,
-                                             Output::PathReference,   Output::MotionVectors, Output::SurfaceId,     Output::Uv0,
-                                             Output::VertexNormal,    Output::Tangent,       Output::VisibilityRow, Output::PrimitiveId,
-                                             Output::FaceOrientation, Output::PageResidency, Output::ClusterId,     Output::ClusterHeight};
+inline constexpr std::array viewport_outputs{Output::Lighting,
+                                             Output::Depth,
+                                             Output::Normals,
+                                             Output::ShadowMap,
+                                             Output::Visibility,
+                                             Output::Occlusion,
+                                             Output::Reflections,
+                                             Output::BaseColor,
+                                             Output::Roughness,
+                                             Output::Metallic,
+                                             Output::Emission,
+                                             Output::ProbeDiffuse,
+                                             Output::PathReference,
+                                             Output::MotionVectors,
+                                             Output::SurfaceId,
+                                             Output::Uv0,
+                                             Output::VertexNormal,
+                                             Output::Tangent,
+                                             Output::VisibilityRow,
+                                             Output::PrimitiveId,
+                                             Output::FaceOrientation,
+                                             Output::PageResidency,
+                                             Output::ClusterId,
+                                             Output::ClusterHeight,
+                                             Output::LinearDepth,
+                                             Output::WorldPosition,
+                                             Output::GeometricNormal,
+                                             Output::MaterialId,
+                                             Output::DirectDiffuse,
+                                             Output::DirectSpecular,
+                                             Output::EnvironmentDiffuse,
+                                             Output::EnvironmentSpecular,
+                                             Output::ShadowVisibility,
+                                             Output::IndirectDiffuse,
+                                             Output::IndirectSpecular,
+                                             Output::InvalidValues,
+                                             Output::SceneLuminance,
+                                             Output::PreExposure,
+                                             Output::FinalHdr,
+                                             Output::RayHitDistance,
+                                             Output::TraceType};
 } // namespace tajs::renderer

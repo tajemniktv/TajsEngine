@@ -1,6 +1,7 @@
 #include "engine/renderer/frame/renderer.h"
 #include "engine/renderer/frame/capture_refinement.h"
 #include "engine/renderer/diagnostics/gpu_detail.h"
+#include "engine/renderer/diagnostics/radiance_outputs.h"
 #include "engine/renderer/diagnostics/geometry_queries.h"
 #include "engine/renderer/frame/frame_layout.h"
 #include "engine/renderer/emitters/lights.h"
@@ -311,6 +312,7 @@ std::uint64_t settings_identity(FramePlan const& plan, bool instrumented, bool d
         mix(o.reproject_light_proposals);
         mix(o.indirect_ray_budget);
         mix(o.indirect_debug);
+        mix(o.debug_light);
         mix(o.gpu_frustum_culling);
         mix(o.gpu_occlusion_culling);
         mix(o.depth_prediction);
@@ -1571,7 +1573,9 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
         (options.uses_screen_diffuse() ? 1U << 17U : 0U) | (options.separate_reflection_source() ? 1U << 18U : 0U) |
         (plan.shadow_work.deferred_views != 0U ? 4U : 0U) | (plan.directional_pages.ready ? 8U : 0U) |
         (options.indirect_debug == IndirectDebug::SpecularWeights ? 16U : 0U) | (plan.executes(Stage::ReceiverLights) ? 32U : 0U) |
-        (options.light_trial == AnalyticLightTrial::WorldAllHits ? 64U : 0U) | (captures_probe_diffuse(options) ? 128U : 0U);
+        (options.light_trial == AnalyticLightTrial::WorldAllHits ? 64U : 0U) | (captures_probe_diffuse(options) ? 128U : 0U) |
+        (options.indirect_debug >= IndirectDebug::DirectDiffuse ? (static_cast<unsigned>(options.indirect_debug) - 4U) << 19U : 0U) |
+        (options.indirect_debug == IndirectDebug::ShadowVisibility ? (options.debug_light & 1023U) << 22U : 0U);
     frame.camera_clip_distances = {camera.near_distance_m, camera.far_distance_m,
                                    camera.projection_kind == scene::CameraProjection::Orthographic ? 1.0F : 0.0F,
                                    camera.reflected_y ? 1.0F : 0.0F};
@@ -1675,6 +1679,7 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
     recorded->plan = plan;
     recorded->path_sample_begin = history_.path_samples();
     recorded->path_samples_generated = phase.completed_samples();
+    recorded->temporal_history_frames = temporal ? history_.temporal_frames() + 1U : 0U;
     recorded->path_samples_total = history_.path_samples() + phase.completed_samples();
     recorded->path_phase = phase.index;
     recorded->path_phase_count = phase.count;
@@ -2046,6 +2051,7 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
     reflection_history_ = reflection_key;
     reflection_cursor_ = next_reflection_slot(plan.indirect);
     last_camera_ = camera;
+    last_inverse_view_projection_ = frame.surface_inverse_view_projection;
     last_preview_inputs_ = preview;
     last_plan_ = plan;
     recorded->workload = {.instances = scene_.instance_count(),
@@ -2636,8 +2642,10 @@ void Renderer::draw_material_preview(ID3D12GraphicsCommandList& list, FrameOptio
     list.OMSetRenderTargets(1U, &target, FALSE, options.software_primary() || options.visibility_buffer() ? nullptr : &depth);
     list.ClearRenderTargetView(target, empty_background.data(), 0U, nullptr);
     std::array<std::uint32_t, pass_constant_count> const parameters{
-        attribute_output(options.output) ? 4U + static_cast<unsigned>(options.output) - static_cast<unsigned>(Output::Uv0)
-                                         : static_cast<unsigned>(options.output) - static_cast<unsigned>(Output::BaseColor)};
+        options.output >= Output::LinearDepth && options.output <= Output::MaterialId
+            ? 7U + static_cast<unsigned>(options.output) - static_cast<unsigned>(Output::LinearDepth)
+        : attribute_output(options.output) ? 4U + static_cast<unsigned>(options.output) - static_cast<unsigned>(Output::Uv0)
+                                           : static_cast<unsigned>(options.output) - static_cast<unsigned>(Output::BaseColor)};
     list.SetGraphicsRoot32BitConstants(2U, pass_constant_count, parameters.data(), 0U);
     if (options.software_primary()) {
         list.SetPipelineState(pipelines_.primary_material_pipeline_.Get());
@@ -2797,7 +2805,7 @@ void Renderer::draw_preview(ID3D12GraphicsCommandList& list, FramePlan const& pl
                             std::span<OverlayTriangle const> const overlay, PreviewLayer const layer) const {
     auto const& options = plan.effective;
     bool const  available = plan.available();
-    auto const  output = options.output;
+    auto const  output = plan.requested.output;
     auto*       image = layer == PreviewLayer::Scene     ? targets_.hudless_preview_.Get()
                         : layer == PreviewLayer::Overlay ? targets_.overlay_preview_.Get()
                                                          : targets_.preview_.Get();
@@ -2817,7 +2825,10 @@ void Renderer::draw_preview(ID3D12GraphicsCommandList& list, FramePlan const& pl
         list.SetGraphicsRootDescriptorTable(1U, srvs_.gpu(inputs.source));
         list.SetGraphicsRootDescriptorTable(3U, srvs_.gpu(cluster_output(output) ? cluster_preview_srv : eye_adaptation_srv));
         PreviewConstants const constants{.mode = outputs[index].preview_mode,
-                                         .exposure_ev = options.exposure_ev,
+                                         .exposure_ev = trace_output(output) ? (options.software_primary()    ? 3.F
+                                                                                : options.visibility_buffer() ? 2.F
+                                                                                                              : 1.F)
+                                                                             : options.exposure_ev,
                                          .eye_adaptation = options.eye_adaptation ? 1U : 0U,
                                          .camera_near = inputs.near_distance_m,
                                          .camera_far = inputs.far_distance_m,
@@ -2981,6 +2992,16 @@ SurfaceIdImage Renderer::capture_surface_ids() {
 platform::LinearImage Renderer::capture_linear(Output const output) {
     require_frame_products();
     constexpr auto sampled = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+    if (contribution_output(output) || radiance_output(output) || trace_output(output)) {
+        if (last_plan_.requested.output != output || !last_plan_.available())
+            throw std::logic_error("The requested diagnostic was not rendered.");
+        auto result = capture_linear(output_source(output));
+        if (radiance_output(output))
+            transform_radiance_output(output, result.pixels);
+        if (trace_output(output))
+            transform_trace_output(output, result, last_plan_.effective, last_camera_, last_inverse_view_projection_);
+        return result;
+    }
     if (output == Output::Depth || output == Output::SurfaceId || visibility_output(output)) {
         bool const depth = output == Output::Depth;
         if (!last_plan_.has_camera_depth() || (!depth && (!last_plan_.effective.visibility_buffer() || last_plan_.effective.depth_only ||

@@ -294,7 +294,7 @@ Options parse_options(int argc, wchar_t** argv) {
         } else if (flag == L"--linear") {
             capture.linear_capture = true;
         } else if (flag == L"--path-samples" || flag == L"--path-bounces" || flag == L"--size" || flag == L"--output" ||
-                   flag == L"--technique" || flag == L"--indirect-view" || flag == L"--shadow-receiver") {
+                   flag == L"--technique" || flag == L"--debug-light" || flag == L"--indirect-view" || flag == L"--shadow-receiver") {
             if (++index == argc) {
                 throw std::runtime_error("Expected a value after a capture option.");
             }
@@ -316,6 +316,10 @@ Options parse_options(int argc, wchar_t** argv) {
                     throw std::runtime_error("Specify --shadow-receiver only once.");
                 }
                 capture.shadow_receiver = parse_shadow_receiver(value);
+            } else if (flag == L"--debug-light") {
+                if (capture.debug_light)
+                    throw std::invalid_argument("Specify --debug-light only once.");
+                capture.debug_light = value == L"0" ? 0U : positive_number(value, 1023U, "Light slot");
             } else if (flag == L"--indirect-view") {
                 auto const& names = tajs::renderer::indirect_view_names;
                 auto const  it = std::ranges::find(names, editor::utf8(value));
@@ -378,8 +382,8 @@ Options parse_options(int argc, wchar_t** argv) {
 bool has_capture_options(capture::CaptureOptions const& capture) {
     return capture.interactive_publication || capture.benchmark_sun || capture.all_scenes || !capture.report_path.empty() ||
            !capture.camera_route.empty() || capture.linear_capture || capture.path_samples != 0 || capture.path_bounces ||
-           capture.technique || capture.output || capture.camera_entity || capture.indirect_debug != IndirectDebug::None ||
-           capture.shadow_receiver || capture.width != 1280 || capture.height != 720;
+           capture.debug_light || capture.technique || capture.output || capture.camera_entity ||
+           capture.indirect_debug != IndirectDebug::None || capture.shadow_receiver || capture.width != 1280 || capture.height != 720;
 }
 
 void write_usage() {
@@ -402,7 +406,7 @@ void write_usage() {
     std::cout << "Shadow diagnostics: --shadow-receiver X,Y,LIGHT --output lighting --technique hard|filtered|soft|ray|near_rays_far_maps "
                  "--capture-report FILE (zero-based pixel from top left and zero-based evaluated light slot, one scene without a route)\n";
     std::cout
-        << "Indirect diagnostics require --output lighting. Use --indirect-view diffuse-weights|diffuse-radiance|specular-weights|specular-radiance. Add --linear for PFM.\n";
+        << "Use --output shadow-visibility --debug-light SLOT for a zero-based light slot. Indirect diagnostics require --output lighting. Use --indirect-view diffuse-weights|diffuse-radiance|specular-weights|specular-radiance. Add --linear for PFM.\n";
     std::cout
         << "Camera motion: --camera-route FILE.json [--interactive-publication] --capture-report FILE --output lighting --technique NAME "
            "(poses or null entries for stationary frames, final image only)\n  --benchmark-sun replaces analytic lights with a fixed sun for camera routes\n";

@@ -101,6 +101,44 @@ float4 PreviewPixel(PreviewVertexOutput input) : SV_Target
         return identity_color(id.x ^ hash_id(id.y));
     }
     const float4 value = pass_input.SampleLevel(point_clamp, input.uv, 0);
+    if (preview_mode == 15u)
+    {
+        const float span = camera_far > 0.0 ? camera_far : 1000.0;
+        return float4((value.r > 0.0 ? saturate(1.0 - value.r / span) : 0.0).xxx, 1);
+    }
+    if (preview_mode == 16u)
+        return float4(value.w > 0.0 ? 0.5 + 0.5 * value.xyz / (1.0 + abs(value.xyz)) : float3(0), 1);
+    if (preview_mode == 17u)
+        return value.r > 0.0 ? identity_color(uint(value.r)) : float4(0, 0, 0, 1);
+    if (preview_mode == 20u)
+        return float4(any(isnan(value.rgb)) ? 1.0 : 0.0, any(isinf(value.rgb)) ? 1.0 : 0.0, 0, 1);
+    if (preview_mode == 21u)
+    {
+        const float luminance = dot(value.rgb, float3(0.2126, 0.7152, 0.0722));
+        return float4(display_rgb(luminance.xxx), 1);
+    }
+    if (preview_mode == 22u)
+        return float4(1,1,1,1);
+    if (preview_mode == 23u)
+        return float4(display_rgb(value.rgb), 1);
+    if (preview_mode == 24u || preview_mode == 25u)
+    {
+        if (!(value.r >= 0.0 && value.r < 1.0))
+            return float4(0,0,0,1);
+        if (preview_mode == 25u)
+            return float4(exposure_ev == 3.0 ? float3(1,.4,.1) :
+                exposure_ev == 2.0 ? float3(.1,.8,1) : float3(.25,1,.35),1);
+        uint width, height;
+        pass_input.GetDimensions(width,height);
+        const float2 uv = (floor(input.uv * float2(width,height)) + .5) / float2(width,height);
+        const float2 ndc = uv * float2(2,-2) + float2(-1,1);
+        const float4 world = mul(float4(ndc,value.r,1), surface_inverse_view_projection);
+        const float4 near_point = mul(float4(ndc,0,1), surface_inverse_view_projection);
+        const float3 origin = camera_clip_distances.z != 0.0 ? near_point.xyz / near_point.w : camera_position.xyz;
+        const float distance = length(world.xyz / world.w - origin);
+        const float shade = saturate(1.0 - log2(1.0 + distance) / log2(1.0 + (camera_far > 0.0 ? camera_far : 1000.0)));
+        return float4(shade.xxx,1);
+    }
     if (preview_mode == 8u)
         return float4(frac(value.xy), 0, 1);
     if (preview_mode == 6u)

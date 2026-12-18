@@ -151,7 +151,7 @@ struct FrameNeeds {
 ProviderChoice choose_primary(FrameOptions const& request, FrameAvailability const& scene, bool paths, bool ray_ready) {
     auto const raster = Provider::HardwareRaster;
     auto const primary = request.software_primary() ? Provider::SoftwarePrimary : raster;
-    if (attribute_output(request.output) && request.software_primary())
+    if (std::ranges::contains(attribute_outputs, request.output) && request.software_primary())
         return {primary, raster, FrameFallback::AttributeRasterPrimary};
     // Camera paths through media need every oriented crossing. Points and lines
     // require the native coverage tail, which inline camera rays cannot read.
@@ -327,7 +327,7 @@ void describe_output(FramePlan& plan) {
                                                                              : fallback(Provider::PathIntegration);
         return;
     }
-    switch (plan.requested.output) {
+    switch (output_source(plan.requested.output)) {
         case Output::ShadowMap:
             plan.output_product = Product::DirectionalShadow;
             plan.output_producer = unchanged(Provider::ShadowDepth);
@@ -369,6 +369,10 @@ void describe_output(FramePlan& plan) {
         case Output::Uv0:
         case Output::VertexNormal:
         case Output::Tangent:
+        case Output::LinearDepth:
+        case Output::WorldPosition:
+        case Output::GeometricNormal:
+        case Output::MaterialId:
         case Output::BaseColor:
         case Output::Roughness:
         case Output::Metallic:
@@ -402,6 +406,8 @@ void describe_output(FramePlan& plan) {
             plan.output_product = Product::SurfaceId;
             plan.output_producer = plan.primary;
             break;
+        default:
+            throw std::logic_error("Unresolved diagnostic output.");
     }
 }
 
@@ -506,7 +512,8 @@ void schedule_lighting(FramePlan& plan, FrameAvailability const& availability, P
     }
     // Resolve the winning triangle once. Split lighting reads the evaluated
     // BSDF and receiver geometry instead of decoding the primitive again.
-    plan.compact_material = !availability.needs_extended_material && plan.effective.visibility_buffer() && !availability.has_nontriangles &&
+    plan.compact_material = plan.effective.indirect_debug < IndirectDebug::DirectDiffuse && !availability.needs_extended_material &&
+                            plan.effective.visibility_buffer() && !availability.has_nontriangles &&
                             plan.requested.output == Output::Lighting && !plan.requested.shadow_receiver && !plan.inline_local_shadows() &&
                             frame_layout::receiver_outputs(plan.effective) == 0U && !plan.requested.secondary.active();
     if (plan.compact_material && plan.requested.split_material_trial && availability.split_material_supported) {
@@ -629,6 +636,36 @@ bool frame_uses_path_transport(FrameOptions const& requested) {
 }
 
 FrameOptions resolve_work_limits(FrameOptions requested) {
+    if (contribution_output(requested.output))
+        requested.indirect_debug = contribution_mode(requested.output);
+    if (radiance_output(requested.output))
+        requested.eye_adaptation = false;
+    requested.output = output_source(requested.output);
+    // Isolate a single opaque receiver product through the regular BSDF.
+    // Environment views measure the standalone IBL response before replacement
+    // by screen or world estimators. Preserve the selected shadow method.
+    auto const diagnostic = requested.indirect_debug;
+    if (requested.output == Output::Lighting && diagnostic >= IndirectDebug::DirectDiffuse &&
+        diagnostic <= IndirectDebug::ShadowVisibility) {
+        bool const visibility = diagnostic == IndirectDebug::ShadowVisibility;
+        bool const diffuse = diagnostic == IndirectDebug::EnvironmentDiffuse;
+        bool const specular = diagnostic == IndirectDebug::EnvironmentSpecular;
+        requested.path_transport = false;
+        requested.direct_diffuse = visibility || diagnostic == IndirectDebug::DirectDiffuse;
+        requested.direct_specular = visibility || diagnostic == IndirectDebug::DirectSpecular;
+        requested.environment_lighting = diffuse || specular;
+        requested.diffuse_indirect = diffuse ? scene::DiffuseIndirect::Environment : scene::DiffuseIndirect::Off;
+        requested.specular_indirect = specular ? scene::SpecularIndirect::Environment : scene::SpecularIndirect::Off;
+        requested.ambient_occlusion = false;
+        requested.visible_background = false;
+        requested.surface_emission = false;
+        requested.transmission = false;
+        requested.participating_media = false;
+        requested.eye_adaptation = false;
+        requested.temporal_antialiasing = false;
+        requested.fsr_quality = 0;
+        requested.frame_generation = false;
+    }
     // Custom fields remain authored independently. Presets never mutate the project.
     struct Limits {
         float    mesh_error_pixels;
@@ -841,7 +878,15 @@ FramePlan plan_passes(FrameOptions requested, FrameAvailability const& published
         plan.output_producer.effective = Provider::Unavailable;
     }
     plan.effective.eye_adaptation = plan.available() && output == Output::Lighting && requested.eye_adaptation;
-    if (requested.indirect_debug != IndirectDebug::None) {
+    if (requested.indirect_debug >= IndirectDebug::DirectDiffuse && requested.indirect_debug <= IndirectDebug::ShadowVisibility) {
+        bool const supported = plan.available() && needs.lighting && output == Output::Lighting &&
+                               (requested.indirect_debug != IndirectDebug::ShadowVisibility || requested.debug_light < 1024U);
+        plan.composite_radiance = false;
+        plan.output_product = Product::Lighting;
+        plan.output_producer =
+            supported ? unchanged(Provider::IndirectDiagnostic)
+                      : ProviderChoice{Provider::IndirectDiagnostic, Provider::Unavailable, FrameFallback::IndirectViewUnavailable};
+    } else if (requested.indirect_debug != IndirectDebug::None) {
         bool const specular = requested.specular_view();
         bool const supported =
             plan.available() && needs.lighting && output == Output::Lighting &&

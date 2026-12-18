@@ -51,6 +51,7 @@ bool LevelViewport::needs_new_view(renderer::FrameOptions const& frame) const {
 void LevelViewport::update_settings(scene::SceneDocument const& document, SceneDocumentViewState& view, renderer::FrameOptions frame,
                                     scene::CameraClipping clipping) {
     frame.output = view.render_output();
+    frame.debug_light = view.debug_light;
     bool const clip_changed =
         clipping.near_distance_m != view.camera_clipping.near_distance_m || clipping.far_distance_m != view.camera_clipping.far_distance_m;
     view.camera_clipping = clipping;
@@ -76,6 +77,7 @@ void LevelViewport::refresh(scene::SceneDocument const& document, assets::AssetD
     TAJS_PROFILE_SCOPE_CATEGORY("Viewport publication", diagnostics::Category::Scene);
     publication_pending_ = false;
     frame.output = view.render_output();
+    frame.debug_light = view.debug_light;
     auto staged = viewport_scene(document, view.hidden, view.preview_camera);
     auto world = extract_base_world(staged.document(document), database, view);
     if (!view.framed) {
@@ -361,21 +363,25 @@ void LevelViewport::animation_clip(scene::EntityId player, std::uint32_t clip) {
 }
 
 void LevelViewport::set_output(scene::SceneDocument const& document, assets::AssetDatabase const& database, SceneDocumentViewState& view,
-                               renderer::Output output) {
+                               renderer::Output output, unsigned light_slot) {
     bool const reference_override = output == renderer::Output::PathReference ? !view.reference_override : false;
     auto const ordinary_output = output == renderer::Output::PathReference ? view.output : output;
     auto const selected_output = reference_override ? renderer::Output::PathReference : ordinary_output;
-    if (frame_.output == selected_output) {
+    if (output == renderer::Output::PathReference)
+        light_slot = view.debug_light;
+    if (frame_.output == selected_output && frame_.debug_light == light_slot) {
         return;
     }
     auto frame = frame_;
     frame.output = selected_output;
+    frame.debug_light = light_slot;
     if (!same_publication_inputs(world_, frame, frame_)) {
         stage(document, database, view, frame);
     }
     configuration_changed_ = true;
     frame_ = frame;
     view.output = ordinary_output;
+    view.debug_light = light_slot;
     view.reference_override = reference_override;
     dirty_ = true;
 }

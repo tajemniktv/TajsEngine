@@ -85,6 +85,7 @@ struct SceneDocumentViewState {
     assets::AssetId                       foliage_mesh{};
     float                                 foliage_spacing_m = 2.F;
     renderer::Output                      output = renderer::Output::Lighting;
+    unsigned                              debug_light = 0;
     bool                                  reference_override = false;
     bool                                  sky_clock_finished = false;
     bool                                  framed = false;
@@ -185,6 +186,7 @@ public:
         state->bookmark = previous.bookmark;
         state->framed = previous.framed;
         state->output = previous.output;
+        state->debug_light = previous.debug_light;
         state->reference_override = previous.reference_override;
         unsigned number = 1;
         for (auto const& view : views_) {

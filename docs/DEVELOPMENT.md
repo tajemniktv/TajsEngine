@@ -282,6 +282,24 @@ For a path-traced reference specify `--path-samples` and optionally `--path-boun
 That mode selects its own technique and output. Use `--linear` for comparisons before
 display exposure. Keep the report with the output so the workload can be identified.
 
+Use the viewport output picker or capture one diagnostic with `--output` and
+`--linear`. The PFM preserves numeric channels before preview colouring.
+`linear-depth` measures axial depth in metres. `ray-hit-distance` measures
+primary distance from the eye (orthographic uses the near plane). For
+`trace-type`, zero means background, 1 forward (green), 2 visibility buffer
+(cyan), 3 software primary (orange). `material-id` identifies a one-based
+published slot and can change after republication.
+
+Use `--output shadow-visibility --debug-light 0` for the first light slot.
+Black includes receivers outside its influence. Direct and environment
+views isolate opaque receiver responses. Environment views evaluate standalone
+environment lighting before indirect replacement. Do not sum those views
+with the resolved indirect terms. `final-hdr`, `scene-luminance` and
+`invalid-values` inspect composed radiance. Red marks NaN and green marks
+infinity. `pre-exposure` is unity for the current unscaled storage.
+The viewport diagnostics panel reports probe coverage, oldest retained
+probe age and temporal frames since reset when active.
+
 To inspect an indirect term, add `--output lighting --linear` and
 `--indirect-view diffuse-weights`, `diffuse-radiance`, `specular-weights`
 or `specular-radiance`. Use composable lighting. Choose `specular_indirect` from

@@ -19,6 +19,7 @@ enum class DockSide;
 struct Event {
     Action                       action;
     int                          index = 0;
+    unsigned                     light_slot = 0;
     std::wstring                 value{};
     scene::EntityId              entity = 0;
     scene::EntityId              target_entity = 0;

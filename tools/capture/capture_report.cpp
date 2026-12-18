@@ -464,12 +464,16 @@ void write_frame(std::ostream& out, const FrameReport& report) {
         camera.roll, json_string(camera.projection_kind == scene::CameraProjection::Orthographic ? "orthographic" : "perspective"),
         camera.aspect_ratio, camera.orthographic_width_m, camera.orthographic_height_m, camera.reflected_y,
         report.linear.empty() ? "null"
+        : plan.requested.output != Output::Lighting && plan.requested.output != Output::PathReference
+            ? json_path(outputs[static_cast<unsigned>(plan.requested.output)].file_stem)
         : plan.effective.indirect_debug != IndirectDebug::None
             ? json_string(indirect_view_names.at(static_cast<unsigned>(plan.effective.indirect_debug)))
             : json_string(samples ? "raw_path_radiance" : "composited_scene_radiance"),
         samples ? json_string("pixel_sample_hash_v1") : "null", json_path(report.display), json_path(report.linear),
         plan.requested.frame_generation, plan.effective.frame_generation,
         plan.generation_fallback == FrameFallback::None ? "null" : json_string(fallback_id(plan.generation_fallback)));
+    if (plan.effective.indirect_debug == IndirectDebug::ShadowVisibility)
+        out << "         \"debug_light_slot\": " << plan.effective.debug_light << ",\n";
     auto const& ownership = plan.transport;
     bool const  active = plan.available() && (ownership.paths || ownership.surface);
     out << std::format("         \"transport\": {{\"requested\": \"{}\", \"effective\": {}, \"reference_override\": {}, \"owners\": {{",

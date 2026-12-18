@@ -40,7 +40,7 @@ public:
                         std::unordered_set<scene::EntityId> hidden);
     void set_camera(SceneDocumentViewState& view, scene::Camera next, bool camera_cut = true);
     void set_output(scene::SceneDocument const& document, assets::AssetDatabase const& database, SceneDocumentViewState& view,
-                    renderer::Output output);
+                    renderer::Output output, unsigned light_slot = 0);
     void tick_animation(scene::SceneDocument const& document, assets::AssetDatabase const& database, SceneDocumentViewState const& view,
                         float elapsed);
     void toggle_simulation(scene::SceneDocument const& document, assets::AssetDatabase const& database, SceneDocumentViewState const& view,

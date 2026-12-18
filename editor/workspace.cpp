@@ -2462,6 +2462,17 @@ void Workspace::show_view_picker() {
                                      : shortcut <= 9U ? shortcut
                                                       : 0U,
                          .shortcut_shift = shifted});
+        if (value == renderer::Output::ShadowVisibility && s.completed_frame && s.completed_frame->workload.lights > 1) {
+            auto& menu = items.back();
+            menu.choose = {};
+            for (unsigned slot = 0; slot < s.completed_frame->workload.lights && slot < 1024U; ++slot) {
+                menu.children.push_back(
+                    {.id = State::key("shadow-slot", slot),
+                     .label = std::format(L"{}Light slot {}", s.frame.output == value && s.frame.debug_light == slot ? L"✓ " : L"", slot),
+                     .choose = [&s, index, slot] { s.send({.action = Action::SetOutput, .index = index, .light_slot = slot}); },
+                     .enabled = true});
+            }
+        }
         ++shortcut;
     }
     auto const  viewport = viewport_rect();

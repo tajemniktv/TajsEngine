@@ -89,6 +89,7 @@ struct CompletedRenderFrame {
     scene::Camera                       camera;
     unsigned                            render_width = 0, render_height = 0;
     unsigned                            display_width = 0, display_height = 0;
+    unsigned                            temporal_history_frames = 0;
     unsigned                            path_sample_begin = 0, path_samples_generated = 0, path_samples_total = 0;
     unsigned                            path_phase = 0, path_phase_count = 1;
     unsigned                            path_bounce_budget = 0;

@@ -98,6 +98,9 @@ std::vector<FrameOptions> capture_frames(const CaptureOptions& options, const sc
         throw std::invalid_argument("Shadow receiver diagnostics require one raster lighting capture.");
     }
     base.shadow_receiver = options.shadow_receiver;
+    if (options.debug_light && options.output != Output::ShadowVisibility)
+        throw std::invalid_argument("--debug-light requires --output shadow-visibility.");
+    base.debug_light = options.debug_light.value_or(0U);
     base.indirect_debug = options.indirect_debug;
     base.ambient_occlusion &= options.ambient_occlusion;
     if (options.screen_reflections && !base.has_reflections()) {
@@ -125,7 +128,7 @@ std::vector<FrameOptions> capture_frames(const CaptureOptions& options, const sc
             const auto output = static_cast<Output>(index);
             // Raw triangle IDs require a triangle-only visibility buffer.
             // Keep general captures valid for mixed and forward scenes.
-            if (output == Output::PathReference || (!options.output && visibility_output(output)) ||
+            if (output == Output::PathReference || (!options.output && (visibility_output(output) || output >= Output::LinearDepth)) ||
                 (options.output && *options.output != output)) {
                 continue;
             }
@@ -149,7 +152,11 @@ std::filesystem::path artifact_stem(const std::filesystem::path& scene, const Fr
 }
 
 bool has_linear_capture(const CaptureOptions& options, Output output) {
-    return output == Output::PathReference || (options.linear_capture && output == Output::Lighting);
+    return output == Output::PathReference ||
+           (options.linear_capture &&
+            (output_source(output) == Output::Lighting || output_source(output) == Output::Depth || attribute_output(output) ||
+             output == Output::BaseColor || output == Output::Roughness || output == Output::Metallic || output == Output::Emission ||
+             output == Output::Normals || output == Output::MotionVectors || output == Output::SurfaceId || visibility_output(output)));
 }
 
 void check_capture_paths(const CaptureOptions& options, const std::filesystem::path& destination, const std::vector<CaptureScene>& levels) {
