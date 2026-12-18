@@ -1942,6 +1942,68 @@ TEST(RendererGeometryComparisonGpu, PagePatchPreservesUnchangedMotionHistory) {
     EXPECT_GT(steady.pixels[(128U * 512U + 256U) * 4U + 3U], .5F);
 }
 
+TEST(RendererGeometryComparisonGpu, AnimatedResidentRaySource) {
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    Renderer         viewport(device, test::shader_assets());
+    viewport.resize(80, 48);
+    auto world = textured_grid();
+    world.sections.front().primitive = 17;
+    world.animation_layout = std::make_shared<scene::AnimationLayout const>(scene::AnimationLayout{{0}});
+    FrameOptions frame;
+    frame.gpu_geometry = frame.mesh_cluster_culling = frame.gpu_frustum_culling = true;
+    frame.opaque_shading = scene::OpaqueShading::VisibilityBuffer;
+    frame.technique = Technique::RayTraced;
+    frame.static_mesh_lod_error_pixels = .001F;
+    frame.mesh_page_budget_kib = 32768;
+    frame.diffuse_indirect = scene::DiffuseIndirect::Probes;
+    viewport.set_capture_world(world, {&frame, 1});
+    viewport.draw(world.camera, frame);
+    viewport.set_interactive_world(world, frame);
+    viewport.draw(world.camera, frame);
+    settle_pages(viewport, world.camera, frame);
+    ASSERT_TRUE(viewport.mesh_lods().paging.fully_resident);
+    auto const* layout = viewport.geometry_rows();
+    ASSERT_NE(layout, nullptr);
+    ASSERT_EQ(layout->rows(0).size(), viewport.mesh_lods().paging.pages + 1U);
+    float previous = 0.F;
+    for (float x : {16.F, -16.F, 0.F}) {
+        SCOPED_TRACE(x);
+        auto& row = world.sections.front();
+        test::set_translation(row, {x, 0, 0});
+        world.bounds = row.bounds = test::bounds(row);
+        device.wait_idle();
+        SceneUploadStats stats;
+        test::run_with_gpu_held(device, [&] {
+            viewport.draw(world.camera, frame, FrameExecution::Queued);
+            auto const prior = device.last_submission();
+            stats = viewport.set_interactive_world(world, frame);
+            EXPECT_FALSE(device.submission_complete(prior));
+        });
+        EXPECT_TRUE(viewport.mesh_lods().pose_reused);
+        EXPECT_EQ(layout, viewport.geometry_rows());
+        EXPECT_EQ(stats.mesh_uploads, 0U);
+        viewport.draw(world.camera, frame);
+        ASSERT_TRUE(viewport.frame_plan().effective.gpu_geometry);
+        auto const completed = viewport.latest_completed_frame();
+        ASSERT_TRUE(completed);
+        EXPECT_EQ(completed->geometry_updates.repacks, 0U);
+        EXPECT_EQ(completed->geometry_updates.upload_bytes, 0U);
+        auto const layouts = viewport.ray_mesh_layouts();
+        ASSERT_EQ(layouts.size(), 1U);
+        EXPECT_EQ(layouts.front().placements, 1U);
+        EXPECT_EQ(layouts.front().triangles, 128U * 128U * 2U);
+        auto segment = [&](float offset) { return viewport.trace_shadow_segment({offset + .04F, .03F, -1.F}, {offset + .04F, .03F, 1.F}); };
+        auto const hit = segment(x);
+        ASSERT_EQ(hit.status, ShadowSegmentStatus::Blocked);
+        EXPECT_EQ(hit.primitive, 17U);
+        EXPECT_EQ(hit.source_triangle, 2U * (64 * 128 + 64));
+        EXPECT_EQ(segment(previous).status, ShadowSegmentStatus::Clear);
+        previous = x;
+    }
+    device.wait_idle();
+}
+
 TEST(RendererGeometryComparisonGpu, RaySourceSurvivesCameraPageTransitions) {
     using namespace renderer;
     graphics::Device device(test::validation());

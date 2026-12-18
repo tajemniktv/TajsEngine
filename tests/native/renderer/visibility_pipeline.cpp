@@ -1607,6 +1607,56 @@ TEST(RendererVisibilityPipelineGpu, AnimatedBlockLayouts) {
     device.wait_idle();
 }
 
+TEST(RendererVisibilityPipelineGpu, AnimatedResidentPages) {
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    Renderer         view(device, test::shader_assets()), fresh(device, test::shader_assets());
+    view.resize(256, 128);
+    fresh.resize(256, 128);
+    auto world = scene::geometry_fixture("geo-relief");
+    world.camera.projection_kind = scene::CameraProjection::Orthographic;
+    world.camera.orthographic_width_m = 16;
+    world.camera.orthographic_height_m = 8;
+    world.animation_layout = std::make_shared<scene::AnimationLayout const>(scene::AnimationLayout{{0}});
+    auto frame = geometry_fixture_options(Output::SurfaceId);
+    frame.gpu_geometry = frame.mesh_cluster_culling = frame.gpu_frustum_culling = true;
+    frame.static_mesh_lod_error_pixels = .00001F;
+    frame.mesh_page_budget_kib = 32768;
+    // Finish cooking independently of CPU worker timing, then exercise the
+    // interactive pose path against an independently selected full scene.
+    view.set_capture_world(world, {&frame, 1});
+    view.draw(world.camera, frame);
+    view.set_interactive_world(world, frame);
+    view.draw(world.camera, frame);
+    ASSERT_TRUE(view.mesh_lods().paging.fully_resident);
+    auto const* layout = view.geometry_rows();
+    ASSERT_NE(layout, nullptr);
+    ASSERT_GT(layout->rows(0).size(), 1U);
+    for (float x : {1.F, -2.F, 0.F}) {
+        auto& row = world.sections.front();
+        test::set_translation(row, {x, 0, 0});
+        world.bounds = row.bounds = test::bounds(row);
+        auto const stats = view.set_interactive_world(world, frame);
+        EXPECT_TRUE(view.mesh_lods().pose_reused);
+        EXPECT_EQ(layout, view.geometry_rows());
+        EXPECT_EQ(stats.mesh_uploads, 0U);
+        EXPECT_GT(stats.culling_patch_bytes, 0U);
+        view.draw(world.camera, frame);
+        auto control = world;
+        control.animation_layout.reset();
+        fresh.set_capture_world(std::move(control), {&frame, 1});
+        fresh.draw(world.camera, frame);
+        auto const hits = view.capture_source_hits();
+        EXPECT_TRUE(hits == fresh.capture_source_hits());
+        EXPECT_TRUE(std::ranges::any_of(hits, [&](auto const& hit) { return hit.entity == row.id; }));
+    }
+    frame.mesh_page_budget_kib = 1;
+    view.set_interactive_world(world, frame);
+    EXPECT_FALSE(view.mesh_lods().pose_reused);
+    EXPECT_FALSE(view.mesh_lods().paging.fully_resident);
+    device.wait_idle();
+}
+
 TEST(RendererVisibilityPipelineGpu, AnimatedClusterBounds) {
     using namespace renderer;
     graphics::Device device(test::validation());
@@ -1639,6 +1689,9 @@ TEST(RendererVisibilityPipelineGpu, AnimatedClusterBounds) {
         place(world.sections[mover], x);
         auto const stats = view.set_interactive_world(world, frame);
         EXPECT_EQ(view.geometry_rows(), layout);
+        auto const& status = view.mesh_lods();
+        EXPECT_TRUE(status.pose_reused) << status.paging.fully_resident << " pages " << status.paging.pages << " eligible "
+                                        << status.eligible_sections << " pending " << status.paging.pending_sources;
         EXPECT_GT(view.mesh_lods().cluster_instances, 0U);
         EXPECT_GT(stats.culling_patch_bytes, sizeof(CullingBounds));
         EXPECT_EQ(stats.mesh_uploads, 0U);
@@ -1651,6 +1704,15 @@ TEST(RendererVisibilityPipelineGpu, AnimatedClusterBounds) {
         EXPECT_TRUE(hits == fresh.capture_source_hits());
         EXPECT_EQ(std::ranges::any_of(hits, [&](auto const& hit) { return hit.entity == world.sections[mover].id; }), std::abs(x) < 1.F);
     }
+    test::set_scale(world.sections[mover], {2.F, 2.F, 2.F});
+    place(world.sections[mover], 0.F);
+    view.set_interactive_world(world, frame);
+    EXPECT_FALSE(view.mesh_lods().pose_reused);
+    view.draw(world.camera, frame);
+    world.animation_layout.reset();
+    fresh.set_capture_world(world, {&frame, 1});
+    fresh.draw(world.camera, frame);
+    EXPECT_TRUE(view.capture_source_hits() == fresh.capture_source_hits());
     device.wait_idle();
 }
 

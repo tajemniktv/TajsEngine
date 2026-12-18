@@ -37,6 +37,8 @@ struct MeshChoice {
 
     bool source_caster = false;
 
+    [[nodiscard]] std::size_t row_count() const { return (pages ? pages->size() : 1U) + source_caster; }
+    void apply_row(scene::EvaluatedStaticMeshSection& row, std::size_t index) const;
     bool operator==(MeshChoice const&) const = default;
 };
 

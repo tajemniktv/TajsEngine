@@ -511,6 +511,30 @@ MeshLodSelection MeshLodCache::select(scene::RenderWorldSnapshot const& world, s
     return result;
 }
 
+void MeshChoice::apply_row(scene::EvaluatedStaticMeshSection& row, std::size_t index) const {
+    if (!mesh)
+        return;
+    if (source_caster) {
+        if (!index) {
+            row.shadow_only = true;
+            return;
+        }
+        --index;
+        row.camera_only = true;
+        row.casts_shadows = false;
+        row.mesh_page = 1;
+    }
+    if (pages) {
+        row.mesh_page = static_cast<unsigned>(index + 1);
+        pages->at(index)->apply_to(row);
+    } else {
+        row.mesh = mesh;
+        row.static_mesh_lod = level;
+        row.mesh_clusters = clusters;
+        row.source_triangles = source_triangles;
+    }
+}
+
 void apply_mesh_lods(scene::RenderWorldSnapshot& world, std::span<MeshChoice const> choices) {
     if (choices.empty()) {
         return;
@@ -527,10 +551,7 @@ void apply_mesh_lods(scene::RenderWorldSnapshot& world, std::span<MeshChoice con
         if (choice.key != section.surface_key() || choice.terrain != section.terrain_lods.get() ||
             (!choice.terrain && choice.source != section.mesh.get()))
             throw std::invalid_argument("Mesh LOD selection belongs to a different section.");
-        rows += choice.source_caster;
-        if (choice.pages) {
-            rows += choice.pages->size() - 1;
-        }
+        rows += choice.row_count() - 1;
     }
     std::vector<scene::EvaluatedStaticMeshSection> expanded;
     bool const paging = rows != choices.size() || std::ranges::any_of(choices, [](auto const& choice) { return choice.pages != nullptr; });
@@ -540,32 +561,15 @@ void apply_mesh_lods(scene::RenderWorldSnapshot& world, std::span<MeshChoice con
     for (std::size_t index = 0; index < choices.size(); ++index) {
         auto const& choice = choices[index];
         auto&       section = world.sections[index];
-        if (!choice.mesh) {
-            if (paging)
-                expanded.push_back(std::move(section));
+        if (!paging) {
+            choice.apply_row(section, 0);
             continue;
         }
-        if (choice.source_caster) {
-            expanded.emplace_back(section).shadow_only = true;
-            section.camera_only = true;
-            section.casts_shadows = false;
-            section.mesh_page = 1;
+        auto const count = choice.row_count();
+        for (std::size_t i = 0; i < count; ++i) {
+            auto& target = i + 1 == count ? expanded.emplace_back(std::move(section)) : expanded.emplace_back(section);
+            choice.apply_row(target, i);
         }
-        if (choice.pages) {
-            unsigned index_in_mesh = 0;
-            for (auto const& page : *choice.pages) {
-                auto& row = expanded.emplace_back(section);
-                row.mesh_page = ++index_in_mesh;
-                page->apply_to(row);
-            }
-            continue;
-        }
-        section.mesh = choice.mesh;
-        section.static_mesh_lod = choice.level;
-        section.mesh_clusters = choice.clusters;
-        section.source_triangles = choice.source_triangles;
-        if (paging)
-            expanded.push_back(std::move(section));
     }
     if (paging)
         world.sections = std::move(expanded);

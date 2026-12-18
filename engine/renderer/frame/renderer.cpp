@@ -155,8 +155,7 @@ void publish_mesh_choices(scene::RenderWorldSnapshot& world, MeshLodSelection& s
     layout->offsets.reserve(selection.choices.size() + 1);
     layout->offsets.push_back(0);
     for (auto const& choice : selection.choices) {
-        auto const count = choice.pages ? choice.pages->size() : 1U;
-        layout->offsets.push_back(layout->offsets.back() + static_cast<unsigned>(count) + choice.source_caster);
+        layout->offsets.push_back(layout->offsets.back() + static_cast<unsigned>(choice.row_count()));
     }
     auto& destination = layout->destinations;
     destination.reserve(rows.size());
@@ -877,7 +876,7 @@ SceneUploadStats Renderer::stage_world(scene::RenderWorldSnapshot world, FrameOp
         return std::ranges::any_of(snapshot.lights, [](auto const& light) { return light.properties.shadows; });
     };
     // A pose cannot change static rows within an AnimationLayout. Reuse an
-    // admitted cut only when every animated source still draws verbatim.
+    // resident cut while each source retains its routing and projected error scale.
     bool const reusable =
         interactive && interactive_world_ && options.gpu_geometry && !options.path_mesh_error_m && world.animation_layout && lod_source_ &&
         world.animation_layout == lod_source_->animation_layout && layout && layout->grouped && !terrain_layout_.size() &&
@@ -891,11 +890,18 @@ SceneUploadStats Renderer::stage_world(scene::RenderWorldSnapshot world, FrameOp
             auto const&     row = world.sections.at(i);
             auto const&     choice = mesh_selection_.choices[i];
             GeometryRouting before, after;
-            if (mesh_lod_candidate(old, &before) || mesh_lod_candidate(row, &after) || before.preselected != after.preselected ||
-                before.material != after.material)
+            bool const      candidate = mesh_lod_candidate(old, &before);
+            if (candidate != mesh_lod_candidate(row, &after) || before.preselected != after.preselected ||
+                before.material != after.material || row.terrain_lods || row.mesh != old.mesh || row.mesh.get() != choice.source ||
+                row.surface_key() != choice.key || row.shadow_only != old.shadow_only || groupable(row) != groupable(old) ||
+                layout->rows(i).size() != choice.row_count())
                 return false;
-            return !choice.mesh && !choice.pages && !choice.source_caster && !row.terrain_lods && row.mesh == old.mesh &&
-                   row.surface_key() == choice.key && row.shadow_only == old.shadow_only && groupable(row) == groupable(old);
+            if (!candidate)
+                return !choice.mesh && !choice.pages && !choice.source_caster;
+            // Page error thresholds are shared at the maximum placement
+            // scale. A change can affect every instance of the source.
+            return row.casts_shadows == old.casts_shadows && (row.material.alpha_cutoff > 0.F) == (old.material.alpha_cutoff > 0.F) &&
+                   geometry_transform_scale(XMLoadFloat4x4(&row.transform)) == geometry_transform_scale(XMLoadFloat4x4(&old.transform));
         });
     if (reusable) {
         auto source_rows = std::move(world.sections);
@@ -907,7 +913,12 @@ SceneUploadStats Renderer::stage_world(scene::RenderWorldSnapshot world, FrameOp
         }
         for (auto i : world.animation_layout->dynamic_sections) {
             source_rows[i].animation_source_row = 0;
-            world.sections[layout->rows(i).front()] = source_rows[i];
+            auto const destinations = layout->rows(i);
+            for (std::size_t j = 0; j < destinations.size(); ++j) {
+                auto& row = world.sections[destinations[j]];
+                row = source_rows[i];
+                mesh_selection_.choices[i].apply_row(row, j);
+            }
         }
         MeshLodSelection recycled;
         recycled.layout = layout;
