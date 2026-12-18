@@ -110,7 +110,7 @@ TEST(RendererDirectReservoirGpu, FreshAndReusedProposalsMatchExhaustiveVisibilit
             viewer.draw(world.camera, frame);
         }
         EXPECT_EQ(viewer.path_samples(), frame.reference_samples);
-        auto const image = viewer.capture_linear(renderer::Output::PathReference);
+        auto const image = viewer.capture_linear(frame.output);
         double     mean = 0, second = 0;
         for (std::size_t i = 0; i < image.pixels.size(); i += 4) {
             double const sample = image.pixels[i];

@@ -135,9 +135,7 @@ Rgb direct(renderer::Renderer& viewer, scene::RenderWorldSnapshot& world, render
         progress("draw");
         draw_material(viewer, world, frame);
         progress("readback");
-        auto const result = center(viewer.capture_linear(frame.path_transport || frame.output == renderer::Output::PathReference
-                                                             ? renderer::Output::PathReference
-                                                             : renderer::Output::Lighting));
+        auto const result = center(viewer.capture_linear(frame.output));
         progress("capture complete");
         return result;
     };
@@ -185,8 +183,7 @@ void verify_paint_order(renderer::Renderer& viewer) {
         static_cast<void>(test::publish(viewer, world, true));
         for (auto const& mode : modes()) {
             draw_material(viewer, world, mode);
-            auto const output = mode.path_transport || mode.output == renderer::Output::PathReference ? renderer::Output::PathReference
-                                                                                                      : renderer::Output::Lighting;
+            auto const output = mode.output;
             expect(center(viewer.capture_linear(output)), value, .005, label);
         }
     };
@@ -378,8 +375,7 @@ void verify_materials(renderer::Renderer& viewer) {
     for (auto const& mode : provider_modes) {
         progress(std::format("masked overlay: {}", provider(mode)));
         draw_material(viewer, world, mode);
-        auto const output = mode.path_transport || mode.output == renderer::Output::PathReference ? renderer::Output::PathReference
-                                                                                                  : renderer::Output::Lighting;
+        auto const output = mode.output;
         expect(center(viewer.capture_linear(output)), wanted, .005, "Shared masked overlay with independent linear mask");
     }
     for (auto mode : std::span(provider_modes).first(tajs::test::primary_cases.size())) {
@@ -403,8 +399,7 @@ void verify_materials(renderer::Renderer& viewer) {
     static_cast<void>(test::publish(viewer, world, true));
     for (auto const& mode : provider_modes) {
         draw_material(viewer, world, mode);
-        auto const output = mode.path_transport || mode.output == renderer::Output::PathReference ? renderer::Output::PathReference
-                                                                                                  : renderer::Output::Lighting;
+        auto const output = mode.output;
         expect(center(viewer.capture_linear(output)), composed, .006, "Ordered overlays and independent tint agree across providers");
     }
     for (auto mode : std::span(provider_modes).first(tajs::test::primary_cases.size())) {

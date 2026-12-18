@@ -3187,7 +3187,9 @@ platform::LinearImage Renderer::capture_linear(Output const output) {
     if (output == Output::Reflections && last_plan_.executes(Stage::Reflections)) {
         return graphics::read_hdr_texture(graphics_, *targets_.reflections_.Get(), sampled);
     }
-    if ((output == Output::PathReference || output == Output::Lighting) && last_plan_.pass(Stage::Reference).required) {
+    // Interactive transport shares the integrator but cannot supply a reference image.
+    if ((output == Output::Lighting || (output == Output::PathReference && last_plan_.requested.output == output)) &&
+        last_plan_.available() && last_plan_.pass(Stage::Reference).required) {
         if (auto* image = history_.resolved_path()) {
             auto result = graphics::read_hdr_texture(graphics_, *image, sampled);
             // The private fourth history channel can hold a proposal ID.

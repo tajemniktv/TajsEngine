@@ -562,6 +562,50 @@ TEST(RendererCameraProjectionGpu, ViewportProductReadback) {
     device.wait_idle();
 }
 
+TEST(RendererCameraProjectionGpu, MissingRayPublicationClearsReference) {
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    Renderer         viewer(device, test::shader_assets());
+    viewer.resize(width, height);
+    auto world = test::world();
+    auto row = test::section(41);
+    row.mesh = plane(true);
+    row.material.double_sided = true;
+    world.sections = {row};
+    world.camera.position = {0, 0, -2};
+    world.environment.encoded = environment(false);
+    FrameOptions frame{.output = Output::PathReference, .reference_samples = 1};
+    test::publish(viewer, world, true);
+    viewer.draw(world.camera, frame);
+    ASSERT_TRUE(viewer.frame_plan().available());
+    auto const first = viewer.capture();
+    ASSERT_FALSE(viewer.capture_linear(frame.output).pixels.empty());
+
+    test::publish(viewer, world, false);
+    viewer.draw(world.camera, frame);
+    auto const& plan = viewer.frame_plan();
+    ASSERT_FALSE(plan.available());
+    EXPECT_EQ(plan.output_producer.requested, FrameProvider::PathIntegration);
+    EXPECT_EQ(plan.output_producer.effective, FrameProvider::Unavailable);
+    EXPECT_EQ(plan.output_producer.fallback, FrameFallback::RaySceneUnavailable);
+    EXPECT_FALSE(plan.executes(Stage::Reference));
+    EXPECT_EQ(plan.pass(Stage::Preview).reads, FrameProduct::None);
+    EXPECT_THROW(static_cast<void>(viewer.capture_linear(frame.output)), std::logic_error);
+    auto const clear = viewer.capture();
+    ASSERT_EQ(clear.size(), width * height * 4U);
+    EXPECT_NE(first, clear);
+    EXPECT_TRUE(std::equal(clear.begin() + 4, clear.end(), clear.begin()));
+    device.begin();
+    viewer.record_preview_overlay(nullptr);
+    device.submit(false);
+    EXPECT_EQ(viewer.capture(), clear);
+    test::publish(viewer, world, true);
+    viewer.draw(world.camera, frame);
+    ASSERT_TRUE(viewer.frame_plan().available());
+    EXPECT_EQ(viewer.capture(), first);
+    device.wait_idle();
+}
+
 TEST(RendererCameraProjectionGpu, ReceiverOutputSignatures) {
     using namespace renderer;
     graphics::Device device(test::validation());

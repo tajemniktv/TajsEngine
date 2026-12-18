@@ -38,23 +38,24 @@ void verify_reconstruction(renderer::Renderer& renderer, graphics::Device& devic
     frame.reference_samples_per_frame = 3;
     renderer.draw(world.camera, frame);
     require(renderer.path_samples() == 3, "A path frame must add its authored sample budget.");
-    auto const first_batch = renderer.capture_linear(renderer::Output::PathReference);
+    auto const first_batch = renderer.capture_linear(frame.output);
+    EXPECT_THROW(static_cast<void>(renderer.capture_linear(renderer::Output::PathReference)), std::invalid_argument);
     renderer.prepare(world.camera, frame);
     static_cast<void>(device.begin());
     renderer.record(world.camera, frame);
     device.cancel_recording();
     EXPECT_EQ(renderer.path_samples(), 0U);
-    EXPECT_THROW(static_cast<void>(renderer.capture_linear(renderer::Output::PathReference)), std::logic_error);
+    EXPECT_THROW(static_cast<void>(renderer.capture_linear(frame.output)), std::logic_error);
     renderer.draw(world.camera, frame);
-    require(renderer.path_samples() == 3 && renderer.capture_linear(renderer::Output::PathReference).pixels == first_batch.pixels,
+    require(renderer.path_samples() == 3 && renderer.capture_linear(frame.output).pixels == first_batch.pixels,
             "An interrupted path batch must restart from the first samples without reading the canceled target.");
     renderer.draw(world.camera, frame);
     require(renderer.path_samples() == 5, "The last path batch must stop exactly at the capture sample limit.");
-    auto const batched = renderer.capture_linear(renderer::Output::PathReference);
+    auto const batched = renderer.capture_linear(frame.output);
     renderer.draw(world.camera, frame);
     require(renderer.path_samples() == 5 && !renderer.frame_plan().executes(renderer::Stage::Reference),
             "A saturated sample budget must preserve its last image without more transport work.");
-    require(renderer.capture_linear(renderer::Output::PathReference).pixels == batched.pixels,
+    require(renderer.capture_linear(frame.output).pixels == batched.pixels,
             "Cached path output must use the latest submitted batch rather than sample-count parity.");
 
     renderer.reset_surface_history();
@@ -62,7 +63,7 @@ void verify_reconstruction(renderer::Renderer& renderer, graphics::Device& devic
     for (unsigned sample = 0; sample < frame.reference_samples; ++sample) {
         renderer.draw(world.camera, frame);
     }
-    auto const sequential = renderer.capture_linear(renderer::Output::PathReference);
+    auto const sequential = renderer.capture_linear(frame.output);
     for (std::size_t index = 0; index < batched.pixels.size(); ++index) {
         auto const value = sequential.pixels[index];
         require(std::isfinite(value) && std::abs(value - batched.pixels[index]) <= 0.00002F * std::max(1.0F, std::abs(value)),
@@ -77,7 +78,7 @@ void verify_reconstruction(renderer::Renderer& renderer, graphics::Device& devic
                     renderer.frame_plan().executes(renderer::Stage::Reference) == (index % 4U == 0U),
                 "A quarter sample per frame starts with a preview, advances once every four frames, and skips transport in between.");
     }
-    require(renderer.capture_linear(renderer::Output::PathReference).pixels == sequential.pixels,
+    require(renderer.capture_linear(frame.output).pixels == sequential.pixels,
             "Skipped frames must preserve ping-pong history and the weights of the same sample sequence.");
     auto moved = world.camera;
     moved.position.x += 0.1F;
@@ -98,7 +99,7 @@ void verify_reconstruction(renderer::Renderer& renderer, graphics::Device& devic
     frame.reference_samples = 1;
     frame.reference_samples_per_frame = 1.F;
     renderer.draw(world.camera, frame);
-    auto const raw = renderer.capture_linear(renderer::Output::PathReference);
+    auto const raw = renderer.capture_linear(frame.output);
     renderer.reset_surface_history();
     frame.reference_samples_per_frame = .125F;
     for (auto const& camera : {moved, world.camera}) {
@@ -112,7 +113,7 @@ void verify_reconstruction(renderer::Renderer& renderer, graphics::Device& devic
         ASSERT_EQ(renderer.path_phase(), (phase + 1U) % 9U);
     }
     ASSERT_EQ(renderer.path_samples(), 1U);
-    ASSERT_EQ(renderer.capture_linear(renderer::Output::PathReference).pixels, raw.pixels);
+    ASSERT_EQ(renderer.capture_linear(frame.output).pixels, raw.pixels);
     frame.reference_samples_per_frame = 1.F;
     auto const raw_display = renderer.capture();
     frame.reference_denoise = true;
@@ -120,7 +121,7 @@ void verify_reconstruction(renderer::Renderer& renderer, graphics::Device& devic
     require(renderer.path_samples() == 1 && !renderer.frame_plan().executes(renderer::Stage::Reference) &&
                 renderer.frame_plan().executes(renderer::Stage::Denoise),
             "Enabling display denoising must use existing raw samples without restarting or advancing transport.");
-    require(renderer.capture_linear(renderer::Output::PathReference).pixels == raw.pixels,
+    require(renderer.capture_linear(frame.output).pixels == raw.pixels,
             "Display denoising must never feed its filtered radiance back into raw path accumulation.");
     require(renderer.capture() != raw_display, "The enabled denoiser must actually filter a noisy path display.");
     frame.reference_denoise = false;
@@ -421,7 +422,7 @@ TEST(RendererPathReconstructionGpu, InteractivePhaseTargets) {
             }
             EXPECT_GT(updates, 0U);
             EXPECT_EQ(samples, frame.reference_samples);
-            EXPECT_TRUE(view.capture_linear(Output::PathReference).pixels == fixed.pixels);
+            EXPECT_TRUE(view.capture_linear(frame.output).pixels == fixed.pixels);
             std::ranges::sort(phase_ms);
             std::ranges::sort(record_ms);
             auto const p95 = (submissions * 95U - 1U) / 100U;
@@ -469,7 +470,7 @@ TEST(RendererPathReconstructionGpu, InteractivePhaseTargets) {
             } while (view.path_samples() < target);
             ASSERT_EQ(view.path_samples(), target);
             EXPECT_EQ(coverage, static_cast<std::uint64_t>(width) * height * target);
-            auto const image = view.capture_linear(Output::PathReference);
+            auto const image = view.capture_linear(frame.output);
             if (interactive) {
                 EXPECT_TRUE(image.pixels == raw[pose].pixels) << "Raw sample stream changed at pose " << pose;
             } else {
@@ -520,7 +521,7 @@ TEST(RendererPathReconstructionGpu, ProgressiveViewAndExactCapture) {
         EXPECT_EQ(record->path_phase, 0U);
         EXPECT_EQ(record->path_phase_count, 4U);
         EXPECT_EQ(view.path_phase(), 1U);
-        EXPECT_THROW(static_cast<void>(view.capture_linear(renderer::Output::PathReference)), std::invalid_argument);
+        EXPECT_THROW(static_cast<void>(view.capture_linear(frame.output)), std::invalid_argument);
     }
     frame.path_transport = false;
     frame.primary_visibility = tajs::scene::PrimaryVisibility::Raster;

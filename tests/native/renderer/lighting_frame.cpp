@@ -630,7 +630,7 @@ platform::LinearImage capture_static(graphics::Device& device, scene::RenderWorl
             require(viewer.path_samples() == i * 4U, "Unexpected path accumulation or history reset");
         }
         if (halfway && i == draws / 2) {
-            *halfway = viewer.capture_linear(Output::PathReference);
+            *halfway = viewer.capture_linear(frame.output);
         }
     }
     auto const current = viewer.latest_completed_frame();
@@ -660,7 +660,7 @@ platform::LinearImage capture_static(graphics::Device& device, scene::RenderWorl
                              tag, current->render_width, current->render_height, draws, label(plan.primary), label(plan.visibility),
                              label(plan.diffuse), label(plan.reflections), label(plan.output_producer),
                              path ? " spp=32 bounces=3 direct=exhaustive mesh_lights=on denoise=off" : "");
-    auto image = viewer.capture_linear(path ? Output::PathReference : Output::Lighting);
+    auto image = viewer.capture_linear(frame.output);
     require(image.width == reference_width && image.height == reference_height, "Wrong static image extent");
     return image;
 }

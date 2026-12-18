@@ -94,11 +94,21 @@ TEST(RendererDirectLightHardware, MatchedGpuBudget) {
         frame.reference_samples_per_frame = static_cast<float>(batch);
         viewer.draw(initial.camera, frame);
         auto const result = viewer.latest_completed_frame();
-        require(result && result->frame_id == viewer.last_recorded_frame_id() && result->status == diagnostics::Status::Valid &&
-                    result->plan.effective.direct_light_sampling == mode && result->plan.executes(renderer::Stage::Reference) &&
-                    result->path_phase_count == 1 && result->path_sample_begin == start && result->path_samples_generated == batch &&
-                    result->ray_counters.instrumented == options.ray_counters,
-                "Expected one completed direct-light batch with the requested sampling mode, history and instrumentation.");
+        require(result != nullptr, "Missing completed direct-light batch.");
+        EXPECT_EQ(result->frame_id, viewer.last_recorded_frame_id());
+        EXPECT_EQ(result->status, diagnostics::Status::Valid);
+        EXPECT_EQ(result->plan.effective.direct_light_sampling, mode);
+        EXPECT_TRUE(result->plan.executes(renderer::Stage::Reference));
+        // Wait drains the entire reference grid. Only interactive trials
+        // use the last submission as the cost and counter sample.
+        EXPECT_EQ(result->path_phase + 1U, result->path_phase_count);
+        if (frame.output == renderer::Output::Lighting)
+            EXPECT_EQ(result->path_phase_count, 1U);
+        EXPECT_EQ(result->path_samples_total, start + batch);
+        EXPECT_EQ(result->path_sample_begin, start);
+        EXPECT_EQ(result->path_samples_generated, batch);
+        EXPECT_EQ(result->ray_counters.instrumented, options.ray_counters);
+        require(!HasFailure(), "Invalid direct-light batch.");
         return result;
     };
     // Bound the complete renderer interval, including proposal history reads,
@@ -118,7 +128,7 @@ TEST(RendererDirectLightHardware, MatchedGpuBudget) {
         for (unsigned start = 0; start < reference_spp; start += max_batch) {
             draw(Exhaustive, start, max_batch);
         }
-        truth[state] = viewer.capture_linear(renderer::Output::PathReference);
+        truth[state] = viewer.capture_linear(frame.output);
     }
 
     // Keep the independent, exhaustive truth above. Compare proposal strategies
@@ -160,7 +170,7 @@ TEST(RendererDirectLightHardware, MatchedGpuBudget) {
                 if (measured.ms > 0) {
                     cost[state] = measured.ms / samples;
                 }
-                auto image = viewer.capture_linear(renderer::Output::PathReference);
+                auto image = viewer.capture_linear(frame.output);
                 measured.observe(image, truth[state], previous, i);
                 previous = std::move(image);
             }
