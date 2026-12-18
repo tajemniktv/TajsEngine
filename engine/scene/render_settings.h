@@ -13,6 +13,8 @@
 
 namespace tajs::scene {
 enum class PrimaryVisibility { Raster, SoftwareRay };
+enum class DepthPrediction { Off, Enabled, Measure, OrderedPrefix };
+enum class AnalyticLightSelection { None, ReceiverClusters, UniformAllHits, WorldAllHits };
 enum class RayGeometryMode { Rebuild, Refit, SplitDeformations };
 enum class RenderQuality { Custom, Low, Balanced, High };
 inline constexpr std::array<std::string_view, 4> render_quality_names{"custom", "low", "balanced", "high"};
@@ -92,10 +94,17 @@ struct RenderSettings {
     bool          directional_shadow_pages = false;
 
     PrimaryVisibility      primary_visibility = PrimaryVisibility::Raster;
+    DepthPrediction        depth_prediction = DepthPrediction::Enabled;
+    AnalyticLightSelection light_selection = AnalyticLightSelection::None;
+    bool                   split_material_resolve = false;
+    bool                   secondary_hits = false;
+    unsigned               secondary_entries = 4096;
+    bool                   secondary_measure = false;
+    bool                   secondary_reduce_normals = false;
+    bool                   reproject_light_proposals = false;
     RayGeometryMode        ray_geometry_mode = RayGeometryMode::Rebuild;
     RayBuildMethod         ray_build_method = RayBuildMethod::Median;
     RayTraversalMethod     ray_traversal = RayTraversalMethod::Binary;
-    RayTraversalOrder      ray_traversal_order = RayBuildSettings{}.order;
     bool                   async_software_blas = false;
     RayBuildMethod         ray_instance_builder = RayBuildMethod::Median;
     bool                   ray_instance_rebuild_enabled = false;
@@ -193,8 +202,7 @@ struct RenderSettings {
                 ray_instance_builder,
                 ray_instance_rebuild_enabled ? ray_instance_rebuild_percent : 0U,
                 split_ray_triangles,
-                gpu_binary_bvh,
-                ray_traversal_order};
+                gpu_binary_bvh};
     }
 
     bool operator==(RenderSettings const&) const = default;

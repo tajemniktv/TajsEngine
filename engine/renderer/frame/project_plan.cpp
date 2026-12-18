@@ -164,6 +164,25 @@ std::string ProjectRenderPlan::inactive_reason(std::string_view key) const {
         case Group::Display:
             break;
         case Group::Implementation:
+            if (key == "depth_prediction")
+                return camera_culling && !path && !software ? "" : "Requires GPU frustum culling in composable raster lighting.";
+            if (key == "light_selection")
+                return final.analytic_lighting_enabled() ? "" : "Enable direct lighting.";
+            if (key == "split_material_resolve")
+                return !path && !software ? "" : "Requires composable raster lighting.";
+            if (key == "reproject_light_proposals")
+                return path && !software && s.direct_light_sampling == DirectLightSampling::ReservoirReuse
+                           ? ""
+                           : "Requires raster-assisted path lighting with reservoir reuse.";
+            if (key.starts_with("secondary_")) {
+                if (path || (!probes && !reflection_rays))
+                    return "Enable diffuse probes or ray-traced reflections in composable lighting.";
+                if (key == "secondary_reduce_normals" && !probes)
+                    return "Requires diffuse probes.";
+                if (key == "secondary_entries" && probes && s.secondary_reduce_normals)
+                    return "Reduced probe normals disable reuse.";
+                return {};
+            }
             if (key == "gpu_particle_instances") {
                 return rays ? "Software rays require full particle geometry." : "";
             }
@@ -179,10 +198,8 @@ std::string ProjectRenderPlan::inactive_reason(std::string_view key) const {
                 return "Select a software ray effect or path lighting.";
             if (key == "async_software_blas" && (path || software))
                 return "Primary and path rays need complete geometry.";
-            if (key == "ray_traversal_order" && !s.ray_build().selectable_order())
-                return "Select Compact BVH8 to choose the traversal order. Other layouts have a fixed walk.";
             if (key == "gpu_binary_bvh" && !supports_gpu_build(s.ray_traversal)) {
-                return "Select Binary, Compressed BVH8 or Compact BVH8 to build nodes on the GPU.";
+                return "Select Binary or Compressed BVH8 to build nodes on the GPU.";
             }
             break;
         case Group::Camera:

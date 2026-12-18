@@ -173,8 +173,7 @@ RayGeometryBinding RenderResources::ray_geometry(std::span<RayInstanceInput cons
                                                  std::shared_ptr<RayBuildQueue::AtlasTicket>& ticket, RayAtlasRequest const& request) {
     auto const& [kind, settings, shaders, previous, defer, range_updates] = request;
     auto const gpu_requested = settings.gpu_binary && scene::supports_gpu_build(settings.traversal);
-    auto const compact = settings.traversal == scene::RayTraversalMethod::Compact8;
-    auto const compressed = compact || settings.traversal == scene::RayTraversalMethod::Compressed8;
+    auto const compressed = settings.traversal == scene::RayTraversalMethod::Compressed8;
     auto const partitioned = gpu_requested && (compressed || settings.build != scene::RayBuildMethod::Morton);
     bool const deformed = kind == RayAtlasKind::Deformed;
     bool const separate = deformed || settings.split_triangles;
@@ -277,9 +276,9 @@ RayGeometryBinding RenderResources::ray_geometry(std::span<RayInstanceInput cons
         if (reason == RayAtlasReason::None)
             input.previous = previous->atlas;
         if (range_updates && compressed && previous && previous->kind == kind && previous->traversal == settings.traversal &&
-            ((gpu_requested && previous->compressed) || (!gpu_requested && previous->cpu_compact))) {
+            gpu_requested && previous->compressed) {
             input.previous = previous->atlas;
-            input.previous_compressed = gpu_requested ? previous->compressed->partitions : previous->cpu_compact;
+            input.previous_compressed = previous->compressed->partitions;
         }
         for (auto const& row : placements) {
             if (needed(row)) {
@@ -403,7 +402,6 @@ RayGeometryBinding RenderResources::ray_geometry(std::span<RayInstanceInput cons
                           .rigid = rigid,
                           .cpu_layouts = std::move(cpu_layouts),
                           .compressed = std::move(built.compressed),
-                          .cpu_compact = compact && !gpu_requested && !rigid && range_updates ? packed.compressed : nullptr,
                           .work = built.work,
                           .gpu_roots = std::move(built.roots),
                           .atlas = std::move(atlas),

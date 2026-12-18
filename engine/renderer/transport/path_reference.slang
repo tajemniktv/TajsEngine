@@ -1,5 +1,5 @@
-#ifndef TAJS_LIGHT_TRIAL
-#define TAJS_LIGHT_TRIAL 0
+#ifndef TAJS_ALL_HIT_LIGHTS
+#define TAJS_ALL_HIT_LIGHTS 0
 #endif
 #ifndef TAJS_RAY_DIAGNOSTICS
 #define TAJS_RAY_DIAGNOSTICS 0
@@ -47,7 +47,7 @@ float3 path_direct_lighting<let medium_transport : bool>(RayHit hit, RaySurfaceM
     const SurfaceLobes enabled = {!primary_leg || direct_diffuse_enabled(),
             !primary_leg || direct_specular_enabled(), !primary_leg || transmission_enabled()};
     DirectLightSampler samples = direct_light_sampler(hit.position);
-#if TAJS_LIGHT_TRIAL
+#if TAJS_ALL_HIT_LIGHTS
     resample_direct_lights(samples, material.geometric_normal, coverage_seed, false, (composable_controls & 64u) != 0u, winner);
 #else
     const uint mode = (path_options.z >> 26u) & 3u;
@@ -547,13 +547,13 @@ float4 TraceReferenceOpaque(float4 position : SV_Position, float2 uv : TEXCOORD0
     return trace_reference<false, false>(position, uv);
 }
 
-#if TAJS_LIGHT_TRIAL
-float4 TraceReferenceLightTrial(float4 position : SV_Position, float2 uv : TEXCOORD0) : SV_Target0
+#if TAJS_ALL_HIT_LIGHTS
+float4 TraceReferenceAllHits(float4 position : SV_Position, float2 uv : TEXCOORD0) : SV_Target0
 {
     return trace_reference<false, false>(position, uv);
 }
 #if TAJS_RAY_DIAGNOSTICS
-float4 TraceReferenceLightTrialCounters(float4 position : SV_Position, float2 uv : TEXCOORD0) : SV_Target0
+float4 TraceReferenceAllHitsCounters(float4 position : SV_Position, float2 uv : TEXCOORD0) : SV_Target0
 {
     return trace_reference<false, false>(position, uv);
 }

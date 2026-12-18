@@ -407,7 +407,7 @@ void run(bool present) {
                             frame->plan.executes(renderer::Stage::DepthPyramid) && frame->plan.executes(renderer::Stage::OcclusionCulling),
                         "Missing ordered Hi-Z work.");
             }
-            if (fixture->frame.light_trial == renderer::AnalyticLightTrial::ReceiverClusters)
+            if (fixture->frame.light_selection == renderer::AnalyticLightSelection::ReceiverClusters)
                 require(frame->plan.executes(renderer::Stage::ReceiverLights), "Receiver lists unavailable.");
             auto const& pages = frame->workload.detail_pages;
             streamed |= measured && pages.loads && pages.staging_bytes;
@@ -553,7 +553,7 @@ void light_scaling(bool direct_only) {
         frame.technique = technique;
         bool const lists = variant.ends_with("-lists");
         if (lists)
-            frame.light_trial = AnalyticLightTrial::ReceiverClusters;
+            frame.light_selection = AnalyticLightSelection::ReceiverClusters;
         for (unsigned i = 0; i < count; ++i) {
             auto& light = world.lights.emplace_back();
             light.entity = 10 + i;

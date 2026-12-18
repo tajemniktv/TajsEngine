@@ -309,7 +309,7 @@ std::uint64_t settings_identity(FramePlan const& plan, bool instrumented, bool d
         mix(o.gpu_frustum_culling);
         mix(o.gpu_occlusion_culling);
         mix(o.depth_prediction);
-        mix(o.light_trial);
+        mix(o.light_selection);
         mix(o.secondary.entries);
         mix(o.secondary.measure);
         mix(o.secondary.reduce_normals);
@@ -351,7 +351,6 @@ std::uint64_t settings_identity(FramePlan const& plan, bool instrumented, bool d
         mix(o.ray_geometry_mode);
         mix(o.ray_build.build);
         mix(o.ray_build.traversal);
-        mix(o.ray_build.effective_order());
         mix(o.ray_build.asynchronous);
         mix(o.ray_build.instance_build);
         mix(o.ray_build.instance_rebuild_percent);
@@ -367,7 +366,7 @@ std::uint64_t settings_identity(FramePlan const& plan, bool instrumented, bool d
     mix(plan.integrates_paths());
     mix(plan.shared_surfaces);
     mix(plan.guide_mask());
-    mix(plan.effective.split_material_trial);
+    mix(plan.effective.split_material_resolve);
     mix(plan.complex_path_transport);
     mix(plan.thin_path_transport);
     mix(plan.path_uses_surface());
@@ -1428,7 +1427,7 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
     auto       frame_availability = initial_availability;
     auto       plan = make_frame_plan(requested, frame_availability);
     auto const prepared_guides = plan.guide_mask();
-    auto const prepared_split = plan.effective.split_material_trial;
+    auto const prepared_split = plan.effective.split_material_resolve;
     auto const constrain = [&](bool& fact, bool value = false) {
         if (fact != value) {
             fact = value;
@@ -1528,7 +1527,7 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
     // Replay can change the selected shader layout after resource admission.
     auto const preparation =
         prepare_pipelines(plan, resources_->pipeline_worker() == nullptr || mask_denied || prepared_guides != plan.guide_mask() ||
-                                    prepared_split != plan.effective.split_material_trial);
+                                    prepared_split != plan.effective.split_material_resolve);
     if (preparation.state != PipelinePreparation::State::Ready)
         throw std::runtime_error(std::string(preparation.detail));
     if (plan.effective.directional_shadow_pages) {
@@ -1623,7 +1622,7 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
         options.contribution_mask() | (plan.analytic_lighting_enabled() ? 0U : 1U << 16U) |
         (options.uses_screen_diffuse() ? 1U << 17U : 0U) | (options.separate_reflection_source() ? 1U << 18U : 0U) |
         (plan.shadow_work.deferred_views != 0U ? 4U : 0U) | (plan.directional_pages.ready ? 8U : 0U) |
-        (plan.executes(Stage::ReceiverLights) ? 32U : 0U) | (options.light_trial == AnalyticLightTrial::WorldAllHits ? 64U : 0U) |
+        (plan.executes(Stage::ReceiverLights) ? 32U : 0U) | (options.light_selection == AnalyticLightSelection::WorldAllHits ? 64U : 0U) |
         (options.indirect_debug >= IndirectDebug::DirectDiffuse ? (static_cast<unsigned>(options.indirect_debug) - 4U) << 19U : 0U) |
         (options.indirect_debug == IndirectDebug::ShadowVisibility ? (options.debug_light & 1023U) << 22U : 0U);
     frame.camera_clip_distances = {camera.near_distance_m, camera.far_distance_m,
@@ -1807,8 +1806,8 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
     if (begin_stage(Stage::Atmosphere)) {
         bind_view(list, slot.constants->GetGPUVirtualAddress());
         atmosphere_.record(graphics_, list, rtvs_, srvs_, scene_.environment(), allow_sky_reuse && !plan.integrates_paths(),
-                           {pipelines_.transmittance_.Get(), pipelines_.multiple_scattering_.Get(), pipelines_.sky_radiance_.Get(),
-                            pipelines_.sky_filter_.Get()});
+                           {pipelines_.transmittance_pipeline_.Get(), pipelines_.multiple_scattering_pipeline_.Get(),
+                            pipelines_.sky_radiance_pipeline_.Get(), pipelines_.sky_filter_pipeline_.Get()});
         viewport(list, targets_.width_, targets_.height_);
     }
     camera_culling_ = begin_stage(Stage::Culling);
@@ -1944,7 +1943,7 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
         draw_sky(list, centered_inverse_projection);
     }
     if (begin_stage(Stage::MaterialResolve)) {
-        // Only the qualification trial exchanges full-precision materials.
+        // Only the split resolve exchanges full-precision materials.
         // Reusing the scratch UAV requires ordering both read/write boundaries.
         bind_view(list, slot.constants->GetGPUVirtualAddress(), true);
         auto* const materials = targets_.evaluated_material_.Get();
@@ -1963,9 +1962,9 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
     }
     if (receiver)
         receiver->resolve(list);
-    if (options.split_material_trial)
+    if (options.split_material_resolve)
         Device::transition(list, *targets_.evaluated_material_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
-    if (receiver || options.split_material_trial)
+    if (receiver || options.split_material_resolve)
         bind_view(list, slot.constants->GetGPUVirtualAddress());
     if (begin_stage(Stage::Reflections)) {
         if (counters) {

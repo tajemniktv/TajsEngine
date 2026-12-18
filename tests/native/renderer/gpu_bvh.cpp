@@ -463,180 +463,6 @@ TEST(RendererGpuBvhGpu, CompressedGroupsEncloseEveryChildAndIsolateFallbacks) {
     }
 }
 
-// Decode the physical stream independently of the topology planner. A root
-// uses the normal node stride, but sibling groups advance by five blocks.
-void check_compact_tree(graphics::Device& device, PreparedRayAtlas const& packed, GpuBvhResult const& tree, bool split) {
-    auto const& plan = *packed.compressed;
-    auto const& atlas = *packed.atlas;
-    auto const  cpu = plan.encode_compact(atlas);
-    ASSERT_EQ(cpu.roots, tree.roots);
-    auto const nodes = read_buffer<RayBvhNode>(device, *tree.nodes.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
-    ASSERT_EQ(cpu.nodes.size(), nodes.size());
-    ASSERT_EQ(nodes.size(), tree.node_count);
-    ASSERT_EQ(plan.triangle_order.size(), atlas.triangles().size());
-    auto const stream = packed.triangle_bytes();
-    auto const stride = split ? ray_vertex_stride : sizeof(RayGeometryTriangle);
-    ASSERT_EQ(stream.size(), stride * plan.triangle_order.size());
-    ASSERT_EQ(packed.attributes.size(), split ? ray_attribute_stride * plan.triangle_order.size() : 0U);
-    std::vector<unsigned> sources(plan.triangle_order.size()), visits(sources.size());
-    for (unsigned i = 0; i < sources.size(); ++i) {
-        auto const index = plan.triangle_order[i];
-        ASSERT_LT(index, sources.size());
-        ASSERT_EQ(sources[index]++, 0U);
-        auto const record = std::as_bytes(atlas.triangles().subspan(index, 1));
-        EXPECT_EQ(std::memcmp(stream.data() + stride * i, record.data(), stride), 0);
-        if (split)
-            EXPECT_EQ(std::memcmp(packed.attributes.data() + ray_attribute_stride * i, record.data() + stride, ray_attribute_stride), 0);
-    }
-    struct Group {
-        float         origin[3];
-        unsigned      header, inner_base, leaf_base;
-        unsigned char links[8], planes[6][8];
-    };
-    static_assert(sizeof(Group) == 80);
-    using Point = std::array<float, 3>;
-    std::vector<unsigned> blocks(2 * nodes.size());
-    for (unsigned mesh = 0; mesh < plan.meshes.size(); ++mesh) {
-        auto const& part = plan.meshes[mesh];
-        auto const  first = atlas.first_triangle(mesh);
-        auto const  end = first + atlas.meshes()[mesh]->triangles().size();
-        ASSERT_LT(part.root, nodes.size());
-        auto const& root = nodes[part.root];
-        EXPECT_EQ(std::memcmp(&root, &cpu.nodes[part.root], sizeof(root)), 0);
-        if (part.mode != CompressedPartitions::Mode::Group) {
-            for (auto i = first; i < end; ++i)
-                EXPECT_EQ(plan.triangle_order[i], i);
-            continue;
-        }
-        ASSERT_EQ(root.right_or_count, 80U);
-        ASSERT_NE(root.left_or_first & ray_bvh_leaf_flag, 0U);
-        auto const walk = [&](auto const& self, unsigned address, Point low, Point high, unsigned depth) -> void {
-            ASSERT_LT(depth, 32U);
-            ASSERT_LT(address, blocks.size());
-            ASSERT_GE(blocks.size() - address, 5U);
-            for (unsigned i = 0; i < 5; ++i)
-                ASSERT_EQ(blocks[address + i]++, 0U);
-            Group group, control;
-            std::memcpy(&group, std::as_bytes(std::span(nodes)).data() + 16U * address, sizeof(Group));
-            std::memcpy(&control, std::as_bytes(std::span(cpu.nodes)).data() + 16U * address, sizeof(Group));
-            unsigned const inner = group.header >> 24;
-            EXPECT_EQ(inner, control.header >> 24);
-            EXPECT_EQ(std::memcmp(group.links, control.links, 8), 0);
-            if (inner)
-                EXPECT_EQ(group.inner_base, control.inner_base);
-            for (unsigned slot = 0; slot < 8; ++slot) {
-                unsigned const code = group.links[slot];
-                if (!code) {
-                    ASSERT_EQ(inner & (1U << slot), 0U);
-                    continue;
-                }
-                auto lo = low, hi = high;
-                for (unsigned j = 0; j < 3; ++j) {
-                    float const step = std::bit_cast<float>(((group.header >> (8 * j)) & 255U) << 23);
-                    ASSERT_TRUE(std::isnormal(step) && step > 0);
-                    lo[j] = std::max(lo[j], group.origin[j] + step * group.planes[j][slot]);
-                    hi[j] = std::min(hi[j], group.origin[j] + step * group.planes[j + 3][slot]);
-                }
-                if (inner & (1U << slot)) {
-                    ASSERT_EQ(code, 56U + slot);
-                    unsigned const rank = std::popcount(inner & ((1U << slot) - 1U));
-                    ASSERT_NO_FATAL_FAILURE(self(self, group.inner_base + 5U * rank, lo, hi, depth + 1));
-                    continue;
-                }
-                EXPECT_EQ(group.leaf_base, control.leaf_base);
-                unsigned const count = std::popcount(code >> 5);
-                ASSERT_GE(count, 1U);
-                ASSERT_EQ(code >> 5, (1U << count) - 1U);
-                ASSERT_LE((code & 31U) + count, 24U);
-                for (unsigned k = 0; k < count; ++k) {
-                    unsigned const dest = group.leaf_base + (code & 31U) + k;
-                    ASSERT_GE(dest, first);
-                    ASSERT_LT(dest, end);
-                    ASSERT_EQ(visits[dest]++, 0U);
-                    auto const index = plan.triangle_order[dest];
-                    ASSERT_GE(index, first);
-                    ASSERT_LT(index, end);
-                    auto const& tri = atlas.triangles()[index];
-                    for (auto v : {tri.a, tri.b, tri.c}) {
-                        auto const point = std::bit_cast<Point>(v);
-                        for (unsigned j = 0; j < 3; ++j) {
-                            EXPECT_LE(lo[j], point[j]);
-                            EXPECT_GE(hi[j], point[j]);
-                        }
-                    }
-                }
-            }
-        };
-        ASSERT_NO_FATAL_FAILURE(walk(walk, root.left_or_first & ~ray_bvh_leaf_flag, std::bit_cast<Point>(root.minimum),
-                                     std::bit_cast<Point>(root.maximum), 0U));
-        for (auto i = first; i < end; ++i)
-            EXPECT_EQ(visits[i], 1U);
-    }
-}
-
-TEST(RendererGpuBvhGpu, CompactGroupsPreserveTrianglesAndRefitInPlaceOrder) {
-    graphics::Device    device(test::validation());
-    GpuBvhBuilder const builder(device, test::shader_assets());
-    auto const          source = make_mesh(1031);
-    auto const          extreme = make_mesh(17);
-    for (auto& vertex : extreme->vertices)
-        vertex.position.y += 0x1p84F;
-    auto const single = build_mesh(*make_mesh(3));
-    auto const fallback = build_mesh(*extreme);
-    auto const flat = build_mesh(*make_mesh(37, true));
-    auto       pose = *source;
-    pose.previous_pose_source = source;
-    pose.previous_pose_valid = pose.deformation_active = true;
-    for (auto& vertex : pose.vertices) {
-        pose.previous_positions.push_back(vertex.position);
-        vertex.position.x = vertex.position.x * 1.01F - 128.33F;
-        vertex.position.z += 4.13F;
-    }
-    for (auto method : {scene::RayBuildMethod::Median, scene::RayBuildMethod::BinnedSah, scene::RayBuildMethod::Morton}) {
-        auto const rigid = build_ray_blas(source->vertices, source->indices, {}, method);
-        auto const moved = rigid->try_refit(pose);
-        ASSERT_TRUE(moved);
-        for (bool split : {false, true}) {
-            PreparedRayAtlas previous;
-            GpuBvhResult     first;
-            for (auto const& mesh : {rigid, moved}) {
-                RayAtlasInput input{.traversal = scene::RayTraversalMethod::Compact8,
-                                    .separate = split,
-                                    .partitioned = true,
-                                    .previous = previous.atlas,
-                                    .previous_compressed = previous.compressed};
-                for (auto const& part : {single, mesh, flat, fallback})
-                    input.include(part);
-                auto        packed = input.pack();
-                auto const& plan = packed.compressed;
-                ASSERT_TRUE(plan && plan->compact);
-                ASSERT_EQ(plan->meshes.size(), 4U);
-                using Mode = CompressedPartitions::Mode;
-                ASSERT_EQ(plan->meshes[0].mode, Mode::SingleLeaf);
-                ASSERT_EQ(plan->meshes[1].mode, Mode::Group);
-                ASSERT_EQ(plan->meshes[2].mode, Mode::Group);
-                ASSERT_EQ(plan->meshes[3].mode, Mode::BinaryRange);
-                if (previous.atlas)
-                    ASSERT_EQ(plan, previous.compressed);
-                graphics::StaticBufferUpload const upload{.bytes = packed.triangle_bytes(),
-                                                          .final_state = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE};
-                auto const                         inputs = graphics::upload_static_buffers(device, std::span(&upload, 1U));
-                auto tree = builder.build_compressed(*packed.atlas, *inputs.front().Get(), split, plan, first.compressed);
-                EXPECT_EQ(tree.work.node_upload_bytes, fallback->nodes().size_bytes());
-                EXPECT_EQ(tree.work.topology_bytes == 0U, bool(previous.atlas));
-                ASSERT_NO_FATAL_FAILURE(check_compact_tree(device, packed, tree, split));
-                if (previous.atlas) {
-                    EXPECT_NE(first.nodes.Get(), tree.nodes.Get());
-                    ASSERT_NO_FATAL_FAILURE(check_compact_tree(device, previous, first, split));
-                } else {
-                    previous = std::move(packed);
-                    first = std::move(tree);
-                }
-            }
-        }
-    }
-}
-
 TEST(RendererGpuBvhGpu, CompressedRefitSharesTopologyAndRejectsLateReplacement) {
     using namespace std::chrono_literals;
     graphics::Device device(test::validation());
@@ -908,98 +734,80 @@ TEST(RendererGpuBvhGpu, RejectedRayPublicationRestoresQueries) {
 
 TEST(RendererGpuBvhGpu, AnimatedAtlasSlotRefits) {
     auto const shaders = test::shader_assets();
-    for (auto method : {scene::RayTraversalMethod::Compressed8, scene::RayTraversalMethod::Compact8}) {
-        for (bool split : {false, true}) {
-            SCOPED_TRACE(static_cast<int>(method));
-            SCOPED_TRACE(split);
-            graphics::Device              device(test::validation());
-            RenderResources               resources(device);
-            RayAtlasRequest               request{.kind = split ? RayAtlasKind::Deformed : RayAtlasKind::Unified,
-                                                  .settings = {.traversal = method, .gpu_binary = true},
-                                                  .shaders = shaders};
-            std::array                    sources{make_mesh(1031), make_mesh(257), make_mesh(173), make_mesh(87), make_mesh(29)};
-            std::vector<RayInstanceInput> placements;
-            for (auto const& source : sources)
-                placements.push_back({.blas = build_mesh(*source)});
-            for (auto& row : placements) {
-                row.deformed = split;
-                row.animated = true;
-            }
-            std::shared_ptr<RayBuildQueue::AtlasTicket> ticket;
-            auto                                        current = resources.ray_geometry(placements, ticket, request);
-            ASSERT_TRUE(current.buffers && current.buffers->compressed);
-            auto const initial = current.update;
-            auto       check = [&](RenderRayGeometry const& bound) {
-                if (method != scene::RayTraversalMethod::Compact8) {
-                    ASSERT_NO_FATAL_FAILURE(check_atlas_payload(device, bound));
-                    return;
-                }
-                PreparedRayAtlas packed;
-                packed.atlas = bound.atlas;
-                packed.compressed = bound.compressed->partitions;
-                constexpr auto state = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
-                packed.positions = read_buffer<std::byte>(device, *bound.triangles.Get(), state);
-                if (split)
-                    packed.attributes = read_buffer<std::byte>(device, *bound.attributes.Get(), state);
-                GpuBvhResult tree{.nodes = bound.nodes, .node_count = bound.node_count, .roots = bound.gpu_roots};
-                ASSERT_NO_FATAL_FAILURE(check_compact_tree(device, packed, tree, split));
-            };
-            for (unsigned step = 0; step < 3; ++step) {
-                // Single, disjoint then adjacent edits exercise both transfer
-                // gaps and coalescing while keeping slots zero and four intact.
-                std::vector<unsigned> changed{1U};
-                if (step)
-                    changed.push_back(step == 1 ? 3U : 2U);
-                std::size_t changed_bytes = 0;
-                unsigned    jobs = 0;
-                for (auto slot : changed) {
-                    auto& source = sources[slot];
-                    auto  pose = std::make_shared<assets::MeshAsset>(*source);
-                    pose->deformation_active = true;
-                    pose->previous_pose_valid = true;
-                    pose->previous_pose_source = source;
-                    pose->previous_positions.clear();
-                    for (auto& vertex : pose->vertices) {
-                        pose->previous_positions.push_back(vertex.position);
-                        vertex.position.z += float(slot);
-                    }
-                    auto& blas = placements[slot].blas;
-                    blas = blas->try_refit(*pose);
-                    ASSERT_TRUE(blas);
-                    EXPECT_EQ(blas->refit_count(), slot == 1 ? step + 1U : 1U);
-                    source = std::move(pose);
-                    changed_bytes += blas->triangles().size_bytes();
-                    for (auto range : current.buffers->compressed->partitions->intervals(slot))
-                        jobs += range.end - range.first;
-                }
-                request.previous = current.buffers.get();
-                RayGeometryBinding next;
-                device.wait_idle();
-                test::run_with_gpu_held(device, [&] {
-                    next = resources.ray_geometry(placements, ticket, request);
-                    EXPECT_FALSE(device.submission_complete(device.last_submission()));
-                });
-                ASSERT_TRUE(next.buffers && next.buffers->gpu_refitted);
-                ASSERT_EQ(next.update.action, RayAtlasAction::Range);
-                EXPECT_EQ(next.buffers->updated_slots, changed);
-                EXPECT_EQ(next.update.jobs, jobs);
-                EXPECT_EQ(next.update.upload_bytes, changed_bytes);
-                EXPECT_EQ(next.buffers->compressed, current.buffers->compressed);
-                EXPECT_EQ(next.buffers->gpu_roots, current.buffers->gpu_roots);
-                EXPECT_GT(next.update.jobs, 0U);
-                EXPECT_LT(next.update.jobs, initial.jobs);
-                EXPECT_LT(next.update.upload_bytes, initial.upload_bytes);
-                // Static upload copies the prefix and suffix of each triangle stream.
-                // The GPU seeds all node bytes before rebuilding the changed groups.
-                auto const copied = current.buffers->nodes->GetDesc().Width + current.buffers->triangles->GetDesc().Width +
-                                    (split ? current.buffers->attributes->GetDesc().Width : 0U) - changed_bytes;
-                EXPECT_EQ(next.update.gpu_copy_bytes, copied);
-                ASSERT_NO_FATAL_FAILURE(check(*next.buffers));
-                ASSERT_NO_FATAL_FAILURE(check(*current.buffers));
-                current = std::move(next);
-            }
-            device.wait_idle();
+    for (bool split : {false, true}) {
+        SCOPED_TRACE(split);
+        graphics::Device              device(test::validation());
+        RenderResources               resources(device);
+        RayAtlasRequest               request{.kind = split ? RayAtlasKind::Deformed : RayAtlasKind::Unified,
+                                              .settings = {.traversal = scene::RayTraversalMethod::Compressed8, .gpu_binary = true},
+                                              .shaders = shaders};
+        std::array                    sources{make_mesh(1031), make_mesh(257), make_mesh(173), make_mesh(87), make_mesh(29)};
+        std::vector<RayInstanceInput> placements;
+        for (auto const& source : sources)
+            placements.push_back({.blas = build_mesh(*source)});
+        for (auto& row : placements) {
+            row.deformed = split;
+            row.animated = true;
         }
+        std::shared_ptr<RayBuildQueue::AtlasTicket> ticket;
+        auto                                        current = resources.ray_geometry(placements, ticket, request);
+        ASSERT_TRUE(current.buffers && current.buffers->compressed);
+        auto const initial = current.update;
+        for (unsigned step = 0; step < 3; ++step) {
+            // Single, disjoint then adjacent edits exercise both transfer
+            // gaps and coalescing while keeping slots zero and four intact.
+            std::vector<unsigned> changed{1U};
+            if (step)
+                changed.push_back(step == 1 ? 3U : 2U);
+            std::size_t changed_bytes = 0;
+            unsigned    jobs = 0;
+            for (auto slot : changed) {
+                auto& source = sources[slot];
+                auto  pose = std::make_shared<assets::MeshAsset>(*source);
+                pose->deformation_active = true;
+                pose->previous_pose_valid = true;
+                pose->previous_pose_source = source;
+                pose->previous_positions.clear();
+                for (auto& vertex : pose->vertices) {
+                    pose->previous_positions.push_back(vertex.position);
+                    vertex.position.z += float(slot);
+                }
+                auto& blas = placements[slot].blas;
+                blas = blas->try_refit(*pose);
+                ASSERT_TRUE(blas);
+                EXPECT_EQ(blas->refit_count(), slot == 1 ? step + 1U : 1U);
+                source = std::move(pose);
+                changed_bytes += blas->triangles().size_bytes();
+                for (auto range : current.buffers->compressed->partitions->intervals(slot))
+                    jobs += range.end - range.first;
+            }
+            request.previous = current.buffers.get();
+            RayGeometryBinding next;
+            device.wait_idle();
+            test::run_with_gpu_held(device, [&] {
+                next = resources.ray_geometry(placements, ticket, request);
+                EXPECT_FALSE(device.submission_complete(device.last_submission()));
+            });
+            ASSERT_TRUE(next.buffers && next.buffers->gpu_refitted);
+            ASSERT_EQ(next.update.action, RayAtlasAction::Range);
+            EXPECT_EQ(next.buffers->updated_slots, changed);
+            EXPECT_EQ(next.update.jobs, jobs);
+            EXPECT_EQ(next.update.upload_bytes, changed_bytes);
+            EXPECT_EQ(next.buffers->compressed, current.buffers->compressed);
+            EXPECT_EQ(next.buffers->gpu_roots, current.buffers->gpu_roots);
+            EXPECT_GT(next.update.jobs, 0U);
+            EXPECT_LT(next.update.jobs, initial.jobs);
+            EXPECT_LT(next.update.upload_bytes, initial.upload_bytes);
+            // Static upload copies the prefix and suffix of each triangle stream.
+            // The GPU seeds all node bytes before rebuilding the changed groups.
+            auto const copied = current.buffers->nodes->GetDesc().Width + current.buffers->triangles->GetDesc().Width +
+                                (split ? current.buffers->attributes->GetDesc().Width : 0U) - changed_bytes;
+            EXPECT_EQ(next.update.gpu_copy_bytes, copied);
+            ASSERT_NO_FATAL_FAILURE(check_atlas_payload(device, *next.buffers));
+            ASSERT_NO_FATAL_FAILURE(check_atlas_payload(device, *current.buffers));
+            current = std::move(next);
+        }
+        device.wait_idle();
     }
 }
 

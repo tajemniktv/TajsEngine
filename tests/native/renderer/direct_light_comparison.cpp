@@ -99,7 +99,7 @@ TEST(RendererDirectLightHardware, MatchedGpuBudget) {
         EXPECT_EQ(result->status, diagnostics::Status::Valid);
         EXPECT_EQ(result->plan.effective.direct_light_sampling, mode);
         EXPECT_TRUE(result->plan.executes(renderer::Stage::Reference));
-        // Wait drains the entire reference grid. Only interactive trials
+        // Wait drains the entire reference grid. Only interactive optimizations
         // use the last submission as the cost and counter sample.
         EXPECT_EQ(result->path_phase + 1U, result->path_phase_count);
         if (frame.output == renderer::Output::Lighting)

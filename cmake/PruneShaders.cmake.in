@@ -9,6 +9,13 @@ block()
     endif()
     set(active "@shader_names@")
     set(retired
+        BuildCompactBvh.dxil ValidateLayoutTiny.dxil ValidateLayoutOctant.dxil ValidateLayoutCompact.dxil
+        ValidateLayoutPersistent.dxil ValidateLayoutRefill.dxil
+        TraceReferenceLightTrial.dxil TraceReferenceLightTrialCounters.dxil
+        TraceReferenceLightTrial-compressed8.dxil TraceReferenceLightTrialCounters-compressed8.dxil
+        PrimaryVisibility-compact8.dxil RayAmbientOcclusion-compact8.dxil RayTracedReflections-compact8.dxil
+        RayVisibility-compact8.dxil ShadePrimary-compact8.dxil ShadeViewLayer-compact8.dxil
+        VisibilityLocalShadowMask-compact8.dxil ScreenThenRaysReflections-compact8.dxil
         ResolveVisibility.dxil ShadeViewLayer-no-local-rays-read-only.dxil
         RasterLocalShadowMask.dxil RasterLocalShadowMask-compact8.dxil RasterLocalShadowMask-compressed8.dxil
         ScreenThenRaysReflections.dxil ScreenThenRaysReflectionsCounters.dxil ScreenThenRaysReflections-secondary.dxil

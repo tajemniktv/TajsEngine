@@ -137,14 +137,12 @@ private:
     };
     // Index zero is the general walk. Only cost-qualified passes have
     // extra permutations, all selected from the effective mesh encoding.
-    static constexpr std::array layout_suffixes{"", "-compressed8", "-compact8"};
+    static constexpr std::array layout_suffixes{"", "-compressed8"};
     template <typename T> using LayoutSet = std::array<T, layout_suffixes.size()>;
     static unsigned walk_index(FrameOptions const& frame) {
         switch (frame.ray_build.traversal) {
             case scene::RayTraversalMethod::Compressed8:
                 return 1U;
-            case scene::RayTraversalMethod::Compact8:
-                return 2U;
             default:
                 return 0U;
         }
@@ -204,9 +202,9 @@ private:
     Microsoft::WRL::ComPtr<ID3D12RootSignature>    ray_diagnostic_root_;
     Microsoft::WRL::ComPtr<ID3D12CommandSignature> identity_draws_;
     struct PathKernels {
-        std::array<Pipeline, 2> optical, opaque, thin, light_trial;
+        std::array<Pipeline, 2> optical, opaque, thin, light_selection;
     };
-    std::array<PathKernels, 2> paths_;
+    LayoutSet<PathKernels> paths_;
     using LightingSet = std::array<Pipeline, 8>;
     template <class T> struct LightingKernels {
         std::array<T, 8> general, no_local_rays;
@@ -218,10 +216,10 @@ private:
     [[nodiscard]] static PrimitivePipelines tail(Variants const& variants) { return {variants[0].Get(), variants[1].Get(), nullptr}; }
     Pipeline                                    screen_diffuse_composition_pipeline_;
     Microsoft::WRL::ComPtr<ID3D12PipelineState> shadow_pipeline_, local_shadow_pipeline_, preview_pipeline_, outline_pipeline_,
-        overlay_pipeline_, occlusion_pipeline_, reflections_pipeline_, sky_pipeline_, transmittance_, multiple_scattering_, sky_radiance_,
-        sky_filter_, temporal_pipeline_, probe_pipeline_, composition_pipeline_, path_denoise_pipeline_, path_phase_pipeline_,
-        software_primary_pipeline_, primary_material_pipeline_, blended_refraction_depth_pipeline_, visibility_identity_pipeline_,
-        visibility_depth_pipeline_, visibility_resolve_shared_pipeline_;
+        overlay_pipeline_, occlusion_pipeline_, reflections_pipeline_, sky_pipeline_, transmittance_pipeline_,
+        multiple_scattering_pipeline_, sky_radiance_pipeline_, sky_filter_pipeline_, temporal_pipeline_, probe_pipeline_,
+        composition_pipeline_, path_denoise_pipeline_, path_phase_pipeline_, software_primary_pipeline_, primary_material_pipeline_,
+        blended_refraction_depth_pipeline_, visibility_identity_pipeline_, visibility_depth_pipeline_, visibility_resolve_shared_pipeline_;
     Pipeline                                material_resolve_, resolved_lighting_, compact_lighting_, visibility_material_;
     std::array<Pipeline, 16>                visibility_guides_;
     std::array<Variants, techniques.size()> tail_visibility_;

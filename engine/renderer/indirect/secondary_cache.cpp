@@ -28,17 +28,17 @@ struct SecondaryCache::Storage {
     bool                                   measure;
 };
 
-bool SecondaryCache::prepare(Device& device, SecondaryTrial const& trial) {
-    if (storage_ && storage_->entries == trial.entries && storage_->measure == trial.measure) {
+bool SecondaryCache::prepare(Device& device, SecondaryHitOptions const& options) {
+    if (storage_ && storage_->entries == options.entries && storage_->measure == options.measure) {
         return true;
     }
     reset();
     auto next = std::make_shared<Storage>();
-    next->entries = trial.entries;
-    next->measure = trial.measure;
-    next->reset_bytes = header_bytes + 4U * trial.entries;
-    next->bank_bytes = next->reset_bytes + entry_bytes * trial.entries;
-    auto const bytes = 2U * next->bank_bytes + (trial.measure ? maximum_records : 0U);
+    next->entries = options.entries;
+    next->measure = options.measure;
+    next->reset_bytes = header_bytes + 4U * options.entries;
+    next->bank_bytes = next->reset_bytes + entry_bytes * options.entries;
+    auto const bytes = 2U * next->bank_bytes + (options.measure ? maximum_records : 0U);
     auto const desc = graphics::buffer_description(bytes, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
     next->table = graphics::create_optional_resource(device, desc, D3D12_RESOURCE_STATE_COMMON, L"Secondary direct radiance",
                                                      graphics::MemorySubsystem::IndirectLighting);
@@ -65,9 +65,9 @@ void SecondaryCache::reset() {
     previous_valid_ = false;
 }
 
-unsigned SecondaryCache::controls(SecondaryTrial const& trial, std::uint64_t revision, std::uint64_t preceding) const {
+unsigned SecondaryCache::controls(SecondaryHitOptions const& options, std::uint64_t revision, std::uint64_t preceding) const {
     bool const previous = frame_ != 0 && frame_ == preceding && revision_ == revision;
-    return bank_ | (previous ? 2U : 0U) | (trial.measure ? 4U : 0U) | (trial.reduce_normals ? 8U : 0U);
+    return bank_ | (previous ? 2U : 0U) | (options.measure ? 4U : 0U) | (options.reduce_normals ? 8U : 0U);
 }
 
 void SecondaryCache::begin(Device& device, ID3D12GraphicsCommandList& list, unsigned const controls) {

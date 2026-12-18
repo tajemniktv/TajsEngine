@@ -12,7 +12,7 @@ class Device;
 }
 
 namespace tajs::renderer {
-struct SecondaryTrial;
+struct SecondaryHitOptions;
 
 // Direct radiance at a secondary hit. The lookup never substitutes for the
 // nearest-hit query, primary identity, environment response or emission.
@@ -36,9 +36,9 @@ struct SecondaryMeasurements {
 // the current bank once. Reused answers expire instead of feeding themselves.
 class SecondaryCache {
 public:
-    bool prepare(graphics::Device& device, SecondaryTrial const& trial);
+    bool prepare(graphics::Device& device, SecondaryHitOptions const& options);
     void reset();
-    [[nodiscard]] unsigned controls(SecondaryTrial const& trial, std::uint64_t revision, std::uint64_t preceding) const;
+    [[nodiscard]] unsigned controls(SecondaryHitOptions const& options, std::uint64_t revision, std::uint64_t preceding) const;
     void begin(graphics::Device& device, ID3D12GraphicsCommandList& list, unsigned controls);
     void bind(ID3D12GraphicsCommandList& list, bool order_writes = false) const;
     void finish(ID3D12GraphicsCommandList& list, std::uint64_t revision, std::uint64_t frame);

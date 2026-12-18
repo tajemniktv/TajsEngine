@@ -60,7 +60,7 @@ struct Comparison {
     }
 };
 
-enum class Mode { Environment, Screen, Low, High, NoAo, Unavailable, Specular };
+enum class Mode { Environment, Screen, Low, High, Deferred, NoAo, Unavailable, Specular };
 struct Case {
     Mode        mode;
     char const* name;
@@ -69,7 +69,7 @@ struct Case {
 
 FrameOptions options(Mode mode) {
     FrameOptions frame;
-    bool const   low = mode == Mode::Low || mode == Mode::NoAo || mode == Mode::Unavailable;
+    bool const   low = mode == Mode::Low || mode == Mode::Deferred || mode == Mode::NoAo || mode == Mode::Unavailable;
     frame.technique = Technique::Filtered;
     frame.ambient_occlusion = mode != Mode::NoAo;
     frame.capture_guides = true;
@@ -77,7 +77,9 @@ FrameOptions options(Mode mode) {
     frame.mesh_cluster_culling = true;
     frame.mesh_page_budget_kib = low ? 24U : 2048U;
     frame.static_mesh_lod_error_pixels = .002F;
-    frame.shadow_update_budget = low ? 2U : 16U;
+    // Compare indirect budgets with identical direct-light coverage. Exercise
+    // missing map faces independently, both with and without a ray scene.
+    frame.shadow_update_budget = mode == Mode::Deferred || mode == Mode::Unavailable ? 2U : 16U;
     frame.directional_shadow_pages = true;
     frame.diffuse_indirect = mode == Mode::Specular      ? scene::DiffuseIndirect::Off
                              : mode == Mode::Environment ? scene::DiffuseIndirect::Environment
@@ -165,7 +167,7 @@ void replay(graphics::Device& device, scene::RenderWorldSnapshot world, bool out
             EXPECT_EQ(plan.visibility.effective, FrameProvider::FilteredShadows);
             EXPECT_EQ(gi.probe_queries + gi.reflection_slots, 0U);
         }
-        if (mode == Mode::High || mode == Mode::Low || mode == Mode::NoAo) {
+        if (mode == Mode::High || mode == Mode::Low || mode == Mode::Deferred || mode == Mode::NoAo) {
             EXPECT_EQ(plan.diffuse.effective, FrameProvider::DiffuseProbes);
             EXPECT_EQ(plan.reflections.effective, FrameProvider::RayTracedReflections);
             EXPECT_EQ(plan.visibility.effective, FrameProvider::FilteredShadows);
@@ -219,7 +221,12 @@ void replay(graphics::Device& device, scene::RenderWorldSnapshot world, bool out
     EXPECT_GT(errors.changed, 0U);
     EXPECT_GT(errors.total, 0.);
     EXPECT_GT(invalid, 0U);
-    if (mode == Mode::Low || mode == Mode::Unavailable) {
+    if (mode == Mode::Low || mode == Mode::NoAo) {
+        EXPECT_LT(pages, requested);
+        EXPECT_EQ(missing, 0U);
+        EXPECT_EQ(deferred, 0U);
+    }
+    if (mode == Mode::Deferred || mode == Mode::Unavailable) {
         EXPECT_LT(pages, requested);
         EXPECT_GT(deferred, 0U);
         EXPECT_EQ(missing, deferred);
@@ -266,6 +273,7 @@ TEST(RendererIndirectRouteGpu, IndirectProvidersAndCoverage) {
                               {Mode::Low, "low"},
                               {Mode::High, "high"},
                               {Mode::NoAo, "low-no-ao"},
+                              {Mode::Deferred, "low-deferred-shadows"},
                               {Mode::Unavailable, "unavailable"},
                               {Mode::Specular, "specular-only"},
                               {Mode::Low, "low", true},

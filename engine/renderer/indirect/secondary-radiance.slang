@@ -4,7 +4,7 @@ import frame.frame_data;
 import transport.ray_query;
 import transport.ray_surface;
 import materials.environment_lighting;
-#ifdef TAJS_SECONDARY_TRIAL
+#ifdef TAJS_SECONDARY_HITS
 import indirect.secondary_hit;
 #endif
 
@@ -16,13 +16,13 @@ public static const uint secondary_reflection = 1u;
 public float3 secondary_hit_radiance(RayHit hit, float3 view, float bias, uint policy, uint probe_sample = 0u)
 {
     const bool glossy = policy == secondary_reflection;
-#ifdef TAJS_SECONDARY_TRIAL
+#ifdef TAJS_SECONDARY_HITS
     const bool reduced = !glossy && reduced_probe_hit(hit);
 #else
     const bool reduced = false;
 #endif
     const RaySurfaceMaterial material = ray_surface_material(hit, view, reduced);
-#ifdef TAJS_SECONDARY_TRIAL
+#ifdef TAJS_SECONDARY_HITS
     if (!glossy)
     {
         record_probe_hit(probe_sample, hit, material, reduced);
@@ -39,7 +39,7 @@ public float3 secondary_hit_radiance(RayHit hit, float3 view, float bias, uint p
     float3 direct = 0.0;
     if (analytic_lighting_enabled())
     {
-#ifdef TAJS_SECONDARY_TRIAL
+#ifdef TAJS_SECONDARY_HITS
         direct = secondary_direct(hit, material, view, bias, shadows, glossy);
 #else
         direct = ray_surface_direct(hit, material, view, bias, 0u, shadows);

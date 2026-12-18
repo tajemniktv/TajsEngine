@@ -51,13 +51,7 @@ struct CompressedPartitions {
     std::vector<std::uint32_t> children, levels;
     unsigned                   node_count = 0, fallback_nodes = 0;
 
-    // Compact jobs address 16-byte blocks, except for root and binary nodes
-    // which retain the shared 32-byte stride. Each leaf indexes the permuted
-    // triangle stream. The permutation is immutable across compatible refits.
-    bool                       compact = false;
-    std::vector<std::uint32_t> triangle_order;
-    explicit CompressedPartitions(PackedRayGeometry const& atlas, bool compact_layout = false);
-    [[nodiscard]] PackedGpuRayNodes encode_compact(PackedRayGeometry const& atlas) const;
+    explicit CompressedPartitions(PackedRayGeometry const& atlas);
 
     // Call only after checking refit lineage and identical binary links.
     [[nodiscard]] bool accepts_bounds(PackedRayGeometry const& atlas) const;
@@ -69,7 +63,6 @@ struct CompressedPartitions {
     [[nodiscard]] std::vector<RayBvhNode> fallback(PackedRayGeometry const& atlas) const;
 };
 
-// Same-order encodings only. Compact8 publication also needs a triangle permutation.
 [[nodiscard]] PackedGpuRayNodes gpu_ray_nodes(PackedRayGeometry const& atlas, scene::RayTraversalMethod method);
 
 // Inspect the uploaded layout. Single leaves and meshes that could not be

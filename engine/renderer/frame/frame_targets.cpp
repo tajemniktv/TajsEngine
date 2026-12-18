@@ -285,8 +285,8 @@ bool FrameTargets::prepare_evaluated_material() {
     if (bytes > UINT32_MAX || bytes > D3D12_REQ_RESOURCE_SIZE_IN_MEGABYTES_EXPRESSION_C_TERM * 1024ULL * 1024ULL)
         return false;
     auto const description = graphics::buffer_description(bytes, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
-    evaluated_material_ = graphics::create_optional_resource(graphics_, description, D3D12_RESOURCE_STATE_COMMON,
-                                                             L"Evaluated material trial", graphics::MemorySubsystem::FrameTargets);
+    evaluated_material_ = graphics::create_optional_resource(graphics_, description, D3D12_RESOURCE_STATE_COMMON, L"Evaluated material",
+                                                             graphics::MemorySubsystem::FrameTargets);
     return evaluated_material_ != nullptr;
 }
 

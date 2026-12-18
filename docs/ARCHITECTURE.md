@@ -1043,7 +1043,7 @@ AA. Confirm display cadence separately from submitted frames.
 
 **Controls and experiments.** Native raster coverage for lines, points,
 ordered layers, maps and overlays
-remains independent. The full-precision split resolve, receiver-list trials,
+remains independent. The full-precision split resolve, receiver lists,
 secondary shading reuse, reduced detail
 normals and proposal reprojection are measurement variants. They do not
 establish a production scheduling policy. Project-selectable direct sampling
@@ -1513,14 +1513,10 @@ a sampling-scale floor and path hits include error from distance traveled.
 
 BVH8 traversal intersects two groups of four child boxes at a time.
 The ray signs select near and far byte planes before decoding. Parallel axes
-retain a separate conservative slab test. Both BVH8 layouts use direction signs to
-prioritize inner children. Compact8 can instead revisit pending children in
-order of box entry distance, pruning against the latest closest hit. The
-instance selects the walk order without rebuilding the mesh atlas.
-
-Path transport uses the general traversal shader for Compact8 and a specialized
-shader for Compressed8. Local shadow masks, ray AO, software reflections and selected
-direct shading passes have specialized shaders for both BVH8 layouts. Pipeline preparation
+retain a separate conservative slab test. Compressed8 uses direction signs to
+prioritize inner children. Path transport, local shadow masks, ray AO, ray
+reflections and selected direct shading passes specialize for Compressed8.
+Pipeline preparation
 and recording select them from the effective frame layout and required outputs. Binary fallback
 meshes remain valid. Other permutations use the same shared ray query code.
 
@@ -1532,7 +1528,7 @@ estimated traversal cost more than doubles. Separate pose buffers keep rigid
 geometry resident across animation updates. The optional split triangle layout
 separates the 48-byte intersection record from 148 bytes of shading attributes.
 
-Binary and both BVH8 layouts request GPU node builds by default. Turn off
+Binary and Compressed8 request GPU node builds by default. Turn off
 **Build BVH nodes on GPU** for CPU-built nodes. CPU queries keep their own
 hierarchy. In the Binary layout, median and binned SAH share the spatial
 partitions through a compact stream of leaf ranges and split depths.
@@ -1543,29 +1539,19 @@ Both preserve leaf order on a compatible refit and insert UAV barriers
 between dependent dispatches. Atlases beyond the 32-bit byte-address range
 use CPU nodes. Stackless and Wide4 use CPU packing.
 
-The two TajsBVH BVH8 layouts share conservative bounds, query semantics
-and a bottom-up GPU reduction. The CPU defines the topology. Both CPU
-packing and GPU construction encode the same logical groups.
-
-- **Compressed8** uses 96-byte groups with explicit references. It preserves
+The CPU defines the Compressed8 topology. CPU packing and bottom-up GPU
+reduction encode the same logical groups with conservative bounds.
+Compressed8 uses 96-byte groups with explicit references. It preserves
   binary triangle order. Both encoders assign child slots by quantized center
   and octant, so slot order can change on refit.
-- **Compact8** uses 80-byte groups with consecutive inner children, a triangle
-  base and per-slot metadata. Each leaf holds at most three triangles.
-  Wider CPU leaves split during packing. The packer minimizes group count
-  for the given binary tree, breaking ties by total group surface area.
-  The CPU assigns octant slots and
-  permutes complete triangle records, including motion, attributes and source
-  IDs. The GPU consumes this order directly. Octant traversal processes the
-  group's triangle mask before descending into inner children.
 
 Compatible pose refits can retain topology and triangle order. A change to
 topology, eligibility or root mapping requires a fresh layout. Source triangle
 identity and closest-hit ties remain independent of visit order. Capture
 reports identify the actual layout and build path of each bound mesh,
-including binary fallbacks. TinyBVH is an offline comparison source only.
+including binary fallbacks.
 
-Compressed8 and Compact8 can replace multiple compatible slots when the existing
+Compressed8 can replace multiple compatible slots when the existing
 leaf ranges, internal links and partition encoding remain valid. The GPU
 copies unchanged ranges from an immutable predecessor and updates the
 affected nodes. Frame totals include both primary and deformation atlases
@@ -1753,7 +1739,7 @@ Scene publication flags additional lobes and optical interfaces. Those
 scenes, receiver diagnostics and inline shadow rays keep the general shader.
 Both compact variants use the common evaluator and BSDF. Masked paint is
 already evaluated. The fused variant keeps the result in shader locals.
-Only the split trial stores the substrate, emission, ambient visibility,
+Only the split resolve stores the substrate, emission, ambient visibility,
 world position, normals and flags in six 16-byte planes per pixel at full
 precision. Lighting consumes that record without
 reconstructing the winning triangle a second time. Its frame-local UAV
@@ -1850,21 +1836,15 @@ invalidates that reuse. Display exposure and inactive path or probe controls
 leave retained hits intact. Temporal reconstruction never supplies lighting
 samples.
 
-The optional reflection allocation trial is limited to budgeted software
-reflections with native temporal reconstruction. Vertical pixel pairs can
-trade one eligible sample based on surface history, motion and roughness.
-Alternating protected ranks keep at least one of every two scheduled turns
-for a continuously eligible pixel. The diagnostic mask uses separate storage
-only when requested with ray counters. It cannot change Path Reference.
-
-The secondary lighting trials are view-local and disabled by default. Both
-still trace every requested hit. The reuse trial can substitute direct
+Project settings control secondary hit processing. The cache belongs to
+each view and starts disabled. Reuse still traces every requested hit.
+It can substitute direct
 radiance from the previous frame only when the Scene publication, enabled direct responses, surface,
 side, position, barycentrics, outgoing direction and visibility policy match.
 A reused result expires immediately. Collisions and allocation failures use
-fresh shading. The separate diffuse trial can omit a detail normal on a
+fresh shading. Reduced probe normal detail can omit a detail normal on a
 plain dielectric probe hit. It keeps opacity, emission, layered materials
-and glossy shading on their full paths. Neither trial affects Path Reference.
+and glossy shading on their full paths. Neither option affects Path Reference.
 
 Screen and ray ambient occlusion estimate visibility for reflected environment
 diffuse only. The frame plan chooses the diffuse provider first. Probe or
@@ -2129,7 +2109,7 @@ Storage can outlive valid data. Scratch buffers never authorize a cache hit.
 | Reflection scheduling per view | Previously sampled slots in a stable unjittered view | Rotate through the retained target. Reject changed inputs, allocation, unsettled lighting or an intervening incompatible frame. |
 | SecondaryCache per view | Exact secondary direct response for matching hit, bias, enabled lobes, visibility and publication | Read only the previous bank. Never reinsert reused answers. Drop both banks on disable, layout change or history reset. |
 | ViewHistory and FSR per view | Reprojectable color and guides for the same unjittered projection, clip range and effective lighting | Keep provider storage while compatible. Reject discontinuities, provider changes, changed shadow coverage or probe updates. Ordinary camera motion uses reprojection and per-pixel rejection. |
-| ViewHistory path accumulation per view | Completed samples for a fixed scene, camera, medium, contribution selection and estimator | Keep the latest batch across idle frames. Restart on changed inputs. Only the diagnostic reprojection trial may carry a validated proposal through motion for one frame independently of radiance. |
+| ViewHistory path accumulation per view | Completed samples for a fixed scene, camera, medium, contribution selection and estimator | Keep the latest batch across idle frames. Restart on changed inputs. Only light proposal reprojection may carry a validated proposal through motion for one frame independently of radiance. |
 | EyeAdaptation per view | Exposure from the preceding metered frame | Keep one meter through motion. Reset on bypass or a surface history cut. |
 | Nested GPU timestamps per renderer frame slot | A written query prefix resolves on the recording list. Its submission must retire successfully and each child must lie within its stage. | Allocate on demand, retain through retirement and release on slot reuse with detail disabled. Store only values in completed history. Detailed frames are excluded from adaptive path timing feedback. |
 | Completion diagnostics per view and process | Terminal submission records with explicit status and frame identity | Evict oldest records at capacity. Only successful matching measurements may feed scheduling decisions. |

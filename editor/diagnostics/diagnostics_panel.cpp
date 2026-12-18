@@ -144,8 +144,6 @@ void selected_frame_rows(Readouts& rows, renderer::CompletedRenderFrame const& f
             std::format(L"{} · {} · {}", wide(scene::ray_build_labels.at(static_cast<unsigned>(build.build))),
                         wide(scene::ray_traversal_labels.at(static_cast<unsigned>(build.traversal))),
                         build.asynchronous ? L"Background" : L"Synchronous"));
-        if (build.selectable_order())
-            row(rows, L"Mesh traversal order", wide(scene::ray_order_labels.at(static_cast<unsigned>(build.order))));
         if (frame.plan.requested.ray_build.gpu_binary) {
             if (!scene::supports_gpu_build(build.traversal)) {
                 row(rows, L"GPU node build", L"Inactive · requires Binary or BVH8", true);

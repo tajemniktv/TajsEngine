@@ -21,8 +21,6 @@ struct FrameSettingsReport {
     std::string fallback_reasons;
 };
 
-// Empty when no frame product consumes an order-selectable layout.
-[[nodiscard]] std::string_view effective_ray_order(FramePlan const& plan);
 [[nodiscard]] FrameSettingsReport settings_report(FramePlan const& plan);
 [[nodiscard]] ProviderChoice const* setting_provider(FramePlan const& plan, std::string_view key);
 [[nodiscard]] std::wstring_view effective_method_label(FramePlan const& plan, std::string_view key);

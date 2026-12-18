@@ -128,13 +128,18 @@ TEST(RendererFramePlan, RasterGuideDemandAndResolveOwnership) {
     EXPECT_FALSE(plan.executes(Stage::Surface));
     EXPECT_FALSE(plan.executes(Stage::MaterialResolve));
     EXPECT_TRUE(includes(plan.pass(Stage::Lighting).reads, Product::PrimitiveVisibility));
-    frame.split_material_trial = true;
+    frame.split_material_resolve = true;
     plan = make_frame_plan(frame, scene);
     verify_dependencies(plan);
     ASSERT_TRUE(plan.executes(Stage::MaterialResolve));
     EXPECT_TRUE(includes(plan.pass(Stage::Lighting).reads, Product::EvaluatedMaterial));
     EXPECT_TRUE(includes(plan.pass(Stage::MaterialResolve).reads, Product::PrimitiveVisibility));
     EXPECT_FALSE(includes(plan.pass(Stage::Lighting).reads, Product::PrimitiveVisibility));
+    frame.secondary.entries = 4096;
+    auto const dormant = make_frame_plan(frame, scene);
+    EXPECT_FALSE(dormant.effective.secondary.active());
+    EXPECT_TRUE(dormant.executes(Stage::MaterialResolve));
+    frame.secondary = {};
     frame.capture_guides = true;
     plan = make_frame_plan(frame, scene);
     EXPECT_EQ(plan.pass(Stage::Surface).writes, Product::SurfaceNormals | Product::MotionVectors);
@@ -232,7 +237,7 @@ TEST(RendererFramePlan, OpaqueLocalShadowMaskUsesOnlyReceiverInputs) {
     EXPECT_FALSE(includes(plan.pass(Stage::ViewLayers).reads, Product::LocalShadowMask));
 
     tajs::test::visibility_buffer.apply(frame);
-    frame.light_trial = AnalyticLightTrial::ReceiverClusters;
+    frame.light_selection = AnalyticLightSelection::ReceiverClusters;
     world.has_view_layers = false;
     world.receiver_lists_supported = true;
     EXPECT_FALSE(plan.pass(Stage::LocalShadows).required);
@@ -283,6 +288,33 @@ TEST(RendererFramePlan, LocalShadowMaskAdmissionPreservesInlineAndInactivePaths)
     EXPECT_FALSE(make_frame_plan(frame, world).pass(Stage::LocalShadowMask).required);
     frame.output = Output::PathReference;
     EXPECT_FALSE(make_frame_plan(frame, world).pass(Stage::LocalShadowMask).required);
+}
+
+TEST(RendererFramePlan, ProjectMethodsRoundTripAndStayOutOfReference) {
+    using namespace tajs;
+    auto settings = scene::decode_render_settings(R"({
+        "light_selection":"receiver_clusters","split_material_resolve":true,
+        "gpu_occlusion_culling":true,"depth_prediction":"ordered_prefix",
+        "secondary_hits":true,"secondary_entries":8192,"secondary_measure":true,
+        "secondary_reduce_normals":true,"reproject_light_proposals":true
+    })");
+    settings = scene::decode_render_settings(scene::encode_render_settings(settings));
+    auto frame = frame_options(settings);
+    EXPECT_EQ(frame.depth_prediction, DepthPrediction::OrderedPrefix);
+    EXPECT_EQ(frame.light_selection, AnalyticLightSelection::ReceiverClusters);
+    EXPECT_TRUE(frame.split_material_resolve);
+    EXPECT_TRUE(frame.reproject_light_proposals);
+    EXPECT_EQ(frame.secondary, (SecondaryHitOptions{8192, true, true}));
+    select_frame_output(frame, Output::PathReference);
+    EXPECT_FALSE(frame.secondary.active());
+    EXPECT_FALSE(frame.split_material_resolve);
+    EXPECT_FALSE(frame.reproject_light_proposals);
+    EXPECT_EQ(frame.light_selection, AnalyticLightSelection::None);
+    select_frame_output(frame, Output::Lighting);
+    EXPECT_EQ(frame.secondary, (SecondaryHitOptions{8192, true, true}));
+    settings.secondary_hits = false;
+    EXPECT_FALSE(frame_options(settings).secondary.active());
+    EXPECT_EQ(scene::decode_render_settings(scene::encode_render_settings(settings)).secondary_entries, 8192U);
 }
 
 TEST(RendererFramePlan, DormantChoicesSurviveRoundTripWithoutRequestingWork) {
@@ -416,7 +448,7 @@ TEST(RendererFramePlan, ReferenceIsolatesTransportInputsAndSampling) {
     frame.frame_generation = frame.eye_adaptation = true;
     frame.fsr_quality = 1;
     frame.secondary.entries = 4096;
-    frame.light_trial = AnalyticLightTrial::WorldAllHits;
+    frame.light_selection = AnalyticLightSelection::WorldAllHits;
     frame.surface_emission = false;
     auto plan = make_frame_plan(frame, {.ray_scene = RaySceneStatus::Populated, .has_instances = true, .fsr_available = true});
     ASSERT_TRUE(plan.available());
@@ -1565,7 +1597,7 @@ TEST(RendererFramePlan, ContributionsOwnOnlyTheirDependencies) {
     world.receiver_lists_supported = world.procedural_sky = world.has_local_shadow_views = true;
     FrameOptions frame;
     tajs::test::visibility_buffer.apply(frame);
-    frame.light_trial = AnalyticLightTrial::ReceiverClusters;
+    frame.light_selection = AnalyticLightSelection::ReceiverClusters;
     frame.technique = Technique::RayTraced;
     frame.ray_ambient_occlusion = true;
     frame.environment_lighting = frame.visible_background = false;
@@ -1733,42 +1765,29 @@ TEST(RendererFramePlan, EyeAdaptation) {
     }
 }
 
-TEST(RendererFramePlan, TajsBvhPartitionLayoutOrderAndExecutionAreIndependent) {
+TEST(RendererFramePlan, TajsBvhPartitionLayoutAndExecutionAreIndependent) {
     using namespace tajs;
-    using Order = scene::RayTraversalOrder;
     using Layout = scene::RayTraversalMethod;
-    auto settings = scene::decode_render_settings(R"({"ray_build_method":"morton","ray_traversal":"compact8","gpu_binary_bvh":false})");
-    EXPECT_EQ(settings.ray_traversal_order, Order::Octant);
+    auto settings = scene::decode_render_settings(R"({"ray_build_method":"morton","ray_traversal":"compressed8","gpu_binary_bvh":false})");
     settings.primary_visibility = scene::PrimaryVisibility::SoftwareRay;
-    scene::edit_render_setting(settings, "ray_traversal_order", "near_first");
     EXPECT_EQ(scene::decode_render_settings(scene::encode_render_settings(settings)), settings);
     for (bool gpu : {false, true}) {
         settings.gpu_binary_bvh = gpu;
-        ProjectRenderPlan const compact(settings);
-        EXPECT_TRUE(compact.inactive_reason("ray_traversal_order").empty());
-        EXPECT_TRUE(compact.inactive_reason("gpu_binary_bvh").empty());
-        EXPECT_EQ(compact.final.effective.ray_build.build, scene::RayBuildMethod::Morton);
-        EXPECT_EQ(compact.final.effective.ray_build.gpu_binary, gpu);
-        EXPECT_EQ(effective_ray_order(compact.final), "near_first");
+        for (auto layout : {Layout::Binary, Layout::Wide4, Layout::Stackless, Layout::Compressed8}) {
+            settings.ray_traversal = layout;
+            ProjectRenderPlan const plan(settings);
+            EXPECT_EQ(plan.final.effective.ray_build.build, scene::RayBuildMethod::Morton);
+            EXPECT_EQ(plan.final.effective.ray_build.gpu_binary, gpu && scene::supports_gpu_build(layout));
+            EXPECT_EQ(plan.final.ray_layout_fallback, FrameFallback::None);
+        }
         auto published = settings.ray_build();
-        published.order = Order::Octant;
+        published.traversal = Layout::Binary;
         auto const fallback = make_frame_plan(frame_options(settings),
                                               {.ray_scene = RaySceneStatus::Populated, .has_instances = true, .ray_build = published});
         EXPECT_EQ(fallback.ray_layout_fallback, FrameFallback::PublishedRayLayout);
-        EXPECT_EQ(fallback.requested.ray_build.order, Order::NearFirst);
-        EXPECT_EQ(effective_ray_order(fallback), "octant");
+        EXPECT_EQ(fallback.requested.ray_build.traversal, Layout::Compressed8);
+        EXPECT_EQ(fallback.effective.ray_build.traversal, Layout::Binary);
     }
-    for (auto layout : {Layout::Binary, Layout::Wide4, Layout::Stackless, Layout::Compressed8}) {
-        settings.ray_traversal = layout;
-        ProjectRenderPlan const fixed(settings);
-        EXPECT_FALSE(fixed.inactive_reason("ray_traversal_order").empty());
-        EXPECT_EQ(fixed.final.requested.ray_build.order, Order::NearFirst);
-        EXPECT_EQ(fixed.final.effective.ray_build.gpu_binary, scene::supports_gpu_build(layout));
-        EXPECT_TRUE(effective_ray_order(fixed.final).empty());
-        EXPECT_EQ(fixed.final.ray_layout_fallback, FrameFallback::None);
-    }
-    settings.ray_traversal = Layout::Compact8;
-    EXPECT_EQ(effective_ray_order(ProjectRenderPlan(settings).final), "near_first");
 }
 
 TEST(RendererFramePlan, RaySettingsAndFallbacksStayConsistentAcrossLightingChoices) {
@@ -2155,7 +2174,7 @@ TEST(RendererFramePlan, InterleavedPathBatches) {
 TEST(RendererFramePlan, ReceiverListsAndWorldSamplingStayIndependent) {
     FrameOptions frame;
     tajs::test::visibility_buffer.apply(frame);
-    frame.light_trial = AnalyticLightTrial::ReceiverClusters;
+    frame.light_selection = AnalyticLightSelection::ReceiverClusters;
     FrameAvailability scene{.ray_scene = RaySceneStatus::Populated, .has_instances = true, .receiver_lists_supported = true};
     auto              plan = make_frame_plan(frame, scene);
     verify_dependencies(plan);
@@ -2164,27 +2183,27 @@ TEST(RendererFramePlan, ReceiverListsAndWorldSamplingStayIndependent) {
     scene.receiver_lists_supported = false;
     plan = make_frame_plan(frame, scene);
     verify_dependencies(plan);
-    EXPECT_EQ(plan.effective.light_trial, AnalyticLightTrial::None);
+    EXPECT_EQ(plan.effective.light_selection, AnalyticLightSelection::None);
     EXPECT_FALSE(plan.executes(Stage::ReceiverLights));
     EXPECT_TRUE(plan.executes(Stage::Lighting));
     scene.receiver_lists_supported = true;
     scene.has_nontriangles = true;
-    EXPECT_EQ(make_frame_plan(frame, scene).effective.light_trial, AnalyticLightTrial::None);
+    EXPECT_EQ(make_frame_plan(frame, scene).effective.light_selection, AnalyticLightSelection::None);
     scene.has_nontriangles = false;
     frame.path_transport = true;
-    for (auto trial : {AnalyticLightTrial::UniformAllHits, AnalyticLightTrial::WorldAllHits}) {
-        frame.light_trial = trial;
+    for (auto trial : {AnalyticLightSelection::UniformAllHits, AnalyticLightSelection::WorldAllHits}) {
+        frame.light_selection = trial;
         frame.output = Output::Lighting;
         plan = make_frame_plan(frame, scene);
         verify_dependencies(plan);
         EXPECT_TRUE(plan.executes(Stage::Reference));
         EXPECT_FALSE(plan.executes(Stage::ReceiverLights));
-        EXPECT_EQ(plan.effective.light_trial, trial);
+        EXPECT_EQ(plan.effective.light_selection, trial);
         scene.has_complex_path_transport = true;
-        EXPECT_EQ(make_frame_plan(frame, scene).effective.light_trial, AnalyticLightTrial::None);
+        EXPECT_EQ(make_frame_plan(frame, scene).effective.light_selection, AnalyticLightSelection::None);
         scene.has_complex_path_transport = false;
         frame.output = Output::PathReference;
-        EXPECT_EQ(make_frame_plan(frame, scene).effective.light_trial, AnalyticLightTrial::None);
+        EXPECT_EQ(make_frame_plan(frame, scene).effective.light_selection, AnalyticLightSelection::None);
     }
 }
 
@@ -2198,7 +2217,7 @@ TEST(RendererFramePlan, SpatialReservoirOnlySamplesOpaqueFinalPaths) {
         frame.primary_visibility = software ? tajs::scene::PrimaryVisibility::SoftwareRay : tajs::scene::PrimaryVisibility::Raster;
         auto const plan = make_frame_plan(frame, available);
         EXPECT_EQ(plan.effective.direct_light_sampling, SpatialReservoir);
-        EXPECT_EQ(plan.effective.light_trial, AnalyticLightTrial::WorldAllHits);
+        EXPECT_EQ(plan.effective.light_selection, AnalyticLightSelection::WorldAllHits);
         EXPECT_EQ(plan.direct_sampling_fallback, FrameFallback::None);
         EXPECT_EQ(plan.path_uses_surface(), !software);
         EXPECT_FALSE(plan.executes(Stage::ReceiverLights));
@@ -2207,7 +2226,7 @@ TEST(RendererFramePlan, SpatialReservoirOnlySamplesOpaqueFinalPaths) {
         auto const plan = make_frame_plan(frame, available);
         EXPECT_EQ(plan.requested.direct_light_sampling, SpatialReservoir);
         EXPECT_EQ(plan.effective.direct_light_sampling, Exhaustive);
-        EXPECT_EQ(plan.effective.light_trial, AnalyticLightTrial::None);
+        EXPECT_EQ(plan.effective.light_selection, AnalyticLightSelection::None);
         EXPECT_EQ(plan.direct_sampling_fallback,
                   frame.output == Output::PathReference ? FrameFallback::ReferenceSampling : FrameFallback::SpatialLightsUnsupported);
     };
@@ -2226,7 +2245,7 @@ TEST(RendererFramePlan, SpatialReservoirOnlySamplesOpaqueFinalPaths) {
     EXPECT_EQ(inactive.direct_sampling_fallback, FrameFallback::None);
 }
 
-TEST(RendererFramePlan, SecondaryTrialsAreOptionalAndIsolated) {
+TEST(RendererFramePlan, SecondaryHitOptionsAreOptionalAndIsolated) {
     FrameOptions frame;
     frame.secondary = {.entries = 1337U, .measure = true};
     FrameAvailability ready{.ray_scene = RaySceneStatus::Populated, .has_instances = true};
@@ -2424,7 +2443,7 @@ TEST(RendererFramePlan, SoftwarePrimaryExcludesRasterCulling) {
     verify_dependencies(plan);
     EXPECT_EQ(plan.primary.effective, Provider::SoftwarePrimary);
     auto const reasons = plan.fallback_reasons();
-    for (auto reason : {RasterCullingRequired, MeshClustersUnavailable, SecondaryTrialUnavailable})
+    for (auto reason : {RasterCullingRequired, MeshClustersUnavailable, SecondaryHitsUnavailable})
         EXPECT_TRUE(std::ranges::contains(reasons, reason));
     EXPECT_FALSE(std::ranges::contains(reasons, WaveCullingUnavailable));
     EXPECT_FALSE(std::ranges::contains(reasons, DepthPyramidUnavailable));

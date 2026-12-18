@@ -31,15 +31,10 @@ using test::require;
 using Microsoft::WRL::ComPtr;
 using Clock = std::chrono::steady_clock;
 using Bytes = std::span<std::byte const>;
-using Names = std::array<char const*, 17>;
-constexpr Names    layouts{"binary",         "native96",      "tiny96",
-                           "tiny80",         "tiny80_octant", "native96_direction",
-                           "native96_batch", "native96_both", "native80_both",
-                           "native96_fixed", "native96_xor",  "native96_queue",
-                           "tiny80_tile",    "tiny80_bin",    "tiny80_persistent",
-                           "tiny80_steal",   "tiny80_refill"};
-constexpr Names    kernels{"Binary", "Native",    "Native", "Tiny", "Octant", "Direction",  "Batch", "Both",  "Compact",
-                           "Fixed",  "Direction", "Queue",  "Tile", "Bin",    "Persistent", "Steal", "Refill"};
+using Names = std::array<char const*, 11>;
+constexpr Names    layouts{"binary",       "native96",       "native96_direction", "native96_batch", "native96_both", "native96_fixed",
+                           "native96_xor", "native96_queue", "native96_tile",      "native96_bin",   "native96_steal"};
+constexpr Names    kernels{"Binary", "Native", "Direction", "Batch", "Both", "Fixed", "Direction", "Queue", "Tile", "Bin", "Steal"};
 constexpr unsigned variants = layouts.size(), warmups = 5, repetitions = 15, side = 192;
 constexpr unsigned n = side * side, miss = 0xffffffffU;
 static_assert(n % 1024 == 0);
@@ -72,20 +67,13 @@ struct Triangle {
 };
 static_assert(sizeof(Query) == 32 && sizeof(Hit) == 16 && sizeof(Triangle) == ray_vertex_stride);
 
-struct TinyNode {
-    XMFLOAT3                                    origin;
-    unsigned                                    exponents, first_child, first_block;
-    std::array<unsigned char, 8>                links;
-    std::array<std::array<unsigned char, 8>, 6> planes;
-};
-
 struct NativeGroup {
     XMFLOAT3                                    origin;
     unsigned                                    header;
     std::array<std::array<unsigned char, 8>, 6> planes;
     std::array<unsigned, 8>                     links;
 };
-static_assert(sizeof(TinyNode) == 80 && sizeof(NativeGroup) == 96);
+static_assert(sizeof(NativeGroup) == 96);
 
 // Undo production spatial assignment for the original-order control.
 std::vector<RayBvhNode> binary_slots(std::span<RayBvhNode const> nodes) {
@@ -106,58 +94,8 @@ std::vector<RayBvhNode> binary_slots(std::span<RayBvhNode const> nodes) {
     return result;
 }
 
-// Native topology and four-triangle leaves. Sibling groups and their leaf
-// spans become contiguous, allowing two bases and eight one-byte offsets.
-struct CompactGroup {
-    XMFLOAT3                                    origin;
-    unsigned                                    header;
-    std::array<std::array<unsigned char, 8>, 6> planes;
-    unsigned                                    child, triangle;
-    std::array<unsigned char, 8>                links;
-};
-static_assert(sizeof(CompactGroup) == 80);
-struct CompactTree {
-    std::vector<CompactGroup> nodes;
-    std::vector<Triangle>     triangles;
-};
-CompactTree compact_native(std::span<RayBvhNode const> nodes, std::span<Triangle const> triangles) {
-    CompactTree           out;
-    std::vector<unsigned> pending{1};
-    out.nodes.reserve(nodes.size() / 3);
-    out.triangles.reserve(triangles.size());
-    pending.reserve(nodes.size() / 3);
-    for (unsigned i = 0; i < pending.size(); ++i) {
-        require(pending[i] + 2 < nodes.size() && pending.size() <= nodes.size() / 3, "Invalid C8 child");
-        NativeGroup src;
-        std::memcpy(&src, nodes.data() + pending[i], sizeof(src));
-        CompactGroup dst{
-            src.origin, src.header, src.planes, static_cast<unsigned>(pending.size()), static_cast<unsigned>(out.triangles.size()), {}};
-        for (unsigned j = 0; j < (src.header >> 24); ++j) {
-            auto link = src.links[j];
-            if (link & ray_bvh_leaf_flag) {
-                unsigned first = link & 0x1fffffffU;
-                unsigned length = 1 + ((link >> 29) & 3U);
-                require(first + length <= triangles.size(), "Invalid C8 span");
-                dst.links[j] = static_cast<unsigned char>(((length - 1) << 5) | (out.triangles.size() - dst.triangle));
-                auto span = triangles.subspan(first, length);
-                out.triangles.insert(out.triangles.end(), span.begin(), span.end());
-            } else {
-                dst.links[j] = static_cast<unsigned char>(128U | (pending.size() - dst.child));
-                pending.push_back(link);
-            }
-        }
-        out.nodes.push_back(dst);
-    }
-    require(out.nodes.size() * 3 + 1 == nodes.size() && out.triangles.size() == triangles.size(), "Incomplete C8 conversion");
-    return out;
-}
-
 struct Fixture {
     std::shared_ptr<assets::MeshAsset> mesh = std::make_shared<assets::MeshAsset>();
-    std::vector<TinyNode>              nodes;
-    std::vector<unsigned>              order;
-    float                              scale = 0;
-    double                             build_ms = 0, update_ms = 0;
 };
 
 Fixture read_fixture(std::filesystem::path const& path) {
@@ -167,13 +105,26 @@ Fixture read_fixture(std::filesystem::path const& path) {
                 "Missing or incomplete Godot Ball fixture.");
     };
     Fixture  f;
-    unsigned magic, triangles, groups;
-    read(&magic);
+    unsigned triangles;
     read(&triangles);
-    read(&f.scale);
-    require(magic == 0x31384354U && triangles == 75592U && std::isfinite(f.scale) && f.scale > 0, "Unexpected TinyBVH fixture.");
+    require(triangles == 75592U, "Unexpected Godot Ball fixture.");
     std::vector<XMFLOAT4> vertices(triangles * 3);
     read(vertices.data(), vertices.size());
+    auto lo = vertices.front(), hi = lo;
+    for (auto v : vertices) {
+        lo.x = std::min(lo.x, v.x);
+        lo.y = std::min(lo.y, v.y);
+        lo.z = std::min(lo.z, v.z);
+        hi.x = std::max(hi.x, v.x);
+        hi.y = std::max(hi.y, v.y);
+        hi.z = std::max(hi.z, v.z);
+    }
+    auto const scale = 2.F / std::max({hi.x - lo.x, hi.y - lo.y, hi.z - lo.z});
+    for (auto& v : vertices) {
+        v.x = (v.x - (lo.x + hi.x) * .5F) * scale;
+        v.y = (v.y - (lo.y + hi.y) * .5F) * scale;
+        v.z = (v.z - (lo.z + hi.z) * .5F) * scale;
+    }
     require(digest(std::as_bytes(std::span(vertices))) == 0x31cdba63206fcdb4ULL, "Unexpected normalized Godot Ball geometry.");
     f.mesh->indices.resize(vertices.size());
     std::iota(f.mesh->indices.begin(), f.mesh->indices.end(), 0U);
@@ -181,71 +132,7 @@ Fixture read_fixture(std::filesystem::path const& path) {
         require(std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z), "Nonfinite position.");
         f.mesh->vertices.push_back({.position = {v.x, v.y, v.z}});
     }
-    read(&groups);
-    require(groups && groups < triangles, "Bad group count.");
-    f.nodes.resize(groups);
-    f.order.resize(triangles);
-    read(f.nodes.data(), groups);
-    read(f.order.data(), triangles);
-    read(&f.build_ms);
-    read(&f.update_ms);
-    auto sorted = f.order;
-    std::ranges::sort(sorted);
-    for (unsigned i = 0; i < triangles; ++i)
-        require(sorted[i] == i, "TinyBVH must preserve source triangle ownership.");
-    std::cout << std::format(
-        "Godot Ball 221df654de1ec1333dd0f871ef63d608498dd5dfdbd1a6be5adc0f45d609e649 scale={} vertices_fnv={:016x} tiny_fnv={:016x} order_fnv={:016x}\n",
-        f.scale, digest(std::as_bytes(std::span(vertices))), digest(std::as_bytes(std::span(f.nodes))),
-        digest(std::as_bytes(std::span(f.order))));
     return f;
-}
-
-// Preserve child order, quantized planes, triangle order and group ownership.
-// Repack empty octant slots only, as native C8 stores a contiguous child count.
-std::vector<RayBvhNode> transpose(Fixture const& f, RayBvhNode root) {
-    std::vector<RayBvhNode> out(1U + f.nodes.size() * 3U);
-    root.left_or_first = 0x80000001U;
-    root.right_or_count = 8;
-    out.front() = root;
-    std::vector<unsigned> depth(f.nodes.size()), coverage(f.order.size());
-    depth.front() = 1;
-    for (unsigned i = 0; i < f.nodes.size(); ++i) {
-        auto const& src = f.nodes[i];
-        require(depth[i] && depth[i] <= 16, "Invalid Tiny group depth.");
-        NativeGroup dst{};
-        dst.origin = src.origin;
-        auto     inner = src.exponents >> 24U;
-        unsigned count = 0;
-        for (unsigned j = 0; j < 8; ++j) {
-            unsigned const code = src.links[j];
-            if (!code)
-                continue;
-            for (unsigned axis = 0; axis < 3; ++axis) {
-                dst.planes[2 * axis][count] = src.planes[axis][j];
-                dst.planes[2 * axis + 1][count] = src.planes[axis + 3][j];
-            }
-            if (inner & (1U << j)) {
-                unsigned const child = src.first_child + std::popcount(inner & ((1U << j) - 1));
-                require(code == 56U + j && child > i && child < depth.size() && !depth[child], "Invalid compressed internal link.");
-                depth[child] = depth[i] + 1;
-                dst.links[count] = 1U + 3U * child;
-            } else {
-                auto const     start = src.first_block / 3U + (code & 31U);
-                unsigned const size = std::popcount(code >> 5U);
-                require(src.first_block % 3U == 0 && (code & 31U) < 24 && size && start + size <= coverage.size(),
-                        "Malformed triangle span.");
-                for (auto k = start; k < start + size; ++k)
-                    ++coverage[k];
-                dst.links[count] = ray_bvh_leaf_flag | ((size - 1U) << 29U) | start;
-            }
-            ++count;
-        }
-        dst.header = (src.exponents & 0x00ffffffU) | count << 24U;
-        auto const slots = std::bit_cast<std::array<RayBvhNode, 3>>(dst);
-        std::ranges::copy(slots, out.begin() + 1 + 3 * i);
-    }
-    require(std::ranges::all_of(coverage, [](auto x) { return x == 1; }), "Duplicate or missing Tiny leaf.");
-    return out;
 }
 
 ComPtr<ID3D12RootSignature> make_root(graphics::Device& device) {
@@ -331,7 +218,7 @@ Result replay(graphics::Device& device, ID3D12RootSignature& root, std::array<Pi
             if (round >= warmups)
                 timer.stamp(list, slot++);
             std::string_view const kernel = kernels[v];
-            if (kernel == "Queue" || kernel == "Persistent" || kernel == "Steal" || kernel == "Refill") {
+            if (kernel == "Queue" || kernel == "Steal") {
                 list.SetPipelineState(reset.Get());
                 list.Dispatch(1, 1, 1);
                 tajs::graphics::Device::order_uav(list, nullptr, D3D12_BARRIER_SYNC_COMPUTE_SHADING);
@@ -478,7 +365,7 @@ TEST(RendererRayLayoutHardware, GodotBallControl) {
     wchar_t*    path = nullptr;
     std::size_t length = 0;
     if (_wdupenv_s(&path, &length, L"TAJS_CWBVH_FIXTURE") != 0 || !path) {
-        GTEST_SKIP() << "Set TAJS_CWBVH_FIXTURE to the prepared Godot Ball .cwbvh file.";
+        GTEST_SKIP() << "Set TAJS_CWBVH_FIXTURE to the prepared Godot Ball ball.raw file.";
     }
     std::unique_ptr<wchar_t, decltype(&std::free)> owned(path, std::free);
     auto const                                     f = read_fixture(path);
@@ -491,12 +378,12 @@ TEST(RendererRayLayoutHardware, GodotBallControl) {
         GTEST_SKIP() << "Persistent wave queue requires wave intrinsics.";
     auto const luid = device.native().GetAdapterLuid();
     std::cout << std::format(
-        "LUID={:08x}{:08x} API validation={} TinyBVH 1.9.2 binned portable, one normalized BLAS, double-sided vertices ABC, 48 B/triangle, alpha=(source%13!=0||u+v<0.6)\n",
+        "LUID={:08x}{:08x} API validation={} one normalized BLAS, double-sided vertices ABC, 48 B/triangle, alpha=(source%13!=0||u+v<0.6)\n",
         static_cast<unsigned>(luid.HighPart), luid.LowPart, device.diagnostics_status().api_validation);
     auto       start = Clock::now();
     auto const blas = build_ray_blas(f.mesh->vertices, f.mesh->indices, {}, scene::RayBuildMethod::BinnedSah);
     auto const build_ms = elapsed(start);
-    ASSERT_EQ(blas->triangles().size(), f.order.size());
+    ASSERT_EQ(blas->triangles().size(), f.mesh->indices.size() / 3);
     start = Clock::now();
     std::array const        meshes{blas};
     PackedRayGeometry const atlas(meshes);
@@ -506,10 +393,7 @@ TEST(RendererRayLayoutHardware, GodotBallControl) {
     auto const c8_ms = elapsed(start);
     ASSERT_EQ(gpu_ray_traversal(packed.nodes.front()), scene::RayTraversalMethod::Compressed8);
     ASSERT_EQ(packed.nodes.front().left_or_first, 0x80000001U);
-    start = Clock::now();
-    auto const tiny96 = transpose(f, packed.nodes.front());
-    auto const transpose_ms = elapsed(start);
-    auto       pose = *f.mesh;
+    auto pose = *f.mesh;
     pose.previous_pose_source = f.mesh;
     pose.previous_pose_valid = pose.deformation_active = true;
     for (auto& vertex : pose.vertices) {
@@ -525,67 +409,30 @@ TEST(RendererRayLayoutHardware, GodotBallControl) {
     auto const       updated = gpu_ray_nodes(PackedRayGeometry(moved), scene::RayTraversalMethod::Compressed8);
     auto const       repack_ms = elapsed(start);
     ASSERT_EQ(gpu_ray_traversal(updated.nodes.front()), scene::RayTraversalMethod::Compressed8);
-    std::cout << std::format(
-        "CPU single ms native SAH+attributes={} atlas={} C8_pack={} y*1.01_refit={} refit_atlas_pack={} Tiny build+pack={} y*1.01_rebuild={} Tiny80_to_96={}\n",
-        build_ms, atlas_ms, c8_ms, refit_ms, repack_ms, f.build_ms, f.update_ms, transpose_ms);
-    start = Clock::now();
-    std::vector<Triangle> triangles(f.order.size()), ordered(f.order.size()), source(f.order.size());
-    for (unsigned i = 0; i < triangles.size(); ++i) {
-        auto const&    t = blas->triangles()[i];
-        Triangle const record{t.a, t.source_triangle, t.b, t.normal_a, t.c, t.normal_b};
-        source.at(t.source_triangle) = triangles[i] = record;
-    }
-    for (unsigned i = 0; i < f.order.size(); ++i)
-        ordered[i] = source.at(f.order[i]);
-    std::cout << "CPU triangle reorder ms for both streams " << elapsed(start) << '\n';
+    std::cout << std::format("CPU single ms native SAH+attributes={} atlas={} C8_pack={} y*1.01_refit={} refit_atlas_pack={}\n", build_ms,
+                             atlas_ms, c8_ms, refit_ms, repack_ms);
+    std::vector<Triangle> triangles;
+    triangles.reserve(blas->triangles().size());
+    for (auto const& t : blas->triangles())
+        triangles.push_back({t.a, t.source_triangle, t.b, t.normal_a, t.c, t.normal_b});
     start = Clock::now();
     auto const  original = binary_slots(packed.nodes);
     auto const& reordered = packed.nodes;
     auto const  reorder_ms = elapsed(start);
-    start = Clock::now();
-    auto const compact = compact_native(reordered, triangles);
-    auto const compact_ms = elapsed(start);
-
-    start = Clock::now();
-    std::vector<Triangle> moved_stream;
-    moved_stream.reserve(refit->triangles().size());
-    for (auto const& t : refit->triangles())
-        moved_stream.push_back({t.a, t.source_triangle, t.b, t.normal_a, t.c, t.normal_b});
-    auto const repacked = compact_native(updated.nodes, moved_stream);
-    auto const compact_update_ms = elapsed(start);
-    ASSERT_EQ(compact.nodes.size(), repacked.nodes.size());
-    std::cout << std::format("Extra CPU ms restore_binary_slots={} compact={} refit_stream_compact={}\n", reorder_ms, compact_ms,
-                             compact_update_ms);
+    std::cout << std::format("Extra CPU ms restore_binary_slots={}\n", reorder_ms);
     auto const                     root = make_root(device);
     std::array<Pipeline, variants> pipelines{};
     auto const                     as_bytes = [](auto const& data) -> Bytes { return std::as_bytes(std::span(data)); };
-    std::array<Bytes, variants>    nodes{std::as_bytes(blas->nodes()),
-                                         as_bytes(original),
-                                         as_bytes(tiny96),
-                                         as_bytes(f.nodes),
-                                         as_bytes(f.nodes),
-                                         as_bytes(reordered),
-                                         as_bytes(original),
-                                         as_bytes(reordered),
-                                         as_bytes(compact.nodes),
-                                         as_bytes(original),
-                                         as_bytes(original),
-                                         as_bytes(reordered),
-                                         as_bytes(f.nodes),
-                                         as_bytes(f.nodes),
-                                         as_bytes(f.nodes),
-                                         as_bytes(f.nodes),
-                                         as_bytes(f.nodes)};
+    std::array<Bytes, variants>    nodes{std::as_bytes(blas->nodes()), as_bytes(original),  as_bytes(reordered), as_bytes(original),
+                                         as_bytes(reordered),          as_bytes(original),  as_bytes(original),  as_bytes(reordered),
+                                         as_bytes(reordered),          as_bytes(reordered), as_bytes(reordered)};
     constexpr auto                 state = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
     for (unsigned v = 0; v < variants; ++v) {
         auto const file = test::shader_assets() / std::format("ValidateLayout{}.dxil", kernels[v]);
         auto const shader = graphics::load_shader(file);
         auto&      p = pipelines[v];
         p.shader = test::compute_pipeline(device, *root.Get(), file);
-        std::string_view const                      layout = layouts[v];
-        auto const                                  data = layout == "native80_both"    ? as_bytes(compact.triangles)
-                                                           : layout.starts_with("tiny") ? as_bytes(ordered)
-                                                                                        : as_bytes(triangles);
+        auto const                                  data = as_bytes(triangles);
         std::array<graphics::StaticBufferUpload, 2> uploads{
             {{nodes[v], state, L"Matched nodes"}, {data, state, L"Matched triangle stream"}}};
         device.wait_idle();

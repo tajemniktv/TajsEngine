@@ -2607,11 +2607,11 @@ TEST(RendererVisibilityPipelineGpu, MaterialResolveComparison) {
     frame.ambient_occlusion = false;
     frame.diffuse_indirect = scene::DiffuseIndirect::Off;
     frame.specular_indirect = scene::SpecularIndirect::Off;
-    frame.split_material_trial = true;
+    frame.split_material_resolve = true;
     device.set_optional_resources_enabled(false);
     view.draw(room.camera, frame);
-    EXPECT_FALSE(view.frame_plan().effective.split_material_trial);
-    EXPECT_TRUE(view.frame_plan().requested.split_material_trial);
+    EXPECT_FALSE(view.frame_plan().effective.split_material_resolve);
+    EXPECT_TRUE(view.frame_plan().requested.split_material_resolve);
     EXPECT_FALSE(view.frame_plan().availability.split_material_supported);
     auto const control = view.capture_linear();
     auto const ids = view.capture_surface_ids();
@@ -2620,7 +2620,7 @@ TEST(RendererVisibilityPipelineGpu, MaterialResolveComparison) {
     EXPECT_THROW((void)view.capture_linear(Output::MotionVectors), std::logic_error);
     device.set_optional_resources_enabled(true);
     for (bool split : {false, true}) {
-        frame.split_material_trial = split;
+        frame.split_material_resolve = split;
         std::array<double, 36> elapsed{}, material{}, lighting{};
         for (unsigned i = 0; i < 12 + elapsed.size(); ++i) {
             view.draw(room.camera, frame);
@@ -2632,7 +2632,7 @@ TEST(RendererVisibilityPipelineGpu, MaterialResolveComparison) {
             ASSERT_TRUE(plan.effective.visibility_buffer());
             if (split && !plan.availability.split_material_supported)
                 GTEST_SKIP() << "Insufficient full-precision trial storage.";
-            ASSERT_EQ(plan.executes(Stage::MaterialResolve), frame.split_material_trial);
+            ASSERT_EQ(plan.executes(Stage::MaterialResolve), frame.split_material_resolve);
             ASSERT_FALSE(plan.executes(Stage::Surface));
             if (i >= 12) {
                 auto const cost = test::frame_cost(*completed);
@@ -2691,7 +2691,7 @@ TEST(RendererVisibilityPipelineGpu, CompactMaterialAdmission) {
         test::set_translation(other, {100, 0, 0});
         world.sections.push_back(other);
         test::publish(view, world, false);
-        frame.split_material_trial = false;
+        frame.split_material_resolve = false;
         view.draw(world.camera, frame);
         ASSERT_FALSE(view.frame_plan().compact_material);
         auto const control = view.capture_linear();
@@ -2702,10 +2702,10 @@ TEST(RendererVisibilityPipelineGpu, CompactMaterialAdmission) {
         test::require_close_images(
             view.capture_linear(), control, 3, [](float, float expected) { return 2.e-6F * std::max(1.F, std::abs(expected)); },
             "General and compact fused lighting");
-        frame.split_material_trial = true;
+        frame.split_material_resolve = true;
         view.draw(world.camera, frame);
         auto const& plan = view.frame_plan();
-        ASSERT_TRUE(plan.requested.split_material_trial);
+        ASSERT_TRUE(plan.requested.split_material_resolve);
         ASSERT_EQ(plan.executes(Stage::MaterialResolve), variant != 2);
         auto const reasons = plan.fallback_reasons();
         EXPECT_EQ(std::ranges::find(reasons, FrameFallback::SplitMaterialLayoutUnavailable) != reasons.end(), variant == 2);

@@ -4,8 +4,6 @@
 #include <array>
 #include <bit>
 #include <cmath>
-#include <cstring>
-#include <numeric>
 #include <limits>
 #include <ranges>
 #include <stdexcept>
@@ -80,21 +78,13 @@ static_assert(sizeof(CompressedGroup) == sizeof(GroupSlots));
 static_assert(offsetof(CompressedGroup, header) == 12 && offsetof(CompressedGroup, planes) == 16 &&
               offsetof(CompressedGroup, references) == 64);
 
-bool compressed_range(RayBlas const& mesh, bool compact = false) {
+bool compressed_range(RayBlas const& mesh) {
     // Keep every nonzero coordinate, difference and quantization step normal,
     // including cancellation of nearby FP32 values. Extreme data stays binary.
     auto safe = [](float value) {
         auto const magnitude = std::bit_cast<std::uint32_t>(value) & 0x7fff'ffffU;
         return magnitude == 0U || (magnitude >= (47U << 23U) && magnitude <= (207U << 23U)); // [2^-80, 2^80]
     };
-    // A compact leaf may expose extrema hidden inside a four-triangle leaf.
-    if (compact && !std::ranges::all_of(mesh.triangles(), [&](auto const& tri) {
-            for (auto p : {tri.a, tri.b, tri.c})
-                if (!safe(p.x) || !safe(p.y) || !safe(p.z))
-                    return false;
-            return true;
-        }))
-        return false;
     return std::ranges::all_of(mesh.nodes(), [&](RayBvhNode const& node) {
         return safe(node.minimum.x) && safe(node.minimum.y) && safe(node.minimum.z) && safe(node.maximum.x) && safe(node.maximum.y) &&
                safe(node.maximum.z);
@@ -239,194 +229,6 @@ bool write_compressed(std::span<RayBvhNode const> binary, std::span<RayBvhNode> 
     std::ranges::copy(slots, output.subspan(destination).begin());
     return true;
 }
-// TajsBVH uses a binary partition as input, but the GPU's leaf addresses
-// index an independent, layout-specific permutation. Jobs on one level are
-// consecutive so a group's inner links need only one base and a rank.
-struct CompactGroup {
-    std::array<float, 3>                   origin;
-    unsigned                               header, child_base, triangle_base;
-    std::array<unsigned char, 8>           links;
-    std::array<std::array<unsigned, 2>, 6> planes;
-};
-static_assert(sizeof(CompactGroup) == 80 && offsetof(CompactGroup, planes) == 32);
-
-void extend(RayBvhNode& bounds, DirectX::XMFLOAT3 p) {
-    auto& lo = bounds.minimum;
-    auto& hi = bounds.maximum;
-    lo = {std::min(lo.x, p.x), std::min(lo.y, p.y), std::min(lo.z, p.z)};
-    hi = {std::max(hi.x, p.x), std::max(hi.y, p.y), std::max(hi.z, p.z)};
-}
-
-template <class TriangleAt> RayBvhNode leaf_bounds(unsigned first, unsigned count, TriangleAt triangle) {
-    auto const a = triangle(first).a;
-    RayBvhNode result{a, first, a, ray_bvh_leaf_flag | count};
-    for (unsigned i = first; i < first + count; ++i) {
-        auto const& t = triangle(i);
-        extend(result, t.a);
-        extend(result, t.b);
-        extend(result, t.c);
-    }
-    return result;
-}
-
-bool compact_leaf(RayBvhNode const& node) { return leaf(node) && (node.right_or_count & ~ray_bvh_leaf_flag) <= 3; }
-
-struct Branch {
-    RayBvhNode bounds;
-    unsigned   source;
-};
-
-// Find the least number of groups for each legal frontier width. Among
-// equal-size trees minimize summed group surface area. This keeps overflow
-// from a four-triangle leaf from routinely costing a whole extra group.
-// Only the split decisions survive the recursion, one byte per width.
-using Frontier = std::array<unsigned char, 9>;
-struct GroupCost {
-    unsigned groups = std::numeric_limits<unsigned>::max();
-    double   area = 0;
-    auto operator<=>(GroupCost const&) const = default;
-};
-using Costs = std::array<GroupCost, 9>;
-Costs plan_groups(std::span<RayBvhNode const> nodes, unsigned index, std::span<Frontier> splits) {
-    auto const& n = nodes[index];
-    auto&       choice = splits[index];
-    Costs       cost{};
-    if (compact_leaf(n)) {
-        cost[1] = {0, 0};
-        choice[1] = 1;
-        return cost;
-    }
-    if (leaf(n)) {
-        cost[2] = {0, 0};
-    } else {
-        auto const left = plan_groups(nodes, n.left_or_first, splits);
-        auto const right = plan_groups(nodes, n.right_or_count, splits);
-        for (unsigned i = 1; i < 8; ++i) {
-            if (left[i].groups == std::numeric_limits<unsigned>::max())
-                continue;
-            for (unsigned j = 1; i + j <= 8; ++j) {
-                if (right[j].groups == std::numeric_limits<unsigned>::max())
-                    continue;
-                GroupCost const candidate{left[i].groups + right[j].groups, left[i].area + right[j].area};
-                if (candidate < cost[i + j]) {
-                    cost[i + j] = candidate;
-                    choice[i + j] = static_cast<unsigned char>(i);
-                }
-            }
-        }
-    }
-    auto const best = std::min_element(cost.begin() + 2, cost.end());
-    choice[1] = static_cast<unsigned char>(best - cost.begin());
-    double const x = double(n.maximum.x) - n.minimum.x, y = double(n.maximum.y) - n.minimum.y, z = double(n.maximum.z) - n.minimum.z;
-    cost[1] = {best->groups + 1, best->area + x * y + x * z + y * z};
-    return cost;
-}
-
-unsigned compact_frontier(PackedRayGeometry const& atlas, unsigned source, std::span<Frontier const> splits,
-                          std::array<Branch, 8>& branches) {
-    auto const nodes = atlas.nodes();
-    unsigned   count = 0;
-    auto       emit = [&](auto&& self, unsigned index, unsigned slots) -> void {
-        auto const& node = nodes[index];
-        if (slots == 1) {
-            branches[count++] = {node, index};
-        } else if (leaf(node)) {
-            auto const get = [&](unsigned i) -> auto const& { return atlas.triangles()[i]; };
-            branches[count++] = {leaf_bounds(node.left_or_first, 2, get), 0};
-            branches[count++] = {leaf_bounds(node.left_or_first + 2, 2, get), 0};
-        } else {
-            auto const left = splits[index][slots];
-            self(self, node.left_or_first, left);
-            self(self, node.right_or_count, slots - left);
-        }
-    };
-    emit(emit, source, splits[source][1]);
-    // Assign child centers to signed corners before reserving consecutive
-    // addresses. Refit keeps this assignment even when the bounds change.
-    for (unsigned dst = 0; dst < count; ++dst) {
-        auto score = [&](Branch const& b) {
-            auto const& n = b.bounds;
-            auto const  sum = [](float a, float b) { return double(a) + b; };
-            return ((dst & 4) ? -1 : 1) * sum(n.minimum.x, n.maximum.x) + ((dst & 2) ? -1 : 1) * sum(n.minimum.y, n.maximum.y) +
-                   ((dst & 1) ? -1 : 1) * sum(n.minimum.z, n.maximum.z);
-        };
-        auto begin = branches.begin() + dst;
-        std::iter_swap(
-            begin, std::min_element(begin, branches.begin() + count, [&](auto const& a, auto const& b) { return score(a) < score(b); }));
-    }
-    return count;
-}
-
-void build_compact(CompressedPartitions& plan, PackedRayGeometry const& atlas) {
-    using Mode = CompressedPartitions::Mode;
-    struct Source {
-        unsigned node, mesh;
-    };
-    std::vector<Source>   sources;
-    std::vector<unsigned> cursors;
-    plan.triangle_order.resize(atlas.triangles().size());
-    std::iota(plan.triangle_order.begin(), plan.triangle_order.end(), 0U);
-    for (auto const& mesh : atlas.meshes()) {
-        unsigned const src = atlas.root(*mesh);
-        unsigned const first = atlas.first_triangle(static_cast<unsigned>(cursors.size()));
-        cursors.push_back(first);
-        auto const mode = !compressed_range(*mesh, true)                  ? Mode::BinaryRange
-                          : first + mesh->triangles().size() > (1U << 29) ? Mode::BinarySize
-                          : compact_leaf(atlas.nodes()[src])              ? Mode::SingleLeaf
-                                                                          : Mode::Group;
-        plan.meshes.push_back({src, plan.fallback_nodes, mode});
-        if (!plan.meshes.back().gpu())
-            plan.fallback_nodes += static_cast<unsigned>(mesh->nodes().size());
-    }
-    std::vector<Frontier> splits(atlas.nodes().size());
-    unsigned              roots = plan.fallback_nodes;
-    for (unsigned i = 0; i < plan.meshes.size(); ++i) {
-        auto& m = plan.meshes[i];
-        if (!m.gpu())
-            continue;
-        plan_groups(atlas.nodes(), m.source, splits);
-        m.root = roots++;
-        plan.jobs.push_back({m.root, 0, 0, 0});
-        sources.push_back({m.source, i});
-    }
-    // A structured 32-byte root buffer can also be viewed as 16-byte
-    // blocks. Round the entire payload once, never individual groups.
-    std::size_t next = std::size_t(roots) * 2;
-    for (unsigned index = 0; index < plan.jobs.size();) {
-        unsigned const end = static_cast<unsigned>(plan.jobs.size());
-        plan.levels.push_back(end);
-        for (; index < end; ++index) {
-            auto const [node, mesh] = sources[index];
-            std::array<Branch, 8> branches{};
-            unsigned const        count = compact_frontier(atlas, node, splits, branches);
-            plan.jobs[index].first = static_cast<unsigned>(plan.children.size());
-            plan.jobs[index].count = count;
-            if (count > 1) {
-                if (next + 5 > alternate_root)
-                    throw std::length_error("Compact BVH exceeds its group address range.");
-                plan.jobs[index].destination = static_cast<unsigned>(next);
-                next += 5;
-            }
-            for (auto const& branch : std::span(branches).first(count)) {
-                if (compact_leaf(branch.bounds)) {
-                    auto       n = branch.bounds;
-                    auto&      cursor = cursors[mesh];
-                    auto const length = n.right_or_count & ~ray_bvh_leaf_flag;
-                    for (unsigned j = 0; j < length; ++j)
-                        plan.triangle_order[cursor + j] = n.left_or_first + j;
-                    n.left_or_first = cursor;
-                    plan.children.push_back(compressed_leaf(n));
-                    cursor += length;
-                } else {
-                    plan.children.push_back(static_cast<unsigned>(plan.jobs.size()));
-                    plan.jobs.push_back({alternate_root, 0, 0, 0});
-                    sources.push_back({branch.source, mesh});
-                }
-            }
-        }
-    }
-    plan.node_count = static_cast<unsigned>((next + 1) / 2);
-}
 } // namespace
 
 bool gpu_bvh_supported(PackedRayGeometry const& atlas) {
@@ -451,11 +253,7 @@ bool gpu_bvh_can_refit(PackedRayGeometry const& previous, PackedRayGeometry cons
            });
 }
 
-CompressedPartitions::CompressedPartitions(PackedRayGeometry const& atlas, bool compact_layout) : compact(compact_layout) {
-    if (compact) {
-        build_compact(*this, atlas);
-        return;
-    }
+CompressedPartitions::CompressedPartitions(PackedRayGeometry const& atlas) {
     auto const nodes = atlas.nodes();
     // One contiguous prefix holds the exceptions. No completed record of a
     // GPU-built mesh enters this upload, including a one-leaf mesh.
@@ -509,80 +307,16 @@ CompressedPartitions::CompressedPartitions(PackedRayGeometry const& atlas, bool 
     }
 }
 
-PackedGpuRayNodes CompressedPartitions::encode_compact(PackedRayGeometry const& atlas) const {
-    if (!compact || triangle_order.size() != atlas.triangles().size())
-        throw std::invalid_argument("Expected the matching compact BVH topology.");
-    PackedGpuRayNodes out;
-    out.nodes = fallback(atlas);
-    out.nodes.resize(node_count);
-    for (auto const& m : meshes)
-        out.roots.emplace(m.source, m.root);
-    std::vector<RayBvhNode> bounds(jobs.size());
-    auto const              get = [&](unsigned index) -> auto const& { return atlas.triangles()[triangle_order[index]]; };
-    auto const              bytes = std::as_writable_bytes(std::span(out.nodes));
-    // Same bottom-up jobs, byte planes and absolute bases as BuildCompactBvh.
-    for (auto index = jobs.size(); index-- > 0;) {
-        auto const&               job = jobs[index];
-        auto&                     parent = bounds[index];
-        CompactGroup              group{};
-        std::array<RayBvhNode, 8> boxes{};
-        unsigned                  inner = 0, triangles = 0;
-        for (unsigned slot = 0; slot < job.count; ++slot) {
-            auto const ref = children[job.first + slot];
-            auto&      box = boxes[slot];
-            if (ref & ray_bvh_leaf_flag) {
-                unsigned const first = ref & 0x1fffffffU, count = ((ref >> 29) & 3U) + 1;
-                box = leaf_bounds(first, count, get);
-                if (!triangles)
-                    group.triangle_base = first;
-                group.links[slot] = static_cast<unsigned char>((((1U << count) - 1U) << 5) | triangles);
-                triangles += count;
-            } else {
-                box = bounds[ref];
-                if (!inner)
-                    group.child_base = jobs[ref].destination;
-                inner |= 1U << slot;
-                group.links[slot] = static_cast<unsigned char>(56U + slot);
-            }
-            if (slot == 0)
-                parent = box;
-            else {
-                extend(parent, box.minimum);
-                extend(parent, box.maximum);
-            }
-        }
-        if (job.count == 1) {
-            out.nodes[job.root] = parent;
-            continue;
-        }
-        parent.left_or_first = alternate_root | job.destination;
-        parent.right_or_count = sizeof(CompactGroup);
-        if (job.root != alternate_root)
-            out.nodes[job.root] = parent;
-        CompressedGroup encoded{};
-        if (!quantize(encoded, parent, std::span(boxes).first(job.count)))
-            throw std::logic_error("Compact bounds exceed supported range.");
-        group.origin = encoded.origin;
-        group.header = (encoded.header & 0x00ffffffU) | (inner << 24);
-        for (unsigned axis = 0; axis < 3; ++axis) {
-            group.planes[axis] = {encoded.planes[axis][0], encoded.planes[axis][1]};
-            group.planes[3 + axis] = {encoded.planes[axis][2], encoded.planes[axis][3]};
-        }
-        std::memcpy(bytes.data() + std::size_t(job.destination) * 16, &group, sizeof(group));
-    }
-    return out;
-}
-
 bool CompressedPartitions::accepts_bounds(PackedRayGeometry const& atlas) const {
     return std::ranges::equal(meshes, atlas.meshes(), [this](Mesh const& layout, auto const& mesh) {
-        return (layout.mode != Mode::BinaryRange) == compressed_range(*mesh, compact);
+        return (layout.mode != Mode::BinaryRange) == compressed_range(*mesh);
     });
 }
 
 bool CompressedPartitions::accepts_replacement(unsigned slot, RayBlas const& old_mesh, RayBlas const& replacement) const {
     // Leaf offsets index the new triangle records. Their source IDs and order
     // can change provided that all leaf ranges and internal links are identical.
-    return meshes.at(slot).gpu() && compressed_range(replacement, compact) &&
+    return meshes.at(slot).gpu() && compressed_range(replacement) &&
            std::ranges::equal(old_mesh.nodes(), replacement.nodes(), [](auto const& a, auto const& b) {
                return a.left_or_first == b.left_or_first && a.right_or_count == b.right_or_count;
            });
@@ -643,14 +377,10 @@ scene::RayTraversalMethod gpu_ray_traversal(RayBvhNode const& root) {
     if (root.right_or_count == 0U) {
         return scene::RayTraversalMethod::Stackless;
     }
-    if (root.right_or_count == 80U)
-        return scene::RayTraversalMethod::Compact8;
     return root.right_or_count == compressed_width ? scene::RayTraversalMethod::Compressed8 : scene::RayTraversalMethod::Wide4;
 }
 
 PackedGpuRayNodes gpu_ray_nodes(PackedRayGeometry const& atlas, scene::RayTraversalMethod method) {
-    if (method == scene::RayTraversalMethod::Compact8)
-        throw std::invalid_argument("Compact8 requires atlas publication with reordered triangles.");
     auto const        binary = atlas.nodes();
     PackedGpuRayNodes packed;
     packed.roots.reserve(atlas.meshes().size());

@@ -211,11 +211,11 @@ enum class FrameFallback {
     MeshClustersUnavailable,
     DepthPredictionUnsupported,
     DepthHistoryUnavailable,
-    LightTrialUnavailable,
-    SplitMaterialTrialUnavailable,
+    LightSelectionUnavailable,
+    SplitMaterialUnavailable,
     SplitMaterialStorageUnavailable,
     SplitMaterialLayoutUnavailable,
-    SecondaryTrialUnavailable,
+    SecondaryHitsUnavailable,
     ProposalReuseUnavailable,
 };
 

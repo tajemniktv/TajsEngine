@@ -29,6 +29,14 @@ template <class T> Choices choices() {
         static constexpr std::array names{"raster"sv, "software_ray"sv};
         static constexpr std::array labels{"Rasterization"sv, "Ray Tracing"sv};
         return {names, labels};
+    } else if constexpr (std::is_same_v<T, DepthPrediction>) {
+        static constexpr std::array names{"off"sv, "enabled"sv, "measure"sv, "ordered_prefix"sv};
+        static constexpr std::array labels{"Off"sv, "Previous depth"sv, "Previous depth with counters"sv, "Ordered prefix"sv};
+        return {names, labels};
+    } else if constexpr (std::is_same_v<T, AnalyticLightSelection>) {
+        static constexpr std::array names{"none"sv, "receiver_clusters"sv, "uniform_all_hits"sv, "world_all_hits"sv};
+        static constexpr std::array labels{"Off"sv, "Receiver clusters"sv, "Uniform at all hits"sv, "World grid at all hits"sv};
+        return {names, labels};
     } else if constexpr (std::is_same_v<T, RayGeometryMode>) {
         static constexpr std::array names{"rebuild"sv, "refit"sv, "split_deformations"sv};
         return {names, ray_geometry_labels};
@@ -36,8 +44,6 @@ template <class T> Choices choices() {
         return {ray_build_names, ray_build_labels};
     } else if constexpr (std::is_same_v<T, RayTraversalMethod>) {
         return {ray_traversal_names, ray_traversal_labels};
-    } else if constexpr (std::is_same_v<T, RayTraversalOrder>) {
-        return {ray_order_names, ray_order_labels};
     } else if constexpr (std::is_same_v<T, RenderQuality>) {
         static constexpr std::array labels{"Custom"sv, "Low"sv, "Balanced"sv, "High"sv};
         return {render_quality_names, labels};
@@ -77,6 +83,10 @@ template <class T> Choices choices() {
 // Dependencies belong to the schema. Filtered controls and inactivity
 // reporting must identify the same switch, including cross-group settings.
 constexpr std::string_view enable_key(Group group, std::string_view key) {
+    if (key == "depth_prediction")
+        return "gpu_occlusion_culling";
+    if (key == "secondary_entries" || key == "secondary_measure" || key == "secondary_reduce_normals")
+        return "secondary_hits";
     if (key == "path_mesh_error_m")
         return "path_fixed_lod";
     if (key == "static_mesh_lod_error_pixels")
@@ -394,14 +404,8 @@ std::array const schema{
         "ray_build_method", "Mesh BVH partitioning",
         "Median balances triangle counts. Binned SAH estimates traversal cost. Morton groups nearby triangle centers by a spatial key.",
         Group::Implementation),
-    field<&Settings::ray_traversal>(
-        "ray_traversal", "Mesh BVH layout",
-        "TajsBVH mesh nodes. Compressed BVH8 uses explicit links. Compact BVH8 uses base indices, child masks and reordered triangles.",
-        Group::Implementation),
-    field<&Settings::ray_traversal_order>(
-        "ray_traversal_order", "Mesh traversal order",
-        "Ray octant uses direction signs to prioritize children. Near first compares box entry distances. Applies to Compact BVH8.",
-        Group::Implementation),
+    field<&Settings::ray_traversal>("ray_traversal", "Mesh BVH layout", "TajsBVH mesh nodes. Compressed BVH8 uses explicit links.",
+                                    Group::Implementation),
     field<&Settings::gpu_binary_bvh>(
         "gpu_binary_bvh", "Build BVH nodes on GPU",
         "Build and refit supported mesh nodes on the GPU. The CPU retains its query tree and supplies topology for BVH8. Unsupported meshes use CPU nodes.",
@@ -410,6 +414,30 @@ std::array const schema{
         "async_software_blas", "Build mesh BVHs in background",
         "Raster views can use fallback lighting during mesh builds and atlas packing. Primary rays, path lighting and captures wait for complete geometry.",
         Group::Implementation),
+    field<&Settings::depth_prediction>(
+        "depth_prediction", "Depth prediction",
+        "Choose the occlusion depth source for composable raster views. Measuring adds a diagnostic snapshot.", Group::Implementation),
+    field<&Settings::light_selection>(
+        "light_selection", "Analytic light selection",
+        "Receiver clusters target direct lighting. All-hit methods require compatible interactive path transport with exhaustive sampling selected.",
+        Group::Implementation),
+    field<&Settings::reproject_light_proposals>("reproject_light_proposals", "Reproject light proposals",
+                                                "Reuse previous light candidates on eligible path surfaces with reservoir reuse.",
+                                                Group::Implementation),
+    field<&Settings::split_material_resolve>(
+        "split_material_resolve", "Split material resolve",
+        "Evaluate compact materials before lighting on compatible visibility buffer frames. Requires extra storage.",
+        Group::Implementation),
+    field<&Settings::secondary_hits>("secondary_hits", "Secondary hit processing",
+                                     "Test direct radiance reuse for probes and ray-traced reflections. Requires a compatible consumer.",
+                                     Group::Implementation),
+    field<&Settings::secondary_entries>("secondary_entries", "Secondary cache entries",
+                                        "Rounded down to a power of two. Zero disables reuse.", Group::Implementation, {},
+                                        core::SettingRange{0, 65536}),
+    field<&Settings::secondary_measure>("secondary_measure", "Measure secondary hits",
+                                        "Collect secondary hit events with additional GPU work.", Group::Implementation),
+    field<&Settings::secondary_reduce_normals>("secondary_reduce_normals", "Reduce probe normal detail",
+                                               "Approximates probe hit normals and disables secondary cache reuse.", Group::Implementation),
     field<&Settings::ray_geometry_mode>(
         "ray_geometry_mode", "Animated ray geometry",
         "Refit reuses the previous pose's hierarchy. Split keeps animated triangles in separate GPU buffers.", Group::Implementation),

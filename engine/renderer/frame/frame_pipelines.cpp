@@ -746,16 +746,16 @@ FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path
     lighting_set(primary, primary_lighting_, "ShadePrimaryScreenDiffuse.dxil", nullptr, "ShadePrimary.dxil");
     lighting_set(primary, visibility_lighting_, "ShadeVisibilityScreenDiffuse.dxil", &receiver_visibility_lighting_,
                  "ShadeVisibility.dxil");
-    auto trial = primary;
-    trial.pixel = material_shader("ShadeVisibilityCompact.dxil");
-    create_pipeline(trial, compact_lighting_, "Create compact visibility lighting");
-    trial.pixel = material_shader("ShadeResolvedMaterial.dxil");
-    create_pipeline(trial, resolved_lighting_, "Create split visibility lighting");
+    auto resolve = primary;
+    resolve.pixel = material_shader("ShadeVisibilityCompact.dxil");
+    create_pipeline(resolve, compact_lighting_, "Create compact visibility lighting");
+    resolve.pixel = material_shader("ShadeResolvedMaterial.dxil");
+    create_pipeline(resolve, resolved_lighting_, "Create split visibility lighting");
     entries_.at(&resolved_lighting_).recipe.instrumented = true;
-    trial.NumRenderTargets = 0;
-    trial.RTVFormats[0] = DXGI_FORMAT_UNKNOWN;
-    trial.pixel = material_shader("ResolveOpaqueMaterial.dxil");
-    create_pipeline(trial, material_resolve_, "Create split visibility material resolve");
+    resolve.NumRenderTargets = 0;
+    resolve.RTVFormats[0] = DXGI_FORMAT_UNKNOWN;
+    resolve.pixel = material_shader("ResolveOpaqueMaterial.dxil");
+    create_pipeline(resolve, material_resolve_, "Create split visibility material resolve");
     entries_.at(&material_resolve_).recipe.instrumented = true;
     primary.pixel = material_shader("VisibilityMaterial.dxil");
     create_pipeline(primary, visibility_material_, "Create visibility material preview");
@@ -787,13 +787,13 @@ FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path
     create_pipeline(desc, sky_pipeline_, "Create HDR sky pipeline");
     desc.RTVFormats[0] = scene_color_format;
     desc.pixel = assets / "SkyTransmittance.dxil";
-    create_pipeline(desc, transmittance_, "Create atmospheric transmittance pipeline");
+    create_pipeline(desc, transmittance_pipeline_, "Create atmospheric transmittance pipeline");
     desc.pixel = assets / "SkyMultipleScattering.dxil";
-    create_pipeline(desc, multiple_scattering_, "Create multiple scattering pipeline");
+    create_pipeline(desc, multiple_scattering_pipeline_, "Create multiple scattering pipeline");
     desc.pixel = assets / "SkyRadiance.dxil";
-    create_pipeline(desc, sky_radiance_, "Create sky radiance pipeline");
+    create_pipeline(desc, sky_radiance_pipeline_, "Create sky radiance pipeline");
     desc.pixel = assets / "SkyFilter.dxil";
-    create_pipeline(desc, sky_filter_, "Create sky lighting pipeline");
+    create_pipeline(desc, sky_filter_pipeline_, "Create sky lighting pipeline");
     desc.RTVFormats[0] = lighting_format;
     desc.pixel = composition_ps;
     create_pipeline(desc, composition_pipeline_, "Create scene-linear composition pipeline");
@@ -816,7 +816,7 @@ FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path
         add(paths.optical, "TraceReference", L"Path transport: optical and participating media");
         add(paths.opaque, "TraceReferenceOpaque", L"Path transport: opaque vacuum");
         add(paths.thin, "TraceReferenceThin", L"Path transport: thin surface");
-        add(paths.light_trial, "TraceReferenceLightTrial", L"Path transport with all-hit light proposals");
+        add(paths.light_selection, "TraceReferenceAllHits", L"Path transport with all-hit light proposals");
     };
     for (unsigned i = 0; i < paths_.size(); ++i)
         path_variants(paths_[i], layout_suffixes[i]);
@@ -866,12 +866,10 @@ FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path
 }
 
 FramePipelines::Pipeline& FramePipelines::path_pipeline(FramePlan const& plan, bool instrumented) {
-    // The Compact8-only integrator fails primary/shadow/path parity on RDNA1.
-    // The general kernel traverses the same Compact8 nodes via the root tag.
-    auto& paths = paths_[plan.effective.ray_build.traversal == scene::RayTraversalMethod::Compressed8 ? 1U : 0U];
-    if (plan.effective.light_trial == AnalyticLightTrial::WorldAllHits ||
-        plan.effective.light_trial == AnalyticLightTrial::UniformAllHits) {
-        return paths.light_trial[instrumented ? 1U : 0U];
+    auto& paths = paths_[walk_index(plan.effective)];
+    if (plan.effective.light_selection == AnalyticLightSelection::WorldAllHits ||
+        plan.effective.light_selection == AnalyticLightSelection::UniformAllHits) {
+        return paths.light_selection[instrumented ? 1U : 0U];
     }
     auto& variants = plan.complex_path_transport ? paths.optical : plan.thin_path_transport ? paths.thin : paths.opaque;
     return variants[instrumented ? 1U : 0U];
@@ -882,7 +880,7 @@ FramePipelines::Pipeline& FramePipelines::local_mask_pipeline(FramePlan const& p
 }
 
 FramePipelines::Pipeline& FramePipelines::lighting_pipeline(FramePlan const& plan, unsigned mask) {
-    if (plan.effective.split_material_trial)
+    if (plan.effective.split_material_resolve)
         return resolved_lighting_;
     if (plan.compact_material)
         return compact_lighting_;
@@ -975,10 +973,10 @@ PipelinePreparation FramePipelines::prepare(FramePlan const& plan, NonTriangleTo
             add_tail(entry.variants);
     };
     if (plan.pass(Stage::Atmosphere).required) {
-        add(transmittance_);
-        add(multiple_scattering_);
-        add(sky_radiance_);
-        add(sky_filter_);
+        add(transmittance_pipeline_);
+        add(multiple_scattering_pipeline_);
+        add(sky_radiance_pipeline_);
+        add(sky_filter_pipeline_);
     }
     if (plan.pass(Stage::Shadow).required || plan.pass(Stage::LocalShadows).required) {
         add(shadow_pipeline_);
@@ -1094,7 +1092,8 @@ PipelinePreparation FramePipelines::prepare(FramePlan const& plan, NonTriangleTo
         add(overlay_pipeline_);
     }
 
-    bool const diagnostic_root = frame.split_material_trial || instrument || frame.shadow_receiver.has_value() || frame.secondary.active();
+    bool const diagnostic_root =
+        frame.split_material_resolve || instrument || frame.shadow_receiver.has_value() || frame.secondary.active();
     auto const requested = std::span(needed).first(count);
     if (worker_) {
         for (auto& [destination, entry] : entries_) {

@@ -87,7 +87,7 @@ private:
     bool                       path_mesh_light_sampling_ = false;
     bool                       path_spectral_absorption_ = false;
     scene::DirectLightSampling path_direct_light_sampling_ = scene::DirectLightSampling::Exhaustive;
-    AnalyticLightTrial         path_light_trial_ = AnalyticLightTrial::None;
+    AnalyticLightSelection     path_light_selection_ = AnalyticLightSelection::None;
     float                      path_near_ = 0, path_far_ = 0;
     std::array<float, 7U>      path_camera_medium_{};
 };

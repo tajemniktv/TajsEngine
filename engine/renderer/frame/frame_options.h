@@ -16,7 +16,7 @@ namespace tajs::renderer {
 // viewport update, even if sampling spans multiple submissions.
 enum class FrameExecution { Wait, Queued, WaitSingle };
 // Native experiment. Only the diagnostic variant snapshots the first command list.
-enum class DepthPrediction { Off, Enabled, Measure, OrderedPrefix };
+using scene::DepthPrediction;
 
 using Technique = scene::ShadowMethod;
 
@@ -161,7 +161,7 @@ static_assert(stages.size() == static_cast<unsigned>(Stage::Count));
 
 // Instrumented studies opt in per view. Keep the saved direct-light sampler
 // and independent Path Reference separate from these comparisons.
-enum class AnalyticLightTrial { None, ReceiverClusters, UniformAllHits, WorldAllHits };
+using scene::AnalyticLightSelection;
 enum class IndirectDebug {
     None,
     DiffuseWeights,
@@ -185,12 +185,12 @@ constexpr IndirectDebug contribution_mode(Output output) {
                                        : IndirectDebug::None;
 }
 
-struct SecondaryTrial {
+struct SecondaryHitOptions {
     unsigned entries = 0;
     bool     measure = false;
     bool     reduce_normals = false;
     [[nodiscard]] bool active() const { return entries != 0 || measure || reduce_normals; }
-    bool operator==(SecondaryTrial const&) const = default;
+    bool operator==(SecondaryHitOptions const&) const = default;
 };
 
 struct FrameOptions {
@@ -269,9 +269,9 @@ struct FrameOptions {
     IndirectDebug                        indirect_debug = IndirectDebug::None;
     unsigned                             debug_light = 0;
     std::optional<ShadowReceiverRequest> shadow_receiver{};
-    AnalyticLightTrial                   light_trial = AnalyticLightTrial::None;
-    bool                                 split_material_trial = false;
-    SecondaryTrial                       secondary{};
+    AnalyticLightSelection               light_selection = AnalyticLightSelection::None;
+    bool                                 split_material_resolve = false;
+    SecondaryHitOptions                  secondary{};
     // Host capability, independent of the authored frame generation request.
     bool presentation_supported = true;
 

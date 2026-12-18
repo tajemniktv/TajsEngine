@@ -1,5 +1,5 @@
 import frame.frame_data;
-#ifdef TAJS_SECONDARY_TRIAL
+#ifdef TAJS_SECONDARY_HITS
 import indirect.secondary_hit;
 #endif
 import indirect.probe_grid;
@@ -98,7 +98,7 @@ float4 UpdateDiffuseProbes(ProbeRaster input) : SV_Target0
         RayHit hit;
         float3 incident;
         const uint record = (input.request_index * probe_axis_count + axis_index) * probe_samples_per_axis + sample;
-#ifdef TAJS_SECONDARY_TRIAL
+#ifdef TAJS_SECONDARY_HITS
         if (path_options.z != 0u)
         {
             secondary_query(false);
@@ -112,7 +112,7 @@ float4 UpdateDiffuseProbes(ProbeRaster input) : SV_Target0
         }
         else
         {
-#ifdef TAJS_SECONDARY_TRIAL
+#ifdef TAJS_SECONDARY_HITS
             secondary_miss(false);
             record_probe_sample(record, uint4(0u));
 #endif

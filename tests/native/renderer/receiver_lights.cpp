@@ -15,7 +15,7 @@ namespace {
 using namespace tajs;
 using namespace renderer;
 using test::require;
-using Trial = AnalyticLightTrial;
+using Trial = AnalyticLightSelection;
 
 constexpr unsigned width = 64, height = 40, batch = 8, frames = 16;
 static_assert(width * height * batch * 3U < PathSchedule::bounce_slots);
@@ -46,7 +46,7 @@ TEST(RendererDirectLightHardware, ReceiverClustersKeepAllOverlappingLights) {
     test::publish(view, world, true);
     FrameOptions frame{.technique = Technique::RayTraced, .ambient_occlusion = false};
     auto const   draw = [&](Trial trial) {
-        frame.light_trial = trial;
+        frame.light_selection = trial;
         view.draw(world.camera, frame);
         auto const completed = view.latest_completed_frame();
         require(completed && completed->frame_id == view.last_recorded_frame_id() && completed->plan.available() &&
@@ -64,7 +64,7 @@ TEST(RendererDirectLightHardware, ReceiverClustersKeepAllOverlappingLights) {
     EXPECT_EQ(std::ranges::count(ids.pixels, 4U), 0);
     auto const populated = draw(Trial::ReceiverClusters);
     if (!populated->plan.availability.receiver_lists_supported) {
-        EXPECT_EQ(populated->plan.effective.light_trial, Trial::None);
+        EXPECT_EQ(populated->plan.effective.light_selection, Trial::None);
         EXPECT_FALSE(populated->plan.executes(Stage::ReceiverLights));
         EXPECT_EQ(control.pixels, view.capture_linear().pixels);
         GTEST_SKIP() << "Receiver lists require the extended scene descriptor table and admitted storage.";
@@ -170,7 +170,7 @@ TrialRun sample_lights(Renderer& view, scene::Camera const& camera, Settings con
     if (trial == Trial::WorldAllHits) {
         frame.direct_light_sampling = scene::DirectLightSampling::SpatialReservoir;
     } else {
-        frame.light_trial = trial;
+        frame.light_selection = trial;
     }
     frame.reference_bounces = bounces;
     frame.mesh_light_sampling = true;
@@ -183,7 +183,7 @@ TrialRun sample_lights(Renderer& view, scene::Camera const& camera, Settings con
         view.draw(camera, frame);
         auto const completed = view.latest_completed_frame();
         require(completed && completed->frame_id == view.last_recorded_frame_id() && completed->plan.available() &&
-                    !completed->plan.path_uses_surface() && completed->plan.effective.light_trial == trial &&
+                    !completed->plan.path_uses_surface() && completed->plan.effective.light_selection == trial &&
                     completed->plan.effective.direct_light_sampling == frame.direct_light_sampling &&
                     completed->plan.executes(Stage::Reference) && completed->path_phase_count == 1U &&
                     completed->path_sample_begin == i * batch && completed->path_samples_generated == batch &&
@@ -288,7 +288,7 @@ TEST(RendererDirectLightHardware, AllHitProposalsUseReceiverSpaceAndFreshVisibil
     view.draw(world.camera, interactive);
     auto displayed = view.latest_completed_frame();
     ASSERT_TRUE(displayed && displayed->plan.path_uses_surface());
-    EXPECT_EQ(displayed->plan.effective.light_trial, Trial::WorldAllHits);
+    EXPECT_EQ(displayed->plan.effective.light_selection, Trial::WorldAllHits);
     EXPECT_EQ(displayed->path_sample_begin, 0U);
     interactive.output = Output::PathReference;
     view.draw(world.camera, interactive);

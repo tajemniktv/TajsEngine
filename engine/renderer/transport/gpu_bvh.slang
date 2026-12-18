@@ -287,62 +287,8 @@ uint3 compressed_code(float3 value, float3 origin, uint3 exponent, bool upper)
 groupshared uint3 group_lower[64];
 groupshared uint3 group_upper[64];
 
-// A compact group spans five 16-byte blocks. Adjacent groups can share a
-// 32-byte node slot, so use a separate UAV stride to avoid overlapping writes.
-RWStructuredBuffer<uint4> compact_nodes : register(u2);
-
-void write_node(uint index, RayBvhNode node, bool compact)
-{
-    if (compact)
-    {
-        compact_nodes[index * 2u] = uint4(asuint(node.minimum), node.left_or_first);
-        compact_nodes[index * 2u + 1u] = uint4(asuint(node.maximum), node.right_or_count);
-    }
-    else
-        output_nodes[index] = node;
-}
-
-// The immutable plan already orders siblings and triangle spans spatially.
-// Inner links use rank within the inner mask. Leaf links select one to three
-// adjacent bits in the 24-bit triangle mask relative to the first leaf.
-void write_compact(uint4 job, uint lane, float3 low, uint3 exponent, uint3 low0, uint3 low1, uint3 high0, uint3 high1)
-{
-    uint inner = 0u;
-    uint4 links = 0u;
-    uint triangles = 0u;
-    [unroll] for (uint slot = 0u; slot < 8u; ++slot)
-    {
-        if (slot < job.w)
-        {
-            const uint reference = slots[lane + slot];
-            uint code;
-            if ((reference & 0x80000000u) != 0u)
-            {
-                if (triangles == 0u)
-                    links.y = reference & 0x1fffffffu;
-                const uint count = 1u + ((reference >> 29u) & 3u);
-                code = (((1u << count) - 1u) << 5u) | triangles;
-                triangles += count;
-            }
-            else
-            {
-                if (inner == 0u)
-                    links.x = reference;
-                inner |= 1u << slot;
-                code = 56u + slot;
-            }
-            links[2u + slot / 4u] |= code << (8u * (slot % 4u));
-        }
-    }
-    const uint header = exponent.x | (exponent.y << 8u) | (exponent.z << 16u) | (inner << 24u);
-    compact_nodes[job.y] = uint4(asuint(low), header);
-    compact_nodes[job.y + 1u] = links;
-    compact_nodes[job.y + 2u] = uint4(low0.x, low1.x, low0.y, low1.y);
-    compact_nodes[job.y + 3u] = uint4(low0.z, low1.z, high0.x, high1.x);
-    compact_nodes[job.y + 4u] = uint4(high0.y, high1.y, high0.z, high1.z);
-}
-
-void build_groups(uint3 group, uint lane, bool compact)
+[numthreads(64, 1, 1)]
+void BuildCompressedBvh(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
 {
     // Eight independent groups per wave-sized batch. Lanes beyond a partial
     // batch join both barriers but must neither read nor write another job.
@@ -367,7 +313,7 @@ void build_groups(uint3 group, uint lane, bool compact)
             else
             {
                 const uint address = compressed_job(reference).y;
-                child.minimum = compact ? asfloat(compact_nodes[address].xyz) : output_nodes[address].minimum;
+                child.minimum = output_nodes[address].minimum;
                 child.maximum = group_maxima[reference];
                 reference = address;
             }
@@ -396,7 +342,7 @@ void build_groups(uint3 group, uint lane, bool compact)
     if (slot != 0u || job_index >= job_end) return;
     if (job.w == 1u)
     {
-        write_node(job.x, child, compact);
+        output_nodes[job.x] = child;
         return;
     }
     group_maxima[job_index] = high;
@@ -406,15 +352,15 @@ void build_groups(uint3 group, uint lane, bool compact)
         root.minimum = low;
         root.maximum = high;
         root.left_or_first = job.y | 0x80000000u;
-        root.right_or_count = compact ? 80u : 8u;
-        write_node(job.x, root, compact);
+        root.right_or_count = 8u;
+        output_nodes[job.x] = root;
     }
 
     // Match spatial_slots in the CPU encoder. Only lane zero of this
     // group writes these eight slots, after the last group barrier.
     uint permutation[8] = {0, 1, 2, 3, 4, 5, 6, 7};
     uint remaining = (1u << job.w) - 1u;
-    [loop] for (uint dst = 0u; dst < (compact ? 0u : job.w); ++dst)
+    [loop] for (uint dst = 0u; dst < job.w; ++dst)
     {
         int best = 2000;
         uint winner = 0u;
@@ -443,11 +389,6 @@ void build_groups(uint3 group, uint lane, bool compact)
         high0 |= group_upper[lane + permutation[i]] << (8u * i);
         high1 |= group_upper[lane + permutation[i + 4u]] << (8u * i);
     }
-    if (compact)
-    {
-        write_compact(job, lane, low, exponent, low0, low1, high0, high1);
-        return;
-    }
     RayBvhNode a, b, links;
     a.minimum = low;
     a.left_or_first = exponent.x | (exponent.y << 8u) | (exponent.z << 16u) | (job.w << 24u);
@@ -464,16 +405,4 @@ void build_groups(uint3 group, uint lane, bool compact)
     output_nodes[job.y] = a;
     output_nodes[job.y + 1u] = b;
     output_nodes[job.y + 2u] = links;
-}
-
-[numthreads(64, 1, 1)]
-void BuildCompressedBvh(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
-{
-    build_groups(group, lane, false);
-}
-
-[numthreads(64, 1, 1)]
-void BuildCompactBvh(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
-{
-    build_groups(group, lane, true);
 }

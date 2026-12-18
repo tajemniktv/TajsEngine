@@ -112,9 +112,8 @@ struct BuildPlan {
 };
 } // namespace
 
-GpuBvhBuilder::GpuBvhBuilder(graphics::Device& device, std::filesystem::path const& shaders)
-    : device_(device), compact_shader_(shaders / "BuildCompactBvh.dxil") {
-    std::array<D3D12_ROOT_PARAMETER, 9> parameters{};
+GpuBvhBuilder::GpuBvhBuilder(graphics::Device& device, std::filesystem::path const& shaders) : device_(device) {
+    std::array<D3D12_ROOT_PARAMETER, 8> parameters{};
     for (unsigned index = 0U; index < 5U; ++index) {
         parameters[index].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
         parameters[index].Descriptor.ShaderRegister = 4U + index;
@@ -125,8 +124,6 @@ GpuBvhBuilder::GpuBvhBuilder(graphics::Device& device, std::filesystem::path con
     parameters[6].Constants.Num32BitValues = 4U;
     parameters[7].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
     parameters[7].Descriptor.ShaderRegister = 1U;
-    parameters[8].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
-    parameters[8].Descriptor.ShaderRegister = 2U;
     D3D12_ROOT_SIGNATURE_DESC description{};
     description.NumParameters = static_cast<unsigned>(parameters.size());
     description.pParameters = parameters.data();
@@ -264,19 +261,7 @@ GpuBvhResult GpuBvhBuilder::build_compressed(PackedRayGeometry const& atlas, ID3
                                  L"Compressed mesh BLAS", group, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
     auto owner = std::make_shared<CompressedSubmission>();
     owner->root = root_;
-    if (plan->compact && !plan->jobs.empty()) {
-        std::call_once(compact_ready_, [&] {
-            auto const                        shader = graphics::load_shader(compact_shader_);
-            D3D12_COMPUTE_PIPELINE_STATE_DESC pipeline{};
-            pipeline.pRootSignature = root_.Get();
-            pipeline.CS = {shader.data(), shader.size()};
-            check(device_.native().CreateComputePipelineState(&pipeline, IID_PPV_ARGS(&compact_pipeline_)),
-                  "Create compact GPU BVH builder");
-        });
-        owner->pipeline = compact_pipeline_;
-    } else {
-        owner->pipeline = compressed_pipeline_;
-    }
+    owner->pipeline = compressed_pipeline_;
     owner->triangles = &triangles;
     owner->nodes = result.nodes;
     std::vector<std::vector<CompressedPartitions::Interval>> ranges;
@@ -370,7 +355,7 @@ GpuBvhResult GpuBvhBuilder::build_compressed(PackedRayGeometry const& atlas, ID3
         list.SetPipelineState(owner->pipeline.Get());
         list.SetComputeRootShaderResourceView(1U, triangles.GetGPUVirtualAddress());
         list.SetComputeRootShaderResourceView(4U, words.GetGPUVirtualAddress());
-        list.SetComputeRootUnorderedAccessView(plan->compact ? 8U : 5U, result.nodes->GetGPUVirtualAddress());
+        list.SetComputeRootUnorderedAccessView(5U, result.nodes->GetGPUVirtualAddress());
         list.SetComputeRootUnorderedAccessView(7U, owner->scratch->GetGPUVirtualAddress());
 
         // Eight jobs per group. Children at each level publish both the exact

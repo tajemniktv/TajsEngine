@@ -36,7 +36,8 @@ def open_settings():
 
 
 def output(index):
-    return [perform("command.608"), perform(f"output.{index}")]
+    query = {2: "Final lighting", 4: "Camera depth", 5: "Surface normals", 12: "Path reference"}[index]
+    return [perform("command.608"), perform("menu.search", "set-value", query), perform(f"output.{index}")]
 
 
 def sha(path):
@@ -153,19 +154,12 @@ def main():
             "assert\tproject.render.ray_traversal.value\tlabel\tCompressed BVH8 (96 B)",
             "assert\tproject.render.ray_instance_builder.value\tlabel\tMorton order",
             "assert-missing\tproject.render.gpu_binary_bvh.inactive",
-            "assert\tproject.render.ray_traversal_order.inactive\trole\tlabel",
-            *choose("ray_traversal", "compact8"),
-            "assert-missing\tproject.render.ray_traversal_order.inactive",
-            "assert-missing\tproject.render.gpu_binary_bvh.inactive",
-            *choose("ray_traversal_order", "near_first"),
             *choose("ray_traversal", "wide4"),
             "assert\tproject.render.gpu_binary_bvh.inactive\trole\tlabel",
             *choose("ray_traversal", "binary"),
             "assert-missing\tproject.render.gpu_binary_bvh.inactive",
             assert_value("gpu_binary_bvh", "Off"),
             *choose("ray_traversal", "compressed8"),
-            "assert\tproject.render.ray_traversal_order.inactive\trole\tlabel",
-            "assert\tproject.render.ray_traversal_order.value\tlabel\tNear first",
             "assert\tproject.render.ray_instance_rebuild_percent.inactive\trole\tlabel",
             perform(setting("ray_instance_rebuild_enabled") + ".value"),
             assert_value("ray_instance_rebuild_enabled", "On"),
@@ -175,6 +169,14 @@ def main():
             assert_value("split_ray_triangles", "On"),
             "assert-missing\tproject.render.split_ray_triangles.inactive",
             "snapshot\tactive ray settings",
+            *choose("light_selection", "receiver_clusters"),
+            perform(setting("split_material_resolve") + ".value"),
+            assert_value("split_material_resolve", "On"),
+            perform(setting("secondary_hits") + ".value"),
+            perform(setting("secondary_entries") + ".value", "set-value", "8192"),
+            perform(setting("secondary_measure") + ".value"),
+            perform(setting("secondary_hits") + ".value"),
+            assert_value("secondary_hits", "Off"),
             category(4),
             perform(setting("ao_enabled") + ".value"),
             assert_value("ao_enabled", "Off"),
@@ -225,9 +227,10 @@ def main():
                 raise RuntimeError("Project Settings still exposes a layer/override row")
         saved = json.loads(fixture_io.read(project))
         expected = {"exposure_ev": 1.5, "primary_visibility": "raster",
-                    "ray_build_method": "binned_sah", "ray_traversal": "compressed8", "ray_traversal_order": "near_first", "async_software_blas": True,
+                    "ray_build_method": "binned_sah", "ray_traversal": "compressed8", "async_software_blas": True,
                     "ray_instance_builder": "morton", "ray_instance_rebuild_enabled": True, "ray_instance_rebuild_percent": 75,
-                    "gpu_binary_bvh": False,
+                    "gpu_binary_bvh": False, "light_selection": "receiver_clusters", "split_material_resolve": True,
+                    "secondary_hits": False, "secondary_entries": 8192, "secondary_measure": True,
                     "split_ray_triangles": True,
                     "ao_enabled": False, "ao_method": "ray_traced", "lighting_transport": "composable",
                     "path_sample_limit": 3, "path_max_bounces": 1, "path_samples_per_frame": 2,
@@ -275,11 +278,14 @@ def main():
             "assert\tproject.render.ray_build_method.value\tlabel\tBinned SAH",
             "assert\tproject.render.ray_traversal.value\tlabel\tCompressed BVH8 (96 B)",
             "assert\tproject.render.ray_instance_builder.value\tlabel\tMorton order",
-            "assert\tproject.render.ray_traversal_order.value\tlabel\tNear first",
             assert_value("ray_instance_rebuild_enabled", "On"),
             assert_value("ray_instance_rebuild_percent", "75"),
             assert_value("split_ray_triangles", "On"),
             assert_value("gpu_binary_bvh", "Off"),
+            assert_value("split_material_resolve", "On"),
+            assert_value("secondary_hits", "Off"),
+            assert_value("secondary_entries", "8192"),
+            assert_value("secondary_measure", "On"),
             # Composable lighting has no active ray provider on reopen. Its
             # shared inactive heading applies to all of the following controls.
             "assert\tproject.render.ray_build_method.inactive\trole\tlabel",

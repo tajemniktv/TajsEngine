@@ -4,8 +4,8 @@ import emitters.lights;
 import diagnostics.ray_counters;
 import transport.sample_sequence;
 
-#ifndef TAJS_LIGHT_TRIAL
-#define TAJS_LIGHT_TRIAL 0
+#ifndef TAJS_ALL_HIT_LIGHTS
+#define TAJS_ALL_HIT_LIGHTS 0
 #endif
 
 // All receivers consume the same unoccluded incident sample. The receiver
@@ -73,11 +73,11 @@ public bool next_direct_light(inout DirectLightSampler samples, out AnalyticLigh
     return false;
 }
 
-#if TAJS_LIGHT_TRIAL
+#if TAJS_ALL_HIT_LIGHTS
 // Count the conservative set first. Every excluded row has exactly zero
 // incident light here. Rank samples include duplicates and preserve the
 // exact mass of the 24-bit mapping, even for non-power-of-two populations.
-void trial_light_rows(LightIterator iterator, bool spatial, uint seed, out uint population,
+void sample_light_rows(LightIterator iterator, bool spatial, uint seed, out uint population,
         out uint ranks[8], out uint rows[8])
 {
     const bool bounded = spatial && !iterator.linear;
@@ -133,11 +133,11 @@ float select_direct_light(LightIterator iterator, float3 normal, uint seed, bool
     float total = 0.0;
     float selected = 0.0;
     winner = invalid_light_index;
-#if TAJS_LIGHT_TRIAL
+#if TAJS_ALL_HIT_LIGHTS
     uint population;
     uint ranks[8];
     uint rows[8];
-    trial_light_rows(iterator, spatial, seed, population, ranks, rows);
+    sample_light_rows(iterator, spatial, seed, population, ranks, rows);
     if (population == 0u)
     {
         return 0.0;
@@ -152,7 +152,7 @@ float select_direct_light(LightIterator iterator, float3 normal, uint seed, bool
     }
     [loop] for (uint i = 0u; i < 8u; ++i)
     {
-#if TAJS_LIGHT_TRIAL
+#if TAJS_ALL_HIT_LIGHTS
         const uint row = rows[i];
         const uint rank = ranks[i];
 #else

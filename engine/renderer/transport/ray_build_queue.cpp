@@ -26,8 +26,7 @@ RayAtlasReason replace_mesh(RayAtlasInput const& input, PreparedRayAtlas& result
     auto const& previous = *input.previous;
     if (previous.meshes().size() != input.meshes.size())
         return RayAtlasReason::Membership;
-    bool const compressed =
-        input.traversal == scene::RayTraversalMethod::Compressed8 || input.traversal == scene::RayTraversalMethod::Compact8;
+    bool const                                  compressed = input.traversal == scene::RayTraversalMethod::Compressed8;
     std::vector<PackedRayGeometry::Replacement> replacements;
     std::size_t                                 changed_triangles = 0;
     bool                                        animated = false;
@@ -79,21 +78,15 @@ PreparedRayAtlas RayAtlasInput::pack() const {
         atlas = std::make_shared<PackedRayGeometry const>(meshes);
     auto&      alternate = result.alternate;
     auto       nodes = atlas->nodes();
-    bool const compact = traversal == scene::RayTraversalMethod::Compact8;
     bool const gpu = partitioned && gpu_bvh_supported(*atlas);
-    if (compact || (gpu && traversal == scene::RayTraversalMethod::Compressed8)) {
-        bool const refit = previous_compressed && previous_compressed->compact == compact && previous &&
-                           gpu_bvh_can_refit(*previous, *atlas) && previous_compressed->accepts_bounds(*atlas);
-        result.compressed =
-            !result.changed.empty() || refit ? previous_compressed : std::make_shared<CompressedPartitions const>(*atlas, compact);
-        if (!gpu) {
-            alternate = result.compressed->encode_compact(*atlas);
-            nodes = alternate.nodes;
-        }
+    if (gpu && traversal == scene::RayTraversalMethod::Compressed8) {
+        bool const refit =
+            previous_compressed && previous && gpu_bvh_can_refit(*previous, *atlas) && previous_compressed->accepts_bounds(*atlas);
+        result.compressed = !result.changed.empty() || refit ? previous_compressed : std::make_shared<CompressedPartitions const>(*atlas);
     } else if (traversal != scene::RayTraversalMethod::Binary) {
         alternate = gpu_ray_nodes(*atlas, traversal);
         nodes = alternate.nodes;
-    } else if (partitioned && gpu_bvh_supported(*atlas)) {
+    } else if (gpu) {
         result.partitions = ray_partitions(*atlas, result.changed.empty() ? std::nullopt : std::optional{result.changed.front()});
     }
     // Determine actual layouts once per uploaded generation. Single-leaf
@@ -112,9 +105,8 @@ PreparedRayAtlas RayAtlasInput::pack() const {
         }
     }
 
-    // Stage only edited mesh intervals. Compact permutations use global
-    // triangle indices, but cannot move a record outside its owning mesh.
-    if (separate || compact || !result.changed.empty()) {
+    // Stage only edited mesh intervals for a patch.
+    if (separate || !result.changed.empty()) {
         auto const stride = separate ? ray_vertex_stride : sizeof(RayGeometryTriangle);
         auto       count = result.changed.empty() ? atlas->triangles().size() : std::size_t{0};
         for (auto slot : result.changed)
@@ -126,10 +118,7 @@ PreparedRayAtlas RayAtlasInput::pack() const {
         std::size_t dest = 0;
         auto        append = [&](std::size_t first, std::size_t length) {
             for (auto index = first; index < first + length; ++index, ++dest) {
-                auto const source = compact ? result.compressed->triangle_order[index] : index;
-                if (source < first || source >= first + length)
-                    throw std::logic_error("Compact triangle escaped its owning mesh.");
-                auto const* record = triangles.data() + source * sizeof(RayGeometryTriangle);
+                auto const* record = triangles.data() + index * sizeof(RayGeometryTriangle);
                 std::memcpy(result.positions.data() + dest * stride, record, stride);
                 if (separate)
                     std::memcpy(result.attributes.data() + dest * ray_attribute_stride, record + ray_vertex_stride, ray_attribute_stride);

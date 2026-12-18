@@ -167,7 +167,6 @@ void choose_providers(FramePlan& plan, FrameNeeds const& needs, FrameAvailabilit
     // The atlas layout is fixed before a frame is planned.
     plan.effective.ray_geometry_mode = availability.ray_geometry_mode;
     plan.effective.ray_build = availability.ray_build;
-    plan.effective.ray_build.order = availability.ray_build.effective_order();
     plan.effective.ray_build.gpu_binary &= scene::supports_gpu_build(availability.ray_build.traversal);
     auto const constraint = reconstruction_constraint(plan.requested, availability.perspective_camera);
     plan.effective.temporal_antialiasing =
@@ -448,10 +447,10 @@ void schedule_lighting(FramePlan& plan, FrameAvailability const& availability, P
     }
 
     auto receivers = geometry | Product::CameraDepth;
-    if (plan.analytic_lighting_enabled() && plan.requested.light_trial == AnalyticLightTrial::ReceiverClusters &&
+    if (plan.analytic_lighting_enabled() && plan.requested.light_selection == AnalyticLightSelection::ReceiverClusters &&
         plan.effective.visibility_buffer() && availability.receiver_lists_supported && !availability.has_nontriangles &&
         !availability.has_view_layers && plan.requested.output == Output::Lighting) {
-        plan.effective.light_trial = AnalyticLightTrial::ReceiverClusters;
+        plan.effective.light_selection = AnalyticLightSelection::ReceiverClusters;
         schedule(plan, Stage::ReceiverLights, Product::CameraDepth | Product::GeometricNormals | Product::RasterScene,
                  Product::ReceiverLights);
         receivers = receivers | Product::ReceiverLights;
@@ -489,9 +488,9 @@ void schedule_lighting(FramePlan& plan, FrameAvailability const& availability, P
     plan.compact_material = plan.effective.indirect_debug < IndirectDebug::DirectDiffuse && !availability.needs_extended_material &&
                             plan.effective.visibility_buffer() && !availability.has_nontriangles &&
                             plan.requested.output == Output::Lighting && !plan.requested.shadow_receiver && !plan.inline_local_shadows() &&
-                            frame_layout::receiver_outputs(plan.effective) == 0U && !plan.requested.secondary.active();
-    if (plan.compact_material && plan.requested.split_material_trial && availability.split_material_supported) {
-        plan.effective.split_material_trial = true;
+                            frame_layout::receiver_outputs(plan.effective) == 0U && !plan.effective.secondary.active();
+    if (plan.compact_material && plan.requested.split_material_resolve && availability.split_material_supported) {
+        plan.effective.split_material_resolve = true;
         schedule(plan, Stage::MaterialResolve, Product::RasterScene | Product::PrimitiveVisibility | Product::CameraDepth,
                  Product::EvaluatedMaterial);
         inputs = static_cast<Product>(static_cast<std::uint64_t>(inputs) & ~static_cast<std::uint64_t>(Product::PrimitiveVisibility));
@@ -504,6 +503,12 @@ void schedule_lighting(FramePlan& plan, FrameAvailability const& availability, P
 }
 
 void project_sampling(FrameOptions& frame, scene::RenderSettings const& settings, bool reference) {
+    frame.light_selection = reference ? AnalyticLightSelection::None : settings.light_selection;
+    frame.split_material_resolve = !reference && settings.split_material_resolve;
+    frame.reproject_light_proposals = !reference && settings.reproject_light_proposals;
+    frame.secondary = !reference && settings.secondary_hits
+                          ? SecondaryHitOptions{settings.secondary_entries, settings.secondary_measure, settings.secondary_reduce_normals}
+                          : SecondaryHitOptions{};
     frame.reference_samples = reference ? settings.reference_sample_limit : settings.path_sample_limit;
     frame.reference_bounces = reference ? settings.reference_max_bounces : settings.path_max_bounces;
     frame.reference_samples_per_frame =
@@ -544,7 +549,7 @@ FrameOptions frame_options(scene::RenderSettings const& settings) {
                        .depth_prediction = settings.gpu_occlusion_culling && settings.gpu_frustum_culling &&
                                                    settings.primary_visibility == scene::PrimaryVisibility::Raster &&
                                                    settings.lighting_transport == scene::LightingTransport::Composable
-                                               ? DepthPrediction::Enabled
+                                               ? settings.depth_prediction
                                                : DepthPrediction::Off,
                        .gpu_shadow_culling = settings.gpu_shadow_culling,
                        .wave_culling = settings.wave_culling,
@@ -779,21 +784,22 @@ FramePlan plan_passes(FrameOptions requested, FrameAvailability const& published
                                                    (requested.participating_media && plan.complex_path_transport));
     plan.effective.mesh_light_sampling = plan.integrates_paths() && requested.mesh_light_sampling &&
                                          plan.effective.reference_bounces >= 2U && (primary_reflection || later_receiver);
-    plan.effective.light_trial = AnalyticLightTrial::None;
-    plan.effective.split_material_trial = false;
+    plan.effective.light_selection = AnalyticLightSelection::None;
+    plan.effective.split_material_resolve = false;
     plan.effective.secondary = {};
     bool const all_hits = plan.integrates_paths() && requested.output == Output::Lighting && !plan.complex_path_transport &&
                           !plan.thin_path_transport && !availability.has_nontriangles;
     if (plan.effective.direct_light_sampling == scene::DirectLightSampling::SpatialReservoir) {
         if (all_hits) {
-            plan.effective.light_trial = AnalyticLightTrial::WorldAllHits;
+            plan.effective.light_selection = AnalyticLightSelection::WorldAllHits;
         } else {
             plan.effective.direct_light_sampling = scene::DirectLightSampling::Exhaustive;
             plan.direct_sampling_fallback = FrameFallback::SpatialLightsUnsupported;
         }
     } else if (all_hits && requested.direct_light_sampling == scene::DirectLightSampling::Exhaustive &&
-               (requested.light_trial == AnalyticLightTrial::UniformAllHits || requested.light_trial == AnalyticLightTrial::WorldAllHits)) {
-        plan.effective.light_trial = requested.light_trial;
+               (requested.light_selection == AnalyticLightSelection::UniformAllHits ||
+                requested.light_selection == AnalyticLightSelection::WorldAllHits)) {
+        plan.effective.light_selection = requested.light_selection;
     }
     plan.published = Product::RasterScene;
     bool const ray_ready = availability.ray_scene != RaySceneStatus::Unavailable;
@@ -969,8 +975,17 @@ FramePlan plan_passes(FrameOptions requested, FrameAvailability const& published
     auto const lighting_geometry = plan.effective.software_primary()
                                        ? shared_interaction | Product::RayScene
                                        : Product::PrimitiveVisibility | (availability.has_nontriangles ? geometry : Product::RasterScene);
+    bool const reflections = needs.reflections && plan.effective.has_reflections();
+    if (!integrating && availability.secondary_supported && !availability.ray_counters && !requested.shadow_receiver &&
+        requested.secondary.active() && (plan.uses_probes || (reflections && scene::traces_specular(plan.effective.specular_indirect)))) {
+        auto& study = plan.effective.secondary;
+        study = requested.secondary;
+        study.reduce_normals &= plan.uses_probes;
+        // Never mix approximate and exact lighting entries in one table.
+        study.entries = study.reduce_normals ? 0U : std::bit_floor(std::min(65536U, study.entries));
+    }
     schedule_lighting(plan, availability, lighting_geometry, needs.lighting, local_maps);
-    if (needs.reflections && plan.effective.has_reflections()) {
+    if (reflections) {
         auto inputs = Product::CameraDepth | Product::SurfaceNormals | Product::GeometricNormals;
         if (plan.effective.specular_indirect != scene::SpecularIndirect::RayTraced) {
             inputs = inputs | (plan.effective.separate_reflection_source() ? Product::ReflectionSource : Product::Lighting);
@@ -979,15 +994,6 @@ FramePlan plan_passes(FrameOptions requested, FrameAvailability const& published
             inputs = inputs | Product::RayScene;
         }
         schedule(plan, Stage::Reflections, inputs, Product::Reflections);
-    }
-    if (!integrating && availability.secondary_supported && !availability.ray_counters && !requested.shadow_receiver &&
-        requested.secondary.active() &&
-        (plan.uses_probes || (plan.pass(Stage::Reflections).required && scene::traces_specular(plan.effective.specular_indirect)))) {
-        auto& study = plan.effective.secondary;
-        study = requested.secondary;
-        study.reduce_normals &= plan.uses_probes;
-        // Never mix approximate and exact lighting entries in one table.
-        study.entries = study.reduce_normals ? 0U : std::bit_floor(std::min(65536U, study.entries));
     }
     if (plan.output_product == Product::MaterialPreview) {
         schedule(plan, Stage::Materials, lighting_geometry | Product::CameraDepth, Product::MaterialPreview);
@@ -1139,8 +1145,7 @@ FramePlan make_frame_plan(FrameOptions request, FrameAvailability const& availab
     bool const complete = availability.ray_scene != RaySceneStatus::Unavailable && availability.probe_grid_valid &&
                           availability.probe_atlas_supported && availability.screen_diffuse_supported &&
                           availability.specular_response_supported;
-    bool const changed_layout = request.ray_build.traversal != plan.effective.ray_build.traversal ||
-                                request.ray_build.effective_order() != plan.effective.ray_build.order;
+    bool const changed_layout = request.ray_build.traversal != plan.effective.ray_build.traversal;
     bool const report_layout = changed_layout || (request.ray_build.gpu_binary && !plan.effective.ray_build.gpu_binary);
     bool const needs_publication = plan.effective.gpu_geometry || report_layout || plan.effective.ray_build.asynchronous ||
                                    (availability.interactive_materials && request.material_mip_upload_kib);
@@ -1188,9 +1193,9 @@ FrameProduct FramePlan::checked_writes() const {
         if (transport.support(transport_terms(effective)) != TransportSupport::Supported || integrates_paths() != integration.required ||
             integrates_paths() != effective.path_transport || (transport.surface && !pass(Stage::Lighting).required))
             throw std::logic_error("Transport requires one supported owner per enabled contribution.");
-        if ((compact_material && availability.needs_extended_material) || (effective.split_material_trial && !compact_material) ||
-            effective.split_material_trial != pass(Stage::MaterialResolve).required ||
-            effective.split_material_trial != includes(pass(Stage::Lighting).reads, Product::EvaluatedMaterial))
+        if ((compact_material && availability.needs_extended_material) || (effective.split_material_resolve && !compact_material) ||
+            effective.split_material_resolve != pass(Stage::MaterialResolve).required ||
+            effective.split_material_resolve != includes(pass(Stage::Lighting).reads, Product::EvaluatedMaterial))
             throw std::logic_error("A split material resolve requires a matching lighting consumer.");
         if (integrates_paths()) {
             if (path_uses_surface() != includes(integration.reads, Product::SurfaceMaterial))
@@ -1204,11 +1209,11 @@ FrameProduct FramePlan::checked_writes() const {
         if (requested.output == Output::PathReference &&
             (!integrates_paths() || output_product != Product::ReferenceRadiance || effective.contribution_mask() ||
              effective.direct_light_sampling != scene::DirectLightSampling::Exhaustive ||
-             effective.light_trial != AnalyticLightTrial::None || effective.secondary.active() || effective.reproject_light_proposals ||
-             effective.path_phase_target_ms != 0 || effective.fsr_quality || effective.frame_generation || effective.reference_denoise ||
-             effective.temporal_antialiasing || effective.eye_adaptation || effective.indirect_debug != IndirectDebug::None ||
-             effective.shadow_receiver || pass(Stage::Denoise).required || pass(Stage::Reconstruction).required ||
-             pass(Stage::Upscaling).required))
+             effective.light_selection != AnalyticLightSelection::None || effective.secondary.active() ||
+             effective.reproject_light_proposals || effective.path_phase_target_ms != 0 || effective.fsr_quality ||
+             effective.frame_generation || effective.reference_denoise || effective.temporal_antialiasing || effective.eye_adaptation ||
+             effective.indirect_debug != IndirectDebug::None || effective.shadow_receiver || pass(Stage::Denoise).required ||
+             pass(Stage::Reconstruction).required || pass(Stage::Upscaling).required))
             throw std::logic_error("Path Reference requires complete, native, unfiltered progressive radiance.");
     }
     // The target allocator needs this union anyway. Check the final recording
@@ -1428,15 +1433,15 @@ std::vector<FrameFallback> FramePlan::fallback_reasons() const {
             (executes(Stage::Culling) || executes(Stage::OcclusionCulling) || executes(Stage::ShadowCulling)))
             add(WaveCullingUnavailable);
     }
-    if (requested.light_trial != AnalyticLightTrial::None && requested.light_trial != effective.light_trial)
-        add(LightTrialUnavailable);
-    if (requested.split_material_trial && !effective.split_material_trial)
+    if (requested.light_selection != AnalyticLightSelection::None && requested.light_selection != effective.light_selection)
+        add(LightSelectionUnavailable);
+    if (requested.split_material_resolve && !effective.split_material_resolve)
         add(availability.needs_extended_material    ? SplitMaterialLayoutUnavailable
-            : availability.split_material_supported ? SplitMaterialTrialUnavailable
+            : availability.split_material_supported ? SplitMaterialUnavailable
                                                     : SplitMaterialStorageUnavailable);
     if ((requested.secondary.entries && !effective.secondary.entries) || (requested.secondary.measure && !effective.secondary.measure) ||
         (requested.secondary.reduce_normals && !effective.secondary.reduce_normals))
-        add(SecondaryTrialUnavailable);
+        add(SecondaryHitsUnavailable);
     if (requested.reproject_light_proposals && !effective.reproject_light_proposals)
         add(ProposalReuseUnavailable);
     return reasons;
@@ -1520,15 +1525,15 @@ std::wstring_view fallback_label(FrameFallback const fallback_reason) {
             return L"Depth prediction requires a visibility buffer with both camera culling passes and composable lighting.";
         case FrameFallback::DepthHistoryUnavailable:
             return L"Depth prediction needs compatible previous visibility depth.";
-        case FrameFallback::LightTrialUnavailable:
+        case FrameFallback::LightSelectionUnavailable:
             return L"The direct-light comparison is incompatible with this view or scene.";
-        case FrameFallback::SplitMaterialTrialUnavailable:
-            return L"Split material resolve requires triangle visibility-buffer lighting without extra receiver outputs, inline local shadows or diagnostic trials.";
+        case FrameFallback::SplitMaterialUnavailable:
+            return L"Split material resolve requires triangle visibility-buffer lighting without extra receiver outputs, inline local shadows or secondary hit processing.";
         case FrameFallback::SplitMaterialLayoutUnavailable:
             return L"Material properties exceed the split layout. Lighting uses the full fused evaluator.";
         case FrameFallback::SplitMaterialStorageUnavailable:
             return L"Split material storage is unavailable. Lighting evaluates the material directly.";
-        case FrameFallback::SecondaryTrialUnavailable:
+        case FrameFallback::SecondaryHitsUnavailable:
             return L"The secondary-lighting comparison cannot run as requested with the active providers and diagnostics.";
         case FrameFallback::ProposalReuseUnavailable:
             return L"Proposal reprojection needs reservoir reuse and opaque raster-assisted paths.";
@@ -1541,7 +1546,7 @@ std::wstring_view fallback_label(FrameFallback const fallback_reason) {
         case FrameFallback::PublishedRayLayout:
             return L"Using the layout and traversal order of the published ray scene";
         case FrameFallback::UnsupportedGpuLayout:
-            return L"GPU node builds require Binary, Compressed BVH8 or Compact BVH8";
+            return L"GPU node builds require Binary or Compressed BVH8";
         case FrameFallback::CpuNodeBuild:
             return L"The published ray scene uses CPU-built nodes";
         case FrameFallback::InvalidProbeGrid:

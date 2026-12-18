@@ -582,9 +582,7 @@ TEST(RendererCaptureReportGpu, FallbackAndSerializedReport) {
     EXPECT_EQ(uploads.at("ray_gpu_fallback_meshes"), 0U);
     EXPECT_EQ(captured.at("split_ray_triangles").at("effective"), false);
     EXPECT_EQ(captured.at("ray_traversal").at("effective"), "binary");
-    EXPECT_EQ(captured.at("ray_traversal_order").at("requested"), "octant");
-    EXPECT_TRUE(captured.at("ray_traversal_order").at("effective").is_null());
-    EXPECT_TRUE(captured.at("effective_settings").at("ray_traversal_order").is_null());
+    EXPECT_FALSE(captured.contains("ray_traversal_order"));
     EXPECT_EQ(captured.at("async_software_blas").at("requested"), false);
     EXPECT_EQ(captured.at("async_software_blas").at("effective"), false);
     auto const& visibility = captured.at("providers").at("visibility");

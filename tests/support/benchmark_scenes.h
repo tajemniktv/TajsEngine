@@ -207,7 +207,7 @@ inline void direct_fixture(Fixture& fixture) {
     } else if (name.ends_with("-software")) {
         frame.primary_visibility = scene::PrimaryVisibility::SoftwareRay;
     } else if (clustered) {
-        frame.light_trial = renderer::AnalyticLightTrial::ReceiverClusters;
+        frame.light_selection = renderer::AnalyticLightSelection::ReceiverClusters;
     }
     bool const local = many || name.starts_with("point") || name == "spot";
     if (local) {
@@ -403,7 +403,7 @@ inline Fixture make_fixture(std::string_view name, unsigned instances = 0) {
         DirectX::XMStoreFloat3(&sun, DirectX::XMVector3Normalize(DirectX::XMLoadFloat3(&sun)));
         if (name == "direct-1080" || name == "direct-split") {
             frame.technique = renderer::Technique::Hard;
-            frame.split_material_trial = name == "direct-split";
+            frame.split_material_resolve = name == "direct-split";
             world.sections.front().material.base_color_texture.image = detail::checker(16);
         }
         if (name == "streaming") {

@@ -457,7 +457,7 @@ def qualify_direct(root, cases):
         case = cases[name]
         split = name == "direct-split"
         expected = dict(primary_visibility="raster",
-                        material_resolve="split_trial" if split else "fused",
+                        material_resolve="split" if split else "fused",
                         lighting_transport="composable", direct_diffuse=True, direct_specular=True,
                         surface_emission=True, shadows_enabled=True, shadow_method="hard",
                         frame_generation=False, reconstruction_enabled=False, ao_enabled=False,

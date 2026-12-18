@@ -139,7 +139,7 @@ FrameOptions options(Mode mode) {
     frame.fsr_quality = mode == Mode::Fsr || mode == Mode::SparseFsr ? 2U : 0U;
     frame.gpu_occlusion_culling = !cheap;
     frame.depth_prediction = mode == Mode::Prediction ? DepthPrediction::Enabled : DepthPrediction::Off;
-    frame.light_trial = mode == Mode::Lists ? AnalyticLightTrial::ReceiverClusters : AnalyticLightTrial::None;
+    frame.light_selection = mode == Mode::Lists ? AnalyticLightSelection::ReceiverClusters : AnalyticLightSelection::None;
     frame.mesh_cluster_culling = true;
     frame.mesh_page_budget_kib = low ? 16U : 2048U;
     frame.static_mesh_lod_error_pixels = .002F;
@@ -301,7 +301,7 @@ void check(CompletedRenderFrame const& frame, FrameOptions const& options, Mode 
                 actual.gpu_occlusion_culling == (options.gpu_occlusion_culling && plan.consumes_occlusion_results()) &&
                 actual.mesh_cluster_culling && actual.mesh_page_budget_kib == options.mesh_page_budget_kib &&
                 actual.shadow_update_budget == (maps_shadows(actual.technique) ? options.shadow_update_budget : 0U) &&
-                actual.light_trial == options.light_trial && plan.executes(Stage::ReceiverLights) == (mode == Mode::Lists) &&
+                actual.light_selection == options.light_selection && plan.executes(Stage::ReceiverLights) == (mode == Mode::Lists) &&
                 plan.executes(Stage::Reflections) == actual.has_reflections() &&
                 includes(plan.pass(Stage::Lighting).writes, FrameProduct::SpecularResponse) == actual.has_reflections() &&
                 includes(plan.pass(Stage::Composition).reads, FrameProduct::SpecularResponse) == actual.has_reflections(),
@@ -777,7 +777,7 @@ TEST(RendererLightingFrameHardware, FusionComparison) {
                 SCOPED_TRACE(methods[mode]);
                 auto world = source.world;
                 auto frame = source.frame;
-                frame.split_material_trial = mode == 1;
+                frame.split_material_resolve = mode == 1;
                 Renderer view(device, test::shader_assets());
                 view.resize(w, h);
                 std::vector<double>                            total;
@@ -799,7 +799,7 @@ TEST(RendererLightingFrameHardware, FusionComparison) {
                     ASSERT_TRUE(plan.available() && plan.primary.effective == Provider::HardwareRaster);
                     ASSERT_TRUE(plan.effective.visibility_buffer());
                     ASSERT_TRUE(plan.compact_material);
-                    ASSERT_EQ(plan.executes(Stage::MaterialResolve), frame.split_material_trial);
+                    ASSERT_EQ(plan.executes(Stage::MaterialResolve), frame.split_material_resolve);
                     ASSERT_EQ(plan.effective.temporal_antialiasing, moving);
                     ASSERT_EQ(result->render_width, w);
                     ASSERT_EQ(result->render_height, h);

@@ -251,7 +251,7 @@ With `$exe` set to the Development executable above, isolate the failing layer.
   `& $exe --test '--gtest_filter=RendererVisibilityPipelineGpu.MaterialResolveComparison'`.
   It times fused and split resolves with the
   same 720p Cornell fixture. Include both material and lighting draws in
-  the split cost. The trial accepts common opaque triangle materials with
+  the split cost. The split resolve accepts common opaque triangle materials with
   one lighting target and no inline local rays, receiver diagnostics or
   secondary experiment. Check the effective plan for fallback.
 
@@ -388,6 +388,7 @@ values so saving a disabled method no longer destroys its selection.
 | --- | --- |
 | `shadow_method`, `diffuse_indirect` or `specular_indirect` set to `off` | Set `shadows_enabled`, `diffuse_indirect_enabled` or `specular_indirect_enabled` to false. |
 | `reconstruction_method` set to `none` | Set `reconstruction_enabled` to false. Keep `taa` or `fsr`. |
+| Compact BVH8 and `ray_traversal_order` | Select Compressed BVH8 for explicit links and direction-based traversal. The compact path specialization failed reference parity. |
 | Shadow `near_rays_far_maps` and `shadow_ray_distance_m` | Select a map method or ray tracing. The transition depth and adaptive reflection allocation experiment were removed to isolate estimator costs. |
 | Diffuse `coordinated` or `screen_then_probes` | Select `probes` for world coverage or `screen_space` for visible surfaces. |
 | Specular `hybrid` or `screen_then_rays` | Select `ray_traced` for world hits or `screen_space` for visible surfaces. Each method owns its lobe independently. |
@@ -770,11 +771,8 @@ directory including the native samples and scene-linear PFMs.
 ### Compare compressed layouts
 
 In **Project Settings → Rendering → Advanced**, set **Mesh BVH partitioning**
-and **Mesh BVH layout** independently. Choose **Compact BVH8 (80 B)** for
-TajsBVH compact links and reordered triangles. **Compressed BVH8 (96 B)**
-uses explicit links. The stored layout key is `ray_traversal`. Only Compact
-BVH8 uses the `ray_traversal_order` choice (`octant` or `near_first`).
-Other layouts retain that preference and report the control as inactive.
+and **Mesh BVH layout** independently. The stored layout key is
+`ray_traversal`. Compressed BVH8 uses 96-byte groups with explicit links.
 
 With **Build BVH nodes on GPU** enabled, the CPU still builds its query
 tree and provides BVH8 topology. The GPU produces nodes for eligible meshes.
@@ -783,13 +781,12 @@ Turn it off to compare CPU packing with the same GPU walk. Check the
 fallback counts. The instance hierarchy uses a separate builder.
 
 The optional Godot Ball control needs a local TajsGodot source tree with the
-pinned mesh, packer and TinyBVH headers. Only the offline generator uses
-those headers. In an x64 Visual Studio developer shell, set `$godot` to that
+pinned source mesh and packer. Set `$godot` to that
 tree and run the following commands.
 
 ```powershell
 python tests/fixtures/ray_layout/prepare.py $godot .codex/temp/ray-layout
-$env:TAJS_CWBVH_FIXTURE = (Resolve-Path .codex/temp/ray-layout/ball.cwbvh).Path
+$env:TAJS_CWBVH_FIXTURE = (Resolve-Path .codex/temp/ray-layout/ball.raw).Path
 python tools/tajs.py test --batch --type native --environment hardware --filter '^RendererRayLayoutHardware\.'
 ```
 
@@ -803,15 +800,10 @@ membership. Native96 restores binary slot order for the historical
 nearest-child control. Direction uses the engine's spatial slots. Fixed
 order drops the nearest-child search. XOR reverses
 axis bits according to ray direction. Batch visits intersected leaves before descending
-into inner nodes. Both combines direction and batching. Compare native80
-against native96 with both enabled to include compact link decoding.
-The compact arm reorders sibling groups and triangle spans and reports
-its conversion cost separately.
+into inner nodes. Both combines direction and batching.
 
-Compare the Tiny80 scheduling variants against Tiny80 octant. Tile maps
-groups to 8×8 neighborhoods of the replay stream. Bin sorts blocks of 256
-directions into octants in shared memory. Persistent uses a global counter.
-Refill claims new rays for individual completed lanes after a node visit.
+Tile maps groups to 8×8 neighborhoods of the replay stream. Bin sorts
+blocks of 256 directions into octants in shared memory.
 Steal starts each group on its own queue and probes the other queues in
 turn. These are compute replays. Pixel shaders have hardware scheduling.
 

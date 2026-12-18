@@ -1,5 +1,5 @@
 import frame.frame_data;
-#ifdef TAJS_SECONDARY_TRIAL
+#ifdef TAJS_SECONDARY_HITS
 import indirect.secondary_hit;
 #endif
 import frame.atmosphere_view;
@@ -46,7 +46,7 @@ float4 RayTracedReflections(float4 position : SV_Position) : SV_Target0
         return float4(0.0);
     }
     ray_counter_add(19u);
-#ifdef TAJS_SECONDARY_TRIAL
+#ifdef TAJS_SECONDARY_HITS
     secondary_query(true);
 #endif
     const float hemisphere = dot(direction, geometric);
@@ -55,7 +55,7 @@ float4 RayTracedReflections(float4 position : SV_Position) : SV_Target0
     RayHit hit;
     if (!ray_nearest(origin, direction, bias, reflection_distance, hit))
     {
-#ifdef TAJS_SECONDARY_TRIAL
+#ifdef TAJS_SECONDARY_HITS
         secondary_miss(true);
 #endif
         // The base lighting already resolves the environment on a miss.
