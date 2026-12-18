@@ -1679,6 +1679,7 @@ TEST(RendererVisibilityPipelineGpu, OneMoverAmongHundredThousand) {
         ASSERT_TRUE(view.mesh_lods().pose_reused);
         EXPECT_EQ(stats.culling_patch_bytes, (2U + 2U * (IndirectDrawLayout::instance_block_rows / 64U)) * sizeof(CullingBounds));
         EXPECT_EQ(stats.instance_bytes, sizeof(InstanceData));
+        EXPECT_EQ(stats.transport_rows, 1U);
         EXPECT_EQ(stats.mesh_uploads, 0U);
         EXPECT_EQ(allocations(), initial);
         view.draw(world.camera, frame);
@@ -1689,6 +1690,34 @@ TEST(RendererVisibilityPipelineGpu, OneMoverAmongHundredThousand) {
         ASSERT_EQ(decisions.rows.size(), count);
         EXPECT_EQ(decisions.rows[mover].submitted, x == 0.F);
         EXPECT_EQ(decisions.counts().final_visible, count - unsigned(x != 0.F));
+    }
+    device.wait_idle();
+}
+
+TEST(RendererVisibilityPipelineGpu, IncrementalTransportClassification) {
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    Renderer         view(device, test::shader_assets());
+    view.resize(128, 128);
+    auto world = scene::geometry_fixture("geo-grid", 64);
+    world.animation_layout = std::make_shared<scene::AnimationLayout const>(scene::AnimationLayout{{0, 1}});
+    auto frame = geometry_fixture_options(Output::Roughness);
+    frame.gpu_geometry = frame.mesh_cluster_culling = frame.gpu_frustum_culling = true;
+    frame.mesh_page_budget_kib = 32768;
+    bool initial = true;
+    for (unsigned mask : {0U, 1U, 3U, 1U, 0U, 2U, 0U}) {
+        SCOPED_TRACE(mask);
+        world.sections[0].material.diffuse_transmission = (mask & 1) ? .5F : 0.F;
+        world.sections[1].material.medium_interface = (mask & 2) != 0;
+        auto stats = view.set_interactive_world(world, frame);
+        EXPECT_EQ(stats.transport_rows, initial ? 64U : 2U);
+        initial = false;
+        view.draw(world.camera, frame);
+        auto const& a = view.frame_plan().availability;
+        EXPECT_EQ(a.has_back_transmission, bool(mask & 1));
+        EXPECT_EQ(a.has_medium_interfaces, bool(mask & 2));
+        EXPECT_EQ(a.has_complex_path_transport, bool(mask & 2));
+        EXPECT_EQ(a.has_thin_path_transport, mask == 1);
     }
     device.wait_idle();
 }

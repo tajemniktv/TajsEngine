@@ -87,8 +87,8 @@ public:
     [[nodiscard]] std::uint64_t visibility_bytes(bool layers) const;
     [[nodiscard]] bool visibility_fits_budget(bool layers) const;
     void prepare_visibility(ID3D12GraphicsCommandList& list, VisibilityUpload& upload, bool layers);
-    [[nodiscard]] bool has_density_fields() const { return has_density_fields_; }
-    [[nodiscard]] bool has_absorption_spectra() const { return has_absorption_spectra_; }
+    [[nodiscard]] bool has_density_fields() const { return transport_.density != 0; }
+    [[nodiscard]] bool has_absorption_spectra() const { return transport_.spectra != 0; }
     [[nodiscard]] unsigned prepare_path_data(ID3D12GraphicsCommandList& list, bool sample_emitters, PathMediaTables media);
     PipelinePreparation poll_culling_pipeline(FramePlan const& plan, bool wait) { return culling_.poll_pipeline(resources_, plan, wait); }
     void retry_culling_pipeline() { culling_.retry_pipeline(); }
@@ -146,13 +146,13 @@ public:
     [[nodiscard]] bool has_nontriangles() const { return nontriangles_.any(); }
     [[nodiscard]] NonTriangleTopologies nontriangle_topologies() const { return nontriangles_; }
     [[nodiscard]] bool has_ray_geometry() const { return rays_.has_geometry(); }
-    [[nodiscard]] bool has_back_transmission() const { return back_transmission_; }
-    [[nodiscard]] bool has_medium_interfaces() const { return medium_interfaces_; }
+    [[nodiscard]] bool has_back_transmission() const { return transport_.back != 0; }
+    [[nodiscard]] bool has_medium_interfaces() const { return transport_.interfaces != 0; }
     [[nodiscard]] bool has_explicit_optical_interfaces() const { return explicit_optical_interfaces_; }
     [[nodiscard]] bool needs_extended_material() const { return extended_material_; }
     [[nodiscard]] bool has_unsupported_reflection_lobes() const { return unsupported_reflection_lobes_; }
-    [[nodiscard]] bool has_complex_path_transport() const { return complex_path_transport_; }
-    [[nodiscard]] bool has_thin_path_transport() const { return thin_path_transport_; }
+    [[nodiscard]] bool has_complex_path_transport() const { return transport_.complex != 0; }
+    [[nodiscard]] bool has_thin_path_transport() const { return !transport_.complex && transport_.thin != 0; }
     [[nodiscard]] bool ray_ready() const { return rays_.ready(); }
     // Borrowed until the next publication attempt.
     [[nodiscard]] ShadowSegmentView shadow_segment_view(ShadowPublication publication) const {
@@ -205,8 +205,6 @@ private:
     Microsoft::WRL::ComPtr<ID3D12Resource>          path_data_;
     std::optional<unsigned>                         mesh_light_count_;
     PathMediaTables                                 path_media_{};
-    bool                                            has_density_fields_ = false;
-    bool                                            has_absorption_spectra_ = false;
     using MeshMap = std::unordered_map<assets::MeshAsset const*, std::shared_ptr<RenderMesh>>;
     MeshMap meshes_;
     // Immutable placement ranges survive one-to-one page substitutions.
@@ -249,13 +247,9 @@ private:
     std::vector<unsigned>                                                                  view_layers_;
     bool                                                                                   refractive_layers_ = false;
     bool                                                                                   blended_refractive_layers_ = false;
-    bool                                                                                   medium_interfaces_ = false;
     bool                                                                                   explicit_optical_interfaces_ = false;
     bool                                                                                   extended_material_ = false;
     bool                                                                                   unsupported_reflection_lobes_ = false;
-    bool                                                                                   back_transmission_ = false;
-    bool                                                                                   complex_path_transport_ = false;
-    bool                                                                                   thin_path_transport_ = false;
 
     struct PreviousSurface {
         std::shared_ptr<assets::MeshAsset const> mesh;
@@ -269,6 +263,11 @@ private:
             return std::hash<scene::EntityId>{}(key.entity ^ (std::uint64_t{key.primitive} << 32) ^ key.page ^ key.foliage_owner);
         }
     };
+
+    struct TransportCounts {
+        std::int64_t back = 0, interfaces = 0, complex = 0, thin = 0, density = 0, spectra = 0;
+        void apply(SceneInstance const& row, int delta);
+    } transport_;
 
     struct SurfaceSlot {
         // Revisions describe coverage except for these rows, accumulated

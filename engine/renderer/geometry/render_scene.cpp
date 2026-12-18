@@ -406,12 +406,32 @@ unsigned RenderScene::source_triangle(SceneInstance const& row, unsigned local) 
     return local < terminal_indices(row.mesh_clusters.get(), count) / 3 ? local : ~0U;
 }
 
-bool RenderScene::has_back_receiver(std::span<SceneInstance const> sections) {
-    return std::ranges::any_of(sections, [](SceneInstance const& instance) {
-        auto const& material = instance.material;
-        return !instance.fiber_surface() &&
-               (material.diffuse_transmission > 0.F || (material.transmission > 0.F && material.scatter > 0.F));
-    });
+static bool back_receiver(SceneInstance const& row) {
+    auto const& m = row.material;
+    return !row.fiber_surface() && (m.diffuse_transmission > 0.F || (m.transmission > 0.F && m.scatter > 0.F));
+}
+
+bool RenderScene::has_back_receiver(std::span<SceneInstance const> sections) { return std::ranges::any_of(sections, back_receiver); }
+
+void RenderScene::TransportCounts::apply(SceneInstance const& row, int delta) {
+    auto const& m = row.material;
+    if (m.medium_inside_density || m.medium_outside_density)
+        density += delta;
+    if (m.medium_inside_spectrum || m.medium_outside_spectrum)
+        spectra += delta;
+    if (row.fiber_surface())
+        return;
+    if (back_receiver(row))
+        back += delta;
+    bool const boundary = m.null_interface || m.medium_interface;
+    if (boundary)
+        interfaces += delta;
+    // Keep thin candidates even when a complex boundary overrides them.
+    // Removing the final boundary must restore the remaining thin surfaces.
+    if (boundary || m.interface_ior > 0.F || m.thickness_m > 0.F || (m.transmission > 0.F && m.index_of_refraction == 1.F))
+        complex += delta;
+    if (m.transmission > 0.F || m.diffuse_transmission > 0.F)
+        thin += delta;
 }
 
 RenderScene::RenderScene(RenderResources& resources, std::filesystem::path const& assets, graphics::DescriptorHeap const& srvs,
@@ -2005,25 +2025,18 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     if (still_present) {
         previous_surfaces_.swap(*still_present);
     }
-    back_transmission_ = has_back_receiver(sections);
-    medium_interfaces_ = std::ranges::any_of(sections, [](SceneInstance const& instance) {
-        return !instance.fiber_surface() && (instance.material.null_interface || instance.material.medium_interface);
-    });
-    // Closed and explicit boundaries can change the medium along a light
-    // connection. Legacy index-matched sheets can transmit a straight connection.
-    complex_path_transport_ = std::ranges::any_of(sections, [](SceneInstance const& instance) {
-        auto const& material = instance.material;
-        return !instance.fiber_surface() &&
-               (material.null_interface || material.medium_interface || material.interface_ior > 0.F || material.thickness_m > 0.F ||
-                (material.transmission > 0.F && material.index_of_refraction == 1.F));
-    });
-    thin_path_transport_ = !complex_path_transport_ && std::ranges::any_of(sections, [](SceneInstance const& instance) {
-        return !instance.fiber_surface() && (instance.material.transmission > 0.F || instance.material.diffuse_transmission > 0.F);
-    });
-    has_density_fields_ = std::ranges::any_of(
-        sections, [](auto const& row) { return row.material.medium_inside_density || row.material.medium_outside_density; });
-    has_absorption_spectra_ = std::ranges::any_of(
-        sections, [](auto const& row) { return row.material.medium_inside_spectrum || row.material.medium_outside_spectrum; });
+    if (stable_rows) {
+        for (auto i : refreshed) {
+            transport_.apply(instances_[i], -1);
+            transport_.apply(sections[i], 1);
+        }
+        stats.transport_rows = refreshed.size();
+    } else {
+        transport_ = {};
+        for (auto const& row : sections)
+            transport_.apply(row, 1);
+        stats.transport_rows = sections.size();
+    }
     animation_layout_ = std::move(world.animation_layout);
     pending_surface_rows_.clear();
     if (stable_selection && stable_selection->status.pose_reused) {
