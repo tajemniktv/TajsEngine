@@ -1,7 +1,7 @@
 """Measure all project scenes using native static camera routes and direct lighting only."""
 
 import argparse
-import hashlib
+import math
 import json
 import platform
 from pathlib import Path
@@ -9,8 +9,8 @@ import subprocess
 import tempfile
 import time
 
-from lab import ROOT, build_fingerprint, sha256, snapshot
-from motion import summarize
+from lab import ROOT, build_fingerprint, read_pfm, sha256, snapshot
+from motion import summarize, verify_route_products
 
 
 SIZE = [1920, 1080]
@@ -35,8 +35,23 @@ def configure(exe, project, settings):
     subprocess.run(command, check=True)
 
 
+def validate_stationary_route(frames, expected):
+    if not frames or len(frames) != expected:
+        raise ValueError(f"Expected {expected} stationary frames.")
+    verify_route_products(frames)
+    for index, frame in enumerate(frames):
+        sample = frame["route_sample"]
+        if frame["camera"] != frames[0]["camera"]:
+            raise ValueError(f"Stationary camera changed at frame {index}.")
+        if type(sample["gpu_ms"]) not in (int, float) or not math.isfinite(sample["gpu_ms"]) or sample["gpu_ms"] <= 0:
+            raise ValueError(f"Unresolved frame timing at {index}.")
+        if frame["transport"]["effective"] != "composable":
+            raise ValueError(f"Unexpected transport at frame {index}.")
+
+
 def measure(report, args, settings):
     frames = report["captures"]
+    validate_stationary_route(frames, args.warmup + args.frames)
     camera = frames[0]["camera"]
     pose = [*camera["position_m"], camera["yaw_rad"], camera["pitch_rad"]]
     result = summarize(frames, [pose] * (args.warmup + args.frames), args.warmup, args.technique)
@@ -45,8 +60,11 @@ def measure(report, args, settings):
         sizes = frame["upscaling"]
         if sizes["render_size"] != SIZE or sizes["display_size"] != SIZE or sizes["provider"]:
             issues.add("non-native resolution")
-        if frame["capabilities"]["ray_counters"] or any(
-                stage["gpu_commands"] is not None for stage in frame["route_sample"]["geometry_submissions"].values()):
+        sample = frame["route_sample"]
+        if frame["denied_resources"]:
+            issues.add("denied resources")
+        if (sample["detailed_gpu"] or sample["ray_instrumented"] or sample["geometry_intervals"] or frame["capabilities"]["ray_counters"]
+                or any(stage["gpu_commands"] is not None for stage in sample["geometry_submissions"].values())):
             issues.add("instrumented")
         for key, expected in settings.items():
             value = frame["effective_settings"].get(key)
@@ -63,11 +81,8 @@ def measure(report, args, settings):
         issues.add("optional resource admission changed")
     # A perfectly black direct-only image may be correct for an unlit scene.
     # Keep it in the inventory, but do not treat it as visible lighting coverage.
-    image = Path(frames[-1]["artifacts"]["linear"]).read_bytes()
-    pixels = SIZE[0] * SIZE[1] * 12
-    if len(image) <= pixels:
-        raise ValueError("Incomplete scene-linear image")
-    if image.count(b"\x00", len(image) - pixels) == pixels:
+    image = Path(frames[-1]["artifacts"]["linear"])
+    if not any(read_pfm(image, f"{SIZE[0]}x{SIZE[1]}")):
         issues.add("black direct-only image")
     result["gpu_detail_frames"] = sum(
         frame["effective_settings"]["gpu_geometry"] and
@@ -76,7 +91,7 @@ def measure(report, args, settings):
     result.update(camera=camera, local_memory=memory, allocations=committed["total"],
                   first_frame=frames[0]["route_sample"], resident_meshes=report["resident_meshes"],
                   shadow_work=frames[-1]["shadow_work"], quality_issues=sorted(issues),
-                  linear_sha256=hashlib.sha256(image).hexdigest())
+                  linear_sha256=sha256(image))
     return result
 
 
@@ -113,7 +128,7 @@ def capture(args, project, directory, settings, scenes, scene=None):
         name = Path(item["path"]).relative_to(project.parent).as_posix()
         try:
             results[name] = measure(item, args, settings)
-        except (ValueError, KeyError, TypeError, OSError) as exc:
+        except (ValueError, KeyError, TypeError, OSError, RuntimeError) as exc:
             results[name] = {"error": str(exc)}
     if results.keys() != ({scene} if scene else scenes.keys()) or len(report["scenes"]) != len(results):
         raise ValueError(f"Scene inventory mismatch in {path}")
@@ -167,10 +182,12 @@ def survey(args, project, scenes):
                    os=platform.platform(), benchmark_sun=args.benchmark_sun, build=build_fingerprint(args.exe, args.exe.parent / "assets"), scenes=scenes,
                    project_sha256=sha256(project), settings=settings, size=SIZE, warmup=args.warmup,
                    frames=args.frames, runs=outputs)
+    if not summary["build"]["shader_sha256"]:
+        raise ValueError("No staged shader identities")
     baseline = None
     if args.compare:
         baseline = json.loads(args.compare.read_text(encoding="utf-8"))
-        for key in ("project_sha256", "scenes", "settings", "size", "warmup", "frames", "benchmark_sun"):
+        for key in ("os", "project_sha256", "scenes", "settings", "size", "warmup", "frames", "benchmark_sun"):
             if baseline.get(key, False) != summary[key]:
                 raise ValueError(f"Unmatched Lab comparison: {key}")
         if not baseline["valid"] or len(baseline["runs"]) != args.runs or baseline["changed_images"]:
@@ -194,6 +211,15 @@ def survey(args, project, scenes):
                 except (OSError, ValueError, subprocess.SubprocessError) as error:
                     results[scene] = {"error": str(error)}
         failed |= any("error" in result for result in results.values())
+        if outputs:
+            for name, result in results.items():
+                first = outputs[0]["results"][name]
+                if "error" in result or "error" in first:
+                    continue
+                mismatch = [key for key in ("camera", "adapter_luid") if first[key] != result[key]]
+                if mismatch:
+                    result["error"] = f"Unmatched repeat: {mismatch}"
+                    failed = True
         if baseline:
             previous = baseline["runs"][run]["results"]
             comparisons = {}
@@ -215,7 +241,8 @@ def survey(args, project, scenes):
         # A complete survey may contain deliberately dark scenes. Report
         # eligibility for direct-light comparisons separately from integrity.
         summary["eligible_scenes"] = [s for s in scenes if s not in summary["changed_images"]
-                                      and all(not r["results"][s].get("quality_issues", True) for r in outputs)]
+                                      and all("error" not in r["results"][s] and not r["results"][s].get("quality_issues", True)
+                                              for r in outputs)]
         summary["gpu_detail_scenes"] = [s for s in summary["eligible_scenes"]
                                         if all(r["results"][s]["gpu_detail_frames"] == args.frames for r in outputs)]
         summary["valid"] = False

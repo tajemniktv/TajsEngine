@@ -73,12 +73,16 @@ def capture(exe, scene, directory, size, common_flags, extra_flags, timeout, *, 
         report = json.loads(report_path.read_text(encoding="utf-8"))
         if report["schema_version"] != 1 or report["status"] != "success":
             raise ValueError("Expected a successful capture report with schema version 1.")
+        if report["benchmark_sun"] != ("--benchmark-sun" in command):
+            raise ValueError("Benchmark sun override differs from the capture request.")
         if report["resolution"] != list(map(int, size.split("x"))):
             raise ValueError(f"Expected a capture at {size}.")
         scene_report, = report["scenes"]
         if Path(scene_report["path"]).resolve() != scene.resolve():
             raise ValueError(f"Expected a report for {scene}.")
         if route is None:
+            if report["timing_scope"] != "final_frame":
+                raise ValueError("Expected final-frame timing.")
             captured, = scene_report["captures"]
         else:
             if report["timing_scope"] != "camera_route" or not scene_report["captures"]:
@@ -129,6 +133,37 @@ def rgb_error(reference, candidate):
     }
 
 
+def validate_product(frame, size, *, reference=False):
+    extent = frame["upscaling"]
+    if extent["render_size"] != size or extent["display_size"] != size or extent["provider"]:
+        raise ValueError(f"Expected native rendering and output at {size}.")
+    transport = frame["transport"]
+    if (transport["reference_override"] != reference or transport["effective"] != ("path" if reference else "composable")
+            or frame["frame_generation_inputs"]["effective"]):
+        raise ValueError("Unexpected transport, reference override or frame generation.")
+    if not frame["artifacts"]["linear"] or frame["linear_product"] != (
+            "raw_path_radiance" if reference else "composited_scene_radiance"):
+        raise ValueError("Expected the requested linear radiance product.")
+    effective = frame["effective_settings"]
+    if reference:
+        if (frame["path_denoising"] or effective["reconstruction_enabled"] or not frame["path_sequence"]
+                or set(frame["fallback_reasons"]) - {"reference_sampling"} or frame["denied_resources"]
+                or effective["primary_visibility"] != "software_ray" or not frame["stages"]["reference"]["executed"]):
+            raise ValueError("Path Reference must use complete raw path integration.")
+    elif effective["primary_visibility"] != "raster" or not frame["stages"]["lighting"]["executed"]:
+        raise ValueError("Expected raster primary visibility and active lighting.")
+
+
+def validate_stage_timings(stages):
+    for name, stage in stages.items():
+        ms = stage["milliseconds"]
+        if (any(type(stage.get(key)) is not bool for key in ("required", "executed", "cached"))
+                or stage["required"] != (stage["executed"] or stage["cached"]) or (stage["executed"] and stage["cached"])
+                or (ms is not None) != stage["executed"]
+                or (ms is not None and (type(ms) not in (int, float) or not math.isfinite(ms) or ms < 0))):
+            raise ValueError(f"Invalid GPU stage timing or execution state for {name}.")
+
+
 def raster_capture(exe, scene, directory, size, common_flags, technique, culling, timeout):
     flags = ["--technique", technique, "--output", "lighting", "--linear"]
     if not culling:
@@ -136,22 +171,22 @@ def raster_capture(exe, scene, directory, size, common_flags, technique, culling
     record, scene_report, captured = capture(exe, scene, directory, size, common_flags, flags, timeout)
     if captured["output"] != "lighting" or captured["technique"] != technique or not captured["artifacts"]["linear"]:
         raise RuntimeError(f"Expected a linear {technique} lighting capture. See {record['capture_report']}")
+    validate_product(captured, list(map(int, size.split("x"))))
     stages = captured["stages"]
+    validate_stage_timings(stages)
     timings = {"AO" if name == "ao" else name: stage["milliseconds"] for name, stage in stages.items()}
-    executed = []
-    for stage in stages.values():
-        milliseconds = stage["milliseconds"]
-        if milliseconds is not None and (not stage["executed"] or not math.isfinite(milliseconds) or milliseconds < 0):
-            raise RuntimeError(f"Invalid GPU stage timing. See {record['capture_report']}")
-        if stage["executed"]:
-            executed.append(milliseconds)
-    total = sum(executed) if executed and None not in executed else None
+    # This is a stage sum, never an elapsed frame interval.
+    total = sum(stage["milliseconds"] for stage in stages.values() if stage["executed"])
+    if total <= 0:
+        raise ValueError("GPU stage timings did not resolve the raster workload.")
     pfm = Path(captured["artifacts"]["linear"])
     memory = scene_report["local_memory"]
     mib = 1024**2
     record.update({
         "pfm": str(pfm), "pfm_sha256": sha256(pfm),
         "gpu_stage_ms": timings, "gpu_stage_total_ms": total,
+        "camera": captured["camera"], "effective_settings": captured["effective_settings"],
+        "fallback_reasons": captured["fallback_reasons"], "denied_resources": captured["denied_resources"],
         "resident_meshes": scene_report["resident_meshes"], "entities": scene_report["entities"],
         "post_upload_local_memory_mib": memory["usage_bytes"] / mib if memory is not None else None,
         "local_memory_budget_mib": memory["budget_bytes"] / mib if memory is not None else None,
@@ -173,19 +208,29 @@ def cornell_benchmark(args, exe, scene, output, flags):
         if (captured["output"] != "path-reference" or captured["requested_samples_per_pixel"] != samples or
                 captured["samples_per_pixel"] != samples or not captured["artifacts"]["linear"]):
             raise RuntimeError(f"Unexpected path reference capture. See {record['capture_report']}")
+        validate_product(captured, list(map(int, args.cornell_size.split("x"))), reference=True)
         bounces = captured["reference_bounces"]
         if args.reference_bounces is not None and bounces != args.reference_bounces:
             raise RuntimeError(f"Unexpected Path Reference bounce limit. See {record['capture_report']}")
         pfm = Path(captured["artifacts"]["linear"])
         captures[name] = {**record, "samples_per_pixel": samples, "reference_bounces": bounces,
+                          "camera": captured["camera"], "path_sequence": captured["path_sequence"],
+                          "effective_settings": captured["effective_settings"],
                           "pfm": str(pfm), "pfm_sha256": sha256(pfm)}
     raster = raster_capture(exe, scene, output / "cornell-raster", args.cornell_size,
                             flags, "ray", True, args.timeout)
     captures["raster"] = raster
+    for field in ("camera", "path_sequence", "effective_settings", "reference_bounces"):
+        if captures["reference"][field] != captures["reference_repeat"][field]:
+            raise ValueError(f"Path Reference replay changed {field}.")
+    if captures["reference"]["camera"] != raster["camera"]:
+        raise ValueError("Raster camera does not match Path Reference.")
     visibility = raster["providers"]["visibility"]
     if visibility["fallback"] is not None:
         print(f"  Shadow provider fell back to {visibility['effective']} ({visibility['fallback']})", flush=True)
     reference = read_pfm(Path(captures["reference"]["pfm"]), args.cornell_size)
+    if not any(reference):
+        raise ValueError("Black reference provides no Cornell lighting evidence.")
     for name in ("reference_repeat", "raster"):
         candidates[name] = rgb_error(reference, read_pfm(Path(captures[name]["pfm"]), args.cornell_size))
     same_reference = captures["reference"]["pfm_sha256"] == captures["reference_repeat"]["pfm_sha256"]
@@ -214,7 +259,7 @@ def culling_summary(records):
 def scale_benchmark(args, exe, scene, output, flags):
     print(f"{scene.name} at {args.scale_size} with {args.trials} paired culling trials", flush=True)
     pairs = []
-    checked_pfms = set()
+    checked_pfms = {}
     for index in range(args.warmups + args.trials):
         warmup = index < args.warmups
         tag = f"warmup-{index + 1}" if warmup else f"trial-{index + 1 - args.warmups}"
@@ -227,8 +272,7 @@ def scale_benchmark(args, exe, scene, output, flags):
                                         flags, "hard", mode == "on", args.timeout)
             pfm_hash = pair[mode]["pfm_sha256"]
             if pfm_hash not in checked_pfms:
-                read_pfm(Path(pair[mode]["pfm"]), args.scale_size)
-                checked_pfms.add(pfm_hash)
+                checked_pfms[pfm_hash] = any(read_pfm(Path(pair[mode]["pfm"]), args.scale_size))
         pairs.append({"warmup": warmup, "order": order, "captures": pair,
                       "exact_pfm_match": pair["on"]["pfm_sha256"] == pair["off"]["pfm_sha256"]})
     trials = [pair for pair in pairs if not pair["warmup"]]
@@ -237,9 +281,16 @@ def scale_benchmark(args, exe, scene, output, flags):
     exact = len({record["pfm_sha256"] for record in captures}) == 1
     culling_on_observed = all(pair["captures"]["on"]["stages"]["culling"]["executed"] for pair in trials)
     culling_off_observed = all(not pair["captures"]["off"]["stages"]["culling"]["executed"] for pair in trials)
-    complete_timings = all(record["gpu_stage_total_ms"] is not None for record in captures)
-    qualified = (exact and culling_on_observed and culling_off_observed and complete_timings and
-                 all(pair["captures"]["on"]["gpu_stage_total_ms"] > 0 for pair in trials))
+    controls = {"gpu_frustum_culling", "gpu_shadow_culling", "gpu_occlusion_culling", "depth_prediction", "wave_culling"}
+    def fixed_settings(record):
+        return {key: value for key, value in record["effective_settings"].items() if key not in controls}
+
+    matched = all(record["camera"] == captures[0]["camera"] and not record["fallback_reasons"]
+                  and not record["denied_resources"] and fixed_settings(record) == fixed_settings(captures[0]) for record in captures)
+    nonblack = all(checked_pfms[record["pfm_sha256"]] for record in captures)
+    culling_policy = all(record["effective_settings"]["gpu_frustum_culling"] == (mode == "on")
+                         for pair in trials for mode, record in pair["captures"].items())
+    qualified = exact and nonblack and culling_on_observed and culling_off_observed and matched and culling_policy and not args.validate
     ratio = None
     if qualified:
         ratio = statistics.median(
@@ -254,7 +305,8 @@ def scale_benchmark(args, exe, scene, output, flags):
     return {
         "scene": str(scene), "scene_sha256": sha256(scene), "resolution": args.scale_size,
         "all_trial_pfms_equal": exact, "culling_on_observed": culling_on_observed,
-        "culling_off_observed": culling_off_observed, "qualified": qualified, "pairs": pairs,
+        "culling_off_observed": culling_off_observed, "matched_controls": matched, "nonblack": nonblack,
+        "culling_policy_observed": culling_policy, "qualified": qualified, "pairs": pairs,
         "summary": summaries, "median_paired_gpu_time_ratio_off_over_on": ratio,
     }
 
@@ -319,6 +371,12 @@ def main():
         report["cornell"] = cornell_benchmark(args, exe, cornell, output, flags)
         if scale:
             report["scale"] = scale_benchmark(args, exe, scale, output, flags)
+        if not report["cornell"]["reference_exact_replay"]:
+            raise RuntimeError("Cornell Path Reference replay diverged.")
+        if scale and not report["scale"]["all_trial_pfms_equal"]:
+            raise RuntimeError("Culling changed the rendered image.")
+        if scale and not args.validate and not report["scale"]["qualified"]:
+            raise RuntimeError("Culling timings failed qualification.")
         if build != build_fingerprint(exe, assets) or any(sha256(path) != digest for path, digest in scenes.items()):
             raise RuntimeError("The executable, shaders, or a scene entry file changed during the run. Repeat the run with fixed inputs.")
     except (OSError, RuntimeError, ValueError, KeyError, TypeError) as error:

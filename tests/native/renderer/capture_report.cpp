@@ -649,10 +649,17 @@ TEST(RendererCaptureReportGpu, CameraRouteDrawsOncePerPoseAndReadsBackOnlyTheEnd
     EXPECT_EQ(data.at("timing_scope"), "camera_route");
     auto const& frames = data.at("scenes").at(0).at("captures");
     ASSERT_EQ(frames.size(), 3U);
-    std::uint64_t previous = 0;
+    std::uint64_t previous = 0, previous_frame = 0;
     for (auto const& frame : frames) {
         auto const& sample = frame.at("route_sample");
-        auto const  submission = sample.at("submission_id").get<std::uint64_t>();
+        auto const  frame_id = sample.at("frame_id").get<std::uint64_t>();
+        EXPECT_GT(frame_id, previous_frame);
+        previous_frame = frame_id;
+        EXPECT_EQ(sample.at("adapter_luid"), frames.at(0).at("route_sample").at("adapter_luid"));
+        EXPECT_EQ(frame.at("transport").at("effective"), "composable");
+        EXPECT_EQ(frame.at("transport").at("reference_override"), false);
+        EXPECT_EQ(frame.at("frame_generation_inputs").at("effective"), false);
+        auto const submission = sample.at("submission_id").get<std::uint64_t>();
         EXPECT_GT(submission, previous);
         previous = submission;
         EXPECT_GE(sample.at("gpu_ms").get<double>(), 0.0);
@@ -664,6 +671,9 @@ TEST(RendererCaptureReportGpu, CameraRouteDrawsOncePerPoseAndReadsBackOnlyTheEnd
     }
     EXPECT_EQ(frames.at(0).at("camera"), frames.at(1).at("camera"));
     EXPECT_EQ(frames.at(2).at("camera").at("position_m").at(0), 0.5);
+    EXPECT_EQ(frames.at(2).at("linear_product"), "composited_scene_radiance");
+    EXPECT_TRUE(frames.at(0).at("linear_product").is_null());
+    EXPECT_TRUE(frames.at(1).at("linear_product").is_null());
     for (auto const* key : {"display", "linear"}) {
         EXPECT_TRUE(frames.at(0).at("artifacts").at(key).is_null());
         EXPECT_TRUE(frames.at(1).at("artifacts").at(key).is_null());

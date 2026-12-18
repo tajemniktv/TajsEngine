@@ -283,12 +283,6 @@ RouteSample draw_route_frame(Renderer& renderer, scene::Camera const& camera, Fr
         throw std::runtime_error("Camera route draw did not produce a completed lighting frame.");
     }
     CaptureRefinement::require_available(completed->plan);
-    auto const&           gpu = completed->gpu;
-    std::optional<double> gpu_ms;
-    // Measure the entire renderer interval, including gaps between executed passes.
-    if (gpu.status == diagnostics::Status::Valid && gpu.frequency && gpu.ticks.size() == stages.size() + 1U) {
-        gpu_ms = static_cast<double>(gpu.ticks.back() - gpu.ticks.front()) * 1000.0 / static_cast<double>(gpu.frequency);
-    }
     auto const& terrain = renderer.terrain_lods();
     auto        lod = renderer.mesh_lods();
     lod.paging = completed->workload.detail_pages;
@@ -309,7 +303,7 @@ RouteSample draw_route_frame(Renderer& renderer, scene::Camera const& camera, Fr
             .adapter_luid_high = completed->adapter_luid_high,
             .draw_wait_ms = elapsed.count(),
             .cpu_record_ms = static_cast<double>(completed->record_end_ns - completed->record_begin_ns) / 1e6,
-            .gpu_ms = gpu_ms,
+            .gpu_ms = completed->scene_gpu_ms(),
             .terrain_chunks = terrain.chunks,
             .terrain_triangles = terrain.rendered_triangles,
             .mesh_lod = lod,

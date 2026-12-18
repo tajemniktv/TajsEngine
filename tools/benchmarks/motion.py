@@ -15,7 +15,7 @@ import subprocess
 import sys
 import tempfile
 
-from lab import ROOT, build_fingerprint, capture, image_size, read_pfm, rgb_error, sha256, snapshot
+from lab import ROOT, build_fingerprint, capture, image_size, read_pfm, rgb_error, sha256, snapshot, validate_stage_timings
 
 
 FIXTURES = {
@@ -94,13 +94,15 @@ def pose(name, t):
     # Absolute metres and radians, +Z forward. Keep camera speed independent of the host.
     if name == "hillside":
         return [0.25, 1.64, -11 + 16 * t, 0.18 * math.sin(math.tau * t), 0.045]
+    if name != "cornell":
+        raise ValueError(f"Unknown motion fixture {name}")
     x = 1.8 * t - 0.9
     z = -5.9 + 3.2 * t
     return [x, 1.35, z, math.atan2(-x, -z), 0]
 
 
 def distribution(values):
-    if not values or any(v is None or not math.isfinite(v) or v < 0 for v in values):
+    if not values or any(type(v) not in (int, float) or not math.isfinite(v) or v < 0 for v in values):
         raise ValueError("Missing or invalid timing in the measured interval.")
     ordered = sorted(values)
     return {"count": len(values), "p50": statistics.median(values),
@@ -112,7 +114,10 @@ def page_quality_metrics(captures, warmups):
     """Count reduced-quality frames separately from upload and cooking activity."""
     pages = [frame["route_sample"]["detail_pages"] for frame in captures[warmups:]]
     for sample in pages:
-        if not (0 <= sample["partial_pages"] <= sample["degraded"] <= sample["resident"] <= sample["requested"]):
+        counts = [sample[key] for key in ("partial_pages", "degraded", "resident", "requested", "over_budget")]
+        if (any(type(n) is not int or n < 0 for n in counts)
+                or not sample["partial_pages"] <= sample["degraded"] <= sample["resident"]
+                or sample["resident"] + sample["over_budget"] != sample["requested"]):
             raise ValueError("Inconsistent detail page counts")
         if sample["fully_resident"] and (sample["degraded"] or sample["over_budget"]):
             raise ValueError("Fully resident detail pages include degraded or unfunded ranges")
@@ -196,32 +201,45 @@ def endpoint_error(reference, candidate, size):
 
 
 def summarize(captures, poses, warmups, technique):
-    previous = 0
+    if not 0 <= warmups < len(captures):
+        raise ValueError("Expected at least one measured pose after warmup.")
+    previous_frame = previous_submission = 0
+    adapter = captures[0]["route_sample"]["adapter_luid"]
+    stage_keys = captures[0]["stages"].keys()
     for index, (frame, pose_values) in enumerate(zip(captures, poses, strict=True)):
         camera = frame["camera"]
         actual = [*camera["position_m"], camera["yaw_rad"], camera["pitch_rad"]]
         # Capture serializes native float poses. At larger world coordinates
         # two decimal representations of one float can differ by micrometres.
-        if not all(math.isclose(a, b, abs_tol=2e-6) or struct.pack("f", a) == struct.pack("f", b)
+        if len(actual) != 5 or not all(type(a) in (int, float) and math.isfinite(a)
+                   and (math.isclose(a, b, abs_tol=2e-6) or struct.pack("f", a) == struct.pack("f", b))
                    for a, b in zip(actual, pose_values, strict=True)):
             raise ValueError(f"Unexpected camera pose at frame {index}.")
         sample = frame["route_sample"]
+        if (not isinstance(adapter, list) or sample["adapter_luid"] != adapter or len(adapter) != 2
+                or any(type(n) is not int for n in adapter)):
+            raise ValueError(f"Invalid or changed adapter at frame {index}.")
+        if frame["stages"].keys() != stage_keys:
+            raise ValueError(f"Stage inventory changed at frame {index}.")
+        validate_stage_timings(frame["stages"])
         path = frame.get("transport", {}).get("effective") == "path"
         stage = "reference" if path else "lighting"
         if path and not 0 <= sample["path_phase"] < sample["path_phase_count"]:
             raise ValueError(f"Invalid interactive path phase at frame {index}.")
         product = frame["stages"].get(stage, {})
         cached_warmup = path and index < warmups and product.get("cached")
-        if (sample["submission_id"] <= previous or frame["output"] != "lighting" or frame["technique"] != technique
+        if (type(sample["frame_id"]) is not int or sample["frame_id"] <= previous_frame
+                or type(sample["submission_id"]) is not int or sample["submission_id"] <= previous_submission
+                or frame["output"] != "lighting" or frame["technique"] != technique
                 or not (product.get("executed") or cached_warmup)):
             raise ValueError(f"Expected a fresh {technique} lighting submission at frame {index}.")
-        previous = sample["submission_id"]
+        previous_frame, previous_submission = sample["frame_id"], sample["submission_id"]
     frames = captures[warmups:]
     samples = [frame["route_sample"] for frame in frames]
     result = {key: distribution([sample[key] for sample in samples])
               for key in ("gpu_ms", "cpu_record_ms", "draw_wait_ms")}
-    if result["gpu_ms"]["p50"] <= 0:
-        raise ValueError("GPU timestamps did not resolve the workload.")
+    if any(sample["gpu_ms"] == 0 or sample["draw_wait_ms"] == 0 for sample in samples):
+        raise ValueError("A measured draw has no elapsed GPU or wall time.")
     result["spikes_ms"] = {key: spikes([sample[key] for sample in samples])
                            for key in ("gpu_ms", "cpu_record_ms", "draw_wait_ms")}
     worst = max(range(len(samples)), key=lambda i: samples[i]["draw_wait_ms"])
@@ -446,6 +464,26 @@ def verify_extent(frame, output):
         raise ValueError(f"Unexpected motion resolution {sizes}, expected {expected} rendered at {output} output.")
 
 
+def verify_route_products(frames):
+    """A motion route changes pose only, with one endpoint readback."""
+    lens = None
+    for index, frame in enumerate(frames):
+        fixed = {key: value for key, value in frame["camera"].items()
+                 if key not in ("position_m", "yaw_rad", "pitch_rad")}
+        if lens is None:
+            lens = fixed
+        if lens != fixed:
+            raise ValueError(f"Projection or fixed camera parameters changed at pose {index}.")
+        if frame["transport"]["reference_override"] or frame["frame_generation_inputs"]["effective"]:
+            raise ValueError(f"Unexpected reference override or frame generation at pose {index}.")
+        if index + 1 < len(frames) and (any(frame["artifacts"].values()) or frame["linear_product"] is not None):
+            raise ValueError(f"Unexpected intermediate readback at pose {index}.")
+    endpoint = frames[-1]
+    product = "raw_path_radiance" if endpoint["transport"]["effective"] == "path" else "composited_scene_radiance"
+    if not endpoint["artifacts"]["linear"] or not endpoint["artifacts"]["display"] or endpoint["linear_product"] != product:
+        raise ValueError(f"Expected display and {product} endpoint artifacts.")
+
+
 def configuration_trace(captures):
     """Preserve every fallback and effective change without duplicating long stable spans."""
     trace = []
@@ -467,12 +505,15 @@ def transport_rates(frames, instrumentation):
     if not elapsed > 0:
         raise ValueError("No elapsed GPU time for throughput.")
     counts = [s["pixel_samples"] for s in samples]
-    if any(f["transport"]["effective"] == "path" and n <= 0 for f, n in zip(frames, counts, strict=True)):
-        raise ValueError("An active path submission reported no pixel samples.")
+    if any(type(n) is not int or n < 0 or (f["transport"]["effective"] == "path" and n == 0)
+           for f, n in zip(frames, counts, strict=True)):
+        raise ValueError("Invalid pixel sample count for the active transport.")
     recorded = [s["ray_instrumented"] for s in samples]
     if instrumentation in ("timing", "geometry") and any(recorded):
         raise ValueError("Unexpected ray instrumentation.")
     queries = [s["ray_queries"] for s in samples]
+    if any(q is not None and (not active or type(q) is not int or q < 0) for active, q in zip(recorded, queries, strict=True)):
+        raise ValueError("Invalid ray query count or inactive counter.")
     valid = all(recorded) and all(q is not None for q in queries)
     if instrumentation == "rays" and not valid:
         raise ValueError("Missing or overflowed ray counters.")
@@ -486,6 +527,11 @@ def atlas_metrics(captures, warmups):
     events = []
     for index, frame in enumerate(captures):
         update = frame["route_sample"]["geometry_updates"]
+        # A publication can repack both the primary and pose atlases.
+        counts = [update[key] for key in ("publications", "repacks", "upload_bytes", "gpu_copy_bytes", "peak_overlap_bytes")]
+        if (any(type(n) is not int or n < 0 for n in counts) or update["repacks"] > 2 * update["publications"]
+                or (not update["publications"] and any(counts))):
+            raise ValueError(f"Inconsistent geometry publication at pose {index}.")
         if update["publications"]:
             events.append({"pose": index, **update, "last_action": frame["ray_atlas_update"]["action"],
                            "last_pose_action": frame["ray_pose_atlas_update"]["action"]})
@@ -527,6 +573,8 @@ def measure_route(args, directory, name, project, relative_scene, fixed_poses=No
     route.write_text(json.dumps(poses, allow_nan=False) + "\n", encoding="utf-8")
     digest = asset_digest(project.parent)
     settings = sha256(project)
+    manifest = sha256(scene)
+    route_digest = sha256(route)
     flags = ["--technique", args.technique, "--output", "lighting", "--linear"]
     if name == "box-close":
         flags.append("--benchmark-sun")
@@ -534,9 +582,11 @@ def measure_route(args, directory, name, project, relative_scene, fixed_poses=No
         flags.append("--interactive-publication")
     record, report, final = capture(args.exe, scene, directory / "capture", args.size,
                                     [], flags, args.timeout, route=route)
-    if digest != asset_digest(project.parent) or settings != sha256(project):
+    if (digest != asset_digest(project.parent) or settings != sha256(project)
+            or manifest != sha256(scene) or route_digest != sha256(route)):
         raise ValueError(f"{name} inputs changed during capture.")
     summary = summarize(report["captures"], poses, args.warmups, args.technique)
+    verify_route_products(report["captures"])
     build = record["build"]
     if not build["commit"] or not build["configuration"]:
         raise ValueError("Motion benchmarks require a binary built with source identity.")
@@ -564,7 +614,7 @@ def measure_route(args, directory, name, project, relative_scene, fixed_poses=No
                 raise ValueError("Unexpected GPU instrumentation during timing run.")
     if args.instrumentation == "geometry" and not summary["geometry_intervals"]:
         raise ValueError("No pipeline statistics were recorded for the measured route.")
-    summary["scene_manifest"] = sha256(scene)
+    summary["scene_manifest"] = manifest
     if name in GEOMETRY or fixed_poses is not None:
         summary["route_version"] = 1
         summary["effective_gpu_geometry"] = sorted({f["effective_settings"]["gpu_geometry"] for f in report["captures"]})
@@ -580,7 +630,7 @@ def measure_route(args, directory, name, project, relative_scene, fixed_poses=No
     if max(pixels) == min(pixels):
         raise ValueError(f"Uniform final image for {name}.")
     summary.update({
-        "route": str(route), "route_sha256": sha256(route), "assets_sha256": digest,
+        "route": str(route), "route_sha256": route_digest, "assets_sha256": digest,
         "project_sha256": settings,
         "project_render_settings": json.loads(subprocess.check_output([args.exe, "--storage", "read", project]))["render_settings"],
         "final_capture": record, "upscaling": final["upscaling"], "local_memory": report["local_memory"],
