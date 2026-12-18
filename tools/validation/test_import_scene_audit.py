@@ -61,6 +61,16 @@ class MaterialAudit(unittest.TestCase):
         params.update(metallic=0, opacity=1, emission_strength=1)
         self.assertEqual({d["field"] for d in errors()}, {"metallic", "opacity", "emission"})
 
+    def test_volume_and_film_units(self):
+        params = material_factors({"extensions": {
+            "KHR_materials_volume": {"attenuationDistance": 2.5, "thicknessFactor": .03125},
+            "KHR_materials_iridescence": {"iridescenceThicknessMinimum": 135},
+            "KHR_materials_anisotropy": {"anisotropyRotation": -.75},
+        }})
+        self.assertEqual((params["attenuation_distance_m"], params["thickness_m"]), (2.5, .03125))
+        self.assertEqual((params["iridescence_thickness_min_nm"], params["iridescence_thickness_max_nm"]), (135, 400))
+        self.assertEqual(params["anisotropy_rotation"], -.75)
+
     def test_specular_workflow_and_implicit_material(self):
         params = material_factors({"extensions": {"KHR_materials_pbrSpecularGlossiness": {"glossinessFactor": .75}}})
         self.assertEqual((params["roughness"], params["metallic"], params["specular_glossiness"]), (.25, 0, True))

@@ -173,6 +173,28 @@ def material_factors(source):
                    coat_normal_scale=coat.get("clearcoatNormalTexture", {}).get("scale", 1),
                    sheen_color=sheen.get("sheenColorFactor", [0, 0, 0]),
                    sheen_roughness=sheen.get("sheenRoughnessFactor", 0))
+    volume = extensions.get("KHR_materials_volume", {})
+    film = extensions.get("KHR_materials_iridescence", {})
+    scatter = extensions.get("KHR_materials_scatter", {})
+    diffuse = extensions.get("KHR_materials_diffuse_transmission", {})
+    anisotropy = extensions.get("KHR_materials_anisotropy", {})
+    factors.update(
+        thickness_m=volume.get("thicknessFactor", 0),
+        attenuation_color=volume.get("attenuationColor", [1, 1, 1]),
+        attenuation_distance_m=volume.get("attenuationDistance", 0),
+        dispersion=extensions.get("KHR_materials_dispersion", {}).get("dispersion", 0),
+        iridescence=film.get("iridescenceFactor", 0),
+        iridescence_ior=film.get("iridescenceIor", 1.3),
+        iridescence_thickness_min_nm=film.get("iridescenceThicknessMinimum", 100),
+        iridescence_thickness_max_nm=film.get("iridescenceThicknessMaximum", 400),
+        anisotropy=anisotropy.get("anisotropyStrength", 0),
+        anisotropy_rotation=anisotropy.get("anisotropyRotation", 0),
+        diffuse_transmission=diffuse.get("diffuseTransmissionFactor", 0),
+        diffuse_transmission_color=diffuse.get("diffuseTransmissionColorFactor", [1, 1, 1]),
+        scatter=scatter.get("scatterStrengthFactor", 0),
+        scatter_anisotropy=scatter.get("scatterAnisotropy", 0),
+        multiscatter_color=scatter.get("multiscatterColorFactor", [1, 1, 1]),
+        retroreflection=extensions.get("KHR_materials_retroreflection", {}).get("retroreflectionFactor", 0))
     if legacy is not None:
         diffuse = legacy.get("diffuseFactor", [1, 1, 1, 1])
         gloss = legacy.get("glossinessFactor", 1)

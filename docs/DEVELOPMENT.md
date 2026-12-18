@@ -155,10 +155,17 @@ by filename. It decodes native meshes through the Development executable,
 then compares indexed corners against source accessors. Unsupported inputs,
 differences and empty mesh inventories return a failing exit status. Inspect
 scene reports separately for source, transform, binding and material differences.
+The texture audit uses Pillow to decode stored images, verifies the embedded
+source bytes and checks material bindings. It expects automatic color-space
+selection and one imported texture per source image. Unused source images
+that were skipped during import need review. The animation audit uses NumPy
+to check stored clips, skins and morph targets before playback.
 
 ```powershell
 python tools/validation/import_scene_audit.py $project $sourceRoot --exe $exe
 python tools/validation/import_mesh_audit.py $project $glbDirectory --exe $exe
+python tools/validation/import_texture_audit.py $project $glbDirectory --exe $exe
+python tools/validation/import_animation_audit.py $project $glbDirectory --exe $exe
 ```
 
 The converter checks exact descriptor and document digests, copies ordinary

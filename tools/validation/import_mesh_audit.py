@@ -14,7 +14,7 @@ from import_scene_audit import source_keys
 
 def accessor(doc, data, index):
     field = doc["accessors"][index]
-    components = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4}[field["type"]]
+    components = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4, "MAT4": 16}[field["type"]]
     dtype = {5120: "i1", 5121: "u1", 5122: "<i2", 5123: "<u2", 5125: "<u4", 5126: "<f4"}
     count = field["count"]
     if count <= 0 or count > 16_777_216:
