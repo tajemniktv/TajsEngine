@@ -402,7 +402,17 @@ bool coarse(SceneInstance const& section) {
 }
 } // namespace
 
-std::vector<GeometryTraceRow> RenderScene::geometry_trace_rows() const {
+void RenderScene::trace_geometry(GeometryTrace& trace, std::span<SceneInstance const> original) const {
+    trace.surface_revision = surface_revision_;
+    trace.previous_surface_revision = previous_surface_revision_;
+    std::unordered_map<SurfaceKey, assets::MeshAsset const*, SurfaceKeyHash> sources;
+    for (auto const& section : original) {
+        auto key = section.surface_key();
+        key.page = 0;
+        auto [it, inserted] = sources.try_emplace(key, section.mesh.get());
+        if (!inserted && it->second != section.mesh.get())
+            it->second = nullptr;
+    }
     auto hash = [](std::span<std::byte const> bytes, std::uint64_t value = 14695981039346656037ULL) {
         for (auto byte : bytes)
             value = (value ^ std::to_integer<unsigned>(byte)) * 1099511628211ULL;
@@ -410,7 +420,22 @@ std::vector<GeometryTraceRow> RenderScene::geometry_trace_rows() const {
     };
     std::unordered_map<ID3D12Resource*, std::size_t>            allocations;
     std::unordered_map<assets::MeshAsset const*, std::uint64_t> fingerprints;
-    std::vector<GeometryTraceRow>                               rows;
+    auto                                                        fingerprint = [&](assets::MeshAsset const& mesh) {
+        auto [it, inserted] = fingerprints.try_emplace(&mesh);
+        if (inserted) {
+            auto const vertices = hash(std::as_bytes(std::span(mesh.vertices)));
+            it->second = hash(std::as_bytes(std::span(mesh.indices)), vertices);
+        }
+        return it->second;
+    };
+    // Current and previous poses share the same local-position digest. An
+    // attribute-only edit must not look like motion. Hash shared poses once.
+    struct PoseDigests {
+        std::uint64_t current = 14695981039346656037ULL;
+        std::uint64_t previous = 0;
+    };
+    std::unordered_map<assets::MeshAsset const*, PoseDigests> poses;
+    auto&                                                     rows = trace.rows;
     rows.reserve(instances_.size());
     for (auto const& source : instances_) {
         auto const index = rows.size();
@@ -430,12 +455,26 @@ std::vector<GeometryTraceRow> RenderScene::geometry_trace_rows() const {
         }
         if (!source.mesh)
             continue;
-        auto [it, inserted] = fingerprints.try_emplace(source.mesh.get());
-        if (inserted) {
-            auto const vertices = hash(std::as_bytes(std::span(source.mesh->vertices)));
-            it->second = hash(std::as_bytes(std::span(source.mesh->indices)), vertices);
+        row.geometry_hash = fingerprint(*source.mesh);
+        auto key = row.key;
+        key.page = 0;
+        auto const  logical = sources.find(key);
+        auto const* evaluated = logical != sources.end() ? logical->second : source.mesh.get();
+        if (evaluated) {
+            auto const& pose = evaluated->morph_pose;
+            bool const  recipe = pose && pose->bind && pose->evaluated.lock().get() == evaluated;
+            row.source_hash = fingerprint(recipe ? *pose->bind : *evaluated);
+            auto [digest, inserted] = poses.try_emplace(evaluated);
+            auto& positions = digest->second;
+            if (inserted) {
+                for (auto const& vertex : evaluated->vertices)
+                    positions.current = hash(std::as_bytes(std::span(&vertex.position, 1)), positions.current);
+                if (evaluated->previous_pose_valid && !evaluated->previous_positions.empty())
+                    positions.previous = hash(std::as_bytes(std::span(evaluated->previous_positions)));
+            }
+            row.pose_hash = positions.current;
+            row.previous_positions_hash = positions.previous;
         }
-        row.geometry_hash = it->second;
         if (auto found = meshes_.find(source.mesh.get()); found != meshes_.end() && found->second) {
             auto const& mesh = *found->second;
             if (mesh.vertices) {
@@ -450,7 +489,6 @@ std::vector<GeometryTraceRow> RenderScene::geometry_trace_rows() const {
             }
         }
     }
-    return rows;
 }
 
 unsigned RenderScene::source_triangle(SceneInstance const& row, unsigned local) {

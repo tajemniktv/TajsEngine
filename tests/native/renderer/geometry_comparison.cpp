@@ -2344,6 +2344,7 @@ TEST(RendererGeometryComparisonGpu, ReliefReaderOrder) {
     cameras[0].position.x = -3;
     cameras[1].position.x = 3;
     std::array<GeometryTruth, 2> control;
+    std::uint64_t                source_hash = 0, pose_hash = 0;
     for (bool reverse : {false, true}) {
         auto     resources = std::make_shared<RenderResources>(device);
         Renderer left(device, test::shader_assets(), resources), right(device, test::shader_assets(), resources);
@@ -2381,11 +2382,25 @@ TEST(RendererGeometryComparisonGpu, ReliefReaderOrder) {
                 EXPECT_EQ(view.mesh_lods().paging.resident > 0, i == 1);
                 auto const trace = view.capture_geometry_trace();
                 ASSERT_TRUE(trace.culling);
+                ASSERT_EQ(trace.command_pixels.size(), trace.culling->rows.size());
+                ASSERT_GT(trace.surface_revision, 0U);
+                EXPECT_EQ(std::accumulate(trace.command_pixels.begin(), trace.command_pixels.end(), std::uint64_t{}), 128U * 80U);
+                for (std::size_t command = 0; command < trace.command_pixels.size(); ++command)
+                    if (trace.command_pixels[command])
+                        EXPECT_TRUE(trace.culling->rows[command].submitted);
                 std::uint64_t winners = 0;
                 bool          offscreen = false;
                 for (auto const& row : trace.rows) {
                     EXPECT_EQ(row.key.primitive, 17U);
                     EXPECT_NE(row.geometry_hash, 0U);
+                    if (!source_hash)
+                        source_hash = row.source_hash;
+                    EXPECT_NE(row.source_hash, 0U);
+                    EXPECT_EQ(row.source_hash, source_hash);
+                    if (!pose_hash)
+                        pose_hash = row.pose_hash;
+                    EXPECT_NE(row.pose_hash, 0U);
+                    EXPECT_EQ(row.pose_hash, pose_hash);
                     EXPECT_NE(row.material_hash, 0U);
                     if (row.key.entity == 2) {
                         offscreen = true;
@@ -2420,6 +2435,142 @@ TEST(RendererGeometryComparisonGpu, ReliefReaderOrder) {
         }
         device.wait_idle();
     }
+}
+
+TEST(RendererGeometryComparisonGpu, ReliefCameraChangesPreserveFixedReaders) {
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    Renderer         view(device, test::shader_assets()), exact(device, test::shader_assets());
+    view.resize(128, 80);
+    exact.resize(128, 80);
+    auto const world = relief_readers();
+    auto       control = geometry_fixture_options(Output::VisibilityRow);
+    control.gpu_frustum_culling = false;
+    exact.set_capture_world(world, {&control, 1});
+    exact.draw(world.camera, control);
+    ASSERT_TRUE(exact.frame_plan().available());
+    ASSERT_FALSE(exact.frame_plan().effective.gpu_geometry);
+    GeometryTruth const truth{exact.capture_visibility().depth, exact.capture_source_hits()};
+    ASSERT_EQ(truth.hits.size(), 128U * 80U);
+    ASSERT_TRUE(std::ranges::all_of(truth.hits, [](auto const& hit) { return hit.entity == 1 && hit.triangle != ~0U; }));
+
+    // At (20 + 1/32, 1/64), the offscreen sheet's center cell has barycentric
+    // weights (1/2, 1/4, 1/4). Bracket the exact triangle within 0.1 mm.
+    constexpr unsigned triangle = 2U * (64 * 128 + 64);
+    auto const&        mesh = *world.sections.at(1).mesh;
+    auto               z = [&](unsigned corner) { return mesh.vertices[mesh.indices[triangle * 3 + corner]].position.z; };
+    float const        depth = .5F * z(0) + .25F * (z(1) + z(2));
+    auto segment = [&](float end) { return view.trace_shadow_segment({20.03125F, .015625F, -1}, {20.03125F, .015625F, end}); };
+
+    FrameOptions frame;
+    frame.technique = Technique::Hard;
+    frame.paged_local_shadows = true;
+    frame.ambient_occlusion = false;
+    frame.diffuse_indirect = scene::DiffuseIndirect::Probes;
+    frame.capture_guides = frame.capture_occlusion_counts = true;
+    frame.gpu_geometry = frame.mesh_cluster_culling = frame.gpu_frustum_culling = true;
+    frame.static_mesh_lod_error_pixels = .001F;
+    frame.mesh_page_budget_kib = 32768;
+    view.set_capture_world(world, {&frame, 1});
+    struct Step {
+        float    x, tolerance;
+        unsigned budget;
+        float    distance = 2;
+    };
+    std::uint64_t                   full_indices = 0;
+    std::array<GeometryTraceRow, 2> sources{};
+    std::uint64_t                   wide_indices = 0;
+    for (auto [x, tolerance, budget, distance] :
+         {Step{0, .001F, 32768}, Step{0, 128, 32768}, Step{0, .001F, 1}, Step{7.5F, .001F, 1}, Step{7.5F, .001F, 32768},
+          Step{0, .001F, 32768, 6}, Step{0, .001F, 1, 6}, Step{0, .001F, 32768}}) {
+        SCOPED_TRACE(std::format("x={} distance={} tolerance={} budget={}", x, distance, tolerance, budget));
+        auto camera = world.camera;
+        camera.position.x = x;
+        camera.position.z = -distance;
+        frame.static_mesh_lod_error_pixels = tolerance;
+        frame.mesh_page_budget_kib = budget;
+        view.draw(camera, frame);
+        auto const& plan = view.frame_plan();
+        ASSERT_TRUE(plan.available() && plan.effective.gpu_geometry);
+        ASSERT_TRUE(plan.pass(Stage::LocalShadows).required && plan.pass(Stage::Probes).required);
+        auto const& pages = view.mesh_lods().paging;
+        auto const  first = !full_indices;
+        if (first) {
+            ASSERT_TRUE(plan.executes(Stage::LocalShadows));
+            ASSERT_GT(view.local_shadow_pages().updated_pages, 0U);
+        } else {
+            EXPECT_FALSE(plan.executes(Stage::LocalShadows));
+            EXPECT_EQ(view.local_shadow_pages().updated_pages, 0U);
+            auto const completed = view.latest_completed_frame();
+            ASSERT_TRUE(completed);
+            EXPECT_EQ(completed->geometry_updates.repacks, 0U);
+            EXPECT_EQ(completed->geometry_updates.upload_bytes, 0U);
+            EXPECT_EQ(pages.preparation.assemble_ms, 0.);
+            EXPECT_TRUE(pages.preparation.page_patch || !pages.preparation.publish_ms);
+        }
+        EXPECT_EQ(pages.resident > 0, budget > 1);
+        auto const trace = view.capture_geometry_trace();
+        ASSERT_TRUE(trace.culling);
+        std::uint64_t           submitted = 0;
+        std::array<unsigned, 2> source_rows{};
+        for (auto const& row : trace.rows) {
+            ASSERT_TRUE(row.key.entity == 1 || row.key.entity == 2);
+            EXPECT_EQ(row.key.primitive, 17U);
+            submitted += row.submitted_indices;
+            if (row.key.entity == 2)
+                EXPECT_EQ(row.winning_pixels, 0U);
+            if (row.key.page)
+                continue;
+            auto const slot = row.key.entity - 1;
+            ++source_rows[slot];
+            if (first)
+                sources[slot] = row;
+            auto const& original = sources[slot];
+            EXPECT_EQ(row.key, original.key);
+            EXPECT_EQ(row.material_hash, original.material_hash);
+            EXPECT_EQ(row.transform_hash, original.transform_hash);
+            EXPECT_EQ(row.geometry_hash, original.geometry_hash);
+            EXPECT_EQ(row.source_hash, original.source_hash);
+            EXPECT_EQ(row.pose_hash, original.pose_hash);
+        }
+        EXPECT_EQ(source_rows[0], 1U);
+        EXPECT_EQ(source_rows[1], 1U);
+        ASSERT_GT(submitted, 0U);
+        if (first)
+            full_indices = submitted;
+        GeometryTruth actual{view.capture_visibility().depth, view.capture_source_hits()};
+        std::cout << std::format("relief x={} distance={} tolerance={} budget={} indices={}\n", x, distance, tolerance, budget, submitted);
+        if (distance == 6) {
+            exact.draw(camera, control);
+            GeometryTruth const wide{exact.capture_visibility().depth, exact.capture_source_hits()};
+            if (budget > 1) {
+                wide_indices = submitted;
+                check_geometry_truth(wide, actual);
+            } else {
+                EXPECT_LT(submitted, wide_indices);
+                EXPECT_NE(actual.depth, wide.depth);
+            }
+        } else if (x != 0) {
+            EXPECT_GT(std::ranges::count(actual.hits, 0U, &Renderer::SourceHit::entity), 0);
+            EXPECT_GT(std::ranges::count(actual.hits, 1U, &Renderer::SourceHit::entity), 0);
+        } else if (budget > 1 && tolerance < 1) {
+            check_geometry_truth(truth, actual);
+        } else {
+            // Pinned roots can cover more offscreen area than fine clusters.
+            if (budget > 1)
+                EXPECT_LT(submitted, full_indices);
+            else
+                EXPECT_GT(pages.over_budget, 0U);
+            EXPECT_NE(actual.depth, truth.depth);
+        }
+        ASSERT_EQ(segment(depth - .0001F).status, ShadowSegmentStatus::Clear);
+        auto const hit = segment(depth + .0001F);
+        ASSERT_EQ(hit.status, ShadowSegmentStatus::Blocked);
+        EXPECT_EQ(hit.entity, 2U);
+        EXPECT_EQ(hit.primitive, 17U);
+        EXPECT_EQ(hit.source_triangle, triangle);
+    }
+    device.wait_idle();
 }
 
 TEST(RendererGeometryComparisonGpu, SphereShadowCutIsolation) {

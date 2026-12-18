@@ -2947,18 +2947,39 @@ GeometryTrace Renderer::capture_geometry_trace() {
     trace.camera = completed->context.camera_revision;
     trace.world = world_revision();
     trace.publication = scene_revision_;
-    trace.rows = scene_.geometry_trace_rows();
-    for (std::size_t offset = 0; offset < ids.size(); offset += 8U) {
-        unsigned id;
-        std::memcpy(&id, ids.data() + offset, sizeof(id));
-        if (id)
-            ++trace.rows.at(id - 1U).winning_pixels;
-    }
+    scene_.trace_geometry(trace, lod_source_ ? std::span(lod_source_->sections) : std::span<SceneInstance const>{});
+    // Each indirect range addresses a contiguous subset of the row-local
+    // triangle stream. Count the winning IDs before mapping to source faces.
+    std::vector<std::vector<std::size_t>> ranges;
     if (camera_culling_) {
         trace.culling = capture_culling_decisions();
-        for (auto const& command : trace.culling->rows)
+        ranges.resize(trace.rows.size());
+        auto const& commands = trace.culling->rows;
+        trace.command_pixels.resize(commands.size());
+        for (std::size_t i = 0; i < commands.size(); ++i) {
+            auto const& command = commands[i];
+            ranges.at(command.source_row).push_back(i);
             if (command.submitted)
                 trace.rows.at(command.source_row).submitted_indices += command.index_count;
+        }
+    }
+    for (std::size_t offset = 0; offset < ids.size(); offset += 8U) {
+        std::array<unsigned, 2> id{};
+        std::memcpy(id.data(), ids.data() + offset, sizeof(id));
+        if (!id[0])
+            continue;
+        auto const slot = id[0] - 1U;
+        ++trace.rows.at(slot).winning_pixels;
+        if (!trace.culling)
+            continue;
+        auto const& commands = trace.culling->rows;
+        auto const& indices = ranges.at(slot);
+        auto const  corner = (id[1] & 0x7fffffffU) * 3U;
+        auto const  found = std::ranges::lower_bound(indices, corner, {},
+                                                     [&](std::size_t i) { return commands[i].first_index + commands[i].index_count - 1U; });
+        if (found == indices.end() || commands[*found].first_index > corner)
+            throw std::logic_error("Visibility triangle outside camera command ranges.");
+        ++trace.command_pixels[*found];
     }
     return trace;
 }

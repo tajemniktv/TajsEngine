@@ -26,6 +26,7 @@ struct GeometryTraceRow {
     scene::PageResidency       residency{};
     unsigned                   lod = 0;
     bool                       shadow_only = false, camera_only = false, casts_shadows = false;
+    std::uint64_t              source_hash = 0, pose_hash = 0, previous_positions_hash = 0;
     std::uint64_t              geometry_hash = 0, material_hash = 0, transform_hash = 0;
     std::size_t                vertex_allocation = 0, index_allocation = 0;
     std::uint64_t              vertex_offset = 0, index_offset = 0;
@@ -34,6 +35,8 @@ struct GeometryTraceRow {
 struct GeometryTrace {
     scene::WorldRevision            world;
     std::uint64_t                   publication = 0, camera = 0;
+    std::uint64_t                   surface_revision = 0, previous_surface_revision = 0;
+    std::vector<std::uint64_t>      command_pixels;
     std::vector<GeometryTraceRow>   rows;
     std::optional<CullingDecisions> culling;
 };
@@ -183,7 +186,7 @@ public:
     [[nodiscard]] scene::Bounds const& bounds() const { return world_bounds_; }
     // Borrowed until the next publication. Fine pages require complete caster coverage.
     [[nodiscard]] std::span<SceneInstance const> source_instances() const { return instances_; }
-    [[nodiscard]] std::vector<GeometryTraceRow> geometry_trace_rows() const;
+    void trace_geometry(GeometryTrace& trace, std::span<SceneInstance const> original) const;
     [[nodiscard]] bool complete_shadow_depth() const { return excluded_cells_.empty(); }
     [[nodiscard]] bool has_environment() const { return environment_texture_ != nullptr; }
     [[nodiscard]] scene::EvaluatedEnvironment const& environment() const { return environment_; }

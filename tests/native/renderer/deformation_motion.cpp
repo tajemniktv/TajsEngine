@@ -301,6 +301,10 @@ TEST(RendererDeformationMotionGpu, ResidentMorphStreams) {
         auto world = scene::geometry_fixture(name);
         held.set_interactive_world(world, frame);
         held.draw(world.camera, frame);
+        auto const initial = held.capture_geometry_trace();
+        ASSERT_EQ(initial.rows.size(), 1U);
+        ASSERT_NE(initial.rows.front().source_hash, 0U);
+        auto previous = initial.rows.front().pose_hash;
         auto first = resources->find_mesh(*world.sections.front().mesh);
         ASSERT_TRUE(first);
         ASSERT_TRUE(first->morph_streams);
@@ -311,6 +315,14 @@ TEST(RendererDeformationMotionGpu, ResidentMorphStreams) {
             scene::pose_geometry_fixture(world, step);
             current.set_interactive_world(world, frame);
             current.draw(world.camera, frame);
+            auto const trace = current.capture_geometry_trace();
+            ASSERT_EQ(trace.rows.size(), 1U);
+            EXPECT_EQ(trace.rows.front().source_hash, initial.rows.front().source_hash);
+            EXPECT_EQ(trace.rows.front().transform_hash, initial.rows.front().transform_hash);
+            // The triangular animation crosses the bind pose twice per cycle.
+            EXPECT_EQ(trace.rows.front().pose_hash == initial.rows.front().pose_hash, step % (scene::geometry_pose_period / 2) == 0);
+            EXPECT_EQ(trace.rows.front().previous_positions_hash, previous);
+            previous = trace.rows.front().pose_hash;
             auto mesh = resources->find_mesh(*world.sections.front().mesh);
             ASSERT_TRUE(mesh);
             ASSERT_EQ(mesh->morph_streams, first->morph_streams);

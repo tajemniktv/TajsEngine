@@ -287,6 +287,19 @@ void write_products(std::ostream& out, FramePlan const& plan) {
                 comma = true;
             }
         }
+        // A cached result still depends on the publication that built it,
+        // even though it issued no geometry reads in this frame.
+        if (product == FrameProduct::RasterScene || product == FrameProduct::RayScene) {
+            out << R"(], "cached_dependents": [)";
+            comma = false;
+            for (unsigned index = 0; index < stages.size(); ++index) {
+                auto const& pass = plan.passes[index];
+                if (pass.required && !pass.execute && includes(plan.published, pass.writes) && includes(pass.reads, product)) {
+                    out << (comma ? ", " : "") << json_string(stages[index].key);
+                    comma = true;
+                }
+            }
+        }
         out << "], \"export\": " << (external ? json_string(external) : "null")
             << ", \"selected\": " << (plan.available() && plan.output_product == product ? "true" : "false") << "}";
     }
@@ -306,8 +319,10 @@ std::string json_contributions(FrameOptions const& options) {
 }
 
 void write_geometry_trace(std::ostream& out, GeometryTrace const& trace) {
-    out << std::format(R"("geometry_trace":{{"world":"{}","generation":{},"revision":{},"publication":{},"camera":"{:016x}","rows":[)",
-                       trace.world.world, trace.world.generation, trace.world.revision, trace.publication, trace.camera);
+    out << std::format(R"("geometry_trace":{{"world":"{}","generation":{},"revision":{},"publication":{},"camera":"{:016x}",)"
+                       R"("surface_revision":{},"previous_surface_revision":{},"rows":[)",
+                       trace.world.world, trace.world.generation, trace.world.revision, trace.publication, trace.camera,
+                       trace.surface_revision, trace.previous_surface_revision);
     bool first = true;
     for (auto const& row : trace.rows) {
         if (!first)
@@ -315,23 +330,27 @@ void write_geometry_trace(std::ostream& out, GeometryTrace const& trace) {
         first = false;
         out << std::format(R"({{"entity":"{}","foliage_owner":"{}","primitive":{},"page":{},"residency":{},"lod":{},)"
                            R"("shadow_only":{},"camera_only":{},"casts_shadows":{},"mesh_stream_hash":"{:016x}",)"
+                           R"("source_hash":"{:016x}","pose_hash":"{:016x}","previous_positions_hash":"{:016x}",)"
                            R"("gpu_material_hash":"{:016x}","transform_hash":"{:016x}","vertex_allocation":{},"index_allocation":{},)"
                            R"("vertex_offset":{},"index_offset":{},"final_indirect_indices":{},"winning_pixels":{}}})",
                            row.key.entity, row.key.foliage_owner, row.key.primitive, row.key.page, static_cast<unsigned>(row.residency),
-                           row.lod, row.shadow_only, row.camera_only, row.casts_shadows, row.geometry_hash, row.material_hash,
-                           row.transform_hash, row.vertex_allocation, row.index_allocation, row.vertex_offset, row.index_offset,
-                           trace.culling ? std::to_string(row.submitted_indices) : "null", row.winning_pixels);
+                           row.lod, row.shadow_only, row.camera_only, row.casts_shadows, row.geometry_hash, row.source_hash, row.pose_hash,
+                           row.previous_positions_hash, row.material_hash, row.transform_hash, row.vertex_allocation, row.index_allocation,
+                           row.vertex_offset, row.index_offset, trace.culling ? std::to_string(row.submitted_indices) : "null",
+                           row.winning_pixels);
     }
     out << R"(],"indirect_commands":)";
     if (trace.culling) {
         out << '[';
         first = true;
+        std::size_t index = 0;
         for (auto const& command : trace.culling->rows) {
             if (!first)
                 out << ',';
             first = false;
-            out << std::format(R"({{"row":{},"first_index":{},"index_count":{},"predicted":{},"submitted":{}}})", command.source_row,
-                               command.first_index, command.index_count, command.predicted, command.submitted);
+            out << std::format(R"({{"row":{},"first_index":{},"index_count":{},"predicted":{},"submitted":{},"winning_pixels":{}}})",
+                               command.source_row, command.first_index, command.index_count, command.predicted, command.submitted,
+                               trace.command_pixels.at(index++));
         }
         out << ']';
     } else {
@@ -430,10 +449,11 @@ void write_frame(std::ostream& out, const FrameReport& report) {
             lod.maximum_error_m);
         out << std::format(
             "\"detail_pages\": {{\"watched_pages\": {}, \"feedback_refresh\": {}, \"fully_resident\": {}, \"pending_sources\": {}, \"pages\": {}, \"requested\": {}, \"admitted\": {}, \"resident\": {}, \"degraded\": {}, \"partial_pages\": {}, \"over_budget\": {}, "
-            "\"resident_bytes\": {}, \"fallback_index_bytes\": {}, \"loads\": {}}}, ",
+            "\"resident_bytes\": {}, \"fallback_index_bytes\": {}, \"loads\": {}, \"uploads\": {}, \"retained\": {}, \"requested_bytes\": {}, \"pinned_bytes\": {}, \"committed_bytes\": {}}}, ",
             pages.watched_pages, pages.feedback_refresh, pages.fully_resident, pages.pending_sources, pages.pages, pages.requested,
             pages.admitted, pages.resident, pages.degraded, pages.partial_pages, pages.over_budget, pages.resident_bytes,
-            pages.fallback_bytes, pages.loads);
+            pages.fallback_bytes, pages.loads, pages.uploads, pages.retained, pages.requested_bytes, pages.pinned_bytes,
+            pages.committed_bytes);
         out << std::format("\"displacement\": {{\"requested_sections\": {}, \"displaced_sections\": {}, \"source_triangles\": {}, "
                            "\"displaced_triangles\": {}, \"derived_bytes\": {}}}",
                            displacement.requested_sections, displacement.displaced_sections, displacement.source_triangles,

@@ -913,6 +913,26 @@ void gpu_rows(Readouts& rows, DiagnosticsView const& state) {
     for (auto reason : frame->plan.fallback_reasons()) {
         row(rows, L"Constraint", std::wstring(renderer::fallback_label(reason)));
     }
+    auto geometry_readers = [&](renderer::FrameProduct product, std::wstring_view active_label, std::wstring_view cached_label) {
+        std::wstring active, cached;
+        for (std::size_t index = 0; index < frame->plan.passes.size(); ++index) {
+            auto const& pass = frame->plan.passes[index];
+            if (!pass.required || !renderer::includes(pass.reads, product))
+                continue;
+            if (!pass.execute && !renderer::includes(frame->plan.published, pass.writes))
+                continue;
+            auto& names = pass.execute ? active : cached;
+            if (!names.empty())
+                names += L" · ";
+            names += stage_label(*frame, index);
+        }
+        if (!active.empty())
+            row(rows, std::wstring(active_label), std::move(active));
+        if (!cached.empty())
+            row(rows, std::wstring(cached_label), std::move(cached));
+    };
+    geometry_readers(renderer::FrameProduct::RasterScene, L"Raster scene readers", L"Cached raster dependents");
+    geometry_readers(renderer::FrameProduct::RayScene, L"Ray scene readers", L"Cached ray dependents");
     auto const& detail = frame->workload.detail_pages;
     auto const& routes = detail.routing;
     auto const& publication = frame->context.publication;

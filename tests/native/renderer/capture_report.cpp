@@ -113,6 +113,8 @@ TEST(RendererCaptureReport, CachedProductsKeepTheirProducerWithoutConsumingInput
     auto const& cached = captures.at(1).at("products");
     EXPECT_FALSE(cached.contains("path_phase"));
     EXPECT_TRUE(cached.at("ray_scene").at("consumers").empty());
+    EXPECT_TRUE(active.at("ray_scene").at("cached_dependents").empty());
+    EXPECT_EQ(cached.at("ray_scene").at("cached_dependents").at(0), "reference");
     auto const& radiance = cached.at("reference_radiance");
     EXPECT_EQ(radiance.at("producer"), "reference");
     EXPECT_EQ(radiance.at("source"), "cache");

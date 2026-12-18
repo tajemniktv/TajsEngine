@@ -155,6 +155,7 @@ TEST(EditorInputDesktop, GpuDiagnosticsSeparateTimedStagesFromShaderWork) {
     frame->workload.detail_pages.routing = {.paged = 7, .dense = 3, .small_meshes = 2, .admission = 1, .terrain = 4, .material = 5};
     frame->workload.detail_pages.pages = 7;
     frame->workload.detail_pages.resident = 4;
+    frame->workload.detail_pages.admitted = 5;
     frame->workload.detail_pages.requested = 7;
     frame->workload.detail_pages.degraded = 2;
     frame->workload.detail_pages.partial_pages = 1;
@@ -164,7 +165,16 @@ TEST(EditorInputDesktop, GpuDiagnosticsSeparateTimedStagesFromShaderWork) {
     EXPECT_EQ(value(L"TajsGeometry sections"), L"7 paged · 3 instanced · 3 source · 9 specialized");
     EXPECT_EQ(value(L"Geometry publication"), L"Page patch · 0.500 ms");
     EXPECT_EQ(value(L"Source fallback"), L"0 cooking · 1 unfunded");
+    EXPECT_EQ(value(L"Mesh pages"), L"7 requested · 5 admitted · 4 resident");
     EXPECT_EQ(value(L"Page quality"), L"2 degraded (1 partial) · 3 unfunded");
+    auto const original_plan = frame->plan;
+    frame->plan =
+        renderer::make_frame_plan({.output = renderer::Output::PathReference}, {.ray_scene = renderer::RaySceneStatus::Populated});
+    frame->plan.set_reference_cached(true);
+    workspace.bind_diagnostics(diagnostics);
+    EXPECT_TRUE(value(L"Ray scene readers").empty());
+    EXPECT_EQ(value(L"Cached ray dependents"), renderer::stages[static_cast<unsigned>(renderer::Stage::Reference)].label);
+    frame->plan = original_plan;
     frame->workload.detail_pages = {};
     workspace.bind_diagnostics(diagnostics);
     EXPECT_TRUE(value(L"Geometry publication").empty());
