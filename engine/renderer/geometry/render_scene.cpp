@@ -1310,7 +1310,7 @@ std::optional<ScenePublication> RenderScene::replace_pages(std::span<MeshChoice 
 }
 
 ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray_queries, ShadowSystem& shadows, bool defer_rays,
-                                      bool stream_materials, GeometryRowLayout const* stable_layout) {
+                                      bool stream_materials, MeshLodSelection* stable_selection) {
     resources_.prune();
     auto                                         particle_status = stage_particles(graphics_, world, ray_queries);
     std::shared_ptr<ParticleInstances const>     generated;
@@ -1359,6 +1359,7 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
                                   sections.size() == instances_.size() && streaming == material_textures_.current().streaming;
     bool                  stable_rows = reuse;
     std::vector<unsigned> refreshed;
+    auto const*           stable_layout = stable_selection ? stable_selection->layout.get() : nullptr;
     if (stable_rows && stable_layout) {
         // The source layout guarantees unchanged static sections. The
         // renderer has also verified the cut, roles and grouping policy.
@@ -1762,6 +1763,13 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     // The uploads above are independent of particle generation. Order the first graphics consumer after them.
     if (generated)
         generated->publish_to_graphics(graphics_);
+    // A committed one-to-one history already owns every static key. Preserve
+    // old transforms through the draw and commit only the moving slots.
+    bool const patch_history = geometry_changed && !surfaces_changed && retain_meshes && previous_surface_revision_ == surface_revision_ &&
+                               previous_surfaces_.size() == instances_.size();
+    std::vector<std::size_t> changed_history;
+    if (patch_history)
+        changed_history.assign(refreshed.begin(), refreshed.end());
     std::optional<decltype(previous_surfaces_)> still_present;
     if (surfaces_changed && !previous_surfaces_.empty()) {
         // Preserve an exact deformation predecessor. Unrelated mesh replacement
@@ -2002,6 +2010,11 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
         sections, [](auto const& row) { return row.material.medium_inside_spectrum || row.material.medium_outside_spectrum; });
     animation_layout_ = std::move(world.animation_layout);
     pending_surface_rows_.clear();
+    if (stable_selection && stable_selection->status.pose_reused) {
+        stable_selection->pose_rows = std::move(instances_);
+        for (auto i : stable_layout->dynamic_rows)
+            stable_selection->pose_rows[i] = {};
+    }
     instances_ = std::move(sections);
     if (bool(particles_) != bool(generated))
         reset_surface_history();
@@ -2019,6 +2032,8 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     };
     commit_rows(instance_data_, new_data, compact_data);
     commit_rows(advanced_materials_, new_advanced, compact_advanced);
+    if (patch_history)
+        pending_surface_rows_ = std::move(changed_history);
     if (ray_publication) {
         rays_.publish(std::move(*ray_publication), std::span(buffers).subspan(ray_buffer_start));
     }
@@ -2130,7 +2145,8 @@ void RenderScene::finish_surface_frame() {
     if (!pending_surface_rows_.empty()) {
         for (auto const row : pending_surface_rows_) {
             auto const& instance = instances_[row];
-            previous_surfaces_.emplace(instance.surface_key(), PreviousSurface{.mesh = instance.mesh, .transform = instance.transform});
+            previous_surfaces_.insert_or_assign(instance.surface_key(),
+                                                PreviousSurface{.mesh = instance.mesh, .transform = instance.transform});
         }
         pending_surface_rows_.clear();
         previous_surface_revision_ = surface_revision_;

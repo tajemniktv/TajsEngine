@@ -17,7 +17,7 @@ namespace tajs::renderer {
 class ShadowSystem;
 struct VisibilityUpload;
 struct MeshChoice;
-struct GeometryRowLayout;
+struct MeshLodSelection;
 
 struct ScenePublication {
     SceneUploadStats stats;
@@ -69,7 +69,7 @@ public:
     std::optional<ScenePublication> replace_pages(std::span<MeshChoice const> previous, std::span<MeshChoice const> current,
                                                   ShadowSystem& shadows, float near_distance);
     ScenePublication publish(scene::RenderWorldSnapshot world, bool ray_queries, ShadowSystem& shadows, bool defer_rays = false,
-                             bool stream_materials = false, GeometryRowLayout const* stable_layout = nullptr);
+                             bool stream_materials = false, MeshLodSelection* stable_selection = nullptr);
     struct MeshFootprint {
         std::string name;
         std::size_t vertices, triangles, stride, vertex_bytes, index_bytes, coverage_bytes;

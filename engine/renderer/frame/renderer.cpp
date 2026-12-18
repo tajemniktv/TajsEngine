@@ -868,6 +868,60 @@ SceneUploadStats Renderer::stage_world(scene::RenderWorldSnapshot world, FrameOp
     auto const displacement = displacement_cache_.apply(world);
     if (displacement.requested_sections || world.particle_batch || world.cell_source)
         world.animation_layout.reset();
+    auto options = resolve_work_limits(request);
+    options.gpu_geometry &= publication.permits_camera_cut();
+    auto const& layout = mesh_selection_.layout;
+    auto const  shadow_sources = [](auto const& snapshot) {
+        return std::ranges::any_of(snapshot.lights, [](auto const& light) { return light.properties.shadows; });
+    };
+    // A pose cannot change static rows within an AnimationLayout. Reuse an
+    // admitted cut only when every animated source still draws verbatim.
+    bool const reusable =
+        interactive && interactive_world_ && options.gpu_geometry && !options.path_mesh_error_m && world.animation_layout && lod_source_ &&
+        world.animation_layout == lod_source_->animation_layout && layout && layout->grouped && !terrain_layout_.size() &&
+        world.sections.size() == mesh_selection_.choices.size() && mesh_window_ && mesh_window_->view_independent &&
+        mesh_window_->covers(world.camera, targets_.display_width_, targets_.display_height_, options) &&
+        publication.ray_scene == lod_ray_queries_ && !mesh_transfers_pending_ && !mesh_selection_.retry_admission &&
+        !mesh_selection_.status.paging.pending_sources && mesh_selection_.watch.empty() && !mesh_cache_.cooks_ready() &&
+        (!maps_shadows(options.technique) || shadow_sources(world) == shadow_sources(*lod_source_)) &&
+        std::ranges::all_of(world.animation_layout->dynamic_sections, [&](auto i) {
+            auto const&     old = lod_source_->sections.at(i);
+            auto const&     row = world.sections.at(i);
+            auto const&     choice = mesh_selection_.choices[i];
+            GeometryRouting before, after;
+            if (mesh_lod_candidate(old, &before) || mesh_lod_candidate(row, &after) || before.preselected != after.preselected ||
+                before.material != after.material)
+                return false;
+            return !choice.mesh && !choice.pages && !choice.source_caster && !row.terrain_lods && row.mesh == old.mesh &&
+                   row.surface_key() == choice.key && row.shadow_only == old.shadow_only && groupable(row) == groupable(old);
+        });
+    if (reusable) {
+        auto source_rows = std::move(world.sections);
+        auto source = world;
+        world.sections = std::move(mesh_selection_.pose_rows);
+        if (world.sections.empty()) {
+            auto const resident = scene_.source_instances();
+            world.sections.assign(resident.begin(), resident.end());
+        }
+        for (auto i : world.animation_layout->dynamic_sections) {
+            source_rows[i].animation_source_row = 0;
+            world.sections[layout->rows(i).front()] = source_rows[i];
+        }
+        MeshLodSelection recycled;
+        recycled.layout = layout;
+        recycled.status.pose_reused = true;
+        auto const stats =
+            publish_world(std::move(world), publication.ray_scene, publication.defer_rays, publication.mip_upload_kib != 0U, &recycled);
+        mesh_selection_.pose_rows = std::move(recycled.pose_rows);
+        source.sections = std::move(lod_source_->sections);
+        for (auto i : source.animation_layout->dynamic_sections)
+            source.sections[i] = std::move(source_rows[i]);
+        lod_source_ = std::move(source);
+        displacement_status_ = displacement;
+        defer_rays_ = publication.defer_rays;
+        mesh_selection_.status.pose_reused = true;
+        return stats;
+    }
     if (world.animation_layout) {
         for (std::size_t i = 0; i < world.sections.size(); ++i)
             world.sections[i].animation_source_row = static_cast<unsigned>(i + 1);
@@ -877,9 +931,7 @@ SceneUploadStats Renderer::stage_world(scene::RenderWorldSnapshot world, FrameOp
     bool                                      patch_source = false;
     std::optional<scene::RenderWorldSnapshot> source;
     TerrainLodSelection                       selection;
-    auto                                      options = resolve_work_limits(request);
-    options.gpu_geometry &= publication.permits_camera_cut();
-    auto meshes =
+    auto                                      meshes =
         mesh_cache_.select(world, world.camera, targets_.display_width_, targets_.display_height_, options, mesh_selection_.choices,
                            (interactive || options.gpu_geometry) ? MeshLodWindow::turn_radians : 0.F, interactive, publication.ray_scene);
     TerrainLodLayout terrain_layout(world);
@@ -914,7 +966,7 @@ SceneUploadStats Renderer::stage_world(scene::RenderWorldSnapshot world, FrameOp
     }
     auto const stats =
         publish_world(std::move(world), publication.ray_scene, publication.defer_rays, interactive && publication.mip_upload_kib != 0U,
-                      meshes.layout == mesh_selection_.layout ? meshes.layout.get() : nullptr);
+                      meshes.layout && meshes.layout == mesh_selection_.layout ? &meshes : nullptr);
     mesh_window_.reset();
     interactive_world_ = interactive;
     if (patch_source) {
@@ -934,7 +986,7 @@ SceneUploadStats Renderer::stage_world(scene::RenderWorldSnapshot world, FrameOp
     // An animated pose already selected its resident geometry here. prepare()
     // still checks camera coverage, terrain changes, admission and completed cooks.
     if (patch_source && interactive && mesh_selection_.watch.empty() && needs_mesh_lods(options) &&
-        (mesh_selection_.status.resident_instances || mesh_selection_.status.paging.fully_resident)) {
+        pose_independent(mesh_selection_.status)) {
         mesh_window_ = selection_window(lod_source_->camera, targets_.display_width_, targets_.display_height_, options, mesh_selection_);
     }
     mesh_transfers_pending_ = !mesh_selection_.uploads.empty();
@@ -944,10 +996,10 @@ SceneUploadStats Renderer::stage_world(scene::RenderWorldSnapshot world, FrameOp
 }
 
 SceneUploadStats Renderer::publish_world(scene::RenderWorldSnapshot world, bool const ray_queries, bool defer_rays, bool stream_materials,
-                                         GeometryRowLayout const* stable_layout) {
+                                         MeshLodSelection* stable_selection) {
     TAJS_PROFILE_SCOPE_CATEGORY("Renderer.PublishWorld", diagnostics::Category::Scene);
     bool const was_pending = scene_.ray_build_pending();
-    auto const publication = scene_.publish(std::move(world), ray_queries, shadows_, defer_rays, stream_materials, stable_layout);
+    auto const publication = scene_.publish(std::move(world), ray_queries, shadows_, defer_rays, stream_materials, stable_selection);
     if (was_pending != scene_.ray_build_pending()) {
         history_.scene_changed(true);
         fsr_.invalidate(true);

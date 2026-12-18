@@ -1124,6 +1124,13 @@ reuses this permutation and refreshes the mapped dynamic slots. Changes to
 the cut, grouping eligibility, terrain levels or source layout revalidate the
 mapping. One-to-one camera patches preserve it.
 
+For interactive poses with a view-independent cut, unchanged exact dynamic
+meshes and no outstanding admission work, the renderer recycles one expanded
+CPU section buffer. It seeds static slots once and rewrites only the mapped
+dynamic slots. Replacing the selection drops this buffer. A committed, unique
+surface history keeps the last drawn transforms until frame completion.
+Skipped publications and ambiguous identities use full history recovery.
+
 An optional **Detail page budget** selects [indexed pages](../engine/renderer/geometry/mesh_pages.cpp)
 for eligible sections of at least 1,024 triangles. Each group has a pinned
 coarse level and can refine through intermediate levels with locked seams.

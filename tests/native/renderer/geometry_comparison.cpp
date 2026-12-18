@@ -1760,6 +1760,74 @@ TEST(RendererGeometryComparisonGpu, CameraPagePatchMatchesFreshPublication) {
     device.wait_idle();
 }
 
+TEST(RendererGeometryComparisonGpu, DynamicMarkerRetainsStaticPages) {
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    for (auto output : {Output::BaseColor, Output::MotionVectors}) {
+        SCOPED_TRACE(static_cast<int>(output));
+        Renderer viewer(device, test::shader_assets()), fresh(device, test::shader_assets());
+        viewer.resize(256, 128);
+        fresh.resize(256, 128);
+        auto world = scene::geometry_fixture("geo-relief");
+        world.camera.projection_kind = scene::CameraProjection::Orthographic;
+        world.camera.orthographic_width_m = 16;
+        world.camera.orthographic_height_m = 8;
+        auto& marker = world.sections.emplace_back(test::section(2));
+        marker.casts_shadows = false;
+        test::set_translation(marker, {0, 0, -1});
+        marker.bounds = test::bounds(marker);
+        world.bounds.min.z = marker.bounds.min.z;
+        world.animation_layout = std::make_shared<scene::AnimationLayout const>(scene::AnimationLayout{{1}});
+        auto frame = geometry_fixture_options(output);
+        frame.gpu_geometry = frame.mesh_cluster_culling = frame.gpu_frustum_culling = true;
+        frame.static_mesh_lod_error_pixels = .00001F;
+        frame.mesh_page_budget_kib = 32768;
+        viewer.set_interactive_world(world, frame);
+        viewer.draw(world.camera, frame);
+        ASSERT_NO_FATAL_FAILURE(settle_pages(viewer, world.camera, frame));
+        ASSERT_TRUE(viewer.mesh_lods().paging.fully_resident);
+        ASSERT_NE(viewer.geometry_rows(), nullptr);
+        ASSERT_EQ(viewer.geometry_rows()->rows(0).size(), 8U);
+        ASSERT_EQ(viewer.geometry_rows()->rows(1).front(), 8U);
+        for (unsigned pose = 0; pose < 5; ++pose) {
+            SCOPED_TRACE(pose);
+            test::set_translation(marker, {float(pose) - 2.F, 0, -1});
+            marker.bounds = test::bounds(marker);
+            marker.material.base_color = {float(pose) * .25F, 1.F, 0};
+            if (pose == 3)
+                frame.static_mesh_lod_error_pixels = .00002F;
+            if (pose == 2) {
+                auto skipped = world;
+                test::set_translation(skipped.sections.back(), {3.F, 0, -1});
+                skipped.sections.back().bounds = test::bounds(skipped.sections.back());
+                viewer.set_interactive_world(std::move(skipped), frame);
+            }
+            auto const stats = viewer.set_interactive_world(world, frame);
+            EXPECT_EQ(viewer.mesh_lods().pose_reused, pose != 3);
+            EXPECT_EQ(stats.mesh_uploads, 0U);
+            viewer.draw(world.camera, frame);
+            auto control = world;
+            control.animation_layout.reset();
+            fresh.set_capture_world(std::move(control), {&frame, 1});
+            fresh.draw(world.camera, frame);
+            auto hits = viewer.capture_source_hits();
+            ASSERT_GT(std::ranges::count_if(hits, [](auto const& hit) { return hit.entity == 2; }), 0);
+            EXPECT_EQ(hits, fresh.capture_source_hits());
+            if (output == Output::BaseColor)
+                EXPECT_EQ(viewer.capture_linear(Output::BaseColor).pixels, fresh.capture_linear(Output::BaseColor).pixels);
+            else if (pose > 0) {
+                auto const motion = viewer.capture_linear(frame.output);
+                EXPECT_EQ(motion.pixels, fresh.capture_linear(frame.output).pixels);
+                auto const index = std::ranges::find_if(hits, [](auto const& hit) { return hit.entity == 2; }) - hits.begin();
+                EXPECT_GT(motion.pixels[4 * index + 3], .5F);
+                // Motion is previous minus current UV for a one-metre translation.
+                EXPECT_NEAR(motion.pixels[4 * index], -1.F / world.camera.orthographic_width_m, .00001F);
+            }
+        }
+        device.wait_idle();
+    }
+}
+
 TEST(RendererGeometryComparisonGpu, PagePatchPreservesUnchangedMotionHistory) {
     using namespace renderer;
     graphics::Device device(test::validation());

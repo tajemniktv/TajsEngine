@@ -9,6 +9,7 @@
 
 namespace tajs::renderer {
 struct MeshLodStatus {
+    bool           pose_reused = false;
     bool           resident_instances = false;
     std::size_t    replacement_bytes = 0;
     std::size_t    coverage_index_bytes = 0;
@@ -58,9 +59,11 @@ struct MeshLodSelection {
     std::shared_ptr<PageFeedback>            feedback;
     std::vector<MeshChoice>                  choices;
     std::shared_ptr<GeometryRowLayout const> layout;
-    MeshLodStatus                            status;
-    std::vector<MeshPageUploadRange>         uploads;
-    bool                                     retry_admission = false;
+    // Previous expanded pose, valid only for this exact selection.
+    std::vector<scene::EvaluatedStaticMeshSection> pose_rows;
+    MeshLodStatus                                  status;
+    std::vector<MeshPageUploadRange>               uploads;
+    bool                                           retry_admission = false;
 };
 
 inline constexpr std::size_t mesh_page_row_limit = 4096;

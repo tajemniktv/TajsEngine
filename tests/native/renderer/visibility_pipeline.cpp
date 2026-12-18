@@ -1571,6 +1571,7 @@ TEST(RendererVisibilityPipelineGpu, SparseAnimationMatchesFullMaterialPublicatio
             row.material.glossiness = pose % 2 ? .75F : .25F;
         }
         auto const stats = view.set_interactive_world(world, frame);
+        EXPECT_TRUE(view.mesh_lods().pose_reused);
         EXPECT_EQ(view.geometry_rows(), layout);
         EXPECT_EQ(stats.instance_bytes, pose ? 3U * sizeof(InstanceData) : 0U);
         EXPECT_EQ(stats.mesh_uploads, 0U);
@@ -1597,6 +1598,7 @@ TEST(RendererVisibilityPipelineGpu, SparseAnimationMatchesFullMaterialPublicatio
     view.set_interactive_world(world, frame);
     view.draw(world.camera, frame);
     ASSERT_NE(view.geometry_rows(), nullptr);
+    EXPECT_FALSE(view.mesh_lods().pose_reused);
     EXPECT_EQ(view.geometry_rows()->rows(17).front(), 17U);
     EXPECT_EQ(view.geometry_rows()->dynamic_rows, (std::vector<unsigned>{17U, 18U, 238U}));
     world.animation_layout.reset();
