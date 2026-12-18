@@ -1860,7 +1860,7 @@ TEST(RendererVisibilityPipelineGpu, QueuedPoseOwnership) {
     view.resize(128, 128);
     replacement.resize(128, 128);
     auto world = scene::geometry_fixture("geo-grid", 64);
-    world.animation_layout = std::make_shared<scene::AnimationLayout const>(scene::AnimationLayout{{17, 35}});
+    world.animation_layout = std::make_shared<scene::AnimationLayout const>(scene::AnimationLayout{{35, 17}});
     auto frame = geometry_fixture_options(Output::SurfaceId);
     frame.gpu_geometry = frame.mesh_cluster_culling = frame.gpu_frustum_culling = true;
     frame.mesh_page_budget_kib = 32768;
@@ -1934,17 +1934,26 @@ TEST(RendererVisibilityPipelineGpu, OneMoverAmongHundredThousand) {
         view.draw(world.camera, frame);
     auto const    initial = allocations();
     PosePublisher publisher;
+    auto const*   layout = view.geometry_rows();
+    ASSERT_NE(layout, nullptr);
+    ASSERT_EQ(layout->dynamic_slots.size(), 1U);
+    ASSERT_EQ(layout->rows(mover).size(), 1U);
+    ASSERT_EQ(layout->dynamic_rows.at(layout->dynamic_slots.front()), layout->rows(mover).front());
+    using Clock = std::chrono::steady_clock;
+    using Microseconds = std::chrono::duration<double, std::micro>;
+    bool cold = true;
     for (float x : {8.F, 0.F, 8.F}) {
         auto& row = world.sections[mover];
         test::set_translation(row, {x, 0, 0});
         row.bounds = test::bounds(row);
-        auto queued = publisher.capture(world);
+        auto const start = Clock::now();
+        auto       queued = publisher.capture(world);
+        auto const captured = Clock::now();
         ASSERT_EQ(queued.queued_rows(), 1U);
-        std::cout << "pose_record_bytes=" << sizeof(scene::EvaluatedStaticMeshSection)
-                  << " full_table_bytes=" << sizeof(scene::EvaluatedStaticMeshSection) * count
-                  << " queued_bytes=" << sizeof(scene::EvaluatedStaticMeshSection) * queued.queued_rows() << '\n';
         auto const stats = view.publish_interactive(std::move(queued), frame);
+        auto const published = Clock::now();
         ASSERT_TRUE(view.mesh_lods().pose_reused);
+        EXPECT_EQ(layout, view.geometry_rows());
         EXPECT_EQ(stats.culling_patch_bytes, (2U + 2U * (IndirectDrawLayout::instance_block_rows / 64U)) * sizeof(CullingBounds));
         EXPECT_EQ(stats.instance_bytes, sizeof(InstanceData));
         EXPECT_EQ(stats.transport_rows, 1U);
@@ -1954,6 +1963,12 @@ TEST(RendererVisibilityPipelineGpu, OneMoverAmongHundredThousand) {
         auto const decisions = view.capture_culling_decisions();
         auto       completed = view.latest_completed_frame();
         ASSERT_TRUE(completed);
+        std::cout << "placement_count=" << count << " publisher_cold=" << cold << " capture_us=" << Microseconds(captured - start).count()
+                  << " publish_us=" << Microseconds(published - captured).count()
+                  << " full_table_bytes=" << sizeof(scene::EvaluatedStaticMeshSection) * count
+                  << " queued_bytes=" << sizeof(scene::EvaluatedStaticMeshSection) << " instance_bytes=" << stats.instance_bytes
+                  << " bounds_bytes=" << stats.culling_patch_bytes << " surface_bytes=" << completed->workload.surface_upload_bytes << '\n';
+        cold = false;
         EXPECT_EQ(completed->workload.surface_upload_bytes, sizeof(GpuSurfaceInstance));
         ASSERT_EQ(decisions.rows.size(), count);
         EXPECT_EQ(decisions.rows[mover].submitted, x == 0.F);

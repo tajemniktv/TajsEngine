@@ -379,7 +379,7 @@ MeshLodSelection MeshLodCache::select(scene::RenderWorldSnapshot const& world, s
     if (fixed_casters) {
         for (std::size_t i = 0; i < result.choices.size(); ++i) {
             auto& choice = result.choices[i];
-            choice.source_caster = choice.pages && world.sections[i].casts_shadows;
+            choice.source_caster = choice.pages && world.sections[i].map_caster();
         }
     }
     // Deduplicate work on the owner thread. Builders touch only immutable
@@ -436,7 +436,7 @@ MeshLodSelection MeshLodCache::select(scene::RenderWorldSnapshot const& world, s
             entry.lods.levels.push_back({section.mesh, 0.F});
         auto const& levels = entry.lods.levels;
         auto&       choice = result.choices[index];
-        choice.source_caster = fixed_casters && section.casts_shadows && levels.size() > 1;
+        choice.source_caster = fixed_casters && section.map_caster() && levels.size() > 1;
         if (fixed && levels.size() > 1) {
             // Frobenius norm conservatively covers nonuniform scale and shear.
             double const scale = geometry_transform_scale(DirectX::XMLoadFloat4x4(&section.transform));
@@ -520,12 +520,14 @@ void MeshChoice::apply_row(scene::EvaluatedStaticMeshSection& row, std::size_t i
         return;
     if (retains_source()) {
         if (!index) {
-            row.shadow_only = true;
+            row.readers.camera = false;
+            if (pages)
+                row.readers.caster &= source_caster;
             return;
         }
         --index;
-        row.camera_only = true;
-        row.casts_shadows = false;
+        row.readers.caster = false;
+        row.readers.rays = false;
         row.mesh_page = 1;
     }
     if (pages) {

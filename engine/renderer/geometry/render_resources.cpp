@@ -529,6 +529,7 @@ RenderResources::visibility_geometry(ID3D12GraphicsCommandList&                 
 
 void RenderResources::prune() {
     auto const expired = [](auto const& item) { return item.second.expired(); };
+    std::erase_if(page_directories_, expired);
     std::erase_if(morph_streams_, expired);
     std::erase_if(meshes_, expired);
     std::erase_if(rigid_sources_, [](auto const& item) {

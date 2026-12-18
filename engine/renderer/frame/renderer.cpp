@@ -166,7 +166,7 @@ void publish_mesh_choices(scene::RenderWorldSnapshot& world, MeshLodSelection& s
         for (auto const& row : rows) {
             auto group = static_cast<unsigned>(starts.size());
             if (groupable(row)) {
-                auto& bins = row.shadow_only ? casters : camera;
+                auto& bins = row.readers.camera ? camera : casters;
                 group = bins.try_emplace(row.mesh.get(), group).first->second;
             }
             if (group == starts.size())
@@ -199,11 +199,16 @@ void publish_mesh_choices(scene::RenderWorldSnapshot& world, MeshLodSelection& s
         std::ranges::sort(sources);
         if ((!sources.empty() && sources.back() >= selection.choices.size()) || std::ranges::adjacent_find(sources) != sources.end())
             throw std::invalid_argument("Invalid animation source rows.");
-        for (auto source : sources) {
+        for (auto source : world.animation_layout->dynamic_sections) {
             auto const slots = layout->rows(source);
             layout->dynamic_rows.insert(layout->dynamic_rows.end(), slots.begin(), slots.end());
         }
+        // Preserve the publisher's source order even for unsorted animation
+        // layouts. Resolve the scatter once, while constructing the row layout.
+        layout->dynamic_slots = layout->dynamic_rows;
         std::ranges::sort(layout->dynamic_rows);
+        for (auto& slot : layout->dynamic_slots)
+            slot = static_cast<unsigned>(std::ranges::lower_bound(layout->dynamic_rows, slot) - layout->dynamic_rows.begin());
     }
     selection.layout = std::move(layout);
 }
@@ -944,7 +949,7 @@ SceneUploadStats Renderer::stage_world(scene::RenderWorldSnapshot world, FrameOp
             bool const      candidate = mesh_lod_candidate(old, &before);
             if (candidate != mesh_lod_candidate(row, &after) || before.preselected != after.preselected ||
                 before.material != after.material || row.terrain_lods || row.mesh != old.mesh || row.mesh.get() != choice.source ||
-                row.surface_key() != choice.key || row.shadow_only != old.shadow_only || groupable(row) != groupable(old) ||
+                row.surface_key() != choice.key || row.readers != old.readers || groupable(row) != groupable(old) ||
                 layout->rows(i).size() != choice.row_count())
                 return false;
             if (!candidate)
@@ -960,16 +965,14 @@ SceneUploadStats Renderer::stage_world(scene::RenderWorldSnapshot world, FrameOp
         // A pose contains only the changed physical rows, in publication
         // order. The resident static table stays in RenderScene.
         world.sections.resize(layout->dynamic_rows.size());
+        std::size_t next_slot = 0;
         for (std::size_t n = 0; n < pose_rows.size(); ++n) {
             auto const i = pose_rows[n];
             auto&      current = source_rows[source_index(n)];
             current.animation_source_row = 0;
             auto const destinations = layout->rows(i);
             for (std::size_t j = 0; j < destinations.size(); ++j) {
-                auto const slot = std::ranges::lower_bound(layout->dynamic_rows, destinations[j]);
-                if (slot == layout->dynamic_rows.end() || *slot != destinations[j])
-                    throw std::logic_error("Pose destination outside the published dynamic rows.");
-                auto& row = world.sections[static_cast<std::size_t>(slot - layout->dynamic_rows.begin())];
+                auto& row = world.sections.at(layout->dynamic_slots.at(next_slot++));
                 row = current;
                 mesh_selection_.choices[i].apply_row(row, j);
             }
@@ -1029,7 +1032,7 @@ SceneUploadStats Renderer::stage_world(scene::RenderWorldSnapshot world, FrameOp
             std::ranges::all_of(world.animation_layout->dynamic_sections, [&](auto i) {
                 auto const& old = lod_source_->sections[i];
                 auto const& next = world.sections[i];
-                return old.shadow_only == next.shadow_only && groupable(old) == groupable(next);
+                return old.readers == next.readers && groupable(old) == groupable(next);
             }))
             meshes.layout = mesh_selection_.layout;
         terrain_layout.apply(world, selection.levels);

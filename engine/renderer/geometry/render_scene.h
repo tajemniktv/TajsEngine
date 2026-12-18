@@ -27,7 +27,7 @@ struct GeometryTraceRow {
     scene::EvaluatedSurfaceKey key{};
     scene::PageResidency       residency{};
     unsigned                   lod = 0;
-    bool                       shadow_only = false, camera_only = false, casts_shadows = false;
+    bool                       casts_shadows = false;
     std::uint64_t              source_hash = 0, pose_hash = 0, previous_positions_hash = 0;
     std::uint64_t              geometry_hash = 0, material_hash = 0, transform_hash = 0;
     std::size_t                vertex_allocation = 0, index_allocation = 0;

@@ -26,6 +26,13 @@ struct EvaluatedSurfaceKey {
 // Actual backing of a published camera row, independent of the requested LOD.
 enum class PageResidency : unsigned char { Unpaged = 0, Pinned = 1, Detail = 2 };
 
+// Independent eligibility of a physical representation. Ordinary source
+// geometry is available to every reader. Demand is resolved per view.
+struct GeometryReaders {
+    bool camera = true, caster = true, rays = true;
+    bool operator==(GeometryReaders const&) const = default;
+};
+
 struct EvaluatedStaticMeshSection {
     std::shared_ptr<assets::MeshAsset const>            mesh;
     DirectX::XMFLOAT4X4                                 transform;
@@ -46,11 +53,10 @@ struct EvaluatedStaticMeshSection {
     PageResidency                                page_residency = PageResidency::Unpaged;
     std::shared_ptr<std::vector<unsigned> const> source_triangles{};
 
-    // A fixed source caster can accompany camera-selected pages. It has
-    // the authored page-zero identity and never participates in camera draws.
-    bool shadow_only = false;
-    // The corresponding page-zero row owns secondary visibility and emission.
-    bool     camera_only = false;
+    GeometryReaders readers{};
+    [[nodiscard]] bool map_caster() const { return readers.caster && casts_shadows; }
+    [[nodiscard]] GeometryReaders membership() const { return {readers.camera, map_caster(), readers.rays}; }
+
     unsigned animation_source_row = 0;
 
     [[nodiscard]] EvaluatedSurfaceKey surface_key() const { return {id, foliage_owner, primitive, mesh_page}; }

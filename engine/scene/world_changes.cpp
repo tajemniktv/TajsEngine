@@ -35,7 +35,7 @@ void append(WorldChanges& changes, Section const& section, bool previous, bool c
         changes.count = 0;
         return;
     }
-    changes.footprints[changes.count++] = {section.id, section.primitive, section.bounds, previous, caster && section.casts_shadows};
+    changes.footprints[changes.count++] = {section.id, section.primitive, section.bounds, previous, caster && section.map_caster()};
 }
 } // namespace
 
@@ -61,8 +61,8 @@ WorldChanges compare_world_sections(std::span<Section const> previous, std::span
         bool const  replaced = !a || !b || a->surface_key() != b->surface_key();
         bool const  mesh = a && b && a->mesh != b->mesh;
         bool const  geometry = replaced || mesh || !equal(a->transform, b->transform) || !equal(a->bounds, b->bounds);
-        bool const  casts = (a && a->casts_shadows) || (b && b->casts_shadows);
-        bool const  caster = casts && (geometry || a->casts_shadows != b->casts_shadows || !same_shadow_surface(*a, *b));
+        bool const  casts = (a && a->map_caster()) || (b && b->map_caster());
+        bool const  caster = casts && (geometry || a->map_caster() != b->map_caster() || !same_shadow_surface(*a, *b));
         if (!geometry && !caster)
             continue;
         changes.membership |= replaced;
@@ -78,7 +78,7 @@ WorldChanges compare_world_sections(std::span<Section const> previous, std::span
     // casters. Preserve order and multiplicity, including duplicate keys.
     // The full geometry journal must still invalidate receiver consumers.
     if (changes.casters && changes.membership && !previous.empty() && !current.empty()) {
-        auto const caster = std::views::filter(&Section::casts_shadows);
+        auto const caster = std::views::filter(&Section::map_caster);
         if (std::ranges::equal(previous | caster, current | caster, [&](Section const& a, Section const& b) {
                 return a.surface_key() == b.surface_key() && a.mesh == b.mesh && equal(a.transform, b.transform) &&
                        equal(a.bounds, b.bounds) && same_shadow_surface(a, b);

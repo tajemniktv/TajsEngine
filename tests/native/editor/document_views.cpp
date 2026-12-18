@@ -230,6 +230,62 @@ TEST(EditorDocumentViews, FreeCameraSurvivesReopeningWithoutChangingProjection) 
     EXPECT_EQ(restored.position.x, 5);
 }
 
+TEST(EditorDocumentViews, StaticTranslationGesture) {
+    using namespace tajs;
+    auto                        document = scene::create_default_scene();
+    assets::AssetDatabase const database;
+    auto const                  box = assets::engine_primitive_id(assets::PrimitiveKind::Box);
+    auto const mover = scene::place_mesh(document, assets::engine_primitive_id(assets::PrimitiveKind::Column), "Mover", {0, 0, 3});
+    auto const parent = scene::place_mesh(document, box, "Anchor", {-4, 0, 3});
+    scene::place_mesh(document, box, "Right", {4, 0, 3});
+    auto const                     child = scene::place_mesh(document, box, "Child", {0, 1, 0}, parent);
+    editor::LevelViewport          viewport;
+    editor::SceneDocumentViewState view;
+    renderer::FrameOptions         frame;
+    frame.gpu_geometry = frame.mesh_cluster_culling = frame.gpu_frustum_culling = true;
+    frame.mesh_page_budget_kib = 32768;
+    frame.transmission = false;
+    auto refresh = [&] { viewport.refresh(document, database, view, frame, {}, {}); };
+    refresh();
+    EXPECT_FALSE(viewport.translate_gesture(document, database, parent));
+    EXPECT_FALSE(viewport.translate_gesture(document, database, child));
+    ASSERT_TRUE(viewport.translate_gesture(document, database, mover));
+    auto const layout = viewport.world().animation_layout;
+    ASSERT_TRUE(layout);
+    ASSERT_EQ(layout->dynamic_sections.size(), 1U);
+    auto const index = layout->dynamic_sections.front();
+    auto const original = document.record(mover);
+    auto       moved = original;
+    moved.position.x = 1;
+    document.replace(moved);
+    ASSERT_TRUE(viewport.translate_gesture(document, database, mover));
+    EXPECT_EQ(viewport.world().animation_layout, layout);
+    auto const  full = scene::extract_render_world(document, database);
+    auto const& row = viewport.world().sections.at(index);
+    EXPECT_EQ(row.id, mover);
+    EXPECT_EQ(row.transform._41, full.sections.at(index).transform._41);
+    EXPECT_EQ(row.bounds.max.x, full.sections.at(index).bounds.max.x);
+    auto request = viewport.request({64, 64}, {.render = true, .pipelines = {}}, viewport.display_camera(view), {}, {});
+    ASSERT_TRUE(request.world);
+    EXPECT_EQ(request.world->queued_rows(), 1U);
+    moved.position.x = 20;
+    document.replace(moved);
+    EXPECT_FALSE(viewport.translate_gesture(document, database, mover));
+    EXPECT_EQ(row.transform._41, 1.F);
+    document.replace(original);
+    viewport.invalidate_publication();
+    EXPECT_FALSE(viewport.translate_gesture(document, database, mover));
+    refresh();
+    EXPECT_FALSE(viewport.world().animation_layout);
+    EXPECT_EQ(viewport.world().sections.at(index).transform._41, 0.F);
+    auto const other = scene::place_mesh(document, box, "Other", {0, 0, 3});
+    refresh();
+    ASSERT_TRUE(viewport.translate_gesture(document, database, other));
+    frame.technique = renderer::Technique::RayTraced;
+    refresh();
+    EXPECT_FALSE(viewport.translate_gesture(document, database, mover));
+}
+
 TEST(EditorDocumentViews, SettingsRetainUnrelatedPublications) {
     using namespace tajs;
     auto const                     document = scene::create_default_scene();

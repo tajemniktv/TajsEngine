@@ -330,16 +330,16 @@ void write_geometry_trace(std::ostream& out, GeometryTrace const& trace) {
         first = false;
         out << std::format(R"({{"entity":"{}","foliage_owner":"{}","primitive":{},"page":{},"residency":{},"lod":{},)"
                            R"("placement_handle":{},"section_handle":{},"camera_member":{},"caster_member":{},"ray_member":{},)"
-                           R"("shadow_only":{},"camera_only":{},"casts_shadows":{},"mesh_stream_hash":"{:016x}",)"
+                           R"("casts_shadows":{},"mesh_stream_hash":"{:016x}",)"
                            R"("source_hash":"{:016x}","pose_hash":"{:016x}","previous_positions_hash":"{:016x}",)"
                            R"("gpu_material_hash":"{:016x}","transform_hash":"{:016x}","vertex_allocation":{},"index_allocation":{},)"
                            R"("vertex_offset":{},"index_offset":{},"final_indirect_indices":{},"winning_pixels":{}}})",
                            row.key.entity, row.key.foliage_owner, row.key.primitive, row.key.page, static_cast<unsigned>(row.residency),
                            row.lod, row.logical.placement, row.logical.section, row.logical.readers.camera, row.logical.readers.caster,
-                           row.logical.readers.rays, row.shadow_only, row.camera_only, row.casts_shadows, row.geometry_hash,
-                           row.source_hash, row.pose_hash, row.previous_positions_hash, row.material_hash, row.transform_hash,
-                           row.vertex_allocation, row.index_allocation, row.vertex_offset, row.index_offset,
-                           trace.culling ? std::to_string(row.submitted_indices) : "null", row.winning_pixels);
+                           row.logical.readers.rays, row.casts_shadows, row.geometry_hash, row.source_hash, row.pose_hash,
+                           row.previous_positions_hash, row.material_hash, row.transform_hash, row.vertex_allocation, row.index_allocation,
+                           row.vertex_offset, row.index_offset, trace.culling ? std::to_string(row.submitted_indices) : "null",
+                           row.winning_pixels);
     }
     out << R"(],"indirect_commands":)";
     if (trace.culling) {

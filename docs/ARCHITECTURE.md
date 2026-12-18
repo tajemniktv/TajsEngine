@@ -1123,8 +1123,17 @@ assign a placement handle to the entity and foliage owner, then a section
 handle to each primitive of that placement. Regrouping and page replacement
 preserve the handles. Removing and reinserting a section allocates a fresh
 handle. Compare logical keys across views because numeric handles are local.
-The row table describes eligibility for camera, caster and ray work. The
+Camera, map caster and ray readers have independent membership in each
+physical representation. A camera page can exclude both secondary readers
+without changing authored shadow permission. Map membership requires that
+permission, and ray instances retain it for shadow queries. The
 frame plan determines which readers actually run or use cached products.
+When a rigid source accompanies camera pages solely for software rays,
+the source and acceleration data remain available without allocating
+raster vertex or index streams. A camera or map placement of that mesh
+requires streams for the shared source. Joining or leaving such a reader
+revalidates the bindings even if the number of placements stays constant.
+
 The renderer retains an ordered list of physical slots per source, including
 the pinned caster and every camera page. A compatible animation layout
 reuses this permutation and refreshes the mapped dynamic slots. Changes to
@@ -1137,6 +1146,13 @@ CPU section buffer. It seeds static slots once and rewrites only the mapped
 dynamic slots. Replacing the selection drops this buffer. A committed, unique
 surface history keeps the last drawn transforms until frame completion.
 Skipped publications and ambiguous identities use full history recovery.
+
+The editor can reuse the pose publisher during a static mesh translation.
+It stages the first sample, verifies a root leaf and its primitive mappings,
+and updates the affected sections while their bounds stay inside the
+published envelope. Changes involving dependent entities, ray views,
+simulation or unsupported placement data require ordinary extraction.
+Ending or cancelling the gesture invalidates the preview publication.
 
 Animated scenes keep CPU-authored culling bounds in GPU-local storage.
 When a rigid edit preserves an unclustered instance range, the renderer
@@ -1157,15 +1173,25 @@ source share a single immutable vertex and index allocation. Each draw
 holds the allocation through its last use. Refinements have independent
 allocations so eviction never requires copying the pinned ranges.
 
-A GPU page cache may retain one retired, untiled refinement buffer up to
+Views sharing RenderResources on the render thread resolve immutable pages
+through a weak directory per source object. Group, level, layout, clustering
+and partial coverage distinguish page bindings. Partial cuts also require
+the same projection scale. Complete cuts can specialize thresholds per
+view while sharing vertex and index ranges. A view charges its full cut
+against its payload budget. Admission charges shared physical backing once.
+Only queued uploads enter the directory. Draws retain their allocation
+generation and reject stale bindings before applying a placement.
+Dropping a view releases its leases without invalidating another view.
+
+The device service may retain one retired, untiled refinement buffer up to
 1 MiB as replacement backing. It remains charged to device memory and
 carries no selectable detail. Reuse requires the same source and byte size,
 an expired mesh owner, no open recording and completion of the direct
 queue fence covering that owner’s last use. Once the owner expires, newer
 unrelated submissions do not extend the retirement fence.
 A missed check takes the ordinary admission path without waiting. The
-cache drops spare backing on pressure, disabled paging or source expiration
-during selection. Path Reference never requests this backing.
+service drops spare backing under pressure or on source expiration
+during page selection. Disabling a single reader does not evict other readers. Path Reference never requests this backing.
 
 Raster visibility stores a publication row and a triangle local to its
 draw mesh. For cross-publication comparisons, `capture_source_hits()`

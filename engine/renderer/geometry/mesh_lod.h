@@ -54,7 +54,9 @@ struct MeshChoice {
 // Offsets address the expanded source order. The permutation maps each
 // source's caster and camera rows to the actual published instance slots.
 struct GeometryRowLayout {
-    std::vector<unsigned>                      offsets, destinations, dynamic_rows;
+    std::vector<unsigned> offsets, destinations, dynamic_rows;
+    // Packed dynamic section order to sorted dirty-row order, including page aliases.
+    std::vector<unsigned>                      dynamic_slots;
     std::vector<std::pair<unsigned, unsigned>> swaps;
     bool                                       grouped = false;
 

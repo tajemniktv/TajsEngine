@@ -125,9 +125,10 @@ TEST(RendererMeshLod, WholeMeshFallbackKeepsOneCasterAcrossLodChanges) {
         ASSERT_EQ(view->sections.size(), 2U);
         auto const& caster = view->sections.front();
         auto const& camera = view->sections.back();
-        EXPECT_TRUE(caster.shadow_only && caster.casts_shadows);
+        EXPECT_TRUE(!caster.readers.camera && caster.map_caster());
         EXPECT_EQ(caster.mesh, section.mesh);
-        EXPECT_FALSE(camera.shadow_only || camera.casts_shadows);
+        EXPECT_TRUE(camera.readers.camera && camera.casts_shadows);
+        EXPECT_FALSE(camera.map_caster() || camera.readers.rays);
         EXPECT_NE(camera.surface_key(), caster.surface_key());
     }
     EXPECT_LT(near_view.sections.back().static_mesh_lod, far_view.sections.back().static_mesh_lod);
@@ -1229,9 +1230,16 @@ TEST(RendererMeshLodGpu, SharedPageRangesAndAdmission) {
     device.set_optional_resources_enabled(false);
     frame.mesh_page_budget_kib = 14;
     auto const retry = select();
-    EXPECT_EQ(retry.status.paging.fallback, MeshPageFallback::Admission);
-    EXPECT_EQ(retry.choices, evicted.choices);
+    // The earlier selection still owns this range. Denying growth must
+    // neither prevent a live hit nor grant an unallocated second range.
+    EXPECT_EQ(retry.status.paging.live_reuses, 1U);
+    EXPECT_EQ(*retry.choices.front().pages, fine);
     EXPECT_TRUE(retry.uploads.empty());
+    frame.mesh_page_budget_kib = 1024;
+    auto const denied_growth = select();
+    EXPECT_EQ(denied_growth.status.paging.fallback, MeshPageFallback::Admission);
+    EXPECT_EQ(denied_growth.choices, retry.choices);
+    EXPECT_TRUE(denied_growth.uploads.empty());
     device.set_optional_resources_enabled(true);
     frame.mesh_page_budget_kib = 1;
     frame.gpu_frustum_culling = frame.mesh_cluster_culling = true;
@@ -1617,7 +1625,7 @@ TEST(RendererMeshLodGpu, FinalReaderReleasesSourceBehindQueuedFrame) {
         view.draw(world.camera, frame);
         ASSERT_EQ(view.frame_plan().pass(Stage::LocalShadows).required, maps_last);
         ASSERT_EQ(view.frame_plan().pass(Stage::Probes).required, !maps_last);
-        ASSERT_FALSE(retained.expired());
+        EXPECT_EQ(retained.expired(), !maps_last);
         auto memory = [&] { return device.gpu_memory_snapshot().subsystem(graphics::MemorySubsystem::Geometry); };
         device.wait_idle();
         auto const baseline = memory();
@@ -1629,11 +1637,16 @@ TEST(RendererMeshLodGpu, FinalReaderReleasesSourceBehindQueuedFrame) {
             publish();
             EXPECT_FALSE(device.submission_complete(queued));
             EXPECT_TRUE(retained.expired());
-            EXPECT_GT(memory().pending_retirement_bytes, baseline.pending_retirement_bytes);
+            if (maps_last)
+                EXPECT_GT(memory().pending_retirement_bytes, baseline.pending_retirement_bytes);
+            else
+                EXPECT_EQ(baseline.allocated_bytes, 0U);
         });
         device.wait_idle();
         EXPECT_EQ(memory().pending_retirement_bytes, baseline.pending_retirement_bytes);
-        EXPECT_LT(memory().allocated_bytes, baseline.allocated_bytes);
+        EXPECT_EQ(memory().allocated_bytes, 0U);
+        if (maps_last)
+            EXPECT_LT(memory().allocated_bytes, baseline.allocated_bytes);
         std::cout << "last_reader=" << (maps_last ? "maps" : "rays") << " geometry_before=" << baseline.allocated_bytes
                   << " geometry_after=" << memory().allocated_bytes << " retiring_after=" << memory().pending_retirement_bytes << '\n';
         view.draw(world.camera, frame);
@@ -1643,6 +1656,176 @@ TEST(RendererMeshLodGpu, FinalReaderReleasesSourceBehindQueuedFrame) {
         EXPECT_GT(view.mesh_lods().paging.resident, 0U);
     }
 }
+
+TEST(RendererMeshLodGpu, SharedPageGenerationAndAdmission) {
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    RenderResources  resources(device);
+    MeshLodCache     first(&resources), second(&resources);
+    auto             world = test::world();
+    world.camera.position = {0, 0, -25};
+    auto row = test::section(7);
+    row.mesh = grid();
+    row.bounds = test::bounds(row);
+    world.sections = {row};
+    world.bounds = row.bounds;
+    auto frame = geometry_fixture_options(Output::SurfaceId);
+    frame.static_mesh_lod_error_pixels = .000001F;
+    auto select = [&](MeshLodCache& cache, unsigned kib) {
+        frame.mesh_page_budget_kib = kib;
+        return cache.select(world, world.camera, 640, 480, frame);
+    };
+    auto const pinned = select(first, 1);
+    ASSERT_TRUE(pinned.choices.front().pages);
+    device.set_optional_resources_enabled(false);
+    auto const denied = select(first, 14);
+    device.set_optional_resources_enabled(true);
+    EXPECT_TRUE(denied.retry_admission);
+    EXPECT_EQ(denied.choices, pinned.choices);
+    auto const a = select(first, 14);
+    auto const b = select(second, 14);
+    ASSERT_EQ(a.status.paging.resident, 1U);
+    ASSERT_EQ(b.status.paging.resident, 1U);
+    ASSERT_TRUE(a.choices.front().pages && b.choices.front().pages);
+    auto const& pages = *a.choices.front().pages;
+    ASSERT_EQ(pages, *b.choices.front().pages);
+    auto const detail = std::ranges::find_if(pages, [](auto const& draw) { return !draw->pinned; });
+    ASSERT_NE(detail, pages.end());
+    ASSERT_NE((*detail)->generation, 0U);
+    auto stale = **detail;
+    ++stale.generation;
+    EXPECT_THROW(stale.apply_to(row), std::logic_error);
+    EXPECT_EQ(row.mesh, world.sections.front().mesh);
+    (*detail)->apply_to(row);
+    EXPECT_EQ(row.mesh, (*detail)->mesh);
+}
+
+static void shared_readers_in_flight(bool cross_page) {
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    auto             resources = std::make_shared<RenderResources>(device);
+    Renderer         first(device, test::shader_assets(), resources);
+    Renderer         second(device, test::shader_assets(), resources);
+    auto             world = scene::geometry_fixture("geo-relief");
+    auto             frame = geometry_fixture_options(Output::SurfaceId);
+    if (cross_page) {
+        frame.gpu_geometry = frame.mesh_cluster_culling = frame.gpu_frustum_culling = true;
+    } else {
+        world = test::world();
+        world.camera.position = {0, 0, -25};
+        auto row = test::section(7);
+        row.mesh = grid();
+        row.material.double_sided = true;
+        row.bounds = test::bounds(row);
+        world.sections = {row};
+        world.bounds = row.bounds;
+    }
+    // Both height fields must cover every sample, independent of the cut.
+    world.camera.projection_kind = scene::CameraProjection::Orthographic;
+    world.camera.orthographic_width_m = 16;
+    world.camera.orthographic_height_m = 8;
+    frame.static_mesh_lod_error_pixels = .00001F;
+    frame.mesh_page_budget_kib = 32768;
+    auto pinned = frame;
+    pinned.mesh_page_budget_kib = 1;
+    auto memory = [&] { return device.gpu_memory_snapshot().subsystem(graphics::MemorySubsystem::MeshPages); };
+    for (auto* view : {&first, &second}) {
+        view->resize(512, 256);
+        view->set_capture_world(world, {&pinned, 1});
+        view->draw(world.camera, pinned);
+        ASSERT_EQ(view->mesh_lods().paging.resident, 0U);
+    }
+    auto const base = first.capture_surface_ids().pixels;
+    ASSERT_EQ(base.size(), 512U * 256U);
+    ASSERT_TRUE(std::ranges::all_of(base, [&](auto id) { return id == world.sections.front().id; }));
+    auto const base_depth = first.capture_visibility().depth;
+    EXPECT_EQ(second.capture_surface_ids().pixels, base);
+    device.wait_idle();
+    auto const pinned_bytes = memory().allocated_bytes;
+    ASSERT_EQ(pinned_bytes, first.mesh_lods().paging.committed_bytes);
+    ASSERT_GT(pinned_bytes, 0U);
+
+    // Both views request promotion before either draws. Cancel the first
+    // request before submission. The second must retain usable detail.
+    first.prepare(world.camera, frame);
+    auto const full = first.mesh_lods().paging;
+    ASSERT_GT(full.resident, 0U);
+    ASSERT_EQ(full.ancestor_bytes > 0, cross_page);
+    if (cross_page) {
+        MeshLodCache wide(resources.get()), narrow(resources.get());
+        auto const   limit = device.optional_growth_limit();
+        device.set_optional_growth_limit(0);
+        auto const a = wide.select(world, world.camera, 512, 256, frame, {}, MeshLodWindow::turn_radians);
+        auto const b = narrow.select(world, world.camera, 256, 128, frame, {}, MeshLodWindow::turn_radians);
+        device.set_optional_growth_limit(limit);
+        ASSERT_TRUE(a.choices.front().pages && b.choices.front().pages);
+        EXPECT_TRUE(a.uploads.empty() && b.uploads.empty());
+        EXPECT_EQ(a.status.paging.resident, full.resident);
+        EXPECT_EQ(b.status.paging.resident, full.resident);
+        bool specialized = false;
+        for (std::size_t i = 0; i < a.choices.front().pages->size(); ++i) {
+            auto const& left = a.choices.front().pages->at(i);
+            auto const& right = b.choices.front().pages->at(i);
+            EXPECT_EQ(left->resource, right->resource);
+            EXPECT_EQ(left->generation, right->generation);
+            if (left->clusters && right->clusters) {
+                ASSERT_EQ(left->clusters->clusters.size(), right->clusters->clusters.size());
+                for (std::size_t j = 0; j < left->clusters->clusters.size(); ++j) {
+                    auto const distance = left->clusters->clusters[j].refine_below_w;
+                    if (distance > 0) {
+                        EXPECT_FLOAT_EQ(distance, 2.F * right->clusters->clusters[j].refine_below_w);
+                        specialized = true;
+                    }
+                }
+            }
+        }
+        EXPECT_TRUE(specialized);
+    }
+    second.prepare(world.camera, frame);
+    EXPECT_EQ(memory().allocated_bytes, full.committed_bytes);
+    first.prepare(world.camera, pinned);
+    second.draw(world.camera, frame);
+    auto const reference = second.capture_surface_ids().pixels;
+    EXPECT_EQ(reference, base);
+    auto const detail_depth = second.capture_visibility().depth;
+    EXPECT_NE(detail_depth, base_depth);
+    first.draw(world.camera, pinned);
+    EXPECT_EQ(first.capture_surface_ids().pixels, base);
+    EXPECT_EQ(first.capture_visibility().depth, base_depth);
+    first.draw(world.camera, frame);
+    EXPECT_EQ(first.capture_surface_ids().pixels, reference);
+    EXPECT_EQ(first.capture_visibility().depth, detail_depth);
+    device.wait_idle();
+    ASSERT_EQ(memory().allocated_bytes, full.committed_bytes);
+    test::run_with_gpu_held(device, [&] {
+        second.draw(world.camera, frame, FrameExecution::Queued);
+        auto const queued = device.last_submission();
+        first.prepare(world.camera, pinned);
+        second.prepare(world.camera, pinned);
+        EXPECT_EQ(memory().allocated_bytes, full.committed_bytes);
+        EXPECT_GT(memory().pending_retirement_bytes, 0U);
+        first.prepare(world.camera, frame);
+        second.prepare(world.camera, frame);
+        EXPECT_FALSE(device.submission_complete(queued));
+        auto const overlap = memory();
+        EXPECT_LE(overlap.peak_allocated_bytes, 2 * full.committed_bytes - pinned_bytes);
+        std::cout << "shared pages cross=" << cross_page << " pinned=" << pinned_bytes << " full=" << full.committed_bytes
+                  << " peak=" << overlap.peak_allocated_bytes << " pending=" << overlap.pending_retirement_bytes << '\n';
+    });
+    EXPECT_THROW(static_cast<void>(second.capture_surface_ids()), std::logic_error);
+    for (auto* view : {&second, &first}) {
+        view->draw(world.camera, frame);
+        EXPECT_EQ(view->capture_surface_ids().pixels, reference);
+        EXPECT_EQ(view->capture_visibility().depth, detail_depth);
+    }
+    device.wait_idle();
+    EXPECT_EQ(memory().pending_retirement_bytes, 0U);
+    EXPECT_EQ(memory().allocated_bytes, full.committed_bytes);
+}
+
+TEST(RendererMeshLodGpu, SharedReadersInFlightLocal) { shared_readers_in_flight(false); }
+
+TEST(RendererMeshLodGpu, SharedReadersInFlightCrossPage) { shared_readers_in_flight(true); }
 
 TEST(RendererMeshLodGpu, IndexedPagesRetireBehindTheQueuedFrame) {
     using namespace renderer;

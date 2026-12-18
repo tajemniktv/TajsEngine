@@ -5468,8 +5468,15 @@ private:
             try {
                 auto const& initial = graph_projection(*views_.find(views_.active(context_host_))).document;
                 if (runtime.staged_transform || !scene::same_render_inputs(initial, level_document())) {
+                    auto const id = level_view().selected_entity;
+                    bool const move = tool == TransformTool::Move;
+                    if (!runtime.staged_transform || !move ||
+                        !runtime.viewport.translate_gesture(level_document(), *project_.session().database(), id)) {
+                        runtime.viewport.stage(level_document(), *project_.session().database(), level_view(), runtime.viewport.frame());
+                        if (move)
+                            runtime.viewport.translate_gesture(level_document(), *project_.session().database(), id);
+                    }
                     runtime.staged_transform = true;
-                    runtime.viewport.stage(level_document(), *project_.session().database(), level_view(), runtime.viewport.frame());
                 } else {
                     runtime.viewport.invalidate_overlay();
                 }
@@ -5564,9 +5571,9 @@ private:
                 context_workspace().set_status(wide(error.what()));
             }
             bool const staged = std::exchange(level_runtime().staged_transform, false);
+            if (staged)
+                level_runtime().viewport.invalidate_publication();
             if (result.changed && result.key.kind == DocumentKind::Scene) {
-                if (staged)
-                    level_runtime().viewport.invalidate_publication();
                 sync_active_document();
             } else {
                 sync_document();

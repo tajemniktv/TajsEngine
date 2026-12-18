@@ -19,10 +19,7 @@ struct GeometrySection {
     unsigned          primitive;
     bool operator==(GeometrySection const&) const = default;
 };
-struct GeometryReaders {
-    bool camera, caster, rays;
-    bool operator==(GeometryReaders const&) const = default;
-};
+using GeometryReaders = scene::GeometryReaders;
 struct GeometryRow {
     std::uint64_t   placement, section;
     GeometryReaders readers;
@@ -47,9 +44,6 @@ class GeometryRecords {
 
 public:
     [[nodiscard]] std::span<GeometryRow const> rows() const { return rows_; }
-    [[nodiscard]] static GeometryReaders readers(scene::EvaluatedStaticMeshSection const& row) {
-        return {!row.shadow_only, row.casts_shadows, !row.camera_only};
-    }
 
     [[nodiscard]] GeometryRecords stage(std::span<scene::EvaluatedStaticMeshSection const> publication) const {
         GeometryRecords result;
@@ -67,7 +61,7 @@ public:
             GeometryPlacement const placement{row.id, row.foliage_owner};
             GeometrySection const   section{placement, row.primitive};
             result.rows_.push_back(
-                {handle(placement, placements_, result.placements_), handle(section, sections_, result.sections_), readers(row)});
+                {handle(placement, placements_, result.placements_), handle(section, sections_, result.sections_), row.membership()});
         }
         return result;
     }

@@ -41,7 +41,8 @@ TEST(SceneWorldChanges, ReceiverExpansionPreservesOnlyUnchangedOrderedCasters) {
     original[1].id = 31;
     auto expanded = original;
     auto page = original.front();
-    page.casts_shadows = false;
+    page.readers = {.camera = true, .caster = false, .rays = false};
+    ASSERT_TRUE(page.casts_shadows);
     expanded.insert(expanded.begin() + 1, WorldChanges::capacity + 1, page);
     for (unsigned i = 1; i + 1 < expanded.size(); ++i)
         expanded[i].mesh_page = i;

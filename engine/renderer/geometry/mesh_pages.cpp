@@ -19,9 +19,12 @@
 #include <chrono>
 #include <cmath>
 #include <limits>
+#include <map>
 
 namespace tajs::renderer {
 void MeshPageDraw::apply_to(scene::EvaluatedStaticMeshSection& row) const {
+    if (!resource || !generation || generation != resource->page_generation || resource->source != mesh)
+        throw std::logic_error("Stale mesh page binding.");
     row.mesh = mesh;
     row.mesh_clusters = clusters;
     row.static_mesh_lod = partial ? 1U : level;
@@ -29,6 +32,30 @@ void MeshPageDraw::apply_to(scene::EvaluatedStaticMeshSection& row) const {
     row.source_triangles = source_triangles;
     row.bounds = scene::mesh_bounds(*mesh, DirectX::XMLoadFloat4x4(&row.transform));
 }
+
+// Source identity is immutable for a publication. Keep the weak source to
+// reject address reuse when a reader outlives its originating world.
+struct MeshPageDirectory {
+    std::weak_ptr<assets::MeshAsset const> source;
+    struct Key {
+        std::size_t  group;
+        std::uint8_t level;
+        bool         gpu, clustered, partial;
+        auto operator<=>(Key const&) const = default;
+    };
+    std::map<Key, std::weak_ptr<MeshPageDraw const>> draws;
+    std::shared_ptr<MeshPageDraw const> find(Key key, float scale) const {
+        auto const it = draws.find(key);
+        if (it == draws.end())
+            return {};
+        auto draw = it->second.lock();
+        if (!draw || (key.partial && scale != draw->projection_scale))
+            return {};
+        if (!draw->resource || !draw->generation || draw->resource->page_generation != draw->generation)
+            throw std::logic_error("Invalid resident page generation.");
+        return draw;
+    }
+};
 
 struct PendingMeshPage {
     std::shared_ptr<MeshPageDraw>          draw;
@@ -184,7 +211,7 @@ void upload_pages(RenderResources& resources, std::span<PendingMeshPage const> p
 
 } // namespace
 
-struct MeshPageCache::Spare {
+struct RetiredMeshPage {
     std::weak_ptr<RenderMesh>              owner;
     std::weak_ptr<assets::MeshAsset const> source;
     Microsoft::WRL::ComPtr<ID3D12Resource> buffer;
@@ -193,6 +220,7 @@ struct MeshPageCache::Spare {
 };
 
 void MeshPageCache::retire_unused(RenderResources& resources) {
+    auto& spare_ = resources.retired_page_;
     // Once the last draw owner is gone, no later submission can use
     // this allocation. Include any open recording before fixing the fence.
     if (!spare_ || spare_->retired_after || !spare_->owner.expired() || resources.device().is_recording())
@@ -218,8 +246,19 @@ void MeshPageCache::publish(Entry& entry, RenderResources& resources, bool clust
     auto&       stats = result.status.paging;
     auto&       device = resources.device();
     auto const& hierarchy = entry.hierarchy;
-    auto const  count = hierarchy.pages.size();
-    auto const  fail = [&](MeshPageFallback reason) {
+    auto&       spare_ = resources.retired_page_;
+    auto&       slot = resources.page_directories_[entry.original.get()];
+    auto        directory = slot.lock();
+    if (!directory || directory->source.lock() != entry.original) {
+        directory = std::make_shared<MeshPageDirectory>();
+        directory->source = entry.original;
+        slot = directory;
+    }
+    auto key = [&](std::size_t group, std::uint8_t level, bool partial) {
+        return MeshPageDirectory::Key{group, level, entry.gpu_geometry, clusters, partial};
+    };
+    auto const count = hierarchy.pages.size();
+    auto const fail = [&](MeshPageFallback reason) {
         stats.fallback = std::max(stats.fallback, reason);
         if (reason == MeshPageFallback::Admission) {
             result.retry_admission = true;
@@ -266,14 +305,23 @@ void MeshPageCache::publish(Entry& entry, RenderResources& resources, bool clust
     std::vector<PendingMeshPage> pending;
     std::size_t                  committed = 0, added = 0;
     auto const                   admit = [&](std::size_t group, std::uint8_t level,
-                                             std::shared_ptr<MeshPageDraw const> const& current) -> std::shared_ptr<MeshPageDraw const> {
+                                             std::shared_ptr<MeshPageDraw const> current) -> std::shared_ptr<MeshPageDraw const> {
         bool const pinned_range = level == hierarchy.pages[group].fallback_level();
+        bool const partial = !pinned_range && entry.mixed(group);
+        if (!current && !pinned_range) {
+            current = directory->find(key(group, level, partial), entry.projection_scale);
+            if (current) {
+                ++stats.live_reuses;
+                ++stats.cook_hits;
+                if (spare_ && spare_->buffer == current->resource->vertices)
+                    spare_.reset();
+            }
+        }
         if (pinned_range && group && !current) {
             auto page = cook_page(hierarchy, group, level, clusters, entry.projection_scale);
             pending.push_back({page, pending.front().buffer, entry.source_order, group});
             return page;
         }
-        bool const partial = !pinned_range && entry.mixed(group);
         auto const physical_bytes = partial ? entry.partial_cost[group] : hierarchy.pages[group].bytes(level);
         auto const desc = graphics::buffer_description(pinned_range ? pinned_bytes : physical_bytes, D3D12_RESOURCE_FLAG_NONE);
         auto const bytes = current ? current->committed_bytes : device.native().GetResourceAllocationInfo(0, 1, &desc).SizeInBytes;
@@ -283,7 +331,8 @@ void MeshPageCache::publish(Entry& entry, RenderResources& resources, bool clust
         }
         if (current) {
             committed += bytes;
-            if (reproject && current->clusters && (!level || current->clusters->ancestor_count)) {
+            if (entry.gpu_geometry && current->projection_scale != entry.projection_scale && current->clusters &&
+                (!level || current->clusters->ancestor_count)) {
                 // In-flight draws keep the old thresholds. Only the command
                 // metadata depends on the lens, transform and pixel target.
                 auto        draw = std::make_shared<MeshPageDraw>(*current);
@@ -298,6 +347,9 @@ void MeshPageCache::publish(Entry& entry, RenderResources& resources, bool clust
                     }
                 }
                 draw->clusters = std::move(metadata);
+                draw->projection_scale = entry.projection_scale;
+                if (!draw->backing)
+                    draw->backing = current;
                 return draw;
             }
             return current;
@@ -318,10 +370,15 @@ void MeshPageCache::publish(Entry& entry, RenderResources& resources, bool clust
                 // publication can still own its combined VB/IB. Rebind it
                 // without growing the live backing or extending cache lifetime.
                 auto live = resources.find_mesh(*page->mesh);
-                if (live && live->vertices.Get() == live->indices.Get() && live->vertices->GetDesc().Width == desc.Width) {
+                if (live && live->page_generation && live->vertices.Get() == live->indices.Get() &&
+                    live->vertices->GetDesc().Width == desc.Width) {
                     if (spare_ && spare_->buffer == live->vertices)
                         spare_.reset();
                     page->resource = std::move(live);
+                    page->generation = page->resource->page_generation;
+                    page->projection_scale = entry.projection_scale;
+                    page->directory = directory;
+                    directory->draws[key(group, level, partial)] = page;
                     page->committed_bytes = bytes;
                     page->reserved_tiles = graphics::reserved_buffer_tiles(*page->resource->vertices.Get());
                     committed += bytes;
@@ -384,8 +441,23 @@ void MeshPageCache::publish(Entry& entry, RenderResources& resources, bool clust
     // indexed mesh if even one group would otherwise have no valid draw.
     MeshPageSet pinned;
     pinned.reserve(count);
+    MeshPageSet shared_roots;
+    if (!reuse) {
+        for (std::size_t i = 0; i < count; ++i) {
+            auto shared = directory->find(key(i, hierarchy.pages[i].fallback_level(), false), entry.projection_scale);
+            if (!shared) {
+                shared_roots.clear();
+                break;
+            }
+            shared_roots.push_back(std::move(shared));
+        }
+        stats.live_reuses += shared_roots.size();
+    }
     for (std::size_t i = 0; i < count; ++i) {
-        auto page = admit(i, hierarchy.pages[i].fallback_level(), reuse ? entry.pinned[i] : nullptr);
+        auto page = admit(i, hierarchy.pages[i].fallback_level(),
+                          reuse                  ? entry.pinned[i]
+                          : shared_roots.empty() ? nullptr
+                                                 : shared_roots[i]);
         if (!page) {
             original();
             return;
@@ -408,8 +480,12 @@ void MeshPageCache::publish(Entry& entry, RenderResources& resources, bool clust
             }
         }
     }
-    for (auto& page : pending)
+    for (auto& page : pending) {
+        page.draw->directory = directory;
+        page.draw->projection_scale = entry.projection_scale;
+        page.draw->generation = resources.next_page_generation_++;
         uploads.push_back(std::move(page));
+    }
     entry.published_scale = entry.projection_scale;
     stats.page_rows += count * entry.instances;
     // Account once per source, including permanently pinned pages hidden
@@ -444,7 +520,7 @@ void MeshPageCache::publish(Entry& entry, RenderResources& resources, bool clust
                 auto const& old = entry.published->at(i);
                 if (old == next[i] || old->pinned || old->reserved_tiles || !old->resource || old->committed_bytes > 1024U * 1024U)
                     continue;
-                spare_ = std::make_shared<Spare>(old->resource, hierarchy.source, old->resource->vertices, old->committed_bytes);
+                spare_ = std::make_shared<RetiredMeshPage>(old->resource, hierarchy.source, old->resource->vertices, old->committed_bytes);
                 break;
             }
         }
@@ -466,7 +542,6 @@ void MeshPageCache::select(scene::RenderWorldSnapshot const& world, scene::Camer
     constexpr std::size_t input_limit = 32U * 1024U * 1024U;
     constexpr std::size_t source_limit = 32;
     if (!options.mesh_page_budget_kib || options.output == Output::PathReference || width == 0 || height == 0) {
-        spare_.reset();
         recent_.clear();
         entries_.clear();
         batch_.clear();
@@ -489,11 +564,16 @@ void MeshPageCache::select(scene::RenderWorldSnapshot const& world, scene::Camer
     std::vector<Entry*>               order;
     scene::EvaluatedStaticMeshSection proxy;
     assets::MeshAsset                 local_box;
-    for (auto const& section : world.sections) {
+    // Resolve each source once during demand evaluation. Only dependent
+    // placements need a choice when that source finishes admission.
+    std::vector<std::pair<Entry*, std::size_t>> placements;
+    for (std::size_t index = 0; index < world.sections.size(); ++index) {
+        auto const& section = world.sections[index];
         if (!mesh_lod_candidate(section) || section.mesh->indices.size() < 3U * page_min_triangles) {
             continue;
         }
-        auto&      entry = entries_[section.mesh.get()];
+        auto& entry = entries_[section.mesh.get()];
+        placements.emplace_back(&entry, index);
         bool const gpu = resources && options.gpu_geometry && uses_mesh_clusters(options);
         if (entry.gpu_geometry != gpu)
             entry = Entry{};
@@ -677,20 +757,29 @@ void MeshPageCache::select(scene::RenderWorldSnapshot const& world, scene::Camer
         std::size_t           all = 0, backing = 0, growth = 0, rows = 0;
         for (auto const* entry : order) {
             std::size_t pinned_bytes = 0;
+            // Admission charges only new device backing. Reader-local budgets
+            // still account for every selected range, shared or otherwise.
+            auto const slot = resources->page_directories_.find(entry->original.get());
+            auto const shared = slot == resources->page_directories_.end() ? nullptr : slot->second.lock();
+            bool const valid = shared && shared->source.lock() == entry->original;
+            bool       shared_roots = valid;
             rows += entry->instances * entry->hierarchy.pages.size();
             for (std::size_t i = 0; i < entry->hierarchy.pages.size(); ++i) {
                 auto const& page = entry->hierarchy.pages[i];
                 pinned_bytes += page.bytes(page.fallback_level());
+                if (shared_roots && !shared->find({i, page.fallback_level(), true, true, false}, entry->projection_scale))
+                    shared_roots = false;
                 if (page.fallback_level()) {
                     auto const bytes = page.bytes(0);
                     all += bytes;
                     backing += rounded(bytes);
-                    if (!entry->published || entry->resident[i] || entry->published->at(i)->partial)
+                    if ((!entry->published || entry->resident[i] || entry->published->at(i)->partial) &&
+                        (!valid || !shared->find({i, 0, true, true, false}, entry->projection_scale)))
                         growth += rounded(bytes);
                 }
             }
             backing += rounded(pinned_bytes);
-            if (!entry->published)
+            if (!entry->published && !shared_roots)
                 growth += rounded(pinned_bytes);
         }
         auto& device = resources->device();
@@ -791,8 +880,7 @@ void MeshPageCache::select(scene::RenderWorldSnapshot const& world, scene::Camer
             }
         }
     }
-    if (!resources || order.empty() || !options.gpu_geometry || (spare_ && spare_->source.expired()))
-        spare_.reset();
+
     for (auto& request : requests) {
         auto const& entry = *request.entry;
         stats.admitted += entry.selected[request.page] != entry.hierarchy.pages[request.page].fallback_level();
@@ -800,6 +888,9 @@ void MeshPageCache::select(scene::RenderWorldSnapshot const& world, scene::Camer
         request.was_partial = previous && previous->at(request.page)->partial;
     }
     if (resources && !order.empty()) {
+        auto& spare_ = resources->retired_page_;
+        if (spare_ && spare_->source.expired())
+            spare_.reset();
         auto const before = resources->device().gpu_memory_snapshot();
         if (!before.local || before.local->headroom_bytes() < backing_limit || !resources->device().optional_resources_enabled())
             spare_.reset();
@@ -814,6 +905,14 @@ void MeshPageCache::select(scene::RenderWorldSnapshot const& world, scene::Camer
                 publish(*entry, *resources, uses_mesh_clusters(options), result, alive, growth, uploads);
             if (!uploads.empty())
                 upload_pages(*resources, uploads, result);
+            // Publish only after the entire upload batch is queued. A failed
+            // batch must never make an uninitialized range discoverable.
+            for (auto const& upload : uploads) {
+                auto& draw = *upload.draw;
+                draw.resource->page_generation = draw.generation;
+                auto const* entry = order.at(upload.source);
+                draw.directory->draws[{upload.group, draw.level, entry->gpu_geometry, entry->clusters, draw.partial}] = upload.draw;
+            }
         } catch (...) {
             entries_.clear();
             throw;
@@ -891,13 +990,9 @@ void MeshPageCache::select(scene::RenderWorldSnapshot const& world, scene::Camer
             entry->clustered.reset();
         }
     }
-    for (std::size_t i = 0; i < world.sections.size(); ++i) {
+    for (auto const& [source, i] : placements) {
+        auto const& entry = *source;
         auto const& section = world.sections[i];
-        auto const  found = entries_.find(section.mesh.get());
-        if (found == entries_.end() || !mesh_lod_candidate(section)) {
-            continue;
-        }
-        auto const& entry = found->second;
         if (entry.gpu_geometry) {
             if (entry.published)
                 ++stats.routing.paged;
@@ -918,15 +1013,20 @@ void MeshPageCache::select(scene::RenderWorldSnapshot const& world, scene::Camer
         status.coarsened_sections += entry.level != 0;
         status.source_triangles += section.mesh->indices.size() / 3;
         if (entry.published) {
-            for (auto const& page : *entry.published) {
-                status.rendered_triangles += terminal_indices(page->clusters.get(), static_cast<unsigned>(page->mesh->indices.size())) / 3;
-                status.cluster_instances += page->clusters ? page->clusters->clusters.size() : 0;
-            }
-        } else {
-            status.rendered_triangles += mesh->indices.size() / 3;
+            // Sum the command ranges once per source below.
+            continue;
         }
-        if (entry.clustered) {
+        status.rendered_triangles += mesh->indices.size() / 3;
+        if (entry.clustered)
             status.cluster_instances += entry.clustered->clusters.size();
+    }
+    for (auto const* source : order) {
+        if (source->published) {
+            for (auto const& page : *source->published) {
+                status.rendered_triangles +=
+                    source->instances * terminal_indices(page->clusters.get(), static_cast<unsigned>(page->mesh->indices.size())) / 3;
+                status.cluster_instances += page->clusters ? source->instances * page->clusters->clusters.size() : 0;
+            }
         }
     }
 }

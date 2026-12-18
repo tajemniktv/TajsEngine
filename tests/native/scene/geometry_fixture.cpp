@@ -119,7 +119,7 @@ TEST(SceneGeometryFixtureCpu, GeometryOnlyInputsAndPasses) {
         for (auto const& row : world.sections) {
             ASSERT_TRUE(row.mesh);
             EXPECT_EQ(row.mesh->topology, tajs::assets::MeshTopology::Triangles);
-            EXPECT_FALSE(row.shadow_only || row.camera_only);
+            EXPECT_TRUE(row.readers.camera && row.readers.rays);
             auto const& material = row.material;
             EXPECT_TRUE(XMVector3Equal(XMLoadFloat3(&material.emission), XMVectorZero()));
             EXPECT_EQ(material.transmission, 0.F);

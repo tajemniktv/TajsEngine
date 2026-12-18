@@ -1,6 +1,8 @@
 #include "engine/core/diagnostics/diagnostics.h"
 
 #include "editor/level_viewport.h"
+#include "engine/scene/document_validation.h"
+#include "engine/scene/document.h"
 
 #include <algorithm>
 #include <cmath>
@@ -112,6 +114,7 @@ void LevelViewport::publish(ViewportScene staged, scene::RenderWorldSnapshot wor
     TAJS_PROFILE_SCOPE_CATEGORY("Publish render world", diagnostics::Category::Scene);
     world.terrain_cell_proxies = renderer::frame_publication(frame).terrain_cell_proxies;
     scene::stream_render_cells(world, world.camera.position);
+    translating_ = 0;
     pose_publisher_ = {};
     publication_ = scene::RenderWorldSnapshot(world);
     if (replacement) {
@@ -139,6 +142,80 @@ void LevelViewport::stage(scene::SceneDocument const& document, assets::AssetDat
     if (renderer_ && needs_new_view(frame))
         replacement = std::make_shared<RenderView>(frame, renderer_->resources, renderer_->shaders);
     publish(std::move(staged), std::move(world), frame, std::move(replacement));
+}
+
+bool LevelViewport::translate_gesture(scene::SceneDocument const& document, assets::AssetDatabase const& database, scene::EntityId entity) {
+    // The first sample is staged normally and seeds the immutable base.
+    // Later samples only touch the translated primitive. Composition, children
+    // and animations can change other rows and require normal extraction.
+    if (!entity || publication_pending_ || failed_ || simulation_ || drag_revision_ || !frame_.gpu_geometry ||
+        renderer::frame_needs_ray_scene(frame_) || world_.cell_source || world_.particle_batch || world_.camera_entity)
+        return false;
+    if (!translating_) {
+        if (world_.animation_layout || world_.sections.size() < 2)
+            return false;
+        auto const  record = document.record(entity);
+        auto const& mesh = record.components.static_mesh;
+        if (!mesh || record.parent || record.composition || mesh->anchor_height_m || mesh->terrain_region)
+            return false;
+        scene::EntityComponents only_mesh;
+        only_mesh.static_mesh = mesh;
+        if (!(record.components == only_mesh))
+            return false;
+        for (auto id : document.entities()) {
+            auto const* parent = document.try_get<scene::ParentComponent>(id);
+            if (parent && parent->entity == entity)
+                return false;
+        }
+        auto const placement = scene::resolve_static_mesh_placement(record, database);
+        if (placement.mesh.terrain)
+            return false;
+        cylindrical_.clear();
+        scene::AnimationLayout layout;
+        for (std::size_t i = 0; i < world_.sections.size(); ++i) {
+            auto const& row = world_.sections[i];
+            if (row.id != entity)
+                continue;
+            if (row.foliage_owner || row.terrain_lods || row.material.displacement_steps || !row.mesh)
+                return false;
+            auto const& primitives = placement.mesh.primitives;
+            if (row.primitive >= primitives.size() || primitives[row.primitive].mesh != row.mesh)
+                return false;
+            cylindrical_.push_back(primitives[row.primitive].cylindrical_bounds);
+            layout.dynamic_sections.push_back(i);
+        }
+        if (layout.dynamic_sections.empty() || layout.dynamic_sections.size() == world_.sections.size())
+            return false;
+        world_.animation_layout = std::make_shared<scene::AnimationLayout const>(std::move(layout));
+        translating_ = entity;
+    }
+    if (translating_ != entity || !world_.animation_layout)
+        return false;
+    auto const& rows = world_.animation_layout->dynamic_sections;
+    auto const  position = document.get<scene::TransformComponent>(entity).position;
+    auto        transform = world_.sections.at(rows.front()).transform;
+    transform._41 = position.x;
+    transform._42 = position.y;
+    transform._43 = position.z;
+    // Validate all sections before changing any of them.
+    std::vector<scene::Bounds> staged;
+    staged.reserve(rows.size());
+    for (auto index : rows) {
+        auto const& row = world_.sections.at(index);
+        auto const  bounds = scene::mesh_bounds(*row.mesh, XMLoadFloat4x4(&transform), cylindrical_.at(staged.size()));
+        if (!XMVector3GreaterOrEqual(XMLoadFloat3(&bounds.min), XMLoadFloat3(&world_.bounds.min)) ||
+            !XMVector3LessOrEqual(XMLoadFloat3(&bounds.max), XMLoadFloat3(&world_.bounds.max)))
+            return false;
+        staged.push_back(bounds);
+    }
+    for (std::size_t n = 0; n < rows.size(); ++n) {
+        auto& row = world_.sections[rows[n]];
+        row.transform = transform;
+        row.bounds = staged[n];
+    }
+    publication_ = pose_publisher_.capture(world_);
+    dirty_ = true;
+    return true;
 }
 
 void LevelViewport::sync_sky_clock(scene::SceneDocument const& document, assets::AssetDatabase const& database) {

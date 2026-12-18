@@ -33,7 +33,10 @@ struct MeshRayBuild {
     std::shared_ptr<RayBuildQueue::Ticket> pending;
 };
 
+struct MeshPageDirectory;
+struct RetiredMeshPage;
 struct RenderMesh {
+    std::uint64_t                                           page_generation = 0;
     bool                                                    detail_page = false;
     std::shared_ptr<assets::MeshAsset const>                source;
     std::array<MeshRayBuild, scene::ray_build_names.size()> ray_builds{};
@@ -180,12 +183,17 @@ public:
     FramePipelineCache& frame_pipelines(std::filesystem::path const& shaders) { return frame_pipelines_[shaders]; }
 
 private:
-    std::map<std::filesystem::path, std::shared_ptr<MorphPipeline>>           morph_pipelines_;
-    std::unordered_map<assets::MeshAsset const*, std::weak_ptr<MorphStreams>> morph_streams_;
-    std::map<std::filesystem::path, std::shared_ptr<ParticleInstanceBuilder>> particle_builders_;
-    std::map<std::filesystem::path, ComputePipelineCache>                     compute_pipelines_;
-    std::map<std::filesystem::path, FramePipelineCache>                       frame_pipelines_;
-    std::map<std::filesystem::path, std::shared_ptr<GpuBvhBuilder>>           gpu_bvh_builders_;
+    friend class MeshPageCache;
+    // Render-thread index. Active draws own their directory and allocations.
+    std::unordered_map<assets::MeshAsset const*, std::weak_ptr<MeshPageDirectory>> page_directories_;
+    std::shared_ptr<RetiredMeshPage>                                               retired_page_;
+    std::uint64_t                                                                  next_page_generation_ = 1;
+    std::map<std::filesystem::path, std::shared_ptr<MorphPipeline>>                morph_pipelines_;
+    std::unordered_map<assets::MeshAsset const*, std::weak_ptr<MorphStreams>>      morph_streams_;
+    std::map<std::filesystem::path, std::shared_ptr<ParticleInstanceBuilder>>      particle_builders_;
+    std::map<std::filesystem::path, ComputePipelineCache>                          compute_pipelines_;
+    std::map<std::filesystem::path, FramePipelineCache>                            frame_pipelines_;
+    std::map<std::filesystem::path, std::shared_ptr<GpuBvhBuilder>>                gpu_bvh_builders_;
 
     graphics::Device&                    device_;
     std::shared_ptr<FramePipelineWorker> pipeline_worker_;

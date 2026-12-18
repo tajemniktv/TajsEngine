@@ -31,7 +31,13 @@ constexpr std::string_view mesh_page_fallback_name(MeshPageFallback fallback) {
     return "unknown";
 }
 
+struct MeshPageDirectory;
 struct MeshPageDraw {
+    std::uint64_t                      generation = 0;
+    std::shared_ptr<MeshPageDirectory> directory;
+    // A view can specialize thresholds without displacing the shared draw.
+    std::shared_ptr<MeshPageDraw const> backing;
+    float                               projection_scale = 0;
     void apply_to(scene::EvaluatedStaticMeshSection& row) const;
     std::shared_ptr<assets::MeshAsset const>     mesh;
     std::shared_ptr<assets::ClusteredMesh const> clusters;
@@ -172,8 +178,5 @@ private:
         std::size_t                            payload;
     };
     std::vector<RecentCut> recent_;
-    // One retired, independently allocated detail buffer. Never counts as a resident cut.
-    struct Spare;
-    std::shared_ptr<Spare> spare_;
 };
 } // namespace tajs::renderer

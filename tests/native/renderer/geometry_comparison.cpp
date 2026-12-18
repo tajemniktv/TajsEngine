@@ -2336,6 +2336,25 @@ scene::RenderWorldSnapshot relief_readers() {
     return world;
 }
 
+TEST(RendererGeometryRecords, IndependentReadersPreserveAuthoredCasterPermission) {
+    using namespace renderer;
+    auto source = test::section(1);
+    auto page = source;
+    page.mesh_page = 1;
+    source.readers = {.camera = false, .caster = false, .rays = true};
+    page.readers = {.camera = true, .caster = true, .rays = false};
+    auto records = GeometryRecords{}.stage(std::array{source, page});
+    ASSERT_EQ(records.rows().size(), 2U);
+    EXPECT_EQ(records.rows()[0].section, records.rows()[1].section);
+    EXPECT_TRUE(source.casts_shadows);
+    EXPECT_EQ(records.rows()[0].readers, (GeometryReaders{false, false, true}));
+    EXPECT_EQ(records.rows()[1].readers, (GeometryReaders{true, true, false}));
+    page.casts_shadows = false;
+    auto next = records.stage(std::array{source, page});
+    EXPECT_EQ(next.rows()[1].section, records.rows()[1].section);
+    EXPECT_EQ(next.rows()[1].readers, (GeometryReaders{true, false, false}));
+}
+
 TEST(RendererGeometryRecords, PlacementSurvivesPageExpansionAndReordering) {
     using namespace renderer;
     auto world = relief_readers();
@@ -2353,10 +2372,9 @@ TEST(RendererGeometryRecords, PlacementSurvivesPageExpansionAndReordering) {
     EXPECT_NE(initial[2].placement, initial[3].placement);
     EXPECT_NE(initial[0].placement, initial[1].placement);
     auto page = world.sections[0];
-    page.camera_only = true;
-    page.casts_shadows = false;
+    page.readers = {.camera = true, .caster = false, .rays = false};
     page.mesh_page = 1;
-    world.sections[0].shadow_only = true;
+    world.sections[0].readers.camera = false;
     world.sections.push_back(page);
     ++page.mesh_page;
     world.sections.push_back(page);
@@ -2370,14 +2388,90 @@ TEST(RendererGeometryRecords, PlacementSurvivesPageExpansionAndReordering) {
     for (std::size_t i = 0; i < world.sections.size(); ++i) {
         auto const& old = world.sections[i];
         auto const  membership = expanded.rows()[i].readers;
-        EXPECT_EQ(membership.camera, !old.shadow_only);
-        EXPECT_EQ(membership.caster, old.casts_shadows);
-        EXPECT_EQ(membership.rays, !old.camera_only);
+        EXPECT_EQ(membership.camera, old.readers.camera);
+        EXPECT_EQ(membership.caster, old.map_caster());
+        EXPECT_EQ(membership.rays, old.readers.rays);
     }
     auto removed = expanded.stage({});
     auto recreated = removed.stage(world.sections);
     EXPECT_NE(recreated.rows()[0].placement, initial[0].placement);
     EXPECT_NE(recreated.rows()[0].section, initial[0].section);
+}
+
+TEST(RendererGeometryComparisonGpu, ReliefDerivedResidency) {
+    using namespace renderer;
+    using Group = graphics::MemorySubsystem;
+    graphics::Device device(test::validation());
+    auto const       world = relief_readers();
+    auto const&      source = *world.sections.front().mesh;
+    ASSERT_EQ(&source, world.sections.back().mesh.get());
+    // Fresh owners isolate demand from previous readers' retained allocations.
+    // Report subsystem deltas separately from logical upload payloads. In
+    // particular RayTracing includes BVH, instance and material resources.
+    for (bool pages : {false, true}) {
+        std::array<std::int64_t, 4> source_bytes{};
+        for (unsigned readers : {0U, 1U, 2U, 3U}) {
+            bool const maps = (readers & 1U) != 0;
+            bool const rays = (readers & 2U) != 0;
+            SCOPED_TRACE(std::format("pages={} maps={} rays={}", pages, maps, rays));
+            auto     resources = std::make_shared<RenderResources>(device);
+            Renderer view(device, test::shader_assets(), resources);
+            view.resize(128, 80);
+            auto frame = geometry_fixture_options(Output::SurfaceId);
+            frame.output = Output::Lighting;
+            frame.direct_diffuse = true;
+            frame.gpu_geometry = frame.mesh_cluster_culling = pages;
+            frame.gpu_frustum_culling = true;
+            frame.mesh_page_budget_kib = pages ? 32768U : 0U;
+            frame.static_mesh_lod_error_pixels = pages ? .001F : 0.F;
+            frame.technique = maps ? Technique::Hard : Technique::Off;
+            frame.paged_local_shadows = maps;
+            frame.diffuse_indirect = rays ? scene::DiffuseIndirect::Probes : scene::DiffuseIndirect::Off;
+            device.wait_idle();
+            auto const before = device.gpu_memory_snapshot();
+            view.set_capture_world(world, {&frame, 1});
+            view.draw(world.camera, frame);
+            auto const& plan = view.frame_plan();
+            ASSERT_TRUE(plan.available());
+            ASSERT_EQ(plan.effective.gpu_geometry, pages);
+            ASSERT_EQ(plan.pass(Stage::LocalShadows).required, maps);
+            ASSERT_EQ(plan.pass(Stage::Probes).required, rays);
+            auto const first = view.latest_completed_frame();
+            ASSERT_TRUE(first);
+            auto const uploads = first->geometry_updates;
+            auto const visibility = view.mesh_lods().paging.visibility;
+            view.draw(world.camera, frame);
+            device.wait_idle();
+            auto const steady = view.latest_completed_frame();
+            ASSERT_TRUE(steady);
+            EXPECT_EQ(steady->geometry_updates.repacks, 0U);
+            EXPECT_EQ(steady->geometry_updates.upload_bytes, 0U);
+            auto const after = device.gpu_memory_snapshot();
+            auto       delta = [&](Group group) {
+                return std::int64_t(after.subsystem(group).allocated_bytes) - std::int64_t(before.subsystem(group).allocated_bytes);
+            };
+            source_bytes[readers] = delta(Group::Geometry);
+            EXPECT_EQ(bool(resources->find_mesh(source)), !pages || maps);
+            EXPECT_EQ(delta(Group::MeshPages) > 0, pages);
+            if (rays)
+                EXPECT_GT(delta(Group::RayTracing), 0);
+            if (visibility.resident_views)
+                EXPECT_EQ(visibility.payload_bytes, 0U);
+            std::cout << std::format(
+                "relief_residency pages={} maps={} rays={} source_cpu={} geometry={} mesh_pages={} scene={} visibility={} "
+                "ray_tracing={} shadows={} resident_views={} visibility_payload={} visibility_headers={} ray_upload={} ray_copy={}\n",
+                pages, maps, rays, assets::mesh_geometry_bytes(source), delta(Group::Geometry), delta(Group::MeshPages),
+                delta(Group::Scene), delta(Group::Visibility), delta(Group::RayTracing), delta(Group::Shadows), visibility.resident_views,
+                visibility.payload_bytes, visibility.header_bytes, uploads.upload_bytes, uploads.gpu_copy_bytes);
+        }
+        EXPECT_EQ(source_bytes[1], source_bytes[3]);
+        EXPECT_EQ(source_bytes[2], source_bytes[0]);
+        EXPECT_GT(source_bytes[3], 0);
+        if (pages)
+            EXPECT_EQ(source_bytes[0], 0);
+        else
+            EXPECT_EQ(source_bytes[0], source_bytes[3]);
+    }
 }
 
 TEST(RendererGeometryComparisonGpu, ReliefReaderOrder) {
@@ -2438,9 +2532,10 @@ TEST(RendererGeometryComparisonGpu, ReliefReaderOrder) {
                     EXPECT_EQ(row.key.primitive, 17U);
                     EXPECT_NE(row.logical.placement, 0U);
                     EXPECT_NE(row.logical.section, 0U);
-                    EXPECT_EQ(row.logical.readers.camera, !row.shadow_only);
-                    EXPECT_EQ(row.logical.readers.caster, row.casts_shadows);
-                    EXPECT_EQ(row.logical.readers.rays, !row.camera_only);
+                    if (!row.logical.readers.camera)
+                        EXPECT_EQ(row.key.page, 0U);
+                    if (row.logical.readers.caster)
+                        EXPECT_TRUE(row.casts_shadows);
                     EXPECT_NE(row.geometry_hash, 0U);
                     if (!source_hash)
                         source_hash = row.source_hash;
@@ -2519,6 +2614,48 @@ TEST(RendererGeometryComparisonGpu, ReliefCaptureReadersFollowPlannedPasses) {
                     trace.rows, [](auto const& row) { return !row.logical.readers.camera && row.logical.readers.caster && !row.key.page; }),
                 maps ? 2 : 0);
         }
+    }
+}
+
+TEST(RendererGeometryComparisonGpu, ReliefMapDemandChangesWithCameraPages) {
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    auto const       world = relief_readers();
+    Renderer         view(device, test::shader_assets());
+    view.resize(128, 80);
+    auto ray = geometry_fixture_options(Output::VisibilityRow);
+    ray.output = Output::Lighting;
+    ray.direct_diffuse = true;
+    ray.technique = Technique::Off;
+    ray.diffuse_indirect = scene::DiffuseIndirect::Probes;
+    ray.gpu_geometry = ray.mesh_cluster_culling = ray.gpu_frustum_culling = true;
+    ray.static_mesh_lod_error_pixels = .001F;
+    ray.mesh_page_budget_kib = 1;
+    auto both = ray;
+    both.mesh_page_budget_kib = 32768;
+    both.technique = Technique::Hard;
+    both.paged_local_shadows = true;
+    std::array requests{ray, both, ray, both};
+    view.set_capture_world(world, requests);
+    for (auto const& frame : requests) {
+        view.draw(world.camera, frame);
+        bool const maps = frame.technique == Technique::Hard;
+        ASSERT_TRUE(view.frame_plan().pass(Stage::Probes).required);
+        ASSERT_EQ(view.frame_plan().pass(Stage::LocalShadows).required, maps);
+        EXPECT_EQ(view.mesh_lods().paging.resident > 0, maps);
+        auto const trace = view.capture_geometry_trace();
+        unsigned   sources = 0;
+        for (auto const& row : trace.rows) {
+            if (row.key.page)
+                continue;
+            ++sources;
+            EXPECT_TRUE(row.logical.readers.rays);
+            EXPECT_FALSE(row.logical.readers.camera);
+            EXPECT_EQ(row.logical.readers.caster, maps);
+            EXPECT_EQ(row.vertex_allocation != 0, maps);
+            EXPECT_EQ(row.index_allocation != 0, maps);
+        }
+        EXPECT_EQ(sources, 2U);
     }
 }
 
@@ -2810,9 +2947,9 @@ TEST(RendererGeometryComparisonGpu, SphereShadowCutIsolation) {
                 if (red)
                     receiver.material.base_color = {.7F, 0, 0};
                 auto caster = receiver;
-                caster.shadow_only = true;
+                caster.readers.camera = false;
                 caster.casts_shadows = true;
-                receiver.camera_only = true;
+                receiver.readers = {.camera = true, .caster = false, .rays = false};
                 receiver.casts_shadows = false;
                 receiver.mesh_page = 1;
                 if (reduced_receiver)
@@ -2958,7 +3095,7 @@ TEST(RendererGeometryComparisonGpu, ShadowOnlySingletonCannotBypassCameraFilter)
     for (unsigned id : {1U, 2U, 3U}) {
         auto& row = world.sections.emplace_back(test::section(id));
         row.mesh = mesh;
-        row.shadow_only = id == 1;
+        row.readers.camera = id != 1;
         test::set_translation(row, {id == 1 ? 0.F : id == 2 ? -1.F : 1.F, 0, 0});
         row.bounds = test::bounds(row);
     }

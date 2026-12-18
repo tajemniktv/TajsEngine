@@ -32,6 +32,8 @@ public:
                          scene::CameraClipping clipping);
     void stage(scene::SceneDocument const& document, assets::AssetDatabase const& database, SceneDocumentViewState const& view,
                renderer::FrameOptions const& frame);
+    // Only during an uninterrupted translation gesture. Stage again on false.
+    bool translate_gesture(scene::SceneDocument const& document, assets::AssetDatabase const& database, scene::EntityId entity);
     void set_drag_world(scene::RenderWorldSnapshot const* preview, std::uint64_t revision);
     void set_edit_preview(scene::SceneDocument const& document, assets::AssetDatabase const& database,
                           std::unordered_set<scene::EntityId> const& hidden, std::uint64_t revision);
@@ -61,6 +63,7 @@ public:
 
     void invalidate_publication() {
         simulation_.reset();
+        translating_ = 0;
         publication_pending_ = true;
     }
     [[nodiscard]] bool publication_pending() const { return publication_pending_; }
@@ -130,6 +133,8 @@ private:
     bool                                        reset_ = false, moved_ = false, retry_ = false;
     ViewportScene                               visibility_;
     renderer::PosePublisher                     pose_publisher_;
+    scene::EntityId                             translating_ = 0;
+    std::vector<bool>                           cylindrical_;
     scene::RenderWorldSnapshot                  world_;
     renderer::FrameOptions                      frame_;
     scene::AnimationSystem                      animation_{scene::AnimationSystem::Playback::Manual};

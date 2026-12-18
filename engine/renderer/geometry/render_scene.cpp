@@ -74,7 +74,7 @@ bool position_coverage(SceneInstance const& row) {
 }
 
 bool same_mesh(SceneInstance const& left, SceneInstance const& right) {
-    return left.shadow_only == right.shadow_only && left.mesh == right.mesh && left.mesh_clusters == right.mesh_clusters &&
+    return left.readers.camera == right.readers.camera && left.mesh == right.mesh && left.mesh_clusters == right.mesh_clusters &&
            position_coverage(left) == position_coverage(right);
 }
 
@@ -444,8 +444,6 @@ void RenderScene::trace_geometry(GeometryTrace& trace, std::span<SceneInstance c
         row.key = source.surface_key();
         row.residency = source.page_residency;
         row.lod = source.static_mesh_lod;
-        row.shadow_only = source.shadow_only;
-        row.camera_only = source.camera_only;
         row.casts_shadows = source.casts_shadows;
         row.transform_hash = hash(std::as_bytes(std::span(&source.transform, 1)));
         if (index < instance_data_.size()) {
@@ -614,7 +612,7 @@ std::vector<std::shared_ptr<assets::MeshAsset const>> RenderScene::visibility_so
     for (auto const& row : instances_) {
         // Match draw_batches. Ordered layers use their own vertex streams.
         // Raster path integration can instead resolve those same triangles.
-        if (!row.shadow_only && (layers || !view_layer(row)))
+        if (row.readers.camera && (layers || !view_layer(row)))
             camera_meshes.insert(row.mesh.get());
     }
     for (auto const& [source, mesh] : meshes_) {
@@ -831,8 +829,10 @@ ShadowReceiverResult RenderScene::explain_receiver(ShadowPublication publication
     };
     ShadowReceiverResult result{
         .publication = publication, .frame_id = frame_id, .light_entity = source_light(sample.request.light).value(), .sample = sample};
-    result.complete_geometry =
-        complete_shadow_depth() && std::ranges::none_of(instances_, [](auto const& row) { return row.casts_shadows && coarse(row); });
+    bool const ray = (sample.flags & RayIssued) != 0;
+    result.complete_geometry = complete_shadow_depth() && std::ranges::none_of(instances_, [ray](auto const& row) {
+                                   return (ray ? row.readers.rays && row.casts_shadows : row.map_caster()) && coarse(row);
+                               });
     if (sample.receiver_count == 0) {
         return result;
     }
@@ -850,7 +850,6 @@ ShadowReceiverResult RenderScene::explain_receiver(ShadowPublication publication
         return result;
     }
     bool const map = (sample.flags & MapCovered) != 0;
-    bool const ray = (sample.flags & RayIssued) != 0;
     if (ray && map) {
         result.source = ReceiverSource::Ambiguous;
         return result;
@@ -890,7 +889,9 @@ ShadowSegmentResult ShadowSegmentView::trace(XMFLOAT3 receiver_m, XMFLOAT3 emitt
     if (!acceleration || acceleration->instances().size() != sections.size()) {
         return {.status = Status::Unavailable, .publication = publication};
     }
-    auto const          participates = [](SceneInstance const& section) { return section.casts_shadows && !section.null_interface(); };
+    auto const participates = [](SceneInstance const& section) {
+        return section.readers.rays && section.casts_shadows && !section.null_interface();
+    };
     ShadowSegmentResult result{.status = Status::Clear, .publication = publication};
     // Only accepted source triangles establish binary occlusion. Rejecting a
     // proxy or uncertain alpha hit must not hide another, proven blocker.
@@ -1347,15 +1348,18 @@ std::optional<ScenePublication> RenderScene::replace_pages(std::span<MeshChoice 
         if (a == b)
             continue;
         if (!a.pages || !b.pages || a.source != b.source || a.key != b.key || a.terrain != b.terrain ||
-            a.retains_source() != b.retains_source() || (retained_consumers && !a.retains_source()) || a.pages->size() != b.pages->size())
+            a.source_caster != b.source_caster || a.source_rays != b.source_rays || (retained_consumers && !a.retains_source()) ||
+            a.pages->size() != b.pages->size())
             return std::nullopt;
         for (std::size_t j = 0; j < a.pages->size(); ++j) {
             auto const& old = a.pages->at(j);
             auto const& next = b.pages->at(j);
             if (old == next)
                 continue;
-            if (!next->resource || (old->mesh != next->mesh && meshes_.contains(next->mesh.get())) ||
-                old->mesh->shading != next->mesh->shading ||
+            if (!next->resource || !next->generation || next->generation != next->resource->page_generation ||
+                next->resource->source != next->mesh)
+                throw std::logic_error("Stale page substitution.");
+            if ((old->mesh != next->mesh && meshes_.contains(next->mesh.get())) || old->mesh->shading != next->mesh->shading ||
                 replacements.try_emplace(old->mesh.get(), next.get()).first->second != next.get())
                 return std::nullopt;
             ++expected;
@@ -1370,7 +1374,7 @@ std::optional<ScenePublication> RenderScene::replace_pages(std::span<MeshChoice 
                 return std::nullopt;
             for (auto range : found->second)
                 for (auto const& row : std::span(instances_).subspan(range.first, range.count))
-                    if (!row.camera_only || row.shadow_only || row.casts_shadows || row.mesh.get() != source)
+                    if (row.readers.rays || !row.readers.camera || row.map_caster() || row.mesh.get() != source)
                         return std::nullopt;
         }
     }
@@ -1439,7 +1443,7 @@ std::optional<ScenePublication> RenderScene::replace_pages(std::span<MeshChoice 
         for (auto const range : found->second) {
             auto const first_edit = edits.size();
             for (auto& row : std::span(instances_).subspan(range.first, range.count)) {
-                if (row.mesh.get() != source || !row.mesh_page || row.shadow_only || view_layer(row))
+                if (row.mesh.get() != source || !row.mesh_page || !row.readers.camera || view_layer(row))
                     return std::nullopt;
                 auto& next = edits.emplace_back(&row, row).second;
                 replacement->apply_to(next);
@@ -1657,8 +1661,8 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
                 stable_rows = reuse = false;
                 break;
             }
-            if (row.animation_source_row && row.surface_key() == old.surface_key() && same_mesh(row, old) &&
-                row.camera_only == old.camera_only && row.casts_shadows == old.casts_shadows)
+            if (row.animation_source_row && row.surface_key() == old.surface_key() && same_mesh(row, old) && row.readers == old.readers &&
+                row.casts_shadows == old.casts_shadows)
                 continue;
             MaterialTextures::validate_bindings(std::span(&row, 1));
             reuse &= MaterialTextures::same_bindings(row.material, old.material);
@@ -1714,9 +1718,14 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
         }
         return true;
     };
-    bool const retain_meshes = stable_rows && stable_layout && same_sections([](auto const& a, auto const& b) { return a.mesh == b.mesh; });
-    MeshMap    staged_meshes;
-    auto&      new_meshes = retain_meshes ? meshes_ : staged_meshes;
+    auto const needs_streams = [](SceneInstance const& row) {
+        return row.readers.camera || row.map_caster() || row.mesh->deformation_active;
+    };
+    bool const                        retain_meshes = stable_rows && stable_layout && same_sections([&](auto const& a, auto const& b) {
+                                   return a.mesh == b.mesh && needs_streams(a) == needs_streams(b);
+                                                      });
+    MeshMap                           staged_meshes;
+    auto&                             new_meshes = retain_meshes ? meshes_ : staged_meshes;
     std::vector<SceneInstance const*> new_mesh_sources;
     if (!retain_meshes) {
         for (auto const& instance : sections) {
@@ -1724,10 +1733,22 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
             if (source == nullptr || source->vertices.empty() || source->indices.empty()) {
                 throw std::invalid_argument("An evaluated mesh section requires indexed geometry.");
             }
-            if (new_meshes.contains(source)) {
-                continue;
+            bool const streams = needs_streams(instance);
+            if (auto it = new_meshes.find(source); it != new_meshes.end()) {
+                // A later placement can promote a ray-only source to raster.
+                if (!streams || !it->second || it->second->vertices)
+                    continue;
+                new_meshes.erase(it);
             }
-            if (auto shared = resources_.find_mesh(*source)) {
+            if (!streams) {
+                // Rigid ray builds read the immutable source and own a separate
+                // traversal layout. Never register a streamless mesh as drawable.
+                auto const prior = meshes_.find(source);
+                if (prior != meshes_.end() && !prior->second->vertices) {
+                    new_meshes.emplace(source, prior->second);
+                    continue;
+                }
+            } else if (auto shared = resources_.find_mesh(*source)) {
                 static_cast<void>(new_meshes.emplace(source, std::move(shared)));
                 continue;
             }
@@ -1735,6 +1756,12 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
             if (primitive_size == 0 || source->indices.size() % primitive_size != 0U ||
                 std::ranges::any_of(source->indices, [&](auto index) { return index >= source->vertices.size(); })) {
                 throw std::invalid_argument("An evaluated mesh section has invalid topology or primitive indices.");
+            }
+            if (!streams) {
+                auto mesh = std::make_shared<RenderMesh>();
+                mesh->source = instance.mesh;
+                new_meshes.emplace(source, std::move(mesh));
+                continue;
             }
             static_cast<void>(new_meshes.try_emplace(source));
             new_mesh_sources.push_back(&instance);
@@ -1751,7 +1778,8 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
             return std::ranges::equal(before, after, same);
         return std::ranges::all_of(refreshed, [&](unsigned i) { return same(before[i], after[i]); });
     };
-    bool const roles_changed = !same_sections([](auto const& a, auto const& b) { return a.shadow_only == b.shadow_only; });
+    bool const roles_changed = !same_sections(
+        [](auto const& a, auto const& b) { return a.readers.camera == b.readers.camera && a.readers.rays == b.readers.rays; });
     // Compare the sources actually used for reconstruction. Reordering
     // placements or replacing a layer-only mesh cannot invalidate opaque data.
     bool const visibility_sources_changed = visibility_geometry_ && [&] {
@@ -1763,7 +1791,7 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
             return true;
         auto missing = [&](auto const& row) {
             return row.mesh->topology == assets::MeshTopology::Triangles &&
-                   (generated || (!row.shadow_only && (visibility_layers_ || !view_layer(row)))) && !atlas.contains(*row.mesh);
+                   (generated || (row.readers.camera && (visibility_layers_ || !view_layer(row)))) && !atlas.contains(*row.mesh);
         };
         // Immutable rows were covered at publication. Mesh removals and
         // direct stream replacements were checked above.
@@ -1779,8 +1807,8 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     auto changes = compact_pose ? pose_changes : scene::compare_world_sections(instances_, sections, candidates);
     if (particle_change) {
         changes.geometry = changes.mesh_or_pose = changes.unknown_bounds = true;
-        changes.casters |= (particles_ && particles_->source->prototype.casts_shadows) ||
-                           (world.particle_batch && world.particle_batch->prototype.casts_shadows);
+        changes.casters |= (particles_ && particles_->source->prototype.map_caster()) ||
+                           (world.particle_batch && world.particle_batch->prototype.map_caster());
     }
     // A detail refresh can exceed the bounded history even though every
     // caster is known. The shadow cache consumes this publication immediately,
@@ -1811,11 +1839,11 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
         } else {
             std::unordered_multimap<SurfaceKey, SceneInstance const*, SurfaceKeyHash> previous;
             for (auto const& row : instances_) {
-                if (row.casts_shadows)
+                if (row.map_caster())
                     previous.emplace(row.surface_key(), &row);
             }
             bool const known = std::ranges::all_of(sections, [&](auto const& row) {
-                if (!row.casts_shadows)
+                if (!row.map_caster())
                     return true;
                 auto const match = previous.find(row.surface_key());
                 if (match == previous.end())
@@ -1831,12 +1859,11 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     bool const geometry_changed = changes.geometry;
     bool const layer_flags_changed = !same_sections([](auto const& a, auto const& b) { return view_layer(a) == view_layer(b); });
     std::optional<GeometryRecords> staged_records;
-    if (changes.membership || !same_sections([](auto const& a, auto const& b) {
-            return a.surface_key() == b.surface_key() && GeometryRecords::readers(a) == GeometryRecords::readers(b);
-        }))
+    if (changes.membership ||
+        !same_sections([](auto const& a, auto const& b) { return a.surface_key() == b.surface_key() && a.membership() == b.membership(); }))
         staged_records.emplace(records_.stage(sections));
     auto const membership = (staged_records ? *staged_records : records_).rows();
-    bool const caster_flags_changed = !same_sections([](auto const& a, auto const& b) { return a.casts_shadows == b.casts_shadows; });
+    bool const caster_flags_changed = !same_sections([](auto const& a, auto const& b) { return a.map_caster() == b.map_caster(); });
     // Residency and projected error policy can change without replacing vertex/index storage.
     bool const selection_changed = !same_sections(
         [](auto const& a, auto const& b) { return a.mesh_clusters == b.mesh_clusters && position_coverage(a) == position_coverage(b); });
@@ -2090,6 +2117,8 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
                 retired_pools.emplace(mesh->vertices.Get(), mesh->indices.Get());
                 continue;
             }
+            if (!mesh->vertices)
+                continue;
             retiring.push_back(mesh->vertices.Get());
             if (mesh->indices.Get() != mesh->vertices.Get()) {
                 retiring.push_back(mesh->indices.Get());
@@ -2709,6 +2738,14 @@ void RenderScene::draw_batches(ID3D12GraphicsCommandList& list, std::span<Cullin
             continue;
         if (!batch.pool || batch.pool != bound_pool) {
             auto const& mesh = meshes_.at(instance.mesh.get());
+            // Indirect shadow batches can include multiple ray-only rows.
+            // These have no pool, so skipping cannot suppress adjacent draws.
+            if (!mesh->vertices) {
+                if (batch.pool || std::ranges::any_of(records_.rows().subspan(batch.first, batch.count),
+                                                      [](auto const& row) { return row.readers.camera || row.readers.caster; }))
+                    throw std::logic_error("Raster submission requires resident vertex and index streams.");
+                continue;
+            }
             bind_vertex_streams(list, *mesh);
             // Only the visibility ID pass and shadow maps use the
             // triangle-only overload. Resolve reads original attributes.
@@ -2754,6 +2791,8 @@ RenderScene::Footprints RenderScene::footprints() const {
     Footprints result;
     result.textures = material_textures_.footprints();
     for (auto const& [source, mesh] : meshes_) {
+        if (!mesh->vertices)
+            continue;
         auto const stride = mesh->vertex_view.StrideInBytes;
         auto const count = source->vertices.size();
         result.meshes.push_back({source->source_mesh_name, count, source->indices.size() / 3, stride,
