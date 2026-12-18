@@ -1913,6 +1913,41 @@ TEST(RendererVisibilityPipelineGpu, QueuedPoseOwnership) {
     device.wait_idle();
 }
 
+TEST(RendererVisibilityPipelineGpu, LogicalReplacementKeepsPhysicalDraws) {
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    Renderer         view(device, test::shader_assets());
+    view.resize(256, 256);
+    auto world = scene::geometry_fixture("geo-grid", 64);
+    auto frame = geometry_fixture_options(Output::SurfaceId);
+    frame.gpu_frustum_culling = true;
+    auto publish = [&] {
+        auto stats = view.set_interactive_world(world, frame);
+        view.draw(world.camera, frame);
+        return stats;
+    };
+    publish();
+    auto const initial = view.capture_surface_ids().pixels;
+    auto&      row = world.sections.at(32);
+    auto const previous = row.id;
+    ASSERT_TRUE(std::ranges::contains(initial, previous));
+    auto       allocations = [&] { return device.gpu_memory_snapshot().subsystem(graphics::MemorySubsystem::Visibility).allocation_count; };
+    auto const before = allocations();
+    row.id = 1000001;
+    auto const stats = publish();
+    EXPECT_EQ(stats.mesh_uploads, 0U);
+    EXPECT_EQ(allocations(), before);
+    auto expected = initial;
+    std::ranges::replace(expected, previous, row.id);
+    EXPECT_EQ(view.capture_surface_ids().pixels, expected);
+    // A replacement with changed bounds must not retain the old visible draw.
+    row.id++;
+    row.transform._41 += 100.F;
+    row.bounds = test::bounds(row);
+    publish();
+    EXPECT_FALSE(std::ranges::contains(view.capture_surface_ids().pixels, row.id));
+}
+
 TEST(RendererVisibilityPipelineGpu, OneMoverAmongHundredThousand) {
     using namespace renderer;
     graphics::Device device(test::validation());

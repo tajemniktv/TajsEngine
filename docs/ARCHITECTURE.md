@@ -1138,7 +1138,9 @@ The renderer retains an ordered list of physical slots per source, including
 the pinned caster and every camera page. A compatible animation layout
 reuses this permutation and refreshes the mapped dynamic slots. Changes to
 the cut, grouping eligibility, terrain levels or source layout revalidate the
-mapping. One-to-one camera patches preserve it.
+mapping. One-to-one camera patches preserve it. Replacing a logical ID
+refreshes identity and history. Static placements can retain their draw
+batches when stream bindings, layout, transforms and bounds still match.
 
 For interactive poses with a view-independent cut, unchanged exact dynamic
 meshes and no outstanding admission work, the renderer recycles one expanded
@@ -1174,7 +1176,12 @@ holds the allocation through its last use. Refinements have independent
 allocations so eviction never requires copying the pinned ranges.
 
 Views sharing RenderResources on the render thread resolve immutable pages
-through a weak directory per source object. Group, level, layout, clustering
+through a weak directory per canonical immutable source. Independently
+loaded copies may share a page producer after exact comparison of vertex
+and index streams, bounds and source metadata. Sample hashes only narrow
+the candidates. Dynamic, skinned and morph inputs remain independent.
+Each placement preserves its authored source for exact queries and inspection.
+Group, level, layout, clustering
 and partial coverage distinguish page bindings. Partial cuts also require
 the same projection scale. Complete cuts can specialize thresholds per
 view while sharing vertex and index ranges. A view charges its full cut

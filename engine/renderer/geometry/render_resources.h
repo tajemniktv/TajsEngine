@@ -184,6 +184,12 @@ public:
 
 private:
     friend class MeshPageCache;
+    struct PageAlias {
+        std::weak_ptr<assets::MeshAsset const> input, canonical;
+    };
+    std::unordered_map<assets::MeshAsset const*, PageAlias>                      page_aliases_;
+    std::unordered_multimap<std::size_t, std::weak_ptr<assets::MeshAsset const>> page_sources_;
+    std::shared_ptr<assets::MeshAsset const> page_source(std::shared_ptr<assets::MeshAsset const> const& input);
     // Render-thread index. Active draws own their directory and allocations.
     std::unordered_map<assets::MeshAsset const*, std::weak_ptr<MeshPageDirectory>> page_directories_;
     std::shared_ptr<RetiredMeshPage>                                               retired_page_;

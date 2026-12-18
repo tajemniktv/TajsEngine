@@ -572,14 +572,17 @@ void MeshPageCache::select(scene::RenderWorldSnapshot const& world, scene::Camer
         if (!mesh_lod_candidate(section) || section.mesh->indices.size() < 3U * page_min_triangles) {
             continue;
         }
-        auto& entry = entries_[section.mesh.get()];
+        // Only the immutable page producer is canonical. Every placement
+        // keeps its own authored source for exact queries and inspection.
+        auto const page_source = resources ? resources->page_source(section.mesh) : section.mesh;
+        auto&      entry = entries_[page_source.get()];
         placements.emplace_back(&entry, index);
         bool const gpu = resources && options.gpu_geometry && uses_mesh_clusters(options);
         if (entry.gpu_geometry != gpu)
             entry = Entry{};
         if (!entry.original) {
             entry.gpu_geometry = gpu;
-            entry.original = section.mesh;
+            entry.original = page_source;
         }
         if (!entry.hierarchy.source && !entry.seen) {
             if (deferred && entry.cook && collecting) {
@@ -589,12 +592,12 @@ void MeshPageCache::select(scene::RenderWorldSnapshot const& world, scene::Camer
                 // Workers never retain the renderer, device or mutable cache.
                 entry.seen = true;
                 ++stats.pending_sources;
-                auto const bytes = assets::mesh_geometry_bytes(*section.mesh);
+                auto const bytes = assets::mesh_geometry_bytes(*page_source);
                 if (collecting && !retry_queue_ && batch_.size() < source_limit &&
                     (batch_.empty() || (queued_bytes < input_limit && bytes <= input_limit - queued_bytes))) {
                     auto                                            ticket = std::make_shared<Cook>();
                     std::packaged_task<assets::MeshPageHierarchy()> task(
-                        [weak = std::weak_ptr(ticket), mesh = std::weak_ptr(section.mesh), cache = assets::derived_data_options()] {
+                        [weak = std::weak_ptr(ticket), mesh = std::weak_ptr(page_source), cache = assets::derived_data_options()] {
                             assets::MeshPageHierarchy product;
                             if (auto source = mesh.lock(); source && !weak.expired())
                                 product = hierarchy_pages(source, cache);
@@ -613,7 +616,7 @@ void MeshPageCache::select(scene::RenderWorldSnapshot const& world, scene::Camer
             } else {
                 entry.cook.reset();
                 entry.hierarchy =
-                    gpu ? hierarchy_pages(section.mesh, assets::derived_data_options()) : assets::build_mesh_pages(section.mesh);
+                    gpu ? hierarchy_pages(page_source, assets::derived_data_options()) : assets::build_mesh_pages(page_source);
             }
             for (auto const& page : entry.hierarchy.pages) {
                 entry.resident.push_back(page.fallback_level());

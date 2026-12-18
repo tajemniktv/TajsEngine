@@ -1721,9 +1721,8 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     auto const needs_streams = [](SceneInstance const& row) {
         return row.readers.camera || row.map_caster() || row.mesh->deformation_active;
     };
-    bool const                        retain_meshes = stable_rows && stable_layout && same_sections([&](auto const& a, auto const& b) {
-                                   return a.mesh == b.mesh && needs_streams(a) == needs_streams(b);
-                                                      });
+    bool const retain_meshes =
+        same_sections([&](auto const& a, auto const& b) { return a.mesh == b.mesh && needs_streams(a) == needs_streams(b); });
     MeshMap                           staged_meshes;
     auto&                             new_meshes = retain_meshes ? meshes_ : staged_meshes;
     std::vector<SceneInstance const*> new_mesh_sources;
@@ -1869,12 +1868,20 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
         [](auto const& a, auto const& b) { return a.mesh_clusters == b.mesh_clusters && position_coverage(a) == position_coverage(b); });
     bool const layout_changed = roles_changed || layer_flags_changed || caster_flags_changed || bindings_changed || selection_changed;
     std::optional<FrustumCulling::BoundsPatch> bounds_patch;
-    if (geometry_changed && !layout_changed && retain_meshes) {
+    if (geometry_changed && !layout_changed && retain_meshes && stable_rows && stable_layout) {
         bounds_patch = culling_.prepare_patch(batches_, refreshed, [&](unsigned i, unsigned cluster) {
             return placement_bounds(sections[i], membership[i].readers, cluster);
         });
     }
-    bool const                batches_changed = layout_changed || (geometry_changed && !bounds_patch);
+    // Logical replacement can invalidate identity and history without changing
+    // any draw argument or bound. Only reuse when physical slots match exactly.
+    bool const same_draw_inputs = geometry_changed && !layout_changed && !bounds_patch && retain_meshes && !generated && !particles_ &&
+                                  bool(world.animation_layout) == bool(animation_layout_) &&
+                                  same_sections([](auto const& a, auto const& b) {
+                                      return std::memcmp(&a.transform, &b.transform, sizeof(a.transform)) == 0 &&
+                                             std::memcmp(&a.bounds, &b.bounds, sizeof(a.bounds)) == 0;
+                                  });
+    bool const batches_changed = layout_changed || (geometry_changed && !bounds_patch && !same_draw_inputs);
     std::vector<CullingBatch> batches, shadow_batches;
     // Topology belongs to the resident mesh set. Layer indices depend on
     // membership and row order, not on transforms or other material edits.
@@ -2071,8 +2078,8 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
         generated->publish_to_graphics(graphics_);
     // A committed one-to-one history already owns every static key. Preserve
     // old transforms through the draw and commit only the moving slots.
-    bool const patch_history = geometry_changed && !surfaces_changed && retain_meshes && previous_surface_revision_ == surface_revision_ &&
-                               previous_surfaces_.size() == instances_.size();
+    bool const patch_history = stable_rows && stable_layout && geometry_changed && !surfaces_changed && retain_meshes &&
+                               previous_surface_revision_ == surface_revision_ && previous_surfaces_.size() == instances_.size();
     std::vector<std::size_t> changed_history;
     if (patch_history)
         changed_history.assign(refreshed.begin(), refreshed.end());

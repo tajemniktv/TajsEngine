@@ -14,6 +14,7 @@
 #include "engine/graphics/resources/resource.h"
 
 #include <algorithm>
+#include <cstring>
 #include <stdexcept>
 #include <unordered_set>
 #include <utility>
@@ -527,8 +528,54 @@ RenderResources::visibility_geometry(ID3D12GraphicsCommandList&                 
     return resident;
 }
 
+std::shared_ptr<assets::MeshAsset const> RenderResources::page_source(std::shared_ptr<assets::MeshAsset const> const& input) {
+    auto& alias = page_aliases_[input.get()];
+    if (alias.input.lock() == input) {
+        if (auto live = alias.canonical.lock())
+            return live;
+    }
+    auto const& a = *input;
+    alias = {input, input};
+    if (a.deformation_active || a.previous_pose_valid || a.morph_pose || !a.previous_positions.empty() || !a.skin_vertices.empty() ||
+        !a.skin_influences.empty() || !a.morph_targets.empty() || a.recompute_deformed_normals || a.vertices.empty() || a.indices.empty())
+        return input;
+
+    // Sample bounded windows to narrow candidates without hashing an entire
+    // new asset. Only exact stream and metadata equality grants an alias.
+    auto sample = [](auto const& stream) {
+        auto       bytes = std::as_bytes(std::span(stream));
+        auto const size = std::min<std::size_t>(bytes.size(), 64);
+        auto const hash = [&](std::size_t offset) {
+            return std::hash<std::string_view>{}({reinterpret_cast<char const*>(bytes.data() + offset), size});
+        };
+        return bytes.size() ^ hash(0) ^ (hash((bytes.size() - size) / 2) << 1) ^ (hash(bytes.size() - size) << 2);
+    };
+    auto const key = sample(a.vertices) ^ (sample(a.indices) << 1);
+    auto const [first, end] = page_sources_.equal_range(key);
+    for (auto it = first; it != end; ++it) {
+        auto other = it->second.lock();
+        if (!other)
+            continue;
+        auto const& b = *other;
+        if (a.vertices.size() != b.vertices.size() || a.indices.size() != b.indices.size() || a.shading != b.shading ||
+            a.topology != b.topology || a.texcoord_mask != b.texcoord_mask || a.tangent_texcoord != b.tangent_texcoord ||
+            a.source_mesh_name != b.source_mesh_name || a.source_primitive_index != b.source_primitive_index ||
+            a.source_name_unique != b.source_name_unique || std::memcmp(&a.min, &b.min, sizeof(a.min)) ||
+            std::memcmp(&a.max, &b.max, sizeof(a.max)) ||
+            std::memcmp(a.vertices.data(), b.vertices.data(), a.vertices.size() * sizeof(assets::MeshVertex)) ||
+            std::memcmp(a.indices.data(), b.indices.data(), a.indices.size() * sizeof(std::uint32_t)))
+            continue;
+        alias.canonical = other;
+        return other;
+    }
+    page_sources_.emplace(key, input);
+    return input;
+}
+
 void RenderResources::prune() {
     auto const expired = [](auto const& item) { return item.second.expired(); };
+    std::erase_if(page_aliases_, [](auto const& entry) { return entry.second.input.expired() || entry.second.canonical.expired(); });
+    std::erase_if(page_sources_, expired);
     std::erase_if(page_directories_, expired);
     std::erase_if(morph_streams_, expired);
     std::erase_if(meshes_, expired);

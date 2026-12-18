@@ -18,6 +18,7 @@
 #include <array>
 #include <chrono>
 #include <thread>
+#include <unordered_map>
 #include <cmath>
 #include <cstring>
 #include <format>
@@ -905,7 +906,10 @@ TEST(RendererGeometryComparisonGpu, VisiblePagesOutrankTurnPrefetch) {
     world.camera.vertical_fov_degrees = 60.F;
     auto& peripheral = world.sections.front();
     auto  center = peripheral;
-    center.mesh = std::make_shared<assets::MeshAsset>(*peripheral.mesh);
+    // Give the two competing page sources different immutable attributes.
+    auto distinct = std::make_shared<assets::MeshAsset>(*peripheral.mesh);
+    distinct->vertices.front().uv.x = .33F;
+    center.mesh = distinct;
     center.id = 99;
     world.camera.far_distance_m = 1000.F;
     test::set_translation(center, {0, 0, 300});
@@ -1293,7 +1297,10 @@ TEST(RendererGeometryComparisonGpu, BackgroundCookDropsObsoleteSources) {
     for (unsigned i = 0; i < 32; ++i) {
         auto row = world.sections.front();
         row.id = 100 + i;
-        row.mesh = std::make_shared<assets::MeshAsset>(*replacement);
+        // Each job needs distinct content to exercise the cook batch limit.
+        auto distinct = std::make_shared<assets::MeshAsset>(*replacement);
+        distinct->vertices.front().uv.x = float(i + 1) / 64;
+        row.mesh = distinct;
         world.sections.push_back(std::move(row));
     }
     auto next = select();
@@ -3375,5 +3382,269 @@ TEST(RendererGeometryComparisonGpu, IndexedLodClustersAndPages) {
             median(lighting), median(total), std::ranges::min(total), std::ranges::max(total));
     }
     device.wait_idle();
+}
+// A native height field is a disk in XY. Weld only coincident chart vertices,
+// then check the directed triangle boundary independently of hierarchy IDs.
+static void check_relief_topology(assets::MeshAsset const& mesh) {
+    std::unordered_map<std::uint64_t, unsigned> edges;
+    double                                      area = 0;
+    for (std::size_t t = 0; t < mesh.indices.size(); t += 3) {
+        std::array<unsigned, 3> point{};
+        auto const              chart = mesh.vertices.at(mesh.indices[t]).tangent.w;
+        for (unsigned j = 0; j < 3; ++j) {
+            auto const& v = mesh.vertices.at(mesh.indices[t + j]);
+            ASSERT_EQ(chart, v.tangent.w);
+            auto const x = unsigned((v.position.x + 8) * 8), y = unsigned((v.position.y + 4) * 16);
+            ASSERT_LE(x, 128U);
+            ASSERT_LE(y, 128U);
+            point[j] = y * 129 + x;
+            ASSERT_EQ(v.uv.x, chart > 0 ? 1.5F - float(x) / 128 : float(x) / 128);
+        }
+        auto const&  a = mesh.vertices.at(mesh.indices[t]).position;
+        auto const&  b = mesh.vertices.at(mesh.indices[t + 1]).position;
+        auto const&  c = mesh.vertices.at(mesh.indices[t + 2]).position;
+        double const twice = (b.y - a.y) * (c.x - a.x) - (b.x - a.x) * (c.y - a.y);
+        ASSERT_GT(twice, 0);
+        area += twice * .5;
+        for (unsigned j = 0; j < 3; ++j) {
+            auto           u = point[j], v = point[(j + 1) % 3];
+            auto&          bits = edges[(std::uint64_t(std::min(u, v)) << 32) | std::max(u, v)];
+            unsigned const bit = u < v ? 1 : 2;
+            ASSERT_EQ(bits & bit, 0U);
+            bits |= bit;
+        }
+    }
+    ASSERT_EQ(area, 128.);
+    for (auto const& [edge, bits] : edges) {
+        if (bits == 3)
+            continue;
+        auto const u = unsigned(edge >> 32), v = unsigned(edge);
+        ASSERT_TRUE((u % 129 == v % 129 && (u % 129 == 0 || u % 129 == 128)) || (u / 129 == v / 129 && (u / 129 == 0 || u / 129 == 128)))
+            << u << " " << v;
+    }
+}
+
+TEST(RendererGeometryComparisonGpu, MultipleRootReplay) {
+    using namespace renderer;
+    using namespace DirectX;
+    graphics::Device   device(test::validation());
+    Renderer           gpu(device, test::shader_assets()), replay(device, test::shader_assets());
+    constexpr unsigned w = 512, h = 256;
+    gpu.resize(w, h);
+    replay.resize(w, h);
+    auto  world = scene::geometry_fixture("geo-seam");
+    auto& row = world.sections.front();
+    auto  geometry = assets::cook_virtual_geometry(row.mesh);
+    auto& groups = geometry.groups;
+    // Remove a common super-root to exercise independent stopping points.
+    if (std::ranges::count(groups, ~0U, &assets::GeometryGroup::parent) == 1) {
+        auto const root = groups.size() - 1;
+        auto       forest = std::make_shared<assets::MeshAsset>(*geometry.mesh);
+        auto const end = groups.back().first_index;
+        forest->indices.clear();
+        forest->indices.insert(forest->indices.end(), geometry.mesh->indices.begin(), geometry.mesh->indices.begin() + end);
+        geometry.mesh = forest;
+        geometry.source_triangles.resize(end / 3);
+        groups.pop_back();
+        for (auto& group : groups)
+            if (group.parent == root)
+                group.parent = ~0U;
+    }
+    ASSERT_GE(std::ranges::count(groups, ~0U, &assets::GeometryGroup::parent), 2);
+    ASSERT_NE(groups.front().parent, ~0U);
+    auto frame = geometry_fixture_options(Output::VisibilityRow);
+    frame.gpu_frustum_culling = frame.capture_occlusion_counts = true;
+    auto control = geometry_fixture_options(Output::VisibilityRow);
+    control.gpu_frustum_culling = false;
+    auto& camera = world.camera;
+    camera.projection_kind = scene::CameraProjection::Perspective;
+    auto const focal = geometry_focal_pixels(camera, w, h);
+    for (bool missing : {false, true}) {
+        std::vector<unsigned char> available(groups.size(), 1);
+        if (missing)
+            available.front() = 0;
+        for (float error : {.0001F, 1.F, 64.F}) {
+            auto publication = resident_geometry(geometry, focal, error, available);
+            row.mesh_clusters = std::make_shared<assets::ClusteredMesh>(std::move(publication.draws));
+            row.mesh = row.mesh_clusters->mesh;
+            test::publish(gpu, world, false);
+            for (float distance : {16.F, 32.F, 16.F}) {
+                SCOPED_TRACE(std::format("missing={} error={} distance={}", missing, error, distance));
+                camera.position = {0, 0, -distance};
+                XMFLOAT4 clip{};
+                XMStoreFloat4(&clip, XMMatrixTranspose(camera.view() * camera.projection(float(w) / h)).r[3]);
+                auto expected = assets::select_geometry_cut(geometry, clip, focal, error, available);
+                gpu.camera_moved();
+                gpu.draw(camera, frame);
+                auto const counts = gpu.capture_culling_counts();
+                ASSERT_EQ(counts.size(), publication.cooked_groups.size());
+                auto mesh = std::make_shared<assets::MeshAsset>(*geometry.mesh);
+                mesh->indices.clear();
+                std::vector<unsigned> selected;
+                for (std::size_t i = 0; i < counts.size(); ++i) {
+                    if (!counts[i])
+                        continue;
+                    ASSERT_EQ(counts[i], 1U);
+                    auto id = publication.cooked_groups.at(i);
+                    selected.push_back(id);
+                    auto const& g = groups.at(id);
+                    auto        indices = std::span(geometry.mesh->indices).subspan(g.first_index, g.index_count);
+                    mesh->indices.insert(mesh->indices.end(), indices.begin(), indices.end());
+                }
+                std::ranges::sort(selected);
+                std::ranges::sort(expected);
+                ASSERT_EQ(selected, expected);
+                ASSERT_NO_FATAL_FAILURE(check_relief_topology(*mesh));
+                auto baked = world;
+                baked.sections.front().mesh = mesh;
+                baked.sections.front().mesh_clusters.reset();
+                replay.set_capture_world(baked, {&control, 1});
+                replay.draw(camera, control);
+                EXPECT_EQ(gpu.capture_visibility().depth, replay.capture_visibility().depth);
+                EXPECT_EQ(gpu.capture_surface_ids().pixels, replay.capture_surface_ids().pixels);
+            }
+        }
+    }
+}
+TEST(RendererGeometryComparisonGpu, GeometryQualitySweep) {
+    using namespace renderer;
+    using namespace DirectX;
+    graphics::Device   device(test::validation());
+    constexpr unsigned w = 854, h = 480;
+    struct Pose {
+        float x, z, yaw;
+    };
+    constexpr std::array route{Pose{0, -12, 0}, Pose{0, -12, 0}, Pose{.1F, -12, 0}, Pose{1, -12, 0},  Pose{1, -12, -.15F}, Pose{1, -12, 0},
+                               Pose{0, -12, 0}, Pose{0, -3, 0},  Pose{-.2F, -3, 0}, Pose{.2F, -3, 0}, Pose{0, -24, 0},     Pose{0, -12, 0}};
+    std::vector<std::uint8_t> rgba(512 * 512 * 4, 255);
+    for (unsigned y = 0; y < 512; ++y)
+        for (unsigned x = 0; x < 512; ++x) {
+            auto* p = rgba.data() + (y * 512 + x) * 4;
+            p[0] = std::uint8_t(x / 2);
+            p[1] = std::uint8_t(y / 2);
+            p[2] = ((x / 8) ^ (y / 8)) & 1 ? 255 : 0;
+        }
+    auto image = std::make_shared<assets::ImageAsset const>(assets::ImageAsset{platform::encode_texture_png({512, 512, std::move(rgba)})});
+    for (auto name : {"geo-relief", "geo-seam"}) {
+        auto  world = scene::geometry_fixture(name);
+        auto& row = world.sections.front();
+        auto  source = std::make_shared<assets::MeshAsset>(*row.mesh);
+        source->texcoord_mask = 1;
+        row.mesh = source;
+        row.material.base_color_texture.image = image;
+        row.material.unlit = true;
+        row.material.base_color = {1, 1, 1};
+        auto& camera = world.camera;
+        camera.projection_kind = scene::CameraProjection::Perspective;
+        camera.far_distance_m = 64;
+        camera.near_distance_m = .1F;
+        XMFLOAT4X4 projection{};
+        XMStoreFloat4x4(&projection, camera.projection(float(w) / h));
+        auto linear = [&](float d) { return (projection._43 - d * projection._44) / (d * projection._34 - projection._33); };
+        struct Sample {
+            float depth, red, green, blue;
+        };
+        std::array<std::vector<Sample>, route.size()> truth;
+        std::array<std::vector<Sample>, 3>            coarse;
+        std::array<std::vector<float>, route.size()>  pinned;
+        for (float error : {0.F, .5F, 1.F, 2.F, 4.F, 8.F, 16.F, 25.F, 64.F}) {
+            for (bool streaming : {false, true}) {
+                SCOPED_TRACE(std::format("{} px={} streaming={}", name, error, streaming));
+                Renderer view(device, test::shader_assets());
+                view.resize(w, h);
+                auto frame = geometry_fixture_options(Output::BaseColor);
+                // Only ordinary interactive lighting admits streamed materials.
+                // Unlit RGB isolates the texture with every light disabled.
+                frame.output = Output::Lighting;
+                frame.capture_guides = true;
+                frame.gpu_geometry = frame.mesh_cluster_culling = frame.gpu_frustum_culling = error != 0;
+                frame.mesh_page_budget_kib = error ? 32768 : 0;
+                frame.static_mesh_lod_error_pixels = error;
+                frame.material_mip_upload_kib = streaming ? 1 : 0;
+                camera.position = {0, 0, -12};
+                camera.yaw = 0;
+                view.set_interactive_world(world, frame);
+                view.draw(camera, frame);
+                ASSERT_NO_FATAL_FAILURE(settle_pages(view, camera, frame));
+                auto const initial = view.material_mips().resident_mip;
+                if (streaming) {
+                    ASSERT_GT(view.material_mips().streamed, 0U);
+                    ASSERT_GT(initial, 0U);
+                }
+                for (unsigned step = 0; step < route.size(); ++step) {
+                    SCOPED_TRACE(step);
+                    auto const pose = route[step];
+                    camera.position = {pose.x, 0, pose.z};
+                    camera.yaw = pose.yaw;
+                    if (step > 1)
+                        view.camera_moved();
+                    if (streaming && step == 3)
+                        frame.material_mip_upload_kib = 2048;
+                    view.draw(camera, frame);
+                    if (streaming && step == 3) {
+                        auto const deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+                        while (view.material_mips().resident_mip && std::chrono::steady_clock::now() < deadline) {
+                            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                            view.draw(camera, frame);
+                        }
+                    }
+                    bool const low = streaming && step < coarse.size();
+                    ASSERT_EQ(view.material_mips().resident_mip, low ? 3U : 0U);
+                    ASSERT_EQ(view.frame_plan().effective.gpu_geometry, error != 0);
+                    if (error)
+                        ASSERT_GT(view.mesh_lods().paging.pages, 0U);
+                    auto const color = view.capture_linear(Output::Lighting);
+                    auto const depth = view.capture_linear(Output::Depth);
+                    ASSERT_EQ(color.pixels.size(), w * h * 4);
+                    ASSERT_EQ(depth.pixels.size(), w * h * 4);
+                    auto& ref = low ? coarse[step] : truth[step];
+                    if (ref.empty()) {
+                        for (std::size_t i = 0; i < depth.pixels.size(); i += 4)
+                            ref.push_back({depth.pixels[i], color.pixels[i], color.pixels[i + 1], color.pixels[i + 2]});
+                    }
+                    if (!streaming)
+                        pinned[step].resize(w * h);
+                    unsigned changed = 0, common = 0, drift = 0;
+                    double   dz = 0, rgb = 0;
+                    float    peak = 0;
+                    for (unsigned i = 0; i < w * h; ++i) {
+                        auto const d = depth.pixels[4 * i];
+                        if (!streaming)
+                            pinned[step][i] = d;
+                        else
+                            drift += pinned[step][i] != d;
+                        auto const& baseline = ref[i];
+                        changed += (baseline.depth < 1) != (d < 1);
+                        if (d >= 1 || baseline.depth >= 1)
+                            continue;
+                        ++common;
+                        auto const delta = std::abs(linear(d) - linear(baseline.depth));
+                        peak = std::max(peak, delta);
+                        dz += delta;
+                        auto const* c = color.pixels.data() + 4 * i;
+                        rgb += std::abs(c[0] - baseline.red) + std::abs(c[1] - baseline.green) + std::abs(c[2] - baseline.blue);
+                    }
+                    ASSERT_GT(common, 0U);
+                    ASSERT_TRUE(std::isfinite(dz) && std::isfinite(rgb));
+                    EXPECT_EQ(drift, 0U);
+                    // Isolate geometry error against exact geometry at the same
+                    // mip. A coarse texture alone changes the unlit RGB signal.
+                    if (error == 1.F) {
+                        EXPECT_EQ(changed, 0U);
+                        EXPECT_LE(peak, .003F);
+                        EXPECT_LE(rgb / (3 * common), .00015);
+                    }
+                    if (!step || step == 1 || step == 6 || step == 11)
+                        EXPECT_EQ(pinned[step], pinned[0]);
+                    std::cout << std::format(
+                        "lod_sweep {} px={} stream={} step={} mip={} common={} xor={} mean_mm={:.5f} peak_mm={:.5f} rgb_mae={:.7f} depth_drift={}\n",
+                        name, error, streaming, step, view.material_mips().resident_mip, common, changed, dz * 1000 / common, peak * 1000,
+                        rgb / (3 * common), drift);
+                }
+                if (streaming)
+                    EXPECT_LT(view.material_mips().resident_mip, initial);
+            }
+        }
+    }
 }
 } // namespace

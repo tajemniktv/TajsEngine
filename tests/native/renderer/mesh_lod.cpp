@@ -1117,7 +1117,7 @@ TEST(RendererMeshLodGpu, DistinctSourcesShareOnePageSubmission) {
     world.camera.position = {0, 0, -25};
     for (unsigned id : {1U, 2U}) {
         auto& row = world.sections.emplace_back(test::section(id));
-        row.mesh = grid();
+        row.mesh = grid(31U + id);
         row.bounds = test::bounds(row);
     }
     FrameOptions frame;
@@ -1654,6 +1654,55 @@ TEST(RendererMeshLodGpu, FinalReaderReleasesSourceBehindQueuedFrame) {
         EXPECT_FALSE(view.frame_plan().pass(Stage::Probes).required);
         EXPECT_FALSE(resources->find_mesh(source));
         EXPECT_GT(view.mesh_lods().paging.resident, 0U);
+    }
+}
+
+TEST(RendererMeshLodGpu, IndependentPageSourcesShareOnlyExactContent) {
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    RenderResources  resources(device);
+    MeshLodCache     first(&resources), second(&resources);
+    auto             world = test::world();
+    world.camera.position = {0, 0, -25};
+    auto row = test::section(7);
+    row.mesh = grid();
+    row.bounds = test::bounds(row);
+    world.bounds = row.bounds;
+    world.sections = {row, row};
+    auto& copy = world.sections.back();
+    copy.id = 8;
+    copy.mesh = grid();
+    ASSERT_NE(copy.mesh, row.mesh);
+    auto frame = geometry_fixture_options(Output::SurfaceId);
+    frame.static_mesh_lod_error_pixels = .000001F;
+    frame.mesh_page_budget_kib = 14;
+    auto       select = [&](MeshLodCache& cache) { return cache.select(world, world.camera, 640, 480, frame); };
+    auto const both = select(first);
+    ASSERT_TRUE(both.choices.front().pages);
+    EXPECT_EQ(both.choices.front().pages, both.choices.back().pages);
+    EXPECT_NE(both.choices.front().source, both.choices.back().source);
+    EXPECT_EQ(both.choices.back().mesh, copy.mesh);
+    world.sections.front().mesh = grid();
+    auto const live = select(second);
+    ASSERT_TRUE(live.choices.front().pages);
+    EXPECT_EQ(*live.choices.front().pages, *both.choices.front().pages);
+    EXPECT_TRUE(live.uploads.empty());
+    // Outside all sampled windows. Identical sample hashes must still
+    // distinguish changed attributes, index order and interpretation.
+    for (unsigned change : {0U, 1U, 2U}) {
+        auto changed = std::make_shared<assets::MeshAsset>(*row.mesh);
+        if (!change)
+            changed->vertices[10].color.x = .99F;
+        else if (change == 1)
+            std::swap(changed->indices[60], changed->indices[61]);
+        else
+            changed->tangent_texcoord = 0;
+        copy.mesh = changed;
+        auto const split = select(second);
+        ASSERT_TRUE(split.choices.front().pages && split.choices.back().pages);
+        EXPECT_NE(split.choices.front().pages->front()->resource, split.choices.back().pages->front()->resource);
+        EXPECT_FALSE(split.uploads.empty());
+        resources.prune();
     }
 }
 

@@ -4,10 +4,12 @@
 #include "engine/renderer/frame/renderer.h"
 #include "engine/renderer/geometry/render_resources.h"
 #include "engine/renderer/visibility/frustum_culling.h"
+#include "engine/renderer/visibility/clip_bounds.h"
 #include "engine/scene/geometry_fixture.h"
 
 #include <algorithm>
 #include <numeric>
+#include <iostream>
 #include <stdexcept>
 
 namespace {
@@ -551,5 +553,226 @@ TEST(RendererVisibilityPipelineGpu, CullingDecisionGrid) {
     EXPECT_FALSE(view.capture_culling_decisions().prediction_measured);
     view.resize(160, 90);
     EXPECT_THROW((void)view.capture_culling_decisions(), std::logic_error);
+}
+
+// Independent static traversal control. Retain the original placement order at
+// replay so equal-depth tie breaks are identical to the full indexed stream.
+struct SpatialControl {
+    struct Node {
+        scene::Bounds bounds;
+        unsigned      left = 0, right = 0, row = ~0U;
+    };
+    std::vector<Node> nodes;
+    unsigned build(scene::RenderWorldSnapshot const& world, std::span<unsigned> rows) {
+        using namespace DirectX;
+        auto const index = static_cast<unsigned>(nodes.size());
+        auto       bounds = world.sections[rows.front()].bounds;
+        for (auto i : rows) {
+            auto const& b = world.sections[i].bounds;
+            XMStoreFloat3(&bounds.min, XMVectorMin(XMLoadFloat3(&bounds.min), XMLoadFloat3(&b.min)));
+            XMStoreFloat3(&bounds.max, XMVectorMax(XMLoadFloat3(&bounds.max), XMLoadFloat3(&b.max)));
+        }
+        nodes.push_back({bounds});
+        if (rows.size() == 1) {
+            nodes[index].row = rows.front();
+            return index;
+        }
+        auto const extent = XMVectorSubtract(XMLoadFloat3(&bounds.max), XMLoadFloat3(&bounds.min));
+        unsigned   axis = XMVectorGetY(extent) > XMVectorGetX(extent) ? 1U : 0U;
+        if (XMVectorGetZ(extent) > XMVectorGetByIndex(extent, axis))
+            axis = 2;
+        auto center = [&](unsigned i) {
+            auto const& b = world.sections[i].bounds;
+            return XMVectorGetByIndex(XMVectorAdd(XMLoadFloat3(&b.min), XMLoadFloat3(&b.max)), axis);
+        };
+        auto const half = rows.size() / 2;
+        std::ranges::nth_element(rows, rows.begin() + half,
+                                 [&](unsigned a, unsigned b) { return center(a) == center(b) ? a < b : center(a) < center(b); });
+        auto const left = build(world, rows.first(half));
+        auto const right = build(world, rows.subspan(half));
+        nodes[index].left = left;
+        nodes[index].right = right;
+        return index;
+    }
+    unsigned                   visits = 0, leaves = 0;
+    std::vector<unsigned char> visited;
+    void traverse(unsigned index, DirectX::FXMMATRIX clip, std::vector<unsigned char>& selected) {
+        auto const& n = nodes[index];
+        ++visits;
+        leaves += n.row != ~0U;
+        if (n.row != ~0U)
+            visited.at(n.row) = 1;
+        if (!in_view(n.bounds, clip))
+            return;
+        if (n.row != ~0U)
+            selected[n.row] = 1;
+        else {
+            traverse(n.left, clip, selected);
+            traverse(n.right, clip, selected);
+        }
+    }
+};
+
+// Sum clipped projected bounding rectangles, including overlap. These are
+// receiver weights, not rasterized samples or hardware pixel shader invocations.
+double projected_box(scene::Bounds const& box, DirectX::FXMMATRIX clip) {
+    using namespace DirectX;
+    float x0 = 1, y0 = 1, x1 = -1, y1 = -1;
+    for (unsigned i = 0; i < 8; ++i) {
+        auto p = XMVector3Transform(
+            XMVectorSet(i & 1 ? box.min.x : box.max.x, i & 2 ? box.min.y : box.max.y, i & 4 ? box.min.z : box.max.z, 1), clip);
+        auto const w = XMVectorGetW(p);
+        if (w <= 0)
+            return 320. * 180.;
+        float const x = XMVectorGetX(p) / w, y = XMVectorGetY(p) / w;
+        x0 = std::min(x0, x);
+        x1 = std::max(x1, x);
+        y0 = std::min(y0, y);
+        y1 = std::max(y1, y);
+    }
+    return 160. * 90. * std::max(0.F, std::min(x1, 1.F) - std::max(x0, -1.F)) * std::max(0.F, std::min(y1, 1.F) - std::max(y0, -1.F));
+}
+
+TEST(RendererVisibilityPipelineGpu, SpatialTraversalReplay) {
+    graphics::Device device(test::validation());
+    for (auto name : {std::string_view{"geo-grid"}, std::string_view{"geo-partial"}}) {
+        SCOPED_TRACE(std::string(name));
+        auto const            dense = name == "geo-grid";
+        auto                  world = scene::geometry_fixture(name, dense ? 16384U : 512U);
+        std::vector<unsigned> order(world.sections.size());
+        std::iota(order.begin(), order.end(), 0U);
+        SpatialControl tree;
+        tree.build(world, order);
+        auto indexed = geometry_fixture_options(Output::SurfaceId);
+        indexed.gpu_frustum_culling = false;
+        auto blocks = indexed;
+        blocks.gpu_frustum_culling = true;
+        auto hiz = blocks;
+        hiz.gpu_occlusion_culling = true;
+        hiz.depth_prediction = DepthPrediction::Measure;
+        hiz.capture_occlusion_counts = true;
+        Renderer truth(device, test::shader_assets()), frustum(device, test::shader_assets()), occlusion(device, test::shader_assets()),
+            replay(device, test::shader_assets());
+        for (auto* v : {&truth, &frustum, &occlusion, &replay})
+            v->resize(320, 180);
+        truth.set_capture_world(world, {&indexed, 1});
+        frustum.set_capture_world(world, {&blocks, 1});
+        occlusion.set_capture_world(world, {&hiz, 1});
+        occlusion.draw(world.camera, hiz);
+        unsigned recovered = 0;
+        for (float offset : {0.F, 1.5F, 0.F}) {
+            auto camera = world.camera;
+            camera.position.x = dense ? offset : 0.F;
+            if (!dense)
+                camera.yaw = offset > 0 ? -.003125F : 0.F;
+            occlusion.camera_moved();
+            auto const                 clip = camera.view() * camera.projection(320.F / 180.F);
+            std::vector<unsigned char> keep(order.size());
+            tree.visits = tree.leaves = 0;
+            tree.visited.assign(order.size(), 0);
+            tree.traverse(0, clip, keep);
+            if (dense && offset > 0)
+                EXPECT_LT(tree.leaves, order.size());
+            auto report = [&](char const* method, auto const& selected) {
+                std::size_t accepted = 0, triangles = 0, submitted = 0;
+                double      total = 0, area = 0;
+                for (unsigned i = 0; i < order.size(); ++i) {
+                    auto const& row = world.sections[i];
+                    auto const  weight = projected_box(row.bounds, clip);
+                    auto const  count = row.mesh->indices.size() / 3;
+                    triangles += count;
+                    total += weight;
+                    if (selected[i]) {
+                        ++accepted;
+                        area += weight;
+                        submitted += count;
+                    }
+                }
+                std::cout << "spatial scene=" << name << " x=" << camera.position.x << " yaw=" << camera.yaw << " method=" << method
+                          << " candidates=" << order.size() << " rejected=" << order.size() - accepted << " submitted=" << accepted
+                          << " rejected_tri=" << triangles - submitted << " submitted_tri=" << submitted << " rejected_px=" << total - area
+                          << " submitted_px=" << area << '\n';
+            };
+            truth.draw(camera, indexed);
+            auto const ids = truth.capture_surface_ids().pixels;
+            auto const depth = truth.capture_visibility().depth;
+            report("indexed", std::vector<unsigned char>(order.size(), 1));
+            auto subset = world;
+            subset.sections.clear();
+            for (unsigned i = 0; i < keep.size(); ++i)
+                if (keep[i])
+                    subset.sections.push_back(world.sections[i]);
+            ASSERT_FALSE(subset.sections.empty());
+            replay.set_capture_world(subset, {&indexed, 1});
+            replay.draw(camera, indexed);
+            EXPECT_EQ(replay.capture_surface_ids().pixels, ids);
+            EXPECT_EQ(replay.capture_visibility().depth, depth);
+            report("tree_leaf_tests", tree.visited);
+            report("tree", keep);
+            std::cout << "tree_visits=" << tree.visits << " leaves_tested=" << tree.leaves << '\n';
+            for (bool depth_test : {false, true}) {
+                auto& gpu = depth_test ? occlusion : frustum;
+                gpu.draw(camera, depth_test ? hiz : blocks);
+                auto const decisions = gpu.capture_culling_decisions();
+                ASSERT_EQ(decisions.rows.size(), order.size());
+                std::vector<unsigned char> selected(order.size());
+                for (auto const& item : decisions.rows) {
+                    ASSERT_LT(item.source_row, order.size());
+                    selected[item.source_row] = item.submitted;
+                }
+                EXPECT_EQ(gpu.capture_surface_ids().pixels, ids);
+                EXPECT_EQ(gpu.capture_visibility().depth, depth);
+                report(depth_test ? "hiz" : "blocks", selected);
+                if (depth_test) {
+                    ASSERT_TRUE(decisions.prediction_measured);
+                    auto const counts = decisions.counts();
+                    recovered += static_cast<unsigned>(counts.recovered);
+                    std::cout << "predicted=" << counts.predicted << " recovered=" << counts.recovered << '\n';
+                    if (!dense)
+                        EXPECT_LT(counts.final_visible, order.size());
+                }
+            }
+        }
+        if (!dense)
+            EXPECT_GT(recovered, 0U);
+        std::cout << "recovered_total=" << recovered << '\n';
+    }
+}
+
+TEST(RendererVisibilityPipelineGpu, OccludedReaderIsolation) {
+    graphics::Device device(test::validation());
+    auto             world = scene::geometry_fixture("geo-occluded", 64);
+    auto&            hidden = world.sections[5];
+    hidden.casts_shadows = true;
+    auto& light = world.lights.emplace_back();
+    light.entity = 1000;
+    light.kind = scene::LightKind::Point;
+    light.position = {0, 0, 3};
+    light.properties.range = 12;
+    light.properties.intensity = 120;
+    light.properties.shadows = true;
+    auto frame = geometry_fixture_options(Output::SurfaceId);
+    frame.output = Output::Lighting;
+    frame.direct_diffuse = true;
+    frame.technique = Technique::Hard;
+    frame.diffuse_indirect = scene::DiffuseIndirect::Probes;
+    frame.gpu_frustum_culling = frame.gpu_occlusion_culling = frame.gpu_shadow_culling = true;
+    frame.depth_prediction = DepthPrediction::Measure;
+    frame.capture_occlusion_counts = true;
+    Renderer view(device, test::shader_assets());
+    view.resize(320, 180);
+    view.set_capture_world(world, {&frame, 1});
+    view.draw(world.camera, frame);
+    ASSERT_TRUE(view.frame_plan().pass(Stage::LocalShadows).required);
+    auto const counts = view.capture_shadow_culling_counts();
+    EXPECT_TRUE(std::ranges::any_of(counts, [](auto const& list) { return std::ranges::any_of(list, [](unsigned n) { return n > 0; }); }));
+    view.draw(world.camera, frame);
+    auto const decisions = view.capture_culling_decisions();
+    ASSERT_TRUE(decisions.prediction_measured);
+    ASSERT_EQ(decisions.rows.size(), world.sections.size());
+    EXPECT_FALSE(decisions.rows.at(5).submitted);
+    auto const hit = view.trace_shadow_segment({.01F, .02F, 4.7F}, {.01F, .02F, 5.3F});
+    EXPECT_EQ(hit.status, ShadowSegmentStatus::Blocked);
+    EXPECT_EQ(hit.entity, hidden.id);
 }
 }
