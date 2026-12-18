@@ -5,6 +5,7 @@
 #include "editor/scene_tools.h"
 #include "engine/core/diagnostics/session.h"
 #include "engine/core/document_json.h"
+#include "engine/graphics/diagnostics/capability_report.h"
 #include "engine/graphics/d3d12/device.h"
 #include "engine/graphics/diagnostics/gpu_counters.h"
 #include "engine/graphics/diagnostics/vendor_telemetry.h"
@@ -223,6 +224,8 @@ int write_graphics_info(Options const& options, int argc, wchar_t** argv) {
                              caps.typed_uav_rgba16, static_cast<unsigned>(caps.variable_shading_rate),
                              static_cast<unsigned>(caps.conservative_rasterization), static_cast<unsigned>(caps.tiled_resources),
                              static_cast<unsigned>(caps.sampler_feedback));
+    std::cout << graphics::capability_report(
+        [&](D3D12_FEATURE feature, void* data, UINT size) { return device.check_feature_support(feature, data, size); });
     return 0;
 }
 

@@ -1,5 +1,6 @@
 #include "tests/support/graphics.h"
 #include "tests/support/gpu_gate.h"
+#include "engine/graphics/diagnostics/capability_report.h"
 #include "engine/graphics/diagnostics/options.h"
 #include "engine/graphics/diagnostics/resource_events.h"
 #include "engine/graphics/diagnostics/gpu_timestamps.h"
@@ -288,6 +289,33 @@ void run(const std::filesystem::path& assets_dir, graphics::ValidationMode valid
         "Shared atlas offsets and independent ray materials must preserve the subset's path reference output after closing another view.");
 }
 } // namespace
+
+TEST(GraphicsCapabilities, DistinguishesUnavailableQueriesFromZero) {
+    auto const report = tajs::graphics::capability_report([](D3D12_FEATURE feature, void* data, UINT size) -> HRESULT {
+        if (feature == D3D12_FEATURE_D3D12_OPTIONS21) {
+            EXPECT_EQ(size, sizeof(D3D12_FEATURE_DATA_D3D12_OPTIONS21));
+            static_cast<D3D12_FEATURE_DATA_D3D12_OPTIONS21*>(data)->ExecuteIndirectTier = D3D12_EXECUTE_INDIRECT_TIER_1_1;
+            return S_OK;
+        }
+        return E_INVALIDARG;
+    });
+    EXPECT_NE(report.find("[D3D12_OPTIONS22]\n  unavailable (HRESULT 0x80070057)"), std::string::npos);
+    EXPECT_EQ(report.find("Max1DDispatchSize ="), std::string::npos);
+    EXPECT_NE(report.find("WorkGraphsTier = 0"), std::string::npos);
+    EXPECT_NE(report.find("ExecuteIndirectTier = 11"), std::string::npos);
+}
+
+TEST(GraphicsResourceLifetimesGpu, FeatureReport) {
+    tajs::graphics::Device device(tajs::test::validation());
+    auto const             report = tajs::graphics::capability_report(
+        [&](D3D12_FEATURE feature, void* data, UINT size) { return device.check_feature_support(feature, data, size); });
+    EXPECT_NE(report.find("EnhancedBarriersSupported = 1"), std::string::npos);
+    EXPECT_NE(report.find("[D3D12_OPTIONS_PREVIEW]"), std::string::npos);
+    EXPECT_NE(report.find("[FENCE_BARRIERS COPY]"), std::string::npos);
+    EXPECT_NE(report.find("[BARRIER_LAYOUT COMPUTE COPY_DEST]"), std::string::npos);
+    EXPECT_NE(report.find("[FORMAT_INFO R32_UINT]\n  PlaneCount = 1"), std::string::npos);
+    EXPECT_NE(report.find("[MULTISAMPLE_QUALITY_LEVELS D32_FLOAT 4x]"), std::string::npos);
+}
 
 TEST(GraphicsResourceLifetimesGpu, Contracts) {
     auto validation = tajs::test::validation();

@@ -202,7 +202,10 @@ With `$exe` set to the Development executable above, isolate the failing layer.
 
 - **Project data** — List entities before creating a graphics device. Open a specific
   `.tscene` to distinguish a startup selection problem from a Scene loading failure.
-- **Device or driver** — Check the adapter and Shader Model with `--graphics-info`.
+- **Device or driver** — Use `--graphics-info` to inspect Shader Model, D3D12 option tiers,
+  queue support, and geometry and visibility format capabilities. The report
+  retains native enum values. An unavailable query includes its HRESULT.
+  The extended probes run only on request and do not enable renderer features.
   Add `--validate` to an editor or capture run for D3D12 diagnostics. Install Windows
   Graphics Tools if the debug layer is unavailable.
   Run validation from the Development build tree, which includes the matching
