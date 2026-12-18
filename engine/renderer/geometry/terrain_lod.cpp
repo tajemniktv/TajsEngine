@@ -43,7 +43,15 @@ double projected_error(scene::EvaluatedStaticMeshSection const& section, scene::
     double const scale_x = .5 * width * std::abs(projection._11);
     double const scale_y = .5 * height * std::abs(projection._22);
     double       dx = std::abs(displacement.x), dy = std::abs(displacement.y);
-    if (camera.projection_kind == scene::CameraProjection::Perspective) {
+    if (camera.projection_kind == scene::CameraProjection::Orthographic) {
+        // Constant W removes the perspective term, but a reduction can
+        // still move a visible triangle across the near clipping plane.
+        auto const forward = XMMatrixTranspose(view).r[2];
+        auto const nearest = XMVectorSelect(XMLoadFloat3(&section.bounds.max), XMLoadFloat3(&section.bounds.min),
+                                            XMVectorGreaterOrEqual(forward, XMVectorZero()));
+        if (!(XMVectorGetX(XMVector3Dot(nearest, forward)) + XMVectorGetW(forward) > camera.near_distance_m))
+            return std::numeric_limits<double>::infinity();
+    } else {
         // The authored world AABB contains both triangulations. Its transformed
         // corners conservatively bound their complete camera-space extents.
         double minimum_z = std::numeric_limits<double>::infinity();

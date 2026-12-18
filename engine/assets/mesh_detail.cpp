@@ -692,6 +692,9 @@ MeshPageHierarchy build_mesh_pages(std::shared_ptr<MeshAsset const> source) {
         MeshPage              page{.bounds = group, .groups = {}, .reductions = {}};
         std::vector<unsigned> coarse(group.index_count);
         std::size_t           previous = group.index_count;
+        // A low simplifier metric alone cannot certify a folded patch.
+        // Match the conservative floor used by virtual geometry parents.
+        auto const fold_error = folded_surface_error(local);
         for (auto divisor : {2U, 4U}) {
             float      error = 0;
             auto const count = simplify(local, local_locks, (group.index_count / (divisor * 3U)) * 3U, coarse, error);
@@ -699,7 +702,7 @@ MeshPageHierarchy build_mesh_pages(std::shared_ptr<MeshAsset const> source) {
                 continue;
             }
             MeshPageReduction reduced;
-            reduced.error_m = std::max(page.error(page.fallback_level()), error);
+            reduced.error_m = std::max({page.error(page.fallback_level()), error, fold_error});
             reduced.indices.reserve(count);
             std::array<bool, page_vertex_limit> seen{};
             for (auto index : std::span(coarse).first(count)) {

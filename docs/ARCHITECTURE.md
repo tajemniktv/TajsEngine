@@ -1242,12 +1242,16 @@ triangle order and previous positions are preserved. Deformation and
 nonuniform attributes retain the complete vertex records.
 
 The CPU admits complete subtrees with pinned roots.
-Outside the dense instance path, sources below 1,024 triangles and forests
-averaging fewer than 1,024 source triangles per page keep their original
-indexed meshes. This avoids expanding a small source into
+Outside the dense instance path, paged views keep sources below 1,024
+triangles exact across raster and software primary visibility. Standalone
+whole-mesh LOD and fixed world-space LOD have separate eligibility.
+Virtual geometry forests averaging fewer than 1,024 source triangles
+per page also keep their original indexed meshes. This avoids expanding a small source into
 many draw rows and keeps eligibility independent of camera motion.
 For patches with opposing triangle orientations, the longest input edge
-sets a lower bound on replacement error. This protects narrow silhouettes
+sets a lower bound on replacement error in both CPU page reductions and
+virtual geometry parents. The two hierarchies can select different cuts
+at the same tolerance. This protects narrow silhouettes
 that can disappear even when geometric distance to the reduced surface is
 small. The pixel target estimates geometry error and does not bound radiance.
 The derived-data cache keys grouping and simplification by vertex attributes,

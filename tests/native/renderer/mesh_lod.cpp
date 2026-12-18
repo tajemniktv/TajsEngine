@@ -109,7 +109,7 @@ TEST(RendererMeshLod, WholeMeshFallbackKeepsOneCasterAcrossLodChanges) {
     renderer::FrameOptions frame;
     frame.gpu_geometry = frame.gpu_frustum_culling = frame.mesh_cluster_culling = true;
     frame.technique = renderer::Technique::Hard;
-    frame.mesh_page_budget_kib = 1024;
+    // Exercise whole-mesh selection directly. Paged views retain this small mesh.
     renderer::MeshLodCache cache;
     auto                   publish = [&](float error) {
         frame.static_mesh_lod_error_pixels = error;
@@ -448,6 +448,33 @@ TEST(RendererMeshLod, ClusterCoverage) {
         }
     }
     require(end == source->indices.size(), "Cluster coverage has holes.");
+}
+
+TEST(RendererMeshLod, FoldedPagesRespectSourceEdgeFloor) {
+    auto mesh = std::make_shared<assets::MeshAsset>(*grid());
+    // Turn the middle column back over its neighbour. Every triangle
+    // still spans at least one half-unit step along Y.
+    for (auto& vertex : mesh->vertices)
+        if (vertex.position.x == 0.F)
+            vertex.position.x = -.75F;
+    auto const hierarchy = assets::build_mesh_pages(mesh);
+    unsigned   checked = 0;
+    for (auto const& page : hierarchy.pages) {
+        bool        positive = false, negative = false;
+        auto const& group = page.bounds;
+        for (auto i = group.first_index; i < group.first_index + group.index_count; i += 3) {
+            auto const  point = [&](unsigned j) { return hierarchy.source->vertices[hierarchy.fine_indices[i + j]].position; };
+            auto const  a = point(0), b = point(1), c = point(2);
+            float const area = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+            positive |= area > 0;
+            negative |= area < 0;
+        }
+        if (positive && negative && page.fallback_level()) {
+            EXPECT_GE(page.error(1), .5F);
+            ++checked;
+        }
+    }
+    EXPECT_GT(checked, 0U);
 }
 
 TEST(RendererMeshLod, MixedLevelsShareEveryInteriorEdge) {
@@ -955,6 +982,30 @@ TEST(RendererMeshLodGpu, CameraAndDirectionalShadowSelectIndependentRanges) {
     }
 }
 
+TEST(RendererMeshLod, SubPageSourcesStayExactAcrossPrimaryMethods) {
+    using namespace renderer;
+    auto world = test::world();
+    auto row = test::section(1);
+    row.mesh = grid(16);
+    row.bounds = test::bounds(row);
+    world.sections = {row};
+    world.camera.position = {0, 0, -400};
+    FrameOptions frame;
+    frame.static_mesh_lod_error_pixels = 25.F;
+    MeshLodCache cache;
+    auto const   standalone = cache.select(world, world.camera, 854, 480, frame);
+    ASSERT_GT(standalone.status.coarsened_sections, 0U);
+    frame.mesh_page_budget_kib = 1024;
+    for (bool rays : {false, true}) {
+        frame.primary_visibility = rays ? scene::PrimaryVisibility::SoftwareRay : scene::PrimaryVisibility::Raster;
+        auto const selection = cache.select(world, world.camera, 854, 480, frame, {}, 0.F, false, rays);
+        ASSERT_EQ(selection.choices.size(), 1U);
+        EXPECT_EQ(selection.choices.front().mesh, row.mesh);
+        EXPECT_EQ(selection.status.coarsened_sections, 0U);
+        EXPECT_EQ(selection.status.paging.routing.small_meshes, 1U);
+    }
+}
+
 TEST(RendererMeshLodGpu, SmallSourcesStayExactAcrossGpuPageChanges) {
     using namespace renderer;
     graphics::Device device(test::validation());
@@ -1218,6 +1269,37 @@ TEST(RendererMeshLod, FixedPathCutIsIndependentOfProjectionAndCamera) {
     auto raster = renderer::resolve_work_limits(authored);
     EXPECT_EQ(raster.path_mesh_error_m, 0.F);
     EXPECT_EQ(raster.mesh_page_budget_kib, 8192U);
+}
+
+TEST(RendererMeshLod, OrthographicNearPlaneKeepsSourceDetail) {
+    renderer::MeshLodCache cache;
+    auto                   world = test::world();
+    auto                   row = test::section(7);
+    row.mesh = grid();
+    row.bounds = test::bounds(row);
+    world.sections = {row};
+    auto& camera = world.camera;
+    camera = {};
+    camera.projection_kind = scene::CameraProjection::Orthographic;
+    camera.orthographic_width_m = camera.orthographic_height_m = 32.F;
+    camera.near_distance_m = .125F;
+    renderer::FrameOptions frame;
+    frame.static_mesh_lod_error_pixels = 64.F;
+    auto select = [&](bool rays) {
+        return cache.select(world, camera, 640, 480, frame, {}, rays ? renderer::MeshLodWindow::turn_radians : 0.F, rays, rays);
+    };
+    camera.position.z = -100.F;
+    EXPECT_GT(select(false).choices.at(0).level, 0U);
+    EXPECT_GT(select(true).choices.at(0).level, 0U);
+    camera.position.z = 0.F;
+    EXPECT_TRUE(std::isinf(renderer::mesh_projected_error(row, camera, 640, 480, 1.F)));
+    EXPECT_TRUE(std::isinf(renderer::terrain_projected_error(row, camera, 640, 480, 1.F)));
+    EXPECT_EQ(select(false).choices.at(0).level, 0U);
+    EXPECT_EQ(select(true).choices.at(0).level, 0U);
+    // Rotation-invariant reuse must protect the outer edge of the near
+    // rectangle even though the camera origin lies outside the mesh.
+    camera.position.x = row.bounds.max.x + 15.F;
+    EXPECT_EQ(select(true).choices.at(0).level, 0U);
 }
 
 TEST(RendererMeshLod, InteractiveRayDetailIsRotationInvariant) {

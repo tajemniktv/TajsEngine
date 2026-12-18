@@ -274,8 +274,13 @@ double radial_error(scene::EvaluatedStaticMeshSection const& section, scene::Cam
     XMStoreFloat4x4(&p, camera.projection(static_cast<float>(width) / height));
     double const focal = .5 * std::max(width * std::abs(p._11), height * std::abs(p._22));
     double const error = double(local_error) * geometry_transform_scale(XMLoadFloat4x4(&section.transform));
-    if (camera.projection_kind == scene::CameraProjection::Orthographic)
-        return focal * error;
+    if (camera.projection_kind == scene::CameraProjection::Orthographic) {
+        // The entire near rectangle sweeps this radius over all rotations.
+        // Outside it a visible point cannot cross the near plane within
+        // the simplification error, even at a corner of the viewport.
+        double const radius = std::hypot(1. / p._11, 1. / p._22, double(camera.near_distance_m));
+        return distance > radius + error ? focal * error : std::numeric_limits<double>::infinity();
+    }
     double const secant = std::hypot(1., 1. / p._11, 1. / p._22);
     double const depth = distance / secant - error;
     return depth > camera.near_distance_m ? focal * secant * error / depth : std::numeric_limits<double>::infinity();
@@ -397,9 +402,9 @@ MeshLodSelection MeshLodCache::select(scene::RenderWorldSnapshot const& world, s
         }
         ++status.eligible_sections;
         status.source_triangles += section.mesh->indices.size() / 3;
-        // Below the page threshold a camera-dependent CPU reduction would
-        // change the row layout of an otherwise stable GPU publication.
-        if (resources_ && options.gpu_geometry && section.mesh->indices.size() < 3U * page_min_triangles) {
+        // Paged views keep sub-page meshes exact even if a ray consumer
+        // prevents a GPU cut. Standalone and fixed world LOD remain separate.
+        if (!fixed && options.mesh_page_budget_kib && section.mesh->indices.size() < 3U * page_min_triangles) {
             ++status.paging.routing.small_meshes;
             result.choices[index].mesh = section.mesh;
             status.rendered_triangles += section.mesh->indices.size() / 3;
