@@ -246,56 +246,65 @@ std::array<ID3D12Resource*, 4U> FrustumCulling::retired_resources(Publication co
             replaced(draw_arguments_, publication.draw_arguments)};
 }
 
-std::optional<FrustumCulling::BoundsPatch> FrustumCulling::prepare_patch(std::span<CullingBatch const>                 batches,
-                                                                         std::span<unsigned const>                     dirty,
-                                                                         std::function<CullingBounds(unsigned)> const& read) const {
+std::optional<FrustumCulling::BoundsPatch>
+FrustumCulling::prepare_patch(std::span<CullingBatch const> batches, std::span<unsigned const> dirty,
+                              std::function<CullingBounds(unsigned, unsigned)> const& read) const {
     if (!persistent_ || dirty.empty())
         return std::nullopt;
-    BoundsPatch           patch{bounds_.Get(), {}, {}};
-    std::vector<unsigned> affected;
-    for (auto row : dirty) {
-        auto end = std::ranges::upper_bound(batches, row, {}, &CullingBatch::first);
+    BoundsPatch patch{bounds_.Get(), {}, {}};
+    struct Affected {
+        unsigned block, batch;
+    };
+    std::vector<Affected> affected;
+    while (!dirty.empty()) {
+        unsigned const row = dirty.front();
+        auto           end = std::ranges::upper_bound(batches, row, {}, &CullingBatch::first);
         if (end == batches.begin())
             return std::nullopt;
-        auto const& batch = *std::prev(end);
-        if (batch.command_count != 1 || batch.submission_span != 1 || row - batch.first >= batch.count)
-            return std::nullopt;
+        auto const&    batch = *std::prev(end);
         unsigned const offset = row - batch.first;
-        unsigned const index = batch.first_block + offset / IndirectDrawLayout::instance_block_rows;
-        auto const&    block = layout_.blocks.at(index);
-        if (block.command_count != 1 || offset < block.first_row || offset - block.first_row >= block.row_count)
+        if (offset >= batch.count)
             return std::nullopt;
-        auto const leaf = layout_.commands[batch.first_command].first + offset;
-        auto const box = read(row);
-        if (!valid_bounds(box))
-            throw std::invalid_argument("Animated culling bounds must be finite and ordered.");
-        if (!patch.ranges.empty() && patch.ranges.back().first + patch.ranges.back().count == leaf)
-            ++patch.ranges.back().count;
-        else
-            patch.ranges.push_back({leaf, 1});
-        patch.data.push_back(box);
-        if (block.parent_bounds != ~0U && (affected.empty() || affected.back() != index))
-            affected.push_back(index);
+        unsigned count = 1;
+        while (count < dirty.size() && count < batch.count - offset && dirty[count] == row + count)
+            ++count;
+        dirty = dirty.subspan(count);
+        // Upload each contiguous placement run in command-major order.
+        // Dispatch blocks cover instance-major rows and can split a placement.
+        for (unsigned j = 0; j < batch.command_count; ++j) {
+            auto const leaf = layout_.commands.at(batch.first_command + j).first + offset;
+            if (!patch.ranges.empty() && patch.ranges.back().first + patch.ranges.back().count == leaf)
+                patch.ranges.back().count += count;
+            else
+                patch.ranges.push_back({leaf, count});
+            for (unsigned n = 0; n < count; ++n) {
+                auto const box = read(row + n, batch.cluster_bounds ? j : ~0U);
+                if (!valid_bounds(box))
+                    throw std::invalid_argument("Animated culling bounds must be finite and ordered.");
+                patch.data.push_back(box);
+            }
+        }
+        unsigned const first = offset * batch.command_count;
+        auto const&    head = layout_.blocks.at(batch.first_block);
+        auto const     index = batch.first_block + first / head.row_count;
+        for (unsigned i = index;; ++i) {
+            auto const& block = layout_.blocks.at(i);
+            if (block.parent_bounds != ~0U && (affected.empty() || affected.back().block != i))
+                affected.push_back({i, static_cast<unsigned>(&batch - batches.data())});
+            if (block.first_row + block.row_count >= first + count * batch.command_count)
+                break;
+        }
     }
-    // Reuse the publication builder on only the affected blocks. A spatial
-    // split can change every membership bit when a single placement moves.
-    IndirectDrawLayout local;
-    local.regular_blocks = 1;
-    std::vector<CullingBounds> boxes;
-    for (auto index : affected) {
+    for (auto [index, batch_index] : affected) {
         auto const& block = layout_.blocks[index];
-        auto        command = layout_.commands[block.first_command];
-        auto const  first = command.source_first + block.first_row;
-        command.first = 0;
-        command.count = block.row_count;
-        local.commands.assign(1, command);
-        local.blocks.assign(1, CullingBlock{0, 1, 0, block.row_count, 0});
-        boxes.clear();
-        for (unsigned i = 0; i < block.row_count; ++i)
-            boxes.push_back(read(first + i));
-        local.append_parents(boxes);
-        patch.ranges.push_back({block.parent_bounds, boxes.size() - block.row_count});
-        patch.data.insert(patch.data.end(), boxes.begin() + block.row_count, boxes.end());
+        auto const  start = patch.data.size();
+        layout_.rebuild_parent(index, patch.data, [&](unsigned command, unsigned offset) {
+            // A packed singleton block spans consecutive one-command batches.
+            auto const& reference = batches[batch_index];
+            auto const& owner = block.command_count ? reference : batches[batch_index + command - reference.first_command];
+            return read(layout_.commands[command].source_first + offset, owner.cluster_bounds ? command - owner.first_command : ~0U);
+        });
+        patch.ranges.push_back({block.parent_bounds, patch.data.size() - start});
     }
     return patch;
 }

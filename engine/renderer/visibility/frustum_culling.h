@@ -99,7 +99,7 @@ public:
         std::vector<UpdateRange>   ranges;
     };
     [[nodiscard]] std::optional<BoundsPatch> prepare_patch(std::span<CullingBatch const> batches, std::span<unsigned const> dirty,
-                                                           std::function<CullingBounds(unsigned)> const& read) const;
+                                                           std::function<CullingBounds(unsigned, unsigned)> const& read) const;
     void invalidate_decisions() {
         prediction_.reset();
         shadow_count_ = 0;

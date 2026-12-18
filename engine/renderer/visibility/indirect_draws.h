@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <span>
+#include <functional>
 #include <vector>
 
 namespace tajs::renderer {
@@ -32,6 +33,7 @@ struct CullingBatch {
     std::uint64_t pool = 0;
     // Number of adjacent singleton meshes submitted by the leader.
     unsigned submission_span = 1;
+    bool     cluster_bounds = false;
 };
 
 struct CullingCommand {
@@ -97,6 +99,9 @@ struct IndirectDrawLayout {
     // Append conservative spatial parents after the original row table.
     // Generated bounds cannot use host-computed parents.
     void append_parents(std::vector<CullingBounds>& bounds);
+    // Reader addresses a command and an instance offset within that command.
+    void rebuild_parent(unsigned index, std::vector<CullingBounds>& output,
+                        std::function<CullingBounds(unsigned, unsigned)> const& read) const;
     [[nodiscard]] unsigned shadow_capacity() const { return view_bytes ? shadow_budget / view_bytes : 0U; }
     [[nodiscard]] unsigned count_offset(unsigned block) const { return block * sizeof(unsigned); }
     [[nodiscard]] unsigned argument_offset(unsigned block, bool identity) const;

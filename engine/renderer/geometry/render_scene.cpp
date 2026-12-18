@@ -101,6 +101,19 @@ std::uint32_t sidedness(SceneInstance const& instance) {
 // Bit zero enables shadow projections. Bit one excludes camera projections.
 unsigned projection_flags(SceneInstance const& row) { return (row.casts_shadows ? 1U : 0U) | (row.shadow_only ? 2U : 0U); }
 
+CullingBounds placement_bounds(SceneInstance const& row, unsigned cluster_index) {
+    if (cluster_index == ~0U)
+        return {row.bounds.min, row.bounds.max, projection_flags(row)};
+    auto const&       cluster = row.mesh_clusters->clusters.at(cluster_index);
+    assets::MeshAsset local_box;
+    local_box.min = cluster.min;
+    local_box.max = cluster.max;
+    auto const  transform = XMLoadFloat4x4(&row.transform);
+    auto const  box = scene::mesh_bounds(local_box, transform);
+    float const error = cluster.shadow_error_m > 0.F ? cluster.shadow_error_m * geometry_transform_scale(transform) : 0.F;
+    return {box.min, box.max, projection_flags(row), error};
+}
+
 void visibility_commands(std::span<SceneInstance const> sections, std::span<CullingBatch> batches, std::vector<CullingBounds>& bounds,
                          std::vector<CullingCommand>& commands) {
     // Reserve room for one full-mesh draw per remaining batch. If a heavily
@@ -149,14 +162,14 @@ void visibility_commands(std::span<SceneInstance const> sections, std::span<Cull
             batch.index_count = terminal_indices(clustered.get(), batch.index_count);
             commands.push_back({static_cast<unsigned>(bounds.size()), batch.count, batch.index_count, batch.first, 0U});
             for (auto const& row : rows) {
-                bounds.push_back({row.bounds.min, row.bounds.max, projection_flags(row)});
+                bounds.push_back(placement_bounds(row, ~0U));
             }
             continue;
         }
         extra_rows -= (count - 1) * batch.count;
         batch.command_count = static_cast<unsigned>(count);
-        assets::MeshAsset local_box;
-        unsigned          end = 0;
+        batch.cluster_bounds = true;
+        unsigned end = 0;
         for (auto const& cluster : clustered->clusters) {
             if (cluster.first_index != end || cluster.index_count > batch.index_count - end) {
                 throw std::invalid_argument("Mesh clusters must partition the source index buffer.");
@@ -172,14 +185,9 @@ void visibility_commands(std::span<SceneInstance const> sections, std::span<Cull
                 commands.back().parent = ancestor_base + clustered->page_parent;
             }
             commands.back().refine_below_w = cluster.refine_below_w;
-            local_box.min = cluster.min;
-            local_box.max = cluster.max;
-            for (auto const& row : rows) {
-                auto const  transform = XMLoadFloat4x4(&row.transform);
-                auto const  box = scene::mesh_bounds(local_box, transform);
-                float const error = cluster.shadow_error_m > 0.F ? cluster.shadow_error_m * geometry_transform_scale(transform) : 0.F;
-                bounds.push_back({box.min, box.max, projection_flags(row), error});
-            }
+            auto const cluster_index = static_cast<unsigned>(commands.size() - 1) - batch.first_command;
+            for (auto const& row : rows)
+                bounds.push_back(placement_bounds(row, cluster_index));
         }
         if (end != batch.index_count) {
             throw std::invalid_argument("Mesh clusters must cover the entire index buffer.");
@@ -1591,12 +1599,9 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     });
     bool const layout_changed = roles_changed || layer_flags_changed || caster_flags_changed || bindings_changed || selection_changed;
     std::optional<FrustumCulling::BoundsPatch> bounds_patch;
-    if (geometry_changed && !layout_changed && retain_meshes &&
-        std::ranges::none_of(refreshed, [&](unsigned i) { return sections[i].mesh_clusters != nullptr; })) {
-        bounds_patch = culling_.prepare_patch(batches_, refreshed, [&](unsigned i) {
-            auto const& row = sections[i];
-            return CullingBounds{row.bounds.min, row.bounds.max, projection_flags(row)};
-        });
+    if (geometry_changed && !layout_changed && retain_meshes) {
+        bounds_patch = culling_.prepare_patch(batches_, refreshed,
+                                              [&](unsigned i, unsigned cluster) { return placement_bounds(sections[i], cluster); });
     }
     bool const                batches_changed = layout_changed || (geometry_changed && !bounds_patch);
     std::vector<CullingBatch> batches, shadow_batches;

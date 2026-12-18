@@ -1539,6 +1539,121 @@ TEST(RendererVisibilityPipelineGpu, PageResidencyPreviewMatchesPublishedBacking)
     }
 }
 
+TEST(RendererVisibilityPipelineGpu, AnimatedBlockLayouts) {
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    FrustumCulling   culling(device, test::shader_assets());
+    // A replacement pair, independent clusters straddling a 4096-row
+    // boundary, and pooled singletons sharing a common parent.
+    std::vector<CullingBatch>   batches;
+    std::vector<CullingCommand> commands;
+    unsigned                    rows = 0, leaves = 0;
+    auto                        add = [&](unsigned count, unsigned clusters, bool pool) {
+        auto first = static_cast<unsigned>(commands.size());
+        batches.push_back({.first = rows,
+                           .count = count,
+                           .index_count = clusters * 3,
+                           .first_command = first,
+                           .command_count = clusters,
+                           .pool = pool ? 1ULL : 0ULL,
+                           .cluster_bounds = clusters > 1});
+        for (unsigned j = 0; j < clusters; ++j) {
+            commands.push_back({leaves, count, 3, rows, 3 * j});
+            leaves += count;
+        }
+        if (clusters == 2)
+            commands[first].parent = first + 1;
+        rows += count;
+    };
+    add(600, 2, false);
+    add(1500, 3, false);
+    for (unsigned i = 0; i < 256; ++i)
+        add(1, 1, true);
+    std::array const dirty{63U, 64U, 511U, 512U, 600U + 1365U, 2100U + 173U};
+    auto             box = [&](unsigned row, unsigned cluster, bool moved) {
+        float const x = moved && std::ranges::contains(dirty, row) ? -float(row + 100) : float(row);
+        float const y = cluster == ~0U ? 0.F : float(cluster + 1);
+        return CullingBounds{{x, y, 0}, {x + 1, y + 1, 1}, 1U, y * .25F};
+    };
+    auto build = [&](bool moved) {
+        std::vector<CullingBounds> result;
+        for (auto const& batch : batches)
+            for (unsigned j = 0; j < batch.command_count; ++j)
+                for (unsigned i = 0; i < batch.count; ++i)
+                    result.push_back(box(batch.first + i, batch.cluster_bounds ? j : ~0U, moved));
+        return result;
+    };
+    auto original = build(false);
+    auto publication = culling.prepare(original, batches, commands, rows, nullptr, true);
+    ASSERT_EQ(batches.back().submission_span, 0U);
+    auto layout = publication.layout;
+    culling.publish(std::move(publication));
+    layout.append_parents(original);
+    auto expected = build(true);
+    layout.append_parents(expected);
+    auto patch = culling.prepare_patch(batches, dirty, [&](unsigned row, unsigned cluster) { return box(row, cluster, true); });
+    ASSERT_TRUE(patch);
+    std::size_t next = 0;
+    for (auto [first, count] : patch->ranges) {
+        ASSERT_LE(first + count, original.size());
+        ASSERT_LE(next + count, patch->data.size());
+        std::copy_n(patch->data.begin() + next, count, original.begin() + first);
+        next += count;
+    }
+    ASSERT_EQ(next, patch->data.size());
+    ASSERT_LT(next, 100U);
+    ASSERT_EQ(original.size(), expected.size());
+    EXPECT_EQ(std::memcmp(original.data(), expected.data(), expected.size() * sizeof(CullingBounds)), 0);
+    device.wait_idle();
+}
+
+TEST(RendererVisibilityPipelineGpu, AnimatedClusterBounds) {
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    Renderer         view(device, test::shader_assets()), fresh(device, test::shader_assets());
+    view.resize(128, 128);
+    fresh.resize(128, 128);
+    auto               world = scene::geometry_fixture("geo-grid", 16);
+    constexpr unsigned mover = 5;
+    world.animation_layout = std::make_shared<scene::AnimationLayout const>(scene::AnimationLayout{{mover}});
+    auto mesh = test::route::panel();
+    auto place = [](auto& row, float x) {
+        test::set_translation(row, {x, 0, 0});
+        row.bounds = test::bounds(row);
+    };
+    for (auto& row : world.sections) {
+        row.mesh = mesh;
+        row.material.double_sided = true;
+        place(row, 30.F);
+    }
+    world.bounds = {{-40, -8, -1}, {40, 8, 1}};
+    auto frame = geometry_fixture_options(Output::SurfaceId);
+    frame.gpu_geometry = frame.mesh_cluster_culling = frame.gpu_frustum_culling = true;
+    frame.mesh_page_budget_kib = 32768;
+    view.set_interactive_world(world, frame);
+    view.draw(world.camera, frame);
+    auto const* layout = view.geometry_rows();
+    ASSERT_NE(layout, nullptr);
+    for (float x : {0.F, -30.F, .25F, 30.F}) {
+        SCOPED_TRACE(x);
+        place(world.sections[mover], x);
+        auto const stats = view.set_interactive_world(world, frame);
+        EXPECT_EQ(view.geometry_rows(), layout);
+        EXPECT_GT(view.mesh_lods().cluster_instances, 0U);
+        EXPECT_GT(stats.culling_patch_bytes, sizeof(CullingBounds));
+        EXPECT_EQ(stats.mesh_uploads, 0U);
+        view.draw(world.camera, frame);
+        auto control = world;
+        control.animation_layout.reset();
+        fresh.set_capture_world(std::move(control), {&frame, 1});
+        fresh.draw(world.camera, frame);
+        auto const hits = view.capture_source_hits();
+        EXPECT_TRUE(hits == fresh.capture_source_hits());
+        EXPECT_EQ(std::ranges::any_of(hits, [&](auto const& hit) { return hit.entity == world.sections[mover].id; }), std::abs(x) < 1.F);
+    }
+    device.wait_idle();
+}
+
 TEST(RendererVisibilityPipelineGpu, IncrementalAnimatedBounds) {
     using namespace renderer;
     graphics::Device device(test::validation());
