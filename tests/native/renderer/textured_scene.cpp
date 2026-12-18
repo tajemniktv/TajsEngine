@@ -249,6 +249,16 @@ void check_block_compression(graphics::Device& device, renderer::Renderer& viewe
     require(std::abs(traced - reference()) < .015f, "BC5 changed the decoded path reference normal.");
 
     object.material.normal_texture = {};
+    object.material.metallic = 1.F;
+    object.material.metallic_roughness_texture.image = image(color_image);
+    const auto roughness = paint(renderer::Output::Roughness);
+    const auto metallic = paint(renderer::Output::Metallic);
+    require(!center_matches(roughness, metallic, 5), "Metallic and roughness fixture needs distinct channels.");
+    object.material.metallic_roughness_texture.compression = TextureCompression::BC5MetallicRoughness;
+    require(center_matches(roughness, paint(renderer::Output::Roughness), 2), "BC5 failed to restore roughness in green.");
+    require(center_matches(metallic, paint(renderer::Output::Metallic), 2), "BC5 failed to restore metallic in blue.");
+    object.material.metallic_roughness_texture = {};
+    object.material.metallic = 0.F;
     object.material.base_color_texture.image = image(color_image);
     object.material.alpha_cutoff = .25f;
     const auto rgba = paint(renderer::Output::BaseColor);
@@ -666,28 +676,50 @@ TEST(RendererTexturedSceneGpu, LinearMipDemandUsesEachBindingAndProtectsSharedPi
     EXPECT_EQ(initial.streamed, 2U);
     EXPECT_EQ(initial.requests, 3U);
     EXPECT_EQ(initial.requested_mip, 0U);
-    EXPECT_EQ(initial.budget_blocked, 1U);
-    EXPECT_EQ(initial.pending, 0U);
+    EXPECT_GT(initial.requested_bytes, initial.resident_bytes);
+    EXPECT_EQ(initial.pending, 1U);
     EXPECT_GT(initial.cpu_chain_bytes, initial.resident_bytes);
-    EXPECT_EQ(initial.product_bytes - initial.cpu_chain_bytes, 4U * 1024U * 1024U);
-    frame.material_mip_upload_kib = 4096U;
-    view.prepare(camera, frame);
+    EXPECT_EQ(initial.product_bytes, initial.cpu_chain_bytes);
+    // Even the first 128-square mip needs two updates. Do not expose
+    // partially initialized levels or borrow future upload allowances.
     device.wait_idle();
     view.prepare(camera, frame);
-    ASSERT_EQ(view.material_mips().resident_mip, 1U);
-    auto const deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-    while (view.material_mips().resident_mip && std::chrono::steady_clock::now() < deadline) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        view.prepare(camera, frame);
+    EXPECT_EQ(view.material_mips().resident_mip, 2U);
+    EXPECT_EQ(view.material_mips().uploaded_bytes - initial.uploaded_bytes, 32768U);
+    frame.material_mip_upload_kib = 512U;
+    for (unsigned i = 0; i < 20 && view.material_mips().resident_mip; ++i) {
+        auto const before = view.material_mips().uploaded_bytes;
         device.wait_idle();
+        view.prepare(camera, frame);
+        EXPECT_LE(view.material_mips().uploaded_bytes - before, 512U * 1024U);
     }
     EXPECT_EQ(view.material_mips().resident_mip, 0U);
-    EXPECT_EQ(view.material_mips().budget_blocked, 0U);
+    EXPECT_EQ(view.material_mips().gpu_budget_blocked, 0U);
     world.sections.front().material.specular_texture.image = material.occlusion_texture.image;
     view.set_interactive_world(world, frame);
     EXPECT_EQ(view.material_mips().streamed, 1U);
     EXPECT_EQ(view.material_mips().pinned, 1U);
     EXPECT_GT(view.material_mips().pinned_bytes, 256U * 256U * 4U);
+    // A block-compressed source must stream through identical promotion
+    // and publication rules, including budgets smaller than one mip.
+    world.sections.front().material.specular_texture = {};
+    auto& normal = world.sections.front().material.normal_texture;
+    normal.compression = assets::TextureCompression::BC5;
+    normal.transform.scale = {.125F, .125F};
+    world.sections.front().material.metallic_roughness_texture = {};
+    world.sections.front().material.occlusion_texture = {};
+    frame.material_mip_upload_kib = 1U;
+    view.set_interactive_world(world, frame);
+    ASSERT_EQ(view.material_mips().streamed, 1U);
+    auto const cold = view.material_mips().uploaded_bytes;
+    for (unsigned i = 0; i < 81; ++i) {
+        device.wait_idle();
+        view.prepare(camera, frame);
+        if (i < 80)
+            EXPECT_NE(view.material_mips().resident_mip, 0U);
+    }
+    EXPECT_EQ(view.material_mips().resident_mip, 0U);
+    EXPECT_EQ(view.material_mips().uploaded_bytes - cold, 256U * 256U + 128U * 128U);
     device.wait_idle();
 }
 
@@ -966,4 +998,57 @@ TEST(RendererTexturedSceneGpu, SharedMaterialMipRanges) {
 TEST(RendererTexturedSceneGpu, Contracts) {
     auto const validate = tajs::test::validation();
     run(tajs::test::shader_assets(), validate);
+}
+
+TEST(RendererTexturedSceneGpu, TextureBudgetsEvictAndRecoverIndependently) {
+    using namespace tajs;
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    auto             resources = std::make_shared<RenderResources>(device);
+    Renderer         view(device, test::shader_assets(), resources);
+    view.resize(width, height);
+    auto world = test::world();
+    world.lights.clear();
+    auto  box = test::section(1);
+    auto& binding = box.material.normal_texture;
+    binding.image = std::make_shared<assets::ImageAsset const>(
+        assets::ImageAsset{platform::encode_texture_png({512, 512, std::vector<std::uint8_t>(512 * 512 * 4, 128)})});
+    binding.transform.scale = {.01F, .01F};
+    world.bounds = box.bounds = test::bounds(box);
+    world.sections = {box};
+    auto& camera = world.camera;
+    camera.position = {0, 0, -6};
+    camera.projection_kind = scene::CameraProjection::Orthographic;
+    camera.orthographic_width_m = camera.orthographic_height_m = 4.F;
+    FrameOptions frame{.technique = Technique::Off, .ambient_occlusion = false};
+    frame.material_mip_upload_kib = 1024;
+    frame.material_cpu_budget_mib = 1;
+    frame.material_gpu_budget_mib = 4;
+    view.set_interactive_world(world, frame);
+    auto settle = [&] {
+        auto const deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        do {
+            view.prepare(camera, frame);
+            device.wait_idle();
+            auto const& stats = view.material_mips();
+            if ((!stats.resident_mip || stats.gpu_budget_blocked) && !stats.pending)
+                return;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        } while (std::chrono::steady_clock::now() < deadline);
+        FAIL() << "Texture budget failed to settle";
+    };
+    settle();
+    EXPECT_EQ(view.material_mips().resident_mip, 0U);
+    EXPECT_GT(view.material_mips().cpu_evictions, 0U);
+    EXPECT_GT(view.material_mips().cpu_reloads, 0U);
+    EXPECT_EQ(view.material_mips().cpu_chain_bytes, 0U);
+    frame.material_gpu_budget_mib = 1;
+    settle();
+    EXPECT_GT(view.material_mips().gpu_evictions, 0U);
+    EXPECT_EQ(view.material_mips().gpu_budget_blocked, 1U);
+    EXPECT_LE(view.material_mips().resident_bytes, 1U << 20);
+    frame.material_gpu_budget_mib = frame.material_cpu_budget_mib = 4;
+    settle();
+    EXPECT_EQ(view.material_mips().resident_mip, 0U);
+    EXPECT_GT(view.material_mips().cpu_chain_bytes, 1U << 20);
 }

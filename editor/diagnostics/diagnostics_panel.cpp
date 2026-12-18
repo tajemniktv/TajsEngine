@@ -1011,7 +1011,7 @@ void gpu_rows(Readouts& rows, DiagnosticsView const& state) {
                                   : L"Reused");
     }
     auto const& mips = frame->workload.material_mips;
-    if (mips.streamed || frame->plan.requested.material_mip_upload_kib) {
+    if (mips.streamed || mips.pinned || frame->plan.requested.material_mip_upload_kib) {
         if (mips.memory_pressure)
             row(rows, L"VRAM pressure",
                 mips.pressure_reduced ? std::format(L"Texture detail reduced on {} textures", mips.pressure_reduced)
@@ -1021,13 +1021,23 @@ void gpu_rows(Readouts& rows, DiagnosticsView const& state) {
             std::format(L"{} mapped tiles · {} suffix data reused", mips.mapped_tiles, bytes(mips.reused_bytes)));
         row(rows, L"Material mips",
             std::format(L"{} streamed · {} pinned · {} pending · {} deferred", mips.streamed, mips.pinned, mips.pending, mips.deferred));
-        if (mips.budget_blocked)
-            row(rows, L"Mip upload limit", std::format(L"Next mip exceeds the per-frame limit on {} textures", mips.budget_blocked), true);
+        row(rows, L"Texture demand",
+            std::format(L"{} requested · {} resident · {} pending", bytes(mips.requested_bytes), bytes(mips.resident_bytes),
+                        bytes(mips.pending_bytes)));
+        if (mips.gpu_budget_bytes) {
+            row(rows, L"GPU texture target",
+                std::format(L"{} · {} over · {} blocked", bytes(mips.gpu_budget_bytes), bytes(mips.gpu_over_budget_bytes),
+                            mips.gpu_budget_blocked),
+                mips.gpu_over_budget_bytes || mips.gpu_budget_blocked);
+            row(rows, L"CPU mip target", std::format(L"{} · {} over", bytes(mips.cpu_budget_bytes), bytes(mips.cpu_over_budget_bytes)),
+                mips.cpu_over_budget_bytes != 0);
+            row(rows, L"Texture evictions",
+                std::format(L"{} GPU · {} CPU · {} CPU reloads", mips.gpu_evictions, mips.cpu_evictions, mips.cpu_reloads));
+        }
         row(rows, L"Texture backing",
             std::format(L"{} pinned GPU payload · {} CPU mip chains", bytes(mips.pinned_bytes), bytes(mips.cpu_chain_bytes)));
-        row(rows, L"Mip storage",
-            std::format(L"{} resident · {} pending · {} uploaded since view opened", bytes(mips.resident_bytes), bytes(mips.pending_bytes),
-                        bytes(mips.uploaded_bytes)));
+        row(rows, L"Texture transfers",
+            std::format(L"{} uploaded · {} copied since view opened", bytes(mips.uploaded_bytes), bytes(mips.copied_bytes)));
     }
     auto const& changes = frame->geometry_updates;
     row(rows, L"Geometry this frame",

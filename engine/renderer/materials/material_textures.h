@@ -74,9 +74,9 @@ public:
     [[nodiscard]] Publication const& current() const { return current_; }
     static bool same_bindings(assets::SurfaceMaterial const& a, assets::SurfaceMaterial const& b);
     static void validate_bindings(std::span<SceneInstance const> instances);
-    Publication prepare(std::span<SceneInstance const> instances, bool streaming = false);
+    Publication prepare(std::span<SceneInstance const> instances, unsigned stream_cpu_mib = 0);
     bool update_mips(std::span<SceneInstance const> instances, scene::Camera const& camera, unsigned width, unsigned height,
-                     unsigned budget_kib);
+                     unsigned budget_kib, unsigned gpu_mib = 2048, unsigned cpu_mib = 512);
     struct TextureFootprint {
         unsigned    slot, width, height, format, levels, first_mip, mapped_tiles;
         std::size_t encoded_bytes, payload_bytes, fallback_bytes;
@@ -99,6 +99,7 @@ private:
     unsigned const                  first_slot_;
     Publication                     current_;
     MaterialMipStats                mip_stats_;
+    bool                            gpu_trimming_ = false;
     unsigned                        next_slot_ = 1U;
 };
 } // namespace tajs::renderer

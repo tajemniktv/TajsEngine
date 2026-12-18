@@ -385,6 +385,8 @@ Json frame_settings(FrameOptions const& frame, FramePlan const* resolved) {
                   {"mesh_page_budget_kib", frame.mesh_page_budget_kib},
                   {"mip_streaming_enabled", frame.material_mip_upload_kib > 0},
                   {"material_mip_upload_kib", frame.material_mip_upload_kib},
+                  {"material_cpu_budget_mib", frame.material_cpu_budget_mib},
+                  {"material_gpu_budget_mib", frame.material_gpu_budget_mib},
                   {"path_sample_limit", frame.reference_samples},
                   {"path_continuous", frame.continuous_reference},
                   {"path_max_bounces", frame.reference_bounces},

@@ -982,8 +982,8 @@ SceneUploadStats Renderer::stage_world(scene::RenderWorldSnapshot world, FrameOp
         MeshLodSelection recycled;
         recycled.layout = layout;
         recycled.status.pose_reused = true;
-        auto const stats =
-            publish_world(std::move(world), publication.ray_scene, publication.defer_rays, publication.mip_upload_kib != 0U, &recycled);
+        auto const stats = publish_world(std::move(world), publication.ray_scene, publication.defer_rays,
+                                         publication.mip_upload_kib ? request.material_cpu_budget_mib : 0U, &recycled);
         source.sections = std::move(lod_source_->sections);
         for (std::size_t n = 0; n < pose_rows.size(); ++n)
             source.sections[pose_rows[n]] = std::move(source_rows[source_index(n)]);
@@ -1051,9 +1051,9 @@ SceneUploadStats Renderer::stage_world(scene::RenderWorldSnapshot world, FrameOp
         terrain_layout.apply(world, selection.levels);
         publish_mesh_choices(world, meshes, options.gpu_geometry);
     }
-    auto const stats =
-        publish_world(std::move(world), publication.ray_scene, publication.defer_rays, interactive && publication.mip_upload_kib != 0U,
-                      meshes.layout && meshes.layout == mesh_selection_.layout ? &meshes : nullptr);
+    auto const stats = publish_world(std::move(world), publication.ray_scene, publication.defer_rays,
+                                     interactive && publication.mip_upload_kib ? request.material_cpu_budget_mib : 0U,
+                                     meshes.layout && meshes.layout == mesh_selection_.layout ? &meshes : nullptr);
     geometry_sources_ = std::move(inventory);
     mesh_window_.reset();
     interactive_world_ = interactive;
@@ -1084,11 +1084,11 @@ SceneUploadStats Renderer::stage_world(scene::RenderWorldSnapshot world, FrameOp
     return stats;
 }
 
-SceneUploadStats Renderer::publish_world(scene::RenderWorldSnapshot world, bool const ray_queries, bool defer_rays, bool stream_materials,
+SceneUploadStats Renderer::publish_world(scene::RenderWorldSnapshot world, bool const ray_queries, bool defer_rays, unsigned stream_cpu_mib,
                                          MeshLodSelection* stable_selection) {
     TAJS_PROFILE_SCOPE_CATEGORY("Renderer.PublishWorld", diagnostics::Category::Scene);
     bool const was_pending = scene_.ray_build_pending();
-    auto const publication = scene_.publish(std::move(world), ray_queries, shadows_, defer_rays, stream_materials, stable_selection);
+    auto const publication = scene_.publish(std::move(world), ray_queries, shadows_, defer_rays, stream_cpu_mib, stable_selection);
     if (was_pending != scene_.ray_build_pending()) {
         history_.scene_changed(true);
         fsr_.invalidate(true);
@@ -1196,8 +1196,8 @@ void Renderer::prepare(Camera const& camera, FrameOptions const& requested) {
                 publish_mesh_choices(world, meshes, detail.gpu_geometry);
                 auto const assembled = diagnostics::now();
                 timings.assemble_ms = diagnostics::milliseconds(selection_end, assembled);
-                static_cast<void>(
-                    publish_world(std::move(world), lod_ray_queries_, defer_rays_ && publication.defer_rays, mip_budget != 0U));
+                static_cast<void>(publish_world(std::move(world), lod_ray_queries_, defer_rays_ && publication.defer_rays,
+                                                mip_budget ? requested.material_cpu_budget_mib : 0U));
                 timings.publish_ms = diagnostics::milliseconds(assembled, diagnostics::now());
             }
             terrain_levels_ = std::move(selection.levels);
@@ -1255,7 +1255,8 @@ void Renderer::prepare(Camera const& camera, FrameOptions const& requested) {
         reset_surface_history();
         last_plan_ = {};
     }
-    if (scene_.update_material_mips(camera, targets_.width_, targets_.height_, mip_budget)) {
+    if (scene_.update_material_mips(camera, targets_.width_, targets_.height_, mip_budget, requested.material_gpu_budget_mib,
+                                    requested.material_cpu_budget_mib)) {
         secondary_.reset();
         history_.scene_changed(true);
         fsr_.invalidate(true);

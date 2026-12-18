@@ -2590,7 +2590,11 @@ TEST(RendererFramePlan, PublicationFollowsTheRequestedProducersBeforeAdmission) 
     EXPECT_EQ(settings, original);
 
     settings.specular_indirect_enabled = false;
+    settings.material_gpu_budget_mib = 320;
+    settings.material_cpu_budget_mib = 96;
     auto const project = ProjectRenderPlan(settings);
+    EXPECT_EQ(project.final.effective.material_gpu_budget_mib, 320U);
+    EXPECT_EQ(project.final.effective.material_cpu_budget_mib, 96U);
     EXPECT_TRUE(render_extraction(settings).compact_particles);
     EXPECT_FALSE(project.publication.ray_scene);
     EXPECT_EQ(project.publication.mip_upload_kib, settings.material_mip_upload_kib);

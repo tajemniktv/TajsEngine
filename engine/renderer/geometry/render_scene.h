@@ -92,7 +92,7 @@ public:
     std::optional<ScenePublication> replace_pages(std::span<MeshChoice const> previous, std::span<MeshChoice const> current,
                                                   ShadowSystem& shadows, float near_distance);
     ScenePublication publish(scene::RenderWorldSnapshot world, bool ray_queries, ShadowSystem& shadows, bool defer_rays = false,
-                             bool stream_materials = false, MeshLodSelection* stable_selection = nullptr);
+                             unsigned stream_cpu_mib = 0, MeshLodSelection* stable_selection = nullptr);
     struct MeshFootprint {
         std::string name;
         std::size_t vertices, triangles, stride, vertex_bytes, index_bytes, coverage_bytes;
@@ -103,8 +103,9 @@ public:
     };
     [[nodiscard]] Footprints footprints() const;
     [[nodiscard]] MaterialMipStats const& material_mips() const { return material_textures_.mip_stats(); }
-    bool update_material_mips(scene::Camera const& camera, unsigned width, unsigned height, unsigned budget_kib) {
-        return material_textures_.update_mips(instances_, camera, width, height, budget_kib);
+    bool update_material_mips(scene::Camera const& camera, unsigned width, unsigned height, unsigned budget_kib, unsigned gpu_mib = 2048,
+                              unsigned cpu_mib = 512) {
+        return material_textures_.update_mips(instances_, camera, width, height, budget_kib, gpu_mib, cpu_mib);
     }
     [[nodiscard]] scene::WorldChangeHistory const& changes() const { return changes_; }
     [[nodiscard]] std::uint64_t visibility_bytes(bool layers) const;

@@ -1,5 +1,7 @@
 #include "tests/support/environment.h"
 #include "engine/assets/texture_product.h"
+#include "engine/platform/dds_image.h"
+#include "engine/assets/asset_database.h"
 
 #include <algorithm>
 #include <array>
@@ -68,14 +70,18 @@ void float_mip_range() {
     std::array<float, 4> pixel{};
     std::memcpy(pixel.data(), product.bytes.data() + 48, sizeof(pixel));
     expect(pixel == std::array<float, 4>{6, .5F, 0, .5F}, "Float mips lost HDR range, signed samples, odd edge coverage, or alpha.");
+    auto const capped = build_hdr_texture_product(image, false, 1);
+    expect(capped.mips.size() == 1 && capped.bytes.size() == 16 && std::memcmp(capped.bytes.data(), pixel.data(), 16) == 0,
+           "An HDR resolution cap must preserve signed area filtering without adding a mip chain.");
     expect(build_hdr_texture_product(image, false).bytes.size() == 48, "Disabled float mip generation still generated levels.");
 }
 
 void compressed_layout(const RgbaImage& image) {
     const DerivedDataOptions uncached{.enabled = false};
-    for (const auto format : {TextureCompression::BC1, TextureCompression::BC3, TextureCompression::BC5, TextureCompression::BC7}) {
+    for (const auto format : {TextureCompression::BC1, TextureCompression::BC3, TextureCompression::BC5, TextureCompression::BC7,
+                              TextureCompression::BC4, TextureCompression::BC5MetallicRoughness}) {
         const auto product = build_texture_product(image, {.compression = format}, uncached);
-        const auto block = format == TextureCompression::BC1 ? 8u : 16u;
+        const auto block = (format == TextureCompression::BC1 || format == TextureCompression::BC4) ? 8u : 16u;
         expect(product.mips.size() == 4 && product.bytes.size() == 5 * block,
                "Compressed product does not store a complete tight block chain.");
         expect(product.mips[0].row_bytes == 2 * block && product.mips[0].row_count == 1 && product.mips[1].width == 4 &&
@@ -83,6 +89,23 @@ void compressed_layout(const RgbaImage& image) {
                    product.mips[3].row_count == 1,
                "Compressed mip dimensions or partial-block strides are wrong.");
     }
+    RgbaImage source{4U, 4U, {}};
+    for (unsigned i = 0; i < 16; ++i)
+        source.pixels.insert(source.pixels.end(), {23, 94, 186, 255});
+    auto plane = [&](unsigned channel) {
+        auto red = source;
+        for (unsigned i = 0; i < 16; ++i)
+            red.pixels[i * 4] = source.pixels[i * 4 + channel];
+        return build_texture_product(red, {.compression = TextureCompression::BC4, .generate_mips = false}, uncached).bytes;
+    };
+    auto const packed =
+        build_texture_product(source, {.compression = TextureCompression::BC5MetallicRoughness, .generate_mips = false}, uncached);
+    auto const g = plane(1), b = plane(2);
+    expect(plane(0) != g && g != b && std::ranges::equal(g, std::span(packed.bytes).first(8)) &&
+               std::ranges::equal(b, std::span(packed.bytes).last(8)),
+           "BC5 metal/rough must store the original G,B channels.");
+    for (auto format : {TextureCompression::BC4, TextureCompression::BC5MetallicRoughness})
+        rejects([&] { build_texture_product(image, {TextureColorSpace::SRgb, format}, uncached); }, "Packed data cannot be sRGB.");
     rejects([&] { build_texture_product({3, 1, std::vector<std::uint8_t>(12)}, {.compression = TextureCompression::BC1}, uncached); },
             "The product builder accepted an unsupported compressed base extent.");
     rejects([&] { build_texture_product(image, {TextureColorSpace::SRgb, TextureCompression::BC5}, uncached); },
@@ -219,4 +242,78 @@ TEST(AssetsTextureProducts, Contracts) {
     product_cache(image, temp.path());
     disposable_products(temp.path());
     concurrent_products(temp.path());
+}
+
+TEST(AssetsTextureProducts, SemanticGroupsAndCappedCache) {
+    tajs::test::TestDirectory temp;
+    DerivedDataOptions        cache{.directory = temp.path()};
+    RgbaImage                 image{32, 16, std::vector<std::uint8_t>(32 * 16 * 4, 127)};
+    auto                      encoded = tajs::platform::encode_texture_png(image);
+    Texture2DAsset            texture{.image = std::make_shared<ImageAsset const>(ImageAsset{encoded})};
+    SurfaceMaterial           material{};
+    auto         slot = [](MaterialProperty p) { return static_cast<size_t>(p) - static_cast<size_t>(MaterialProperty::BaseColorTexture); };
+    TextureGroup group{};
+    include_texture_usage(group, material, slot(MaterialProperty::NormalTexture));
+    apply_texture_import_policy(texture, group);
+    EXPECT_EQ(texture.compression, TextureCompression::BC5);
+    include_texture_usage(group, material, slot(MaterialProperty::BaseColorTexture));
+    apply_texture_import_policy(texture, group);
+    EXPECT_EQ(texture.compression, TextureCompression::None);
+    group = {};
+    material.alpha_cutoff = .5F;
+    include_texture_usage(group, material, slot(MaterialProperty::BaseColorTexture));
+    EXPECT_EQ(group, TextureGroup::AlphaColor);
+    apply_texture_import_policy(texture, group);
+    EXPECT_EQ(texture.compression, TextureCompression::BC3);
+    group = {};
+    include_texture_usage(group, material, slot(MaterialProperty::OcclusionTexture));
+    apply_texture_import_policy(texture, group);
+    EXPECT_EQ(texture.compression, TextureCompression::BC4);
+    include_texture_usage(group, material, slot(MaterialProperty::MetallicRoughnessTexture));
+    apply_texture_import_policy(texture, group);
+    EXPECT_EQ(group, TextureGroup::Mixed);
+    EXPECT_EQ(texture.compression, TextureCompression::BC7);
+    include_texture_usage(group, material, slot(MaterialProperty::NormalTexture));
+    EXPECT_EQ(group, TextureGroup::Preserve);
+    apply_texture_import_policy(texture, TextureGroup::Masks);
+    EXPECT_EQ(texture.compression, TextureCompression::BC7);
+    TextureProductSettings settings{.compression = texture.compression, .max_dimension = 16};
+    auto const             first = cached_texture_product(encoded, settings, cache);
+    ASSERT_EQ(first.mips.size(), 5U);
+    EXPECT_EQ(first.mips.front().width, 16U);
+    EXPECT_EQ(first.mips.front().height, 8U);
+    EXPECT_EQ(first.bytes.size(), (8U + 2U + 1U + 1U + 1U) * 16U);
+    EXPECT_GT(derived_data_usage(cache), 0U);
+    EXPECT_EQ(cached_texture_product(encoded, settings, cache).bytes, first.bytes);
+    settings.max_dimension = 0;
+    EXPECT_EQ(cached_texture_product(encoded, settings, cache).mips.front().width, 32U);
+}
+
+TEST(AssetsTextureProducts, CutoutBlockAlphaClassification) {
+    RgbaImage image{16, 16, std::vector<std::uint8_t>(16 * 16 * 4)};
+    for (unsigned i = 0; i < 256; ++i) {
+        image.pixels[i * 4] = static_cast<std::uint8_t>(i);
+        image.pixels[i * 4 + 1] = static_cast<std::uint8_t>(i * 19);
+        image.pixels[i * 4 + 2] = static_cast<std::uint8_t>(i * 7);
+        image.pixels[i * 4 + 3] = ((i + i / 16) % 2) ? 255 : 0;
+    }
+    auto const product = build_texture_product(
+        image, {.color_space = TextureColorSpace::SRgb, .compression = TextureCompression::BC3, .generate_mips = false},
+        DerivedDataOptions{.enabled = false});
+    std::vector<std::uint8_t> dds(128);
+    auto                      put = [&](unsigned offset, std::uint32_t value) { std::memcpy(dds.data() + offset, &value, sizeof(value)); };
+    std::memcpy(dds.data(), "DDS ", 4);
+    put(4, 124);
+    put(8, 0x1007);
+    put(12, 16);
+    put(16, 16);
+    put(76, 32);
+    put(80, 4);
+    std::memcpy(dds.data() + 84, "DXT5", 4);
+    put(108, 0x1000);
+    dds.insert(dds.end(), product.bytes.begin(), product.bytes.end());
+    auto const decoded = tajs::platform::decode_dds_image(dds);
+    ASSERT_EQ(decoded.pixels.size(), image.pixels.size());
+    for (unsigned i = 3; i < image.pixels.size(); i += 4)
+        EXPECT_EQ(image.pixels[i] >= 128, decoded.pixels[i] >= 128);
 }

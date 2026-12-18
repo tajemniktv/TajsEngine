@@ -22,7 +22,7 @@
 namespace tajs::renderer {
 std::size_t RenderTextureKeyHash::operator()(RenderTextureKey const& key) const noexcept {
     return std::hash<assets::ImageAsset const*>{}(key.image) ^ (static_cast<std::size_t>(key.color_space) << 1) ^
-           (static_cast<std::size_t>(key.compression) << 2) ^ (key.mipmaps ? 1U : 0U);
+           (static_cast<std::size_t>(key.compression) << 2) ^ (key.mipmaps ? 1U : 0U) ^ (static_cast<std::size_t>(key.max_dimension) << 8);
 }
 
 std::shared_ptr<RayBlas const> RenderResources::find_rigid_blas(assets::MeshAsset const& source, scene::RayBuildMethod method) const {

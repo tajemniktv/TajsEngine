@@ -171,6 +171,7 @@ enum class AssetOperation {
     SetSkyParameter,
     SetTextureColorSpace,
     SetTextureCompression,
+    SetTextureLimit,
     SetTextureMipmaps,
     CreateSlotInstance,
     AssignMaterial

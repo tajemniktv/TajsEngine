@@ -31,7 +31,8 @@ struct SampledTexture {
 
     unsigned first_mip = 0;
     unsigned mapped_tiles = 0;
-    void write_srv(ID3D12Device& device, D3D12_CPU_DESCRIPTOR_HANDLE destination) const;
+    void write_srv(ID3D12Device& device, D3D12_CPU_DESCRIPTOR_HANDLE destination,
+                   UINT mapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING) const;
 };
 
 // Stage on the copy queue when available. Graphics orders shader publication.
@@ -39,4 +40,8 @@ std::vector<SampledTexture> upload_sampled_textures(Device& device, std::span<Sa
 // Upload the finer prefix. Sparse chains grow in place. Replacement chains
 // copy the old suffix. Denied admission leaves the old SRV usable.
 [[nodiscard]] SampledTexture promote_sampled_texture(Device& device, SampledTextureUpload const& prefix, SampledTexture const& resident);
+// Upload a contiguous strip of one mip. Keep the partial resource private
+// until all bytes are submitted and the final submission completes.
+[[nodiscard]] bool upload_mip_strip(Device& device, SampledTextureUpload const& prefix, SampledTexture const& resident,
+                                    SampledTexture& partial, std::size_t& offset, std::uint64_t allowance);
 } // namespace tajs::graphics

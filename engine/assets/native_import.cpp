@@ -26,6 +26,74 @@
 #include <windows.h>
 
 namespace tajs::assets {
+void include_texture_usage(TextureGroup& group, SurfaceMaterial const& material, std::size_t slot) {
+    auto const property = static_cast<MaterialProperty>(static_cast<unsigned>(MaterialProperty::BaseColorTexture) + slot);
+    auto       use = TextureGroup::Preserve;
+    switch (property) {
+        case MaterialProperty::BaseColorTexture:
+            use = material.alpha_blend || material.alpha_cutoff > 0.F ? TextureGroup::AlphaColor : TextureGroup::Color;
+            break;
+        case MaterialProperty::EmissiveTexture:
+        case MaterialProperty::SpecularColorTexture:
+        case MaterialProperty::SheenColorTexture:
+            use = TextureGroup::Color;
+            break;
+        case MaterialProperty::NormalTexture:
+        case MaterialProperty::CoatNormalTexture:
+            use = TextureGroup::Normal;
+            break;
+        case MaterialProperty::MetallicRoughnessTexture:
+            use = TextureGroup::MetallicRoughness;
+            break;
+        case MaterialProperty::OcclusionTexture:
+            use = TextureGroup::Occlusion;
+            break;
+        case MaterialProperty::CoatTexture:
+        case MaterialProperty::CoatRoughnessTexture:
+            use = TextureGroup::Masks;
+            break;
+        default:
+            break;
+    }
+    using enum TextureGroup;
+    if (group == Unused || group == use)
+        group = use;
+    else if (group == Preserve || use == Preserve || group == Normal || use == Normal)
+        group = Preserve;
+    else if (group == AlphaColor || use == AlphaColor)
+        group = group == Color || use == Color ? AlphaColor : Preserve;
+    else
+        group = Mixed;
+}
+
+void apply_texture_import_policy(Texture2DAsset& texture, TextureGroup group) {
+    texture.group = group;
+    if (texture.compression_override)
+        return;
+    texture.compression = TextureCompression::None;
+    if (!texture.image || platform::is_hdr_image(texture.image->bytes()))
+        return;
+    auto [w, h] = platform::texture_image_dimensions(texture.image->bytes());
+    if (w % 4 || h % 4 || w < 16 || h < 16)
+        return;
+    while (texture.max_dimension && std::max(w, h) > texture.max_dimension) {
+        w = std::max(1U, w / 2);
+        h = std::max(1U, h / 2);
+    }
+    if (w % 4 || h % 4)
+        return;
+    if (group == TextureGroup::Normal && texture.color_space != TextureColorSpace::SRgb)
+        texture.compression = TextureCompression::BC5;
+    else if (group == TextureGroup::Occlusion && texture.color_space != TextureColorSpace::SRgb)
+        texture.compression = TextureCompression::BC4;
+    else if (group == TextureGroup::MetallicRoughness && texture.color_space != TextureColorSpace::SRgb)
+        texture.compression = TextureCompression::BC5MetallicRoughness;
+    else if (group == TextureGroup::AlphaColor)
+        texture.compression = TextureCompression::BC3;
+    else if (group == TextureGroup::Color || group == TextureGroup::Masks || group == TextureGroup::Mixed)
+        texture.compression = TextureCompression::BC7;
+}
+
 namespace {
 namespace fs = std::filesystem;
 constexpr auto gltf_importer = "gltf";
@@ -203,13 +271,14 @@ AssetId store(AssetDatabase& database, ImportRun& run, std::string key, std::str
     return result;
 }
 
-AssetId import_image(AssetDatabase& database, ImportRun& run, std::string key, std::string name, Texture2DAsset texture,
-                     bool const refresh) {
+AssetId import_image(AssetDatabase& database, ImportRun& run, std::string key, std::string name, Texture2DAsset texture, bool const refresh,
+                     TextureGroup group = TextureGroup::Unused) {
     if (platform::is_dds_image(texture.image->bytes())) {
         auto const info = platform::dds_image_info(texture.image->bytes());
         if (info.block_compressed && info.channels == 2 && info.extent.width % 4U == 0 && info.extent.height % 4U == 0) {
             texture.color_space = TextureColorSpace::Linear;
             texture.compression = TextureCompression::BC5;
+            texture.compression_override = true;
         }
     }
     if (auto const* record = database.find(run.source, key)) {
@@ -218,7 +287,11 @@ AssetId import_image(AssetDatabase& database, ImportRun& run, std::string key, s
         }
         if (auto const* previous = record->get<Texture2DAsset>()) {
             texture.color_space = previous->color_space;
-            texture.compression = previous->compression;
+            texture.max_dimension = previous->max_dimension;
+            if (previous->compression_override) {
+                texture.compression_override = true;
+                texture.compression = previous->compression;
+            }
             texture.generate_mips = previous->generate_mips;
         }
     }
@@ -226,6 +299,7 @@ AssetId import_image(AssetDatabase& database, ImportRun& run, std::string key, s
         auto const [width, height] = platform::texture_image_dimensions(texture.image->bytes());
         texture.extent = {.width = width, .height = height};
     }
+    apply_texture_import_policy(texture, group);
     return store(database, run, std::move(key), std::move(name), L"Textures", std::move(texture), refresh);
 }
 
@@ -233,10 +307,21 @@ AssetId import_image(AssetDatabase& database, ImportRun& run, std::string key, s
 
 namespace {
 std::vector<AssetId> import_gltf_meshes(AssetDatabase& staged, GltfAsset const& gltf, ImportRun& run, AssetDatabase const& original) {
-    std::unordered_map<ImageAsset const*, AssetId> images;
+    std::unordered_map<ImageAsset const*, AssetId>      images;
+    std::unordered_map<ImageAsset const*, TextureGroup> groups;
+    for (auto const& identity : gltf.material_sources) {
+        if (!identity.surface)
+            continue;
+        for (std::size_t slot = 0; slot < material_texture_count; ++slot) {
+            auto const property = static_cast<MaterialProperty>(static_cast<unsigned>(MaterialProperty::BaseColorTexture) + slot);
+            if (auto const& binding = material_texture(*identity.surface, property); binding.image)
+                include_texture_usage(groups[binding.image.get()], *identity.surface, slot);
+        }
+    }
     for (auto const& image : gltf.images) {
-        auto const id = import_image(staged, run, "texture:" + image.key, image.name,
-                                     Texture2DAsset{.image = image.image, .color_space = image.color_space}, run.refresh);
+        auto const id =
+            import_image(staged, run, "texture:" + image.key, image.name,
+                         Texture2DAsset{.image = image.image, .color_space = image.color_space}, run.refresh, groups[image.image.get()]);
         static_cast<void>(images.emplace(image.image.get(), id));
     }
     auto const imported_material = [&](ModelMaterialSource const& identity) {

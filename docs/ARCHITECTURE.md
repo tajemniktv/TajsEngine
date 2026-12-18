@@ -320,11 +320,25 @@ limit each. Derived LODs optimize cache and fetch order after attribute-aware
 simplification. Spatial splits and meshlet scans preserve source face identity
 and balance page sizes when the vertex limit binds.
 
-DirectXTex decodes BC1–BC5 and BC7 DDS data and encodes BC1, BC3 and BC5
+DirectXTex decodes BC1–BC5 and BC7 DDS data and encodes BC1 and BC3–BC5
 blocks in independent stripes. The engine retains the fast BC7 mode-6 encoder.
 Power-of-two uncompressed RGBA8 products use the DirectXTex box mip filter.
 Other products use area-weighted coverage for odd edges, explicit sRGB
-handling and signed HDR data. The engine owns mip layout and cache keys.
+handling and signed HDR data. The engine owns mip layout and cache keys. Automatic import uses the union of material
+bindings. Opaque color and compatible mixed masks use BC7. Coverage color
+uses BC3 for independent alpha indices and stays at full mip residency.
+Occlusion uses BC4 red. Metallic-roughness packs green and blue into BC5
+and restores their channel positions in the shader resource view. Tangent
+normals use BC5 XY with positive Z reconstruction. Data and normals cannot
+share this interpretation. Ambiguous normal cross-use, HDR, unsupported
+semantics and unsuitable dimensions stay uncompressed. Compression is lossy.
+A filtered alpha value can still cross a cutoff. Use an explicit uncompressed
+override for exact comparisons. The texture inspector owns explicit compression
+and maximum dimension overrides. A dimension limit drops whole leading
+levels from the derived product, leaving the encoded source intact.
+`--project FILE.tproject --reimport-textures` reapplies the policy to
+imported images from stored source bytes and current material bindings.
+It preserves explicit overrides, mesh identities and scene edits.
 
 ### Materials and curves
 
@@ -1467,13 +1481,14 @@ Simplified pages can leave exact queries incomplete. Path Reference uses
 the original geometry.
 
 Interactive raster views can also limit [material mip uploads](../engine/renderer/materials/material_mips.cpp).
-Views merge projected footprint requests for uncompressed sRGB opaque
+Views merge projected footprint requests for compressed and uncompressed sRGB opaque
 base color and linear normal, metallic-roughness and occlusion maps.
 Each binding uses its own UV scale. An incompatible use of the same
 texture interpretation pins the chain for all receivers in the view.
 The pinned suffix keeps the levels with a longest edge of 64
-texels or less available under pressure. A promotion uploads complete
-missing levels within the KiB limit. For eligible chains of at least
+texels or less available under pressure, rounded up to a legal block
+extent for compressed images. A promotion batches adjacent levels that fit and can span multiple updates.
+Each strip respects the KiB payload allowance and compression block boundaries. For eligible chains of at least
 512 texels on the longest edge, the first promotion reserves a tiled
 texture and copies the pinned suffix. Subsequent promotions map only
 missing tiles. The packed mip tail is backed as a unit. Each view exposes
@@ -1482,20 +1497,21 @@ the pinned chain releases the promoted backing after its last reader.
 Unsupported layouts and denied mappings use admitted replacement chains
 or retain the previous view. Texture batches use the copy queue with a
 direct fallback under slot pressure. Queue waits protect previous readers
-and shader publication without a CPU fence wait. Preparation builds the
-full chain, then drops decoded RGBA8 level zero for streamed maps where
-that level is at least 4 MiB. A background task recovers it from the
-immutable source only when requested and affordable. Complete coarse
-chains skip streaming and CPU retention entirely. Streaming views under local memory
-pressure pause promotions and retire at most one promoted chain per
-update, prioritizing smaller requested footprints for eviction. A separate
-resume threshold limits churn. The view reports unmet demand under pressure.
-The upload limit is strict. If the next whole level exceeds it, the
-scheduler reports that texture as budget-blocked and considers other
-requests. Diagnostics separate CPU mip chains, pinned GPU payload and
-total resident payload. Disabling streaming never authorizes implicit
-detail reduction. Coverage maps, ray views, independent captures and a
-zero limit use full textures.
+and shader publication without a CPU fence wait. The derived-data cache stores GPU-ready
+mip chains keyed by encoded contents and interpretation. CPU retention
+evicts idle chains to 90% of the project target. A worker recovers evicted
+products on demand. Decode scratch, active transfers and encoded source
+storage are separate from retained CPU payload.
+
+Each interactive view accounts for pinned, promoted and pending GPU
+payloads, including temporary suffix replacements. The project GPU target
+is soft because required pinned and coarse textures remain available.
+Local device pressure can independently pause promotion. Eviction favors
+smaller footprints and hysteresis limits churn. Diagnostics report requested
+and resident payload, pending transfers, blocked requests and target excess.
+Shared products can occur in multiple views. Payload totals exclude allocator
+alignment and retired resources. Disabling streaming preserves the authored
+product. Coverage maps, ray views and independent captures use full products.
 
 **Mesh cluster culling** partitions eligible static meshes into ranges of
 at most 64 vertices and 124 triangles. Visibility-buffer draws prepend

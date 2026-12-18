@@ -560,6 +560,8 @@ FrameOptions frame_options(scene::RenderSettings const& settings) {
                        .gpu_geometry = settings.gpu_geometry,
                        .mesh_page_budget_kib = settings.mesh_paging_enabled ? settings.mesh_page_budget_kib : 0,
                        .material_mip_upload_kib = settings.mip_streaming_enabled ? settings.material_mip_upload_kib : 0,
+                       .material_gpu_budget_mib = settings.material_gpu_budget_mib,
+                       .material_cpu_budget_mib = settings.material_cpu_budget_mib,
                        .primary_visibility = settings.primary_visibility,
                        .spectral_absorption = settings.spectral_absorption,
                        .direct_light_sampling = settings.direct_light_sampling,
@@ -1149,6 +1151,8 @@ FramePlan make_frame_plan(FrameOptions request, FrameAvailability const& availab
     bool const report_layout = changed_layout || (request.ray_build.gpu_binary && !plan.effective.ray_build.gpu_binary);
     bool const needs_publication = plan.effective.gpu_geometry || report_layout || plan.effective.ray_build.asynchronous ||
                                    (availability.interactive_materials && request.material_mip_upload_kib);
+    plan.effective.material_gpu_budget_mib = 0;
+    plan.effective.material_cpu_budget_mib = 0;
     plan.effective.material_mip_upload_kib = 0;
     if (!needs_publication) {
         return plan;
@@ -1160,6 +1164,8 @@ FramePlan make_frame_plan(FrameOptions request, FrameAvailability const& availab
         publication.permits_camera_cut() && plan.effective.mesh_cluster_culling && plan.effective.visibility_buffer();
     plan.effective.ray_build.asynchronous &= publication.defer_rays;
     if (availability.interactive_materials) {
+        plan.effective.material_gpu_budget_mib = publication.mip_upload_kib ? request.material_gpu_budget_mib : 0U;
+        plan.effective.material_cpu_budget_mib = publication.mip_upload_kib ? request.material_cpu_budget_mib : 0U;
         plan.effective.material_mip_upload_kib = publication.mip_upload_kib;
     }
     if (publication.ray_scene) {

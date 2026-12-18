@@ -193,7 +193,7 @@ private:
     SceneUploadStats stage_world(scene::RenderWorldSnapshot world, FrameOptions const& request, FramePublication publication,
                                  bool interactive, scene::RenderWorldSnapshot const* base = nullptr);
     SceneUploadStats accept_publication(ScenePublication const& publication);
-    SceneUploadStats publish_world(scene::RenderWorldSnapshot world, bool ray_queries, bool defer_rays, bool stream_materials,
+    SceneUploadStats publish_world(scene::RenderWorldSnapshot world, bool ray_queries, bool defer_rays, unsigned stream_cpu_mib,
                                    MeshLodSelection* stable_selection = nullptr);
     void bind_view(ID3D12GraphicsCommandList& list, D3D12_GPU_VIRTUAL_ADDRESS constants, bool ray_diagnostics = false) const;
     void draw_camera_depth(ID3D12GraphicsCommandList& list, FramePlan const& plan, bool recovery = false);

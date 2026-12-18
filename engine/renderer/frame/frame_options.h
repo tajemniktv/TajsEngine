@@ -225,6 +225,8 @@ struct FrameOptions {
     // placements. Reserves all ancestors. Does not reduce page allocation.
     unsigned                 geometry_detail_commands = ~0U;
     unsigned                 material_mip_upload_kib = 0;
+    unsigned                 material_gpu_budget_mib = 2048;
+    unsigned                 material_cpu_budget_mib = 512;
     scene::PrimaryVisibility primary_visibility = scene::PrimaryVisibility::Raster;
     // Explicit readback of auxiliary guides after drawing another output.
     bool capture_guides = false;

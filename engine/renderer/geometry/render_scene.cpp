@@ -1572,7 +1572,7 @@ struct PoseTransaction {
 }
 
 ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray_queries, ShadowSystem& shadows, bool defer_rays,
-                                      bool stream_materials, MeshLodSelection* stable_selection) {
+                                      unsigned stream_cpu_mib, MeshLodSelection* stable_selection) {
     resources_.prune();
     auto                                         particle_status = stage_particles(graphics_, world, ray_queries);
     std::shared_ptr<ParticleInstances const>     generated;
@@ -1595,7 +1595,7 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
                     return false;
             }
             MaterialTextures::validate_bindings(world.sections);
-            pending_textures.emplace(material_textures_.prepare(world.sections, stream_materials && !ray_queries));
+            pending_textures.emplace(material_textures_.prepare(world.sections, ray_queries ? 0U : stream_cpu_mib));
             auto const prototype = gpu_instance(world.sections.front(), *pending_textures, 0U);
             generated =
                 resources_.particle_builder(particle_shaders_).generate(world.particle_batch, prototype, particle_status, &remaining, true);
@@ -1638,7 +1638,7 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     }
     // A nonzero source row identifies an immutable section within a layout.
     // Page expansion may duplicate or reorder rows, and LODs may replace a mesh.
-    bool const            streaming = stream_materials && !ray_queries;
+    bool const            streaming = stream_cpu_mib && !ray_queries;
     bool                  reuse = world.animation_layout && world.animation_layout == animation_layout_ && !generated && !particles_ &&
                                   sections.size() == instances_.size() && streaming == material_textures_.current().streaming;
     bool                  stable_rows = reuse || compact_pose;
@@ -1904,7 +1904,7 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
         }
     }
     if (!reuse && !pending_textures)
-        pending_textures.emplace(material_textures_.prepare(sections, streaming));
+        pending_textures.emplace(material_textures_.prepare(sections, streaming ? stream_cpu_mib : 0U));
     auto const& textures = reuse ? material_textures_.current() : *pending_textures;
     stats.texture_uploads = reuse ? 0U : textures.uploads;
     std::vector<InstanceData>        new_data;

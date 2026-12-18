@@ -38,6 +38,11 @@ DXGI_FORMAT shader_format(assets::TextureProductSettings const settings) {
             return srgb ? DXGI_FORMAT_BC1_UNORM_SRGB : DXGI_FORMAT_BC1_UNORM;
         case BC3:
             return srgb ? DXGI_FORMAT_BC3_UNORM_SRGB : DXGI_FORMAT_BC3_UNORM;
+        case BC4:
+            if (srgb)
+                throw std::invalid_argument("BC4 requires linear data.");
+            return DXGI_FORMAT_BC4_UNORM;
+        case BC5MetallicRoughness:
         case BC5:
             if (srgb) {
                 throw std::invalid_argument("BC5 requires linear two-channel data.");
@@ -141,12 +146,17 @@ RenderTextureKey texture_key(assets::TextureBinding const& binding, TextureColor
         return {.image = binding.image.get(),
                 .color_space = TextureColorSpace::Linear,
                 .compression = binding.compression,
-                .mipmaps = binding.generate_mips};
+                .mipmaps = binding.generate_mips,
+                .max_dimension = binding.max_dimension};
     }
     auto const space = binding.color_space == assets::TextureColorSpace::Automatic ? fallback
                        : binding.color_space == assets::TextureColorSpace::SRgb    ? TextureColorSpace::SRgb
                                                                                    : TextureColorSpace::Linear;
-    return {.image = binding.image.get(), .color_space = space, .compression = binding.compression, .mipmaps = binding.generate_mips};
+    return {.image = binding.image.get(),
+            .color_space = space,
+            .compression = binding.compression,
+            .mipmaps = binding.generate_mips,
+            .max_dimension = binding.max_dimension};
 }
 
 RenderMaterialBindingKey binding_key(assets::TextureBinding const& binding, TextureColorSpace const fallback) {
@@ -238,7 +248,8 @@ void MaterialTextures::validate_bindings(std::span<SceneInstance const> const in
     }
 }
 
-MaterialTextures::Publication MaterialTextures::prepare(std::span<SceneInstance const> const instances, bool streaming) {
+MaterialTextures::Publication MaterialTextures::prepare(std::span<SceneInstance const> const instances, unsigned stream_cpu_mib) {
+    bool const           streaming = stream_cpu_mib != 0;
     std::vector<Request> requests;
     Publication          publication;
     publication.streaming = streaming;
@@ -263,6 +274,12 @@ MaterialTextures::Publication MaterialTextures::prepare(std::span<SceneInstance 
     for (auto const& instance : instances) {
         auto const& material = instance.material;
         visit_material_bindings(material, [&](auto const& binding, TextureColorSpace space, bool normal) {
+            bool const metallic_roughness = &binding == &material.metallic_roughness_texture ||
+                                            (material.masked_layer && &binding == &material.masked_layer->metallic_roughness_map) ||
+                                            (material.masked_layer2 && &binding == &material.masked_layer2->metallic_roughness_map);
+            if ((binding.compression == assets::TextureCompression::BC4 && &binding != &material.occlusion_texture) ||
+                (binding.compression == assets::TextureCompression::BC5MetallicRoughness && !metallic_roughness))
+                throw std::invalid_argument("Incompatible packed material channels.");
             add(binding, space, normal);
             if (streaming) {
                 // A single incompatible use pins this interpretation for all receivers.
@@ -272,8 +289,7 @@ MaterialTextures::Publication MaterialTextures::prepare(std::span<SceneInstance 
                 bool const data = (&binding == &material.normal_texture || &binding == &material.metallic_roughness_texture ||
                                    &binding == &material.occlusion_texture) &&
                                   key.color_space == TextureColorSpace::Linear && !platform::is_hdr_image(binding.image->bytes());
-                if ((!color && !data) || !key.mipmaps || key.compression != assets::TextureCompression::None ||
-                    binding.sampling.mipmaps == assets::TextureMipFilter::None) {
+                if ((!color && !data) || !key.mipmaps || binding.sampling.mipmaps == assets::TextureMipFilter::None) {
                     pinned.insert(key);
                 }
             }
@@ -321,7 +337,9 @@ MaterialTextures::Publication MaterialTextures::prepare(std::span<SceneInstance 
         }
         if (auto shared = resources_.find_texture(request.key)) {
             auto const desc = shared->texture.resource->GetDesc();
-            if (!stream || (desc.Width <= coarse_material_extent && desc.Height <= coarse_material_extent)) {
+            bool const full_only = request.key.compression != assets::TextureCompression::None &&
+                                   ((desc.Width / 2) % 4 || (desc.Height / 2) % 4 || desc.Width < 8 || desc.Height < 8);
+            if (!stream || full_only || (desc.Width <= coarse_material_extent && desc.Height <= coarse_material_extent)) {
                 publication.entries[slot] = std::move(shared);
                 continue;
             }
@@ -335,7 +353,11 @@ MaterialTextures::Publication MaterialTextures::prepare(std::span<SceneInstance 
     std::vector<std::vector<core::TextureMip>>  suffixes;
     suffixes.reserve(pending.size());
     products.resize(pending.size());
-    std::vector<std::size_t> omitted(pending.size());
+    std::vector<std::size_t> discarded(pending.size());
+    std::atomic_uint64_t     retained{};
+    for (auto const& [slot, view] : publication.streams)
+        retained += view.stream->product.bytes.size();
+
     uploads.reserve(pending.size());
     {
         TAJS_PROFILE_SCOPE_CATEGORY("Renderer.TextureProducts", diagnostics::Category::Asset);
@@ -352,15 +374,24 @@ MaterialTextures::Publication MaterialTextures::prepare(std::span<SceneInstance 
                 auto const& key = request.key;
                 auto const  bytes = request.image->bytes();
                 if (platform::is_hdr_image(bytes))
-                    products[index] = assets::build_hdr_texture_product(platform::decode_hdr_image(bytes), key.mipmaps);
+                    products[index] = assets::build_hdr_texture_product(platform::decode_hdr_image(bytes), key.mipmaps, key.max_dimension);
                 else
-                    products[index] = assets::build_texture_product(
-                        assets::decoded_texture(bytes, 0U, cache),
-                        {.color_space = key.color_space, .compression = key.compression, .generate_mips = key.mipmaps}, cache);
+                    products[index] = assets::cached_texture_product(bytes,
+                                                                     {.color_space = key.color_space,
+                                                                      .compression = key.compression,
+                                                                      .generate_mips = key.mipmaps,
+                                                                      .max_dimension = key.max_dimension},
+                                                                     cache);
+                // Keep only the upload suffix when a cold scene would retain
+                // more decoded products than the CPU cache can accommodate.
                 auto& product = products[index];
-                if (pending[index].stream && product.mips.size() > 1 && product.mips[1].offset >= 4U * 1024U * 1024U) {
-                    omitted[index] = product.mips[1].offset;
-                    product.bytes = std::vector<std::uint8_t>(product.bytes.begin() + omitted[index], product.bytes.end());
+                if (pending[index].stream) {
+                    auto const offset = product.mips[coarse_material_mip(product)].offset;
+                    if (offset && retained.fetch_add(product.bytes.size()) + product.bytes.size() > (std::uint64_t{stream_cpu_mib} << 20)) {
+                        retained.fetch_sub(product.bytes.size());
+                        discarded[index] = offset;
+                        product.bytes = std::vector<std::uint8_t>(product.bytes.begin() + offset, product.bytes.end());
+                    }
                 }
             }
         });
@@ -378,10 +409,10 @@ MaterialTextures::Publication MaterialTextures::prepare(std::span<SceneInstance 
                 level.offset -= offset;
             }
             transfer.mips = levels;
-            transfer.bytes = transfer.bytes.subspan(offset - omitted[uploads.size()]);
+            transfer.bytes = transfer.bytes.subspan(offset - discarded[uploads.size()]);
         }
         publication.traffic.source_bytes += upload.request.image->bytes().size();
-        publication.traffic.product_bytes += product.bytes.size() + omitted[uploads.size()];
+        publication.traffic.product_bytes += product.bytes.size() + discarded[uploads.size()];
         publication.traffic.uploaded_bytes += transfer.bytes.size();
         uploads.push_back(transfer);
     }
@@ -395,7 +426,11 @@ MaterialTextures::Publication MaterialTextures::prepare(std::span<SceneInstance 
         if (stream) {
             auto shared = std::make_shared<MaterialMipStream>();
             shared->product = std::move(products[index]);
-            shared->omitted_bytes = omitted[index];
+            if (discarded[index]) {
+                std::vector<std::uint8_t>().swap(shared->product.bytes);
+                ++publication.traffic.cpu_evictions;
+            }
+
             shared->coarse = std::make_shared<RenderTexture const>(std::move(entry));
             shared->resident = shared->coarse;
             resources_.remember_stream(request.key, shared);
@@ -462,7 +497,13 @@ MaterialTextures::Publication MaterialTextures::prepare(std::span<SceneInstance 
 void MaterialTextures::write_descriptor(unsigned const index, RenderTexture const* entry) const {
     auto const slot = heap_.cpu(first_slot_ + index);
     if (entry) {
-        entry->texture.write_srv(device_.native(), slot);
+        // Restore glTF G (roughness) and B (metallic) for every shader and mip.
+        constexpr UINT gb = D3D12_ENCODE_SHADER_4_COMPONENT_MAPPING(
+            D3D12_SHADER_COMPONENT_MAPPING_FORCE_VALUE_0, D3D12_SHADER_COMPONENT_MAPPING_FROM_MEMORY_COMPONENT_0,
+            D3D12_SHADER_COMPONENT_MAPPING_FROM_MEMORY_COMPONENT_1, D3D12_SHADER_COMPONENT_MAPPING_FORCE_VALUE_1);
+        entry->texture.write_srv(
+            device_.native(), slot,
+            entry->key.compression == assets::TextureCompression::BC5MetallicRoughness ? gb : D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING);
         return;
     }
     constexpr D3D12_SHADER_RESOURCE_VIEW_DESC view{
@@ -499,6 +540,7 @@ void MaterialTextures::publish(Publication publication) {
     while (publication.entries.size() > 1U && !publication.entries.back()) {
         publication.entries.pop_back();
     }
+    mip_stats_.cpu_evictions += publication.traffic.cpu_evictions;
     mip_stats_.source_bytes += publication.traffic.source_bytes;
     mip_stats_.product_bytes += publication.traffic.product_bytes;
     mip_stats_.uploaded_bytes += publication.traffic.uploaded_bytes;
@@ -510,7 +552,7 @@ void MaterialTextures::publish(Publication publication) {
     mip_stats_.pinned = mip_stats_.requests = mip_stats_.shared = mip_stats_.pending = mip_stats_.deferred = 0;
     mip_stats_.requested_mip = mip_stats_.merged_mip = mip_stats_.resident_mip = 0;
     mip_stats_.resident_bytes = mip_stats_.pending_bytes = mip_stats_.pinned_bytes = mip_stats_.cpu_chain_bytes = 0;
-    mip_stats_.budget_blocked = 0;
+
     for (unsigned slot = 1U; slot < publication.entries.size(); ++slot) {
         auto const& entry = publication.entries[slot];
         if (!entry)

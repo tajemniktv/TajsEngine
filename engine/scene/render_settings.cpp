@@ -96,7 +96,7 @@ constexpr std::string_view enable_key(Group group, std::string_view key) {
         return "static_mesh_lod_enabled";
     if (key == "mesh_page_budget_kib")
         return "mesh_paging_enabled";
-    if (key == "material_mip_upload_kib")
+    if (key == "material_mip_upload_kib" || key == "material_gpu_budget_mib" || key == "material_cpu_budget_mib")
         return "mip_streaming_enabled";
     if (key == "ray_instance_rebuild_percent")
         return "ray_instance_rebuild_enabled";
@@ -204,6 +204,14 @@ std::array const schema{
     field<&Settings::mip_streaming_enabled>("mip_streaming_enabled", "Stream texture mips",
                                             "Stream base color, normal, metallic-roughness and occlusion maps in raster views.",
                                             Group::Geometry),
+    field<&Settings::material_gpu_budget_mib>(
+        "material_gpu_budget_mib", "GPU texture budget",
+        "Target material payload per streaming view, including pinned textures and pending promotions. Required coarse and pinned textures can exceed it.",
+        Group::Geometry, "MiB", core::SettingRange{1, 1048576}),
+    field<&Settings::material_cpu_budget_mib>(
+        "material_cpu_budget_mib", "CPU texture cache",
+        "Target retained material mip chains per streaming view. Source images and temporary decoding or active transfers are separate.",
+        Group::Geometry, "MiB", core::SettingRange{1, 1048576}),
     field<&Settings::material_mip_upload_kib>(
         "material_mip_upload_kib", "Material mip uploads",
         "Maximum finer mip payload per interactive view update. Ray views, captures and alpha coverage always use full textures.",

@@ -65,6 +65,7 @@ struct RenderTextureKey {
     assets::TextureColorSpace  color_space;
     assets::TextureCompression compression;
     bool                       mipmaps;
+    unsigned                   max_dimension = 0;
     bool operator==(RenderTextureKey const&) const = default;
 };
 

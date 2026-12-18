@@ -959,6 +959,7 @@ AssetEditResult apply_asset_edit(assets::AssetDatabase& database, AssetEdit cons
             return edit_sky_asset(database, edit);
         case SetTextureColorSpace:
         case SetTextureCompression:
+        case SetTextureLimit:
         case SetTextureMipmaps: {
             auto const* asset = record->get<assets::Texture2DAsset>();
             if (asset == nullptr) {
@@ -975,9 +976,19 @@ AssetEditResult apply_asset_edit(assets::AssetDatabase& database, AssetEdit cons
                 } else {
                     throw std::invalid_argument("Expected automatic, srgb, or linear.");
                 }
+            } else if (edit.operation == SetTextureLimit) {
+                static constexpr std::array limits{0U, 256U, 512U, 1024U, 2048U, 4096U, 8192U};
+                auto const                  found = std::ranges::find_if(limits, [&](auto n) { return std::to_string(n) == value; });
+                if (found == limits.end())
+                    throw std::invalid_argument("Unknown texture size limit.");
+                texture.max_dimension = *found;
             } else if (edit.operation == SetTextureCompression) {
+                texture.compression_override = value != "automatic";
+
                 using enum assets::TextureCompression;
-                if (value == "none") {
+                if (value == "automatic")
+                    assets::apply_texture_import_policy(texture, texture.group);
+                else if (value == "none") {
                     texture.compression = None;
                 } else if (value == "bc1") {
                     texture.compression = BC1;
@@ -995,8 +1006,8 @@ AssetEditResult apply_asset_edit(assets::AssetDatabase& database, AssetEdit cons
                         width % 4U != 0U || height % 4U != 0U) {
                         throw std::invalid_argument("Block compression needs width and height divisible by four.");
                     }
-                    if (texture.compression == BC5 && texture.color_space == assets::TextureColorSpace::SRgb) {
-                        throw std::invalid_argument("BC5 needs a linear or automatic color space.");
+                    if (assets::requires_linear_slot(texture.compression) && texture.color_space == assets::TextureColorSpace::SRgb) {
+                        throw std::invalid_argument("BC4 or BC5 needs a linear or automatic color space.");
                     }
                 }
             } else if (value == "true" || value == "false") {
@@ -1004,8 +1015,10 @@ AssetEditResult apply_asset_edit(assets::AssetDatabase& database, AssetEdit cons
             } else {
                 throw std::invalid_argument("Mip generation expects true or false.");
             }
-            if (texture.compression == assets::TextureCompression::BC5 && texture.color_space == assets::TextureColorSpace::SRgb) {
-                throw std::invalid_argument("BC5 needs a linear or automatic color space.");
+            if (edit.operation == SetTextureLimit || edit.operation == SetTextureColorSpace)
+                assets::apply_texture_import_policy(texture, texture.group);
+            if (assets::requires_linear_slot(texture.compression) && texture.color_space == assets::TextureColorSpace::SRgb) {
+                throw std::invalid_argument("BC4 or BC5 needs a linear or automatic color space.");
             }
             database.replace(edit.asset, std::move(texture));
             result.affects_world = true;

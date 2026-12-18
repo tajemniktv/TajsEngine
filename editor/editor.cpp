@@ -3630,6 +3630,8 @@ private:
                     return scene::AssetOperation::SetTextureColorSpace;
                 case SetTextureCompression:
                     return scene::AssetOperation::SetTextureCompression;
+                case SetTextureLimit:
+                    return scene::AssetOperation::SetTextureLimit;
                 case SetTextureMipmaps:
                     return scene::AssetOperation::SetTextureMipmaps;
                 case SetMeshCollision:

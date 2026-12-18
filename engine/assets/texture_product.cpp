@@ -93,26 +93,26 @@ void validate_texture_product_input(RgbaImage const& image, TextureProductSettin
     if (settings.color_space != TextureColorSpace::Linear && settings.color_space != TextureColorSpace::SRgb) {
         throw std::invalid_argument("Texture products require an effective linear or sRGB color space.");
     }
-    if (settings.compression < TextureCompression::None || settings.compression > TextureCompression::BC7) {
+    if (settings.compression < TextureCompression::None || settings.compression > TextureCompression::BC5MetallicRoughness) {
         throw std::invalid_argument("Unknown texture compression format.");
     }
     if (settings.compression != TextureCompression::None && (image.width % 4U != 0U || image.height % 4U != 0U)) {
         throw std::invalid_argument("Block compression requires texture width and height divisible by four.");
     }
-    if (settings.compression == TextureCompression::BC5 && settings.color_space == TextureColorSpace::SRgb) {
-        throw std::invalid_argument("BC5 requires linear two-channel data.");
+    if (requires_linear_slot(settings.compression) && settings.color_space == TextureColorSpace::SRgb) {
+        throw std::invalid_argument("BC4 and BC5 require linear data.");
     }
 }
 
-TextureProduct build_texture_product(RgbaImage const& image, TextureProductSettings settings, DerivedDataOptions const& cache) {
-    validate_texture_product_input(image, settings);
+namespace {
+std::size_t layout_texture(TextureProduct& output, platform::RgbaImage const& extent, TextureProductSettings settings) {
     TextureProduct result{.settings = settings, .mips = {}, .bytes = {}};
-    auto const     levels = settings.generate_mips ? static_cast<unsigned>(std::bit_width(std::max(image.width, image.height))) : 1U;
+    auto const     levels = settings.generate_mips ? static_cast<unsigned>(std::bit_width(std::max(extent.width, extent.height))) : 1U;
     result.mips.reserve(levels);
     bool const  compressed = settings.compression != TextureCompression::None;
     auto const  block_bytes = static_cast<unsigned>(block_compression::block_bytes(settings.compression));
-    auto        width = image.width;
-    auto        height = image.height;
+    auto        width = extent.width;
+    auto        height = extent.height;
     std::size_t end = 0U;
     for (unsigned level = 0U; level < levels; ++level) {
         auto const row_bytes = compressed ? ((width + 3U) / 4U) * block_bytes : width * rgba_components;
@@ -123,6 +123,55 @@ TextureProduct build_texture_product(RgbaImage const& image, TextureProductSetti
         height = std::max(1U, height / 2U);
     }
 
+    output = std::move(result);
+    return end;
+}
+}
+
+TextureProduct cached_texture_product(std::span<std::uint8_t const> encoded, TextureProductSettings settings,
+                                      DerivedDataOptions const& cache) {
+    auto const [width, height] = platform::texture_image_dimensions(encoded);
+    if (!width || !height || width > maximum_texture_extent || height > maximum_texture_extent)
+        throw std::invalid_argument("Invalid dimensions for a sampled texture.");
+    RgbaImage extent{width, height, {}};
+    while (settings.max_dimension && std::max(extent.width, extent.height) > settings.max_dimension) {
+        extent.width = std::max(1U, extent.width / 2);
+        extent.height = std::max(1U, extent.height / 2);
+    }
+    TextureProduct result;
+    auto const     size = layout_texture(result, extent, settings);
+    auto const     key = cache_settings(extent, settings);
+    auto const     generate = [&] {
+        auto disabled = cache;
+        disabled.enabled = false;
+        return build_texture_product(decoded_texture(encoded, 0, disabled), settings, disabled).bytes;
+    };
+    result.bytes = derived_bytes({.product = "encoded-texture-product",
+                                  .product_version = product_version,
+                                  .builder_version = builder_version,
+                                  .input = encoded,
+                                  .settings = key},
+                                 cache, generate);
+    if (result.bytes.size() != size)
+        result.bytes = generate();
+    if (result.bytes.size() != size)
+        throw std::runtime_error("Texture payload does not match image dimensions.");
+    return result;
+}
+
+TextureProduct build_texture_product(RgbaImage const& image, TextureProductSettings settings, DerivedDataOptions const& cache) {
+    validate_texture_product_input(image, settings);
+
+    if (settings.max_dimension && std::max(image.width, image.height) > settings.max_dimension) {
+        auto scaled = downsample(image, settings.color_space);
+        while (std::max(scaled.width, scaled.height) > settings.max_dimension)
+            scaled = downsample(scaled, settings.color_space);
+        return build_texture_product(scaled, settings, cache);
+    }
+    TextureProduct result;
+    auto const     end = layout_texture(result, image, settings);
+    auto const     levels = static_cast<unsigned>(result.mips.size());
+    bool const     compressed = settings.compression != TextureCompression::None;
     // Keep uncompressed mip zero in the decoded-image cache only.
     auto const build_offset = compressed ? 0U : image.pixels.size();
     if (build_offset == end) {
@@ -186,30 +235,33 @@ TextureProduct build_texture_product(RgbaImage const& image, TextureProductSetti
     }
     return result;
 }
-TextureProduct build_hdr_texture_product(core::LinearImage const& image, bool const generate_mips) {
+TextureProduct build_hdr_texture_product(core::LinearImage const& image, bool const generate_mips, unsigned max_dimension) {
     if (image.width == 0 || image.height == 0 || image.width > maximum_texture_extent || image.height > maximum_texture_extent ||
         image.pixels.size() != std::size_t(image.width) * image.height * rgba_components ||
         !std::ranges::all_of(image.pixels, [](float value) { return std::isfinite(value); })) {
         throw std::invalid_argument("A float texture needs valid dimensions and finite RGBA samples.");
     }
-    TextureProduct    result{.settings = {.color_space = TextureColorSpace::Linear, .generate_mips = generate_mips},
-                             .float_pixels = true,
-                             .mips = {},
-                             .bytes = {}};
+    TextureProduct result{
+        .settings = {.color_space = TextureColorSpace::Linear, .generate_mips = generate_mips, .max_dimension = max_dimension},
+        .float_pixels = true,
+        .mips = {},
+        .bytes = {}};
     core::LinearImage mip;
     auto const*       current = &image;
     for (;;) {
-        auto const offset = result.bytes.size();
-        auto const byte_count = current->pixels.size() * sizeof(float);
-        result.bytes.resize(offset + byte_count);
-        std::memcpy(result.bytes.data() + offset, current->pixels.data(), byte_count);
-        result.mips.push_back({.width = current->width,
-                               .height = current->height,
-                               .row_bytes = current->width * rgba_components * static_cast<unsigned>(sizeof(float)),
-                               .row_count = current->height,
-                               .offset = offset});
-        if (!generate_mips || (current->width == 1 && current->height == 1))
-            break;
+        if (!max_dimension || std::max(current->width, current->height) <= max_dimension) {
+            auto const offset = result.bytes.size();
+            auto const byte_count = current->pixels.size() * sizeof(float);
+            result.bytes.resize(offset + byte_count);
+            std::memcpy(result.bytes.data() + offset, current->pixels.data(), byte_count);
+            result.mips.push_back({.width = current->width,
+                                   .height = current->height,
+                                   .row_bytes = current->width * rgba_components * static_cast<unsigned>(sizeof(float)),
+                                   .row_count = current->height,
+                                   .offset = offset});
+            if (!generate_mips || (current->width == 1 && current->height == 1))
+                break;
+        }
         unsigned const    width = std::max(1U, current->width / 2U), height = std::max(1U, current->height / 2U);
         core::LinearImage next{width, height, std::vector<float>(std::size_t(width) * height * rgba_components)};
         double const      area = double(current->width) * current->height;

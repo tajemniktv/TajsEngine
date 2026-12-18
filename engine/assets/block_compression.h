@@ -11,6 +11,7 @@
 #include <cstring>
 #include <limits>
 #include <stdexcept>
+#include <vector>
 namespace tajs::assets::block_compression {
 using Pixel = std::array<int, 4>;
 using Block = std::array<Pixel, 16>;
@@ -127,6 +128,9 @@ inline DXGI_FORMAT format(TextureCompression compression) {
             return DXGI_FORMAT_BC1_UNORM;
         case BC3:
             return DXGI_FORMAT_BC3_UNORM;
+        case BC4:
+            return DXGI_FORMAT_BC4_UNORM;
+        case BC5MetallicRoughness:
         case BC5:
             return DXGI_FORMAT_BC5_UNORM;
         case BC7:
@@ -147,13 +151,28 @@ inline void encode(platform::RgbaImage const& image, TextureCompression compress
     unsigned const   rows = (image.height + 3) / 4;
     std::atomic_uint index{};
     core::parallel_invoke(std::min(rows, stripes), [&] {
-        unsigned const        i = index++;
-        auto const            begin = rows * i / std::min(rows, stripes);
-        auto const            end = rows * (i + 1) / std::min(rows, stripes);
-        size_t const          pitch = image.width * 4U;
-        auto const            height = std::min(image.height, 4 * end) - 4 * begin;
-        DirectX::Image        input{image.width, height,         DXGI_FORMAT_R8G8B8A8_UNORM,
-                                    pitch,       height * pitch, const_cast<uint8_t*>(image.pixels.data()) + 4 * begin * pitch};
+        unsigned const i = index++;
+        auto const     begin = rows * i / std::min(rows, stripes);
+        auto const     end = rows * (i + 1) / std::min(rows, stripes);
+        size_t const   pitch = image.width * 4U;
+        auto const     height = std::min(image.height, 4 * end) - 4 * begin;
+        DirectX::Image input{image.width, height,         DXGI_FORMAT_R8G8B8A8_UNORM,
+                             pitch,       height * pitch, const_cast<uint8_t*>(image.pixels.data()) + 4 * begin * pitch};
+        // Explicit component extraction avoids treating packed data as luminance.
+        // Metallic-roughness stores source G,B in the two BC5 planes.
+        std::vector<uint8_t> channels;
+        if (compression == TextureCompression::BC4 || compression == TextureCompression::BC5MetallicRoughness) {
+            bool const pair = compression == TextureCompression::BC5MetallicRoughness;
+            auto const count = pair ? 2U : 1U;
+            channels.resize(height * image.width * count);
+            for (size_t pixel = 0; pixel < channels.size() / count; ++pixel) {
+                channels[pixel * count] = input.pixels[4 * pixel + (pair ? 1 : 0)];
+                if (pair)
+                    channels[pixel * count + 1] = input.pixels[4 * pixel + 2];
+            }
+            input = {image.width,         height,          pair ? DXGI_FORMAT_R8G8_UNORM : DXGI_FORMAT_R8_UNORM,
+                     image.width * count, channels.size(), channels.data()};
+        }
         DirectX::ScratchImage output;
         if (FAILED(DirectX::Compress(input, format(compression), DirectX::TEX_COMPRESS_DEFAULT, .5F, output)) ||
             output.GetPixelsSize() != row_pitch * (end - begin))

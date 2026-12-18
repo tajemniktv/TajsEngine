@@ -209,7 +209,7 @@ private:
             auto const  id = material.textures[index].texture;
             auto const* record = saved_.find(id);
             if (record != nullptr && changed(record, draft_.find(id)) && record->kind() == assets::AssetKind::Texture2D &&
-                record->texture_compression() == assets::TextureCompression::BC5) {
+                assets::requires_linear_slot(record->texture_compression())) {
                 include(id);
             }
         }

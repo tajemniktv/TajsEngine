@@ -297,7 +297,10 @@ bool asset_edit_affects_graph_validation(assets::AssetRecord const& before, asse
             return false;
         }
         case assets::AssetKind::Texture2D:
-            return before.texture_compression() != after.texture_compression();
+            // Compression constrains material slots only. AssetDatabase and
+            // NativeAssetStore check those edges, including existing BC5
+            // referrers. No mesh or scene layout depends on the encoding.
+            return false;
         case assets::AssetKind::Scene:
         case assets::AssetKind::AnimationSet:
             return true;

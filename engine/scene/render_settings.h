@@ -137,6 +137,8 @@ struct RenderSettings {
     unsigned               mesh_page_budget_kib = 32768;
     bool                   mip_streaming_enabled = false;
     unsigned               material_mip_upload_kib = 4096;
+    unsigned               material_gpu_budget_mib = 2048;
+    unsigned               material_cpu_budget_mib = 512;
     bool                   gpu_particle_instances = false;
     LightingTransport      lighting_transport = LightingTransport::Composable;
     bool                   surface_emission = true;

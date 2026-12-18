@@ -51,7 +51,11 @@ constexpr bool valid_texture_sampling(TextureSampling const& sampling) {
 
 enum class TextureColorSpace { Automatic, SRgb, Linear };
 
-enum class TextureCompression { None, BC1, BC3, BC5, BC7 };
+enum class TextureCompression { None, BC1, BC3, BC5, BC7, BC4, BC5MetallicRoughness };
+[[nodiscard]] constexpr bool requires_linear_slot(TextureCompression format) {
+    using enum TextureCompression;
+    return format == BC5 || format == BC4 || format == BC5MetallicRoughness;
+}
 
 struct TextureTransform {
     std::array<float, 2U> offset{0, 0};
@@ -69,6 +73,7 @@ struct TextureBinding {
     TextureColorSpace                 color_space = TextureColorSpace::Automatic;
     TextureCompression                compression = TextureCompression::None;
     bool                              generate_mips = true;
+    unsigned                          max_dimension = 0;
     TextureTransform                  transform{};
     TextureSampling                   sampling{};
 

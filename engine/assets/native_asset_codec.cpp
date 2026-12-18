@@ -39,7 +39,9 @@ constexpr auto                             all_material_properties = ~MaterialMa
 constexpr std::array<std::string_view, 8U> asset_kinds{"static_mesh",         "material", "material_instance", "texture_2d",
                                                        "environment_texture", "scene",    "animation_set",     "terrain"};
 constexpr std::array<std::string_view, 3U> color_spaces{"automatic", "srgb", "linear"};
-constexpr std::array<std::string_view, 5U> compressions{"none", "bc1", "bc3", "bc5", "bc7"};
+constexpr std::array<std::string_view, 9U> texture_groups{
+    "unused", "color", "normal", "masks", "alpha_color", "occlusion", "metallic_roughness", "mixed", "preserve"};
+constexpr std::array<std::string_view, 7U> compressions{"none", "bc1", "bc3", "bc5", "bc7", "bc4", "bc5_metallic_roughness"};
 constexpr std::array<std::string_view, 3U> addresses{"repeat", "clamp", "mirror"};
 constexpr std::array<std::string_view, 2U> texture_filters{"linear", "nearest"};
 constexpr std::array<std::string_view, 3U> mip_filters{"linear", "nearest", "none"};
@@ -938,11 +940,17 @@ AssetPayload read_payload(Json const& payload, NativeAssetMetadata const& metada
                     throw std::runtime_error("Texture extent does not match native image data.");
                 }
             }
-            return Texture2DAsset{.image = std::make_shared<ImageAsset const>(ImageAsset{std::move(encoded)}),
-                                  .color_space = read_enum<TextureColorSpace>(payload.at("color_space"), color_spaces),
-                                  .compression = *metadata.texture_compression,
-                                  .generate_mips = payload.at("generate_mips").get<bool>(),
-                                  .extent = extent};
+            return Texture2DAsset{
+                .image = std::make_shared<ImageAsset const>(ImageAsset{std::move(encoded)}),
+                .color_space = read_enum<TextureColorSpace>(payload.at("color_space"), color_spaces),
+                .compression = *metadata.texture_compression,
+                .generate_mips = payload.at("generate_mips").get<bool>(),
+                .max_dimension =
+                    payload.contains("max_dimension") ? static_cast<unsigned>(read_unsigned(payload.at("max_dimension"), 16384U)) : 0U,
+                .extent = extent,
+                .group = payload.contains("texture_group") ? read_enum<TextureGroup>(payload.at("texture_group"), texture_groups)
+                                                           : TextureGroup::Unused,
+                .compression_override = payload.value("compression_override", *metadata.texture_compression != TextureCompression::None)};
         }
         case AssetKind::EnvironmentTexture: {
             if (auto const recipe = payload.find("sky"); recipe != payload.end()) {
@@ -1019,6 +1027,9 @@ Json write_payload(AssetPayload const& payload, project::ObjectAccess const& pro
                         {"compression", compressions.at(static_cast<std::size_t>(asset.compression))},
                         {"extent", Json::array({extent.width, extent.height})},
                         {"generate_mips", asset.generate_mips},
+                        {"max_dimension", asset.max_dimension},
+                        {"texture_group", texture_groups.at(static_cast<size_t>(asset.group))},
+                        {"compression_override", asset.compression_override},
                         {"image", publish_bulk(project_root, asset.image->bytes())}};
             } else if constexpr (std::is_same_v<T, EnvironmentTextureAsset>) {
                 return write_environment(asset, project_root);

@@ -171,6 +171,8 @@ Options parse_options(int argc, wchar_t** argv) {
                 throw std::runtime_error("Expected a relative directory after the project layout option.");
             }
             options.content_roots.emplace_back(argv[index]);
+        } else if (flag == L"--reimport-textures") {
+            options.reimport_textures = true;
         } else if (flag == L"--reimport-asset" || flag == L"--relink-source") {
             bool const relink = flag == L"--relink-source";
             if (argc - index <= (relink ? 2 : 1) || options.import_target) {
@@ -452,6 +454,7 @@ void write_usage() {
     std::cout
         << "TajsEngine --project FILE.tproject --import-asset FILE [--import-destination PROJECT_RELATIVE_FOLDER] [--managed-source] [--allow-missing-textures]\n";
     std::cout
+        << "TajsEngine --project FILE.tproject --reimport-textures  (apply automatic policy to embedded imported images)\n"
         << "TajsEngine --project FILE.tproject --reimport-asset ASSET_ID [--replace-imported-hierarchy] [--allow-index-matches] [--allow-missing-textures]\n";
     std::cout
         << "TajsEngine --project FILE.tproject --relink-source ASSET_ID FILE [--managed-source] [--replace-imported-hierarchy] [--allow-index-matches] [--allow-missing-textures]\n";

@@ -45,6 +45,7 @@ enum class AssetAction {
     SetMeshSlotMaterial,
     SetTextureColorSpace,
     SetTextureCompression,
+    SetTextureLimit,
     SetTextureMipmaps,
     SetEnvironment,
     AddComponent,

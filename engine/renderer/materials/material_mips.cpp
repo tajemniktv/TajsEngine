@@ -88,39 +88,88 @@ unsigned merge_demand(MaterialMipStream& stream) {
     return merged;
 }
 
+constexpr std::uint64_t excess(std::uint64_t usage, std::uint64_t limit) { return usage - std::min(usage, limit); }
+
+// Retain immutable level metadata for demand estimates. Only staging bytes are evictable.
+// Leave room for another promotion before trimming again. Active transfers are exempt.
+void trim_cpu(MaterialTextures::Publication const& publication, MaterialMipStats& stats) {
+    stats.cpu_chain_bytes = 0;
+    for (auto const& [slot, view] : publication.streams)
+        stats.cpu_chain_bytes += view.stream->product.bytes.size();
+    if (stats.cpu_chain_bytes > stats.cpu_budget_bytes) {
+        std::vector<MaterialMipStream*> idle;
+        for (auto const& [slot, view] : publication.streams) {
+            auto& stream = *view.stream;
+            if (!stream.partial.resource && !stream.product.bytes.empty())
+                idle.push_back(&stream);
+        }
+        std::stable_sort(idle.begin(), idle.end(), [](auto a, auto b) {
+            if (a->last_upload != b->last_upload)
+                return a->last_upload < b->last_upload;
+            return a->product.bytes.size() > b->product.bytes.size();
+        });
+        auto const target = stats.cpu_budget_bytes - stats.cpu_budget_bytes / 10;
+        for (auto* stream : idle) {
+            if (stats.cpu_chain_bytes <= target)
+                break;
+            auto& bytes = stream->product.bytes;
+            stats.cpu_chain_bytes -= bytes.size();
+            std::vector<std::uint8_t>().swap(bytes);
+            ++stats.cpu_evictions;
+        }
+    }
+    stats.cpu_over_budget_bytes = excess(stats.cpu_chain_bytes, stats.cpu_budget_bytes);
+}
+
+// Limit background reads to one product at a time per publication. A changed
+// camera can abandon a request without waiting for its worker.
+bool source_ready(MaterialMipStream& stream, bool busy, MaterialMipStats& stats) {
+    if (!stream.product.bytes.empty()) {
+        stream.last_upload = std::chrono::steady_clock::now();
+        return true;
+    }
+    if (!stream.reload.valid()) {
+        if (!busy) {
+            std::packaged_task<assets::TextureProduct()> task([source = stream.coarse->source, settings = stream.product.settings] {
+                return assets::cached_texture_product(source->bytes(), settings);
+            });
+            auto                                         future = task.get_future();
+            if (core::try_schedule(core::Priority::Background, [work = std::move(task)]() mutable noexcept { work(); }))
+                stream.reload = std::move(future);
+        }
+        return false;
+    }
+    if (stream.reload.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
+        return false;
+    auto        loaded = stream.reload.get();
+    auto const& levels = stream.product.mips;
+    if (!std::equal(levels.begin(), levels.end(), loaded.mips.begin(), loaded.mips.end(), [](auto a, auto b) {
+            return a.width == b.width && a.height == b.height && a.offset == b.offset && a.row_bytes == b.row_bytes &&
+                   a.row_count == b.row_count;
+        }))
+        throw std::runtime_error("Reloaded texture does not match the published mip chain.");
+    stream.product.bytes = std::move(loaded.bytes);
+    stream.last_upload = std::chrono::steady_clock::now();
+    ++stats.cpu_reloads;
+    return true;
+}
+
 // One bounded promotion per view update. Published mip levels stay
 // immutable. No shader can observe an uninitialized finer level.
-bool promote(graphics::Device& device, MaterialMipStream& stream, unsigned merged, std::uint64_t budget, MaterialMipStats& stats) {
+bool promote(graphics::Device& device, MaterialMipStream& stream, unsigned merged, std::uint64_t budget, std::uint64_t remaining,
+             MaterialMipStats& stats) {
     auto const& product = stream.product;
     auto const  first = stream.mip(*stream.resident);
     auto const  end = product.mips[first].offset;
-    unsigned    target = first;
-    while (target > merged && end - product.mips[target - 1U].offset <= budget)
-        --target;
-    if (target == first)
+    if (first <= merged)
         return false;
-    // Keep the decoded top level separate from the retained suffix. Never
-    // block the render thread on a cache read, decode or a saturated queue.
-    platform::RgbaImage decoded;
-    if (stream.omitted_bytes && target == 0) {
-        if (first > 1) {
-            target = 1;
-        } else {
-            if (!stream.decoding.valid()) {
-                std::packaged_task<platform::RgbaImage()> task(
-                    [source = stream.coarse->source] { return assets::decoded_texture(source->bytes()); });
-                auto future = task.get_future();
-                if (core::try_schedule(core::Priority::Background, [work = std::move(task)]() mutable noexcept { work(); }))
-                    stream.decoding = std::move(future);
-                return false;
-            }
-            if (stream.decoding.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
-                return false;
-            decoded = stream.decoding.get();
-            if (decoded.pixels.size() != stream.omitted_bytes || decoded.width != product.mips.front().width ||
-                decoded.height != product.mips.front().height)
-                throw std::runtime_error("Decoded material mip does not match the published texture.");
-        }
+    unsigned target = first - 1;
+    // A partial destination has a fixed subresource layout. Otherwise
+    // batch adjacent levels into one copy submission when both limits fit.
+    if (!stream.partial_bytes) {
+        auto const room = std::min(budget, remaining - std::min(remaining, stream.resident->payload_bytes));
+        while (target > merged && end - product.mips[target - 1].offset <= room)
+            --target;
     }
     auto const                    offset = product.mips[target].offset;
     std::vector<core::TextureMip> levels(product.mips.begin() + target, product.mips.begin() + first);
@@ -131,20 +180,26 @@ bool promote(graphics::Device& device, MaterialMipStream& stream, unsigned merge
     prefix.virtual_height = product.mips.front().height;
     prefix.virtual_levels = static_cast<unsigned>(product.mips.size());
     prefix.mips = levels;
-    if (!decoded.pixels.empty())
-        prefix.bytes = decoded.pixels;
-    else
-        prefix.bytes = prefix.bytes.subspan(offset - stream.omitted_bytes, end - offset);
-    auto texture = graphics::promote_sampled_texture(device, prefix, stream.resident->texture);
-    if (!texture.resource)
+    prefix.bytes = prefix.bytes.subspan(offset, end - offset);
+    auto const previous = stream.partial_bytes;
+    if (!previous && prefix.bytes.size() <= budget) {
+        stream.partial = graphics::promote_sampled_texture(device, prefix, stream.resident->texture);
+        if (!stream.partial.resource)
+            return false;
+        stream.partial_bytes = prefix.bytes.size();
+    } else if (!graphics::upload_mip_strip(device, prefix, stream.resident->texture, stream.partial, stream.partial_bytes, budget))
         return false;
+    stats.uploaded_bytes += stream.partial_bytes - previous;
+    if (stream.partial_bytes != prefix.bytes.size())
+        return false;
+    auto texture = std::exchange(stream.partial, graphics::SampledTexture{});
+    stream.partial_bytes = 0;
     stream.submission = device.last_submission();
-    stream.pending =
-        std::make_shared<RenderTexture const>(RenderTexture{.source = stream.coarse->source,
-                                                            .key = stream.coarse->key,
-                                                            .texture = std::move(texture),
-                                                            .payload_bytes = product.bytes.size() + stream.omitted_bytes - offset});
-    stats.uploaded_bytes += prefix.bytes.size();
+    stream.pending = std::make_shared<RenderTexture const>(RenderTexture{.source = stream.coarse->source,
+                                                                         .key = stream.coarse->key,
+                                                                         .texture = std::move(texture),
+                                                                         .payload_bytes = product.bytes.size() - offset});
+
     if (stream.pending->texture.resource.Get() != stream.resident->texture.resource.Get())
         stats.copied_bytes += stream.resident->payload_bytes;
     else
@@ -157,6 +212,11 @@ unsigned coarse_material_mip(assets::TextureProduct const& product) {
     unsigned level = 0;
     while (level + 1U < product.mips.size() && std::max(product.mips[level].width, product.mips[level].height) > coarse_material_extent)
         ++level;
+    // Every replacement suffix must start at a valid BC resource extent.
+    if (product.settings.compression != assets::TextureCompression::None)
+        for (unsigned i = 1; i <= level; ++i)
+            if (product.mips[i].width % 4 || product.mips[i].height % 4)
+                return i - 1;
     return level;
 }
 
@@ -168,12 +228,12 @@ std::shared_ptr<unsigned> MaterialMipStream::attach() {
 }
 
 bool MaterialTextures::update_mips(std::span<SceneInstance const> instances, scene::Camera const& camera, unsigned width, unsigned height,
-                                   unsigned budget_kib) {
+                                   unsigned budget_kib, unsigned gpu_mib, unsigned cpu_mib) {
     bool changed = false;
     if (current_.streaming != (budget_kib > 0U)) {
         // Changing policy cannot change shader indices. Pin full products
         // synchronously before an independent, ray or diagnostic view.
-        auto next = prepare(instances, budget_kib > 0U);
+        auto next = prepare(instances, budget_kib ? cpu_mib : 0U);
         if (current_.binding_buffer != next.binding_buffer && !current_.entries.empty())
             throw std::logic_error("Changing material residency altered a binding index.");
         std::vector<ID3D12Resource*> retired;
@@ -182,6 +242,17 @@ bool MaterialTextures::update_mips(std::span<SceneInstance const> instances, sce
         publish(std::move(next));
         changed = true;
     }
+    auto& stats = mip_stats_;
+    stats.gpu_budget_bytes = budget_kib ? std::uint64_t{gpu_mib} << 20 : 0;
+    stats.cpu_budget_bytes = budget_kib ? std::uint64_t{cpu_mib} << 20 : 0;
+    auto const blocked = stats.gpu_budget_blocked != 0;
+    stats.gpu_budget_blocked = 0;
+    stats.requested_bytes = stats.pinned_bytes;
+    stats.gpu_over_budget_bytes = budget_kib ? excess(stats.resident_bytes, stats.gpu_budget_bytes) : 0;
+    stats.cpu_over_budget_bytes = 0;
+    auto const low = stats.gpu_budget_bytes - stats.gpu_budget_bytes / 10;
+    gpu_trimming_ =
+        stats.gpu_over_budget_bytes || (gpu_trimming_ && stats.resident_bytes > low && stats.resident_bytes > stats.pinned_bytes);
     if (current_.streams.empty())
         return changed;
 
@@ -189,9 +260,8 @@ bool MaterialTextures::update_mips(std::span<SceneInstance const> instances, sce
         auto const shared = stream.pending->texture.resource.Get() == stream.resident->texture.resource.Get();
         return stream.pending->payload_bytes - (shared ? stream.resident->payload_bytes : 0U);
     };
-    auto& stats = mip_stats_;
     stats.requests = stats.shared = stats.pending = stats.deferred = 0;
-    stats.mapped_tiles = stats.budget_blocked = 0;
+    stats.mapped_tiles = 0;
     stats.pending_bytes = 0;
     stats.requested_mip = stats.merged_mip = stats.resident_mip = std::numeric_limits<unsigned>::max();
     auto const projection = camera.view() * camera.projection(static_cast<float>(width) / static_cast<float>(height));
@@ -221,13 +291,17 @@ bool MaterialTextures::update_mips(std::span<SceneInstance const> instances, sce
     // Prefer a small projected footprint across all sharing views. Retire
     // at most one promoted chain per update while the device is short.
     MaterialMipStream* release = nullptr;
-    if (pressure == MipPressure::Release) {
+    if (pressure == MipPressure::Release || gpu_trimming_ || blocked) {
         unsigned smallest = UINT_MAX;
         for (auto const& [slot, view] : streams) {
             auto& stream = *view.stream;
-            if (stream.pending || stream.resident == stream.coarse)
+            if (stream.pending || stream.partial_bytes || stream.resident == stream.coarse)
                 continue;
-            auto const  mip = merge_demand(stream);
+            auto const mip = merge_demand(stream);
+            // Reclaim surplus detail under competition, without evicting a
+            // still-requested level simply to retry an oversized promotion.
+            if (pressure != MipPressure::Release && !gpu_trimming_ && mip <= stream.mip(*stream.resident))
+                continue;
             auto const& level = stream.product.mips[mip];
             auto const  edge = std::max(level.width, level.height);
             if (edge < smallest) {
@@ -236,18 +310,32 @@ bool MaterialTextures::update_mips(std::span<SceneInstance const> instances, sce
             }
         }
     }
-    MaterialMipStream* decoding = nullptr;
-    unsigned           desired = 0;
+
+    if (release)
+        ++stats.gpu_evictions;
+    else if (gpu_trimming_ && !stats.gpu_over_budget_bytes)
+        gpu_trimming_ = false;
+    bool     busy = false;
+    unsigned desired = 0;
     for (auto it = streams.begin(); it != streams.end(); ++it) {
         auto const& [slot, view] = *it;
         auto&      stream = *view.stream;
         auto const merged = merge_demand(stream);
-        if (stream.decoding.valid()) {
-            if (merged != 0 || stats.memory_pressure || stream.omitted_bytes > std::uint64_t{budget_kib} * 1024U)
-                stream.decoding = {};
-            else
-                decoding = &stream;
+        if (stream.reload.valid()) {
+            if (merged >= stream.mip(*stream.resident) || stats.memory_pressure || gpu_trimming_)
+                stream.reload = {};
+            else if (*view.demand == merged)
+                busy = true;
         }
+        if (stream.partial_bytes && (merged >= stream.mip(*stream.resident) || stats.memory_pressure || gpu_trimming_)) {
+            if (stream.partial.resource == stream.resident->texture.resource)
+                stream.resident = stream.coarse;
+            stream.partial = {};
+            stream.partial_bytes = 0;
+            ++stats.stale;
+        }
+        auto const& levels = stream.product.mips;
+        stats.requested_bytes += stream.coarse->payload_bytes + levels[stream.mip(*stream.coarse)].offset - levels[*view.demand].offset;
         stats.shared += stream.demands.size() > 1U;
         stats.requested_mip = std::min(stats.requested_mip, *view.demand);
         stats.merged_mip = std::min(stats.merged_mip, merged);
@@ -286,32 +374,68 @@ bool MaterialTextures::update_mips(std::span<SceneInstance const> instances, sce
         if (stream.pending) {
             ++stats.pending;
             stats.pending_bytes += pending_bytes(stream);
-        } else if (merged < resident && *view.demand == merged) {
-            // Round robin among eligible textures. A low-budget or hidden
-            // view cannot consume transfer budget for a different view.
-            ++stats.deferred;
-            auto const& levels = stream.product.mips;
-            if (levels[resident].offset - levels[resident - 1U].offset > std::uint64_t{budget_kib} * 1024U) {
-                ++stats.budget_blocked;
-                continue;
-            }
-            if (candidate == streams.end() || (candidate->first < next_slot_ && slot >= next_slot_)) {
-                candidate = it;
-                desired = merged;
-            }
+        } else if (stream.partial_bytes) {
+            ++stats.pending;
+            stats.pending_bytes += stream.product.mips[resident].offset - stream.product.mips[resident - 1].offset;
+            if (stream.partial.resource != stream.resident->texture.resource)
+                stats.pending_bytes += stream.resident->payload_bytes;
         }
     }
-    if (!stats.memory_pressure && candidate != streams.end()) {
+    // Reserve the entire next suffix before starting a strip. This also covers
+    // replacements which cannot grow in place. Finish one transfer before
+    // opening another so oversize images cannot pin many CPU chains at once.
+    auto const used = stats.resident_bytes + stats.pending_bytes;
+    auto const remaining = stats.gpu_budget_bytes - std::min(stats.gpu_budget_bytes, used);
+    bool       active = false;
+    for (auto it = streams.begin(); it != streams.end(); ++it) {
+        auto const& [slot, view] = *it;
+        auto&      stream = *view.stream;
+        auto const merged = merge_demand(stream);
+        auto const resident = stream.mip(*stream.resident);
+        if (stream.pending || merged >= resident || *view.demand != merged)
+            continue;
+        ++stats.deferred;
+        auto const& levels = stream.product.mips;
+        auto const  cost = levels[resident].offset - levels[resident - 1].offset + stream.resident->payload_bytes;
+        if (!stream.partial_bytes && cost > remaining) {
+            ++stats.gpu_budget_blocked;
+            stream.reload = {};
+            continue;
+        }
+        if (stream.reload.valid() && stream.reload.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
+            continue;
+        if (busy && !stream.reload.valid() && stream.product.bytes.empty())
+            continue;
+        if (!active && (stream.partial_bytes || stream.reload.valid() || candidate == streams.end() ||
+                        (candidate->first < next_slot_ && slot >= next_slot_))) {
+            candidate = it;
+            desired = merged;
+            active = stream.partial_bytes || stream.reload.valid();
+        }
+    }
+    if (!stats.memory_pressure && !gpu_trimming_ && candidate != streams.end()) {
         auto& stream = *candidate->second.stream;
         next_slot_ = candidate->first + 1U;
-        if (decoding && decoding != &stream && stream.omitted_bytes && !desired && stream.mip(*stream.resident) == 1)
-            return changed;
-        if (promote(device_, stream, desired, static_cast<std::uint64_t>(budget_kib) * 1024U, stats)) {
-            ++stats.pending;
-            --stats.deferred;
-            stats.pending_bytes += pending_bytes(stream);
+        if (source_ready(stream, busy, stats)) {
+            auto const was_partial = stream.partial_bytes != 0;
+            auto const completed = promote(device_, stream, desired, static_cast<std::uint64_t>(budget_kib) * 1024U, remaining, stats);
+            if (!was_partial && (completed || stream.partial_bytes)) {
+                ++stats.pending;
+                if (completed)
+                    stats.pending_bytes += pending_bytes(stream);
+                else {
+                    auto const first = stream.mip(*stream.resident);
+                    stats.pending_bytes += stream.product.mips[first].offset - stream.product.mips[first - 1].offset;
+                    if (stream.partial.resource != stream.resident->texture.resource)
+                        stats.pending_bytes += stream.resident->payload_bytes;
+                }
+            }
+            if (completed)
+                --stats.deferred;
         }
     }
+    stats.gpu_over_budget_bytes = excess(stats.resident_bytes + stats.pending_bytes, stats.gpu_budget_bytes);
+    trim_cpu(current_, stats);
     return changed;
 }
 } // namespace tajs::renderer

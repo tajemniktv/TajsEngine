@@ -1854,12 +1854,23 @@ void Workspace::State::build_asset_inspector(Item& root, Box b, DocumentTab cons
         texture_setting("asset_inspector.color_space", L"Color space", std::array{L"Automatic", L"sRGB", L"Linear"},
                         std::array{L"automatic", L"srgb", L"linear"}, static_cast<unsigned>(image->color_space),
                         AssetAction::SetTextureColorSpace);
-        constexpr std::array compressions{L"None (RGBA8)", L"BC1", L"BC3", L"BC5", L"BC7"};
+        constexpr std::array groups{
+            L"Unassigned",     L"Color",   L"Normal", L"Masks", L"Color with alpha", L"Occlusion", L"Metallic and roughness",
+            L"Mixed channels", L"Preserve"};
+        readout("asset_inspector.texture_group", L"Import group", groups.at(static_cast<unsigned>(image->group)));
+        constexpr std::array limits{0U, 256U, 512U, 1024U, 2048U, 4096U, 8192U};
+        auto const           index = std::ranges::find(limits, image->max_dimension);
+        texture_setting("asset_inspector.max_dimension", L"Max dimension",
+                        std::array{L"Source", L"256", L"512", L"1024", L"2048", L"4096", L"8192"},
+                        std::array{L"0", L"256", L"512", L"1024", L"2048", L"4096", L"8192"},
+                        index == limits.end() ? 0U : static_cast<unsigned>(index - limits.begin()), AssetAction::SetTextureLimit);
+        constexpr std::array compressions{L"None (RGBA8)", L"BC1", L"BC3", L"BC5", L"BC7", L"BC4", L"BC5 (metallic and roughness)"};
         auto const           supports_blocks =
             cache.image_width > 0U && cache.image_height > 0U && cache.image_width % 4U == 0U && cache.image_height % 4U == 0U;
         label(list, "asset_inspector.compression.label", {.x = 4.0F, .y = y, .width = w * .40f - 8.0F, .height = 25.0F}, L"Compression");
         style_button(button(list, "asset_inspector.compression", {.x = w * .40F, .y = y, .width = w * .60F, .height = 25.0F},
-                            compressions.at(static_cast<unsigned>(image->compression)),
+                            std::wstring(image->compression_override ? L"" : L"Auto · ") +
+                                compressions.at(static_cast<unsigned>(image->compression)),
                             [this, id, supports_blocks, color_space = image->color_space] {
                                 auto const set_compression = [this, id](std::wstring value) {
                                     send_asset({.action = AssetAction::SetTextureCompression, .asset = id, .value = std::move(value)});
@@ -1871,6 +1882,9 @@ void Workspace::State::build_asset_inspector(Item& root, Box b, DocumentTab cons
                                 bool const linear = color_space == assets::TextureColorSpace::Linear;
                                 open_menu("menu.asset.texture_compression", anchor->bounds,
                                           {
+                                              {.id = "asset.compression.automatic",
+                                               .label = L"Automatic by import group",
+                                               .choose = [set_compression] { set_compression(L"automatic"); }},
                                               {.id = "asset.compression.none",
                                                .label = L"None (RGBA8)",
                                                .choose = [set_compression] { set_compression(L"none"); }},

@@ -158,14 +158,15 @@ void write_residency(std::ostream& out, FrameReport const& report) {
     auto const& mips = report.material_mips;
     out << std::format(
         "         \"material_mips\": {{\"requested_kib\": {}, \"effective_kib\": {}, \"streamed\": {}, "
-        "\"pinned\": {}, \"pinned_bytes\": {}, \"cpu_chain_bytes\": {}, \"budget_blocked\": {}, \"requests\": {}, \"shared\": {}, \"pending\": {}, \"deferred\": {}, \"stale\": {}, "
+        "\"pinned\": {}, \"pinned_bytes\": {}, \"cpu_chain_bytes\": {}, \"requested_bytes\": {}, \"gpu_budget_bytes\": {}, \"cpu_budget_bytes\": {}, \"gpu_over_budget_bytes\": {}, \"cpu_over_budget_bytes\": {}, \"gpu_evictions\": {}, \"cpu_evictions\": {}, \"cpu_reloads\": {}, \"gpu_budget_blocked\": {}, \"requests\": {}, \"shared\": {}, \"pending\": {}, \"deferred\": {}, \"stale\": {}, "
         "\"requested_mip\": {}, \"merged_mip\": {}, \"resident_mip\": {}, \"source_bytes\": {}, \"product_bytes\": {}, "
         "\"uploaded_bytes\": {}, \"copied_bytes\": {}, \"mapped_tiles\": {}, \"memory_pressure\": {}, \"pressure_reduced\": {}, \"reused_bytes\": {}, \"resident_bytes\": {}, \"pending_bytes\": {}}},\n",
         report.plan.requested.material_mip_upload_kib, report.plan.effective.material_mip_upload_kib, mips.streamed, mips.pinned,
-        mips.pinned_bytes, mips.cpu_chain_bytes, mips.budget_blocked, mips.requests, mips.shared, mips.pending, mips.deferred, mips.stale,
-        mips.requested_mip, mips.merged_mip, mips.resident_mip, mips.source_bytes, mips.product_bytes, mips.uploaded_bytes,
-        mips.copied_bytes, mips.mapped_tiles, mips.memory_pressure, mips.pressure_reduced, mips.reused_bytes, mips.resident_bytes,
-        mips.pending_bytes);
+        mips.pinned_bytes, mips.cpu_chain_bytes, mips.requested_bytes, mips.gpu_budget_bytes, mips.cpu_budget_bytes,
+        mips.gpu_over_budget_bytes, mips.cpu_over_budget_bytes, mips.gpu_evictions, mips.cpu_evictions, mips.cpu_reloads,
+        mips.gpu_budget_blocked, mips.requests, mips.shared, mips.pending, mips.deferred, mips.stale, mips.requested_mip, mips.merged_mip,
+        mips.resident_mip, mips.source_bytes, mips.product_bytes, mips.uploaded_bytes, mips.copied_bytes, mips.mapped_tiles,
+        mips.memory_pressure, mips.pressure_reduced, mips.reused_bytes, mips.resident_bytes, mips.pending_bytes);
     auto write_atlas = [&](std::string_view key, RayAtlasUpdateStats const& atlas) {
         out << std::format("         \"{}\": {{\"action\": {}, \"reason\": {}, \"upload_bytes\": {}, \"gpu_copy_bytes\": {}, "
                            "\"capacity_bytes\": {}, \"overlap_bytes\": {}, \"retained_bytes\": {}, \"jobs\": {}}},\n",

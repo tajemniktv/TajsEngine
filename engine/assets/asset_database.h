@@ -142,13 +142,20 @@ struct TextureExtent {
     bool operator==(TextureExtent const&) const = default;
 };
 
+enum class TextureGroup { Unused, Color, Normal, Masks, AlphaColor, Occlusion, MetallicRoughness, Mixed, Preserve };
 struct Texture2DAsset {
     std::shared_ptr<ImageAsset const> image;
     TextureColorSpace                 color_space = TextureColorSpace::Automatic;
     TextureCompression                compression = TextureCompression::None;
     bool                              generate_mips = true;
+    unsigned                          max_dimension = 0;
     TextureExtent                     extent{};
+    TextureGroup                      group = TextureGroup::Unused;
+    bool                              compression_override = false;
 };
+
+void include_texture_usage(TextureGroup& group, SurfaceMaterial const& material, std::size_t slot);
+void apply_texture_import_policy(Texture2DAsset& texture, TextureGroup group);
 
 struct EnvironmentTextureAsset {
     std::vector<std::uint8_t> encoded;

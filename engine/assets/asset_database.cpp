@@ -9,6 +9,7 @@
 
 #include <meshoptimizer.h>
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <concepts>
 #include <istream>
@@ -283,11 +284,24 @@ void check_payload(AssetPayload const& payload) {
                 check_material(asset.overrides, asset.overridden);
             } else if constexpr (std::is_same_v<T, Texture2DAsset>) {
                 if (!asset.image || asset.image->bytes().empty() || asset.color_space > TextureColorSpace::Linear ||
-                    asset.compression > TextureCompression::BC7 || (asset.extent.width == 0U) != (asset.extent.height == 0U) ||
-                    asset.extent.width > 16'384U || asset.extent.height > 16'384U) {
+                    asset.group > TextureGroup::Preserve || asset.max_dimension > 16384U ||
+                    (asset.max_dimension &&
+                     (asset.max_dimension < 256 || asset.max_dimension > 8192 || !std::has_single_bit(asset.max_dimension))) ||
+                    asset.compression > TextureCompression::BC5MetallicRoughness ||
+                    (asset.extent.width == 0U) != (asset.extent.height == 0U) || asset.extent.width > 16'384U ||
+                    asset.extent.height > 16'384U) {
                     throw std::invalid_argument("A texture needs an image and valid import options.");
                 }
-                if (asset.compression == TextureCompression::BC5 && asset.color_space == TextureColorSpace::SRgb) {
+                if (asset.max_dimension && asset.compression != TextureCompression::None) {
+                    auto [w, h] = platform::texture_image_dimensions(asset.image->bytes());
+                    while (std::max(w, h) > asset.max_dimension) {
+                        w = std::max(1U, w / 2);
+                        h = std::max(1U, h / 2);
+                    }
+                    if (w % 4 || h % 4)
+                        throw std::invalid_argument("Choose an uncompressed texture or a block-aligned size limit.");
+                }
+                if (requires_linear_slot(asset.compression) && asset.color_space == TextureColorSpace::SRgb) {
                     throw std::invalid_argument("BC5 requires linear or automatic color space.");
                 }
             } else if constexpr (std::is_same_v<T, EnvironmentTextureAsset>) {
@@ -315,9 +329,14 @@ void check_payload(AssetPayload const& payload) {
         payload);
 }
 
-bool normal_texture_slot(std::size_t const index) {
+bool valid_texture_slot(TextureCompression compression, std::size_t const index) {
     auto const property = static_cast<MaterialProperty>(first_texture + index);
-    return property == MaterialProperty::NormalTexture || property == MaterialProperty::CoatNormalTexture;
+    if (compression == TextureCompression::BC4)
+        return property == MaterialProperty::OcclusionTexture;
+    if (compression == TextureCompression::BC5MetallicRoughness)
+        return property == MaterialProperty::MetallicRoughnessTexture;
+    return compression != TextureCompression::BC5 || property == MaterialProperty::NormalTexture ||
+           property == MaterialProperty::CoatNormalTexture;
 }
 
 void check_dependency_ids(AssetDatabase const& db, AssetRecord const& record) {
@@ -421,8 +440,8 @@ void check_dependencies(AssetDatabase const& db, AssetRecord const& record) {
             if (texture->kind() != AssetKind::Texture2D) {
                 throw std::invalid_argument("A material binding must reference a 2D texture.");
             }
-            if (texture->texture_compression() == TextureCompression::BC5 && !normal_texture_slot(i)) {
-                throw std::invalid_argument("BC5 assets can only be assigned to normal-map bindings.");
+            if (!valid_texture_slot(texture->texture_compression(), i)) {
+                throw std::invalid_argument("BC4/BC5 texture channel layout is incompatible with this material binding.");
             }
         }
     };
@@ -444,11 +463,12 @@ void check_dependencies(AssetDatabase const& db, AssetRecord const& record) {
         }
         validate_material_parameters(effective);
     }
-    if (auto const* texture = record.get<Texture2DAsset>(); texture != nullptr && texture->compression == TextureCompression::BC5) {
+    if (auto const* texture = record.get<Texture2DAsset>(); texture != nullptr && requires_linear_slot(texture->compression)) {
         auto const check_usage = [&](MaterialAsset const& material, MaterialMask const& active) {
             for (std::size_t i = 0U; i < material.textures.size(); ++i) {
-                if (active.test(first_texture + i) && material.textures[i].texture == record.id && !normal_texture_slot(i)) {
-                    throw std::invalid_argument("A material uses this texture in a slot that needs more than BC5's two channels.");
+                if (active.test(first_texture + i) && material.textures[i].texture == record.id &&
+                    !valid_texture_slot(texture->compression, i)) {
+                    throw std::invalid_argument("A material slot requires channels absent from this texture format.");
                 }
             }
         };
@@ -1203,6 +1223,7 @@ TextureBinding AssetDatabase::resolve_texture_binding(AssetTextureBinding const&
             .color_space = texture->color_space,
             .compression = texture->compression,
             .generate_mips = texture->generate_mips,
+            .max_dimension = texture->max_dimension,
             .transform = binding.transform,
             .sampling = binding.sampling};
 }
@@ -1211,8 +1232,8 @@ SurfaceMaterial AssetDatabase::resolve_material(AssetId const id) const {
     auto material = resolve_authored_material(id);
     for (std::size_t i = 0U; i < material.textures.size(); ++i) {
         auto const binding = resolve_texture_binding(material.textures[i]);
-        if (binding.compression == TextureCompression::BC5 && !normal_texture_slot(i)) {
-            throw std::invalid_argument("BC5 assets can only be assigned to normal-map bindings.");
+        if (!valid_texture_slot(binding.compression, i)) {
+            throw std::invalid_argument("BC4/BC5 texture channel layout is incompatible with this material binding.");
         }
         material_detail::set_texture_binding(material.surface, static_cast<MaterialProperty>(first_texture + i), binding);
     }
@@ -1225,8 +1246,8 @@ void AssetDatabase::validate_authored_material_geometry(MeshAsset const& mesh, M
         if (!binding.texture) {
             continue;
         }
-        if (require(binding.texture).texture_compression() == TextureCompression::BC5 && !normal_texture_slot(i)) {
-            throw std::invalid_argument("BC5 assets can only be assigned to normal-map bindings.");
+        if (!valid_texture_slot(require(binding.texture).texture_compression(), i)) {
+            throw std::invalid_argument("BC4/BC5 texture channel layout is incompatible with this material binding.");
         }
         validate_texture_mapping(mesh, static_cast<MaterialProperty>(first_texture + i), binding.texcoord, binding.address_u,
                                  binding.address_v);

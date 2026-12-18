@@ -21,6 +21,7 @@
 #include <format>
 #include <iostream>
 #include <stdexcept>
+#include <unordered_map>
 
 namespace tajs::application {
 namespace {
@@ -383,12 +384,65 @@ void validate_project(std::filesystem::path const& path) {
     std::cout << document_json::Json{{"status", "passed"}, {"scenes", levels.size()}, {"assets", loaded.size()}}.dump() << '\n';
 }
 
+// Re-evaluate the texture import stage from the retained encoded images.
+// A model refresh would also rewrite meshes, materials and scene hierarchies.
+std::size_t reimport_textures(scene::NativeProject& project) {
+    using namespace assets;
+    auto                                                   database = project.asset_store().load_catalog();
+    std::unordered_map<AssetId, TextureGroup, AssetIdHash> groups;
+    for (auto const& record : database.records()) {
+        if (auto const* material = record.get<MaterialAsset>()) {
+            for (std::size_t slot = 0; slot < material->textures.size(); ++slot)
+                if (auto id = material->textures[slot].texture)
+                    include_texture_usage(groups[id], material->surface, slot);
+        } else if (auto const* instance = record.get<MaterialInstanceAsset>()) {
+            // Inherited texture bindings can acquire alpha coverage via a scalar override.
+            for (auto const& binding : instance->overrides.textures)
+                if (binding.texture)
+                    groups[binding.texture] = TextureGroup::Preserve;
+            auto const* parent = database.find(instance->parent);
+            while (parent) {
+                if (auto const* base = parent->get<MaterialAsset>()) {
+                    for (auto const& binding : base->textures)
+                        if (binding.texture)
+                            groups[binding.texture] = TextureGroup::Preserve;
+                    break;
+                }
+                auto const* next = parent->get<MaterialInstanceAsset>();
+                parent = next ? database.find(next->parent) : nullptr;
+            }
+        }
+    }
+    std::vector<NativeAssetWrite> writes;
+    for (auto const& [id, group] : groups) {
+        auto const* record = database.find(id);
+        if (!record || !record->import_provenance)
+            continue;
+        auto const& previous = *record->get<Texture2DAsset>();
+        auto        texture = previous;
+        apply_texture_import_policy(texture, group);
+        if (texture.compression != previous.compression || texture.group != previous.group) {
+            auto const revision = record->revision;
+            database.replace(id, std::move(texture));
+            writes.push_back({*database.find(id), revision, {}});
+        }
+    }
+    if (!writes.empty())
+        project.write(writes);
+    return writes.size();
+}
+
 void author_native_assets(Options const& options) {
     namespace scene = tajs::scene;
     auto       project = std::make_unique<scene::NativeProject>(options.native_project);
     bool const importing = !options.import_asset.empty() || options.import_target.has_value();
     if (options.place_asset && (importing || !options.asset_edits.empty() || options.save_scene.empty()))
         throw std::runtime_error("Place an existing asset with --place-asset and --save-scene FILE.tscene.");
+    if (options.reimport_textures) {
+        auto const count = reimport_textures(*project);
+        std::cout << std::format("Updated {} imported textures.\n", count);
+        return;
+    }
     scene::ProjectAuthoringSession session;
     session.reset(std::move(project));
     auto                       database = *session.database();
@@ -547,7 +601,12 @@ bool run_project_command(Options const& options) {
     bool const  rendering = capture_options || !capture.capture_directory.empty() || !capture.gpu_frustum_culling ||
                             !capture.ambient_occlusion || capture.screen_reflections || capture.timings || capture.validation;
     bool const  scripted = !options.ui_script.empty();
-    bool const  importing = !options.import_asset.empty() || options.import_target.has_value();
+    bool const  importing = !options.import_asset.empty() || options.import_target.has_value() || options.reimport_textures;
+    if (options.reimport_textures &&
+        (!options.import_asset.empty() || options.import_target || options.managed_source || options.allow_index_matches ||
+         options.allow_missing_textures || options.replace_imported_hierarchy || options.list_assets || options.find_references ||
+         options.place_asset || !options.asset_edits.empty()))
+        throw std::invalid_argument("Use --reimport-textures by itself with --project.");
     if ((!importing &&
          (options.managed_source || options.allow_index_matches || options.allow_missing_textures || options.replace_imported_hierarchy)) ||
         (options.import_target && !options.relink_source && !options.import_asset.empty())) {

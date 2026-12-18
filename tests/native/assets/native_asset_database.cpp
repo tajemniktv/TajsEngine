@@ -1,7 +1,9 @@
 #include "tests/support/environment.h"
 #include "engine/project/native_project.h"
 #include "engine/scene/components.h"
+#include "engine/scene/document_validation.h"
 #include "engine/platform/png.h"
+#include "engine/platform/image.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -12,6 +14,35 @@
 
 namespace {
 using namespace tajs::assets;
+
+TEST(AssetSnapshots, TextureEncodingChecksBindingsWithoutRevalidatingScenes) {
+    tajs::test::TestDirectory temp;
+    auto const                path = temp.path() / "Textures.tproject";
+    tajs::scene::create_native_project(path, "Textures");
+    tajs::scene::NativeProject project(path);
+    AssetDatabase              assets;
+    auto const                 image =
+        std::make_shared<ImageAsset const>(ImageAsset{tajs::platform::encode_texture_png({4, 4, std::vector<std::uint8_t>(64, 127)})});
+    auto const id = assets.create("Color", Texture2DAsset{image}, "Textures");
+    auto const material = assets.create("Paint", MaterialAsset{}, "Materials");
+    assets.set_material_texture(material, "base_color_texture", AssetTextureBinding{id});
+    std::array<NativeAssetWrite, 2> writes{{{*assets.find(id), std::nullopt, {}}, {*assets.find(material), std::nullopt, {}}}};
+    project.write(writes);
+    auto const before = *assets.find(id);
+    auto       edit = before;
+    ++edit.revision;
+    auto texture = *before.get<Texture2DAsset>();
+    texture.compression = TextureCompression::BC5;
+    edit.payload = std::make_shared<AssetPayload>(texture);
+    EXPECT_FALSE(tajs::scene::asset_edit_affects_graph_validation(before, edit));
+    EXPECT_THROW(assets.replace(id, texture), std::invalid_argument);
+    std::array<NativeAssetWrite, 1> change{{{edit, before.revision, {}}}};
+    EXPECT_THROW(project.write(change), std::invalid_argument);
+    texture.compression = TextureCompression::BC7;
+    change.front().record.payload = std::make_shared<AssetPayload>(texture);
+    project.write(change);
+    EXPECT_EQ(project.asset_store().load(id).texture_compression(), TextureCompression::BC7);
+}
 
 TEST(AssetSnapshots, IsolateChangedPagesAndDependencyEdges) {
     AssetDatabase assets;
