@@ -120,6 +120,28 @@ TEST(RendererCaptureReport, CachedProductsKeepTheirProducerWithoutConsumingInput
     EXPECT_EQ(radiance.at("selected"), true);
 }
 
+TEST(RendererCaptureReport, ViewportBatchUsesOnlyEditorOutputsAndLeavesReferenceIndependent) {
+    using namespace tajs;
+    using namespace renderer;
+    capture::CaptureOptions options{};
+    options.viewport_outputs = true;
+    EXPECT_THROW(static_cast<void>(capture::capture_frames(options, {})), std::invalid_argument);
+    options.technique = Technique::Hard;
+    scene::RenderSettings settings;
+    settings.lighting_transport = scene::LightingTransport::Path;
+    auto frames = capture::capture_frames(options, settings);
+    for (auto const& frame : frames) {
+        EXPECT_FALSE(frame.path_transport);
+        ASSERT_TRUE(frame.intent);
+        EXPECT_EQ(frame.intent->lighting_transport, scene::LightingTransport::Path);
+    }
+    ASSERT_EQ(frames.size() + 1, viewport_outputs.size());
+    for (auto output : viewport_outputs)
+        EXPECT_EQ(std::ranges::count(frames, output, &FrameOptions::output), output == Output::PathReference ? 0 : 1);
+    options.output = Output::Depth;
+    EXPECT_THROW(static_cast<void>(capture::capture_frames(options, {})), std::invalid_argument);
+}
+
 TEST(RendererCaptureReport, ReferenceCaptureUsesFiniteProjectSamplesUnlessOverridden) {
     using namespace tajs;
     using namespace renderer;

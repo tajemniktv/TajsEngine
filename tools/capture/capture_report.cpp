@@ -418,7 +418,7 @@ void write_frame(std::ostream& out, const FrameReport& report) {
         "                    \"vertical_fov_degrees\": {}, \"near_m\": {}, \"far_m\": {}, \"roll_rad\": {},\n"
         "                    \"projection\": {}, \"aspect_ratio\": {}, \"orthographic_size_m\": [{}, {}], \"reflected_y\": {}}},\n"
         "         \"linear_product\": {}, \"path_sequence\": {},\n"
-        "         \"artifacts\": {{\"display\": {}, \"linear\": {}}},\n"
+        "         \"artifacts\": {{\"display\": {}, \"linear\": {}, \"entity_ids\": {}}},\n"
         "         \"frame_generation_inputs\": {{\"requested\": {}, \"effective\": {}, \"fallback\": {}}},\n",
         json_path(outputs[static_cast<unsigned>(output)].file_stem),
         output == Output::PathReference ? "null" : json_path(techniques[static_cast<unsigned>(technique)].file_stem),
@@ -462,7 +462,7 @@ void write_frame(std::ostream& out, const FrameReport& report) {
             ? json_string(indirect_view_names.at(static_cast<unsigned>(plan.effective.indirect_debug)))
             : json_string(samples ? "raw_path_radiance" : "composited_scene_radiance"),
         samples ? json_string("pixel_sample_hash_v1") : "null", json_path(report.display), json_path(report.linear),
-        plan.requested.frame_generation, plan.effective.frame_generation,
+        json_path(report.entity_ids), plan.requested.frame_generation, plan.effective.frame_generation,
         plan.generation_fallback == FrameFallback::None ? "null" : json_string(fallback_id(plan.generation_fallback)));
     if (plan.effective.indirect_debug == IndirectDebug::ShadowVisibility)
         out << "         \"debug_light_slot\": " << plan.effective.debug_light << ",\n";

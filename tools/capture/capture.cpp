@@ -79,6 +79,9 @@ scene::OpenedScene open_source_model(std::filesystem::path const& source) {
 
 std::vector<renderer::FrameOptions> capture_frames(const CaptureOptions& options, const scene::RenderSettings& settings) {
     using namespace renderer;
+    if (options.viewport_outputs &&
+        (!options.technique || options.output || options.path_samples || options.interactive_publication || !options.camera_route.empty()))
+        throw std::invalid_argument("--composable-outputs requires a single technique without an output, route or path override.");
     bool const reference = options.path_samples != 0 || options.output == Output::PathReference;
     if (options.path_samples > scene::RenderSettings::max_reference_samples)
         throw std::invalid_argument("The requested Path Reference sample count exceeds the supported accumulation limit.");
@@ -87,7 +90,11 @@ std::vector<renderer::FrameOptions> capture_frames(const CaptureOptions& options
         throw std::invalid_argument("Path bounce overrides require a Path Reference capture and a supported bounce count.");
     if (reference && options.output && options.output != Output::PathReference)
         throw std::invalid_argument("--path-samples conflicts with the selected output.");
-    auto base = frame_options(settings);
+    auto view = settings;
+    if (options.viewport_outputs)
+        view.lighting_transport = scene::LightingTransport::Composable;
+    auto base = frame_options(view);
+    base.intent = settings;
     base.presentation_supported = false;
     if (options.indirect_debug != IndirectDebug::None &&
         (base.path_transport || options.path_samples || options.output != Output::Lighting)) {
@@ -99,7 +106,7 @@ std::vector<renderer::FrameOptions> capture_frames(const CaptureOptions& options
         throw std::invalid_argument("Shadow receiver diagnostics require one raster lighting capture.");
     }
     base.shadow_receiver = options.shadow_receiver;
-    if (options.debug_light && options.output != Output::ShadowVisibility)
+    if (options.debug_light && !options.viewport_outputs && options.output != Output::ShadowVisibility)
         throw std::invalid_argument("--debug-light requires --output shadow-visibility.");
     base.debug_light = options.debug_light.value_or(0U);
     base.indirect_debug = options.indirect_debug;
@@ -123,6 +130,16 @@ std::vector<renderer::FrameOptions> capture_frames(const CaptureOptions& options
     }
 
     std::vector<FrameOptions> frames;
+    if (options.viewport_outputs) {
+        for (auto output : viewport_outputs) {
+            if (output == Output::PathReference)
+                continue;
+            auto& frame = frames.emplace_back(base);
+            frame.technique = *options.technique;
+            select_frame_output(frame, output);
+        }
+        return frames;
+    }
     for (unsigned technique = 0; technique < techniques.size(); ++technique) {
         if (options.technique && *options.technique != static_cast<Technique>(technique)) {
             continue;
@@ -198,7 +215,7 @@ void check_capture_paths(const CaptureOptions& options, const std::filesystem::p
             check_distinct(display);
             if (has_linear_capture(options, frame.output)) {
                 auto linear = destination / stem;
-                linear += L".pfm";
+                linear += options.viewport_outputs && frame.output == Output::SurfaceId ? L".u64" : L".pfm";
                 check_distinct(linear);
             }
         }
@@ -332,6 +349,8 @@ FrameReport capture_frame(Renderer& renderer, const scene::Camera& camera, scene
         CaptureRefinement refinement(frame);
         do {
             renderer.draw(camera, refinement.options());
+            if (options.viewport_outputs && !renderer.frame_plan().available())
+                break;
         } while (!refinement.complete(renderer));
     }
 
@@ -386,9 +405,26 @@ FrameReport capture_frame(Renderer& renderer, const scene::Camera& camera, scene
             throw std::runtime_error("Path endpoint did not finish its sampling sequence.");
         report.samples_per_pixel = renderer.path_samples();
     }
+    if (options.viewport_outputs && !report.plan.available()) {
+        report.display.clear();
+        return report;
+    }
     report.display += L".png";
     platform::write_png(report.display, options.width, options.height, renderer.capture());
     if (has_linear_capture(options, frame.output)) {
+        if (options.viewport_outputs && frame.output == Output::SurfaceId) {
+            auto const ids = renderer.capture_surface_ids();
+            static_assert(sizeof(scene::EntityId) == 8);
+            report.entity_ids = stem;
+            report.entity_ids += L".u64";
+            std::ofstream file;
+            file.exceptions(std::ios::badbit | std::ios::failbit);
+            file.open(report.entity_ids, std::ios::binary);
+            file.write(reinterpret_cast<char const*>(ids.pixels.data()),
+                       static_cast<std::streamsize>(ids.pixels.size() * sizeof(scene::EntityId)));
+            file.close();
+            return report;
+        }
         report.linear = stem;
         report.linear += L".pfm";
         platform::write_pfm(report.linear, renderer.capture_linear(frame.output));

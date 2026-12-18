@@ -2128,8 +2128,11 @@ Interactive hosts submit one phase per update. For interactive path lighting and
 below one sample per pixel, each phase also fits the requested fraction of
 the view rounded up to whole pixels, even after camera cuts. Square grids
 can undershoot the target. At 160×90, one eighth uses nine phases with at
-most 1,620 pixel samples each. Path Reference divides the bounce budget by the analytic light count
-because its direct lighting evaluates every light. Each phase still traces at least one pixel. A positive phase target in
+most 1,620 pixel samples each. Path Reference and exhaustive interactive
+lighting divide the bounce budget by the analytic light count. Camera-only
+reservoirs budget one selection at the first hit and all lights at later
+hits. All-hit sampling budgets one selection per bounce. Each phase still
+traces at least one pixel. A positive phase target in
 milliseconds lets Final path lighting adapt the next batch from the newest
 completed measurement for that view and history generation. The scheduler
 keeps the active grid fixed and adjusts the next batch within bounded

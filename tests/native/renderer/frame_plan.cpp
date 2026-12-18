@@ -2310,6 +2310,32 @@ TEST(RendererFramePlan, FractionalInteractiveRateBoundsEveryCameraCut) {
     EXPECT_EQ(schedule.next(160, 90, options, {}, FrameExecution::Wait).pixel_samples(), 14400U);
 }
 
+TEST(RendererFramePlan, InteractiveCameraReservoirBoundsLaterLightLoops) {
+    for (float target : {0.F, 4.F}) {
+        FrameOptions options;
+        options.path_transport = true;
+        options.direct_light_sampling = tajs::scene::DirectLightSampling::ReservoirReuse;
+        options.reference_bounces = 4;
+        options.reference_samples_per_frame = 2;
+        options.reference_samples = 2;
+        options.path_phase_target_ms = target;
+        PathSchedule  schedule;
+        std::uint64_t total = 0;
+        for (unsigned i = 0; i < 512 && !schedule.samples(); ++i) {
+            auto const phase = schedule.next(320, 180, options, {}, FrameExecution::Wait, 31);
+            EXPECT_EQ(phase.index, i);
+            ASSERT_LE(phase.pixel_samples() * (1U + 3U * 31U), PathSchedule::bounce_slots);
+            total += phase.pixel_samples();
+            schedule.finish(phase);
+        }
+        EXPECT_EQ(total, 320U * 180U * 2U);
+        EXPECT_EQ(schedule.samples(), 2U);
+        options.light_selection = AnalyticLightSelection::WorldAllHits;
+        schedule.reset();
+        EXPECT_EQ(schedule.next(320, 180, options, {}, FrameExecution::Wait, 31).bounce_budget, PathSchedule::bounce_slots);
+    }
+}
+
 TEST(RendererFramePlan, ReferenceBoundsExhaustiveLightWorkFromFirstPhase) {
     FrameOptions options;
     options.output = Output::PathReference;

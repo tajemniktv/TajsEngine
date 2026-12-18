@@ -1,4 +1,4 @@
-"""Audit native viewport previews. One process per output. Lab loads can exceed 19 GiB.
+"""Audit native viewport previews. One shared viewport publication and an independent path reference. Lab loads can exceed 19 GiB.
 
 Use --output depth for a smoke run or --all for the full, slow matrix.
 Requires Pillow and numpy. Run with the matching checkout and installed build.
@@ -28,27 +28,40 @@ def outputs():
     return [mapping[name] for name in re.findall(r"Output::(\w+)", viewport)]
 
 
-def inspect(folder, output):
-    png, = folder.glob("*.png")
+def inspect(frame):
+    output = frame["output"]
+    artifacts = frame["artifacts"]
+    if frame["contributions"]["effective"] is None:
+        if any(artifacts.values()):
+            raise ValueError("Unavailable output supplied artifacts")
+        return {"status": "unavailable", "fallbacks": frame["fallback_reasons"]}
+    png = Path(artifacts["display"])
     with Image.open(png) as image:
         rgb = image.convert("RGB")
         if rgb.size != (320, 180):
             raise ValueError(f"Unexpected preview dimensions {rgb.size}")
         preview = np.asarray(rgb)
     result = {"png": png.name, "display_hash": hashlib.sha256(preview.tobytes()).hexdigest(),
-              "flat_preview": bool((preview == preview[0, 0]).all())}
-    with png.with_suffix(".pfm").open("rb") as stream:
-        if stream.readline().strip() != b"PF" or stream.readline().split() != [b"320", b"180"] or float(stream.readline()) != -1:
-            raise ValueError("Unexpected RGB PFM header")
-        samples = np.frombuffer(stream.read(), dtype="<f4").reshape(180, 320, 3)
-    report = json.loads((folder / "report.json").read_text(encoding="utf-8"))
-    scene, = report["scenes"]
-    frame, = scene["captures"]
-    if frame["output"] != output or report["status"] != "success":
-        raise ValueError("Mismatched capture report")
+              "flat_preview": bool((preview == preview[0, 0]).all()),
+              "near_white_fraction": float((preview.min(axis=2) >= 250).mean()),
+              "near_black_fraction": float((preview.max(axis=2) <= 5).mean())}
     result["fallbacks"] = frame["fallback_reasons"]
+    result["status"] = "captured"
+    if artifacts.get("entity_ids"):
+        if output != "surface-id":
+            raise ValueError("Unexpected integer product")
+        ids = np.fromfile(artifacts["entity_ids"], dtype="<u8").reshape(180, 320)
+        result["entity_count"] = int(np.count_nonzero(np.unique(ids)))
+        return result
+    with Path(artifacts["linear"]).open("rb") as stream:
+        magic = stream.readline().strip()
+        width, height = map(int, stream.readline().split())
+        expected = (2048, 2048) if output == "shadow-map" else (320, 180)
+        if magic != b"PF" or (width, height) != expected or float(stream.readline()) != -1:
+            raise ValueError("Unexpected RGB PFM header")
+        result["raw_size"] = [width, height]
+        samples = np.frombuffer(stream.read(), dtype="<f4").reshape(height, width, 3)
     result["nonfinite"] = int((~np.isfinite(samples)).sum())
-    result["status"] = "unavailable" if frame["contributions"]["effective"] is None else "captured"
     if result["nonfinite"]:
         result["status"] = "nonfinite"
     else:
@@ -70,32 +83,43 @@ def main():
     destination = Path(tempfile.mkdtemp(prefix="output-audit-", dir=base))
     print(destination, flush=True)
     rows = {}
-    for output in dict.fromkeys(args.output or outputs()):
-        folder = destination / output
+    selected = list(dict.fromkeys(args.output or outputs()))
+    viewport = [name for name in selected if name != "path-reference"]
+    batches = [viewport] if args.all else [[name] for name in viewport]
+    if "path-reference" in selected:
+        batches.append(["path-reference"])
+    for names in batches:
+        batch = len(names) > 1 or names == ["surface-id"]
+        folder = destination / ("viewport" if batch else names[0])
         folder.mkdir()
         command = [str(args.exe.resolve()), "--open", str(args.project.resolve()), "--capture-camera", str(args.camera),
                    "--capture-dir", str(folder), "--capture-report", str(folder / "report.json"),
-                   "--size", "320x180", "--output", output, "--linear"]
-        if output == "path-reference":
+                   "--size", "320x180", "--linear"]
+        if names == ["path-reference"]:
             command += ["--path-samples", "1", "--path-bounces", "2"]
         else:
+            command += ["--composable-outputs"] if batch else ["--output", names[0]]
             command += ["--technique", "hard"]
-        if output == "shadow-visibility":
-            command += ["--debug-light", "0"]
         try:
             with (folder / "log.txt").open("wb") as log:
-                subprocess.run(command, cwd=ROOT, timeout=240, check=True, stdout=log, stderr=subprocess.STDOUT)
-            row = inspect(folder, output)
+                subprocess.run(command, cwd=ROOT, timeout=600, check=True, stdout=log, stderr=subprocess.STDOUT)
+            report = json.loads((folder / "report.json").read_text(encoding="utf-8"))
+            scene, = report["scenes"]
+            frames = {frame["output"]: frame for frame in scene["captures"]}
+            if report["status"] != "success" or len(frames) != len(scene["captures"]):
+                raise ValueError("Invalid batch report")
         except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
-            row = {"status": "failed", "error": str(error)}
-        rows[output] = dict(row, command=command)
+            for name in names:
+                rows[name] = dict(status="failed", error=str(error), command=command)
+        else:
+            for name in names:
+                try:
+                    row = inspect(frames[name])
+                except (OSError, ValueError, TypeError, KeyError) as error:
+                    row = {"status": "failed", "error": str(error)}
+                rows[name] = dict(row, command=command)
+                print(name, row["status"], flush=True)
         (destination / "index.json").write_text(json.dumps(rows, indent=2), encoding="utf-8")
-        print(output, row["status"], flush=True)
-        # A provider may reject one output before writing a PNG. Keep collecting
-        # evidence for unrelated outputs, but stop on repeated startup failures.
-        if len(rows) >= 3 and all(item["status"] == "failed" for item in list(rows.values())[-3:]):
-            print("Stopping after three consecutive capture failures.")
-            break
     return int(any(row["status"] != "captured" for row in rows.values()))
 
 

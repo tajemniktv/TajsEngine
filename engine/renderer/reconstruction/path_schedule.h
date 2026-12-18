@@ -73,13 +73,19 @@ public:
             // visited. A new measurement only affects the next complete grid.
             if (adaptive)
                 adjust_budget(options.path_phase_target_ms, timing);
-            // Reference enumerates every analytic light at each eligible vertex.
-            // Account for shadow rays before submitting even the first phase.
-            if (options.output == Output::PathReference)
-                budget_ = static_cast<unsigned>(bounce_slots / std::clamp<std::size_t>(light_count, 1, bounce_slots));
-            else if (!adaptive)
-                budget_ = bounce_slots;
-            auto pixels = std::max(1U, budget_ / (batch_ * options.reference_bounces));
+            // Camera-only reservoirs still enumerate all analytic lights after the
+            // first scattering event. Bound that work before any timing arrives.
+            // Keep the timing controller independent of the light ceiling.
+            bool const reference = options.output == Output::PathReference;
+            bool const all_hits = !reference && (options.light_selection == AnalyticLightSelection::UniformAllHits ||
+                                                 options.light_selection == AnalyticLightSelection::WorldAllHits);
+            bool const sampled_primary = !reference && options.direct_light_sampling != scene::DirectLightSampling::Exhaustive;
+            auto const lights = std::clamp<std::size_t>(light_count, 1U, bounce_slots);
+            auto const bounces = options.reference_bounces;
+            auto const work = all_hits ? bounces : (sampled_primary ? 1U : lights) + lights * (bounces - 1U);
+            auto const ceiling = static_cast<unsigned>(bounce_slots * bounces / work);
+            phase_budget_ = adaptive ? std::min(budget_, ceiling) : ceiling;
+            auto pixels = std::max(1U, phase_budget_ / (batch_ * bounces));
             // A camera cut resets credit. Bound the very first interactive
             // preview spatially so repeated cuts cannot bypass a subpixel rate.
             if (execution != FrameExecution::Wait &&
@@ -98,9 +104,17 @@ public:
         auto const rows = std::min(height, stride_);
         auto const x = phase_ % columns;
         auto const y = phase_ / columns;
-        return {
-            batch_,       stride_, phase_, columns * rows, x, y, extent(width, x), extent(height, y), budget_, adaptive ? generation_ : 0U,
-            timing_frame_};
+        return {batch_,
+                stride_,
+                phase_,
+                columns * rows,
+                x,
+                y,
+                extent(width, x),
+                extent(height, y),
+                phase_budget_,
+                adaptive ? generation_ : 0U,
+                timing_frame_};
     }
 
     void finish(PathPhase const& phase) {
@@ -147,7 +161,7 @@ private:
 
     unsigned      samples_ = 0, phase_ = 0, batch_ = 0, stride_ = 1;
     double        credit_ = 0;
-    unsigned      budget_ = bounce_slots;
+    unsigned      budget_ = bounce_slots, phase_budget_ = bounce_slots;
     std::uint64_t generation_ = 0, timing_frame_ = 0;
     bool          adaptive_ = false;
 };

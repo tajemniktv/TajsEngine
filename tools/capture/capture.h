@@ -29,6 +29,7 @@ struct CaptureOptions {
     bool                                           gpu_frustum_culling = true;
     bool                                           timings = false;
     bool                                           linear_capture = false;
+    bool                                           viewport_outputs = false;
     std::optional<unsigned>                        debug_light;
     renderer::IndirectDebug                        indirect_debug = renderer::IndirectDebug::None;
     std::optional<renderer::ShadowReceiverRequest> shadow_receiver{};
@@ -79,6 +80,7 @@ struct FrameReport {
     std::optional<float>                          requested_phase_target_ms{};
     std::filesystem::path                         display;
     std::filesystem::path                         linear{};
+    std::filesystem::path                         entity_ids{};
     scene::Camera                                 camera;
     renderer::UpscalingStatus                     upscaling;
     scene::EntityId                               camera_entity = 0;

@@ -291,6 +291,8 @@ Options parse_options(int argc, wchar_t** argv) {
             capture.gpu_frustum_culling = false;
         } else if (flag == L"--reflections") {
             capture.screen_reflections = true;
+        } else if (flag == L"--composable-outputs") {
+            capture.viewport_outputs = true;
         } else if (flag == L"--linear") {
             capture.linear_capture = true;
         } else if (flag == L"--path-samples" || flag == L"--path-bounces" || flag == L"--size" || flag == L"--output" ||
@@ -381,8 +383,8 @@ Options parse_options(int argc, wchar_t** argv) {
 
 bool has_capture_options(capture::CaptureOptions const& capture) {
     return capture.interactive_publication || capture.benchmark_sun || capture.all_scenes || !capture.report_path.empty() ||
-           !capture.camera_route.empty() || capture.linear_capture || capture.path_samples != 0 || capture.path_bounces ||
-           capture.debug_light || capture.technique || capture.output || capture.camera_entity ||
+           !capture.camera_route.empty() || capture.viewport_outputs || capture.linear_capture || capture.path_samples != 0 ||
+           capture.path_bounces || capture.debug_light || capture.technique || capture.output || capture.camera_entity ||
            capture.indirect_debug != IndirectDebug::None || capture.shadow_receiver || capture.width != 1280 || capture.height != 720;
 }
 
@@ -401,7 +403,7 @@ void write_usage() {
                  "[--test-validation=api|gpu] [--test-artifacts DIRECTORY]\n";
 #endif
     std::cout
-        << "TajsEngine [--open FILE] [--capture-dir DIRECTORY] [--capture-report FILE] [--all-scenes] [--validate] [--no-ao] [--no-gpu-culling] [--reflections] [--timings] [--linear] [--path-samples COUNT] [--path-bounces COUNT] [--size WIDTHxHEIGHT] [--technique NAME] [--output NAME]\n";
+        << "TajsEngine [--open FILE] [--capture-dir DIRECTORY] [--capture-report FILE] [--all-scenes] [--validate] [--no-ao] [--no-gpu-culling] [--reflections] [--timings] [--linear] [--path-samples COUNT] [--path-bounces COUNT] [--size WIDTHxHEIGHT] [--technique NAME] [--output NAME | --composable-outputs]\n";
     std::cout << "Capture camera: --capture-camera ENTITY (default: Scene runtime camera, then lowest camera entity ID)\n";
     std::cout << "Shadow diagnostics: --shadow-receiver X,Y,LIGHT --output lighting --technique hard|filtered|soft|ray "
                  "--capture-report FILE (zero-based pixel from top left and zero-based evaluated light slot, one scene without a route)\n";

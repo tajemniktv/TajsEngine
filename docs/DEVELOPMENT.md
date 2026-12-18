@@ -317,6 +317,13 @@ primary distance from the eye (orthographic uses the near plane). For
 any specialized raster tail. `material-id` identifies a one-based source
 row and can differ between placements sharing a material.
 
+Use `--composable-outputs --technique hard --linear` with a capture directory
+and report to inspect the viewport outputs on one scene publication. This
+overrides the view's transport and preserves project settings. Unavailable
+outputs retain their report and have no artifacts. Surface IDs use a
+row-major little-endian unsigned 64-bit file (`.u64`) to preserve entity
+identity. Capture Path Reference separately with `--output path-reference`.
+
 For triangle-only scenes, `triangle-identity` returns the one-based row
 and the low and high 16-bit halves of the zero-based local triangle index
 in RGB. Zero red means background. Compare row and triangle numbers only
