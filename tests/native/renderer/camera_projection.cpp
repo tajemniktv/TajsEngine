@@ -553,6 +553,85 @@ TEST(RendererCameraProjectionGpu, TriangleIdentityAndAttributes) {
     }
 }
 
+TEST(RendererCameraProjectionGpu, MaterialDisplayChannels) {
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    Renderer         viewer(device, test::shader_assets());
+    viewer.resize(width, height);
+    auto world = test::world();
+    auto row = test::section(41);
+    auto mesh = std::make_shared<assets::MeshAsset>(*plane(true));
+    for (auto& vertex : mesh->vertices) {
+        vertex.normal = {0, .6F, -.8F};
+        vertex.uv.x -= 1.25F;
+        vertex.uv.y += 1.125F;
+    }
+    row.mesh = mesh;
+    row.material.double_sided = true;
+    row.material.base_color = {.001F, .125F, .75F};
+    row.material.emission = {.125F, 1.F, 4.F};
+    row.material.roughness = .375F;
+    row.material.metallic = .625F;
+    world.sections = {row};
+    world.camera.position = {0, 0, -2};
+    test::publish(viewer, world, true);
+    auto srgb = [](float x) { return x <= .0031308F ? x * 12.92F : 1.055F * std::pow(x, 1.F / 2.4F) - .055F; };
+    for (auto const& provider : test::primary_cases) {
+        SCOPED_TRACE(provider.label);
+        FrameOptions frame;
+        provider.apply(frame);
+        frame.surface_emission = false;
+        frame.specular_indirect = scene::SpecularIndirect::RayTraced;
+        frame.diffuse_indirect = scene::DiffuseIndirect::Probes;
+        frame.temporal_antialiasing = true;
+        frame.exposure_ev = 1.F;
+        auto check = [&](Output output, Rgb expected, Rgb display) {
+            SCOPED_TRACE(static_cast<int>(output));
+            frame.output = output;
+            viewer.draw(world.camera, frame);
+            ASSERT_TRUE(provider.matches(viewer.frame_plan()));
+            auto const& plan = viewer.frame_plan();
+            ASSERT_TRUE(plan.available());
+            EXPECT_EQ(plan.executes(Stage::Materials), output != Output::Normals);
+            auto const publication = frame_publication(frame);
+            EXPECT_EQ(publication.ray_scene, frame.software_primary());
+            EXPECT_FALSE(publication.directional_casters);
+            EXPECT_FALSE(publication.local_casters);
+            EXPECT_FALSE(plan.requested.surface_emission);
+            EXPECT_EQ(plan.effective.surface_emission, output == Output::Emission);
+            for (auto stage :
+                 {Stage::Atmosphere, Stage::Shadow, Stage::LocalShadows, Stage::Visibility, Stage::Occlusion, Stage::Probes,
+                  Stage::ReceiverLights, Stage::LocalShadowMask, Stage::Sky, Stage::MaterialResolve, Stage::Lighting, Stage::Reflections,
+                  Stage::Reference, Stage::Denoise, Stage::Composition, Stage::Reconstruction, Stage::Upscaling, Stage::EyeAdaptation}) {
+                EXPECT_FALSE(plan.pass(stage).required) << stages[static_cast<unsigned>(stage)].key;
+                EXPECT_FALSE(plan.executes(stage)) << stages[static_cast<unsigned>(stage)].key;
+            }
+            auto raw = viewer.capture_linear(output);
+            auto bytes = viewer.capture();
+            ASSERT_EQ(raw.pixels.size(), 4U * width * height);
+            ASSERT_EQ(bytes.size(), raw.pixels.size());
+            constexpr unsigned center = (width * height / 2) * 4;
+            for (unsigned c = 0; c < 3; ++c) {
+                SCOPED_TRACE(c);
+                EXPECT_NEAR(raw.pixels[center + c], expected[c], .001);
+                EXPECT_NEAR(bytes[center + c], 255.F * display[c], 1.);
+                EXPECT_EQ(raw.pixels[c], 0.F);
+                EXPECT_EQ(bytes[c], 0U);
+            }
+        };
+        check(Output::BaseColor, {.001F, .125F, .75F}, {srgb(.001F), srgb(.125F), srgb(.75F)});
+        check(Output::Roughness, {.375F, .375F, .375F}, {.375F, .375F, .375F});
+        check(Output::Metallic, {.625F, .625F, .625F}, {.625F, .625F, .625F});
+        check(Output::Emission, {.125F, 1.F, 4.F}, {srgb(.2F), srgb(2.F / 3.F), srgb(8.F / 9.F)});
+        check(Output::Uv0, {-.75F, 1.625F, 0}, {.25F, .625F, 0});
+        check(Output::GeometricNormal, {0, 0, -1}, {.5F, .5F, 0});
+        check(Output::VertexNormal, {0, .6F, -.8F}, {.5F, .8F, .1F});
+        check(Output::Normals, {0, .6F, -.8F}, {.5F, .8F, .1F});
+        check(Output::Tangent, {1, 0, 0}, {1, .5F, .5F});
+    }
+    device.wait_idle();
+}
+
 TEST(RendererCameraProjectionGpu, ViewportProductReadback) {
     using namespace renderer;
     graphics::Device device(test::validation());
