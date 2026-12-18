@@ -9,10 +9,13 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstring>
+#include <set>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <map>
+#include <numbers>
 #include <span>
 #include <stdexcept>
 
@@ -37,6 +40,159 @@ Point subtract(Point a, Point b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
 Point cross(Point a, Point b) { return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x}; }
 float dot(Point a, Point b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
 
+// Integrate regular polygon cross sections independently of triangle order.
+// The radius varies linearly between latitude samples on the faceted surface.
+struct Measures {
+    double   area = 0, volume = 0;
+    unsigned triangles = 0;
+};
+Measures expected_measures(PrimitiveKind kind) {
+    using enum PrimitiveKind;
+    constexpr double pi = std::numbers::pi;
+    if (kind == Box)
+        return {6, 1, 12};
+    if (kind == Plane)
+        return {1, 0, 2};
+    unsigned const n = kind == Column ? 24 : 32;
+    double const   s = std::sin(pi / n), c = std::cos(pi / n);
+    double const   disk = n * s * c;
+    if (kind == Cone)
+        return {.25 * disk + .5 * n * s * std::hypot(1., .5 * c), disk / 12, 2 * n};
+    if (kind == Cylinder || kind == Column) {
+        double r = kind == Column ? 1 : .5;
+        return {2 * r * (disk * r + n * s), disk * r * r, 4 * n};
+    }
+    if (kind != Sphere && kind != Capsule)
+        throw std::logic_error("Missing primitive surface reference.");
+    Measures result;
+    for (unsigned i = 0; i < 8; ++i) {
+        double a = i * pi / 16, b = (i + 1) * pi / 16;
+        double r = .5 * std::sin(a), R = .5 * std::sin(b), h = .5 * (std::cos(a) - std::cos(b));
+        result.area += 2 * n * s * (r + R) * std::hypot(h, c * (R - r));
+        result.volume += 2 * disk * h * (r * r + r * R + R * R) / 3;
+        result.triangles += 2 * n * (i ? 2 : 1);
+    }
+    if (kind == Capsule) {
+        result.area += n * s;
+        result.volume += .25 * disk;
+        result.triangles += 2 * n;
+    }
+    return result;
+}
+
+TEST(ScenePrimitiveAuthoring, FacetedAreaAndSignedVolume) {
+    for (auto const& descriptor : primitive_descriptors) {
+        SCOPED_TRACE(std::string(descriptor.label));
+        auto mesh = primitive_mesh(descriptor.kind);
+        auto expected = expected_measures(descriptor.kind);
+        ASSERT_EQ(mesh->indices.size(), 3U * expected.triangles);
+        double   area = 0, volume = 0;
+        unsigned reversed = 0;
+        for (std::size_t i = 0; i < mesh->indices.size(); i += 3) {
+            auto vertex = [&](unsigned j) -> MeshVertex const& { return mesh->vertices.at(mesh->indices[i + j]); };
+            auto a = vertex(0).position, b = vertex(1).position, c = vertex(2).position;
+            auto normal = cross(subtract(b, a), subtract(c, a));
+            area += .5 * std::sqrt(double(dot(normal, normal)));
+            volume += dot(a, normal) / 6.;
+            if (dot(normal, vertex(0).normal) <= 0 || dot(normal, vertex(1).normal) <= 0 || dot(normal, vertex(2).normal) <= 0)
+                ++reversed;
+        }
+        EXPECT_EQ(reversed, 0U);
+        EXPECT_NEAR(area, expected.area, 2e-6);
+        EXPECT_NEAR(volume, expected.volume, 2e-6);
+    }
+}
+
+// Test the analytic surfaces independently of the generator's ring and quad helpers.
+void check_surface(PrimitiveKind kind, MeshVertex const& v) {
+    using enum PrimitiveKind;
+    constexpr double pi = std::numbers::pi;
+    auto const       p = v.position, n = v.normal;
+    auto const       u = v.uv.x, t = v.uv.y;
+    auto             close = [](double a, double b) { EXPECT_NEAR(a, b, 2e-6); };
+    EXPECT_EQ(v.uv1.x, 0.F);
+    EXPECT_EQ(v.uv1.y, 0.F);
+    for (auto channel : {v.color.x, v.color.y, v.color.z, v.color.w})
+        EXPECT_EQ(channel, 1.F);
+    if (kind == Box || kind == Plane) {
+        if (kind == Plane)
+            EXPECT_EQ(n.y, 1.F);
+        else {
+            for (float x : {p.x, p.y, p.z})
+                EXPECT_EQ(std::abs(x), .5F);
+            EXPECT_EQ(std::abs(n.x) + std::abs(n.y) + std::abs(n.z), 1.F);
+        }
+        close(dot(n, p), kind == Box ? .5 : 0.);
+        Point const tangent{v.tangent.x, v.tangent.y, v.tangent.z};
+        close(dot(p, tangent), u - .5);
+        close(dot(p, cross(n, tangent)) * v.tangent.w, t - .5);
+        return;
+    }
+    bool const   rounded = kind == Sphere || kind == Capsule;
+    double const radius = kind == Column ? 1. : .5;
+    if (!rounded && std::abs(n.y) == 1.F) {
+        close(p.y, kind == Column ? (n.y + 1) * .5 : n.y * .5);
+        if (kind == Cone)
+            EXPECT_EQ(n.y, -1.F);
+        close(std::hypot(p.x, p.z), p.x == 0 && p.z == 0 ? 0 : radius);
+        close(u, .5 + p.x / (2 * radius));
+        close(t, .5 + p.z / (2 * radius));
+        return;
+    }
+    double const x = std::cos(2 * pi * u), z = std::sin(2 * pi * u);
+    close(v.tangent.x, -z);
+    close(v.tangent.y, 0);
+    close(v.tangent.z, x);
+    EXPECT_EQ(v.tangent.w, 1.F);
+    double const r = std::hypot(double(p.x), double(p.z));
+    close(p.x, r * x);
+    close(p.z, r * z);
+    if (rounded) {
+        double const axis = kind == Sphere ? 0. : std::clamp(double(p.y), -.5, .5);
+        close(std::hypot(r, p.y - axis), radius);
+        close(n.x, p.x / radius);
+        close(n.y, (p.y - axis) / radius);
+        close(n.z, p.z / radius);
+        double const arc = radius * std::atan2(r, p.y - axis);
+        close(t, kind == Sphere ? arc / (pi * radius) : (arc + .5 - axis) / (pi * radius + 1));
+    } else {
+        close(t, (kind == Column ? 1. : .5) - p.y);
+        close(r, kind == Cone ? radius * t : radius);
+        double const slope = kind == Cone ? .5 : 0.;
+        double const length = std::hypot(1., slope);
+        close(n.x, x / length);
+        close(n.y, slope / length);
+        close(n.z, z / length);
+    }
+}
+
+TEST(ScenePrimitiveAuthoring, AnalyticSurfacesAndIndexedAttributes) {
+    for (auto const& descriptor : primitive_descriptors) {
+        SCOPED_TRACE(std::string(descriptor.label));
+        auto mesh = primitive_mesh(descriptor.kind);
+        auto corners = primitive_vertices(descriptor.kind);
+        ASSERT_EQ(mesh->topology, MeshTopology::Triangles);
+        ASSERT_EQ(corners.size(), mesh->indices.size());
+        std::vector<bool> used(mesh->vertices.size());
+        for (std::size_t i = 0; i < corners.size(); ++i) {
+            auto index = mesh->indices[i];
+            ASSERT_LT(index, used.size());
+            used[index] = true;
+            EXPECT_EQ(std::memcmp(&corners[i], &mesh->vertices[index], sizeof(MeshVertex)), 0) << i;
+        }
+        EXPECT_EQ(std::ranges::count(used, false), 0);
+        for (std::size_t i = 0; i < mesh->vertices.size(); ++i) {
+            SCOPED_TRACE(i);
+            check_surface(descriptor.kind, mesh->vertices[i]);
+        }
+        for (auto axis : {&Point::x, &Point::y, &Point::z}) {
+            auto bounds = std::ranges::minmax_element(mesh->vertices, {}, [axis](auto const& v) { return v.position.*axis; });
+            EXPECT_EQ(bounds.min->position.*axis, mesh->min.*axis);
+            EXPECT_EQ(bounds.max->position.*axis, mesh->max.*axis);
+        }
+    }
+}
+
 void verify_geometry(PrimitiveKind kind, MeshAsset const& mesh) {
     auto const& descriptor = primitive_descriptor(kind);
     require(!mesh.vertices.empty() && !mesh.indices.empty() && mesh.indices.size() % 3U == 0U && mesh.texcoord_mask == 1U &&
@@ -58,10 +214,14 @@ void verify_geometry(PrimitiveKind kind, MeshAsset const& mesh) {
                 "Primitive positions and UVs must remain inside their declared bounds.");
     }
 
-    using PositionKey = std::array<long, 3U>;
+    using PositionKey = std::array<float, 3U>;
     using Edge = std::array<PositionKey, 2U>;
-    auto const key = [](Point p) -> PositionKey { return {std::lround(p.x * 1e6F), std::lround(p.y * 1e6F), std::lround(p.z * 1e6F)}; };
-    std::map<Edge, unsigned> edges;
+    auto const key = [](Point p) -> PositionKey { return {p.x, p.y, p.z}; };
+    // Collapse attribute seams by exact position. Every interior edge must
+    // have opposite uses and every vertex must have a single incident fan.
+    std::map<Edge, unsigned>                                  edges;
+    std::map<PositionKey, std::map<PositionKey, PositionKey>> links;
+    std::set<std::array<PositionKey, 3>>                      faces;
     for (std::size_t triangle = 0U; triangle < mesh.indices.size(); triangle += 3U) {
         auto const& a = mesh.vertices.at(mesh.indices[triangle]);
         auto const& b = mesh.vertices.at(mesh.indices[triangle + 1U]);
@@ -69,10 +229,10 @@ void verify_geometry(PrimitiveKind kind, MeshAsset const& mesh) {
         Point const ab = subtract(b.position, a.position), ac = subtract(c.position, a.position);
         auto const  normal = cross(ab, ac);
         require(dot(normal, normal) > 1e-12F, "Primitive topology must not contain degenerate triangles at poles or cone tips.");
-        if (!descriptor.legacy_winding) {
+        {
             Point const shading_normal{a.normal.x + b.normal.x + c.normal.x, a.normal.y + b.normal.y + c.normal.y,
                                        a.normal.z + b.normal.z + c.normal.z};
-            require(dot(normal, shading_normal) > 0.F, "New primitive winding must agree with outward normals.");
+            require(dot(normal, shading_normal) > 0.F, "Primitive winding must agree with outward normals.");
         }
         float const du_b = b.uv.x - a.uv.x, dv_b = b.uv.y - a.uv.y;
         float const du_c = c.uv.x - a.uv.x, dv_c = c.uv.y - a.uv.y;
@@ -88,11 +248,46 @@ void verify_geometry(PrimitiveKind kind, MeshAsset const& mesh) {
                     "Authored tangent directions and handedness must follow UV derivatives.");
         }
         std::array const points{key(a.position), key(b.position), key(c.position)};
+        auto             face = points;
+        std::ranges::sort(face);
+        require(faces.insert(face).second, "Duplicate primitive triangle.");
         for (std::size_t side = 0U; side < points.size(); ++side) {
+            require(links[points[side]].emplace(points[(side + 1) % 3], points[(side + 2) % 3]).second,
+                    "Adjacent faces must traverse their common edge in opposite directions.");
             Edge edge{points[side], points[(side + 1U) % points.size()]};
             std::ranges::sort(edge);
             ++edges[edge];
         }
+    }
+    bool const plane = kind == PrimitiveKind::Plane;
+    require(links.size() + faces.size() == edges.size() + (plane ? 1U : 2U), "Unexpected Euler characteristic.");
+    std::set<PositionKey>    reached;
+    std::vector<PositionKey> pending{links.begin()->first};
+    while (!pending.empty()) {
+        auto point = pending.back();
+        pending.pop_back();
+        if (!reached.insert(point).second)
+            continue;
+        for (auto const& edge : links.at(point))
+            pending.push_back(edge.first);
+    }
+    require(reached.size() == links.size(), "Primitive contains disconnected components.");
+    for (auto const& link : links) {
+        auto const& fan = link.second;
+        auto        start = fan.begin()->first;
+        if (plane) {
+            auto first = std::ranges::find_if(fan, [&](auto const& entry) {
+                return std::ranges::none_of(fan, [&](auto const& next) { return next.second == entry.first; });
+            });
+            require(first != fan.end(), "Plane corner must have an open fan.");
+            start = first->first;
+        }
+        auto current = start;
+        for (std::size_t i = 0; i < fan.size(); ++i) {
+            require(fan.contains(current) && (!i || current != start), "Disconnected vertex fan.");
+            current = fan.at(current);
+        }
+        require(plane ? !fan.contains(current) : current == start, "Invalid fan boundary.");
     }
     unsigned boundary_edges = 0U;
     for (auto const& [edge, count] : edges) {

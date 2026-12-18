@@ -14,7 +14,7 @@ struct PrimitiveDescriptor {
     std::string_view  key;
     std::string_view  label;
     DirectX::XMFLOAT3 minimum, maximum;
-    bool              legacy_winding = false;
+    bool              authored_outward_normals = false;
     bool              cylindrical_bounds = false;
 };
 

@@ -120,7 +120,7 @@ TEST(SceneGeometryFixtureCpu, EnginePrimitiveAttributesAndWinding) {
             auto const  b = XMLoadFloat3(&mesh.vertices.at(mesh.indices[i + 1]).position);
             auto const  c = XMLoadFloat3(&mesh.vertices.at(mesh.indices[i + 2]).position);
             auto const  orientation = XMVectorGetX(XMVector3Dot(XMVector3Cross(b - a, c - a), XMLoadFloat3(&v.normal)));
-            EXPECT_GT(cube ? -orientation : orientation, 0.F);
+            EXPECT_GT(orientation, 0.F);
         }
     }
 }

@@ -162,7 +162,7 @@ RenderWorldSnapshot geometry_fixture(std::string_view name, unsigned count) {
         auto& row = world.sections.emplace_back();
         row.id = static_cast<EntityId>(world.sections.size());
         row.mesh = mesh;
-        row.authored_outward_normals = !deform && !height_field && !sheet && assets::primitive_descriptor(kind).legacy_winding;
+        row.authored_outward_normals = !deform && !height_field && !sheet && assets::primitive_descriptor(kind).authored_outward_normals;
         row.casts_shadows = false;
         auto const transform = XMMatrixScalingFromVector(XMLoadFloat3(&size)) * XMMatrixTranslationFromVector(XMLoadFloat3(&center));
         XMStoreFloat4x4(&row.transform, transform);

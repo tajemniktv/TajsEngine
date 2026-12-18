@@ -290,18 +290,10 @@ void verify_diffuse_volume(renderer::Renderer& viewer, const std::filesystem::pa
     document.environment.encoded = read_environment(environment);
     document.environment.strength = 0.5f;
 
-    auto mesh = std::make_shared<assets::MeshAsset>();
-    mesh->vertices = assets::primitive_vertices(assets::PrimitiveKind::Box);
-    mesh->min = {-0.5f, -0.5f, -0.5f};
-    mesh->max = {0.5f, 0.5f, 0.5f};
-    for (std::uint32_t vertex = 0; vertex < mesh->vertices.size(); vertex += 3) {
-        // The procedural box uses reversed winding. Build an outward-facing
-        // single-sided mesh so its back face requires the volume query rule.
-        mesh->indices.insert(mesh->indices.end(), {vertex, vertex + 2, vertex + 1});
-    }
+    // Single-sided outward faces require the volume query rule for the exit.
     auto& slab = add_patch(document);
     slab.authored_outward_normals = false;
-    slab.mesh = std::move(mesh);
+    slab.mesh = assets::primitive_mesh(assets::PrimitiveKind::Box);
     test::set_scale(slab, {200.0f, 200.0f, 2.0f});
     slab.material.double_sided = false;
     slab.material.index_of_refraction = 1.0f;

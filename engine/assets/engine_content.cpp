@@ -52,7 +52,7 @@ std::vector<AssetRecord> build_catalog() {
     for (auto const& descriptor : primitive_descriptors) {
         StaticMeshAsset mesh{.primitives = {{.mesh = primitive_mesh(descriptor.kind),
                                              .slot = 0U,
-                                             .authored_outward_normals = descriptor.legacy_winding,
+                                             .authored_outward_normals = descriptor.authored_outward_normals,
                                              .cylindrical_bounds = descriptor.cylindrical_bounds}},
                              .slots = {{.name = "Surface", .material = engine_material_id, .id = "surface", .source_key = {}}}};
         records.push_back(

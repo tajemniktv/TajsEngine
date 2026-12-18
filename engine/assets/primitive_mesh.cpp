@@ -47,7 +47,9 @@ void quad(std::vector<MeshVertex>& vertices, std::array<Point, 4U> const& positi
     Point const cross{normal.y * tangent.z - normal.z * tangent.y, normal.z * tangent.x - normal.x * tangent.z,
                       normal.x * tangent.y - normal.y * tangent.x};
     float const sign = cross.x * bitangent.x + cross.y * bitangent.y + cross.z * bitangent.z < 0.F ? -1.F : 1.F;
-    for (auto const index : {0U, 1U, 2U, 0U, 2U, 3U}) {
+    // UV handedness determines which corner order faces the supplied normal.
+    constexpr std::array forward{0U, 1U, 2U, 0U, 2U, 3U}, reverse{0U, 2U, 1U, 0U, 3U, 2U};
+    for (auto const index : sign < 0.F ? forward : reverse) {
         vertices.push_back(
             {.position = positions[index], .normal = normal, .uv = uv[index], .tangent = {tangent.x, tangent.y, tangent.z, sign}});
     }
@@ -55,7 +57,6 @@ void quad(std::vector<MeshVertex>& vertices, std::array<Point, 4U> const& positi
 
 void add_box(std::vector<MeshVertex>& vertices) {
     constexpr float lo = -.5F, hi = .5F;
-    // Preserve the established Box winding; persisted meshes retain the outward-normal flag.
     quad(vertices, {Point{lo, lo, lo}, {hi, lo, lo}, {hi, hi, lo}, {lo, hi, lo}}, {0.F, 0.F, -1.F});
     quad(vertices, {Point{hi, lo, hi}, {lo, lo, hi}, {lo, hi, hi}, {hi, hi, hi}}, {0.F, 0.F, 1.F});
     quad(vertices, {Point{lo, lo, hi}, {lo, lo, lo}, {lo, hi, lo}, {lo, hi, hi}}, {-1.F, 0.F, 0.F});
@@ -78,7 +79,7 @@ MeshVertex ring_vertex(Ring const& ring, Point const direction, float u) {
 }
 
 void add_band(std::vector<MeshVertex>& vertices, Ring const& upper, Ring const& lower, std::size_t sides = radial_segments,
-              bool legacy_winding = false) {
+              bool opposite_diagonal = false) {
     for (std::size_t side = 0U; side < sides; ++side) {
         float const u_a = static_cast<float>(side) / static_cast<float>(sides);
         float const u_b = static_cast<float>(side + 1U) / static_cast<float>(sides);
@@ -94,9 +95,9 @@ void add_band(std::vector<MeshVertex>& vertices, Ring const& upper, Ring const& 
             } else {
                 triangle(vertices, upper_a, upper_b, ring_vertex(lower, direction, u));
             }
-        } else if (legacy_winding) {
-            triangle(vertices, lower_a, lower_b, upper_b);
-            triangle(vertices, lower_a, upper_b, upper_a);
+        } else if (opposite_diagonal) {
+            triangle(vertices, lower_a, upper_b, lower_b);
+            triangle(vertices, lower_a, upper_a, upper_b);
         } else {
             triangle(vertices, upper_a, upper_b, lower_b);
             triangle(vertices, upper_a, lower_b, lower_a);

@@ -1411,10 +1411,12 @@ TEST(RendererVisibilityPipelineGpu, VisibilityDebugViews) {
             }
             ASSERT_NE(color, 0U);
             ASSERT_EQ(stable.pixels[i * 4], float(row * 101));
-            ASSERT_EQ(hit.pixels[i * 4 + 2], float(row - 1));
+            // The first box faces outward. Reflection in X reverses raster winding.
+            bool const front = row == 1;
+            ASSERT_EQ(hit.pixels[i * 4 + 2], float(front));
             if (output == Output::FaceOrientation) {
-                ASSERT_EQ(rgb[0], row == 2 ? 0 : 255);
-                ASSERT_NEAR(rgb[1], row == 2 ? 255 : 128, 1);
+                ASSERT_EQ(rgb[0], front ? 0 : 255);
+                ASSERT_NEAR(rgb[1], front ? 255 : 128, 1);
                 ASSERT_EQ(rgb[2], 0);
                 continue;
             }
@@ -1682,6 +1684,14 @@ TEST(RendererVisibilityPipelineGpu, AnimatedClusterBounds) {
     frame.mesh_page_budget_kib = 32768;
     view.set_interactive_world(world, frame);
     view.draw(world.camera, frame);
+    // Measure pose reuse only after the asynchronous cluster cook is published.
+    auto const deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (view.mesh_lods().paging.pending_sources && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        view.draw(world.camera, frame);
+    }
+    ASSERT_EQ(view.mesh_lods().paging.pending_sources, 0U);
+    ASSERT_GT(view.mesh_lods().cluster_instances, 0U);
     auto const* layout = view.geometry_rows();
     ASSERT_NE(layout, nullptr);
     for (float x : {0.F, -30.F, .25F, 30.F}) {
