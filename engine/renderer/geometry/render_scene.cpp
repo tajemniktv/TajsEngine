@@ -463,12 +463,10 @@ void RenderScene::TransportCounts::apply(SceneInstance const& row, int delta) {
 }
 
 RenderScene::RenderScene(RenderResources& resources, std::filesystem::path const& assets, graphics::DescriptorHeap const& srvs,
-                         unsigned material_capacity, scene::RayGeometryMode ray_geometry_mode, scene::RayBuildSettings ray_build)
-    : resources_(resources), graphics_(resources.device()), srvs_(srvs),
-      material_textures_(resources, srvs, material_texture_srv, material_capacity), culling_(graphics_, assets),
-      rays_(resources_, srvs, assets), ray_geometry_mode_(ray_geometry_mode), ray_build_(ray_build),
-      extended_bindings_(material_capacity > MaterialTextures::tier1_capacity),
-      split_ray_geometry_(extended_bindings_ && ray_geometry_mode == scene::RayGeometryMode::SplitDeformations), particle_shaders_(assets) {
+                         scene::RayGeometryMode ray_geometry_mode, scene::RayBuildSettings ray_build)
+    : resources_(resources), graphics_(resources.device()), srvs_(srvs), material_textures_(resources, srvs, material_texture_srv),
+      culling_(graphics_, assets), rays_(resources_, srvs, assets), ray_geometry_mode_(ray_geometry_mode), ray_build_(ray_build),
+      split_ray_geometry_(ray_geometry_mode == scene::RayGeometryMode::SplitDeformations), particle_shaders_(assets) {
     auto&                                     device = graphics_.native();
     constexpr D3D12_SHADER_RESOURCE_VIEW_DESC null_environment{
         .Format = scene_color_format,
@@ -481,7 +479,7 @@ RenderScene::RenderScene(RenderResources& resources, std::filesystem::path const
     structured_view(device, nullptr, 1U, graphics::d3d_uint<sizeof(XMFLOAT4X4)>(), srvs_.cpu(local_matrices_srv));
     structured_view(device, nullptr, 1U, graphics::d3d_uint<sizeof(GpuAdvancedMaterial)>(), srvs_.cpu(advanced_materials_srv));
     structured_view(device, nullptr, 1U, graphics::d3d_uint<sizeof(PathWord)>(), srvs_.cpu(path_data_srv));
-    core::log_format(core::LogLevel::Info, "renderer", "Render scene ready with {} material texture slots", material_capacity);
+    core::log_format(core::LogLevel::Info, "renderer", "Render scene ready with {} material texture slots", MaterialTextures::slot_count);
 }
 
 unsigned RenderScene::prepare_path_data(ID3D12GraphicsCommandList& list, bool sample_emitters, PathMediaTables media) {
@@ -541,7 +539,7 @@ std::uint64_t RenderScene::visibility_bytes(bool layers) const {
     if (!cached) {
         std::uint64_t bytes = 0;
         auto const    sources = visibility_sources(layers);
-        bool          direct = extended_bindings_ && graphics_.capabilities().direct_heap_indexing;
+        bool          direct = true;
         // Count immutable pools once. Reserve two views per independently
         // replaceable stream even when several pages share pinned backing today.
         if (direct && sources.size() > geometry_descriptor_count / 2) {
@@ -586,7 +584,7 @@ std::shared_ptr<RenderVisibilityGeometry const>
 RenderScene::bind_geometry_streams(std::span<std::shared_ptr<assets::MeshAsset const> const> sources, VisibilityUpload& upload) {
     std::vector<PackedVisibilityGeometry::Stream> streams;
     streams.reserve(sources.size());
-    unsigned                                      next = material_texture_srv + MaterialTextures::extended_capacity;
+    unsigned                                      next = material_texture_srv + MaterialTextures::slot_count;
     std::unordered_map<ID3D12Resource*, unsigned> slots;
     auto                                          bind = [&](ID3D12Resource* resource) {
         auto [it, inserted] = slots.try_emplace(resource, next);
@@ -742,7 +740,11 @@ ShadowReceiverResult RenderScene::explain_receiver(ShadowPublication publication
     }
     bool const map = (sample.flags & MapCovered) != 0;
     bool const ray = (sample.flags & RayIssued) != 0;
-    result.source = ray ? (map ? ReceiverSource::Mixed : ReceiverSource::Ray) : (map ? ReceiverSource::Map : ReceiverSource::Uncovered);
+    if (ray && map) {
+        result.source = ReceiverSource::Ambiguous;
+        return result;
+    }
+    result.source = ray ? ReceiverSource::Ray : map ? ReceiverSource::Map : ReceiverSource::Uncovered;
     if (ray) {
         result.ray_result = result.complete_geometry ? ReceiverOcclusion::Clear : ReceiverOcclusion::Incomplete;
         if ((sample.flags & RayBlocked) != 0) {

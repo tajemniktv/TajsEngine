@@ -23,14 +23,6 @@ public void ray_counter_add(uint index, uint amount = 1u)
 #endif
 }
 
-public void record_reflection_allocation(uint pixel, uint mask)
-{
-#if TAJS_RAY_DIAGNOSTICS
-    // Optional tail immediately after the fixed ray_counter_count words.
-    software_ray_counters.Store((21u + pixel) * 4u, mask);
-#endif
-}
-
 public void ray_counter_max(uint index, uint value)
 {
 #if TAJS_RAY_DIAGNOSTICS

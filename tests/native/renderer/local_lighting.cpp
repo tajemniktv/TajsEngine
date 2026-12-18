@@ -177,7 +177,7 @@ void check_submission_ring(renderer::Renderer& viewer, scene::RenderWorldSnapsho
     constexpr unsigned width = 64;
     constexpr unsigned height = 48;
     auto               frame = renderer::frame_options(settings);
-    frame.output = renderer::Output::PathReference;
+    renderer::select_frame_output(frame, renderer::Output::PathReference);
     frame.reference_bounces = 2;
     frame.reference_samples = graphics::CommandQueue::slot_count + 2;
     const auto capture = [&] { return viewer.capture_linear(renderer::Output::PathReference); };
@@ -264,7 +264,7 @@ void check_placement_shadows(renderer::Renderer& viewer, const scene::RenderWorl
     require(std::ranges::any_of(occlusion, [](std::uint8_t value) { return value < 220; }) && viewer.capture() == occlusion,
             "Ray ambient occlusion should still intersect noncasting placements.");
 
-    frame.output = renderer::Output::PathReference;
+    renderer::select_frame_output(frame, renderer::Output::PathReference);
     frame.reference_samples = 1;
     viewer.set_world(casting, true);
     viewer.draw(casting.camera, frame);
@@ -393,8 +393,6 @@ TEST(RendererLocalLightingGpu, MaskMatchesInlineAcrossLightRows) {
     using namespace renderer;
     graphics::Device device(test::validation());
     Renderer         viewer(device, test::shader_assets());
-    if (viewer.material_capacity() <= MaterialTextures::tier1_capacity)
-        GTEST_SKIP() << "The local shadow mask requires extended scene descriptors.";
     viewer.resize(160, 120);
     auto const level = scene::open_scene(test::lab_level("Cornell.tscene"));
     auto const room = scene::extract_render_world(level.document, level.assets);
@@ -426,7 +424,6 @@ TEST(RendererLocalLightingGpu, MaskMatchesInlineAcrossLightRows) {
     frame.ambient_occlusion = false;
     frame.gpu_frustum_culling = false;
     frame.gpu_shadow_culling = false;
-    frame.shadow_ray_distance_m = 7.F; // The room straddles the ray-to-map transition.
     auto const draw = [&](scene::RenderWorldSnapshot const& world, bool mask, bool inline_rays) {
         test::publish(viewer, world, true);
         viewer.draw(world.camera, frame);
@@ -455,9 +452,7 @@ TEST(RendererLocalLightingGpu, MaskMatchesInlineAcrossLightRows) {
         device.set_optional_resources_enabled(true);
         test::require_close_images(draw(room, true, false), denied, 3, tolerance, "Retry after mask admission failure");
 
-        for (auto technique : {Technique::RayTraced, Technique::NearRaysFarMaps}) {
-            SCOPED_TRACE(static_cast<int>(technique));
-            frame.technique = technique;
+        {
             auto const masked = draw(full, true, false);
             auto const fallback = draw(overflow, false, true);
             test::require_close_images(masked, fallback, 3, tolerance, "Shadow mask versus inline at the light-row limit");

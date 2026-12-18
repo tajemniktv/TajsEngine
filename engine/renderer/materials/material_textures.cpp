@@ -197,19 +197,9 @@ std::uint32_t MaterialTextures::Publication::binding(assets::TextureBinding cons
     return found->second;
 }
 
-unsigned MaterialTextures::capacity_for(graphics::Device& device, scene::DescriptorBinding const binding) {
-    return binding != scene::DescriptorBinding::Bounded && device.capabilities().resource_binding >= D3D12_RESOURCE_BINDING_TIER_2
-               ? extended_capacity
-               : tier1_capacity;
-}
-
-MaterialTextures::MaterialTextures(RenderResources& resources, graphics::DescriptorHeap const& heap, unsigned const first_slot,
-                                   unsigned const capacity)
-    : resources_(resources), device_(resources.device()), heap_(heap), first_slot_(first_slot), capacity_(capacity) {
-    unsigned const initial_bindings = capacity == tier1_capacity ? capacity : 1U;
-    for (unsigned index = 0U; index < initial_bindings; ++index) {
-        write_descriptor(index, {});
-    }
+MaterialTextures::MaterialTextures(RenderResources& resources, graphics::DescriptorHeap const& heap, unsigned const first_slot)
+    : resources_(resources), device_(resources.device()), heap_(heap), first_slot_(first_slot) {
+    write_descriptor(0U, {});
     frame_layout::structured_view(device_.native(), nullptr, 1U, sizeof(GpuTextureBinding), heap_.cpu(frame_layout::material_bindings_srv));
 }
 
@@ -262,12 +252,11 @@ MaterialTextures::Publication MaterialTextures::prepare(std::span<SceneInstance 
             throw std::invalid_argument("BC5 requires a linear normal-map binding.");
         }
         if (auto& requested_slot = publication.slots[key]; requested_slot == 0U) {
-            if (requests.size() == capacity_ - 1U) {
-                auto const message =
-                    std::format("The selected descriptor binding path supports {} material texture views per scene.", capacity_ - 1U);
+            if (requests.size() == slot_count - 1U) {
+                auto const message = std::format("The bindless heap reserves {} material texture views per scene.", slot_count - 1U);
                 throw std::length_error(message);
             }
-            requested_slot = capacity_;
+            requested_slot = slot_count;
             requests.push_back({.image = binding.image, .key = key});
         }
     };
@@ -308,7 +297,7 @@ MaterialTextures::Publication MaterialTextures::prepare(std::span<SceneInstance 
     unsigned             free_slot = 1U;
     for (auto const& request : requests) {
         auto& slot = publication.slots.at(request.key);
-        if (slot == capacity_) {
+        if (slot == slot_count) {
             while (publication.entries[free_slot]) {
                 ++free_slot;
             }

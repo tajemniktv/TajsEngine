@@ -44,7 +44,7 @@ std::string shadow_reason(ShadowReceiverResult const& result, FramePlan const& p
         return "\"no_receiver\"";
     }
     if (result.source == ReceiverSource::Ambiguous) {
-        return "\"multiple_fragments\"";
+        return result.sample.receiver_count > 1 || result.sample.path_count > 1 ? "\"multiple_fragments\"" : "\"conflicting_sources\"";
     }
     switch (sample.selection) {
         case ReceiverSelection::Unlit:
@@ -56,12 +56,9 @@ std::string shadow_reason(ShadowReceiverResult const& result, FramePlan const& p
         case ReceiverSelection::BackFacing:
             return "\"back_facing\"";
         case ReceiverSelection::Suppressed:
-            return "\"replacement_denied\"";
+            return "\"deferred_map\"";
         case ReceiverSelection::Evaluated:
             break;
-    }
-    if ((sample.flags & DeferredMap) != 0) {
-        return "\"deferred_map\"";
     }
     if (result.ray_result == ReceiverOcclusion::Incomplete) {
         return "\"incomplete_geometry\"";
@@ -81,7 +78,7 @@ void write_shadow_receiver(std::ostream& out, FrameReport const& report) {
     }
     auto const&          result = *report.shadow_receiver;
     auto const&          sample = result.sample;
-    constexpr std::array sources{"background", "ambiguous", "inactive", "suppressed", "uncovered", "map", "ray", "mixed"};
+    constexpr std::array sources{"background", "ambiguous", "inactive", "suppressed", "uncovered", "map", "ray"};
     constexpr std::array occlusion{"unknown", "blocked", "clear", "incomplete"};
     auto const           participant = [](std::optional<ShadowParticipant> const& row) -> std::string {
         if (!row) {
@@ -91,8 +88,8 @@ void write_shadow_receiver(std::ostream& out, FrameReport const& report) {
                            row->lod);
     };
     auto const vector = [](DirectX::XMFLOAT3 v) { return std::format("[{}, {}, {}]", v.x, v.y, v.z); };
-    bool const map = result.source == ReceiverSource::Map || result.source == ReceiverSource::Mixed;
-    bool const ray = result.source == ReceiverSource::Ray || result.source == ReceiverSource::Mixed;
+    bool const map = result.source == ReceiverSource::Map;
+    bool const ray = result.source == ReceiverSource::Ray;
     bool const tested = sample.selection == ReceiverSelection::Evaluated || sample.selection == ReceiverSelection::Suppressed;
     out << std::format("         \"shadow_receiver\": {{\"pixel\": [{}, {}], \"light_slot\": {}, \"light_entity\": {}, "
                        "\"frame\": {}, \"scene_revision\": {}, \"receiver\": {}, \"position_m\": {}, \"source\": \"{}\", "
@@ -101,20 +98,19 @@ void write_shadow_receiver(std::ostream& out, FrameReport const& report) {
                        sample.request.x, sample.request.y, sample.request.light, result.light_entity, result.frame_id,
                        result.publication.scene_revision, participant(result.receiver),
                        result.receiver ? vector(sample.position_m) : "null", sources.at(static_cast<unsigned>(result.source)),
-                       result.receiver ? std::format("{}", sample.visibility) : "null", map ? 1.F - sample.ray_weight : 0.F,
-                       ray ? sample.ray_weight : 0.F, shadow_reason(result, report.plan), result.complete_geometry,
-                       participant(result.caster), occlusion.at(static_cast<unsigned>(result.ray_result)));
+                       result.receiver ? std::format("{}", sample.visibility) : "null", map ? 1.F : 0.F, ray ? 1.F : 0.F,
+                       shadow_reason(result, report.plan), result.complete_geometry, participant(result.caster),
+                       occlusion.at(static_cast<unsigned>(result.ray_result)));
     out << "\"map\": ";
     if (tested && result.receiver && (sample.flags & MapAttempted)) {
         bool const local = sample.request.light != 0;
         out << std::format("{{\"kind\": \"{}\", \"region\": {}, \"next_weight\": {}, \"covered\": {}, \"visibility\": {}, "
-                           "\"deferred\": {}, \"replacement_denied\": {}}}",
+                           "\"deferred\": {}}}",
                            local                ? "local_slice"
                            : sample.region >= 4 ? "detail_page"
                                                 : "cascade",
                            (map || (sample.flags & DeferredMap)) ? std::to_string(sample.region) : "null", sample.next_cascade_weight, map,
-                           map ? std::format("{}", sample.map_visibility) : "null", (sample.flags & DeferredMap) != 0,
-                           (sample.flags & DeniedRay) != 0);
+                           map ? std::format("{}", sample.map_visibility) : "null", (sample.flags & DeferredMap) != 0);
     } else {
         out << "null";
     }
@@ -232,15 +228,13 @@ void write_work_limits(std::ostream& out, FrameReport const& report) {
     out << "],\n";
     auto const& work = plan.shadow_work;
     out << std::format("         \"shadow_work\": {{\"directional_views\": {}, \"local_requested\": {}, \"local_selected\": {}, "
-                       "\"local_deferred\": {}, \"ray_views\": {}, \"missing_views\": {}, \"over_budget_views\": {}, "
+                       "\"local_deferred\": {}, \"missing_views\": {}, \"over_budget_views\": {}, "
                        "\"max_deferred_frames\": {}, \"updated_pages\": {}, \"draw_regions\": {}, \"requests\": [",
-                       work.directional_views, work.requested_views, work.selected_views, work.deferred_views, work.ray_views,
-                       work.missing_views, work.over_budget_views, work.max_deferred_frames, work.updated_pages, work.draw_regions);
+                       work.directional_views, work.requested_views, work.selected_views, work.deferred_views, work.missing_views,
+                       work.over_budget_views, work.max_deferred_frames, work.updated_pages, work.draw_regions);
     bool first = true;
     for (auto const& request : report.shadow_requests) {
-        auto const source = request.source == LocalShadowSource::Updated ? "map"
-                            : request.source == LocalShadowSource::Ray   ? "ray"
-                                                                         : "missing";
+        auto const source = request.source == LocalShadowSource::Updated ? "map" : "missing";
         out << std::format(
             "{}{{\"light\": {}, \"face\": {}, \"slice\": {}, \"page_mask\": \"{:016x}\", \"age_frames\": {}, \"source\": \"{}\"}}",
             first ? "" : ", ", request.light, request.face, request.slice, request.page_mask, request.deferred_frames, source);
@@ -405,7 +399,6 @@ void write_frame(std::ostream& out, const FrameReport& report) {
         "\"output\": {}, \"technique\": {},\n"
         "         \"diffuse_indirect\": {{\"requested\": \"{}\", \"effective\": {}}},\n"
         "         \"specular_indirect\": {{\"requested\": \"{}\", \"effective\": {}}},\n"
-        "         \"shadow_ray_distance_m\": {},\n"
         "         \"ray_geometry_mode\": {{\"requested\": {}, \"effective\": {}}},\n"
         "         \"ray_build_method\": {{\"requested\": \"{}\", \"effective\": \"{}\"}},\n"
         "         \"ray_instance_builder\": {{\"requested\": \"{}\", \"effective\": \"{}\"}},\n"
@@ -439,8 +432,6 @@ void write_frame(std::ostream& out, const FrameReport& report) {
         plan.reflections.effective == FrameProvider::Unavailable
             ? "null"
             : json_string(scene::specular_indirect_names.at(static_cast<unsigned>(plan.effective.specular_indirect))),
-        plan.visibility.effective == FrameProvider::NearRaysFarMapsShadows ? std::format("{}", plan.effective.shadow_ray_distance_m)
-                                                                           : "null",
         json_string(ray_geometry_id(plan.requested.ray_geometry_mode)), json_string(ray_geometry_id(plan.effective.ray_geometry_mode)),
         scene::ray_build_names.at(static_cast<unsigned>(plan.requested.ray_build.build)),
         scene::ray_build_names.at(static_cast<unsigned>(plan.effective.ray_build.build)),

@@ -116,7 +116,6 @@ public bool reconstruct_visibility(float4 pixel, out RasterSurface input,
     }
     uint3 indices;
     Vertex va, vb, vc;
-#ifdef TAJS_DIRECT_MATERIAL_BINDINGS
     if ((geometry.w & 0x80000000u) != 0u)
     {
         const uint3 streams = visibility_geometry.Load3(history.geometry_offset + 16u);
@@ -129,7 +128,6 @@ public bool reconstruct_visibility(float4 pixel, out RasterSurface input,
         vc = visibility_vertex(vertices, layout, indices.z, instance);
     }
     else
-#endif
     {
         indices = visibility_geometry.Load3(geometry.y + primitive * 12u);
         va = visibility_vertex(visibility_geometry, geometry, indices.x, instance);

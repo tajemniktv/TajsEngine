@@ -301,7 +301,10 @@ ambiguous, the importer omits the affected bindings on that mesh.
 
 DirectXMath storage types define vertex
 and matrix layouts. Slang compiles row-major matrices with precise floating
-point and Shader Model 6.8. Enhanced barriers are required at device selection.
+point and Shader Model 6.8. Device selection requires enhanced barriers
+and Resource Binding Tier 3 or higher. Material shaders index texture and
+sampler heaps directly. The device owns this requirement, so projects and
+individual views cannot select a different binding method.
 The graphics backend maps declared resource usages to synchronization scopes,
 access masks and texture layouts. Initial layouts use the same policy.
 Buffers have no texture layout. Hi-Z changes individual mip layouts.
@@ -621,7 +624,7 @@ The frame plan publishes one radiance atlas before its first consumer.
   shadow map for direct light on the ground.
 - The upper 512 × 256 texels store scene-linear sky radiance. Four 128 × 64
   tiles below it store three GGX lobes and cosine-weighted diffuse lighting.
-  The texture shares the HDRI binding, including on Tier 1 hardware.
+  The texture shares the HDRI binding.
 - During continuous interactive playback the filter may lag by three rendered
   updates. A change of recipe, a clock jump, a stationary frame, synchronous
   drawing and path transport require matched results. Unchanged products
@@ -1024,15 +1027,12 @@ lighting approximates optical boundaries as slabs and does not integrate
 authored volume media. If the ray scene is unavailable, composable camera
 rays can fall back to rasterization. A missing required path query cannot.
 
-**Composable methods.** Hard, filtered and contact-hardening maps, software
-shadow rays, and near rays blending into filtered maps estimate direct
-visibility. Without ray coverage, the two ray choices fall back to hard and
-filtered maps respectively. Diffuse can use environment, probes, screen space,
-or screen space followed by probes. Specular can use environment, screen
-space, software rays, or screen space followed by rays. A combined method
-gives screen hits priority and uses the other source for uncovered directions.
-An unavailable component leaves the eligible sources and enabled environment
-fallback. Disabling a lobe removes its fallback too. Screen or ray AO is
+**Composable methods.** Hard, filtered and contact-hardening maps or software
+shadow rays estimate direct visibility. A missing ray scene selects hard maps. Diffuse selects environment, probes or screen space.
+Specular selects environment, screen space or software rays. Each lobe has
+one estimator. The enabled environment supplies its residual and serves as
+the fallback if the selected estimator is unavailable. Disabling a lobe
+removes its fallback too. Screen or ray AO is
 eligible only for environment diffuse. [Contribution accounting](#lighting-contributions)
 defines the material and visibility limits of each method.
 
@@ -1044,7 +1044,7 @@ AA. Confirm display cadence separately from submitted frames.
 **Controls and experiments.** Native raster coverage for lines, points,
 ordered layers, maps and overlays
 remains independent. The full-precision split resolve, receiver-list trials,
-adaptive reflection allocation, secondary shading reuse, reduced detail
+secondary shading reuse, reduced detail
 normals and proposal reprojection are measurement variants. They do not
 establish a production scheduling policy. Project-selectable direct sampling
 methods have their own eligibility rules. The CPU caustic export is a
@@ -1518,7 +1518,8 @@ prioritize inner children. Compact8 can instead revisit pending children in
 order of box entry distance, pruning against the latest closest hit. The
 instance selects the walk order without rebuilding the mesh atlas.
 
-Path transport, local shadow masks, ray AO, software reflections and selected
+Path transport uses the general traversal shader for Compact8 and a specialized
+shader for Compressed8. Local shadow masks, ray AO, software reflections and selected
 direct shading passes have specialized shaders for both BVH8 layouts. Pipeline preparation
 and recording select them from the effective frame layout and required outputs. Binary fallback
 meshes remain valid. Other permutations use the same shared ray query code.
@@ -1530,7 +1531,6 @@ topology and a valid previous pose. They rebuild after the refit limit or when
 estimated traversal cost more than doubles. Separate pose buffers keep rigid
 geometry resident across animation updates. The optional split triangle layout
 separates the 48-byte intersection record from 148 bytes of shading attributes.
-Bounded descriptors keep ordinary interleaved geometry and support refitting.
 
 Binary and both BVH8 layouts request GPU node builds by default. Turn off
 **Build BVH nodes on GPU** for CPU-built nodes. CPU queries keep their own
@@ -1808,26 +1808,24 @@ uncovered environment diffuse share. It has no work when environment
 illumination or reflected diffuse is disabled.
 
 **Diffuse indirect** uses the enabled environment for uncovered directions.
-When selected, probe lobes supply world coverage. Screen-space hits take
-priority over either source for their covered directional share.
+The probe method uses world-space lobes. The screen-space method instead
+replaces the environment share covered by visible directions.
 A valid black probe keeps its coverage. In a coverage diagnostic the three
 channels describe screen, world and remaining environment. Each eligible
 receiver has unit total coverage before tint and atmospheric attenuation.
 
-**Specular indirect** defaults to Environment. Screen space, software rays
-and screen space with ray fallback estimate the same substrate lobe. The
-material supplies its attenuated receiver response once. Composition replaces
+**Specular indirect** defaults to Environment. Screen space and software rays
+estimate the same substrate lobe independently. The material supplies its attenuated receiver response once. Composition replaces
 the covered part of the existing environment term using tracer confidence.
 For response R, hit radiance H, matching environment E and confidence c, the
 change in scene-linear radiance is `R * c * (H - E)`. A black hit can remove
-energy. Misses and skipped samples leave the uncovered share intact. With screen tracing and software-ray fallback,
-rays use the remaining coverage after screen hits. Direct light, emission, coat,
+energy. Misses and skipped samples leave the uncovered share intact.
+Direct light, emission, coat,
 sheen and transmission retain their own contributions. Hair, anisotropy and
 retroreflection keep their environment estimates.
 
-Missing ray geometry leaves only the screen trace. A software-only request
-or unavailable receiver attachment retains the environment in Final when
-the required resource is missing. Raw hit output needs a tracer and defaults
+Final retains the environment when a ray request lacks ray geometry
+or a tracer lacks its receiver attachment. Raw hit output needs a tracer and defaults
 to screen space when Final has no tracer. An unavailable raw tracer
 cannot present environment lighting as a hit. Environment-only specular
 diagnostics need the response but skip tracing.
@@ -1880,8 +1878,7 @@ The first directional light consumes a dedicated visibility product.
 Additional lights, including a second directional light, use the same local
 shadow policy. Atlas capacity alone cannot establish that a ray is unnecessary.
 The receiving surface owns the ray origin and normal. For finite emitters
-the shadow segment ends before the emitter. Lighting owns the BSDF, map
-filtering and near-ray to far-map blend.
+the shadow segment ends before the emitter. Lighting owns the BSDF and map filtering.
 
 When the evaluated scene has no shadow-casting light, composable lighting
 uses unit visibility. It requires no shadow maps or shadow rays. Other
@@ -1900,7 +1897,7 @@ It is regenerated for each consuming frame, released through fence retirement
 when inactive or resized, and has no history. Only covered pixels are consumed.
 
 The frame planner selects inline queries for software primary visibility,
-nontriangle scenes, instrumented shadow receivers, tier-one bindings, more
+nontriangle scenes, instrumented shadow receivers, more
 than 64 additional rows or denied mask storage. Admission retries on later
 frames. Ordered view layers query their own receivers. When no local shadow
 ray can be requested, neither the mask pass nor inline traversal is needed.
@@ -1915,11 +1912,6 @@ the affected cache before reuse. A valid directional cascade can keep its
 projection through a camera turn when its texel scale is unchanged and the
 new receiver slice, including blend overlap and filter margin, fits entirely
 inside it. Split and view metadata still follow the current camera.
-
-Near rays → filtered maps use software visibility near the camera and filtered shadow
-maps at a distance. The last fifth of the configured range blends the two by
-view depth. Missing map coverage retains rays, and a view without a ray scene
-reports a filtered-map fallback.
 
 **GPU shadow culling** is on by default for shadow maps. Each updated
 directional map, cascade and local light slice tests caster bounds in its
@@ -1943,9 +1935,7 @@ any remaining slots on optional sun detail. Report any overrun. A budget enables
 and prioritizes the oldest assigned light faces with deterministic ties.
 With N stable dirty slices and k slots per frame, a face waits at most
 ceil(N/k) − 1 eligible frames. Deferred slices cannot sample stale depths.
-The near-ray and far-map method can replace up to eight deferred map slices with ray queries. When
-neither source is available, suppress that direct contribution and report
-missing coverage.
+Suppress direct contributions from missing slices and report missing coverage.
 
 Optional directional detail uses visible receiver bounds to request
 world-aligned pages for the first sun. Reuse requires compatible depth,
@@ -1993,8 +1983,12 @@ so it never schedules the corresponding composable provider or residual AO.
 Path Reference is a viewport or capture override. It enables every
 contribution and uses independent camera rays, exhaustive analytic lighting
 and native-resolution progressive radiance. Authored material and light
-properties, sample and bounce controls, spectral absorption and mesh-light
-MIS remain applicable. The raw mean bypasses reconstruction, exposure
+properties and spectral absorption remain applicable. The project owns a
+separate reference target, seed, bounce limit, whole-sample batch size,
+continuous viewport choice and mesh-light sampling choice. Selecting the
+override projects those values before explicit capture overrides. Returning
+to Final restores the interactive sampling controls. The raw mean bypasses
+reconstruction, exposure
 adaptation, adaptive budgets, interactive proposals and secondary caches.
 Switching roles or primary providers discards pending and completed path
 samples and timing feedback. A finite request cannot reuse a mean containing
@@ -2125,7 +2119,7 @@ Storage can outlive valid data. Scratch buffers never authorize a cache hit.
 | Owner and scope | Valid data | Retention and invalidation |
 | --- | --- | --- |
 | [RenderResources](../engine/renderer/geometry/render_resources.h) per device | Immutable meshes, texture and mip streams, environments, ray and visibility atlases with matching sources, layout and sampling policy | Views hold published generations. Prune expired weak entries. Drop unclaimed build tickets and reject stale results. |
-| Device pipeline caches and view pipeline jobs | Compiled state for the shader set, binding capacity and variant | Share published pipelines for the resource pool lifetime. The requesting view owns pending work, failures and retries. |
+| Device pipeline caches and view pipeline jobs | Compiled state for the shader set and variant | Share published pipelines for the resource pool lifetime. The requesting view owns pending work, failures and retries. |
 | Geometry selection per view | Displacement, LODs, clusters and pages from the current source, transform and selection inputs | Discard unseen source entries. Keep pinned coverage and admit refinements within the page budget. Replacing source geometry replaces its derived data. |
 | RenderScene and RayScene per view | Current placements, materials, lights, draw batches, acceleration and path sampling tables | Hold the current publication. Refit compatible topology and rebuild incompatible geometry. Pack requested emitter, grid and spectrum tables on demand. A retained superset serves a smaller request until geometry or materials change. Readers that outrun the bounded World change history refresh fully. |
 | Surface history and depth prediction per view | Previous surface transforms or poses by stable key. Prediction requires the immediately preceding completed compatible visibility frame. | Replace poses on a surface frame. Reject changed identities and incompatible poses. Discard history on cuts or resize. Missing depth evidence disables prediction. |

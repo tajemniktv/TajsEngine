@@ -1539,8 +1539,7 @@ TEST(RendererMeshLodGpu, CpuRayAtlasKeepsOnlySelectedDetailPages) {
     FrameOptions frame{.technique = Technique::RayTraced, .ambient_occlusion = false};
     frame.ray_build.gpu_binary = false;
     frame.static_mesh_lod_error_pixels = .000001F;
-    Renderer viewer(device, test::shader_assets(), {}, frame.descriptor_binding, RendererLifetime::WaitForIdle, frame.ray_geometry_mode,
-                    frame.ray_build);
+    Renderer viewer(device, test::shader_assets(), {}, RendererLifetime::WaitForIdle, frame.ray_geometry_mode, frame.ray_build);
     viewer.resize(128, 128);
     test::publish(viewer, world, true);
     for (unsigned budget : {1U, 1024U, 1U}) {

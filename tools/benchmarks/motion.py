@@ -402,7 +402,7 @@ def path_sweep(args, directory, project, relative_scene):
         trial = measure_route(args, folder, "cornell", project, relative_scene, poses)
         for state in trial["configuration_trace"]:
             settings = state["configuration"]["effective_settings"]
-            if (settings["path_seed"] != frame["effective_settings"]["path_seed"]
+            if (settings["path_seed"] != frame["effective_settings"]["reference_seed"]
                     or settings["path_max_bounces"] != frame["reference_bounces"]
                     or settings["path_scale"] != scale or settings["path_samples_per_frame"] != spp):
                 raise ValueError("Path sweep diverged from the fixed seed, bounce count or sampling controls.")
@@ -676,7 +676,7 @@ def main():
                         help="Alternate conventional and GPU detail on one private imported scene snapshot.")
     parser.add_argument("--frames", type=int, default=120, help="Measured poses per route")
     parser.add_argument("--warmups", type=int, default=12, help="Discarded draws at the initial pose")
-    parser.add_argument("--technique", choices=("hard", "filtered", "soft", "ray", "near_rays_far_maps", "off"), default="hard")
+    parser.add_argument("--technique", choices=("hard", "filtered", "soft", "ray", "off"), default="hard")
     parser.add_argument("--setting", nargs=2, action="append", metavar=("KEY", "VALUE"),
                         help="Override a render setting in private fixture copies. Repeat as needed.")
     parser.add_argument("--instrumentation", choices=("project", "timing", "geometry", "rays"), default="project",
@@ -692,9 +692,12 @@ def main():
         if (args.path_sweep < 16 or args.route != "cornell" or args.compare or args.limits or args.geometry_pairs
                 or args.instrumentation not in ("timing", "rays")):
             parser.error("--path-sweep needs Cornell, at least 16 reference SPP, timing or rays, and no other comparison.")
+        authored = dict(args.setting or [])
         controls = dict(lighting_transport="path", path_continuous="true", path_adaptive_budget="false",
+                        reference_max_bounces=authored.get("path_max_bounces", "3"),
+                        reference_mesh_light_sampling=authored.get("mesh_light_sampling", "false"),
                         path_width="0", path_height="0", path_denoise="false", path_fixed_lod="false",
-                        static_mesh_lod_enabled="false", mesh_paging_enabled="false", path_seed="42",
+                        static_mesh_lod_enabled="false", mesh_paging_enabled="false", path_seed="42", reference_seed="42",
                         reconstruction_enabled="false", frame_generation="false")
         if any(key in controls or key in ("path_samples_per_frame", "path_scale") for key, _ in args.setting or []):
             parser.error("Path sweep owns geometry, reconstruction and sampling settings.")

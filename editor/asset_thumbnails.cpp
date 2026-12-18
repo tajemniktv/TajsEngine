@@ -105,18 +105,8 @@ void AssetThumbnails::fail(Request request, std::string diagnostic) {
     }
 }
 
-bool AssetThumbnails::prepare(graphics::Device& device, scene::DescriptorBinding const descriptor_binding) {
+bool AssetThumbnails::prepare(graphics::Device& device) {
     TAJS_PROFILE_SCOPE_CATEGORY("Thumbnail preparation", diagnostics::Category::Asset);
-    if (descriptor_binding_ != descriptor_binding) {
-        // In-flight UI can still reference image-only entries with no renderer.
-        device.wait_idle();
-        entries_.clear();
-        prepared_.reset();
-        draw_.reset();
-        renderer_.reset();
-        descriptor_binding_ = descriptor_binding;
-        changed_ = true;
-    }
     if (pending_ && pending_->result.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
         auto pending = std::move(*pending_);
         pending_.reset();
@@ -141,7 +131,7 @@ bool AssetThumbnails::prepare(graphics::Device& device, scene::DescriptorBinding
         if (find(prepared.request) != nullptr) {
             try {
                 if (renderer_ == nullptr) {
-                    renderer_ = std::make_unique<renderer::Renderer>(device, assets_, resources_, descriptor_binding_);
+                    renderer_ = std::make_unique<renderer::Renderer>(device, assets_, resources_);
                     renderer_->resize(extent, extent);
                 }
                 renderer_->retry_pipelines();
@@ -155,8 +145,7 @@ bool AssetThumbnails::prepare(graphics::Device& device, scene::DescriptorBinding
         }
     }
     if (draw_ && !draw_->pipelines_ready) {
-        auto const preparation = renderer_->poll_pipelines(
-            draw_->camera, {.ambient_occlusion = false, .gpu_frustum_culling = false, .descriptor_binding = descriptor_binding_});
+        auto const preparation = renderer_->poll_pipelines(draw_->camera, {.ambient_occlusion = false, .gpu_frustum_culling = false});
         if (preparation.state == renderer::PipelinePreparation::State::Failed) {
             fail(draw_->request, std::string(preparation.detail));
             draw_.reset();
@@ -214,7 +203,7 @@ void AssetThumbnails::render(graphics::Device& device, ID3D12GraphicsCommandList
     }
     auto texture = preview_texture_target(device);
     renderer_->set_diagnostic_context(diagnostic_context_);
-    renderer_->record(draw.camera, {.ambient_occlusion = false, .gpu_frustum_culling = false, .descriptor_binding = descriptor_binding_});
+    renderer_->record(draw.camera, {.ambient_occlusion = false, .gpu_frustum_culling = false});
     auto const display = renderer_->preview_texture();
     if (display.resource == nullptr) {
         fail(draw.request, "The renderer did not produce a preview image.");

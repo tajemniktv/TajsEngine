@@ -15,10 +15,8 @@ import transport.ray_query;
 import diagnostics.shadow_receiver;
 import indirect.probe_grid;
 
-#if defined(TAJS_EXTENDED_MATERIAL_BINDINGS) || defined(TAJS_DIRECT_MATERIAL_BINDINGS)
 #ifdef TAJS_NO_LOCAL_SHADOW_RAYS
 Texture2D<uint2> local_shadow_mask : register(t153);
-#endif
 #endif
 
 // Unoccluded lighting has unit visibility and probe inspection bypasses
@@ -64,7 +62,6 @@ float3 shade_analytic(Surface input, EvaluatedMaterial material, float3 geometri
     DirectLightSampler samples = direct_light_sampler(input.world);
     const float3 primary_radiance = samples.rows.light_count > 0u ? scene_lights[0].radiance : float3(0.0);
     const float bias = world_ray_bias(input.world);
-    const float ray_weight = shadow_ray_weight(input.world, trace_local_shadows);
     const bool primary_shadows = composable_shadows_enabled() && directional_shadows_enabled();
     const SurfaceLobes enabled = {direct_diffuse_enabled(), direct_specular_enabled(), transmission_enabled()};
     const bool can_transmit = pbr_can_transmit_direct(material.pbr, enabled);
@@ -126,36 +123,31 @@ float3 shade_analytic(Surface input, EvaluatedMaterial material, float3 geometri
         {
             ShadowEvidence evidence = {};
             bool covered = false;
-            bool missing = false;
             bool deferred = false;
-            if (raster_local_shadows != 0u && ray_weight < 1.0)
+            if (raster_local_shadows != 0u)
             {
                 local_visibility = raster_local_visibility(light, input.world, side * geometric_normal, direction,
-                        filter_local_shadows, covered, missing, evidence.region, deferred);
-                evidence.flags = 1u | (covered ? 2u : 0u) | (deferred ? 16u : 0u) | (missing ? 32u : 0u);
+                        filter_local_shadows, covered, evidence.region, deferred);
+                evidence.flags = 1u | (covered ? 2u : 0u) | (deferred ? 16u : 0u);
             }
-            // A denied replacement cannot reuse stale depth or leak direct
-            // light. Existing near-field rays need no extra fallback work.
+            // Deferred slices suppress direct light until the dirty map is refreshed.
             evidence.map_value = local_visibility;
-            if (missing && ray_weight == 0.0)
+            if (deferred)
             {
                 record_shadow_evidence(input.position.xy, index, evidence);
                 record_receiver_visibility(selected, index, 4u, 0.0);
                 continue;
             }
-#if !defined(TAJS_NO_LOCAL_SHADOW_RAYS) || defined(TAJS_EXTENDED_MATERIAL_BINDINGS) || defined(TAJS_DIRECT_MATERIAL_BINDINGS)
-            // A light without atlas space still needs full visibility coverage.
-            if (trace_local_shadows != 0u && (ray_weight > 0.0 || !covered))
+            if (trace_local_shadows != 0u)
             {
-                evidence.ray_weight = covered ? ray_weight : 1.0;
+                evidence.ray_weight = 1.0;
 #ifdef TAJS_NO_LOCAL_SHADOW_RAYS
                 const bool occluded = any((local_shadow_mask.Load(int3(int2(input.position.xy), 0)) & local_shadow_bit(index)) != 0u);
 #else
                 const bool occluded = trace_local_blocker(input.world, geometric_normal, candidate, bias, evidence);
 #endif
-                local_visibility = lerp(local_visibility, occluded ? 0.0 : 1.0, evidence.ray_weight);
+                local_visibility = occluded ? 0.0 : 1.0;
             }
-#endif
             record_shadow_evidence(input.position.xy, index, evidence);
         }
         record_receiver_visibility(selected, index, light.shadows != 0u ? 1u : 5u, local_visibility);
@@ -177,9 +169,6 @@ public LightingTargets shade_surface(Surface input, EvaluatedMaterial material, 
     LightingTargets output = {};
     output.lighting.a = 1.0;
     const bool selected = select_shadow_receiver(input.position.xy, input.source_row, input.world);
-#ifndef TAJS_SPECULAR_ONLY
-    const bool capture_diffuse = (composable_controls & 128u) != 0u;
-#endif
     const float3 view = surface_view_direction(input.world);
     // The interactive raster lighting uses the draft's thin-surface volume
     // approximation. Path transport retains the authored volume boundary.
@@ -199,7 +188,7 @@ public LightingTargets shade_surface(Surface input, EvaluatedMaterial material, 
             output.reflection_source.rgb = apply_surface_atmosphere(source, input.position.xy, input.world);
 #endif
 #ifndef TAJS_SPECULAR_ONLY
-        output.diffuse_source.rgb = capture_diffuse ? float3(0.0) : source;
+        output.diffuse_source.rgb = source;
 #endif
         return output;
     }
@@ -218,12 +207,6 @@ public LightingTargets shade_surface(Surface input, EvaluatedMaterial material, 
             output.lighting.rgb = probe_diffuse;
             return output;
         }
-#ifndef TAJS_SPECULAR_ONLY
-        if (capture_diffuse)
-        {
-            output.diffuse_source.rgb = probe_diffuse;
-        }
-#endif
         front_diffuse = diffuse_tint * diffuse_baseline(material.normal, probes.value, probes.coverage, environment_weight);
     }
     const float3 ambient = material_environment(material.pbr, view, front_diffuse, screen_transmission);
@@ -247,10 +230,7 @@ public LightingTargets shade_surface(Surface input, EvaluatedMaterial material, 
 #ifndef TAJS_SPECULAR_ONLY
     // Exclude view-dependent highlights, the environment, haze and previous
     // bounces. The receiver's response also excludes specular and transmission.
-    if (!capture_diffuse)
-    {
-        output.diffuse_source.rgb = direct_diffuse + emission;
-    }
+    output.diffuse_source.rgb = direct_diffuse + emission;
     output.diffuse_response.rgb = diffuse_tint * material.ao;
     output.diffuse_response.a = environment_weight;
 #endif

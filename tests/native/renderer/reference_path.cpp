@@ -406,7 +406,7 @@ void verify_lab_material_check(renderer::Renderer& viewer) {
     const auto fixture = scene::open_scene(test::lab_level("MaterialChecks.tscene"));
     const auto document = scene::extract_render_world(fixture.document, fixture.assets);
     auto       frame = renderer::frame_options(fixture.render_settings);
-    frame.output = renderer::Output::PathReference;
+    renderer::select_frame_output(frame, renderer::Output::PathReference);
     frame.reference_samples = 8;
     frame.reference_bounces = 4;
     viewer.resize(width, height);

@@ -14,14 +14,7 @@ struct ShadowReceiverRequest {
 };
 
 enum class ReceiverSelection : unsigned { NoContribution, Evaluated, Unlit, BackFacing, Suppressed, Disabled };
-enum ShadowEvidenceFlag : unsigned {
-    MapAttempted = 1U,
-    MapCovered = 2U,
-    RayIssued = 4U,
-    RayBlocked = 8U,
-    DeferredMap = 16U,
-    DeniedRay = 32U
-};
+enum ShadowEvidenceFlag : unsigned { MapAttempted = 1U, MapCovered = 2U, RayIssued = 4U, RayBlocked = 8U, DeferredMap = 16U };
 
 // The visibility and lighting passes write disjoint parts of one record.
 // Keep this layout in sync with diagnostics/shadow-receiver.slang.
@@ -43,7 +36,7 @@ struct ShadowReceiverSample {
 };
 static_assert(sizeof(ShadowReceiverSample) == 24U * sizeof(std::uint32_t));
 
-enum class ReceiverSource { Background, Ambiguous, Inactive, Suppressed, Uncovered, Map, Ray, Mixed };
+enum class ReceiverSource { Background, Ambiguous, Inactive, Suppressed, Uncovered, Map, Ray };
 enum class ReceiverOcclusion { Unknown, Blocked, Clear, Incomplete };
 struct ShadowParticipant {
     scene::EntityId entity;

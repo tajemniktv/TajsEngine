@@ -1,5 +1,7 @@
 # Indirect lighting and frame targets
 
+Historical measurements. The combined estimators used here have since been retired.
+
 Measured on 14 December 2026 on a Radeon RX 5700 XT, driver 32.0.21045.29003.
 Both builds used the Windows clang-cl Release preset with validation off.
 The baseline was `e46f1bc`. The candidate is the change introducing this

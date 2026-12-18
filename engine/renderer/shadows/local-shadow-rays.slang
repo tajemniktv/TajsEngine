@@ -5,19 +5,15 @@ import emitters.direct_sampling;
 import diagnostics.shadow_receiver;
 import transport.ray_query;
 
-#if defined(TAJS_EXTENDED_MATERIAL_BINDINGS) || defined(TAJS_DIRECT_MATERIAL_BINDINGS)
 Texture2D<uint4> receiver_lights : register(t152);
-#endif
 
 public uint4 receiver_tile(float2 pixel)
 {
     uint4 tile = uint4(255u, 0u, 0u, 0u);
-#if defined(TAJS_EXTENDED_MATERIAL_BINDINGS) || defined(TAJS_DIRECT_MATERIAL_BINDINGS)
     if ((composable_controls & 32u) != 0u)
     {
         tile = receiver_lights.Load(int3(uint2(pixel) / 8u, 0));
     }
-#endif
     return tile;
 }
 

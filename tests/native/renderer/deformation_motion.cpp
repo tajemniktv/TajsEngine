@@ -97,7 +97,7 @@ void check_motion(renderer::Renderer& view, float x, float y, bool valid) {
 void verify_shared_atlases(graphics::Device& device, std::filesystem::path const& shader_assets) {
     auto               resources = std::make_shared<renderer::RenderResources>(device);
     renderer::Renderer unified(device, shader_assets, resources);
-    renderer::Renderer split(device, shader_assets, resources, scene::DescriptorBinding::Automatic, renderer::RendererLifetime::WaitForIdle,
+    renderer::Renderer split(device, shader_assets, resources, renderer::RendererLifetime::WaitForIdle,
                              scene::RayGeometryMode::SplitDeformations);
     auto               world = test::world();
     auto               rest = sheet();
@@ -128,13 +128,12 @@ void verify_shared_atlases(graphics::Device& device, std::filesystem::path const
 }
 
 void verify_motion(graphics::Device& device, std::filesystem::path const& shader_assets, scene::RayGeometryMode mode,
-                   scene::DescriptorBinding binding = scene::DescriptorBinding::Automatic, bool split_attributes = false,
-                   bool gpu_binary = false) {
+                   bool split_attributes = false, bool gpu_binary = false) {
     auto                          resources = std::make_shared<renderer::RenderResources>(device);
     constexpr auto                lifetime = renderer::RendererLifetime::WaitForIdle;
     scene::RayBuildSettings const build{.split_triangles = split_attributes, .gpu_binary = gpu_binary};
-    renderer::Renderer            visibility(device, shader_assets, resources, binding, lifetime, mode, build),
-        software(device, shader_assets, resources, binding, lifetime, mode, build);
+    renderer::Renderer            visibility(device, shader_assets, resources, lifetime, mode, build),
+        software(device, shader_assets, resources, lifetime, mode, build);
     std::array                                                           views{&visibility, &software};
     std::array<renderer::FrameOptions, tajs::test::primary_cases.size()> options{};
     for (auto& frame : options) {
@@ -143,7 +142,6 @@ void verify_motion(graphics::Device& device, std::filesystem::path const& shader
         frame.gpu_frustum_culling = false;
         frame.ray_geometry_mode = mode;
         frame.ray_build = build;
-        frame.descriptor_binding = binding;
     }
     for (std::size_t i = 0; i < tajs::test::primary_cases.size(); ++i)
         tajs::test::primary_cases[i].apply(options[i]);
@@ -174,8 +172,7 @@ void verify_motion(graphics::Device& device, std::filesystem::path const& shader
     // x_current=x_rest+.25+.3*y_rest gives prior (-.42,-.1,0).
     float const y_scale = 1.0F / std::tan(scene::Camera::default_vertical_fov_degrees * std::numbers::pi_v<float> / 360.0F);
     float const x_scale = y_scale * static_cast<float>(height) / width;
-    bool const  split = mode == scene::RayGeometryMode::SplitDeformations && binding == scene::DescriptorBinding::Automatic &&
-                        device.capabilities().resource_binding >= D3D12_RESOURCE_BINDING_TIER_2;
+    bool const  split = mode == scene::RayGeometryMode::SplitDeformations;
     for (std::size_t i = 0U; i < views.size(); ++i) {
         auto const update = publish(*views[i]);
         EXPECT_EQ(update.ray_blas_refits, i == 0U && mode != scene::RayGeometryMode::Rebuild ? 1U : 0U);
@@ -190,11 +187,8 @@ void verify_motion(graphics::Device& device, std::filesystem::path const& shader
         EXPECT_EQ(update.ray_gpu_refit_meshes, gpu_binary && !split && i == 0U ? 2U : 0U);
         EXPECT_EQ(update.ray_tlas_refitted, mode != scene::RayGeometryMode::Rebuild);
         views[i]->draw(world.camera, options[i]);
-        EXPECT_EQ(views[i]->frame_plan().effective.ray_build.split_triangles,
-                  split_attributes && binding == scene::DescriptorBinding::Automatic &&
-                      device.capabilities().resource_binding >= D3D12_RESOURCE_BINDING_TIER_2);
-        EXPECT_EQ(views[i]->frame_plan().effective.ray_geometry_mode,
-                  !split && mode == scene::RayGeometryMode::SplitDeformations ? scene::RayGeometryMode::Refit : mode);
+        EXPECT_EQ(views[i]->frame_plan().effective.ray_build.split_triangles, split_attributes);
+        EXPECT_EQ(views[i]->frame_plan().effective.ray_geometry_mode, mode);
         check_motion(*views[i], -.42F * x_scale / 12.0F, .1F * y_scale / 12.0F, true);
         views[i]->draw(world.camera, options[i]);
         check_motion(*views[i], 0, 0, true);
@@ -406,18 +400,14 @@ TEST(RendererDeformationMotionGpu, ResidentMorphStreams) {
 
 TEST(RendererDeformationMotionGpu, SharedAtlasKinds) {
     graphics::Device device(test::validation());
-    if (device.capabilities().resource_binding < D3D12_RESOURCE_BINDING_TIER_2) {
-        GTEST_SKIP() << "Split ray geometry requires resource binding tier 2.";
-    }
     verify_shared_atlases(device, test::shader_assets());
     device.wait_idle();
 }
 
 TEST(RendererDeformationMotionGpu, GpuNodeBuildAndRefit) {
     graphics::Device device(test::validation());
-    verify_motion(device, test::shader_assets(), scene::RayGeometryMode::Refit, scene::DescriptorBinding::Bounded, false, true);
-    verify_motion(device, test::shader_assets(), scene::RayGeometryMode::SplitDeformations, scene::DescriptorBinding::Automatic, true,
-                  true);
+    verify_motion(device, test::shader_assets(), scene::RayGeometryMode::Refit, false, true);
+    verify_motion(device, test::shader_assets(), scene::RayGeometryMode::SplitDeformations, true, true);
     device.wait_idle();
 }
 
@@ -426,9 +416,8 @@ TEST(RendererDeformationMotionGpu, Contracts) {
     verify_motion(device, tajs::test::shader_assets(), scene::RayGeometryMode::Rebuild);
     verify_motion(device, tajs::test::shader_assets(), scene::RayGeometryMode::Refit);
     verify_motion(device, tajs::test::shader_assets(), scene::RayGeometryMode::SplitDeformations);
-    verify_motion(device, tajs::test::shader_assets(), scene::RayGeometryMode::SplitDeformations, scene::DescriptorBinding::Bounded);
-    verify_motion(device, tajs::test::shader_assets(), scene::RayGeometryMode::Refit, scene::DescriptorBinding::Automatic, true);
-    verify_motion(device, tajs::test::shader_assets(), scene::RayGeometryMode::SplitDeformations, scene::DescriptorBinding::Bounded, true);
+    verify_motion(device, tajs::test::shader_assets(), scene::RayGeometryMode::Refit, true);
+    verify_motion(device, tajs::test::shader_assets(), scene::RayGeometryMode::SplitDeformations, true);
     device.wait_idle();
     std::cout << "Visibility buffer and software-primary deformation motion, paused poses and skipped-view invalidation passed.\n";
 }

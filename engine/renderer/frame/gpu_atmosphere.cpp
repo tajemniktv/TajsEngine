@@ -56,7 +56,6 @@ void GpuAtmosphere::prepare(Device& graphics, Heap const& rtvs, Heap const& srvs
         if (i < 3)
             shader_view(device, *targets_[i].Get(), scene_color_format, srvs.cpu(atmosphere_srv + i));
     }
-    // Use the ordinary environment binding, including on Tier 1 hardware.
     shader_view(device, *targets_[3].Get(), scene_color_format, srvs.cpu(environment_srv));
 }
 

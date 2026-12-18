@@ -159,10 +159,7 @@ void selected_frame_rows(Readouts& rows, renderer::CompletedRenderFrame const& f
                                 uploads.ray_gpu_topology_bytes, uploads.ray_node_upload_bytes, uploads.ray_gpu_scratch_bytes));
             }
         }
-        row(rows, L"Triangle attributes",
-            build.split_triangles                            ? L"Separate buffers"
-            : frame.plan.requested.ray_build.split_triangles ? L"Interleaved · requires extended bindings"
-                                                             : L"Interleaved",
+        row(rows, L"Triangle attributes", build.split_triangles ? L"Separate buffers" : L"Interleaved",
             build.split_triangles != frame.plan.requested.ray_build.split_triangles);
         auto const requested = frame.plan.requested.ray_geometry_mode;
         auto const effective = options.ray_geometry_mode;
@@ -209,7 +206,6 @@ std::wstring_view stage_label(renderer::CompletedRenderFrame const& frame, std::
         if (renderer::resolves_map_visibility(frame.plan.effective))
             return frame.plan.availability.has_nontriangles ? L"Sun shadow resolve + native tail" : L"Sun shadow resolve (triangle IDs)";
         return technique == renderer::Technique::Off                          ? L"Visibility clear"
-               : technique == renderer::Technique::NearRaysFarMaps            ? L"Sun shadows (rays and maps)"
                : renderer::traces_shadows(technique)                          ? L"Sun shadow rays"
                : renderer::uses_primary_visibility_pass(frame.plan.effective) ? L"Sun shadow lookup"
                                                                               : L"Sun shadows (geometry replay)";
@@ -1038,8 +1034,7 @@ void gpu_rows(Readouts& rows, DiagnosticsView const& state) {
             std::format(L"{} sun · {} of {} local · {} over budget", work.directional_views, work.selected_views, work.requested_views,
                         work.over_budget_views));
         if (work.deferred_views) {
-            row(rows, L"Deferred shadow views",
-                std::format(L"{} ray · {} missing · oldest {} frames", work.ray_views, work.missing_views, work.max_deferred_frames),
+            row(rows, L"Deferred shadow views", std::format(L"{} missing · oldest {} frames", work.missing_views, work.max_deferred_frames),
                 work.missing_views != 0);
         }
     }

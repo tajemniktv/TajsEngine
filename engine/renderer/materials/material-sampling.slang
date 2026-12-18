@@ -2,14 +2,6 @@ module material_sampling;
 
 import frame.frame_data;
 
-#ifndef TAJS_DIRECT_MATERIAL_BINDINGS
-#ifdef TAJS_EXTENDED_MATERIAL_BINDINGS
-Texture2D<float4> material_textures[] : register(t0, space1);
-#else
-Texture2D<float4> material_textures[93] : register(t0, space1);
-#endif
-SamplerState material_samplers[9] : register(s1);
-#endif
 
 struct GpuTextureBinding
 {
@@ -25,20 +17,12 @@ StructuredBuffer<GpuTextureBinding> material_bindings : register(t144);
 
 Texture2D<float4> material_texture_resource(GpuTextureBinding parameters)
 {
-#ifdef TAJS_DIRECT_MATERIAL_BINDINGS
     return ResourceDescriptorHeap[NonUniformResourceIndex(material_descriptor_base + parameters.texture)];
-#else
-    return material_textures[NonUniformResourceIndex(parameters.texture)];
-#endif
 }
 
 SamplerState material_sampler_resource(GpuTextureBinding parameters)
 {
-#ifdef TAJS_DIRECT_MATERIAL_BINDINGS
     return SamplerDescriptorHeap[NonUniformResourceIndex(material_sampler_base + parameters.sampler)];
-#else
-    return material_samplers[NonUniformResourceIndex(parameters.sampler)];
-#endif
 }
 
 

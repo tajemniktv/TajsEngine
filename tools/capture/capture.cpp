@@ -77,15 +77,16 @@ scene::OpenedScene open_source_model(std::filesystem::path const& source) {
     return opened;
 }
 
-namespace {
-using namespace renderer;
-
-struct CaptureScene {
-    std::filesystem::path path;
-    std::filesystem::path artifact_name;
-};
-
-std::vector<FrameOptions> capture_frames(const CaptureOptions& options, const scene::RenderSettings& settings) {
+std::vector<renderer::FrameOptions> capture_frames(const CaptureOptions& options, const scene::RenderSettings& settings) {
+    using namespace renderer;
+    bool const reference = options.path_samples != 0 || options.output == Output::PathReference;
+    if (options.path_samples > scene::RenderSettings::max_reference_samples)
+        throw std::invalid_argument("The requested Path Reference sample count exceeds the supported accumulation limit.");
+    if (options.path_bounces &&
+        (!reference || *options.path_bounces == 0U || *options.path_bounces > scene::RenderSettings::max_reference_bounces))
+        throw std::invalid_argument("Path bounce overrides require a Path Reference capture and a supported bounce count.");
+    if (reference && options.output && options.output != Output::PathReference)
+        throw std::invalid_argument("--path-samples conflicts with the selected output.");
     auto base = frame_options(settings);
     base.presentation_supported = false;
     if (options.indirect_debug != IndirectDebug::None &&
@@ -112,9 +113,11 @@ std::vector<FrameOptions> capture_frames(const CaptureOptions& options, const sc
         base.depth_prediction = DepthPrediction::Off;
         base.gpu_shadow_culling = false;
     }
-    if (options.path_samples != 0) {
-        base.output = Output::PathReference;
-        base.reference_samples = options.path_samples;
+    if (reference) {
+        select_frame_output(base, Output::PathReference);
+        base.continuous_reference = false;
+        if (options.path_samples != 0)
+            base.reference_samples = options.path_samples;
         base.reference_bounces = options.path_bounces.value_or(base.reference_bounces);
         return {base};
     }
@@ -127,7 +130,7 @@ std::vector<FrameOptions> capture_frames(const CaptureOptions& options, const sc
         for (unsigned index = 0; index < outputs.size(); ++index) {
             const auto output = static_cast<Output>(index);
             // Raw triangle IDs require a triangle-only visibility buffer.
-            // Keep general captures valid for mixed and forward scenes.
+            // Keep general captures valid for mixed scenes.
             if (output == Output::PathReference || (!options.output && (visibility_output(output) || output >= Output::LinearDepth)) ||
                 (options.output && *options.output != output)) {
                 continue;
@@ -139,6 +142,14 @@ std::vector<FrameOptions> capture_frames(const CaptureOptions& options, const sc
     }
     return frames;
 }
+
+namespace {
+using namespace renderer;
+
+struct CaptureScene {
+    std::filesystem::path path;
+    std::filesystem::path artifact_name;
+};
 
 std::filesystem::path artifact_stem(const std::filesystem::path& scene, const FrameOptions& frame) {
     auto name = scene.stem().wstring();
@@ -390,13 +401,6 @@ CaptureReport capture_batch(const CaptureOptions& options, const std::filesystem
     if (options.input.empty() || options.capture_directory.empty() || options.width == 0 || options.height == 0) {
         throw std::invalid_argument("Capture requires an input, a directory, and nonzero dimensions.");
     }
-    if (options.path_samples > scene::RenderSettings::max_path_samples) {
-        throw std::invalid_argument("The requested Path Reference sample count exceeds the supported accumulation limit.");
-    }
-    if (options.path_bounces && (options.path_samples == 0U || *options.path_bounces == 0U ||
-                                 *options.path_bounces > scene::RenderSettings::max_reference_bounces)) {
-        throw std::invalid_argument("Path bounce overrides require a Path Reference capture and a supported bounce count.");
-    }
     const auto                destination = std::filesystem::absolute(options.capture_directory).lexically_normal();
     const auto&               input = options.input;
     std::vector<CaptureScene> levels;
@@ -436,12 +440,11 @@ CaptureReport capture_batch(const CaptureOptions& options, const std::filesystem
             renderer.reset();
             graphics.emplace(options.validation);
         }
-        if (!renderer || renderer->descriptor_binding() != opened.render_settings.descriptor_binding ||
-            renderer->ray_geometry_mode() != opened.render_settings.ray_geometry_mode ||
+        if (!renderer || renderer->ray_geometry_mode() != opened.render_settings.ray_geometry_mode ||
             renderer->ray_build() != opened.render_settings.ray_build()) {
             renderer.reset();
-            renderer.emplace(*graphics, assets, nullptr, opened.render_settings.descriptor_binding, RendererLifetime::WaitForIdle,
-                             opened.render_settings.ray_geometry_mode, opened.render_settings.ray_build());
+            renderer.emplace(*graphics, assets, nullptr, RendererLifetime::WaitForIdle, opened.render_settings.ray_geometry_mode,
+                             opened.render_settings.ray_build());
             renderer->resize(options.width, options.height);
         }
         auto world = scene::extract_render_world(opened.document, opened.assets, nullptr, nullptr,

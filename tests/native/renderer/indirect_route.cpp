@@ -60,7 +60,7 @@ struct Comparison {
     }
 };
 
-enum class Mode { Environment, Screen, World, Low, High, NoAo, Unavailable, Specular };
+enum class Mode { Environment, Screen, Low, High, NoAo, Unavailable, Specular };
 struct Case {
     Mode        mode;
     char const* name;
@@ -70,7 +70,7 @@ struct Case {
 FrameOptions options(Mode mode) {
     FrameOptions frame;
     bool const   low = mode == Mode::Low || mode == Mode::NoAo || mode == Mode::Unavailable;
-    frame.technique = Technique::NearRaysFarMaps;
+    frame.technique = Technique::Filtered;
     frame.ambient_occlusion = mode != Mode::NoAo;
     frame.capture_guides = true;
     frame.gpu_occlusion_culling = true;
@@ -82,16 +82,14 @@ FrameOptions options(Mode mode) {
     frame.diffuse_indirect = mode == Mode::Specular      ? scene::DiffuseIndirect::Off
                              : mode == Mode::Environment ? scene::DiffuseIndirect::Environment
                              : mode == Mode::Screen      ? scene::DiffuseIndirect::ScreenSpace
-                             : mode == Mode::World       ? scene::DiffuseIndirect::Probes
-                                                         : scene::DiffuseIndirect::ScreenThenProbes;
+                                                         : scene::DiffuseIndirect::Probes;
     frame.probe_updates_per_frame = low ? 32U : 512U;
     frame.probe_spacing = 1.5F;
     frame.probe_radius = 12.F;
     frame.indirect_ray_budget = low ? 4096U : 49152U;
     frame.specular_indirect = mode == Mode::Environment ? scene::SpecularIndirect::Environment
                               : mode == Mode::Screen    ? scene::SpecularIndirect::ScreenSpace
-                              : mode == Mode::World     ? scene::SpecularIndirect::RayTraced
-                                                        : scene::SpecularIndirect::ScreenThenRays;
+                                                        : scene::SpecularIndirect::RayTraced;
     return frame;
 }
 
@@ -139,7 +137,7 @@ void replay(graphics::Device& device, scene::RenderWorldSnapshot world, bool out
     Comparison    errors;
     double        gpu_ms = 0, record_ms = 0, publish_ms = 0, wait_ms = 0;
     std::uint64_t pages = 0, requested = 0, changed_pages = 0, staging = 0, peak = 0;
-    unsigned      shadow = 0, deferred = 0, replaces = 0, missing = 0, invalid = 0, probes = 0, slots = 0, issued = 0, candidates = 0;
+    unsigned      shadow = 0, deferred = 0, missing = 0, invalid = 0, probes = 0, slots = 0, issued = 0, candidates = 0;
     for (unsigned i = 0; i < poses; ++i) {
         SCOPED_TRACE(i);
         test::route::pose(world, outside, i);
@@ -163,15 +161,16 @@ void replay(graphics::Device& device, scene::RenderWorldSnapshot world, bool out
         if (mode == Mode::Unavailable) {
             EXPECT_EQ(plan.diffuse.fallback, FrameFallback::RaySceneUnavailable);
             EXPECT_EQ(plan.reflections.fallback, FrameFallback::RaySceneUnavailable);
-            EXPECT_EQ(plan.visibility.fallback, FrameFallback::RaySceneUnavailable);
+            EXPECT_EQ(plan.visibility.fallback, FrameFallback::None);
+            EXPECT_EQ(plan.visibility.effective, FrameProvider::FilteredShadows);
             EXPECT_EQ(gi.probe_queries + gi.reflection_slots, 0U);
         }
         if (mode == Mode::High || mode == Mode::Low || mode == Mode::NoAo) {
-            EXPECT_EQ(plan.diffuse.effective, FrameProvider::ScreenThenProbesDiffuse);
-            EXPECT_EQ(plan.reflections.effective, FrameProvider::ScreenThenRaysReflections);
-            EXPECT_EQ(plan.visibility.effective, FrameProvider::NearRaysFarMapsShadows);
+            EXPECT_EQ(plan.diffuse.effective, FrameProvider::DiffuseProbes);
+            EXPECT_EQ(plan.reflections.effective, FrameProvider::RayTracedReflections);
+            EXPECT_EQ(plan.visibility.effective, FrameProvider::FilteredShadows);
             EXPECT_FALSE(plan.executes(Stage::Occlusion));
-            EXPECT_EQ(plan.effective.specular_indirect, scene::SpecularIndirect::ScreenThenRays);
+            EXPECT_EQ(plan.effective.specular_indirect, scene::SpecularIndirect::RayTraced);
         }
         auto const& gpu = completed->gpu;
         ASSERT_TRUE(gpu.status == diagnostics::Status::Valid && gpu.frequency && gpu.ticks.size() == stages.size() + 1U);
@@ -189,7 +188,6 @@ void replay(graphics::Device& device, scene::RenderWorldSnapshot world, bool out
         staging += page.staging_bytes;
         shadow += plan.shadow_work.selected_views;
         deferred += plan.shadow_work.deferred_views;
-        replaces += plan.shadow_work.ray_views;
         missing += plan.shadow_work.missing_views;
         probes += gi.probe_updates;
         slots += gi.reflection_slots;
@@ -224,7 +222,7 @@ void replay(graphics::Device& device, scene::RenderWorldSnapshot world, bool out
     if (mode == Mode::Low || mode == Mode::Unavailable) {
         EXPECT_LT(pages, requested);
         EXPECT_GT(deferred, 0U);
-        EXPECT_GT(mode == Mode::Low ? replaces : missing, 0U);
+        EXPECT_EQ(missing, deferred);
     }
     if (mode == Mode::High) {
         EXPECT_EQ(pages, requested);
@@ -250,12 +248,12 @@ void replay(graphics::Device& device, scene::RenderWorldSnapshot world, bool out
     }
     std::cout << std::format("integrated {} {} MAE={:.6f} bias={:.6f} delta_MAE={:.6f} changed_MAE={:.6f} changed={} "
                              "gpu_mean_ms={:.4f} publish_ms={:.4f} record_ms={:.4f} draw_wait_ms={:.4f} sampled_peak_B={} "
-                             "resident_sum={}/{} additional_loads={} page_staging_B={} selected={} deferred={} ray={} missing={} "
+                             "resident_sum={}/{} additional_loads={} page_staging_B={} selected={} deferred={} missing={} "
                              "probe_updates={} reflection_slots={} invalid_motion={}\n",
                              scene_name, trial.name, errors.absolute_sum / (poses * values), errors.signed_sum / (poses * values),
                              errors.discontinuity / ((poses - 1) * values), errors.changed_error / (3. * std::max(1U, errors.changed)),
                              errors.changed, gpu_ms / poses, publish_ms / poses, record_ms / poses, wait_ms / poses, peak, pages, requested,
-                             changed_pages, staging, shadow, deferred, replaces, missing, probes, slots, invalid);
+                             changed_pages, staging, shadow, deferred, missing, probes, slots, invalid);
 }
 
 TEST(RendererIndirectRouteGpu, IndirectProvidersAndCoverage) {
@@ -265,7 +263,6 @@ TEST(RendererIndirectRouteGpu, IndirectProvidersAndCoverage) {
     }
     constexpr Case cases[] = {{Mode::Environment, "environment"},
                               {Mode::Screen, "screen"},
-                              {Mode::World, "world"},
                               {Mode::Low, "low"},
                               {Mode::High, "high"},
                               {Mode::NoAo, "low-no-ao"},

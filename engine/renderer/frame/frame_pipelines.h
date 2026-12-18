@@ -104,8 +104,7 @@ private:
 
 class FramePipelines {
 public:
-    FramePipelines(RenderResources& resources, std::filesystem::path const& assets, unsigned material_capacity,
-                   graphics::DescriptorHeap const& material_samplers);
+    FramePipelines(RenderResources& resources, std::filesystem::path const& assets, graphics::DescriptorHeap const& material_samplers);
 
 private:
     friend class Renderer;
@@ -164,8 +163,6 @@ private:
                 return self.ray_reflection_counters_;
             return self.ray_reflections_[walk_index(frame)];
         }
-        if (frame.specular_indirect == scene::SpecularIndirect::ScreenThenRays)
-            return counters ? self.screen_then_rays_reflection_counters_ : self.screen_then_rays_reflections_pipeline_;
         return self.reflections_pipeline_;
     }
     [[nodiscard]] auto& layer_kernels(this auto& self, FrameOptions const& frame) {
@@ -187,8 +184,8 @@ private:
     Pipeline            receiver_lights_pipeline_;
     LayoutSet<Pipeline> visibility_local_masks_;
     [[nodiscard]] Pipeline& local_mask_pipeline(FramePlan const& plan);
-    Pipeline secondary_probes_, secondary_screen_then_rays_, secondary_rays_;
-    Pipeline screen_then_rays_reflection_counters_, ray_reflection_counters_;
+    Pipeline secondary_probes_, secondary_rays_;
+    Pipeline ray_reflection_counters_;
     [[nodiscard]] std::string path_shader(FramePlan const& plan, bool instrumented);
     static Pipeline compile(Recipe const& recipe, ID3D12Device& device, bool warm, std::stop_token cancel);
     static Signature create_ray_diagnostic_root(ID3D12Device& device, std::vector<std::byte> const& root_bytes);
@@ -209,7 +206,7 @@ private:
     struct PathKernels {
         std::array<Pipeline, 2> optical, opaque, thin, light_trial;
     };
-    LayoutSet<PathKernels> paths_;
+    std::array<PathKernels, 2> paths_;
     using LightingSet = std::array<Pipeline, 8>;
     template <class T> struct LightingKernels {
         std::array<T, 8> general, no_local_rays;
@@ -222,9 +219,9 @@ private:
     Pipeline                                    screen_diffuse_composition_pipeline_;
     Microsoft::WRL::ComPtr<ID3D12PipelineState> shadow_pipeline_, local_shadow_pipeline_, preview_pipeline_, outline_pipeline_,
         overlay_pipeline_, occlusion_pipeline_, reflections_pipeline_, sky_pipeline_, transmittance_, multiple_scattering_, sky_radiance_,
-        sky_filter_, screen_then_rays_reflections_pipeline_, temporal_pipeline_, probe_pipeline_, composition_pipeline_,
-        path_denoise_pipeline_, path_phase_pipeline_, software_primary_pipeline_, primary_material_pipeline_,
-        blended_refraction_depth_pipeline_, visibility_identity_pipeline_, visibility_depth_pipeline_, visibility_resolve_shared_pipeline_;
+        sky_filter_, temporal_pipeline_, probe_pipeline_, composition_pipeline_, path_denoise_pipeline_, path_phase_pipeline_,
+        software_primary_pipeline_, primary_material_pipeline_, blended_refraction_depth_pipeline_, visibility_identity_pipeline_,
+        visibility_depth_pipeline_, visibility_resolve_shared_pipeline_;
     Pipeline                                material_resolve_, resolved_lighting_, compact_lighting_, visibility_material_;
     std::array<Pipeline, 16>                visibility_guides_;
     std::array<Variants, techniques.size()> tail_visibility_;

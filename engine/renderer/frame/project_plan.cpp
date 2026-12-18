@@ -114,11 +114,9 @@ std::string ProjectRenderPlan::inactive_reason(std::string_view key) const {
             if (key == "paged_local_shadows" && shadow_maps && (final.effective.shadow_update_budget != 0)) {
                 return "A shadow update limit requires local page caching.";
             }
-            if (key == "shadow_ray_distance_m" && s.shadow_method != ShadowMethod::NearRaysFarMaps)
-                return "Select near rays and far filtered maps.";
             if (key == "shadow_filter_scale" && s.shadow_method != ShadowMethod::Filtered &&
-                s.shadow_method != ShadowMethod::ContactHardening && s.shadow_method != ShadowMethod::NearRaysFarMaps)
-                return "Requires filtered, soft or depth-blended maps.";
+                s.shadow_method != ShadowMethod::ContactHardening)
+                return "Requires filtered or contact-hardening maps.";
             if ((key == "paged_local_shadows" || key == "gpu_shadow_culling" || key == "directional_shadow_pages" ||
                  key == "shadow_update_budget") &&
                 !shadow_maps)
@@ -143,6 +141,10 @@ std::string ProjectRenderPlan::inactive_reason(std::string_view key) const {
             break;
         case Group::GlobalIllumination:
         case Group::Lighting:
+            break;
+        case Group::PathReference:
+            if (key == "reference_mesh_light_sampling" && s.reference_max_bounces < 2)
+                return "Requires at least two reference bounces.";
             break;
         case Group::PathTransport:
             if (!path)
@@ -173,7 +175,7 @@ std::string ProjectRenderPlan::inactive_reason(std::string_view key) const {
                     return "Requires path lighting.";
                 return s.participating_media ? "" : "Enable participating media.";
             }
-            if (key != "descriptor_binding" && !rays)
+            if (!rays)
                 return "Select a software ray effect or path lighting.";
             if (key == "async_software_blas" && (path || software))
                 return "Primary and path rays need complete geometry.";
@@ -182,8 +184,6 @@ std::string ProjectRenderPlan::inactive_reason(std::string_view key) const {
             if (key == "gpu_binary_bvh" && !supports_gpu_build(s.ray_traversal)) {
                 return "Select Binary, Compressed BVH8 or Compact BVH8 to build nodes on the GPU.";
             }
-            if (key == "split_ray_triangles" && s.descriptor_binding == DescriptorBinding::Bounded)
-                return "Select automatic descriptor binding.";
             break;
         case Group::Camera:
             break;

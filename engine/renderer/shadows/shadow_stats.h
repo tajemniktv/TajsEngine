@@ -27,13 +27,12 @@ struct LocalShadowPageStats {
     unsigned    requested_views = 0;
     unsigned    selected_views = 0;
     unsigned    deferred_views = 0;
-    unsigned    ray_views = 0;
     unsigned    missing_views = 0;
     unsigned    over_budget_views = 0;
     unsigned    max_deferred_frames = 0;
 };
 
-enum class LocalShadowSource { Updated, Ray, Missing };
+enum class LocalShadowSource { Updated, Missing };
 
 struct LocalShadowRequest {
     std::uint64_t     light = 0;

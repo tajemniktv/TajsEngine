@@ -87,13 +87,12 @@ scene::RenderWorldSnapshot fixture() {
     return world;
 }
 
-renderer::FrameOptions path_options(scene::DescriptorBinding binding) {
+renderer::FrameOptions path_options() {
     renderer::FrameOptions options;
     options.output = renderer::Output::PathReference;
     options.reference_samples = 1;
     options.reference_samples_per_frame = 1;
     options.reference_bounces = 2;
-    options.descriptor_binding = binding;
     return options;
 }
 
@@ -282,7 +281,7 @@ void immutable_completion(Device& device, std::filesystem::path const& assets) {
     auto viewer = std::make_unique<renderer::Renderer>(device, assets);
     viewer->resize(width, height);
     test::publish(*viewer, world, true);
-    auto options = path_options(scene::DescriptorBinding::Automatic);
+    auto options = path_options();
     viewer->draw(world.camera, options);
     auto const warm = viewer->latest_completed_frame();
     require(warm != nullptr, "Synchronous warm frame did not publish completion");
@@ -400,7 +399,7 @@ void immutable_completion(Device& device, std::filesystem::path const& assets) {
     std::cout << "immutable_completion=pass final_settled=pass query_toggle=pass marker_compiled=" << marker << '\n';
 }
 
-void ray_equivalence(Device& device, std::filesystem::path const& assets, scene::DescriptorBinding binding, bool optical) {
+void ray_equivalence(Device& device, std::filesystem::path const& assets, bool optical) {
     OptionsScope restore;
     auto         diagnostics_options = graphics::graphics_diagnostics_options();
     diagnostics_options.ray_counters = false;
@@ -408,15 +407,15 @@ void ray_equivalence(Device& device, std::filesystem::path const& assets, scene:
     auto world = fixture();
     if (optical)
         world.camera.medium_absorption = {.02F, .04F, .08F};
-    auto const requested_binding = binding == scene::DescriptorBinding::Bounded ? "bounded" : "automatic";
+    auto const requested_binding = "bindless";
     auto const transport = optical ? "optical_media" : "opaque_vacuum";
     std::cout << "ray_case_begin binding=" << requested_binding << " transport=" << transport << " extent=" << width << 'x' << height
               << " samples=4 bounces=2 finite_point_lights="
               << std::ranges::count(world.lights, scene::LightKind::Point, &scene::EvaluatedLight::kind) << std::endl;
-    renderer::Renderer viewer(device, assets, {}, binding);
+    renderer::Renderer viewer(device, assets);
     viewer.resize(width, height);
     test::publish(viewer, world, true);
-    auto options = path_options(binding);
+    auto options = path_options();
     options.reference_samples = 4;
     options.reference_samples_per_frame = 4;
     viewer.draw(world.camera, options);
@@ -560,9 +559,8 @@ TEST(GraphicsRuntimeDiagnosticsGpu, Contracts) {
     resource_switch(device);
     resource_retirement_completion(device);
     immutable_completion(device, assets);
-    for (auto binding : {scene::DescriptorBinding::Automatic, scene::DescriptorBinding::Bounded})
-        for (bool optical : {false, true})
-            ray_equivalence(device, assets, binding, optical);
+    for (bool optical : {false, true})
+        ray_equivalence(device, assets, optical);
     counter_overflow(device, assets);
     device.wait_idle();
     std::cout << "GPU diagnostics runtime contracts passed; adapter=hardware"

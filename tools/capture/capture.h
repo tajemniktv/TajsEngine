@@ -114,6 +114,7 @@ struct CaptureReport {
     bool                     benchmark_sun = false;
 };
 
+[[nodiscard]] std::vector<renderer::FrameOptions> capture_frames(CaptureOptions const& options, scene::RenderSettings const& settings);
 CaptureReport capture_batch(const CaptureOptions& options, const std::filesystem::path& assets, std::wostream* progress = nullptr);
 void write_capture_report(std::ostream& out, const CaptureReport& report);
 

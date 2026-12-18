@@ -43,14 +43,13 @@ scene::Camera frame_level_bounds(scene::Bounds const& bounds) {
 bool LevelViewport::needs_new_view(renderer::FrameOptions const& frame) const {
     // Ray layout is fixed at creation. Defer replacing a raster-only view
     // until a consumer actually requests that layout, including Reference.
-    return !renderer_ || frame_.descriptor_binding != frame.descriptor_binding ||
-           (renderer::frame_needs_ray_scene(frame) &&
-            (renderer_->ray_geometry_mode != frame.ray_geometry_mode || renderer_->ray_build != frame.ray_build));
+    return !renderer_ || (renderer::frame_needs_ray_scene(frame) &&
+                          (renderer_->ray_geometry_mode != frame.ray_geometry_mode || renderer_->ray_build != frame.ray_build));
 }
 
 void LevelViewport::update_settings(scene::SceneDocument const& document, SceneDocumentViewState& view, renderer::FrameOptions frame,
                                     scene::CameraClipping clipping) {
-    frame.output = view.render_output();
+    renderer::select_frame_output(frame, view.render_output());
     frame.debug_light = view.debug_light;
     bool const clip_changed =
         clipping.near_distance_m != view.camera_clipping.near_distance_m || clipping.far_distance_m != view.camera_clipping.far_distance_m;
@@ -76,7 +75,7 @@ void LevelViewport::refresh(scene::SceneDocument const& document, assets::AssetD
                             std::shared_ptr<renderer::RenderResources> const& resources) {
     TAJS_PROFILE_SCOPE_CATEGORY("Viewport publication", diagnostics::Category::Scene);
     publication_pending_ = false;
-    frame.output = view.render_output();
+    renderer::select_frame_output(frame, view.render_output());
     frame.debug_light = view.debug_light;
     auto staged = viewport_scene(document, view.hidden, view.preview_camera);
     auto world = extract_base_world(staged.document(document), database, view);
@@ -374,7 +373,7 @@ void LevelViewport::set_output(scene::SceneDocument const& document, assets::Ass
         return;
     }
     auto frame = frame_;
-    frame.output = selected_output;
+    renderer::select_frame_output(frame, selected_output);
     frame.debug_light = light_slot;
     if (!same_publication_inputs(world_, frame, frame_)) {
         stage(document, database, view, frame);
@@ -450,7 +449,7 @@ void LevelViewport::Request::prepare(SIZE size, ViewportWork& work, renderer::Re
         return;
     if (!target->renderer) {
         target->renderer =
-            std::make_unique<renderer::Renderer>(target->resources->device(), target->shaders, target->resources, frame.descriptor_binding,
+            std::make_unique<renderer::Renderer>(target->resources->device(), target->shaders, target->resources,
                                                  renderer::RendererLifetime::SubmissionOwned, target->ray_geometry_mode, target->ray_build);
     }
     auto& gpu = *target->renderer;

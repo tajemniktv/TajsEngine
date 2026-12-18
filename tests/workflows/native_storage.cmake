@@ -24,7 +24,8 @@ if(render_absent STREQUAL "NOTFOUND")
 endif()
 engine(--project "${project}" --set-render-setting ao_intensity 1.5 --set-render-setting ao_enabled false
        --set-render-setting ao_radius_m "250 cm" --set-render-setting path_sample_limit 20000
-       --set-render-setting path_samples_per_frame 0.25)
+       --set-render-setting path_samples_per_frame 0.25
+       --set-render-setting reference_samples_per_frame 2 --set-render-setting reference_continuous true)
 catalog_read("${project}" project_json)
 string(JSON settings_schema GET "${project_json}" schema_version)
 string(JSON stored_ao GET "${project_json}" render_settings ao_enabled)
@@ -355,7 +356,7 @@ function(capture label output)
         string(JSON effective_rate GET "${report}" scenes 0 captures 0 path_samples_per_frame)
         string(JSON sample_target GET "${report}" scenes 0 captures 0 requested_samples_per_pixel)
         string(JSON actual_samples GET "${report}" scenes 0 captures 0 samples_per_pixel)
-        if(NOT requested_bounces EQUAL 24 OR NOT requested_rate EQUAL 0.25 OR NOT effective_rate EQUAL 1 OR
+        if(NOT requested_bounces EQUAL 24 OR NOT requested_rate EQUAL 2 OR NOT effective_rate EQUAL 2 OR
            NOT sample_target EQUAL 2 OR NOT actual_samples EQUAL 2)
             message(FATAL_ERROR "Path Reference must use the explicit finite target and report the authored and actual batch rates.")
         endif()

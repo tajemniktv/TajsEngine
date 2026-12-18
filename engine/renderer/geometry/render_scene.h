@@ -48,11 +48,10 @@ public:
     static unsigned source_triangle(SceneInstance const& row, unsigned local);
     static bool has_back_receiver(std::span<SceneInstance const> sections);
     RenderScene(RenderResources& resources, std::filesystem::path const& assets, graphics::DescriptorHeap const& srvs,
-                unsigned material_capacity, scene::RayGeometryMode ray_geometry_mode, scene::RayBuildSettings ray_build = {});
+                scene::RayGeometryMode ray_geometry_mode, scene::RayBuildSettings ray_build = {});
     [[nodiscard]] scene::RayBuildSettings ray_build() const { return ray_build_; }
     [[nodiscard]] scene::RayBuildSettings effective_ray_build() const {
         auto effective = ray_build_;
-        effective.split_triangles &= extended_bindings_;
         effective.gpu_binary &= scene::supports_gpu_build(effective.traversal);
         return effective;
     }
@@ -185,7 +184,6 @@ private:
     scene::RayGeometryMode                         ray_geometry_mode_;
     scene::RayBuildSettings                        ray_build_;
     bool                                           ray_build_pending_ = false;
-    bool                                           extended_bindings_ = false;
     bool                                           split_ray_geometry_ = false;
     std::shared_ptr<scene::RenderCellSource const> cell_source_;
     std::vector<scene::EntityId>                   excluded_cells_;

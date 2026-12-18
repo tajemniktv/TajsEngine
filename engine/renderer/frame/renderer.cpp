@@ -244,9 +244,7 @@ std::uint64_t camera_identity(Camera const& camera) {
 }
 
 constexpr unsigned shadow_filter_mode(Technique technique) {
-    return technique == Technique::ContactHardening                                      ? 2U
-           : technique == Technique::Filtered || technique == Technique::NearRaysFarMaps ? 1U
-                                                                                         : 0U;
+    return technique == Technique::ContactHardening ? 2U : technique == Technique::Filtered ? 1U : 0U;
 }
 
 bool same_secondary_direct(FrameOptions const& a, FrameOptions const& b) {
@@ -254,13 +252,9 @@ bool same_secondary_direct(FrameOptions const& a, FrameOptions const& b) {
     return a.direct_diffuse == b.direct_diffuse && a.direct_specular == b.direct_specular && a.transmission == b.transmission;
 }
 
-bool same_reflection_inputs(FrameOptions const& current, FrameOptions const& previous, bool coverage_changed) {
+bool same_reflection_inputs(FrameOptions const& current, FrameOptions const& previous) {
     if (current.specular_indirect != previous.specular_indirect)
         return false;
-    if (current.specular_indirect == scene::SpecularIndirect::ScreenThenRays) {
-        return !coverage_changed && current.paged_local_shadows == previous.paged_local_shadows &&
-               current.light_trial == previous.light_trial && same_temporal_lighting_inputs(current, previous);
-    }
     // World-only reflection hits read surface guides, secondary shading and
     // camera extinction. AO, shadow maps and camera-visible emission are downstream.
     return current.primary_visibility == previous.primary_visibility && current.reflection_range == previous.reflection_range &&
@@ -292,9 +286,6 @@ std::uint64_t settings_identity(FramePlan const& plan, bool instrumented, bool d
         mix(o.ray_ambient_occlusion);
         mix(o.specular_indirect);
         mix(o.contribution_mask());
-        mix(o.adaptive_reflections);
-        if (instrumented)
-            mix(o.reflection_allocation_mask);
         mix(o.temporal_antialiasing);
         mix(o.exposure_ev);
         mix(o.eye_adaptation);
@@ -305,7 +296,6 @@ std::uint64_t settings_identity(FramePlan const& plan, bool instrumented, bool d
         mix(o.ao_intensity);
         mix(o.reflection_range);
         mix(o.shadow_filter_scale);
-        mix(o.shadow_ray_distance_m);
         mix(o.paged_local_shadows);
         mix(o.geometry_detail);
         mix(o.shadow_updates);
@@ -358,7 +348,6 @@ std::uint64_t settings_identity(FramePlan const& plan, bool instrumented, bool d
         mix(o.fsr_quality);
         mix(o.fsr_sharpness);
         mix(o.frame_generation);
-        mix(o.descriptor_binding);
         mix(o.ray_geometry_mode);
         mix(o.ray_build.build);
         mix(o.ray_build.traversal);
@@ -424,7 +413,6 @@ struct FrameConstants {
     XMFLOAT4                      sky_night_controls;
     XMFLOAT4                      aerial_controls;
     XMFLOAT4                      height_fog_controls;
-    XMFLOAT4                      shadow_blend_controls;
     LocalShadowCoverage           local_shadow_coverage;
     XMFLOAT4                      sky_medium;
     XMFLOAT4                      sky_ground;
@@ -458,10 +446,9 @@ static_assert(offsetof(FrameConstants, sky_cloud_controls) == 768U);
 static_assert(offsetof(FrameConstants, sky_night_controls) == 784U);
 static_assert(offsetof(FrameConstants, aerial_controls) == 800U);
 static_assert(offsetof(FrameConstants, height_fog_controls) == 816U);
-static_assert(offsetof(FrameConstants, shadow_blend_controls) == 832U);
-static_assert(offsetof(FrameConstants, local_shadow_coverage) == 848U);
-static_assert(offsetof(FrameConstants, indirect_work) == 1424U);
-static_assert(sizeof(FrameConstants) == 1440U);
+static_assert(offsetof(FrameConstants, local_shadow_coverage) == 832U);
+static_assert(offsetof(FrameConstants, indirect_work) == 1152U);
+static_assert(sizeof(FrameConstants) == 1168U);
 constexpr std::size_t frame_alignment{D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT};
 static_assert(std::has_single_bit(frame_alignment));
 constexpr auto frame_alignment_mask = frame_alignment - 1U;
@@ -727,26 +714,20 @@ std::vector<std::shared_ptr<CompletedRenderFrame const>> completed_diagnostics_h
 }
 
 Renderer::Renderer(Device& graphics, std::filesystem::path const& assets, std::shared_ptr<RenderResources> resources,
-                   scene::DescriptorBinding const descriptor_binding, RendererLifetime const lifetime,
-                   scene::RayGeometryMode ray_geometry_mode, scene::RayBuildSettings ray_build)
+                   RendererLifetime const lifetime, scene::RayGeometryMode ray_geometry_mode, scene::RayBuildSettings ray_build)
     : graphics_(graphics), diagnostic_state_(std::make_shared<RendererDiagnosticState>()),
-      resources_(resources_for(graphics, std::move(resources))), lifetime_(lifetime), descriptor_binding_(descriptor_binding),
-      material_capacity_(MaterialTextures::capacity_for(graphics, descriptor_binding)),
+      resources_(resources_for(graphics, std::move(resources))), lifetime_(lifetime),
       rtvs_(graphics.native(), D3D12_DESCRIPTOR_HEAP_TYPE_RTV, frame_rtv_count),
       dsvs_(graphics.native(), D3D12_DESCRIPTOR_HEAP_TYPE_DSV, frame_dsv_count),
       srvs_(graphics.native(), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
-            material_texture_srv + material_capacity_ +
-                ((material_capacity_ > MaterialTextures::tier1_capacity && graphics.capabilities().direct_heap_indexing)
-                     ? geometry_descriptor_count
-                     : 0U),
-            D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, nullptr, graphics::CommandQueue::slot_count,
-            graphics.capabilities().gpu_descriptor_copy),
+            material_texture_srv + MaterialTextures::slot_count + geometry_descriptor_count, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
+            nullptr, graphics::CommandQueue::slot_count, graphics.capabilities().gpu_descriptor_copy),
       material_samplers_(graphics.native(), D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER, material_sampler_count,
                          D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE),
-      scene_(*resources_, assets, srvs_, material_capacity_, ray_geometry_mode, ray_build), shadows_(graphics, dsvs_, srvs_),
-      pipelines_(*resources_, assets, material_capacity_, material_samplers_), targets_{graphics, rtvs_, dsvs_, srvs_},
-      depth_pyramid_(graphics, assets), probes_{graphics, rtvs_, srvs_}, history_(graphics, rtvs_, srvs_),
-      fsr_(graphics, assets, srvs_, fsr_output_srv), eye_adaptation_(graphics, assets, srvs_) {
+      scene_(*resources_, assets, srvs_, ray_geometry_mode, ray_build), shadows_(graphics, dsvs_, srvs_),
+      pipelines_(*resources_, assets, material_samplers_), targets_{graphics, rtvs_, dsvs_, srvs_}, depth_pyramid_(graphics, assets),
+      probes_{graphics, rtvs_, srvs_}, history_(graphics, rtvs_, srvs_), fsr_(graphics, assets, srvs_, fsr_output_srv),
+      eye_adaptation_(graphics, assets, srvs_) {
     TAJS_PROFILE_SCOPE_CATEGORY("Renderer.Initialize", diagnostics::Category::Startup);
     auto& device = graphics.native();
     frame_slots_.reserve(graphics::CommandQueue::slot_count);
@@ -1123,9 +1104,6 @@ void Renderer::resize(unsigned const width, unsigned const height) {
 void Renderer::prepare(Camera const& camera, FrameOptions const& requested) {
     TAJS_PROFILE_SCOPE_CATEGORY("Renderer.Prepare", diagnostics::Category::Render);
     mesh_selection_.status.paging.preparation = {};
-    if (requested.descriptor_binding != descriptor_binding_) {
-        throw std::invalid_argument("Descriptor binding changes require recreating the renderer before scene publication.");
-    }
     if (targets_.display_width_ == 0U || targets_.display_height_ == 0U)
         return;
     auto       detail = resolve_work_limits(requested);
@@ -1300,9 +1278,9 @@ FrameAvailability Renderer::availability(Camera const& camera, FrameOptions cons
             .shadow_culling_supported = scene_.shadow_culling_capacity() != 0,
             .directional_pages_supported = shadows_.has_shadow_casting_sun(),
             .interactive_materials = interactive_world_ && !lod_ray_queries_,
-            .receiver_lists_supported = material_capacity_ > MaterialTextures::tier1_capacity,
+            .receiver_lists_supported = true,
             .light_slots = scene_.light_count(),
-            .local_shadow_mask_supported = material_capacity_ > MaterialTextures::tier1_capacity && scene_.light_count() <= 65U,
+            .local_shadow_mask_supported = scene_.light_count() <= 65U,
             .ray_counters = graphics::graphics_diagnostics_options().ray_counters,
             .procedural_sky = scene_.environment().sky.has_value(),
             .atmosphere_cached = atmosphere_.current(scene_.environment()),
@@ -1396,10 +1374,7 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
     TAJS_PROFILE_SCOPE_CATEGORY("Renderer.Record", diagnostics::Category::Render);
     auto const begin_ticks = diagnostics::now();
     auto const begin_ns = graphics::diagnostics_nanoseconds();
-    if (requested.descriptor_binding != descriptor_binding_) {
-        throw std::invalid_argument("Descriptor binding changes require recreating the renderer before scene publication.");
-    }
-    auto& list = graphics_.recording_list();
+    auto&      list = graphics_.recording_list();
     if (targets_.preview_ == nullptr) {
         throw std::logic_error("Resize the renderer to a nonempty resolution before recording.");
     }
@@ -1537,8 +1512,7 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
         constrain(frame_availability.directional_shadow_cached, shadows_.directional_ready());
     }
     auto const shadow_views =
-        shadows_.prepare_updates(plan.executes(Stage::Shadow), plan.executes(Stage::LocalShadows), plan.effective.shadow_update_budget,
-                                 plan.effective.technique == Technique::NearRaysFarMaps && scene_.has_ray_geometry());
+        shadows_.prepare_updates(plan.executes(Stage::Shadow), plan.executes(Stage::LocalShadows), plan.effective.shadow_update_budget);
     auto const dirty = static_cast<unsigned>(shadow_views.size());
     scene_.admit_detail_commands(plan.effective.gpu_geometry && plan.executes(Stage::Culling) ? plan.effective.geometry_detail_commands
                                                                                               : ~0U);
@@ -1602,10 +1576,6 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
     auto const centered_inverse_projection = XMMatrixInverse(nullptr, centered_view * projection);
     frame.light_view_projection = shadows_.light_view_projection();
     frame.direction_to_light = shadows_.direction_to_light();
-    if (plan.visibility.effective == FrameProvider::NearRaysFarMapsShadows) {
-        frame.shadow_blend_controls = {XMVectorGetZ(camera_view.r[0]), XMVectorGetZ(camera_view.r[1]), XMVectorGetZ(camera_view.r[2]),
-                                       options.shadow_ray_distance_m};
-    }
     frame.camera_position = {camera.position.x, camera.position.y, camera.position.z, 1.0F};
     frame.camera_medium_absorption = {camera.medium_absorption.x, camera.medium_absorption.y, camera.medium_absorption.z,
                                       camera.medium_anisotropy};
@@ -1626,7 +1596,7 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
     if (plan.executes(Stage::Reflections) && scene::traces_specular(options.specular_indirect)) {
         auto& work = plan.indirect;
         allocate_reflection_slots(work, options.indirect_ray_budget, scene_.has_ray_geometry() ? targets_.width_ * targets_.height_ : 0U,
-                                  reflection_cursor_, options.adaptive_reflections, next_reflection_parity(last_plan_.indirect));
+                                  reflection_cursor_);
         // The reflection texture is view-local. Retain the previous contents
         // only for stable, unjittered inputs after spatial caches settle.
         if (work.reflection_slots && work.reflection_slots < work.reflection_pixels && !temporal && !plan.executes(Stage::Upscaling) &&
@@ -1637,26 +1607,23 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
             // The diagnostic fingerprint also contains display controls and inactive
             // requests. Only effective lighting and traversal affect retained hits.
             auto const& prior = last_plan_.effective;
-            if (reflection_key == reflection_history_ && same_reflection_inputs(options, prior, coverage_changed) &&
-                options.ray_build == prior.ray_build && options.ray_geometry_mode == prior.ray_geometry_mode &&
-                options.secondary == prior.secondary && work.reflection_pixels == previous.reflection_pixels &&
-                work.reflection_slots == previous.reflection_slots) {
+            if (reflection_key == reflection_history_ && same_reflection_inputs(options, prior) && options.ray_build == prior.ray_build &&
+                options.ray_geometry_mode == prior.ray_geometry_mode && options.secondary == prior.secondary &&
+                work.reflection_pixels == previous.reflection_pixels && work.reflection_slots == previous.reflection_slots) {
                 work.reflection_retained =
                     std::min(work.reflection_pixels - work.reflection_slots, previous.reflection_retained + previous.reflection_slots);
                 work.oldest_reflection_frames =
                     std::min((work.reflection_pixels - 1U) / work.reflection_slots, previous.oldest_reflection_frames + 1U);
             }
         }
-        unsigned const flags = (work.reflection_retained ? 1U : 0U) | (work.redistributes_reflections ? 2U : 0U) |
-                               (options.reflection_allocation_mask ? 4U : 0U) | (work.protected_parity << 3U);
+        unsigned const flags = work.reflection_retained ? 1U : 0U;
         frame.indirect_work = {work.reflection_slots, work.reflection_first, work.reflection_pixels, flags};
     }
     frame.composable_controls =
         options.contribution_mask() | (plan.analytic_lighting_enabled() ? 0U : 1U << 16U) |
         (options.uses_screen_diffuse() ? 1U << 17U : 0U) | (options.separate_reflection_source() ? 1U << 18U : 0U) |
         (plan.shadow_work.deferred_views != 0U ? 4U : 0U) | (plan.directional_pages.ready ? 8U : 0U) |
-        (options.indirect_debug == IndirectDebug::SpecularWeights ? 16U : 0U) | (plan.executes(Stage::ReceiverLights) ? 32U : 0U) |
-        (options.light_trial == AnalyticLightTrial::WorldAllHits ? 64U : 0U) | (captures_probe_diffuse(options) ? 128U : 0U) |
+        (plan.executes(Stage::ReceiverLights) ? 32U : 0U) | (options.light_trial == AnalyticLightTrial::WorldAllHits ? 64U : 0U) |
         (options.indirect_debug >= IndirectDebug::DirectDiffuse ? (static_cast<unsigned>(options.indirect_debug) - 4U) << 19U : 0U) |
         (options.indirect_debug == IndirectDebug::ShadowVisibility ? (options.debug_light & 1023U) << 22U : 0U);
     frame.camera_clip_distances = {camera.near_distance_m, camera.far_distance_m,
@@ -1779,9 +1746,8 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
         settings_identity(plan, instrument_rays || options.shadow_receiver.has_value(), recorded->detailed_gpu);
     std::shared_ptr<RayCounters> counters;
     if (instrument_rays) {
-        auto const mask_pixels = options.reflection_allocation_mask ? plan.indirect.reflection_pixels : 0U;
-        if (!slot.ray_counters || slot.ray_counters->mask_pixels() != mask_pixels)
-            slot.ray_counters = std::make_shared<RayCounters>(graphics_, mask_pixels);
+        if (!slot.ray_counters)
+            slot.ray_counters = std::make_shared<RayCounters>(graphics_);
         counters = slot.ray_counters;
     }
     std::shared_ptr<DiagnosticBuffer> receiver;
@@ -2231,11 +2197,10 @@ void Renderer::bind_view(ID3D12GraphicsCommandList& list, D3D12_GPU_VIRTUAL_ADDR
     list.SetGraphicsRootSignature(ray_diagnostics ? pipelines_.ray_diagnostic_root_.Get() : pipelines_.root_.Get());
     list.SetGraphicsRootConstantBufferView(0U, constants);
     // A list can record multiple views that have identical root signatures but different heaps.
-    for (auto const slot : {1U, 3U, 4U, 5U, 6U}) {
+    for (auto const slot : {1U, 3U, 4U, 5U}) {
         list.SetGraphicsRootDescriptorTable(slot, srvs_.gpu(material_texture_srv));
     }
-    list.SetGraphicsRootDescriptorTable(7U, material_samplers_.gpu(0U));
-    list.SetGraphicsRootDescriptorTable(8U, srvs_.gpu(lights_srv));
+    list.SetGraphicsRootDescriptorTable(6U, srvs_.gpu(lights_srv));
     list.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 }
 
@@ -2544,8 +2509,7 @@ void Renderer::draw_local_shadow_mask(ID3D12GraphicsCommandList& list, FramePlan
     list.OMSetRenderTargets(1U, &target, FALSE, nullptr);
     list.SetGraphicsRootDescriptorTable(4U, srvs_.gpu(ray_nodes_srv));
     list.SetGraphicsRootDescriptorTable(5U, srvs_.gpu(ray_triangles_srv));
-    std::array<std::uint32_t, pass_constant_count> const options{maps_shadows(frame.technique) && shadows_.has_local_views() ? 1U : 0U,
-                                                                 frame.transmission && scene_.has_back_transmission() ? 1U : 0U};
+    std::array<std::uint32_t, pass_constant_count> const options{frame.transmission && scene_.has_back_transmission() ? 1U : 0U};
     list.SetGraphicsRoot32BitConstants(2U, pass_constant_count, options.data(), 0U);
     list.SetPipelineState(pipelines_.local_mask_pipeline(plan).Get());
     {
@@ -2559,7 +2523,7 @@ void Renderer::draw_lighting(ID3D12GraphicsCommandList& list, FramePlan const& p
                              DiagnosticBuffer const* receiver) {
     auto const&    frame = plan.effective;
     bool const     show_probes = frame.output == Output::ProbeDiffuse;
-    bool const     diffuse = diffuse_inputs(frame) || captures_probe_diffuse(frame);
+    bool const     diffuse = diffuse_inputs(frame);
     auto const     outputs = receiver_outputs(frame);
     constexpr auto sampled = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
     constexpr auto writable = D3D12_RESOURCE_STATE_RENDER_TARGET;
@@ -2680,8 +2644,7 @@ void Renderer::draw_reflections(ID3D12GraphicsCommandList& list, XMMATRIX const&
     XMStoreFloat4x4(&inverse_view_projection, XMMatrixInverse(nullptr, view_projection));
     list.SetGraphicsRoot32BitConstants(2U, pass_constant_count, &inverse_view_projection, 0U);
     if (secondary) {
-        list.SetPipelineState(provider == FrameProvider::RayTracedReflections ? pipelines_.secondary_rays_.Get()
-                                                                              : pipelines_.secondary_screen_then_rays_.Get());
+        list.SetPipelineState(pipelines_.secondary_rays_.Get());
     } else {
         list.SetPipelineState(pipelines_.reflection_pipeline(plan.effective, instrument).Get());
     }
@@ -2741,9 +2704,7 @@ void Renderer::compose_radiance(ID3D12GraphicsCommandList& list, FramePlan const
         std::bit_cast<std::uint32_t>(frame.uses_screen_diffuse() ? frame.ssil_strength : 0.0F),
         frame.needs_specular_response() ? 1U : 0U,
         static_cast<unsigned>(frame.indirect_debug),
-        frame.specular_indirect == scene::SpecularIndirect::RayTraced
-            ? 1U
-            : (frame.specular_indirect == scene::SpecularIndirect::ScreenThenRays ? 2U : 0U)};
+        frame.specular_indirect == scene::SpecularIndirect::RayTraced ? 1U : 0U};
     list.SetGraphicsRoot32BitConstants(2U, pass_constant_count, options.data(), 0U);
     {
         auto const detail = gpu_detail(list, "Composition draw");

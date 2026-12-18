@@ -64,13 +64,11 @@ void AssetDocumentPreview::release_inactive_resources() {
 }
 
 void AssetDocumentPreview::prepare(assets::AssetId asset, std::shared_ptr<assets::AssetDatabase const> database, unsigned width,
-                                   unsigned height, scene::DescriptorBinding const descriptor_binding, bool show_collision,
-                                   bool regenerate_collision) {
+                                   unsigned height, bool show_collision, bool regenerate_collision) {
     TAJS_PROFILE_SCOPE_CATEGORY("Asset preview preparation", diagnostics::Category::Asset);
-    auto const changed = descriptor_binding != descriptor_binding_ || asset != asset_ ||
-                         (database_ != database && std::ranges::any_of(dependencies_, [&](auto const dependency) {
-                              return preview_input_changed(database_->find(dependency), database->find(dependency));
-                          }));
+    auto const changed = asset != asset_ || (database_ != database && std::ranges::any_of(dependencies_, [&](auto const dependency) {
+                                                 return preview_input_changed(database_->find(dependency), database->find(dependency));
+                                             }));
     if (changed) {
         prepare_collision(false, false);
         drag_world_.reset();
@@ -84,7 +82,6 @@ void AssetDocumentPreview::prepare(assets::AssetId asset, std::shared_ptr<assets
         publication_.queue(requested_);
     }
     database_ = std::move(database);
-    descriptor_binding_ = descriptor_binding;
     try {
         if (pending_.valid() && pending_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
             try {
@@ -105,7 +102,7 @@ void AssetDocumentPreview::prepare(assets::AssetId asset, std::shared_ptr<assets
             pending_ = core::async(core::Priority::Interactive,
                                    [database = database_, asset] { return build_asset_preview(*database, asset, 2048U, false); });
         }
-        if (renderer_ && renderer_->descriptor_binding() == descriptor_binding_ && interactive_ && width != 0 && height != 0) {
+        if (renderer_ && interactive_ && width != 0 && height != 0) {
             if (drag_world_) {
                 renderer_->set_world(std::move(*drag_world_), false);
                 drag_world_.reset();
@@ -117,8 +114,7 @@ void AssetDocumentPreview::prepare(assets::AssetId asset, std::shared_ptr<assets
                 dirty_ = true;
                 has_frame_ = false;
             }
-            renderer::FrameOptions const options{
-                .ambient_occlusion = false, .gpu_frustum_culling = false, .descriptor_binding = descriptor_binding_};
+            renderer::FrameOptions const options{.ambient_occlusion = false, .gpu_frustum_culling = false};
             renderer_->prepare(camera(), options);
             auto const pipelines = renderer_->poll_pipelines(camera(), options);
             pipelines_ready_ = pipelines.state == renderer::PipelinePreparation::State::Ready;
@@ -201,9 +197,8 @@ void AssetDocumentPreview::publish(AssetPreviewSource source) {
     }
     auto                                world = std::get<scene::RenderWorldSnapshot>(std::move(source));
     std::shared_ptr<renderer::Renderer> replacement;
-    if (!renderer_ || renderer_->descriptor_binding() != descriptor_binding_) {
-        replacement = std::make_shared<renderer::Renderer>(device, assets_, resources_, descriptor_binding_,
-                                                           renderer::RendererLifetime::SubmissionOwned);
+    if (!renderer_) {
+        replacement = std::make_shared<renderer::Renderer>(device, assets_, resources_, renderer::RendererLifetime::SubmissionOwned);
     }
     auto*      target = replacement ? replacement.get() : renderer_.get();
     auto const center = XMLoadFloat3(&world.bounds.min) * .5F + XMLoadFloat3(&world.bounds.max) * .5F;
@@ -299,10 +294,10 @@ LiveAssetPreview AssetDocumentPreview::state() const {
 
 AssetDocumentPreview::Recording AssetDocumentPreview::snapshot() {
     if (interactive_ && renderer_ && image_extent_.width > 0.F && image_extent_.height > 0.F) {
-        record_requested_ = pipelines_ready_ && dirty_ && renderer_->descriptor_binding() == descriptor_binding_;
+        record_requested_ = pipelines_ready_ && dirty_;
         if (record_requested_)
             dirty_ = false;
-        return [this, gpu = renderer_, pose = camera(), binding = descriptor_binding_, collision = collision_, extent = image_extent_,
+        return [this, gpu = renderer_, pose = camera(), collision = collision_, extent = image_extent_,
                 fresh = record_requested_](std::vector<ui::ImageBinding>& images) {
             TAJS_PROFILE_SCOPE_CATEGORY("Asset preview record", diagnostics::Category::Render);
             // A settled preview is still sampled by composition. Retain it until
@@ -313,8 +308,7 @@ AssetDocumentPreview::Recording AssetDocumentPreview::snapshot() {
                 if (collision) {
                     draw_collision(collision->geometry, pose, {extent.width, extent.height}, overlay);
                 }
-                gpu->record(pose, {.ambient_occlusion = false, .gpu_frustum_culling = false, .descriptor_binding = binding}, nullptr,
-                            overlay);
+                gpu->record(pose, {.ambient_occlusion = false, .gpu_frustum_culling = false}, nullptr, overlay);
                 recorded_ = true;
             }
             if (auto const preview = gpu->preview_texture(); preview.resource) {

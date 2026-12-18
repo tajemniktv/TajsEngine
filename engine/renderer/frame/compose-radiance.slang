@@ -40,8 +40,7 @@ float3 compose_specular(float3 color, float2 position, float4 reflected)
     const float weight = saturate(reflected.a);
     if (indirect_debug == specular_weights)
     {
-        const float screen = reflection_source == 2u ? clamp(reflected.r, 0.0, weight) :
-                (reflection_source == 1u ? 0.0 : weight);
+        const float screen = reflection_source == 1u ? 0.0 : weight;
         return float3(screen, weight - screen, 1.0 - weight);
     }
     if (!diagnostic && weight <= 0.0)

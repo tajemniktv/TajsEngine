@@ -337,8 +337,6 @@ private:
     void submit_frame_batch() {
         if (batch_.empty() && !thumbnails_.pending())
             return;
-        auto const binding =
-            native_project() ? project_.session().settings().values.descriptor_binding : scene::DescriptorBinding::Automatic;
         retain_recording_views();
         // Hosts check readiness before recording starts. The first one can
         // consume the only free command slot, so rotate priority on contention.
@@ -346,10 +344,10 @@ private:
             auto const first = batch_cursor_++ % batch_.size();
             std::rotate(batch_.begin(), batch_.begin() + static_cast<std::ptrdiff_t>(first), batch_.end());
         }
-        recording_.submit([this, binding, frames = std::exchange(batch_, {})] {
+        recording_.submit([this, frames = std::exchange(batch_, {})] {
             if (closed_)
                 return;
-            thumbnails_changed_ = thumbnails_.prepare(graphics_, binding);
+            thumbnails_changed_ = thumbnails_.prepare(graphics_);
             for (auto const& frame : frames) {
                 if (closed_)
                     break;
@@ -742,8 +740,7 @@ private:
         }
         auto const extent = [scale](float dip) { return static_cast<unsigned>(std::clamp(std::lround(dip * scale), 1L, 2048L)); };
         preview->prepare(view->document.id, project_.session().database(), extent(bounds.width), extent(bounds.height),
-                         project_.session().settings().values.descriptor_binding, view->asset_state->show_collision,
-                         std::exchange(view->asset_state->regenerate_collision, false));
+                         view->asset_state->show_collision, std::exchange(view->asset_state->regenerate_collision, false));
         if (asset_drag_scene_ && asset_drag_scene_->edit.view == view->id && asset_drag_scene_->world) {
             try {
                 preview->set_drag_world(&*asset_drag_scene_->world, asset_drag_scene_->revision);
@@ -4440,8 +4437,8 @@ private:
     void record_capture(ViewportCapture& job, Clock::time_point now) {
         if (!job.renderer) {
             auto const& frame = job.refinement.options();
-            job.renderer = std::make_shared<Renderer>(graphics_, shader_assets_, render_resources_, frame.descriptor_binding,
-                                                      RendererLifetime::SubmissionOwned, frame.ray_geometry_mode, frame.ray_build);
+            job.renderer = std::make_shared<Renderer>(graphics_, shader_assets_, render_resources_, RendererLifetime::SubmissionOwned,
+                                                      frame.ray_geometry_mode, frame.ray_build);
             job.renderer->set_capture_world(std::move(*job.world), {&frame, 1});
             job.world.reset();
             job.renderer->resize(static_cast<unsigned>(job.extent.cx), static_cast<unsigned>(job.extent.cy));

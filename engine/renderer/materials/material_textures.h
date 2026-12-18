@@ -43,10 +43,7 @@ static_assert(offsetof(GpuTextureBinding, uv_row1) == 28U);
 
 class MaterialTextures {
 public:
-    // Tier 1 permits 128 SRVs per shader stage: 35 fixed inputs plus 93 material maps.
-    static constexpr unsigned tier1_capacity = 93;
-    static constexpr unsigned extended_capacity = 16'384;
-    static unsigned capacity_for(graphics::Device& device, scene::DescriptorBinding binding = scene::DescriptorBinding::Automatic);
+    static constexpr unsigned slot_count = 16'384;
 
     struct Publication {
         struct StreamView {
@@ -72,7 +69,7 @@ public:
         [[nodiscard]] std::uint32_t binding(assets::TextureBinding const& binding, assets::TextureColorSpace color_space) const;
     };
 
-    MaterialTextures(RenderResources& resources, graphics::DescriptorHeap const& heap, unsigned first_slot, unsigned capacity);
+    MaterialTextures(RenderResources& resources, graphics::DescriptorHeap const& heap, unsigned first_slot);
     [[nodiscard]] Publication const& current() const { return current_; }
     static bool same_bindings(assets::SurfaceMaterial const& a, assets::SurfaceMaterial const& b);
     static void validate_bindings(std::span<SceneInstance const> instances);
@@ -99,7 +96,6 @@ private:
     graphics::Device&               device_;
     graphics::DescriptorHeap const& heap_;
     unsigned const                  first_slot_;
-    unsigned const                  capacity_;
     Publication                     current_;
     MaterialMipStats                mip_stats_;
     unsigned                        next_slot_ = 1U;

@@ -24,22 +24,20 @@ struct LocalShadowOwner {
     bool operator==(LocalShadowOwner const&) const = default;
 };
 
-// One bit per physical atlas slice. Both arrays mirror uint4[16] in Frame.
+// One bit per physical atlas slice. Mirrors uint4[16] in Frame.
 // A deferred slice cannot participate in filtering until all dirty pages
-// have been updated. A missing slice also lacks an admitted fallback ray.
+// have been updated.
 struct LocalShadowCoverage {
     static constexpr unsigned        words = LocalShadowMaps::max_layers / 32U;
     std::array<std::uint32_t, words> deferred{};
-    std::array<std::uint32_t, words> missing{};
     bool operator==(LocalShadowCoverage const&) const = default;
 };
-static_assert(sizeof(LocalShadowCoverage) == 512U);
+static_assert(sizeof(LocalShadowCoverage) == 256U);
 
 class LocalShadowScheduler {
 public:
-    static constexpr unsigned max_ray_views = 8;
     void prepare(std::span<LocalShadowOwner const> owners, std::span<std::uint64_t const> masks, unsigned directional, unsigned budget,
-                 bool deferred_view_rays, LocalShadowPageStats& stats);
+                 LocalShadowPageStats& stats);
     void finish();
     std::span<LocalShadowRequest const> requests() const { return requests_; }
     LocalShadowCoverage const& coverage() const { return coverage_; }
@@ -77,7 +75,7 @@ public:
     // A dense draw index identifies a dirty light projection, independently
     // of its atlas slice or the number of scissor rectangles it will draw.
     void resolve_local_cuts(unsigned indirect_views);
-    std::span<CullingVolume const> prepare_updates(bool directional, bool local, unsigned budget = 0, bool deferred_view_rays = false);
+    std::span<CullingVolume const> prepare_updates(bool directional, bool local, unsigned budget = 0);
     void finish_frame(bool directional, bool local);
     void record_directional(ID3D12GraphicsCommandList& list, RenderScene const& scene, ID3D12PipelineState& pipeline,
                             ID3D12PipelineState& cascade_pipeline, GeometryQueries* queries) const;

@@ -717,8 +717,7 @@ TEST(RendererGpuBvhGpu, CompressedRefitSharesTopologyAndRejectsLateReplacement) 
 TEST(RendererGpuBvhGpu, CompressedLayoutReportsEachBoundMesh) {
     graphics::Device              device(test::validation());
     scene::RayBuildSettings const settings{.traversal = scene::RayTraversalMethod::Compressed8, .gpu_binary = true};
-    Renderer view(device, test::shader_assets(), {}, scene::DescriptorBinding::Automatic, RendererLifetime::WaitForIdle,
-                  scene::RayGeometryMode::Rebuild, settings);
+    Renderer view(device, test::shader_assets(), {}, RendererLifetime::WaitForIdle, scene::RayGeometryMode::Rebuild, settings);
     view.resize(64U, 48U);
     auto world = test::world();
     world.camera.position = {0, 0, -6};
@@ -1132,8 +1131,8 @@ TEST(RendererGpuBvhGpu, RigidAtlasPreservesQueuedViewsAndMaterials) {
         options.ray_build.traversal = method;
         options.ray_build.gpu_binary = true;
         auto make_view = [&](std::shared_ptr<RenderResources> shared) {
-            auto view = std::make_unique<Renderer>(device, shaders, std::move(shared), options.descriptor_binding,
-                                                   RendererLifetime::WaitForIdle, options.ray_geometry_mode, options.ray_build);
+            auto view = std::make_unique<Renderer>(device, shaders, std::move(shared), RendererLifetime::WaitForIdle,
+                                                   options.ray_geometry_mode, options.ray_build);
             view->resize(96U, 64U);
             return view;
         };

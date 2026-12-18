@@ -1025,11 +1025,9 @@ TEST(RendererVisibilityPipelineGpu, UniformVertexTailPreservesShading) {
         test::publish(view, world, false);
         view.draw(world.camera, frame);
         EXPECT_TRUE(view.frame_plan().effective.visibility_buffer());
-        if (device.capabilities().direct_heap_indexing) {
-            EXPECT_EQ(view.mesh_lods().paging.visibility.header_bytes, 32U);
-            EXPECT_EQ(view.mesh_lods().paging.visibility.resident_views, 2U);
-            EXPECT_EQ(view.mesh_lods().paging.visibility.payload_bytes, 0U);
-        }
+        EXPECT_EQ(view.mesh_lods().paging.visibility.header_bytes, 32U);
+        EXPECT_EQ(view.mesh_lods().paging.visibility.resident_views, 2U);
+        EXPECT_EQ(view.mesh_lods().paging.visibility.payload_bytes, 0U);
         EXPECT_GT(std::ranges::count(view.capture_surface_ids().pixels, foreground_id), 0);
         return view.capture_linear().pixels;
     };

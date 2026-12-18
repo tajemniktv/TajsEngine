@@ -31,9 +31,9 @@ tajs::capture::CaptureOptions parse_capture(std::vector<std::wstring> arguments)
 }
 
 std::vector<std::wstring> receiver_arguments(std::wstring const& receiver) {
-    return {L"TajsEngine",  L"--capture-dir", L"out",         L"--shadow-receiver",  receiver,
-            L"--output",    L"lighting",      L"--technique", L"near_rays_far_maps", L"--capture-report",
-            L"report.json", L"--size",        L"8x6"};
+    return {L"TajsEngine", L"--capture-dir", L"out", L"--shadow-receiver", receiver,       L"--output",
+            L"lighting",   L"--technique",   L"ray", L"--capture-report",  L"report.json", L"--size",
+            L"8x6"};
 }
 
 void verify_png_in_mta(const std::filesystem::path& target) {
@@ -58,6 +58,36 @@ void verify_png_in_mta(const std::filesystem::path& target) {
         throw std::runtime_error("A PNG exported from a multithreaded COM apartment must round-trip its pixels.");
     }
 }
+}
+
+TEST(RendererCaptureReport, DeferredMapHasNoVisibilitySource) {
+    using namespace tajs;
+    using namespace renderer;
+    capture::CaptureReport report{.width = 16, .height = 16};
+    auto&                  frame = report.scenes.emplace_back().captures.emplace_back();
+    frame.plan = make_frame_plan(FrameOptions{.technique = Technique::Filtered}, {.has_instances = true, .has_local_shadow_views = true});
+    auto& result = frame.shadow_receiver.emplace();
+    result.source = ReceiverSource::Suppressed;
+    result.receiver = ShadowParticipant{1, 0, 0, 0};
+    result.sample.request = {8, 8, 1};
+    result.sample.selection = ReceiverSelection::Suppressed;
+    result.sample.flags = MapAttempted | DeferredMap;
+    result.sample.region = 3;
+    std::ostringstream stream;
+    capture::write_capture_report(stream, report);
+    auto const  data = document_json::Json::parse(stream.str());
+    auto const& sample = data.at("scenes").at(0).at("captures").at(0).at("shadow_receiver");
+    EXPECT_EQ(sample.at("source"), "suppressed");
+    EXPECT_EQ(sample.at("fallback"), "deferred_map");
+    EXPECT_EQ(sample.at("map_weight"), 0.F);
+    EXPECT_EQ(sample.at("ray_weight"), 0.F);
+    EXPECT_TRUE(sample.at("ray").is_null());
+    auto const& map = sample.at("map");
+    EXPECT_EQ(map.at("region"), 3);
+    EXPECT_EQ(map.at("deferred"), true);
+    EXPECT_EQ(map.at("covered"), false);
+    EXPECT_TRUE(map.at("visibility").is_null());
+    EXPECT_FALSE(map.contains("replacement_denied"));
 }
 
 TEST(RendererCaptureReport, CachedProductsKeepTheirProducerWithoutConsumingInputs) {
@@ -90,6 +120,55 @@ TEST(RendererCaptureReport, CachedProductsKeepTheirProducerWithoutConsumingInput
     EXPECT_EQ(radiance.at("selected"), true);
 }
 
+TEST(RendererCaptureReport, ReferenceCaptureUsesFiniteProjectSamplesUnlessOverridden) {
+    using namespace tajs;
+    using namespace renderer;
+    scene::RenderSettings settings;
+    settings.path_samples_per_frame = .125F;
+    settings.path_adaptive_budget = true;
+    settings.path_denoise = true;
+    settings.path_max_bounces = 1;
+    settings.reference_sample_limit = 9;
+    settings.reference_continuous = true;
+    settings.reference_max_bounces = 6;
+    settings.reference_samples_per_frame = 2;
+    settings.reference_seed = 42;
+    auto options = parse_capture({L"TajsEngine", L"--capture-dir", L"out", L"--output", L"path-reference"});
+    auto frames = capture::capture_frames(options, settings);
+    ASSERT_EQ(frames.size(), 1U);
+    auto const& request = frames.front();
+    EXPECT_EQ(request.output, Output::PathReference);
+    EXPECT_FALSE(request.continuous_reference);
+    EXPECT_EQ(request.reference_samples, 9U);
+    EXPECT_EQ(request.reference_bounces, 6U);
+    EXPECT_EQ(request.reference_samples_per_frame, 2.F);
+    EXPECT_EQ(request.path_seed, 42U);
+    EXPECT_FALSE(request.reference_denoise);
+    EXPECT_EQ(request.path_phase_target_ms, 0.F);
+    auto const plan = make_frame_plan(request, {.ray_scene = RaySceneStatus::Populated});
+    ASSERT_TRUE(plan.available());
+    auto const report = settings_report(plan);
+    auto const effective = document_json::Json::parse(report.effective);
+    auto const overrides = document_json::Json::parse(report.view_overrides);
+    EXPECT_EQ(effective.at("reference_seed"), 42U);
+    EXPECT_EQ(effective.at("reference_max_bounces"), 6U);
+    EXPECT_TRUE(effective.at("path_max_bounces").is_null());
+    EXPECT_FALSE(overrides.contains("reference_seed"));
+    EXPECT_EQ(overrides.at("reference_continuous"), false);
+    options.path_bounces = 4;
+    EXPECT_EQ(capture::capture_frames(options, settings).front().reference_bounces, 4U);
+    options = parse_capture({L"TajsEngine", L"--capture-dir", L"out", L"--path-samples", L"7", L"--path-bounces", L"3"});
+    frames = capture::capture_frames(options, settings);
+    ASSERT_EQ(frames.size(), 1U);
+    EXPECT_EQ(frames.front().reference_samples, 7U);
+    EXPECT_EQ(frames.front().reference_bounces, 3U);
+    EXPECT_EQ(frames.front().intent, settings);
+    options.output = Output::Lighting;
+    EXPECT_THROW(static_cast<void>(capture::capture_frames(options, settings)), std::invalid_argument);
+    options.path_samples = 0;
+    EXPECT_THROW(static_cast<void>(capture::capture_frames(options, settings)), std::invalid_argument);
+}
+
 TEST(RendererCaptureReport, ProjectChoicesSurviveDisabledRequestsFallbacksAndReferenceOverrides) {
     using namespace tajs;
     using namespace renderer;
@@ -97,10 +176,9 @@ TEST(RendererCaptureReport, ProjectChoicesSurviveDisabledRequestsFallbacksAndRef
     auto&                  frames = report.scenes.emplace_back().captures;
     scene::RenderSettings  settings;
     settings.shadows_enabled = settings.diffuse_indirect_enabled = settings.specular_indirect_enabled = false;
-    settings.shadow_method = scene::ShadowMethod::NearRaysFarMaps;
-    settings.shadow_ray_distance_m = 15.F;
-    settings.specular_indirect = scene::SpecularIndirect::ScreenThenRays;
-    settings.diffuse_indirect = scene::DiffuseIndirect::ScreenThenProbes;
+    settings.shadow_method = scene::ShadowMethod::RayTraced;
+    settings.specular_indirect = scene::SpecularIndirect::RayTraced;
+    settings.diffuse_indirect = scene::DiffuseIndirect::Probes;
     settings.reconstruction_method = scene::ReconstructionMethod::Fsr;
     settings.fsr_quality = scene::FsrQuality::Performance;
     settings.fsr_fallback = scene::FsrFallback::TemporalAA;
@@ -112,7 +190,7 @@ TEST(RendererCaptureReport, ProjectChoicesSurviveDisabledRequestsFallbacksAndRef
     settings.reconstruction_enabled = true;
     frame = frame_options(settings);
     frames.emplace_back().plan = make_frame_plan(frame, {});
-    frame.output = Output::PathReference;
+    select_frame_output(frame, Output::PathReference);
     frames.emplace_back().plan = make_frame_plan(frame, {.ray_scene = RaySceneStatus::Populated});
     frames.emplace_back().plan = make_frame_plan(frame, {});
 
@@ -132,10 +210,9 @@ TEST(RendererCaptureReport, ProjectChoicesSurviveDisabledRequestsFallbacksAndRef
         EXPECT_TRUE(disabled.at("requested_settings").contains(field.key));
         EXPECT_TRUE(disabled.at("effective_settings").contains(field.key));
     }
-    EXPECT_EQ(authored.at("shadow_method"), "near_rays_far_maps");
-    EXPECT_EQ(authored.at("shadow_ray_distance_m"), 15.F);
-    EXPECT_EQ(authored.at("specular_indirect"), "screen_then_rays");
-    EXPECT_EQ(authored.at("diffuse_indirect"), "screen_then_probes");
+    EXPECT_EQ(authored.at("shadow_method"), "ray_traced");
+    EXPECT_EQ(authored.at("specular_indirect"), "ray_traced");
+    EXPECT_EQ(authored.at("diffuse_indirect"), "probes");
     EXPECT_EQ(authored.at("fsr_quality"), "performance");
     for (auto key : {"shadow_method", "specular_indirect", "diffuse_indirect", "reconstruction_method"}) {
         SCOPED_TRACE(key);
@@ -150,12 +227,11 @@ TEST(RendererCaptureReport, ProjectChoicesSurviveDisabledRequestsFallbacksAndRef
     EXPECT_TRUE(fallback.at("denied_resources").empty());
     auto const& requested = fallback.at("requested_settings");
     auto const& effective = fallback.at("effective_settings");
-    EXPECT_EQ(requested.at("shadow_method"), "near_rays_far_maps");
+    EXPECT_EQ(requested.at("shadow_method"), "ray_traced");
     EXPECT_EQ(requested.at("fsr_quality"), "performance");
-    EXPECT_EQ(effective.at("shadow_method"), "filtered");
-    EXPECT_TRUE(effective.at("shadow_ray_distance_m").is_null());
-    EXPECT_EQ(effective.at("specular_indirect"), "screen_space");
-    EXPECT_EQ(effective.at("diffuse_indirect"), "screen_space");
+    EXPECT_EQ(effective.at("shadow_method"), "hard");
+    EXPECT_EQ(effective.at("specular_indirect"), "environment");
+    EXPECT_EQ(effective.at("diffuse_indirect"), "environment");
     EXPECT_EQ(effective.at("reconstruction_method"), "taa");
     EXPECT_TRUE(effective.at("fsr_quality").is_null());
     EXPECT_EQ(fallback.at("providers").at("visibility").at("fallback"), "ray_scene_unavailable");
@@ -205,7 +281,7 @@ TEST(RendererCaptureReport, UnsupportedAndDeniedResourcesHaveDifferentProvenance
     using namespace tajs;
     using namespace renderer;
     scene::RenderSettings settings;
-    settings.diffuse_indirect = scene::DiffuseIndirect::ScreenThenProbes;
+    settings.diffuse_indirect = scene::DiffuseIndirect::Probes;
     auto request = frame_options(settings);
     request.presentation_supported = false;
     request.technique = Technique::Off;
@@ -235,7 +311,7 @@ TEST(RendererCaptureReport, UnsupportedAndDeniedResourcesHaveDifferentProvenance
     EXPECT_FALSE(overrides.contains("diffuse_indirect"));
     auto const providers = Json::parse(denied.providers);
     EXPECT_EQ(providers.at("diffuse").at("fallback"), "probe_atlas_unavailable");
-    EXPECT_EQ(providers.at("diffuse").at("effective"), "screen_space_diffuse");
+    EXPECT_EQ(providers.at("diffuse").at("effective"), "environment_diffuse");
 }
 
 TEST(RendererCaptureReport, ContributionsAreIndependentOfEstimatorNames) {

@@ -114,6 +114,12 @@ void check_warm_edits(graphics::Device& device, std::filesystem::path const& ass
     EXPECT_FALSE(material->casters);
     test::publish(viewer, world, true);
     EXPECT_EQ(viewer.world_revision(), material_revision);
+    // Even an unchanged world has a new publication. Its probe atlas can be
+    // retained, but a raw capture must belong to a draw of that publication.
+    EXPECT_THROW(static_cast<void>(viewer.capture_linear(frame.output)), std::logic_error);
+    viewer.draw(world.camera, frame);
+    EXPECT_FALSE(viewer.frame_plan().executes(renderer::Stage::Probes));
+    EXPECT_EQ(viewer.frame_plan().indirect.retained_cells, 512U);
     require(std::abs(energy(viewer.capture_linear(frame.output)) - energy(before_material)) > 0.01,
             "The probe fixture must respond to the edited offscreen emitter.");
 
@@ -281,8 +287,8 @@ TEST(RendererProbeLightingGpu, AdmissionPreservesTheRequestAndRetriesOnlyNeededP
     auto const initial_denials = device.gpu_memory_snapshot().admission.denials;
     device.set_optional_resources_enabled(false);
     auto frame = baseline;
-    frame.diffuse_indirect = scene::DiffuseIndirect::ScreenThenProbes;
-    frame.specular_indirect = scene::SpecularIndirect::ScreenThenRays;
+    frame.diffuse_indirect = scene::DiffuseIndirect::Probes;
+    frame.specular_indirect = scene::SpecularIndirect::RayTraced;
     frame.secondary.entries = 256U;
     frame.indirect_debug = IndirectDebug::DiffuseWeights;
     viewer.draw(world.camera, frame);
@@ -300,10 +306,10 @@ TEST(RendererProbeLightingGpu, AdmissionPreservesTheRequestAndRetriesOnlyNeededP
     EXPECT_TRUE(denied.available());
     EXPECT_TRUE(denied.capabilities.probe_atlas_supported);
     EXPECT_FALSE(denied.availability.probe_atlas_supported);
-    EXPECT_FALSE(denied.availability.screen_diffuse_supported);
+    EXPECT_TRUE(denied.availability.screen_diffuse_supported);
     EXPECT_FALSE(denied.availability.specular_response_supported);
-    EXPECT_EQ(denied.requested.diffuse_indirect, scene::DiffuseIndirect::ScreenThenProbes);
-    EXPECT_EQ(denied.requested.specular_indirect, scene::SpecularIndirect::ScreenThenRays);
+    EXPECT_EQ(denied.requested.diffuse_indirect, scene::DiffuseIndirect::Probes);
+    EXPECT_EQ(denied.requested.specular_indirect, scene::SpecularIndirect::RayTraced);
     EXPECT_EQ(denied.diffuse.fallback, FrameFallback::ProbeAtlasUnavailable);
     EXPECT_EQ(denied.reflections.fallback, FrameFallback::SpecularResponseUnavailable);
     EXPECT_TRUE(denied.executes(Stage::Occlusion));
@@ -311,16 +317,16 @@ TEST(RendererProbeLightingGpu, AdmissionPreservesTheRequestAndRetriesOnlyNeededP
     EXPECT_FALSE(denied.executes(Stage::Reflections));
     EXPECT_FALSE(denied.effective.secondary.active());
     EXPECT_EQ(indirect_bytes(), initial_bytes);
-    // Three denied attachments. Neither secondary consumer survived, so there
-    // must be no fourth allocation attempt for their shared cache.
-    EXPECT_EQ(device.gpu_memory_snapshot().admission.denials, initial_denials + 4U);
+    // Only the probe atlas and specular response are requested in Final.
+    // The failed diagnostics request above accounts for the first denial.
+    EXPECT_EQ(device.gpu_memory_snapshot().admission.denials, initial_denials + 3U);
     same_image(viewer.capture_linear(), reference, "Independent denials must match the environment and AO fallback.");
 
     device.set_optional_resources_enabled(true);
     viewer.draw(world.camera, frame);
     auto const& recovered = viewer.frame_plan();
-    EXPECT_EQ(recovered.diffuse.effective, FrameProvider::ScreenThenProbesDiffuse);
-    EXPECT_EQ(recovered.reflections.effective, FrameProvider::ScreenThenRaysReflections);
+    EXPECT_EQ(recovered.diffuse.effective, FrameProvider::DiffuseProbes);
+    EXPECT_EQ(recovered.reflections.effective, FrameProvider::RayTracedReflections);
     EXPECT_TRUE(recovered.executes(Stage::Probes));
     EXPECT_TRUE(recovered.executes(Stage::Reflections));
     EXPECT_FALSE(recovered.executes(Stage::Occlusion));
@@ -433,7 +439,7 @@ TEST(RendererProbeLightingGpu, BoundedProbeAndReflectionUpdates) {
     };
     auto frame = options();
     frame.probe_updates_per_frame = 512;
-    frame.diffuse_indirect = scene::DiffuseIndirect::ScreenThenProbes;
+    frame.diffuse_indirect = scene::DiffuseIndirect::Probes;
     frame.specular_indirect = scene::SpecularIndirect::RayTraced;
     constexpr unsigned                   half = width * height;
     constexpr unsigned                   full = 2U * 512U * probe_ray_count;
@@ -459,7 +465,7 @@ TEST(RendererProbeLightingGpu, BoundedProbeAndReflectionUpdates) {
                     require(completed && completed->frame_id == viewer.last_recorded_frame_id() && completed->plan.available(),
                             "Expected the completed indirect pass for this draw");
                     auto const& plan = completed->plan;
-                    EXPECT_EQ(plan.diffuse.effective, FrameProvider::ScreenThenProbesDiffuse);
+                    EXPECT_EQ(plan.diffuse.effective, FrameProvider::DiffuseProbes);
                     EXPECT_EQ(plan.effective.specular_indirect, scene::SpecularIndirect::RayTraced);
                     auto const& work = plan.indirect;
                     EXPECT_LE(work.probe_queries + work.reflection_slots, budget);

@@ -74,7 +74,7 @@ std::shared_ptr<const assets::ImageAsset> solid_texture(bool visible) {
     return std::make_shared<assets::ImageAsset>(assets::ImageAsset{{bytes.begin(), bytes.end()}});
 }
 
-void check_extended_bindings(graphics::Device& device, renderer::Renderer& viewer) {
+void check_bindless_slots(renderer::Renderer& viewer) {
     auto document = test::world();
     document.camera.position = {0, 0, -6};
     constexpr unsigned texture_count = 260;
@@ -87,18 +87,6 @@ void check_extended_bindings(graphics::Device& device, renderer::Renderer& viewe
     auto& visible = document.sections.back();
     visible.transform._41 = 0;
     visible.material.base_color_texture.image = solid_texture(true);
-
-    if (renderer::MaterialTextures::capacity_for(device) == renderer::MaterialTextures::tier1_capacity) {
-        bool reported_limit = false;
-        try {
-            test::publish(viewer, document, false);
-        } catch (const std::length_error&) {
-            reported_limit = true;
-        }
-        require(reported_limit, "Tier 1 should report when a scene exceeds its texture binding limit.");
-        std::cout << "Verified the Tier 1 material binding limit.\n";
-        return;
-    }
 
     const auto initial = test::publish(viewer, document, false);
     require(initial.texture_uploads == texture_count, "All 260 distinct material texture views should publish.");
@@ -298,34 +286,21 @@ void run(const std::filesystem::path& assets, graphics::ValidationMode validate)
 
     const auto base_color = capture(renderer::Output::BaseColor);
     {
-        renderer::Renderer second(device, assets, resources, scene::DescriptorBinding::Bounded);
+        renderer::Renderer second(device, assets, resources);
         second.resize(width, height);
-        require(second.descriptor_binding() == scene::DescriptorBinding::Bounded &&
-                    second.material_capacity() == renderer::MaterialTextures::tier1_capacity,
-                "Forcing bounded descriptors must select the bounded material table on a capable adapter.");
         auto const shared = test::publish(second, document, true);
         require(shared.meshes_in_use == 1 && shared.mesh_uploads == 0 && shared.texture_uploads == 0,
                 "Independent views should reuse immutable geometry and texture uploads through the shared owner.");
-        auto bounded_frame = frame;
-        bounded_frame.descriptor_binding = scene::DescriptorBinding::Bounded;
-        second.draw(document.camera, bounded_frame);
+        second.draw(document.camera, frame);
         require(second.capture() == base_color, "A second view should render the same inputs with its own descriptors and targets.");
-        bool mismatched_policy = false;
-        try {
-            second.prepare(document.camera, frame);
-        } catch (std::invalid_argument const&) {
-            mismatched_policy = true;
-        }
-        require(mismatched_policy, "A frame must not silently use a descriptor policy different from the renderer's publication.");
         auto reference = frame;
         reference.output = renderer::Output::PathReference;
         reference.reference_samples = reference.reference_bounces = 1U;
         viewer.draw(document.camera, reference);
-        reference.descriptor_binding = scene::DescriptorBinding::Bounded;
         second.draw(document.camera, reference);
         require(second.capture_linear(renderer::Output::PathReference).pixels ==
                     viewer.capture_linear(renderer::Output::PathReference).pixels,
-                "Bounded and automatic material shader variants must preserve the same textured path radiance.");
+                "Independent views must preserve the same textured path radiance.");
         viewer.draw(document.camera, frame);
         second.resize(width / 2U, height / 2U);
         require(viewer.capture() == base_color, "Resizing another view must preserve the first view's rendering products.");
@@ -415,7 +390,7 @@ void run(const std::filesystem::path& assets, graphics::ValidationMode validate)
             "Saving must preserve imported asset sharing, stable IDs, and material overrides.");
     test::publish(viewer, restored, true);
     require(after == capture(renderer::Output::Roughness), "Reopening must produce matching material output.");
-    check_extended_bindings(device, viewer);
+    check_bindless_slots(viewer);
     check_textured_primitives(viewer);
     check_block_compression(device, viewer);
 }

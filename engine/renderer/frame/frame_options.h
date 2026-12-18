@@ -20,9 +20,7 @@ enum class DepthPrediction { Off, Enabled, Measure, OrderedPrefix };
 
 using Technique = scene::ShadowMethod;
 
-[[nodiscard]] constexpr bool traces_shadows(Technique technique) {
-    return technique == Technique::RayTraced || technique == Technique::NearRaysFarMaps;
-}
+[[nodiscard]] constexpr bool traces_shadows(Technique technique) { return technique == Technique::RayTraced; }
 
 [[nodiscard]] constexpr bool maps_shadows(Technique technique) { return technique != Technique::Off && technique != Technique::RayTraced; }
 
@@ -201,32 +199,28 @@ struct FrameOptions {
     bool                    ambient_occlusion = true;
     bool                    ray_ambient_occlusion = false;
     scene::SpecularIndirect specular_indirect = scene::SpecularIndirect::Environment;
-    // Internal fixed-budget world reflection experiment. The mask requires ray counters.
-    bool            adaptive_reflections = false;
-    bool            reflection_allocation_mask = false;
-    bool            temporal_antialiasing = false;
-    float           exposure_ev = 0;
-    bool            eye_adaptation = false;
-    float           light_half_life_s = 0.25F;
-    float           dark_half_life_s = 1.5F;
-    float           low_light_desaturation = 0.75F;
-    float           ao_radius = 1.15F;
-    float           ao_intensity = 2.4F;
-    float           reflection_range = 28;
-    float           shadow_filter_scale = 1;
-    float           shadow_ray_distance_m = scene::RenderSettings::default_shadow_ray_distance_m;
-    bool            paged_local_shadows = false;
-    bool            gpu_frustum_culling = true;
-    bool            gpu_occlusion_culling = false;
-    DepthPrediction depth_prediction = DepthPrediction::Off;
-    bool            gpu_shadow_culling = true;
-    bool            wave_culling = true;
-    float           static_mesh_lod_error_pixels = 0;
-    float           path_mesh_error_m = 0;
-    bool            terrain_cell_proxies = false;
-    bool            mesh_cluster_culling = false;
-    bool            gpu_geometry = false;
-    unsigned        mesh_page_budget_kib = 0;
+    bool                    temporal_antialiasing = false;
+    float                   exposure_ev = 0;
+    bool                    eye_adaptation = false;
+    float                   light_half_life_s = 0.25F;
+    float                   dark_half_life_s = 1.5F;
+    float                   low_light_desaturation = 0.75F;
+    float                   ao_radius = 1.15F;
+    float                   ao_intensity = 2.4F;
+    float                   reflection_range = 28;
+    float                   shadow_filter_scale = 1;
+    bool                    paged_local_shadows = false;
+    bool                    gpu_frustum_culling = true;
+    bool                    gpu_occlusion_culling = false;
+    DepthPrediction         depth_prediction = DepthPrediction::Off;
+    bool                    gpu_shadow_culling = true;
+    bool                    wave_culling = true;
+    float                   static_mesh_lod_error_pixels = 0;
+    float                   path_mesh_error_m = 0;
+    bool                    terrain_cell_proxies = false;
+    bool                    mesh_cluster_culling = false;
+    bool                    gpu_geometry = false;
+    unsigned                mesh_page_budget_kib = 0;
     // Optional camera cut limit in resident leaf commands, shared across
     // placements. Reserves all ancestors. Does not reduce page allocation.
     unsigned                 geometry_detail_commands = ~0U;
@@ -263,7 +257,6 @@ struct FrameOptions {
     unsigned                             fsr_quality = 0;
     float                                fsr_sharpness = 0.2F;
     bool                                 frame_generation = false;
-    scene::DescriptorBinding             descriptor_binding = scene::DescriptorBinding::Automatic;
     scene::RayGeometryMode               ray_geometry_mode = scene::RayGeometryMode::Rebuild;
     scene::RayBuildSettings              ray_build{};
     scene::RenderQuality                 geometry_detail = scene::RenderQuality::Custom;
@@ -290,7 +283,7 @@ struct FrameOptions {
     bool transmission = true;
     bool participating_media = true;
 
-    // Project intent is immutable diagnostic context. Only the projected
+    // Immutable defaults for view selection and diagnostics. Only the projected
     // request and its resolved products participate in execution and history.
     std::optional<scene::RenderSettings> intent{};
 
@@ -320,8 +313,7 @@ struct FrameOptions {
     }
     [[nodiscard]] constexpr bool has_reflections() const { return scene::uses_scene_reflections(specular_indirect); }
     [[nodiscard]] constexpr bool separate_reflection_source() const {
-        return !surface_emission && needs_specular_response() &&
-               (specular_indirect == scene::SpecularIndirect::ScreenSpace || specular_indirect == scene::SpecularIndirect::ScreenThenRays);
+        return !surface_emission && needs_specular_response() && specular_indirect == scene::SpecularIndirect::ScreenSpace;
     }
     [[nodiscard]] constexpr bool uses_probes() const { return scene::uses_diffuse_probes(diffuse_indirect); }
     [[nodiscard]] constexpr bool uses_screen_diffuse() const { return scene::uses_screen_diffuse(diffuse_indirect); }
@@ -361,22 +353,12 @@ struct FrameOptions {
     return frame;
 }
 
-// The allocation diagnostic borrows the otherwise unused diffuse-source
-// target. Screen-space diffuse owns the target when that provider is active.
-[[nodiscard]] constexpr bool captures_probe_diffuse(FrameOptions const& options) {
-    return options.reflection_allocation_mask && options.diffuse_indirect == scene::DiffuseIndirect::Probes &&
-           options.indirect_debug == IndirectDebug::None;
-}
-
 [[nodiscard]] constexpr bool uses_mesh_clusters(FrameOptions const& options) {
     return options.mesh_cluster_culling && options.output != Output::PathReference && options.output != Output::ShadowMap &&
            !options.software_primary() && (options.gpu_frustum_culling || options.gpu_occlusion_culling);
 }
 
-// The ray-to-map blend resolves both providers at the same reconstructed primary surface.
-[[nodiscard]] constexpr bool uses_primary_visibility_pass(FrameOptions const& options) {
-    return options.software_primary() || options.technique == Technique::NearRaysFarMaps;
-}
+[[nodiscard]] constexpr bool uses_primary_visibility_pass(FrameOptions const& options) { return options.software_primary(); }
 
 [[nodiscard]] constexpr bool resolves_map_visibility(FrameOptions const& options) {
     return options.visibility_buffer() && maps_shadows(options.technique) && !traces_shadows(options.technique);
@@ -385,6 +367,8 @@ struct FrameOptions {
 inline constexpr std::array fsr_quality_labels{L"Off", L"Native AA", L"Quality", L"Balanced", L"Performance", L"Ultra performance"};
 
 FrameOptions frame_options(scene::RenderSettings const& settings);
+// Select the output before applying explicit per-view sampling overrides.
+void select_frame_output(FrameOptions& frame, Output output);
 
 [[nodiscard]] constexpr unsigned path_sample_limit(FrameOptions const& options) {
     return options.continuous_reference ? scene::RenderSettings::max_path_samples
@@ -458,7 +442,6 @@ inline constexpr std::array techniques{
     ShadowTechnique{.label = L"Filtered shadows", .file_stem = L"filtered", .shader_file = "FilteredVisibility.dxil"},
     ShadowTechnique{.label = L"Contact-hardening shadows", .file_stem = L"soft", .shader_file = "SoftVisibility.dxil"},
     ShadowTechnique{.label = L"Software ray-traced shadows", .file_stem = L"ray", .shader_file = "RayVisibility.dxil"},
-    ShadowTechnique{.label = L"Near rays → filtered maps", .file_stem = L"near_rays_far_maps", .shader_file = nullptr},
     ShadowTechnique{.label = L"Shadows off", .file_stem = L"off", .shader_file = nullptr}};
 
 struct PassOutput {

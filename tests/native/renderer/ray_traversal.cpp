@@ -458,9 +458,8 @@ TEST(RendererRayTraversalGpu, BuildersAndTraversalAgreeOnPrimaryShadowsAndPath) 
                 scene::RayBuildSettings const selected{builder, traversal, false, builder, 50, split, gpu, order};
                 auto                          effective = selected;
                 effective.gpu_binary &= scene::supports_gpu_build(traversal);
-                effective.split_triangles &= device.capabilities().resource_binding >= D3D12_RESOURCE_BINDING_TIER_2;
-                auto view = std::make_unique<Renderer>(device, test::shader_assets(), resources, scene::DescriptorBinding::Automatic,
-                                                       RendererLifetime::WaitForIdle, scene::RayGeometryMode::SplitDeformations, selected);
+                auto view = std::make_unique<Renderer>(device, test::shader_assets(), resources, RendererLifetime::WaitForIdle,
+                                                       scene::RayGeometryMode::SplitDeformations, selected);
                 view->resize(47, 35);
                 auto const update = test::publish(*view, world, true);
                 bool const reused = order == Order::NearFirst;
@@ -520,9 +519,10 @@ TEST(RendererRayTraversalGpu, BuildersAndTraversalAgreeOnPrimaryShadowsAndPath) 
                         ASSERT_TRUE(std::ranges::any_of(image.pixels, [](auto sample) { return std::abs(sample) > .01F; }));
                         baseline[i] = std::move(image);
                     } else {
-                        test::require_close_images(
-                            image, baseline[i], 3, [](float, float) { return .0002F; },
-                            "Production BVHs must preserve accepted intersections and shading");
+                        SCOPED_TRACE(static_cast<unsigned>(frame.output));
+                        auto const tolerance = [](float, float) { return .0002F; };
+                        EXPECT_NO_THROW(test::require_close_images(image, baseline[i], 3, tolerance,
+                                                                   "Production BVHs must preserve accepted intersections and shading"));
                     }
                 }
                 prior = std::move(view);

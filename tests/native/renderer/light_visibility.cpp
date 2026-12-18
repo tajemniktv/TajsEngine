@@ -1028,7 +1028,7 @@ TEST(RendererShadowPages, BudgetOrdersByAgeAcrossAtlasRepacking) {
         SCOPED_TRACE(frame);
         // All lights change every frame. Even a camera cut on every frame
         // must leave one unit for progression through the local projections.
-        scheduler.prepare(owners, {}, 5, 1, false, stats);
+        scheduler.prepare(owners, {}, 5, 1, stats);
         auto const requests = scheduler.requests();
         ASSERT_EQ(requests.size(), 4U);
         EXPECT_EQ(requests.front().light, 11U + frame % 4U);
@@ -1038,25 +1038,25 @@ TEST(RendererShadowPages, BudgetOrdersByAgeAcrossAtlasRepacking) {
         EXPECT_EQ(stats.missing_views, 3U);
         EXPECT_LE(stats.max_deferred_frames, 3U);
         auto const sequence = std::vector<LocalShadowRequest>(requests.begin(), requests.end());
-        scheduler.prepare(owners, {}, 5, 1, false, stats);
+        scheduler.prepare(owners, {}, 5, 1, stats);
         EXPECT_TRUE(std::ranges::equal(sequence, scheduler.requests()));
         scheduler.finish();
         std::ranges::rotate(owners, owners.begin() + 1);
     }
 
-    scheduler.prepare(owners, {}, 1, 0, true, stats);
+    scheduler.prepare(owners, {}, 1, 0, stats);
     EXPECT_EQ(stats.selected_views, 4U);
     EXPECT_EQ(stats.deferred_views + stats.over_budget_views, 0U);
     EXPECT_EQ(scheduler.coverage(), LocalShadowCoverage{});
     scheduler.finish();
     std::array<std::uint64_t, 4> clean{};
-    scheduler.prepare(owners, clean, 0, 1, true, stats);
+    scheduler.prepare(owners, clean, 0, 1, stats);
     EXPECT_TRUE(scheduler.requests().empty());
     EXPECT_EQ(stats.requested_views, 0U);
     EXPECT_EQ(stats.selected_views, 0U);
 }
 
-TEST(RendererShadowPages, DeferredCoverageBoundsReplacementWork) {
+TEST(RendererShadowPages, DeferredCoverageMarksAllMissingViews) {
     using namespace renderer;
     std::vector<LocalShadowOwner> owners(LocalShadowMaps::max_layers);
     for (unsigned i = 0; i < owners.size(); ++i) {
@@ -1064,20 +1064,18 @@ TEST(RendererShadowPages, DeferredCoverageBoundsReplacementWork) {
     }
     LocalShadowScheduler scheduler;
     LocalShadowPageStats stats;
-    scheduler.prepare(owners, {}, 1, 3, true, stats);
+    scheduler.prepare(owners, {}, 1, 3, stats);
     EXPECT_EQ(stats.requested_views, LocalShadowMaps::max_layers);
     EXPECT_EQ(stats.selected_views, 2U);
-    EXPECT_EQ(stats.ray_views, LocalShadowScheduler::max_ray_views);
-    EXPECT_EQ(stats.missing_views, stats.deferred_views - stats.ray_views);
+    EXPECT_EQ(stats.missing_views, stats.deferred_views);
     EXPECT_EQ(stats.over_budget_views, 0U);
     auto const& coverage = scheduler.coverage();
     for (auto const& request : scheduler.requests()) {
         auto const word = request.slice / 32U;
         auto const bit = 1U << (request.slice % 32U);
-        EXPECT_EQ((coverage.deferred[word] & bit) != 0, request.source != LocalShadowSource::Updated);
-        EXPECT_EQ((coverage.missing[word] & bit) != 0, request.source == LocalShadowSource::Missing);
+        EXPECT_EQ((coverage.deferred[word] & bit) != 0, request.source == LocalShadowSource::Missing);
     }
-    EXPECT_EQ(coverage.missing.back(), 0xffffffffU);
+    EXPECT_EQ(coverage.deferred.back(), 0xffffffffU);
 }
 
 TEST(RendererLightVisibilityHardware, BudgetedCasterEditsConvergeToCompleteRefresh) {
@@ -1185,7 +1183,6 @@ TEST(RendererLightVisibilityHardware, BudgetedCasterEditsConvergeToCompleteRefre
             EXPECT_EQ(work.requested_views, 3U);
             EXPECT_EQ(work.selected_views, limit);
             EXPECT_EQ(work.missing_views, 3U - limit);
-            EXPECT_EQ(work.ray_views, 0U);
             EXPECT_LE(work.max_deferred_frames, 3U / limit);
             for (auto const& request : budgeted.local_shadow_schedule()) {
                 EXPECT_EQ(request.page_mask, LocalShadowMaps::all_pages);
@@ -1208,7 +1205,7 @@ TEST(RendererLightVisibilityHardware, BudgetedCasterEditsConvergeToCompleteRefre
     }
 }
 
-TEST(RendererLightVisibilityHardware, DeferredOffCameraCasterUsesRayOrReportsMissingCoverage) {
+TEST(RendererLightVisibilityHardware, DeferredOffCameraCasterReportsMissingCoverage) {
     using namespace renderer;
     graphics::Device device(test::validation());
     Renderer         viewer(device, test::shader_assets());
@@ -1240,8 +1237,7 @@ TEST(RendererLightVisibilityHardware, DeferredOffCameraCasterUsesRayOrReportsMis
     spot.properties.intensity = 350;
     world.lights.push_back(spot);
 
-    FrameOptions frame{.technique = Technique::NearRaysFarMaps, .ambient_occlusion = false};
-    frame.shadow_ray_distance_m = .1F; // Everything in view normally uses maps.
+    FrameOptions frame{.technique = Technique::Filtered, .ambient_occlusion = false};
     frame.shadow_update_budget = 1;
     frame.shadow_receiver = ShadowReceiverRequest{width / 2, height / 2, 2};
     test::publish(viewer, world, false);
@@ -1253,48 +1249,46 @@ TEST(RendererLightVisibilityHardware, DeferredOffCameraCasterUsesRayOrReportsMis
     ASSERT_TRUE(denied);
     EXPECT_EQ(denied->source, ReceiverSource::Suppressed);
     EXPECT_EQ(denied->light_entity, 41U);
-    EXPECT_TRUE(denied->sample.flags & DeniedRay);
+    EXPECT_TRUE(denied->sample.flags & DeferredMap);
     EXPECT_FALSE(denied->caster);
     EXPECT_EQ(radiance_sum(viewer.capture_linear()), 0.) << "An invalid projection cannot leak untested direct lighting";
     viewer.draw(world.camera, frame);
     auto const completed = viewer.capture_linear();
     ASSERT_GT(radiance_sum(completed), 1.);
 
-    // Repack the lights with the same projections. The newly deferred light
-    // must use the off-screen blocker from the current ray scene.
+    // Publishing a ray scene cannot change map ownership. Even with an
+    // available ray backend the deferred view stays suppressed until refreshed.
     std::ranges::reverse(world.lights);
     frame.shadow_receiver->light = 1U;
     test::publish(viewer, world, true);
     viewer.draw(world.camera, frame);
-    auto const replaced = viewer.shadow_receiver(*frame.shadow_receiver);
-    ASSERT_TRUE(replaced);
-    EXPECT_EQ(replaced->source, ReceiverSource::Ray);
-    EXPECT_EQ(replaced->light_entity, 41U);
-    EXPECT_TRUE(replaced->sample.flags & DeferredMap);
-    ASSERT_TRUE(replaced->caster);
-    EXPECT_EQ(replaced->caster->entity, 2U);
-    frame.shadow_receiver.reset();
-    ASSERT_EQ(viewer.local_shadow_pages().ray_views, 1U);
+    auto const deferred = viewer.shadow_receiver(*frame.shadow_receiver);
+    ASSERT_TRUE(deferred);
+    EXPECT_EQ(deferred->source, ReceiverSource::Suppressed);
+    EXPECT_EQ(deferred->light_entity, 41U);
+    EXPECT_TRUE(deferred->sample.flags & DeferredMap);
+    EXPECT_FALSE(deferred->caster);
+    ASSERT_EQ(viewer.local_shadow_pages().missing_views, 1U);
     ASSERT_EQ(viewer.local_shadow_schedule().size(), 2U);
-    EXPECT_EQ(viewer.local_shadow_schedule().back().source, LocalShadowSource::Ray);
+    EXPECT_EQ(viewer.local_shadow_schedule().back().source, LocalShadowSource::Missing);
     EXPECT_EQ(viewer.local_shadow_schedule().back().slice, 0U);
-    auto const fallback = viewer.capture_linear();
     auto const ids = viewer.capture_surface_ids().pixels;
     EXPECT_EQ(std::ranges::count(ids, scene::EntityId{2}), 0);
-    auto control = frame;
-    control.technique = Technique::RayTraced;
-    viewer.draw(world.camera, control);
-    require_same_radiance(fallback, viewer.capture_linear(), "Deferred local replacement versus full ray visibility");
-    EXPECT_EQ(viewer.local_shadow_pages().requested_views, 0U);
-    EXPECT_TRUE(viewer.local_shadow_schedule().empty());
+    frame.shadow_receiver.reset();
     viewer.draw(world.camera, frame);
     ASSERT_EQ(viewer.local_shadow_schedule().size(), 1U);
     EXPECT_EQ(viewer.local_shadow_schedule().front().slice, 0U);
     EXPECT_EQ(viewer.local_shadow_pages().deferred_views, 0U);
     require_same_radiance(viewer.capture_linear(), completed, "Recovered off-camera map versus initial settled lighting");
+    auto control = frame;
+    control.technique = Technique::RayTraced;
+    viewer.draw(world.camera, control);
+    auto const ray = viewer.capture_linear();
+    EXPECT_EQ(viewer.local_shadow_pages().requested_views, 0U);
+    EXPECT_TRUE(viewer.local_shadow_schedule().empty());
     control.technique = Technique::Off;
     viewer.draw(world.camera, control);
-    require_receiver_shadow(viewer.capture_linear(), fallback, ids, "Deferred off-camera caster");
+    require_receiver_shadow(viewer.capture_linear(), ray, ids, "Ray-traced off-camera caster");
 }
 
 TEST(RendererLightVisibilityHardware, LocalShadowPageCache) {
@@ -1503,8 +1497,7 @@ TEST(RendererLightVisibilityHardware, ShadowReceiverExplainsActualVisibility) {
         test::publish(viewer, world, true);
         ShadowReceiverRequest const request{width / 2, height / 2, local ? 1U : 0U};
         FrameOptions                frame{.ambient_occlusion = false};
-        frame.shadow_ray_distance_m = 5.F;
-        auto const draw = [&](Technique technique) {
+        auto const                  draw = [&](Technique technique) {
             frame.technique = technique;
             frame.shadow_receiver.reset();
             viewer.draw(world.camera, frame);
@@ -1542,12 +1535,7 @@ TEST(RendererLightVisibilityHardware, ShadowReceiverExplainsActualVisibility) {
         EXPECT_EQ(map.ray_result, ReceiverOcclusion::Unknown);
         EXPECT_LT(map.sample.region, local ? 6U : 4U);
         EXPECT_NEAR(map.sample.visibility, 0.F, .001F);
-        auto const mixed = draw(Technique::NearRaysFarMaps);
-        ASSERT_EQ(mixed.source, ReceiverSource::Mixed);
-        EXPECT_NEAR(mixed.sample.ray_weight, .5F, .001F);
-        ASSERT_TRUE(mixed.caster);
-        EXPECT_EQ(mixed.caster->entity, 2U);
-        EXPECT_NEAR(mixed.sample.visibility, mixed.sample.map_visibility * .5F, .004F);
+        EXPECT_FLOAT_EQ(map.sample.ray_weight, 0.F);
 
         world.sections[1].material.alpha_cutoff = .5F;
         world.sections[1].material.opacity = .25F;
@@ -1575,74 +1563,6 @@ TEST(RendererLightVisibilityHardware, ShadowReceiverExplainsActualVisibility) {
         EXPECT_EQ(viewer.poll_pipelines(world.camera, frame).state, PipelinePreparation::State::Failed);
         frame.shadow_receiver = {0, 0, local ? 0U : 1U};
         EXPECT_EQ(viewer.poll_pipelines(world.camera, frame).state, PipelinePreparation::State::Failed);
-    }
-}
-
-TEST(RendererLightVisibilityHardware, RayMapTransition) {
-    using namespace renderer;
-    graphics::Device device(test::validation());
-    Renderer         viewer(device, test::shader_assets());
-    viewer.resize(width, height);
-    auto world = test::world();
-    world.environment.strength = 0;
-    world.camera.position = {0, 0, -4.5F};
-    world.camera.far_distance_m = 15.F;
-    auto receiver = test::section(1, assets::PrimitiveKind::Plane);
-    DirectX::XMStoreFloat4x4(&receiver.transform, DirectX::XMMatrixScaling(6, 1, 6) * DirectX::XMMatrixRotationX(-DirectX::XM_PIDIV2));
-    receiver.casts_shadows = false;
-    receiver.material.base_color = {.7F, .7F, .7F};
-    world.sections.push_back(receiver);
-    // At the center of the receiver a single shadow ray either hits or misses
-    // the translucent caster. Filtered maps instead average many coverage tests.
-    auto blocker = test::section(2, assets::PrimitiveKind::Plane);
-    DirectX::XMStoreFloat4x4(&blocker.transform, DirectX::XMMatrixScaling(1.5F, 1, 1.5F) * DirectX::XMMatrixRotationX(-DirectX::XM_PIDIV2));
-    test::set_translation(blocker, {1.5F, 0, -1});
-    blocker.material.double_sided = true;
-    blocker.material.alpha_blend = true;
-    blocker.material.opacity = .5F;
-    world.sections.push_back(blocker);
-
-    for (auto const& primary : tajs::test::primary_cases) {
-        SCOPED_TRACE(primary.label);
-        auto&      light = world.lights.front();
-        bool const sun = primary.primary_visibility == scene::PrimaryVisibility::SoftwareRay;
-        light.kind = sun ? scene::LightKind::Directional : scene::LightKind::Point;
-        light.position = light.properties.direction = {3, 0, -2};
-        light.properties.intensity = sun ? 12.F : 150.F;
-        light.properties.range = 15.F;
-        light.properties.shadows = true;
-        test::publish(viewer, world, true);
-        FrameOptions frame{.ambient_occlusion = false};
-        primary.apply(frame);
-        auto const capture = [&](Technique technique, float distance) {
-            frame.technique = technique;
-            frame.shadow_ray_distance_m = distance;
-            viewer.draw(world.camera, frame);
-            return viewer.capture_linear();
-        };
-        auto const ray = capture(Technique::RayTraced, 5.F);
-        auto const map = capture(Technique::Filtered, 5.F);
-        auto const near_field = capture(Technique::NearRaysFarMaps, 6.F);
-        auto const midpoint = capture(Technique::NearRaysFarMaps, 5.F);
-        auto const far_field = capture(Technique::NearRaysFarMaps, 4.F);
-        ASSERT_EQ(viewer.frame_plan().visibility.effective, FrameProvider::NearRaysFarMapsShadows);
-        EXPECT_FALSE(viewer.frame_plan().executes(Stage::Shadow));
-        EXPECT_FALSE(viewer.frame_plan().executes(Stage::LocalShadows));
-        unsigned distinct = 0;
-        for (unsigned y = height / 2 - 3; y <= height / 2 + 3; ++y) {
-            for (unsigned x = width / 2 - 3; x <= width / 2 + 3; ++x) {
-                auto const offset = (y * width + x) * 4U;
-                auto const a = ray.pixels[offset], b = map.pixels[offset];
-                distinct += std::abs(a - b) > .05F ? 1U : 0U;
-                // The receiver is at 90% of 5 m throughout this patch. Allow
-                // one visibility-mask quantization step for the directional blend.
-                auto const tolerance = (sun ? .004F : .0001F) * std::max({1.F, a, b});
-                EXPECT_NEAR(near_field.pixels[offset], a, tolerance);
-                EXPECT_NEAR(midpoint.pixels[offset], .5F * (a + b), tolerance);
-                EXPECT_NEAR(far_field.pixels[offset], b, tolerance);
-            }
-        }
-        EXPECT_GT(distinct, 8U);
     }
 }
 

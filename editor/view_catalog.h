@@ -48,7 +48,7 @@ constexpr std::array tips{
              .group = Group::Lighting,
              .summary = L"Reflections weighted by hit confidence.",
              .legend = L"Reflected light weighted by hit confidence.",
-             .keywords = L"ssr screen ray fallback specular reflections"},
+             .keywords = L"ssr screen ray specular reflections"},
     ViewHint{.output = Output::ProbeDiffuse,
              .group = Group::Lighting,
              .summary = L"Diffuse from world-space probes.",

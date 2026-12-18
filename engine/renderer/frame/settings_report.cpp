@@ -18,8 +18,6 @@ std::string_view provider_id(FrameProvider provider) {
             return "contact_hardening_shadows";
         case FrameProvider::RayTracedShadows:
             return "ray_traced_shadows";
-        case FrameProvider::NearRaysFarMapsShadows:
-            return "near_rays_far_maps_shadows";
         case FrameProvider::UnoccludedLights:
             return "unoccluded_lights";
         case FrameProvider::VisibilityBufferSurfaces:
@@ -38,8 +36,6 @@ std::string_view provider_id(FrameProvider provider) {
             return "temporal_lighting";
         case FrameProvider::ScreenSpaceReflections:
             return "screen_space_reflections";
-        case FrameProvider::ScreenThenRaysReflections:
-            return "screen_then_rays_reflections";
         case FrameProvider::RayTracedReflections:
             return "ray_traced_reflections";
         case FrameProvider::MaterialPreview:
@@ -54,8 +50,6 @@ std::string_view provider_id(FrameProvider provider) {
             return "diffuse_indirect_off";
         case FrameProvider::ScreenSpaceDiffuse:
             return "screen_space_diffuse";
-        case FrameProvider::ScreenThenProbesDiffuse:
-            return "screen_then_probes_diffuse";
         case FrameProvider::IndirectDiagnostic:
             return "indirect_diagnostic";
         case FrameProvider::DiffuseProbes:
@@ -168,8 +162,6 @@ std::string_view fallback_id(FrameFallback fallback) {
             return "secondary_trial_unavailable";
         case FrameFallback::ProposalReuseUnavailable:
             return "proposal_reuse_unavailable";
-        case FrameFallback::ReflectionAllocationUnavailable:
-            return "reflection_allocation_unavailable";
         case FrameFallback::SpatialLightsUnsupported:
             return "spatial_lights_unsupported";
         case FrameFallback::LightSlotUnavailable:
@@ -345,8 +337,6 @@ Json frame_settings(FrameOptions const& frame, FramePlan const* resolved) {
         {"secondary_trial",
          {{"entries", frame.secondary.entries}, {"measure", frame.secondary.measure}, {"reduce_normals", frame.secondary.reduce_normals}}},
         {"reproject_light_proposals", frame.reproject_light_proposals},
-        {"adaptive_reflections", frame.adaptive_reflections},
-        {"reflection_allocation_mask", frame.reflection_allocation_mask},
         {"primary_visibility", frame.software_primary() ? "software_ray" : "raster"},
         {"lighting_transport", frame.path_transport ? "path" : "composable"},
         {"shadows_enabled", shadows},
@@ -377,7 +367,6 @@ Json frame_settings(FrameOptions const& frame, FramePlan const* resolved) {
         {"ao_intensity", frame.ao_intensity},
         {"reflection_range_m", frame.reflection_range},
         {"shadow_filter_scale", frame.shadow_filter_scale},
-        {"shadow_ray_distance_m", frame.shadow_ray_distance_m},
         {"paged_local_shadows", frame.paged_local_shadows},
         {"gpu_frustum_culling", frame.gpu_frustum_culling},
         {"gpu_occlusion_culling", frame.gpu_occlusion_culling},
@@ -427,9 +416,21 @@ Json frame_settings(FrameOptions const& frame, FramePlan const* resolved) {
         {"indirect_work", scene::render_quality_names.at(static_cast<unsigned>(frame.indirect_work))},
         {"shadow_update_budget", frame.shadow_update_budget},
         {"indirect_ray_budget", frame.indirect_ray_budget},
-        {"directional_shadow_pages", frame.directional_shadow_pages},
-        {"descriptor_binding", frame.descriptor_binding == scene::DescriptorBinding::Bounded ? "bounded" : "automatic"}};
+        {"directional_shadow_pages", frame.directional_shadow_pages}};
     settings.update(ray_settings(frame.ray_geometry_mode, frame.ray_build, !resolved));
+    // The integrator has one set of execution values. Attribute them to the
+    // selected sampling controls without duplicating them under the other mode.
+    auto const sampling = [&](char const* interactive, char const* reference) {
+        settings[reference] = nullptr;
+        if (frame.output == Output::PathReference)
+            settings[reference].swap(settings[interactive]);
+    };
+    sampling("path_sample_limit", "reference_sample_limit");
+    sampling("path_continuous", "reference_continuous");
+    sampling("path_seed", "reference_seed");
+    sampling("path_max_bounces", "reference_max_bounces");
+    sampling("path_samples_per_frame", "reference_samples_per_frame");
+    sampling("mesh_light_sampling", "reference_mesh_light_sampling");
     if (resolved) {
         if (!resolved->available())
             return nullptr;
@@ -452,16 +453,13 @@ Json frame_settings(FrameOptions const& frame, FramePlan const* resolved) {
         if (!frame.uses_screen_diffuse())
             for (auto key : {"ssil_radius_m", "ssil_strength"})
                 settings[key] = nullptr;
-        if (resolved->visibility.effective != FrameProvider::NearRaysFarMapsShadows)
-            settings["shadow_ray_distance_m"] = nullptr;
         if (!ao)
             for (auto key : {"ao_radius_m", "ao_intensity"})
                 settings[key] = nullptr;
         settings["fsr_fallback"] = nullptr;
         if (!frame.fsr_quality || !frame.fsr_sharpness)
             settings["fsr_sharpness"] = nullptr;
-        if (resolved->visibility.effective != FrameProvider::NearRaysFarMapsShadows &&
-            resolved->visibility.effective != FrameProvider::FilteredShadows &&
+        if (resolved->visibility.effective != FrameProvider::FilteredShadows &&
             resolved->visibility.effective != FrameProvider::ContactHardeningShadows)
             settings["shadow_filter_scale"] = nullptr;
         if (!paths)
@@ -492,8 +490,15 @@ FrameSettingsReport settings_report(FramePlan const& plan) {
         // Compare projected values so disabled or retained choices are never
         // mistaken for host overrides. Admission cannot change this delta.
         ProjectRenderPlan const project(*authored);
-        auto const              baseline = frame_settings(project.final.requested, nullptr);
-        auto                    overrides = Json::object();
+        auto                    baseline = frame_settings(project.final.requested, nullptr);
+        if (plan.requested.output == Output::PathReference) {
+            auto projected = project.final.requested;
+            select_frame_output(projected, Output::PathReference);
+            auto const ordinary_output = baseline.at("output");
+            baseline = frame_settings(projected, nullptr);
+            baseline["output"] = ordinary_output;
+        }
+        auto overrides = Json::object();
         for (auto const& [key, value] : requested.items()) {
             if (value != baseline.at(key)) {
                 overrides[key] = value;
@@ -502,6 +507,10 @@ FrameSettingsReport settings_report(FramePlan const& plan) {
         report.view_overrides = overrides.dump();
         auto inactive = Json::object();
         for (auto const& definition : scene::render_setting_schema()) {
+            if (plan.requested.output == Output::PathReference && definition.group == scene::RenderSettingGroup::PathTransport) {
+                inactive[definition.key] = "Path Reference uses independent sampling and raw native output.";
+                continue;
+            }
             auto const reason = project.inactive_reason(definition.key);
             if (!reason.empty())
                 inactive[definition.key] = reason;

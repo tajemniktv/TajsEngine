@@ -22,8 +22,7 @@ public:
 
     // Prepare uploads and target sizes before starting the host's command list.
     void prepare(assets::AssetId asset, std::shared_ptr<assets::AssetDatabase const> database, unsigned width, unsigned height,
-                 scene::DescriptorBinding descriptor_binding = scene::DescriptorBinding::Automatic, bool show_collision = false,
-                 bool regenerate_collision = false);
+                 bool show_collision = false, bool regenerate_collision = false);
     [[nodiscard]] scene::Camera camera() const;
     [[nodiscard]] scene::RenderWorldSnapshot const& world() const { return world_; }
     void set_drag_world(scene::RenderWorldSnapshot const* preview, std::uint64_t revision);
@@ -73,7 +72,6 @@ private:
     std::uint64_t                                                      requested_ = 0, running_ = 0;
     diagnostics::PublicationTracker                                    publication_;
     std::shared_ptr<renderer::Renderer>                                renderer_;
-    scene::DescriptorBinding                                           descriptor_binding_ = scene::DescriptorBinding::Automatic;
     scene::RenderWorldSnapshot                                         world_;
     std::uint64_t                                                      drag_revision_ = 0;
     graphics::SampledTexture                                           image_;

@@ -158,7 +158,7 @@ TEST(RendererFramePlan, ShadowlessReceiversKeepDirectLightingWithoutVisibilityWo
     frame.diffuse_indirect = DiffuseIndirect::Off;
     FrameAvailability scene{
         .ray_scene = RaySceneStatus::Populated, .has_instances = true, .has_local_shadow_lights = false, .has_shadow_casting_sun = false};
-    for (auto method : {Technique::RayTraced, Technique::Hard, Technique::Filtered, Technique::NearRaysFarMaps}) {
+    for (auto method : {Technique::RayTraced, Technique::Hard, Technique::Filtered, Technique::ContactHardening}) {
         frame.technique = method;
         auto plan = make_frame_plan(frame, scene);
         verify_dependencies(plan);
@@ -211,7 +211,7 @@ TEST(RendererFramePlan, LocalShadowTraversalIsIndependentOfPrimaryAndDirectional
 }
 
 TEST(RendererFramePlan, OpaqueLocalShadowMaskUsesOnlyReceiverInputs) {
-    FrameOptions frame{.technique = Technique::NearRaysFarMaps};
+    FrameOptions frame{.technique = Technique::RayTraced};
     tajs::test::visibility_buffer.apply(frame);
     FrameAvailability world{.ray_scene = RaySceneStatus::Populated,
                             .has_instances = true,
@@ -225,8 +225,8 @@ TEST(RendererFramePlan, OpaqueLocalShadowMaskUsesOnlyReceiverInputs) {
     EXPECT_FALSE(plan.inline_local_shadows());
     EXPECT_EQ(plan.pass(Stage::LocalShadowMask).writes, Product::LocalShadowMask);
     EXPECT_EQ(plan.pass(Stage::LocalShadowMask).reads,
-              Product::RasterScene | Product::PrimitiveVisibility | Product::CameraDepth | Product::RayScene | Product::LocalShadows);
-    EXPECT_TRUE(includes(plan.pass(Stage::Lighting).reads, Product::LocalShadowMask | Product::Visibility | Product::LocalShadows));
+              Product::RasterScene | Product::PrimitiveVisibility | Product::CameraDepth | Product::RayScene);
+    EXPECT_TRUE(includes(plan.pass(Stage::Lighting).reads, Product::LocalShadowMask | Product::Visibility));
     EXPECT_FALSE(includes(plan.pass(Stage::Lighting).reads, Product::RayScene));
     EXPECT_TRUE(includes(plan.pass(Stage::ViewLayers).reads, Product::RayScene));
     EXPECT_FALSE(includes(plan.pass(Stage::ViewLayers).reads, Product::LocalShadowMask));
@@ -235,14 +235,14 @@ TEST(RendererFramePlan, OpaqueLocalShadowMaskUsesOnlyReceiverInputs) {
     frame.light_trial = AnalyticLightTrial::ReceiverClusters;
     world.has_view_layers = false;
     world.receiver_lists_supported = true;
-    world.local_shadows_cached = true;
+    EXPECT_FALSE(plan.pass(Stage::LocalShadows).required);
     plan = make_frame_plan(frame, world);
     verify_dependencies(plan);
     ASSERT_TRUE(plan.executes(Stage::ReceiverLights));
     ASSERT_TRUE(plan.executes(Stage::LocalShadowMask));
     EXPECT_FALSE(plan.executes(Stage::LocalShadows));
-    EXPECT_EQ(plan.pass(Stage::LocalShadowMask).reads, Product::RasterScene | Product::PrimitiveVisibility | Product::CameraDepth |
-                                                           Product::RayScene | Product::LocalShadows | Product::ReceiverLights);
+    EXPECT_EQ(plan.pass(Stage::LocalShadowMask).reads,
+              Product::RasterScene | Product::PrimitiveVisibility | Product::CameraDepth | Product::RayScene | Product::ReceiverLights);
     EXPECT_TRUE(includes(plan.pass(Stage::Lighting).reads, Product::LocalShadowMask | Product::ReceiverLights));
     EXPECT_FALSE(includes(plan.pass(Stage::Lighting).reads, Product::RayScene));
 }
@@ -288,9 +288,9 @@ TEST(RendererFramePlan, LocalShadowMaskAdmissionPreservesInlineAndInactivePaths)
 TEST(RendererFramePlan, DormantChoicesSurviveRoundTripWithoutRequestingWork) {
     using namespace tajs;
     auto       settings = scene::decode_render_settings(R"({
-        "shadows_enabled":false, "shadow_method":"near_rays_far_maps", "shadow_ray_distance_m":7,
-        "diffuse_indirect_enabled":false, "diffuse_indirect":"screen_then_probes", "probe_radius_m":17,
-        "specular_indirect_enabled":false, "specular_indirect":"screen_then_rays", "reflection_range_m":23,
+        "shadows_enabled":false, "shadow_method":"ray_traced",
+        "diffuse_indirect_enabled":false, "diffuse_indirect":"probes", "probe_radius_m":17,
+        "specular_indirect_enabled":false, "specular_indirect":"ray_traced", "reflection_range_m":23,
         "reconstruction_enabled":false, "reconstruction_method":"fsr", "fsr_quality":"performance",
         "fsr_sharpening_enabled":false, "fsr_sharpness":0.75, "geometry_detail":"high",
         "mesh_page_budget_kib":4096, "static_mesh_lod_error_pixels":0.5, "material_mip_upload_kib":500,
@@ -299,9 +299,9 @@ TEST(RendererFramePlan, DormantChoicesSurviveRoundTripWithoutRequestingWork) {
     auto const stored = scene::encode_render_settings(settings);
     settings = scene::decode_render_settings(stored);
     auto const inactive = [&](std::string_view key) { return tajs::renderer::ProjectRenderPlan(settings).inactive_reason(key); };
-    for (auto key : {"shadow_method", "shadow_ray_distance_m", "diffuse_indirect", "probe_radius_m", "specular_indirect",
-                     "reflection_range_m", "reconstruction_method", "fsr_quality", "fsr_sharpness", "geometry_detail",
-                     "ray_instance_rebuild_percent", "path_phase_target_ms"}) {
+    for (auto key :
+         {"shadow_method", "diffuse_indirect", "probe_radius_m", "specular_indirect", "reflection_range_m", "reconstruction_method",
+          "fsr_quality", "fsr_sharpness", "geometry_detail", "ray_instance_rebuild_percent", "path_phase_target_ms"}) {
         SCOPED_TRACE(key);
         EXPECT_FALSE(inactive(key).empty());
     }
@@ -325,12 +325,11 @@ TEST(RendererFramePlan, DormantChoicesSurviveRoundTripWithoutRequestingWork) {
         ASSERT_TRUE(scene::edit_render_setting(settings, key, "true"));
     auto const on = make_frame_plan(frame_options(settings), ready);
     verify_dependencies(on);
-    EXPECT_EQ(on.visibility.effective, Provider::NearRaysFarMapsShadows);
-    EXPECT_EQ(on.diffuse.effective, Provider::ScreenThenProbesDiffuse);
-    EXPECT_EQ(on.reflections.effective, Provider::ScreenThenRaysReflections);
+    EXPECT_EQ(on.visibility.effective, Provider::RayTracedShadows);
+    EXPECT_EQ(on.diffuse.effective, Provider::DiffuseProbes);
+    EXPECT_EQ(on.reflections.effective, Provider::RayTracedReflections);
     EXPECT_EQ(on.effective.fsr_quality, 4U);
     EXPECT_EQ(on.effective.fsr_sharpness, 0.F);
-    EXPECT_EQ(on.effective.shadow_ray_distance_m, 7.F);
     EXPECT_EQ(on.effective.probe_radius, 17.F);
     EXPECT_EQ(on.effective.reflection_range, 23.F);
     EXPECT_EQ(on.requested.ray_build.instance_rebuild_percent, 25U);
@@ -347,7 +346,7 @@ TEST(RendererFramePlan, DormantChoicesSurviveRoundTripWithoutRequestingWork) {
     auto const path = make_frame_plan(frame_options(settings), ready);
     EXPECT_EQ(path.effective.path_phase_target_ms, 9.F);
     EXPECT_EQ(path.effective.technique, Technique::RayTraced);
-    EXPECT_EQ(path.requested.technique, Technique::NearRaysFarMaps);
+    EXPECT_EQ(path.requested.technique, Technique::RayTraced);
     EXPECT_FALSE(path.pass(Stage::Shadow).required);
     EXPECT_FALSE(path.pass(Stage::Probes).required);
 }
@@ -360,8 +359,8 @@ TEST(RendererFramePlan, PrimaryVisibilityIsIndependentOfTransportOwnership) {
             method.apply(frame);
             auto const primary = frame.software_primary() ? Provider::SoftwarePrimary : Provider::HardwareRaster;
             frame.path_transport = paths;
-            frame.diffuse_indirect = DiffuseIndirect::ScreenThenProbes;
-            frame.specular_indirect = SpecularIndirect::ScreenThenRays;
+            frame.diffuse_indirect = DiffuseIndirect::Probes;
+            frame.specular_indirect = SpecularIndirect::RayTraced;
             frame.direct_specular = false;
             auto const plan = make_frame_plan(frame, ready);
             ASSERT_TRUE(plan.available());
@@ -414,7 +413,7 @@ TEST(RendererFramePlan, ReferenceIsolatesTransportInputsAndSampling) {
     frame.path_phase_target_ms = 9;
     frame.direct_light_sampling = scene::DirectLightSampling::ReservoirReuse;
     frame.reproject_light_proposals = frame.reference_denoise = frame.temporal_antialiasing = true;
-    frame.adaptive_reflections = frame.frame_generation = frame.eye_adaptation = true;
+    frame.frame_generation = frame.eye_adaptation = true;
     frame.fsr_quality = 1;
     frame.secondary.entries = 4096;
     frame.light_trial = AnalyticLightTrial::WorldAllHits;
@@ -429,7 +428,6 @@ TEST(RendererFramePlan, ReferenceIsolatesTransportInputsAndSampling) {
     EXPECT_EQ(plan.transport.paths, transport_terms(FrameOptions{}));
     EXPECT_EQ(plan.effective.direct_light_sampling, scene::DirectLightSampling::Exhaustive);
     EXPECT_EQ(plan.effective.path_phase_target_ms, 0);
-    EXPECT_FALSE(plan.effective.adaptive_reflections);
     EXPECT_FALSE(plan.effective.shadow_receiver);
     EXPECT_FALSE(plan.effective.secondary.active());
     auto const reasons = plan.fallback_reasons();
@@ -450,7 +448,7 @@ TEST(RendererFramePlan, CoverageLimitationsFollowConsumers) {
                             .has_explicit_optical_interfaces = true,
                             .has_unsupported_reflection_lobes = true};
     FrameOptions      frame;
-    frame.specular_indirect = SpecularIndirect::ScreenThenRays;
+    frame.specular_indirect = SpecularIndirect::RayTraced;
     auto reasons = make_frame_plan(frame, facts).fallback_reasons();
     for (auto reason : {UnsupportedMedia, ApproximateOpticalInterfaces, UnsupportedReflectionLobes})
         EXPECT_TRUE(std::ranges::contains(reasons, reason));
@@ -627,14 +625,14 @@ void verify_ray_availability() {
     FrameOptions options;
     options.technique = Technique::RayTraced;
     options.ray_ambient_occlusion = true;
-    options.specular_indirect = SpecularIndirect::ScreenThenRays;
+    options.specular_indirect = SpecularIndirect::RayTraced;
     options.diffuse_indirect = DiffuseIndirect::Probes;
     const FrameAvailability missing{.has_instances = true, .has_local_shadow_views = true};
     auto                    plan = make_frame_plan(options, missing);
     require(plan.available() && plan.effective.technique == Technique::Hard &&
                 plan.visibility == ProviderChoice{Provider::RayTracedShadows, Provider::HardShadows, FrameFallback::RaySceneUnavailable},
             "Raster shadows must declare why they were selected for missing ray data.");
-    require(plan.occlusion.effective == Provider::ScreenSpaceOcclusion && plan.reflections.effective == Provider::ScreenSpaceReflections &&
+    require(plan.occlusion.effective == Provider::ScreenSpaceOcclusion && plan.reflections.effective == Provider::EnvironmentSpecular &&
                 plan.diffuse.effective == Provider::EnvironmentDiffuse && !plan.effective.uses_probes() && !plan.uses_probes &&
                 !plan.executes(Stage::Probes),
             "All unavailable ray consumers must use their effective fallbacks.");
@@ -694,8 +692,8 @@ void verify_reference_override() {
     requested.temporal_antialiasing = true;
     requested.fsr_quality = 3;
     requested.frame_generation = true;
-    requested.specular_indirect = SpecularIndirect::ScreenThenRays;
-    requested.diffuse_indirect = DiffuseIndirect::ScreenThenProbes;
+    requested.specular_indirect = SpecularIndirect::RayTraced;
+    requested.diffuse_indirect = DiffuseIndirect::Probes;
     requested.indirect_ray_budget = 480;
     requested.secondary.entries = 1024;
     requested.reference_samples = 47;
@@ -713,8 +711,8 @@ void verify_reference_override() {
                 !reference.executes(Stage::Reconstruction) && !reference.executes(Stage::Upscaling) &&
                 !reference.executes(Stage::PresentationInputs),
             "Reference must trace independent camera paths and bypass composable lighting and display reconstruction.");
-    EXPECT_EQ(reference.requested.specular_indirect, SpecularIndirect::ScreenThenRays);
-    EXPECT_EQ(reference.requested.diffuse_indirect, DiffuseIndirect::ScreenThenProbes);
+    EXPECT_EQ(reference.requested.specular_indirect, SpecularIndirect::RayTraced);
+    EXPECT_EQ(reference.requested.diffuse_indirect, DiffuseIndirect::Probes);
     EXPECT_FALSE(reference.effective.has_reflections() || reference.effective.uses_probes() || reference.effective.uses_screen_diffuse());
     EXPECT_FALSE(reference.effective.secondary.active());
     EXPECT_EQ(reference.effective.indirect_ray_budget, 0U);
@@ -935,7 +933,7 @@ void verify_combinations() {
             options.output = output;
             options.ambient_occlusion = (option & 1) != 0;
             options.ray_ambient_occlusion = (option & 2) != 0;
-            options.specular_indirect = (option & 4) != 0 ? SpecularIndirect::ScreenThenRays : SpecularIndirect::Environment;
+            options.specular_indirect = (option & 4) != 0 ? SpecularIndirect::RayTraced : SpecularIndirect::Environment;
             options.temporal_antialiasing = (option & 8) != 0;
             options.diffuse_indirect = (option & 16) != 0 ? DiffuseIndirect::Probes : DiffuseIndirect::Environment;
             for (unsigned technique = 0; technique < techniques.size(); ++technique) {
@@ -1385,60 +1383,6 @@ TEST(RendererFramePlan, AmbientVisibilityFollowsEffectiveDiffuse) {
     }
 }
 
-TEST(RendererFramePlan, NearRaysFarMapsShadows) {
-    FrameOptions      frame{.technique = Technique::NearRaysFarMaps, .ambient_occlusion = false};
-    FrameAvailability world{
-        .ray_scene = RaySceneStatus::Populated, .has_instances = true, .has_local_shadow_views = true, .has_view_layers = true};
-    EXPECT_TRUE(frame_needs_ray_scene(frame));
-    auto plan = make_frame_plan(frame, world);
-    verify_dependencies(plan);
-    EXPECT_EQ(plan.visibility.effective, Provider::NearRaysFarMapsShadows);
-    EXPECT_TRUE(plan.executes(Stage::Shadow) && plan.executes(Stage::LocalShadows));
-    EXPECT_EQ(plan.pass(Stage::Shadow).writes, Product::DirectionalShadow);
-    EXPECT_EQ(plan.pass(Stage::LocalShadows).writes, Product::LocalShadows);
-    EXPECT_TRUE(plan.executes(Stage::Sky));
-    EXPECT_TRUE(includes(plan.pass(Stage::Lighting).reads, Product::Sky));
-    EXPECT_TRUE(includes(plan.pass(Stage::Visibility).reads, Product::RayScene | Product::DirectionalShadow | Product::CameraDepth |
-                                                                 Product::GeometricNormals | Product::SurfaceNormals));
-    EXPECT_TRUE(includes(plan.pass(Stage::Lighting).reads, Product::RayScene | Product::LocalShadows | Product::Visibility));
-    EXPECT_TRUE(includes(plan.pass(Stage::ViewLayers).reads, Product::RayScene | Product::DirectionalShadow | Product::LocalShadows));
-
-    frame.shadow_ray_distance_m = 4.F;
-    EXPECT_FALSE(same_temporal_lighting_inputs(plan.effective, frame));
-    world.directional_shadow_cached = world.local_shadows_cached = true;
-    plan = make_frame_plan(frame, world);
-    verify_dependencies(plan);
-    EXPECT_FALSE(plan.executes(Stage::Shadow));
-    EXPECT_FALSE(plan.executes(Stage::LocalShadows));
-    EXPECT_TRUE(includes(plan.published, Product::DirectionalShadow | Product::LocalShadows));
-    frame.shadow_filter_scale = 1.5F;
-    EXPECT_FALSE(same_temporal_lighting_inputs(plan.effective, frame));
-
-    world.ray_scene = RaySceneStatus::Unavailable;
-    plan = make_frame_plan(frame, world);
-    verify_dependencies(plan);
-    EXPECT_EQ(plan.visibility,
-              (ProviderChoice{Provider::NearRaysFarMapsShadows, Provider::FilteredShadows, FrameFallback::RaySceneUnavailable}));
-    EXPECT_EQ(plan.effective.technique, Technique::Filtered);
-    auto filtered = plan.effective;
-    filtered.shadow_ray_distance_m = 20.F;
-    EXPECT_TRUE(same_temporal_lighting_inputs(plan.effective, filtered));
-
-    world.ray_scene = RaySceneStatus::Populated;
-    frame.output = Output::Visibility;
-    frame.shadow_ray_distance_m = std::numeric_limits<float>::quiet_NaN();
-    plan = make_frame_plan(frame, world);
-    verify_dependencies(plan);
-    EXPECT_EQ(plan.output_producer.effective, Provider::NearRaysFarMapsShadows);
-    EXPECT_EQ(plan.effective.shadow_ray_distance_m, tajs::scene::RenderSettings::default_shadow_ray_distance_m);
-    EXPECT_FALSE(includes(plan.published, Product::LocalShadows));
-    frame.output = Output::ShadowMap;
-    EXPECT_FALSE(frame_needs_ray_scene(frame));
-    frame.output = Output::PathReference;
-    plan = make_frame_plan(frame, world);
-    EXPECT_FALSE(plan.pass(Stage::Shadow).required || plan.pass(Stage::Visibility).required);
-}
-
 TEST(RendererFramePlan, TemporalInputs) { verify_temporal_inputs(); }
 
 TEST(RendererFramePlan, HostAndBudgetConstraintsPreserveRequests) {
@@ -1511,7 +1455,6 @@ TEST(RendererFramePlan, SpecularSettingsResolveOneProviderAndOneReceiverResponse
         Method{"off", SpecularIndirect::Off, Provider::SpecularIndirectOff, false},
         Method{"environment", SpecularIndirect::Environment, Provider::EnvironmentSpecular, false},
         Method{"screen_space", SpecularIndirect::ScreenSpace, Provider::ScreenSpaceReflections, false},
-        Method{"screen_then_rays", SpecularIndirect::ScreenThenRays, Provider::ScreenThenRaysReflections, true},
         Method{"ray_traced", SpecularIndirect::RayTraced, Provider::RayTracedReflections, true},
     };
     scene::RenderSettings settings;
@@ -1623,7 +1566,7 @@ TEST(RendererFramePlan, ContributionsOwnOnlyTheirDependencies) {
     FrameOptions frame;
     tajs::test::visibility_buffer.apply(frame);
     frame.light_trial = AnalyticLightTrial::ReceiverClusters;
-    frame.technique = Technique::NearRaysFarMaps;
+    frame.technique = Technique::RayTraced;
     frame.ray_ambient_occlusion = true;
     frame.environment_lighting = frame.visible_background = false;
     frame.direct_diffuse = frame.direct_specular = false;
@@ -1696,17 +1639,17 @@ TEST(RendererFramePlan, HiddenEmitterSourceFollowsTheEffectiveTracer) {
     FrameAvailability world{.ray_scene = RaySceneStatus::Populated, .has_instances = true};
     FrameOptions      frame;
     frame.surface_emission = false;
-    for (auto specular : {SpecularIndirect::Off, SpecularIndirect::Environment, SpecularIndirect::ScreenSpace,
-                          SpecularIndirect::ScreenThenRays, SpecularIndirect::RayTraced}) {
+    for (auto specular :
+         {SpecularIndirect::Off, SpecularIndirect::Environment, SpecularIndirect::ScreenSpace, SpecularIndirect::RayTraced}) {
         frame.specular_indirect = specular;
         auto const plan = make_frame_plan(frame, world);
         verify_dependencies(plan);
-        bool const screen = specular == SpecularIndirect::ScreenSpace || specular == SpecularIndirect::ScreenThenRays;
+        bool const screen = specular == SpecularIndirect::ScreenSpace;
         EXPECT_EQ(includes(plan.pass(Stage::Lighting).writes, Product::ReflectionSource), screen);
         EXPECT_EQ(includes(plan.pass(Stage::Reflections).reads, Product::ReflectionSource), screen);
         EXPECT_FALSE(includes(plan.pass(Stage::Reflections).reads, Product::Lighting));
     }
-    frame.specular_indirect = SpecularIndirect::ScreenThenRays;
+    frame.specular_indirect = SpecularIndirect::ScreenSpace;
     world.specular_response_supported = false;
     auto const denied = make_frame_plan(frame, world);
     verify_dependencies(denied);
@@ -1842,8 +1785,8 @@ TEST(RendererFramePlan, RaySettingsAndFallbacksStayConsistentAcrossLightingChoic
         settings.primary_visibility = primary.primary_visibility;
         for (auto transport : {scene::LightingTransport::Composable, scene::LightingTransport::Path}) {
             settings.lighting_transport = transport;
-            for (auto shadow : {scene::ShadowMethod::Hard, scene::ShadowMethod::NearRaysFarMaps, scene::ShadowMethod::RayTraced,
-                                scene::ShadowMethod::Off}) {
+            for (auto shadow :
+                 {scene::ShadowMethod::Hard, scene::ShadowMethod::Filtered, scene::ShadowMethod::RayTraced, scene::ShadowMethod::Off}) {
                 settings.shadows_enabled = shadow != scene::ShadowMethod::Off;
                 if (settings.shadows_enabled)
                     settings.shadow_method = shadow;
@@ -1892,7 +1835,7 @@ TEST(RendererFramePlan, RaySettingsAndFallbacksStayConsistentAcrossLightingChoic
 TEST(RendererFramePlan, QualityLimitsRespectOverridesAvailabilityAndReference) {
     using namespace tajs;
     auto settings = scene::decode_render_settings(
-        R"({"geometry_detail":"low","static_mesh_lod_enabled":true,"mesh_paging_enabled":true,"shadow_updates":"low","indirect_work":"low","shadow_method":"near_rays_far_maps","diffuse_indirect":"probes","ray_traversal":"compressed8","static_mesh_lod_error_pixels":0.25,"mesh_page_budget_kib":70000,"shadow_update_budget":42,"probe_updates_per_frame":96,"path_sample_limit":512,"path_max_bounces":6})");
+        R"({"geometry_detail":"low","static_mesh_lod_enabled":true,"mesh_paging_enabled":true,"shadow_updates":"low","indirect_work":"low","shadow_method":"filtered","diffuse_indirect":"probes","ray_traversal":"compressed8","static_mesh_lod_error_pixels":0.25,"mesh_page_budget_kib":70000,"shadow_update_budget":42,"probe_updates_per_frame":96,"path_sample_limit":512,"path_max_bounces":6,"reference_sample_limit":128,"reference_max_bounces":8})");
     EXPECT_EQ(scene::decode_render_settings(scene::encode_render_settings(settings)), settings);
     for (auto key : {"static_mesh_lod_error_pixels", "mesh_page_budget_kib", "shadow_update_budget", "probe_updates_per_frame"}) {
         EXPECT_FALSE(tajs::renderer::ProjectRenderPlan(settings).inactive_reason(key).empty());
@@ -1916,7 +1859,8 @@ TEST(RendererFramePlan, QualityLimitsRespectOverridesAvailabilityAndReference) {
     EXPECT_EQ(pending.requested.ray_build.traversal, scene::RayTraversalMethod::Compressed8);
     EXPECT_EQ(pending.effective.ray_build.traversal, scene::RayTraversalMethod::Binary);
     EXPECT_EQ(pending.ray_layout_fallback, FrameFallback::PublishedRayLayout);
-    EXPECT_EQ(pending.visibility.fallback, FrameFallback::RayBuildPending);
+    EXPECT_EQ(pending.visibility.fallback, FrameFallback::None);
+    EXPECT_EQ(pending.diffuse.fallback, FrameFallback::RayBuildPending);
     EXPECT_EQ(pending.effective.shadow_update_budget, 2U);
     EXPECT_EQ(pending.effective.probe_updates_per_frame, 0U);
     EXPECT_EQ(pending.diffuse.effective, Provider::EnvironmentDiffuse);
@@ -1934,11 +1878,13 @@ TEST(RendererFramePlan, QualityLimitsRespectOverridesAvailabilityAndReference) {
     EXPECT_EQ(interactive.generation_fallback, FrameFallback::ProgressiveUpscaling);
     EXPECT_EQ(interactive.effective.path_phase_target_ms, 0.1F);
     EXPECT_TRUE(interactive.effective.reproject_light_proposals);
-    path.output = Output::PathReference;
+    EXPECT_EQ(interactive.effective.reference_samples, 512U);
+    EXPECT_EQ(interactive.effective.reference_bounces, 6U);
+    select_frame_output(path, Output::PathReference);
     auto const reference = make_frame_plan(path, ready);
     verify_dependencies(reference);
-    EXPECT_EQ(reference.effective.reference_samples, 512U);
-    EXPECT_EQ(reference.effective.reference_bounces, 6U);
+    EXPECT_EQ(reference.effective.reference_samples, 128U);
+    EXPECT_EQ(reference.effective.reference_bounces, 8U);
     EXPECT_EQ(reference.effective.path_phase_target_ms, 0.F);
     EXPECT_FALSE(reference.effective.reference_denoise);
     EXPECT_FALSE(reference.effective.reproject_light_proposals);
@@ -1960,149 +1906,45 @@ TEST(RendererFramePlan, QualityLimitsRespectOverridesAvailabilityAndReference) {
     EXPECT_EQ(custom.effective.ray_build.traversal, scene::RayTraversalMethod::Compressed8);
 }
 
-TEST(RendererFramePlan, AdaptiveAllocationNeedsBoundedWorldReflectionsAndTemporalGuides) {
-    FrameOptions frame;
-    frame.specular_indirect = SpecularIndirect::RayTraced;
-    frame.temporal_antialiasing = true;
-    frame.indirect_ray_budget = 47;
-    frame.adaptive_reflections = true;
-    frame.reflection_allocation_mask = true;
-    FrameAvailability ready{.ray_scene = RaySceneStatus::Populated, .has_instances = true};
-    EXPECT_FALSE(make_frame_plan(frame, ready).effective.reflection_allocation_mask);
-    ready.ray_counters = true;
-    auto const plan = make_frame_plan(frame, ready);
-    verify_dependencies(plan);
-    EXPECT_TRUE(plan.effective.adaptive_reflections);
-    EXPECT_TRUE(plan.effective.reflection_allocation_mask);
-    EXPECT_TRUE(includes(plan.pass(Stage::Reflections).reads, Product::MotionVectors | Product::SurfaceId));
-
-    auto capture = frame;
-    capture.diffuse_indirect = DiffuseIndirect::Probes;
-    capture.indirect_ray_budget = 4096;
-    auto recorded = make_frame_plan(capture, ready);
-    verify_dependencies(recorded);
-    EXPECT_TRUE(includes(recorded.pass(Stage::Lighting).writes, Product::ProbeDiffuse));
-    auto denied = ready;
-    denied.screen_diffuse_supported = false;
-    EXPECT_FALSE(make_frame_plan(capture, denied).effective.reflection_allocation_mask);
-    capture.diffuse_indirect = DiffuseIndirect::ScreenThenProbes;
-    recorded = make_frame_plan(capture, ready);
-    EXPECT_FALSE(includes(recorded.pass(Stage::Lighting).writes, Product::ProbeDiffuse));
-    EXPECT_TRUE(includes(recorded.pass(Stage::Lighting).writes, Product::ScreenDiffuseInputs));
-
-    auto uniform = frame;
-    uniform.adaptive_reflections = false;
-    auto const baseline = make_frame_plan(uniform, ready);
-    EXPECT_FALSE(baseline.effective.adaptive_reflections);
-    EXPECT_TRUE(baseline.effective.reflection_allocation_mask);
-    EXPECT_FALSE(same_temporal_lighting_inputs(plan.effective, baseline.effective));
-    uniform.reflection_allocation_mask = false;
-    EXPECT_TRUE(same_temporal_lighting_inputs(baseline.effective, make_frame_plan(uniform, ready).effective));
-
-    auto const disabled = [&](FrameOptions options) {
-        auto const fallback = make_frame_plan(options, ready);
-        verify_dependencies(fallback);
-        EXPECT_FALSE(fallback.effective.adaptive_reflections);
-        EXPECT_FALSE(fallback.effective.reflection_allocation_mask);
-    };
-    auto other = frame;
-    other.output = Output::PathReference;
-    disabled(other);
-    other.output = Output::Reflections;
-    disabled(other);
-    other = frame;
-    other.specular_indirect = SpecularIndirect::ScreenThenRays;
-    disabled(other);
-    other = frame;
-    other.temporal_antialiasing = false;
-    disabled(other);
-    other = frame;
-    other.indirect_ray_budget = 0;
-    disabled(other);
-    other = frame;
-    other.fsr_quality = 1;
-    ready.perspective_camera = true;
-    ready.fsr_available = true;
-    disabled(other);
-    ready.ray_scene = RaySceneStatus::Empty;
-    disabled(frame);
-    ready.ray_scene = RaySceneStatus::Unavailable;
-    disabled(frame);
-}
-
-TEST(RendererFramePlan, AdaptiveProtectionFollowsSweepsIncludingPartialWrapsAndProbePressure) {
-    for (unsigned const pixels : {100U, 101U}) {
-        IndirectWork          previous;
-        unsigned              total = 0;
-        std::vector<unsigned> protected_visits(pixels);
-        for (unsigned frame = 0; total < pixels * 2U; ++frame) {
-            IndirectWork work;
-            work.probe_queries = frame % 2U == 0 ? 48U : 0U;
-            allocate_reflection_slots(work, 60U, pixels, next_reflection_slot(previous), true, next_reflection_parity(previous));
-            ASSERT_TRUE(work.redistributes_reflections);
-            ASSERT_EQ(work.reflection_first, total % pixels);
-            ASSERT_EQ(work.protected_parity, (total / pixels) % 2U);
-            ASSERT_EQ(work.reflection_slots + work.probe_queries, 60U);
-            for (auto offset = 0U; offset < work.reflection_slots && total + offset < pixels * 2U; ++offset) {
-                unsigned const rank = (work.reflection_first + offset) % pixels;
-                unsigned const parity = work.protected_parity ^ unsigned(rank < work.reflection_first);
-                if (rank % 2U == parity)
-                    ++protected_visits[rank];
-            }
-            total += work.reflection_slots;
-            previous = work;
-        }
-        for (auto count : protected_visits)
-            EXPECT_EQ(count, 1U);
-
-        IndirectWork work;
-        work.probe_queries = 48U;
-        allocate_reflection_slots(work, 48U, pixels, 13U, true, 1U);
-        EXPECT_FALSE(work.redistributes_reflections);
-        EXPECT_EQ(next_reflection_parity(work), 1U);
-        allocate_reflection_slots(work, 0U, pixels, 13U, true, 1U);
-        EXPECT_FALSE(work.redistributes_reflections);
-        EXPECT_EQ(next_reflection_parity(work), 0U);
-    }
-}
-
 TEST(RendererFramePlan, IndirectBudgetDoesNotConsumeUnavailableOrReferenceWork) {
     FrameOptions frame;
-    frame.diffuse_indirect = DiffuseIndirect::ScreenThenProbes;
-    frame.specular_indirect = SpecularIndirect::ScreenThenRays;
+    frame.diffuse_indirect = DiffuseIndirect::Probes;
+    frame.specular_indirect = SpecularIndirect::RayTraced;
     frame.probe_updates_per_frame = 64;
     frame.indirect_ray_budget = 47;
     FrameAvailability ready{.ray_scene = RaySceneStatus::Populated, .has_instances = true};
     auto              plan = make_frame_plan(frame, ready);
     verify_dependencies(plan);
-    EXPECT_EQ(plan.diffuse.requested, Provider::ScreenThenProbesDiffuse);
-    EXPECT_EQ(plan.diffuse.effective, Provider::ScreenSpaceDiffuse);
+    EXPECT_EQ(plan.diffuse.requested, Provider::DiffuseProbes);
+    EXPECT_EQ(plan.diffuse.effective, Provider::EnvironmentDiffuse);
     EXPECT_EQ(plan.diffuse.fallback, FrameFallback::InsufficientProbeBudget);
     EXPECT_EQ(plan.effective.probe_updates_per_frame, 0U);
     EXPECT_EQ(plan.effective.indirect_ray_budget, 47U);
-    EXPECT_EQ(plan.effective.specular_indirect, SpecularIndirect::ScreenThenRays);
+    EXPECT_EQ(plan.effective.specular_indirect, SpecularIndirect::RayTraced);
     EXPECT_FALSE(plan.executes(Stage::Probes));
     frame.indirect_ray_budget = 480;
     plan = make_frame_plan(frame, ready);
     verify_dependencies(plan);
-    EXPECT_EQ(plan.diffuse.effective, Provider::ScreenThenProbesDiffuse);
+    EXPECT_EQ(plan.diffuse.effective, Provider::DiffuseProbes);
     EXPECT_EQ(plan.effective.probe_updates_per_frame, 5U);
-    EXPECT_TRUE(includes(plan.pass(Stage::Composition).reads, Product::SpecularResponse | Product::ProbeAtlas | Product::GeometricNormals));
+    EXPECT_TRUE(includes(plan.pass(Stage::Composition).reads, Product::SpecularResponse | Product::GeometricNormals));
+    EXPECT_FALSE(includes(plan.pass(Stage::Composition).reads, Product::ProbeAtlas));
+    EXPECT_TRUE(includes(plan.pass(Stage::Lighting).reads, Product::ProbeAtlas));
     EXPECT_FALSE(plan.executes(Stage::Occlusion));
     ready.ray_scene = RaySceneStatus::Unavailable;
     plan = make_frame_plan(frame, ready);
     verify_dependencies(plan);
     EXPECT_EQ(plan.effective.indirect_ray_budget, 0U);
-    EXPECT_EQ(plan.diffuse.effective, Provider::ScreenSpaceDiffuse);
+    EXPECT_EQ(plan.diffuse.effective, Provider::EnvironmentDiffuse);
     EXPECT_EQ(plan.diffuse.fallback, FrameFallback::RaySceneUnavailable);
-    EXPECT_EQ(plan.reflections.effective, Provider::ScreenSpaceReflections);
+    EXPECT_EQ(plan.reflections.effective, Provider::EnvironmentSpecular);
     ready.ray_scene = RaySceneStatus::Populated;
     ready.screen_diffuse_supported = false;
     ready.specular_response_supported = false;
     plan = make_frame_plan(frame, ready);
     verify_dependencies(plan);
     EXPECT_EQ(plan.diffuse.effective, Provider::DiffuseProbes);
-    EXPECT_EQ(plan.diffuse.fallback, FrameFallback::ScreenDiffuseUnavailable);
+    EXPECT_EQ(plan.diffuse.fallback, FrameFallback::None);
     EXPECT_EQ(plan.reflections.fallback, FrameFallback::SpecularResponseUnavailable);
     EXPECT_EQ(plan.effective.probe_updates_per_frame, 10U);
     EXPECT_FALSE(plan.composite_reflections);
@@ -2171,7 +2013,6 @@ TEST(RendererFramePlan, PendingReflectionsAndBindingLimitsKeepAuthoredChoices) {
     using namespace tajs;
     scene::RenderSettings settings;
     settings.specular_indirect = SpecularIndirect::RayTraced;
-    settings.descriptor_binding = scene::DescriptorBinding::Bounded;
     settings.split_ray_triangles = true;
     EXPECT_TRUE(settings.gpu_binary_bvh);
     EXPECT_TRUE(frame_options(settings).ray_build.gpu_binary);
@@ -2183,7 +2024,7 @@ TEST(RendererFramePlan, PendingReflectionsAndBindingLimitsKeepAuthoredChoices) {
     settings.ray_traversal = scene::RayTraversalMethod::Binary;
     settings.async_software_blas = true;
     settings.terrain_cell_proxies = true;
-    EXPECT_FALSE(tajs::renderer::ProjectRenderPlan(settings).inactive_reason("split_ray_triangles").empty());
+    EXPECT_TRUE(tajs::renderer::ProjectRenderPlan(settings).inactive_reason("split_ray_triangles").empty());
     FrameAvailability limits{.ray_scene = RaySceneStatus::Unavailable, .has_instances = true, .ray_build_pending = true};
     auto              plan = make_frame_plan(frame_options(settings), limits);
     verify_dependencies(plan);
@@ -2196,12 +2037,11 @@ TEST(RendererFramePlan, PendingReflectionsAndBindingLimitsKeepAuthoredChoices) {
     EXPECT_EQ(plan.reflections.fallback, FrameFallback::RayBuildPending);
     EXPECT_FALSE(plan.composite_reflections);
 
-    settings.specular_indirect = SpecularIndirect::ScreenThenRays;
+    settings.specular_indirect = SpecularIndirect::ScreenSpace;
     plan = make_frame_plan(frame_options(settings), limits);
     verify_dependencies(plan);
     EXPECT_EQ(plan.effective.specular_indirect, SpecularIndirect::ScreenSpace);
     EXPECT_EQ(plan.reflections.effective, Provider::ScreenSpaceReflections);
-    settings.descriptor_binding = scene::DescriptorBinding::Automatic;
     settings.primary_visibility = scene::PrimaryVisibility::SoftwareRay;
     settings.lighting_transport = scene::LightingTransport::Path;
     EXPECT_TRUE(tajs::renderer::ProjectRenderPlan(settings).inactive_reason("split_ray_triangles").empty());
@@ -2248,7 +2088,7 @@ TEST(RendererFramePlan, SettingsDescribeStoredButInactiveEffects) {
     EXPECT_FALSE(active("fsr_quality"));
     settings.eye_adaptation = true;
     settings.diffuse_indirect = DiffuseIndirect::ScreenSpace;
-    settings.specular_indirect = SpecularIndirect::ScreenThenRays;
+    settings.specular_indirect = SpecularIndirect::RayTraced;
     settings.reconstruction_enabled = true;
     settings.reconstruction_method = scene::ReconstructionMethod::Fsr;
     EXPECT_TRUE(active("light_half_life_s"));
@@ -2512,8 +2352,8 @@ TEST(RendererFramePlan, ConcurrentFallbacksRetainEachCauseOnce) {
     using enum FrameFallback;
     FrameOptions frame;
     frame.technique = Technique::RayTraced;
-    frame.diffuse_indirect = DiffuseIndirect::ScreenThenProbes;
-    frame.specular_indirect = SpecularIndirect::ScreenThenRays;
+    frame.diffuse_indirect = DiffuseIndirect::ScreenSpace;
+    frame.specular_indirect = SpecularIndirect::RayTraced;
     frame.indirect_ray_budget = 480;
     frame.gpu_occlusion_culling = true;
     frame.depth_prediction = DepthPrediction::Enabled;
@@ -2523,7 +2363,7 @@ TEST(RendererFramePlan, ConcurrentFallbacksRetainEachCauseOnce) {
     auto const plan = make_frame_plan(frame, limits);
     verify_dependencies(plan);
     EXPECT_EQ(plan.diffuse.effective, Provider::EnvironmentDiffuse);
-    EXPECT_EQ(plan.reflections.effective, Provider::ScreenSpaceReflections);
+    EXPECT_EQ(plan.reflections.effective, Provider::EnvironmentSpecular);
     EXPECT_FALSE(plan.executes(Stage::DepthPyramid));
     EXPECT_FALSE(plan.executes(Stage::ShadowCulling));
     auto const reasons = plan.fallback_reasons();
@@ -2665,7 +2505,7 @@ TEST(RendererFramePlan, SaturatedReferenceDropsSkyWorkUntilSamplingResumes) {
 TEST(RendererFramePlan, PublicationFollowsTheRequestedProducersBeforeAdmission) {
     using namespace tajs;
     scene::RenderSettings settings;
-    settings.specular_indirect = SpecularIndirect::ScreenThenRays;
+    settings.specular_indirect = SpecularIndirect::RayTraced;
     settings.mip_streaming_enabled = true;
     settings.gpu_particle_instances = true;
     settings.async_software_blas = true;
@@ -2673,7 +2513,7 @@ TEST(RendererFramePlan, PublicationFollowsTheRequestedProducersBeforeAdmission) 
     auto       request = frame_options(settings);
     auto pending = make_frame_plan(request, {.ray_build = settings.ray_build(), .ray_build_pending = true, .interactive_materials = true});
     EXPECT_EQ(pending.reflections.fallback, FrameFallback::RayBuildPending);
-    EXPECT_EQ(pending.effective.specular_indirect, SpecularIndirect::ScreenSpace);
+    EXPECT_EQ(pending.effective.specular_indirect, SpecularIndirect::Environment);
     EXPECT_EQ(pending.effective.material_mip_upload_kib, 0U);
     EXPECT_TRUE(frame_publication(request).defer_rays);
     EXPECT_FALSE(render_extraction(settings).compact_particles);

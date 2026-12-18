@@ -93,6 +93,7 @@ entities = level["payload"]["graph"]["entities"]
 assert len(entities) >= 2, level
 
 configure(lighting_transport="path", path_sample_limit=5, path_samples_per_frame=2, path_max_bounces=1,
+          reference_sample_limit=3, reference_samples_per_frame=1, reference_max_bounces=2, reference_continuous=False,
           path_continuous=False, path_denoise=False, ao_enabled=False,
           diffuse_indirect="environment", reconstruction_enabled=False)
 snapshots = execute("path-controls-and-reuse", [
@@ -140,10 +141,15 @@ snapshots = execute("path-controls-and-reuse", [
     "assert-state\tpath_samples\teq\t7",
     *popup_reuse("Stopped continuous path"),
     perform("command.608"), perform("output.12"),
-    "wait-for\tviewport.samples\tlabel\t7 spp",
-    "assert-state\tpath_samples\teq\t7",
-    "assert\tviewport.samples\tlabel\t7 spp",
+    "wait-for\tviewport.samples\tlabel\t3 spp",
+    "assert-state\tpath_samples\teq\t3",
+    "assert\tviewport.samples\tlabel\t3 spp",
     *popup_reuse("Independent Path Reference", current_output=12),
+    *menu_command(646), perform("project.settings.group.13"),
+    "assert\tproject.render.reference_sample_limit.value\tvalue\t3",
+    perform("project.render.reference_seed.value", "set-value", "42"),
+    perform("project.render.reference_sample_limit.value", "set-value", "4"),
+    *menu_command(101),
 ])
 for label in ["Path Lighting", "Stopped continuous path", "Independent Path Reference"]:
     before = snapshots[f"{label} before popup"]
@@ -152,6 +158,7 @@ for label in ["Path Lighting", "Stopped continuous path", "Independent Path Refe
     assert before["scene_frames"] == opened["scene_frames"] and before["path_samples"] == opened["path_samples"], label
     assert opened["presented"] > before["presented"], label
 saved = json.loads(fixture_io.read(project))["render_settings"]
+assert saved["reference_sample_limit"] == 4 and saved["reference_seed"] == 42, saved
 assert saved["lighting_transport"] == "path" and saved["path_sample_limit"] == 7, saved
 assert saved["path_samples_per_frame"] == 0.25 and saved["path_max_bounces"] == 24, saved
 assert saved["path_denoise"] and saved["path_continuous"] is False, saved
@@ -201,11 +208,11 @@ assert viewport_bounds(snapshots["Settled probes and TAA before popup"]) == view
 print("PASS refinement: bounded probe updates and temporal phases complete, then the viewport keeps rendering with and without a popup.", flush=True)
 
 # The editor and capture host must resolve the same project against real view capabilities.
-configure(lighting_transport="composable", reconstruction_enabled=False, shadow_method="near_rays_far_maps",
+configure(lighting_transport="composable", reconstruction_enabled=False, shadow_method="filtered",
           diffuse_indirect="probes", ray_traversal="compressed8", path_sample_limit=3, path_max_bounces=2,
           static_mesh_lod_enabled=True, static_mesh_lod_error_pixels=0.25, mesh_paging_enabled=True, mesh_page_budget_kib=128,
           shadow_update_budget=7, probe_updates_per_frame=32, path_adaptive_budget=True, path_phase_target_ms=4,
-          specular_indirect_enabled=True, specular_indirect="screen_then_rays", reflection_range_m=42)
+          specular_indirect_enabled=True, specular_indirect="ray_traced", reflection_range_m=42)
 quality = [*menu_command(646), perform("project.settings.group.12")]
 controls = ["geometry_detail", "shadow_updates", "indirect_work"]
 edits = [op for key in controls for op in (perform(f"project.render.{key}.value"),
@@ -214,12 +221,12 @@ execute("quality-save", [
     "wait-state\tscene_frames\tge\t2", *quality, *edits, perform("project.settings.group.3"),
     perform("project.render.specular_indirect_enabled.value"),
     "assert\tproject.render.specular_indirect_enabled.value\tvalue\tOff",
-    "assert\tproject.render.specular_indirect.value\tlabel\tScreen → software rays",
+    "assert\tproject.render.specular_indirect.value\tlabel\tRay Tracing",
     *menu_command(101),
 ])
 saved = json.loads(fixture_io.read(project))["render_settings"]
 assert [saved[key] for key in controls] == ["low"] * 3 and saved["ray_traversal"] == "compressed8", saved
-assert not saved["specular_indirect_enabled"] and saved["specular_indirect"] == "screen_then_rays", saved
+assert not saved["specular_indirect_enabled"] and saved["specular_indirect"] == "ray_traced", saved
 assert saved["reflection_range_m"] == 42 and not saved["reconstruction_enabled"] and saved["reconstruction_method"] == "taa", saved
 snapshots = execute("quality-open", [
     "wait-state\tscene_frames\tge\t2", *quality,
@@ -229,7 +236,7 @@ snapshots = execute("quality-open", [
     "assert\tproject.render.specular_indirect_enabled.value\tvalue\tOff",
     perform("project.render.specular_indirect_enabled.value"),
     "assert\tproject.render.specular_indirect_enabled.value\tvalue\tOn",
-    "assert\tproject.render.specular_indirect.value\tlabel\tScreen → software rays",
+    "assert\tproject.render.specular_indirect.value\tlabel\tRay Tracing",
     "assert-missing\tproject.render.specular_indirect.inactive",
     perform("project.render.specular_indirect_enabled.value"),
 ])
@@ -250,17 +257,17 @@ def capture_settings(label, *options):
     return json.loads(report.read_bytes())["scenes"][0]["captures"][0]
 
 
-depth_blend = capture_settings("quality-depth-blend", "--output", "lighting", "--technique", "near_rays_far_maps")
-effective = depth_blend["work_limits"]
+filtered = capture_settings("quality-filtered", "--output", "lighting", "--technique", "filtered")
+effective = filtered["work_limits"]
 assert (effective["lod_error_px"], effective["page_kib"], effective["shadow_views_per_frame"],
         effective["probe_updates_per_frame"]) == (4, 8192, 2, 16), effective
 for role, provider, label in (("primary", "raster", "Hardware rasterization"),
-                              ("visibility", "near_rays_far_maps_shadows", "Near rays → filtered maps"),
+                              ("visibility", "filtered_shadows", "Filtered shadows"),
                               ("diffuse", "diffuse_probes", "Diffuse probes")):
-    assert depth_blend["providers"][role]["effective"] == provider and label in labels["project.quality.providers"], (role, depth_blend)
-assert depth_blend["ray_traversal"]["effective"] == "compressed8", depth_blend
-assert "shadow_receiver" not in depth_blend, depth_blend
-diagnostic = capture_settings("shadow-receiver", "--output", "lighting", "--technique", "near_rays_far_maps",
+    assert filtered["providers"][role]["effective"] == provider and label in labels["project.quality.providers"], (role, filtered)
+assert filtered["ray_traversal"]["effective"] == "compressed8", filtered
+assert "shadow_receiver" not in filtered, filtered
+diagnostic = capture_settings("shadow-receiver", "--output", "lighting", "--technique", "ray",
                               "--shadow-receiver", "48,32,0")
 explanation = diagnostic["shadow_receiver"]
 assert explanation["pixel"] == [48, 32] and explanation["light_slot"] == 0, explanation
@@ -273,7 +280,7 @@ except RuntimeError as error:
     assert "light slot is absent" in str(error), str(error)
 else:
     raise AssertionError("A nonexistent light produced a shadow diagnostic")
-weights = capture_settings("diffuse-weights", "--output", "lighting", "--technique", "near_rays_far_maps",
+weights = capture_settings("diffuse-weights", "--output", "lighting", "--technique", "filtered",
                            "--indirect-view", "diffuse-weights", "--linear")
 assert weights["linear_product"] == weights["indirect_work"]["view"] == "diffuse-weights", weights
 assert weights["providers"]["output"]["effective"] == "indirect_diagnostic", weights
@@ -287,8 +294,8 @@ except RuntimeError as error:
 else:
     raise AssertionError("A disabled specular contribution produced an image")
 raw = capture_settings("quality-raw", "--path-samples", "3")
-assert raw["samples_per_pixel"] == 3 and raw["reference_bounces"] == 2, raw
-assert raw["path_phase_target_ms"] == {"requested": 4, "effective": 0}, raw
+assert raw["samples_per_pixel"] == 3 and raw["reference_bounces"] == saved["reference_max_bounces"], raw
+assert raw["path_phase_target_ms"] == {"requested": 0, "effective": 0}, raw
 assert not any(raw["work_limits"][key] for key in
                ("lod_error_px", "page_kib", "shadow_views_per_frame", "probe_updates_per_frame")), raw
 execute("quality-reset", [

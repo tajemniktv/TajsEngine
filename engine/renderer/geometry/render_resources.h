@@ -178,16 +178,14 @@ public:
     // failures belong to the requesting view, so replacing it can cancel safely.
     ComputePipelineCache& compute_pipelines(std::filesystem::path const& shaders) { return compute_pipelines_[shaders]; }
     using FramePipelineCache = std::vector<Microsoft::WRL::ComPtr<ID3D12PipelineState>>;
-    FramePipelineCache& frame_pipelines(std::filesystem::path const& shaders, unsigned material_capacity) {
-        return frame_pipelines_[{shaders, material_capacity}];
-    }
+    FramePipelineCache& frame_pipelines(std::filesystem::path const& shaders) { return frame_pipelines_[shaders]; }
 
 private:
     std::map<std::filesystem::path, std::shared_ptr<MorphPipeline>>           morph_pipelines_;
     std::unordered_map<assets::MeshAsset const*, std::weak_ptr<MorphStreams>> morph_streams_;
     std::map<std::filesystem::path, std::shared_ptr<ParticleInstanceBuilder>> particle_builders_;
     std::map<std::filesystem::path, ComputePipelineCache>                     compute_pipelines_;
-    std::map<std::pair<std::filesystem::path, unsigned>, FramePipelineCache>  frame_pipelines_;
+    std::map<std::filesystem::path, FramePipelineCache>                       frame_pipelines_;
     std::map<std::filesystem::path, std::shared_ptr<GpuBvhBuilder>>           gpu_bvh_builders_;
 
     graphics::Device&                    device_;

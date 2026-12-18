@@ -26,8 +26,7 @@ def signature(split):
     params = ["RootFlags(ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT | CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED | SAMPLER_HEAP_DIRECTLY_INDEXED)",
               "CBV(b0)", f"DescriptorTable(SRV(t0),{pixel})", "RootConstants(num32BitConstants=16,b1)",
               *(f"DescriptorTable(SRV(t{i}),{pixel})" for i in range(1, 4)),
-              f"DescriptorTable(SRV(t0,space=1,numDescriptors=unbounded),{pixel})",
-              f"DescriptorTable(Sampler(s1,numDescriptors=9),{pixel})", "DescriptorTable(SRV(t116,numDescriptors=38))",
+              "DescriptorTable(SRV(t116,numDescriptors=38))",
               "SRV(t0,space=2,visibility=SHADER_VISIBILITY_VERTEX)", f"RootConstants(num32BitConstants=1,b2,{pixel})"]
     if split:
         params.append(f"UAV(u0,space=3,{pixel})")
@@ -94,7 +93,7 @@ def publish_editor(results):
     folder = Path(os.environ["LOCALAPPDATA"]) / "TajemnikTV/TajsEngine/Profiles"
     folder.mkdir(parents=True, exist_ok=True)
     target = folder / "lighting-gfx1010.json"
-    shaders = {name + "-bindless.dxil": {k: v for k, v in metrics.items()
+    shaders = {name + ".dxil": {k: v for k, v in metrics.items()
                                         if k not in ("command", "memory_opcodes")}
                for name, metrics in results.items()}
     with tempfile.NamedTemporaryFile(dir=folder, delete=False) as pending:
@@ -133,7 +132,7 @@ def main():
         forward = name == "Shade-no-local-rays"
         material = name == "ResolveOpaqueMaterial"
         vertex = args.assets.resolve() / ("ViewVertex.dxil" if forward else "PreviewVertex.dxil")
-        pixel = args.assets.resolve() / (name + "-bindless.dxil")
+        pixel = args.assets.resolve() / (name + ".dxil")
         identity = digest(vertex), digest(pixel)
         inputs = subprocess.check_output([dxc, "-dumpbin", vertex], text=True) if forward else ""
         (folder / "state.gpso").write_text(pipeline(inputs, not material))

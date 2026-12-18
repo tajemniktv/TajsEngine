@@ -58,12 +58,11 @@ float local_receiver_visibility(uint slice, int2 tap, float2 size, float2 uv,
 }
 
 public float raster_local_visibility(AnalyticLight light, float3 world, float3 normal, float3 toward_light,
-        uint filtered, out bool covered, out bool missing, out uint region, out bool deferred)
+        uint filtered, out bool covered, out uint region, out bool deferred)
 {
     region = 0xffffffffu;
     deferred = false;
     covered = false;
-    missing = false;
     if (light.shadow_slice == 0xffffffffu || light.kind > 3u)
     {
         return 1.0;
@@ -87,7 +86,6 @@ public float raster_local_visibility(AnalyticLight light, float3 world, float3 n
         if ((local_shadow_deferred[group][word] & bit) != 0u)
         {
             deferred = true;
-            missing = (local_shadow_missing[group][word] & bit) != 0u;
             return 0.0;
         }
     }

@@ -65,7 +65,7 @@ workflows use hardware. Run the hardware suite on a machine with a supported
 GPU and an interactive desktop. Use `--environment offscreen` for the
 hardware checks that can run without a desktop.
 
-Rendering requires a hardware adapter with Direct3D 12, Shader Model 6.8 and enhanced barriers.
+Rendering requires a hardware adapter with Direct3D 12, Shader Model 6.8, Resource Binding Tier 3 or higher and enhanced barriers.
 CPU tests and native test discovery do not initialize the graphics device.
 
 Use `--filter` with a CTest name regex to narrow a failure. Check the labels and
@@ -302,9 +302,11 @@ $level = '.\cmake-build-clang-development\tests\rendering\Content\Levels\Cornell
 & $exe --open $level --size 320x180 --capture-dir .codex/temp/docs-capture --capture-report .codex/temp/docs-capture/report.json
 ```
 
-For a path-traced reference specify `--path-samples` and optionally `--path-bounces`.
-That mode selects its own technique and output. Use `--linear` for comparisons before
-display exposure. Keep the report with the output so the workload can be identified.
+Use `--output path-reference` for the project's **Path Reference** sampling
+settings. `--path-samples COUNT` also selects that output and overrides the target.
+Either form accepts `--path-bounces COUNT` to override the bounce limit. Captures
+always stop at a finite target and save raw scene-linear radiance. Keep the report
+with the image to identify the actual seed, batch size and bounce count.
 
 Use the viewport output picker or capture one diagnostic with `--output` and
 `--linear`. The PFM preserves numeric channels before preview colouring.
@@ -341,7 +343,8 @@ probe age and temporal frames since reset when active.
 To inspect an indirect term, add `--output lighting --linear` and
 `--indirect-view diffuse-weights`, `diffuse-radiance`, `specular-weights`
 or `specular-radiance`. Use composable lighting. Choose `specular_indirect` from
-`environment`, `screen_space`, `screen_then_rays` or `ray_traced`. Environment alone
+`environment`, `screen_space` or `ray_traced`. Choose `diffuse_indirect` from
+`environment`, `screen_space` or `probes`. Environment alone
 provides a control with no scene tracing. In a weight image,
 RGB identifies screen, world (probes or rays) and remaining environment.
 Check `indirect_work` in the report for the query limit, probe age, reflection
@@ -385,9 +388,9 @@ values so saving a disabled method no longer destroys its selection.
 | --- | --- |
 | `shadow_method`, `diffuse_indirect` or `specular_indirect` set to `off` | Set `shadows_enabled`, `diffuse_indirect_enabled` or `specular_indirect_enabled` to false. |
 | `reconstruction_method` set to `none` | Set `reconstruction_enabled` to false. Keep `taa` or `fsr`. |
-| `hybrid` for shadows or specular | Use `near_rays_far_maps` for shadows or `screen_then_rays` for specular. The shadow capture technique uses `near_rays_far_maps` too. |
-| `hybrid_shadow_distance_m` | `shadow_ray_distance_m` ends the depth blend into filtered shadow maps. |
-| `coordinated` for diffuse | `screen_then_probes` gives screen coverage priority over probe estimates. |
+| Shadow `near_rays_far_maps` and `shadow_ray_distance_m` | Select a map method or ray tracing. The transition depth and adaptive reflection allocation experiment were removed to isolate estimator costs. |
+| Diffuse `coordinated` or `screen_then_probes` | Select `probes` for world coverage or `screen_space` for visible surfaces. |
+| Specular `hybrid` or `screen_then_rays` | Select `ray_traced` for world hits or `screen_space` for visible surfaces. Each method owns its lobe independently. |
 | Zero LOD error, mesh page budget or mip upload budget | Use `static_mesh_lod_enabled`, `mesh_paging_enabled` or `mip_streaming_enabled`. |
 | Zero path phase target, FSR sharpness or instance rebuild threshold | Use `path_adaptive_budget`, `fsr_sharpening_enabled` or `ray_instance_rebuild_enabled`. |
 
@@ -855,14 +858,11 @@ such as `combined`, `pressure` or `no-rays`. Leave it unset for all variants.
 $env:TAJS_LIGHTING_FRAME_EVIDENCE = '1'
 & $exe --test '--gtest_filter=RendererLightingFrameHardware.*'
 Remove-Item Env:TAJS_LIGHTING_FRAME_EVIDENCE
-& $exe --test '--gtest_filter=RendererAdaptiveReflectionsGpu.*' --test-artifacts .codex/temp/reflections
 ```
 
 Whole-frame GPU timestamps exclude presentation. The separate instrumented
 replay counts reflection queries. Compare motion against the high-budget
 combined lighting control. Use the independent 128×72 path captures for static radiance.
-The reflection test saves matching linear images and per-event comparisons
-at equal queries and at the last completed frame within a shared GPU budget.
 
 ### Moving cameras
 
@@ -872,7 +872,7 @@ and then 120 moving frames at 640×360 by default.
 
 ```powershell
 python tools/tajs.py benchmark motion --preset development
-python tools/tajs.py benchmark motion --preset development --technique near_rays_far_maps --setting diffuse_indirect screen_space
+python tools/tajs.py benchmark motion --preset development --technique filtered --setting diffuse_indirect screen_space
 ```
 
 For imported Lab geometry, select `--route hidden-alley` or `--route moon`.

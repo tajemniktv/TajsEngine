@@ -62,7 +62,7 @@ ShaderStatsCache load_shader_stats(std::filesystem::path const& shaders, std::st
         constexpr std::array stems{"Shade-no-local-rays", "ShadeVisibility-no-local-rays", "ShadeVisibilityCompact",
                                    "ResolveOpaqueMaterial", "ShadeResolvedMaterial"};
         for (std::string_view stem : stems) {
-            auto const name = std::format("{}-bindless.dxil", stem);
+            auto const name = std::format("{}.dxil", stem);
             if (!entries.contains(name))
                 continue;
             auto const& entry = entries.at(name);
@@ -87,8 +87,8 @@ ShaderStatRows shader_stat_rows(ShaderStatsCache const& cache, renderer::Complet
         return {{L"Offline pixel ISA", cache.unavailable}};
     std::string_view variant = frame.shader_variant;
     // The paired resolve uses the same material binding model as its consumer.
-    if (stage == Stage::MaterialResolve && variant == "ShadeResolvedMaterial-bindless.dxil")
-        variant = "ResolveOpaqueMaterial-bindless.dxil";
+    if (stage == Stage::MaterialResolve && variant == "ShadeResolvedMaterial.dxil")
+        variant = "ResolveOpaqueMaterial.dxil";
     auto const entry = cache.variants.find(variant);
     if (entry == cache.variants.end())
         return {{L"Offline pixel ISA", L"No matching shader analysis"}};

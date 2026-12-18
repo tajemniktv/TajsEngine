@@ -161,7 +161,7 @@ void run(const std::filesystem::path& assets_dir, graphics::ValidationMode valid
     const auto level = scene::open_scene(test::lab_level("Cornell.tscene"));
     const auto cornell = scene::extract_render_world(level.document, level.assets);
     frame = renderer::frame_options(level.render_settings);
-    frame.output = renderer::Output::PathReference;
+    renderer::select_frame_output(frame, renderer::Output::PathReference);
     test::publish(viewer, cornell, true);
     viewer.resize(96, 64);
     require(!viewer.preview_texture().resource, "A new preview target must remain unpublished until recorded.");

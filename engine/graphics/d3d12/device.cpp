@@ -155,7 +155,8 @@ Device::Device(ValidationMode const validation) {
         ComPtr<IDXGIAdapter1> candidate;
         auto const            status = factory_->EnumAdapters1(index, &candidate);
         if (status == DXGI_ERROR_NOT_FOUND) {
-            throw std::runtime_error("TajsEngine requires a hardware adapter with Direct3D 12, Shader Model 6.8 and enhanced barriers.");
+            throw std::runtime_error(
+                "TajsEngine requires a hardware adapter with Direct3D 12, Shader Model 6.8, Resource Binding Tier 3 (bindless materials) and enhanced barriers.");
         }
         check(status, "Enumerate graphics adapters");
         DXGI_ADAPTER_DESC1 desc{};
@@ -176,6 +177,13 @@ Device::Device(ValidationMode const validation) {
             continue;
         }
         capabilities_ = read_capabilities(*this, shader_model);
+        if (!capabilities_.direct_heap_indexing) {
+            core::log_format(core::LogLevel::Info, "d3d12",
+                             "Skipping adapter {} with Resource Binding Tier {}. Bindless materials require Tier 3 or higher.", index,
+                             static_cast<unsigned>(capabilities_.resource_binding));
+            device_.Reset();
+            continue;
+        }
         if (!capabilities_.enhanced_barriers) {
             core::log_format(core::LogLevel::Info, "d3d12", "Skipping adapter {} without enhanced barriers", index);
             device_.Reset();

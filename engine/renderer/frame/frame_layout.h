@@ -82,7 +82,6 @@ constexpr unsigned primary_normal_srv = lights_srv + (143U - 116U);
 constexpr unsigned material_bindings_srv = lights_srv + (144U - 116U);
 constexpr unsigned primary_vertex_modulation_srv = lights_srv + (145U - 116U);
 constexpr unsigned advanced_materials_srv = lights_srv + (146U - 116U);
-constexpr unsigned tier1_scene_table_size = 147U - 116U;
 constexpr unsigned deformed_vertices_srv = lights_srv + (147U - 116U);
 constexpr unsigned deformed_attributes_srv = lights_srv + (148U - 116U);
 constexpr unsigned deformed_nodes_srv = lights_srv + (149U - 116U);
@@ -91,7 +90,7 @@ constexpr unsigned split_attributes_srv = lights_srv + (151U - 116U);
 constexpr unsigned receiver_lights_srv = lights_srv + (152U - 116U);
 constexpr unsigned local_shadow_mask_srv = lights_srv + (153U - 116U);
 constexpr unsigned scene_table_size = 154U - 116U;
-constexpr unsigned surface_instances_root = 9;
+constexpr unsigned surface_instances_root = 7;
 constexpr unsigned primitive_base_root = surface_instances_root + 1;
 constexpr unsigned ray_diagnostics_root = primitive_base_root + 1;
 constexpr unsigned path_color_srv = lights_srv + scene_table_size;
@@ -122,8 +121,8 @@ constexpr unsigned specular_output = 2U;
 constexpr unsigned reflection_source_output = 4U;
 constexpr bool valid_receiver_outputs(unsigned outputs) { return !(outputs & reflection_source_output) || (outputs & specular_output); }
 constexpr unsigned receiver_outputs(FrameOptions const& frame) {
-    return (diffuse_inputs(frame) || captures_probe_diffuse(frame) ? diffuse_output : 0U) |
-           (frame.needs_specular_response() ? specular_output : 0U) | (frame.separate_reflection_source() ? reflection_source_output : 0U);
+    return (diffuse_inputs(frame) ? diffuse_output : 0U) | (frame.needs_specular_response() ? specular_output : 0U) |
+           (frame.separate_reflection_source() ? reflection_source_output : 0U);
 }
 constexpr unsigned specular_slot(unsigned outputs) { return (outputs & diffuse_output) ? 3U : 1U; }
 constexpr unsigned lighting_target_count(unsigned outputs) {

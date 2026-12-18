@@ -73,8 +73,7 @@ private:
 class Renderer {
 public:
     Renderer(graphics::Device& graphics, std::filesystem::path const& assets, std::shared_ptr<RenderResources> resources = {},
-             scene::DescriptorBinding descriptor_binding = scene::DescriptorBinding::Automatic,
-             RendererLifetime         lifetime = RendererLifetime::WaitForIdle,
+             RendererLifetime       lifetime = RendererLifetime::WaitForIdle,
              scene::RayGeometryMode ray_geometry_mode = scene::RayGeometryMode::Rebuild, scene::RayBuildSettings ray_build = {});
     ~Renderer();
 
@@ -160,9 +159,7 @@ public:
     [[nodiscard]] unsigned sky_lighting_age() const { return atmosphere_.lighting_age(); }
     unsigned path_samples() const { return interrupted_->load() ? 0U : history_.path_samples(); }
     unsigned path_phase() const { return interrupted_->load() ? 0U : history_.path_phase(); }
-    scene::DescriptorBinding descriptor_binding() const { return descriptor_binding_; }
     scene::RayGeometryMode ray_geometry_mode() const { return scene_.ray_geometry_mode(); }
-    unsigned material_capacity() const { return material_capacity_; }
     bool temporal_pending() const { return fsr_.active() ? fsr_.pending() : history_.temporal_pending(); }
     UpscalingStatus const& upscaling_status() const { return fsr_.status(); }
     unsigned probes_pending() const { return last_plan_.uses_probes ? probes_.pending_count() : 0U; }
@@ -290,25 +287,23 @@ private:
         explicit FrameSlot(graphics::Device& device);
     };
 
-    std::vector<FrameSlot>         frame_slots_;
-    RendererLifetime const         lifetime_;
-    scene::DescriptorBinding const descriptor_binding_;
-    unsigned const                 material_capacity_;
-    graphics::DescriptorHeap       rtvs_, dsvs_, srvs_, material_samplers_;
-    RenderScene                    scene_;
-    ShadowSystem                   shadows_;
-    FramePipelines                 pipelines_;
-    FrameTargets                   targets_;
-    DepthPyramid                   depth_pyramid_;
-    GpuAtmosphere                  atmosphere_;
-    DiffuseProbes                  probes_;
-    SecondaryCache                 secondary_;
-    ViewHistory                    history_;
-    FsrUpscaler                    fsr_;
-    EyeAdaptation                  eye_adaptation_;
-    DirectX::XMFLOAT4X4            previous_surface_view_{};
-    bool                           previous_surface_valid_ = false;
-    bool                           camera_culling_ = false;
-    D3D12_GPU_VIRTUAL_ADDRESS      surface_instances_address_ = 0;
+    std::vector<FrameSlot>    frame_slots_;
+    RendererLifetime const    lifetime_;
+    graphics::DescriptorHeap  rtvs_, dsvs_, srvs_, material_samplers_;
+    RenderScene               scene_;
+    ShadowSystem              shadows_;
+    FramePipelines            pipelines_;
+    FrameTargets              targets_;
+    DepthPyramid              depth_pyramid_;
+    GpuAtmosphere             atmosphere_;
+    DiffuseProbes             probes_;
+    SecondaryCache            secondary_;
+    ViewHistory               history_;
+    FsrUpscaler               fsr_;
+    EyeAdaptation             eye_adaptation_;
+    DirectX::XMFLOAT4X4       previous_surface_view_{};
+    bool                      previous_surface_valid_ = false;
+    bool                      camera_culling_ = false;
+    D3D12_GPU_VIRTUAL_ADDRESS surface_instances_address_ = 0;
 };
 } // namespace tajs::renderer

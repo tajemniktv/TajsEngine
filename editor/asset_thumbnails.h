@@ -34,7 +34,7 @@ public:
             publish(id, status(id));
     }
     // Finish worker requests and publish a preview scene between command lists.
-    bool prepare(graphics::Device& device, scene::DescriptorBinding descriptor_binding = scene::DescriptorBinding::Automatic);
+    bool prepare(graphics::Device& device);
     [[nodiscard]] bool pending() const;
     void clear();
     void set_diagnostic_context(renderer::RenderDiagnosticContext context) { diagnostic_context_ = context; }
@@ -78,7 +78,6 @@ private:
     std::filesystem::path                                           assets_;
     std::shared_ptr<assets::AssetDatabase const>                    database_;
     std::unique_ptr<renderer::Renderer>                             renderer_;
-    scene::DescriptorBinding                                        descriptor_binding_ = scene::DescriptorBinding::Automatic;
     std::unordered_map<assets::AssetId, Entry, assets::AssetIdHash> entries_;
     std::optional<Pending>                                          pending_;
     std::optional<Prepared>                                         prepared_;

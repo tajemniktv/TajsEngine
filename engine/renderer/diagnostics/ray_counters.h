@@ -39,13 +39,10 @@ inline constexpr std::array<char const*, ray_counter_count> ray_counter_names{"R
                                                                               "Ray.CounterOverflow"};
 
 struct RayCounterResult {
-    diagnostics::Status status = diagnostics::Status::NotRecorded;
-    bool                requested = false;
-    bool                instrumented = false;
-    bool                overflow = false;
-    // Optional row-major mask. Bits 0..5: eligible, uniform, issued, valid
-    // history, redistribution enabled, protected. Bits 16..31: UNORM priority.
-    std::vector<std::uint32_t>                   reflection_allocation;
+    diagnostics::Status                          status = diagnostics::Status::NotRecorded;
+    bool                                         requested = false;
+    bool                                         instrumented = false;
+    bool                                         overflow = false;
     std::array<std::uint32_t, ray_counter_count> values{};
 };
 
@@ -57,7 +54,7 @@ public:
     void begin(ID3D12GraphicsCommandList& list) const;
     void resolve(ID3D12GraphicsCommandList& list) const;
     [[nodiscard]] D3D12_GPU_VIRTUAL_ADDRESS address() const { return counters_->GetGPUVirtualAddress(); }
-    void read_into(std::span<std::byte> destination, std::span<std::byte> tail = {}) const;
+    void read_into(std::span<std::byte> destination) const;
 
 private:
     std::size_t                            bytes_;
@@ -66,11 +63,7 @@ private:
 
 class RayCounters : public DiagnosticBuffer {
 public:
-    explicit RayCounters(graphics::Device& device, unsigned mask_pixels = 0);
-    [[nodiscard]] unsigned mask_pixels() const { return mask_pixels_; }
+    explicit RayCounters(graphics::Device& device);
     [[nodiscard]] RayCounterResult read() const;
-
-private:
-    unsigned mask_pixels_;
 };
 } // namespace tajs::renderer

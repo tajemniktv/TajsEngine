@@ -13,7 +13,6 @@
 
 namespace tajs::scene {
 enum class PrimaryVisibility { Raster, SoftwareRay };
-enum class DescriptorBinding { Automatic, Bounded };
 enum class RayGeometryMode { Rebuild, Refit, SplitDeformations };
 enum class RenderQuality { Custom, Low, Balanced, High };
 inline constexpr std::array<std::string_view, 4> render_quality_names{"custom", "low", "balanced", "high"};
@@ -23,28 +22,19 @@ inline constexpr std::array<std::string_view, 4> direct_light_sampling_names{"ex
                                                                              "spatial_reservoir"};
 // Off is a resolved frame state. Authored choices exclude that terminal value
 // so toggling a contribution never overwrites its estimator.
-enum class ShadowMethod { Hard, Filtered, ContactHardening, RayTraced, NearRaysFarMaps, Off };
-inline constexpr std::array<std::string_view, 6> shadow_method_names{"hard",       "filtered",           "contact_hardening",
-                                                                     "ray_traced", "near_rays_far_maps", "off"};
+enum class ShadowMethod { Hard, Filtered, ContactHardening, RayTraced, Off };
+inline constexpr std::array<std::string_view, 5> shadow_method_names{"hard", "filtered", "contact_hardening", "ray_traced", "off"};
 enum class AmbientOcclusionMethod { ScreenSpace, RayTraced };
-enum class SpecularIndirect { Environment, ScreenSpace, ScreenThenRays, RayTraced, Off };
-inline constexpr std::array<std::string_view, 5> specular_indirect_names{"environment", "screen_space", "screen_then_rays", "ray_traced",
-                                                                         "off"};
-[[nodiscard]] constexpr bool traces_specular(SpecularIndirect method) {
-    return method == SpecularIndirect::ScreenThenRays || method == SpecularIndirect::RayTraced;
-}
+enum class SpecularIndirect { Environment, ScreenSpace, RayTraced, Off };
+inline constexpr std::array<std::string_view, 4> specular_indirect_names{"environment", "screen_space", "ray_traced", "off"};
+[[nodiscard]] constexpr bool traces_specular(SpecularIndirect method) { return method == SpecularIndirect::RayTraced; }
 [[nodiscard]] constexpr bool uses_scene_reflections(SpecularIndirect method) {
     return method == SpecularIndirect::ScreenSpace || traces_specular(method);
 }
-enum class DiffuseIndirect { Environment, Probes, ScreenSpace, ScreenThenProbes, Off };
-inline constexpr std::array<std::string_view, 5> diffuse_indirect_names{"environment", "probes", "screen_space", "screen_then_probes",
-                                                                        "off"};
-[[nodiscard]] constexpr bool uses_diffuse_probes(DiffuseIndirect method) {
-    return method == DiffuseIndirect::Probes || method == DiffuseIndirect::ScreenThenProbes;
-}
-[[nodiscard]] constexpr bool uses_screen_diffuse(DiffuseIndirect method) {
-    return method == DiffuseIndirect::ScreenSpace || method == DiffuseIndirect::ScreenThenProbes;
-}
+enum class DiffuseIndirect { Environment, Probes, ScreenSpace, Off };
+inline constexpr std::array<std::string_view, 4> diffuse_indirect_names{"environment", "probes", "screen_space", "off"};
+[[nodiscard]] constexpr bool uses_diffuse_probes(DiffuseIndirect method) { return method == DiffuseIndirect::Probes; }
+[[nodiscard]] constexpr bool uses_screen_diffuse(DiffuseIndirect method) { return method == DiffuseIndirect::ScreenSpace; }
 // Shared by Play extraction, project dependency hints and Final publication.
 // A nonzero budget smaller than a whole probe cannot admit any probe queries.
 inline constexpr unsigned rays_per_probe_update = 6U * 8U;
@@ -72,9 +62,6 @@ struct RenderSettings {
     static constexpr float    max_reflection_range = 100;
     static constexpr float    min_shadow_filter_scale = 0.25F;
     static constexpr float    max_shadow_filter_scale = 4;
-    static constexpr float    min_shadow_ray_distance_m = 0.01F;
-    static constexpr float    max_shadow_ray_distance_m = 1000;
-    static constexpr float    default_shadow_ray_distance_m = 12;
     static constexpr unsigned default_path_samples = 32;
     static constexpr unsigned default_path_bounces = 3;
     static constexpr unsigned max_path_samples = 1U << 20;
@@ -82,7 +69,7 @@ struct RenderSettings {
     static constexpr unsigned max_path_bounces = 64;
     static constexpr float    min_path_samples_per_frame = 0.01F;
     static constexpr unsigned max_path_samples_per_frame = 32;
-    // Existing capture limits remain source-compatible while their callers migrate.
+    // Both path techniques share the same integration and accumulation limits.
     static constexpr unsigned default_reference_samples = default_path_samples;
     static constexpr unsigned default_reference_bounces = default_path_bounces;
     static constexpr unsigned max_reference_samples = max_path_samples;
@@ -105,7 +92,6 @@ struct RenderSettings {
     bool          directional_shadow_pages = false;
 
     PrimaryVisibility      primary_visibility = PrimaryVisibility::Raster;
-    DescriptorBinding      descriptor_binding = DescriptorBinding::Automatic;
     RayGeometryMode        ray_geometry_mode = RayGeometryMode::Rebuild;
     RayBuildMethod         ray_build_method = RayBuildMethod::Median;
     RayTraversalMethod     ray_traversal = RayTraversalMethod::Binary;
@@ -143,7 +129,6 @@ struct RenderSettings {
     bool                   shadows_enabled = true;
     ShadowMethod           shadow_method = ShadowMethod::Hard;
     float                  shadow_filter_scale = 1;
-    float                  shadow_ray_distance_m = default_shadow_ray_distance_m;
     bool                   paged_local_shadows = false;
     bool                   ao_enabled = true;
     AmbientOcclusionMethod ao_method = AmbientOcclusionMethod::ScreenSpace;
@@ -174,6 +159,12 @@ struct RenderSettings {
     bool                   spectral_absorption = false;
     DirectLightSampling    direct_light_sampling = DirectLightSampling::Exhaustive;
     bool                   path_continuous = false;
+    unsigned               reference_sample_limit = default_reference_samples;
+    unsigned               reference_seed = 0;
+    unsigned               reference_max_bounces = default_reference_bounces;
+    unsigned               reference_samples_per_frame = 1;
+    bool                   reference_continuous = false;
+    bool                   reference_mesh_light_sampling = false;
     bool                   reconstruction_enabled = false;
     ReconstructionMethod   reconstruction_method = ReconstructionMethod::TemporalAA;
     FsrQuality             fsr_quality = FsrQuality::Quality;
@@ -229,7 +220,8 @@ enum class RenderSettingGroup {
     Implementation,
     Camera,
     Lighting,
-    Quality
+    Quality,
+    PathReference
 };
 
 struct RenderSettingDefinition : core::SettingDefinition {

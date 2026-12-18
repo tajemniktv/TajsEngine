@@ -94,9 +94,9 @@ TEST(RendererShadowSegmentHardware, BackgroundBuildPublishesOnlyCurrentSources) 
     auto             settings = scene::RenderSettings{.ray_build_method = scene::RayBuildMethod::BinnedSah,
                                                       .ray_traversal = scene::RayTraversalMethod::Wide4,
                                                       .async_software_blas = true,
-                                                      .shadow_method = scene::ShadowMethod::NearRaysFarMaps};
-    Renderer         viewer(device, test::shader_assets(), resources, settings.descriptor_binding, RendererLifetime::WaitForIdle,
-                            settings.ray_geometry_mode, settings.ray_build());
+                                                      .shadow_method = scene::ShadowMethod::RayTraced};
+    Renderer         viewer(device, test::shader_assets(), resources, RendererLifetime::WaitForIdle, settings.ray_geometry_mode,
+                            settings.ray_build());
     viewer.resize(48, 32);
     auto frame = frame_options(settings);
     auto world = test::world();
@@ -155,15 +155,15 @@ TEST(RendererShadowSegmentHardware, BackgroundBuildPublishesOnlyCurrentSources) 
     ASSERT_EQ(place(13, assets::PrimitiveKind::Cylinder, 0.F).ray_blas_pending, 1U);
     ASSERT_TRUE(await_atlas());
     // An explicit reference view must be complete before its first draw.
-    frame.output = Output::PathReference;
+    select_frame_output(frame, Output::PathReference);
     viewer.prepare(world.camera, frame);
     EXPECT_FALSE(viewer.ray_build_pending());
     EXPECT_EQ(viewer.trace_shadow_segment(receiver, emitter).entity, 13U);
     // Another view with a different traversal can reuse the same CPU build,
     // but must never read a wide GPU atlas as the requested binary layout.
     settings.ray_traversal = scene::RayTraversalMethod::Binary;
-    Renderer   exact(device, test::shader_assets(), resources, settings.descriptor_binding, RendererLifetime::WaitForIdle,
-                     settings.ray_geometry_mode, settings.ray_build());
+    Renderer   exact(device, test::shader_assets(), resources, RendererLifetime::WaitForIdle, settings.ray_geometry_mode,
+                     settings.ray_build());
     auto const packing = exact.set_interactive_world(world, frame_options(settings));
     EXPECT_EQ(packing.ray_blas_pending, 0U);
     EXPECT_TRUE(packing.ray_atlas_pending);

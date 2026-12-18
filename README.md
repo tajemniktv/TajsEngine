@@ -21,7 +21,7 @@ python tools/tajs.py build --preset development
 ```
 
 The first configure downloads pinned graphics packages. The renderer requires
-Shader Model 6.8 and D3D12 enhanced barriers. Run the executable with `--graphics-info` to check your adapter.
+Shader Model 6.8, Resource Binding Tier 3 or higher and D3D12 enhanced barriers. Run the executable with `--graphics-info` to check your adapter.
 
 ## Try a Scene
 
@@ -81,8 +81,10 @@ In **Settings → Project**, search for a setting or one of its choices. **Modif
 shows values that differ from their defaults. If a choice is inactive, the panel
 explains what would enable it. Turning a feature off preserves its method and quality settings. Use the reset button beside a changed setting to restore its default.
 
-To try software ray tracing, enable **Direct shadows**, select **Near rays → filtered maps** in **Shadows**, then open
-**Rays and bindings**. Start with one change at a time. Diagnostics shows the
+To try ray-traced shadows, enable **Direct shadows** and select **Ray Tracing**
+in **Shadows**. Rays use software traversal on the GPU. Hardware ray tracing
+is unavailable. Change primary visibility separately in **Geometry**.
+Use **Path Reference** to set its own sampling limits and seed. Diagnostics shows the
 active providers, geometry still building, and any meshes using a binary fallback.
 The [capture recipe](docs/DEVELOPMENT.md#capture-and-compare) renders Cornell
 without opening the editor.

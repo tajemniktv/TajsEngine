@@ -158,9 +158,9 @@ void time_sweeps(Renderer& viewer, scene::Camera const& camera, FrameOptions fra
 TEST(RendererMaterialTrialHardware, DiffuseDetailNormals) {
     graphics::Device device(test::validation());
     auto const       diagnostics_options = graphics::graphics_diagnostics_options();
-    if (device.capabilities().resource_binding < D3D12_RESOURCE_BINDING_TIER_2 || !device.timestamp_frequency() ||
-        !diagnostics_options.gpu_timestamps || diagnostics_options.ray_counters || device.diagnostics_status().gpu_validation) {
-        GTEST_SKIP() << "Material comparison needs binding tier 2 and timestamps without GPU validation or ray counters";
+    if (!device.timestamp_frequency() || !diagnostics_options.gpu_timestamps || diagnostics_options.ray_counters ||
+        device.diagnostics_status().gpu_validation) {
+        GTEST_SKIP() << "Material comparison needs timestamps without GPU validation or ray counters";
     }
     Renderer viewer(device, test::shader_assets());
     viewer.resize(width, height);

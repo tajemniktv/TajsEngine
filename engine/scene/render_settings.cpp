@@ -27,11 +27,7 @@ template <class T> Choices choices() {
     using namespace std::literals;
     if constexpr (std::is_same_v<T, PrimaryVisibility>) {
         static constexpr std::array names{"raster"sv, "software_ray"sv};
-        static constexpr std::array labels{"Hardware rasterization"sv, "Software ray tracing"sv};
-        return {names, labels};
-    } else if constexpr (std::is_same_v<T, DescriptorBinding>) {
-        static constexpr std::array names{"automatic"sv, "bounded"sv};
-        static constexpr std::array labels{"Automatic"sv, "Bounded descriptors"sv};
+        static constexpr std::array labels{"Rasterization"sv, "Ray Tracing"sv};
         return {names, labels};
     } else if constexpr (std::is_same_v<T, RayGeometryMode>) {
         static constexpr std::array names{"rebuild"sv, "refit"sv, "split_deformations"sv};
@@ -53,18 +49,17 @@ template <class T> Choices choices() {
         static constexpr std::array labels{"All lights"sv, "Reservoir"sv, "Reservoir with reuse"sv, "Spatial reservoir"sv};
         return {direct_light_sampling_names, labels};
     } else if constexpr (std::is_same_v<T, ShadowMethod>) {
-        static constexpr std::array labels{"Hard maps"sv, "Filtered maps"sv, "Contact-hardening maps"sv, "Software rays"sv,
-                                           "Near rays → filtered maps"sv};
+        static constexpr std::array labels{"Hard maps"sv, "Filtered maps"sv, "Contact-hardening maps"sv, "Ray Tracing"sv};
         return {std::span(shadow_method_names).first<static_cast<unsigned>(ShadowMethod::Off)>(), labels};
     } else if constexpr (std::is_same_v<T, AmbientOcclusionMethod>) {
         static constexpr std::array names{"screen_space"sv, "ray_traced"sv};
-        static constexpr std::array labels{"Screen space"sv, "Software rays"sv};
+        static constexpr std::array labels{"Screen space"sv, "Ray Tracing"sv};
         return {names, labels};
     } else if constexpr (std::is_same_v<T, SpecularIndirect>) {
-        static constexpr std::array labels{"Environment"sv, "Screen space"sv, "Screen → software rays"sv, "Software rays"sv};
+        static constexpr std::array labels{"Environment"sv, "Screen space"sv, "Ray Tracing"sv};
         return {std::span(specular_indirect_names).first<static_cast<unsigned>(SpecularIndirect::Off)>(), labels};
     } else if constexpr (std::is_same_v<T, DiffuseIndirect>) {
-        static constexpr std::array labels{"Environment"sv, "Diffuse probes"sv, "Screen space"sv, "Screen → probes"sv};
+        static constexpr std::array labels{"Environment"sv, "Diffuse probes"sv, "Screen space"sv};
         return {std::span(diffuse_indirect_names).first<static_cast<unsigned>(DiffuseIndirect::Off)>(), labels};
     } else if constexpr (std::is_same_v<T, ReconstructionMethod>) {
         static constexpr std::array labels{"Temporal AA"sv, "FSR"sv};
@@ -164,7 +159,7 @@ std::array const schema{
         "Sets the probe and reflection ray allowances per frame. Custom uses the individual query and probe limits.", Group::Quality),
     field<&Settings::primary_visibility>(
         "primary_visibility", "Primary visibility",
-        "Rasterization stores visible triangle IDs and depth. Software rays find the first surface by tracing the camera ray.",
+        "Rasterization writes triangle IDs and depth. Ray Tracing uses the software ray backend. Hardware ray tracing is unavailable.",
         Group::Geometry),
     field<&Settings::gpu_frustum_culling>("gpu_frustum_culling", "GPU frustum culling", "Culls objects outside the camera frustum.",
                                           Group::Geometry),
@@ -205,9 +200,9 @@ std::array const schema{
         Group::Implementation),
     field<&Settings::shadows_enabled>("shadows_enabled", "Direct shadows",
                                       "Test visibility to analytic lights. Turning this off keeps direct illumination.", Group::Shadows),
-    field<&Settings::shadow_method>(
-        "shadow_method", "Shadow method",
-        "Use software rays near the camera and blend into filtered maps over the last 20% of the transition depth.", Group::Shadows),
+    field<&Settings::shadow_method>("shadow_method", "Shadow method",
+                                    "Choose hard, filtered or contact-hardening shadow maps, or trace visibility rays on the GPU.",
+                                    Group::Shadows),
     field<&Settings::directional_shadow_pages>(
         "directional_shadow_pages", "Directional detail pages",
         "Refine visible sun shadow receivers with a small page cache. Cascades supply missing or invalid coverage.", Group::Shadows),
@@ -215,13 +210,9 @@ std::array const schema{
         "shadow_update_budget", "Shadow update limit",
         "Dirty map views per frame. Zero refreshes all. Required sun coverage and one pending local view can exceed the limit.",
         Group::Shadows, "views/frame", core::SettingRange{0, Settings::max_shadow_updates_per_frame}),
-    field<&Settings::shadow_filter_scale>("shadow_filter_scale", "Filter scale",
-                                          "Scales filtered, contact-hardening and depth-blended directional maps.", Group::Shadows, {},
+    field<&Settings::shadow_filter_scale>("shadow_filter_scale", "Filter scale", "Scales filtered and contact-hardening directional maps.",
+                                          Group::Shadows, {},
                                           core::SettingRange{Settings::min_shadow_filter_scale, Settings::max_shadow_filter_scale}),
-    field<&Settings::shadow_ray_distance_m>("shadow_ray_distance_m", "Ray transition depth",
-                                            "Blends near software rays into filtered maps over the last 20% of this view depth.",
-                                            Group::Shadows, "m",
-                                            core::SettingRange{Settings::min_shadow_ray_distance_m, Settings::max_shadow_ray_distance_m}),
     field<&Settings::gpu_shadow_culling>("gpu_shadow_culling", "GPU shadow culling",
                                          "Cull casters in each updated light view. Views beyond the GPU buffer budget draw all casters.",
                                          Group::Shadows),
@@ -232,7 +223,7 @@ std::array const schema{
                                                Group::GlobalIllumination),
     field<&Settings::diffuse_indirect>(
         "diffuse_indirect", "Diffuse indirect method",
-        "Screen hits replace covered probe directions. Missing probe coverage falls back to environment light when enabled.",
+        "Choose environment light, diffuse probes or screen-space tracing. Uncovered directions use environment light when enabled.",
         Group::GlobalIllumination),
     field<&Settings::ssil_radius>("ssil_radius_m", "Screen-space radius", "Maximum distance between a receiver and a visible source.",
                                   Group::GlobalIllumination, "m", core::SettingRange{Settings::min_ssil_radius, Settings::max_ssil_radius}),
@@ -260,7 +251,7 @@ std::array const schema{
                                                 Group::Reflections),
     field<&Settings::specular_indirect>(
         "specular_indirect", "Specular indirect method",
-        "Screen confidence determines the covered share. Software rays can fill the remainder before environment fallback.",
+        "Choose environment light, screen-space tracing or ray tracing. Uncovered directions use environment light when enabled.",
         Group::Reflections),
     field<&Settings::reflection_range>("reflection_range_m", "Trace distance", "Maximum distance for scene reflections.",
                                        Group::Reflections, "m",
@@ -290,6 +281,26 @@ std::array const schema{
     field<&Settings::participating_media>(
         "participating_media", "Participating media",
         "Include atmospheric haze in composable lighting and scattering and absorption by media in path lighting.", Group::Lighting),
+    field<&Settings::reference_sample_limit>(
+        "reference_sample_limit", "Target samples per pixel",
+        "Path Reference stops at this sample count. Continuous viewports bypass it. Captures always use a finite target.",
+        Group::PathReference, "SPP", core::SettingRange{1, Settings::max_reference_samples}),
+    field<&Settings::reference_continuous>(
+        "reference_continuous", "Continuous accumulation",
+        "Accumulate raw reference samples up to the engine limit in a viewport. Captures still stop at the target.", Group::PathReference),
+    field<&Settings::reference_seed>("reference_seed", "Sampling seed",
+                                     "Repeatable random stream for native-resolution Path Reference in viewports and captures.",
+                                     Group::PathReference, {}, core::SettingRange{0, Settings::max_path_seed}),
+    field<&Settings::reference_max_bounces>("reference_max_bounces", "Maximum bounces", "Maximum scattering events per reference path.",
+                                            Group::PathReference, {}, core::SettingRange{1, Settings::max_reference_bounces}),
+    field<&Settings::reference_samples_per_frame>(
+        "reference_samples_per_frame", "Samples per pixel per frame",
+        "Whole samples per pixel at native resolution. The per-submission scattering budget can limit this rate.", Group::PathReference,
+        "SPP/frame", core::SettingRange{1, Settings::max_reference_samples_per_frame}),
+    field<&Settings::reference_mesh_light_sampling>(
+        "reference_mesh_light_sampling", "Sample emissive meshes",
+        "Mix direct samples of emitting triangles with reflected paths in vacuum. Requires at least two reference bounces.",
+        Group::PathReference),
     field<&Settings::path_sample_limit>("path_sample_limit", "Target samples per pixel",
                                         "Finite accumulation target. Continuous views ignore this target. Captures always use it.",
                                         Group::PathTransport, "SPP", core::SettingRange{1, Settings::max_path_samples}),
@@ -401,8 +412,7 @@ std::array const schema{
         Group::Implementation),
     field<&Settings::ray_geometry_mode>(
         "ray_geometry_mode", "Animated ray geometry",
-        "Refit reuses the previous pose's hierarchy. Split keeps animated triangles in separate GPU buffers when extended descriptors are available.",
-        Group::Implementation),
+        "Refit reuses the previous pose's hierarchy. Split keeps animated triangles in separate GPU buffers.", Group::Implementation),
     field<&Settings::ray_instance_builder>(
         "ray_instance_builder", "Instance BVH builder",
         "Builds the top-level tree of mesh placements independently of each mesh's internal tree. Movement refits changed branches.",
@@ -417,11 +427,8 @@ std::array const schema{
         core::SettingRange{1, 1000}),
     field<&Settings::split_ray_triangles>(
         "split_ray_triangles", "Separate ray triangle attributes",
-        "Keep intersection vertices and shading attributes in separate buffers. Requires extended bindings. Animated meshes in a separate atlas already use this layout.",
+        "Keep intersection vertices and shading attributes in separate buffers. Animated meshes in a separate atlas already use this layout.",
         Group::Implementation),
-    field<&Settings::descriptor_binding>(
-        "descriptor_binding", "Descriptor binding",
-        "Automatic uses supported direct heap indexing; bounded forces the bounded shader and binding path.", Group::Implementation),
     field<&Settings::camera_near_m>("camera_near_m", "Default near clip", "Near clipping distance for cameras using project defaults.",
                                     Group::Camera, "m",
                                     core::SettingRange{std::numeric_limits<float>::min(), std::numeric_limits<float>::max()}),

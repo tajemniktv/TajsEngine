@@ -110,8 +110,8 @@ std::uint64_t run_play_window(runtime::PlayPreview& play, std::filesystem::path 
     auto  options = renderer::frame_options(play.session().settings());
     options.presentation_supported = false;
     auto const         surface = device.create_presentation_surface(window.handle());
-    renderer::Renderer renderer(device, assets, resources, options.descriptor_binding, renderer::RendererLifetime::WaitForIdle,
-                                options.ray_geometry_mode, options.ray_build);
+    renderer::Renderer renderer(device, assets, resources, renderer::RendererLifetime::WaitForIdle, options.ray_geometry_mode,
+                                options.ray_build);
     std::optional<ui::D3D12Compositor> compositor;
 
     auto const                                        renderer_id = renderer.diagnostics_id();

@@ -18,40 +18,22 @@ float border_confidence(float2 pixel, float2 dimensions)
     return smoothstep(0.5, 6.0, min(margin.x, margin.y));
 }
 
-// The atlas stores cosine-convolved lobes, not individual incident rays.
-// Use their angular variation to partition the *existing* world irradiance
-// among sectors. This cannot recover finer detail than the six lobes contain.
-float3 directional_estimate(ProbeIrradiance field, float3 direction)
-{
-    const float3 weights = direction * direction;
-    return (direction.x < 0.0 ? field.lobes[1] : field.lobes[0]) * weights.x +
-           (direction.y < 0.0 ? field.lobes[3] : field.lobes[2]) * weights.y +
-           (direction.z < 0.0 ? field.lobes[5] : field.lobes[4]) * weights.z;
-}
-
 // Each screen direction approximates one azimuthal sector on the receiver.
 // Integrating cos(theta) dOmega up to a horizon at elevation h gives a
 // fraction sin(h)^2. Only a higher horizon can cover more of this sector.
 // Never renormalize away missing sectors: those retain environment diffuse.
 float4 gather_diffuse(float2 pixel, float2 dimensions, float3 world, float3 geometric,
-        float3 normal, float radius, float radius_pixels, ProbeIrradiance field,
-        bool directional, out float3 covered_fraction)
+        float3 normal, float radius, float radius_pixels)
 {
     static const int sectors = 12;
     static const int steps = 5;
     const float bias = world_ray_bias(world);
     float4 result = 0.0;
-    float3 total = 0.0;
-    float3 covered = 0.0;
-    const float3 right = normalize(float3(view_projection[0][0], view_projection[1][0], view_projection[2][0]));
-    const float3 up = normalize(float3(view_projection[0][1], view_projection[1][1], view_projection[2][1]));
-    const float3 view = surface_view_direction(world);
     [loop] for (int sector = 0; sector < sectors; ++sector)
     {
         const float angle = (float(sector) + 0.25) * (6.28318530718 / float(sectors));
         const float2 axis = float2(cos(angle), sin(angle));
         float horizon = 0.0;
-        float4 bins = 0.0;
         // Stagger the quadratic radial samples across sectors. Keep the
         // pattern stable on still frames, even without temporal reconstruction.
         const float phase = 0.25 + 0.5 * frac(float(sector) * 0.618034);
@@ -90,40 +72,11 @@ float4 gather_diffuse(float2 pixel, float2 dimensions, float3 world, float3 geom
             const float range = 1.0 - smoothstep(0.5 * radius, radius, distance);
             const float confidence = facing * range * border_confidence(point, dimensions);
             const float weight = (coverage - horizon) * confidence;
-            if (directional)
-            {
-                // Exact fractional overlap with four equal cosine-measure
-                // elevation bands. Rejected samples never remove a world term.
-                const float4 index = float4(0, 1, 2, 3);
-                bins += (saturate(coverage * 4.0 - index) - saturate(horizon * 4.0 - index)) * confidence;
-            }
             horizon = coverage;
             result += float4(diffuse_source.Load(texel).rgb, 1.0) * weight;
         }
-        if (directional)
-        {
-            // Intersect this screen-space slice with the tangent plane.
-            const float3 radial = right * axis.x - up * axis.y;
-            float3 tangent = cross(cross(view, radial), normal);
-            if (dot(tangent, tangent) < 1e-10)
-            {
-                tangent = cross(normal, abs(normal.z) < 0.9 ? float3(0, 0, 1) : float3(0, 1, 0));
-            }
-            tangent = normalize(tangent);
-            [unroll] for (int band = 0; band < 4; ++band)
-            {
-                const float height_squared = (float(band) + 0.5) * 0.25;
-                const float3 direction = normal * sqrt(height_squared) + tangent * sqrt(1.0 - height_squared);
-                const float3 estimate = directional_estimate(field, direction);
-                total += estimate;
-                covered += estimate * bins[band];
-            }
-        }
     }
     result /= float(sectors);
-    // Normalize separately per channel to preserve integrated energy. For a
-    // constant field this reduces to the geometric fraction on every channel.
-    covered_fraction = directional ? saturate((covered + 1e-8 * result.a) / (total + 1e-8)) : float3(result.a);
     return result;
 }
 
@@ -150,36 +103,26 @@ public float3 compose_screen_diffuse(float3 color, float2 pixel, float radius, f
     const float clip_w = camera_clip_distances.z != 0.0 ? 1.0 : camera_linear_depth(depth);
     const float radius_pixels = min(max(dimensions.x, dimensions.y), radius * projection_scale * dimensions.y * 0.5 / clip_w);
     const bool screen = strength > 0.0 && radius > 0.0;
-    const bool directional = screen && probe_dimensions.w != 0u;
-    ProbeIrradiance probes = probe_irradiance(world, geometry.xyz, directional);
-    const float residual = (1.0 - probes.coverage) * response.a;
+    // Probe diagnostics read the same baseline as lighting. A screen gather
+    // always replaces part of the environment and never samples probe lobes.
+    ProbeIrradiance probes = {};
+    if (!screen)
+        probes = probe_irradiance(world, geometry.xyz);
     const float3 baseline = diffuse_baseline(normalize(normal), probes.value, probes.coverage, response.a);
-    if (directional && residual > 0.0)
-    {
-        // Fill unwritten or nonresident cells only. A valid black probe is
-        // occluded, so its share never leaks through from the environment.
-        [unroll] for (uint axis = 0u; axis < probe_axis_count; ++axis)
-        {
-            float3 basis = 0.0;
-            basis[axis / 2u] = (axis & 1u) != 0u ? -1.0 : 1.0;
-            probes.lobes[axis] += environment_diffuse(basis) * residual;
-        }
-    }
-    float3 covered = 0.0;
     float4 bounce = 0.0;
     if (screen)
     {
         bounce = gather_diffuse(pixel, dimensions, world, normalize(geometry.xyz), normalize(normal),
-                radius, radius_pixels, probes, directional, covered);
+                radius, radius_pixels);
     }
     const float blend = saturate(strength) * border_confidence(pixel, dimensions);
     if (show_weights)
     {
         // Coverage, independent of tint and directional radiance.
         const float s = saturate(bounce.a * blend);
-        return float3(s, (1.0 - s) * probes.coverage, (1.0 - s) * (1.0 - probes.coverage));
+        return float3(s, probes.coverage, 1.0 - s - probes.coverage);
     }
     const float3 throughput = response.rgb * surface_atmosphere_transmittance(pixel, depth);
-    const float3 delta = (bounce.rgb - baseline * covered) * blend;
+    const float3 delta = (bounce.rgb - baseline * bounce.a) * blend;
     return max(0.0, show_radiance ? (baseline + delta) * throughput : color + delta * throughput);
 }

@@ -88,6 +88,9 @@ TEST(EditorViewportGpu, PlayPreviewSharesGeometryButOwnsItsAccumulation) {
     settings.lighting_transport = scene::LightingTransport::Path;
     settings.path_adaptive_budget = false;
     settings.path_samples_per_frame = 1;
+    settings.reference_seed = 42;
+    settings.reference_sample_limit = 3;
+    settings.reference_max_bounces = 2;
     editor::LevelViewport          viewport;
     editor::SceneDocumentViewState view;
     view.reference_override = true;
@@ -99,6 +102,9 @@ TEST(EditorViewportGpu, PlayPreviewSharesGeometryButOwnsItsAccumulation) {
     request.prepare(extent, work, {});
     auto& edit = *request.target->renderer;
     ASSERT_EQ(request.frame.output, renderer::Output::PathReference);
+    EXPECT_EQ(request.frame.path_seed, 42U);
+    EXPECT_EQ(request.frame.reference_samples, 3U);
+    EXPECT_EQ(request.frame.reference_bounces, 2U);
     edit.draw(request.camera, request.frame);
     edit.draw(request.camera, request.frame);
     ASSERT_EQ(edit.path_samples(), 2U);
@@ -108,8 +114,8 @@ TEST(EditorViewportGpu, PlayPreviewSharesGeometryButOwnsItsAccumulation) {
         runtime::PlayPreview preview(assets::new_asset_id(), draft, catalog, renderer::render_extraction(settings));
         auto                 options = renderer::frame_options(preview.session().settings());
         options.presentation_supported = false;
-        renderer::Renderer play(device, shaders, resources, options.descriptor_binding, renderer::RendererLifetime::WaitForIdle,
-                                options.ray_geometry_mode, options.ray_build);
+        renderer::Renderer play(device, shaders, resources, renderer::RendererLifetime::WaitForIdle, options.ray_geometry_mode,
+                                options.ray_build);
         play.resize(80, 48);
         auto const& world = preview.session().world();
         auto const  publication = play.set_interactive_world(world, options);
@@ -370,8 +376,8 @@ TEST(EditorDocumentViews, OfflineShaderStatistics) {
     auto const          vertex = dir.path() / "PreviewVertex.dxil";
     std::ofstream(vertex) << "vertex";
     renderer::CompletedRenderFrame frame;
-    frame.shader_variant = "ShadeResolvedMaterial-bindless.dxil";
-    auto const material = std::string("ResolveOpaqueMaterial-bindless.dxil");
+    frame.shader_variant = "ShadeResolvedMaterial.dxil";
+    auto const material = std::string("ResolveOpaqueMaterial.dxil");
     frame.plan.passes[static_cast<unsigned>(Stage::Lighting)].execute = true;
     document_json::Json stats{{"schema", 1}, {"target", "gfx1010"}};
     for (auto const& variant : {frame.shader_variant, material}) {

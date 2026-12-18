@@ -9,7 +9,6 @@
 #include "engine/renderer/frame/frame_plan.h"
 #include "engine/renderer/geometry/scene.h"
 #include "engine/renderer/geometry/render_resources.h"
-#include "engine/renderer/materials/material_textures.h"
 
 #include <limits>
 #include <memory>
@@ -348,11 +347,11 @@ void FramePipelineWorker::run() {
     }
 }
 
-FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path const& assets, unsigned material_capacity,
+FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path const& assets,
                                graphics::DescriptorHeap const& material_samplers)
     : device_(&resources.device().native()), worker_(resources.pipeline_worker()),
       warm_validation_(worker_ && resources.device().diagnostics_status().gpu_validation),
-      cache_(worker_ ? &resources.frame_pipelines(assets, material_capacity) : nullptr) {
+      cache_(worker_ ? &resources.frame_pipelines(assets) : nullptr) {
     TAJS_PROFILE_SCOPE_CATEGORY("Renderer.Pipelines.Describe", diagnostics::Category::Pipeline);
     auto& graphics = resources.device();
     auto& device = graphics.native();
@@ -401,26 +400,15 @@ FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path
         texture.DescriptorTable = {.NumDescriptorRanges = 1U, .pDescriptorRanges = &texture_ranges[index]};
         texture.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
     }
-    bool const                   extended = material_capacity > MaterialTextures::tier1_capacity;
-    bool const                   direct_bindless = extended && graphics.capabilities().direct_heap_indexing;
-    D3D12_DESCRIPTOR_RANGE const materials{.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV,
-                                           .NumDescriptors = extended ? std::numeric_limits<UINT>::max() : material_capacity,
-                                           .BaseShaderRegister = 0U,
-                                           .RegisterSpace = 1U,
-                                           .OffsetInDescriptorsFromTableStart = 0U};
-    parameters[6].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-    parameters[6].DescriptorTable = {.NumDescriptorRanges = 1U, .pDescriptorRanges = &materials};
-    parameters[6].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
-    static_assert(tier1_scene_table_size + MaterialTextures::tier1_capacity + std::size(texture_ranges) == 128U);
     D3D12_DESCRIPTOR_RANGE const scene_views{.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV,
-                                             .NumDescriptors = extended ? scene_table_size : tier1_scene_table_size,
+                                             .NumDescriptors = scene_table_size,
                                              .BaseShaderRegister = 116U,
                                              .RegisterSpace = 0U,
                                              .OffsetInDescriptorsFromTableStart = 0U};
-    parameters[8].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-    parameters[8].DescriptorTable = {.NumDescriptorRanges = 1U, .pDescriptorRanges = &scene_views};
+    parameters[6].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+    parameters[6].DescriptorTable = {.NumDescriptorRanges = 1U, .pDescriptorRanges = &scene_views};
     // Probe update vertices read the bounded request buffer in this shared table.
-    parameters[8].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+    parameters[6].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
     parameters[surface_instances_root].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
     parameters[surface_instances_root].Descriptor = {.ShaderRegister = 0U, .RegisterSpace = 2U};
     parameters[surface_instances_root].ShaderVisibility = D3D12_SHADER_VISIBILITY_VERTEX;
@@ -457,14 +445,6 @@ FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path
                                           .MaxLOD = D3D12_FLOAT32_MAX};
         device.CreateSampler(&material, material_samplers.cpu(index));
     }
-    constexpr D3D12_DESCRIPTOR_RANGE material_sampler_range{.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER,
-                                                            .NumDescriptors = material_sampler_count,
-                                                            .BaseShaderRegister = 1U,
-                                                            .RegisterSpace = 0U,
-                                                            .OffsetInDescriptorsFromTableStart = 0U};
-    parameters[7].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-    parameters[7].DescriptorTable = {.NumDescriptorRanges = 1U, .pDescriptorRanges = &material_sampler_range};
-    parameters[7].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
     auto environment_sampler = sampler;
     environment_sampler.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
     environment_sampler.AddressU = D3D12_TEXTURE_ADDRESS_MODE_WRAP;
@@ -475,9 +455,8 @@ FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path
                                               .NumStaticSamplers = d3d_uint<std::size(static_samplers)>(),
                                               .pStaticSamplers = static_samplers,
                                               .Flags = D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT |
-                                                       (direct_bindless ? D3D12_ROOT_SIGNATURE_FLAG_CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED |
-                                                                              D3D12_ROOT_SIGNATURE_FLAG_SAMPLER_HEAP_DIRECTLY_INDEXED
-                                                                        : D3D12_ROOT_SIGNATURE_FLAG_NONE)};
+                                                       D3D12_ROOT_SIGNATURE_FLAG_CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED |
+                                                       D3D12_ROOT_SIGNATURE_FLAG_SAMPLER_HEAP_DIRECTLY_INDEXED};
     ComPtr<ID3DBlob>                serialized;
     ComPtr<ID3DBlob>                errors;
     HRESULT const signature_result = D3D12SerializeRootSignature(&signature, D3D_ROOT_SIGNATURE_VERSION_1, &serialized, &errors);
@@ -502,12 +481,7 @@ FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path
     check(device.CreateCommandSignature(&identity_commands, root_.Get(), IID_PPV_ARGS(&identity_draws_)),
           "Create visibility primitive range signature");
 
-    auto const material_shader = [&](std::filesystem::path file) {
-        if (extended) {
-            static_cast<void>(file.replace_filename(file.stem().wstring() + (direct_bindless ? L"-bindless.dxil" : L"-extended.dxil")));
-        }
-        return assets / file;
-    };
+    auto const material_shader = [&](std::filesystem::path file) { return assets / file; };
     auto const create_receiver = [&](Description desc, Pipeline& destination, std::filesystem::path file) {
         static_cast<void>(file.replace_filename(file.stem().wstring() + L"-receiver.dxil"));
         desc.pixel = material_shader(file);
@@ -548,7 +522,6 @@ FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path
     auto const software_primary_ps = material_shader("TracePrimary.dxil");
     auto const primary_material_ps = material_shader("PrimaryMaterial.dxil");
     auto const reflections_ps = assets / "ScreenReflections.dxil";
-    auto const screen_then_rays_reflections_ps = material_shader("ScreenThenRaysReflections.dxil");
     auto const temporal_ps = assets / "TemporalResolve.dxil";
     auto const probes_ps = material_shader("UpdateDiffuseProbes.dxil");
     auto const probes_vs = assets / "ProbeUpdateVertex.dxil";
@@ -661,17 +634,15 @@ FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path
     }
 
     desc.RTVFormats[0] = lighting_format;
-    if (extended) {
-        for (unsigned i = 0; i < visibility_local_masks_.size(); ++i) {
-            auto mask = desc;
-            mask.RTVFormats[0] = local_shadow_mask_format;
-            mask.vertex = preview_vs;
-            mask.InputLayout = {};
-            mask.DepthStencilState.DepthEnable = FALSE;
-            mask.DSVFormat = DXGI_FORMAT_UNKNOWN;
-            mask.pixel = layout_shader("VisibilityLocalShadowMask", i);
-            create_pipeline(mask, visibility_local_masks_[i], "Create visibility buffer local shadow mask");
-        }
+    for (unsigned i = 0; i < visibility_local_masks_.size(); ++i) {
+        auto mask = desc;
+        mask.RTVFormats[0] = local_shadow_mask_format;
+        mask.vertex = preview_vs;
+        mask.InputLayout = {};
+        mask.DepthStencilState.DepthEnable = FALSE;
+        mask.DSVFormat = DXGI_FORMAT_UNKNOWN;
+        mask.pixel = layout_shader("VisibilityLocalShadowMask", i);
+        create_pipeline(mask, visibility_local_masks_[i], "Create visibility buffer local shadow mask");
     }
     auto const lighting_set = [&](Description lighting, auto& set, char const* extended, LightingSet* diagnostics, char const* normal) {
         for (unsigned outputs = 0; outputs < set.general.size(); ++outputs) {
@@ -863,14 +834,8 @@ FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path
     desc.vertex = preview_vs;
     desc.pixel = reflections_ps;
     create_pipeline(desc, reflections_pipeline_, "Create screen reflection pipeline");
-    desc.pixel = screen_then_rays_reflections_ps;
-    create_pipeline(desc, screen_then_rays_reflections_pipeline_, "Create screen then ray reflection pipeline");
     layout_pipelines(desc, ray_reflections_, "RayTracedReflections", "Create software ray reflection pipeline");
-    secondary(secondary_screen_then_rays_, "ScreenThenRaysReflections-secondary.dxil");
     secondary(secondary_rays_, "RayTracedReflections-secondary.dxil");
-    desc.pixel = material_shader("ScreenThenRaysReflectionsCounters.dxil");
-    create_pipeline(desc, screen_then_rays_reflection_counters_, "Create instrumented screen then ray reflections");
-    entries_.at(std::addressof(screen_then_rays_reflection_counters_)).recipe.instrumented = true;
     desc.pixel = material_shader("RayTracedReflectionsCounters.dxil");
     create_pipeline(desc, ray_reflection_counters_, "Create instrumented ray reflections");
     entries_.at(std::addressof(ray_reflection_counters_)).recipe.instrumented = true;
@@ -901,7 +866,9 @@ FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path
 }
 
 FramePipelines::Pipeline& FramePipelines::path_pipeline(FramePlan const& plan, bool instrumented) {
-    auto& paths = paths_[walk_index(plan.effective)];
+    // The Compact8-only integrator fails primary/shadow/path parity on RDNA1.
+    // The general kernel traverses the same Compact8 nodes via the root tag.
+    auto& paths = paths_[plan.effective.ray_build.traversal == scene::RayTraversalMethod::Compressed8 ? 1U : 0U];
     if (plan.effective.light_trial == AnalyticLightTrial::WorldAllHits ||
         plan.effective.light_trial == AnalyticLightTrial::UniformAllHits) {
         return paths.light_trial[instrumented ? 1U : 0U];
@@ -1090,7 +1057,7 @@ PipelinePreparation FramePipelines::prepare(FramePlan const& plan, NonTriangleTo
         ray_counters && plan.pass(Stage::Reflections).required && scene::traces_specular(frame.specular_indirect);
     if (plan.pass(Stage::Reflections).required) {
         if (frame.secondary.active() && scene::traces_specular(frame.specular_indirect)) {
-            add(frame.specular_indirect == scene::SpecularIndirect::RayTraced ? secondary_rays_ : secondary_screen_then_rays_);
+            add(secondary_rays_);
         }
         add(reflection_pipeline(frame, reflection_counters));
     }

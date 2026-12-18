@@ -180,7 +180,8 @@ int wmain(int argc, wchar_t** argv) {
             auto world = tajs::scene::extract_render_world(opened.document, opened.assets);
             auto camera = world.camera;
             auto frame = tajs::renderer::frame_options(opened.render_settings);
-            frame.output = options.path_lighting ? tajs::renderer::Output::Lighting : tajs::renderer::Output::PathReference;
+            if (!options.path_lighting)
+                tajs::renderer::select_frame_output(frame, tajs::renderer::Output::PathReference);
             frame.path_transport = true;
             frame.reference_samples = 1;
             frame.reference_samples_per_frame = 1;
@@ -210,8 +211,8 @@ int wmain(int argc, wchar_t** argv) {
             std::string expected;
             counters.begin();
             for (unsigned pass = 0; pass < passes; ++pass) {
-                tajs::renderer::Renderer renderer(*device, options.assets, {}, frame.descriptor_binding,
-                                                  tajs::renderer::RendererLifetime::WaitForIdle, frame.ray_geometry_mode, frame.ray_build);
+                tajs::renderer::Renderer renderer(*device, options.assets, {}, tajs::renderer::RendererLifetime::WaitForIdle,
+                                                  frame.ray_geometry_mode, frame.ray_build);
                 renderer.resize(options.width, options.height);
                 auto const uploads = renderer.set_capture_world(world, {&frame, 1});
                 renderer.prepare(camera, frame);

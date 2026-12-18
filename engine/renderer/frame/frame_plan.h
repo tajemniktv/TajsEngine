@@ -148,7 +148,6 @@ enum class FrameProvider {
     SurfaceLighting,
     TemporalLighting,
     ScreenSpaceReflections,
-    ScreenThenRaysReflections,
     MaterialPreview,
     EnvironmentSpecular,
     SpecularIndirectOff,
@@ -162,8 +161,6 @@ enum class FrameProvider {
     UnoccludedLights,
     DiffuseIndirectOff,
     RayTracedReflections,
-    NearRaysFarMapsShadows,
-    ScreenThenProbesDiffuse,
     IndirectDiagnostic
 };
 
@@ -220,7 +217,6 @@ enum class FrameFallback {
     SplitMaterialLayoutUnavailable,
     SecondaryTrialUnavailable,
     ProposalReuseUnavailable,
-    ReflectionAllocationUnavailable
 };
 
 struct ProviderChoice {

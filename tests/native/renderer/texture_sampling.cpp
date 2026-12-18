@@ -22,7 +22,7 @@ using namespace tajs;
 using Microsoft::WRL::ComPtr;
 using Color = std::array<double, 4U>;
 using Vec2 = std::array<float, 2U>;
-constexpr unsigned texture_count = renderer::MaterialTextures::tier1_capacity;
+constexpr unsigned texture_count = renderer::MaterialTextures::slot_count;
 constexpr unsigned alternate_slot = texture_count - 1U;
 
 struct Probe {
@@ -163,14 +163,9 @@ Color expected(Probe const& probe, renderer::GpuTextureBinding const& binding) {
                 level - low);
 }
 
-enum class Binding { Bounded, Extended, Direct };
-
-void verify(graphics::Device& device, std::filesystem::path const& assets, Fixture const& data, Binding mode) {
-    auto const               direct = mode == Binding::Direct;
-    auto const               label = direct ? "Direct" : mode == Binding::Extended ? "Extended" : "Bounded";
-    auto const               shader = direct                      ? "TextureSampling-bindless.dxil"
-                                      : mode == Binding::Extended ? "TextureSampling-extended.dxil"
-                                                                  : "TextureSampling.dxil";
+void verify(graphics::Device& device, std::filesystem::path const& assets, Fixture const& data) {
+    auto const               label = "Bindless";
+    auto const               shader = "TextureSampling.dxil";
     graphics::DescriptorHeap views(device.native(), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, texture_count + 1U,
                                    D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, L"Sampler regression views");
     graphics::DescriptorHeap samplers(device.native(), D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER, 9U, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
@@ -209,24 +204,18 @@ void verify(graphics::Device& device, std::filesystem::path const& assets, Fixtu
                                               L"Sampler regression results");
     D3D12_UNORDERED_ACCESS_VIEW_DESC output_view{.Format = DXGI_FORMAT_R32G32B32A32_FLOAT, .ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D};
     device.native().CreateUnorderedAccessView(output.Get(), nullptr, &output_view, views.cpu(texture_count));
-    std::array<D3D12_DESCRIPTOR_RANGE, 3U> ranges{
-        {{.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = texture_count, .BaseShaderRegister = 0, .RegisterSpace = 1},
-         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER, .NumDescriptors = 9, .BaseShaderRegister = 1},
-         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = 1, .BaseShaderRegister = 0}}};
-    std::array<D3D12_ROOT_PARAMETER, 7U> parameters{
+    D3D12_DESCRIPTOR_RANGE const output_range{.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = 1, .BaseShaderRegister = 0};
+    std::array<D3D12_ROOT_PARAMETER, 5U> parameters{
         {{.ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV, .Descriptor = {.ShaderRegister = 0}},
          {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV, .Descriptor = {.ShaderRegister = 144}},
          {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV, .Descriptor = {.ShaderRegister = 0, .RegisterSpace = 2}},
-         {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE, .DescriptorTable = {1U, &ranges[0U]}},
-         {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE, .DescriptorTable = {1U, &ranges[1U]}},
-         {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE, .DescriptorTable = {1U, &ranges[2U]}},
+         {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE, .DescriptorTable = {1U, &output_range}},
          {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS,
           .Constants = {.ShaderRegister = 1U, .RegisterSpace = 0U, .Num32BitValues = 1U}}}};
     D3D12_ROOT_SIGNATURE_DESC root_description{.NumParameters = static_cast<unsigned>(parameters.size()),
                                                .pParameters = parameters.data(),
-                                               .Flags = direct ? D3D12_ROOT_SIGNATURE_FLAG_CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED |
-                                                                     D3D12_ROOT_SIGNATURE_FLAG_SAMPLER_HEAP_DIRECTLY_INDEXED
-                                                               : D3D12_ROOT_SIGNATURE_FLAG_NONE};
+                                               .Flags = D3D12_ROOT_SIGNATURE_FLAG_CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED |
+                                                        D3D12_ROOT_SIGNATURE_FLAG_SAMPLER_HEAP_DIRECTLY_INDEXED};
     ComPtr<ID3DBlob>          serialized, error;
     graphics::check(D3D12SerializeRootSignature(&root_description, D3D_ROOT_SIGNATURE_VERSION_1, &serialized, &error),
                     "Serialize texture sampling root");
@@ -242,10 +231,8 @@ void verify(graphics::Device& device, std::filesystem::path const& assets, Fixtu
     list.SetComputeRootConstantBufferView(0U, constants->GetGPUVirtualAddress());
     list.SetComputeRootShaderResourceView(1U, bindings->GetGPUVirtualAddress());
     list.SetComputeRootShaderResourceView(2U, probes->GetGPUVirtualAddress());
-    list.SetComputeRootDescriptorTable(3U, views.gpu(0U));
-    list.SetComputeRootDescriptorTable(4U, samplers.gpu(0U));
-    list.SetComputeRootDescriptorTable(5U, views.gpu(texture_count));
-    list.SetComputeRoot32BitConstant(6U, static_cast<unsigned>(data.probes.size()), 0U);
+    list.SetComputeRootDescriptorTable(3U, views.gpu(texture_count));
+    list.SetComputeRoot32BitConstant(4U, static_cast<unsigned>(data.probes.size()), 0U);
     list.SetPipelineState(pipeline.Get());
     list.Dispatch((static_cast<unsigned>(data.probes.size()) + 63U) / 64U, 1U, 1U);
     device.submit(true);
@@ -273,22 +260,9 @@ void verify(graphics::Device& device, std::filesystem::path const& assets, Fixtu
 }
 } // namespace
 
-TEST(RendererTextureSamplingGpu, BoundedDescriptors) {
-    graphics::Device device(tajs::test::validation());
-    auto const       data = fixture();
-    verify(device, tajs::test::shader_assets(), data, Binding::Bounded);
-}
-
-TEST(RendererTextureSamplingGpu, ExtendedDescriptors) {
-    graphics::Device device(tajs::test::validation());
-    if (device.capabilities().resource_binding < D3D12_RESOURCE_BINDING_TIER_2)
-        GTEST_SKIP() << "Extended descriptor tables require resource binding tier 2.";
-    verify(device, tajs::test::shader_assets(), fixture(), Binding::Extended);
-}
-
 TEST(RendererTextureSamplingGpu, DirectHeapIndexing) {
     graphics::Device device(tajs::test::validation());
-    if (!device.capabilities().direct_heap_indexing)
-        GTEST_SKIP() << "This adapter does not expose direct heap indexing.";
-    verify(device, tajs::test::shader_assets(), fixture(), Binding::Direct);
+    ASSERT_TRUE(device.capabilities().direct_heap_indexing);
+    EXPECT_GE(device.capabilities().resource_binding, D3D12_RESOURCE_BINDING_TIER_3);
+    verify(device, tajs::test::shader_assets(), fixture());
 }

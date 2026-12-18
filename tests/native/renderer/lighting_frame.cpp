@@ -92,14 +92,12 @@ enum class Mode {
     High,
     Cheap,
     Combined,
-    Near,
     Sparse,
     SparseFsr,
     Prediction,
     Lists,
-    Maps,
+    RayShadows,
     ScreenDiffuse,
-    Probes,
     Specular,
     ScreenGlossy,
     NoGlossy,
@@ -115,14 +113,12 @@ struct Trial {
 constexpr Trial trials[] = {{Mode::High, "high"},
                             {Mode::Cheap, "cheap"},
                             {Mode::Combined, "combined"},
-                            {Mode::Near, "near-2m"},
                             {Mode::Sparse, "sparse"},
                             {Mode::SparseFsr, "sparse-fsr"},
                             {Mode::Prediction, "depth-prediction"},
                             {Mode::Lists, "receiver-lists"},
-                            {Mode::Maps, "maps"},
+                            {Mode::RayShadows, "ray-shadows"},
                             {Mode::ScreenDiffuse, "screen-diffuse"},
-                            {Mode::Probes, "probes"},
                             {Mode::Specular, "specular-only"},
                             {Mode::ScreenGlossy, "screen-glossy"},
                             {Mode::NoGlossy, "no-glossy"},
@@ -147,22 +143,21 @@ FrameOptions options(Mode mode) {
     frame.mesh_cluster_culling = true;
     frame.mesh_page_budget_kib = low ? 16U : 2048U;
     frame.static_mesh_lod_error_pixels = .002F;
-    frame.technique = cheap ? Technique::Hard : mode == Mode::Maps ? Technique::Filtered : Technique::NearRaysFarMaps;
+    frame.technique = cheap                                              ? Technique::Hard
+                      : mode == Mode::RayShadows || mode == Mode::NoRays ? Technique::RayTraced
+                                                                         : Technique::Filtered;
     frame.shadow_update_budget = low ? 2U : high ? 16U : 8U;
     frame.directional_shadow_pages = true;
-    frame.shadow_ray_distance_m = high ? 12.F : mode == Mode::Near || sparse ? 2.F : 4.F;
     frame.diffuse_indirect = mode == Mode::Specular        ? scene::DiffuseIndirect::Off
                              : cheap                       ? scene::DiffuseIndirect::Environment
                              : mode == Mode::ScreenDiffuse ? scene::DiffuseIndirect::ScreenSpace
-                             : mode == Mode::Probes        ? scene::DiffuseIndirect::Probes
-                                                           : scene::DiffuseIndirect::ScreenThenProbes;
+                                                           : scene::DiffuseIndirect::Probes;
     frame.probe_updates_per_frame = sparse ? 4U : low ? 32U : high ? 512U : 128U;
     frame.probe_spacing = 1.5F;
     frame.indirect_ray_budget = sparse ? 512U : low ? 4096U : high ? 49152U : 16384U;
     frame.specular_indirect = cheap || mode == Mode::NoGlossy ? scene::SpecularIndirect::Environment
-                              : sparse                        ? scene::SpecularIndirect::RayTraced
                               : mode == Mode::ScreenGlossy    ? scene::SpecularIndirect::ScreenSpace
-                                                              : scene::SpecularIndirect::ScreenThenRays;
+                                                              : scene::SpecularIndirect::RayTraced;
     return frame;
 }
 
@@ -305,20 +300,20 @@ void check(CompletedRenderFrame const& frame, FrameOptions const& options, Mode 
     require(plan.primary.effective == Provider::HardwareRaster && actual.visibility_buffer() &&
                 actual.gpu_occlusion_culling == (options.gpu_occlusion_culling && plan.consumes_occlusion_results()) &&
                 actual.mesh_cluster_culling && actual.mesh_page_budget_kib == options.mesh_page_budget_kib &&
-                actual.shadow_update_budget == options.shadow_update_budget && actual.light_trial == options.light_trial &&
-                plan.executes(Stage::ReceiverLights) == (mode == Mode::Lists) &&
-                plan.executes(Stage::Reflections) == options.has_reflections() &&
-                includes(plan.pass(Stage::Lighting).writes, FrameProduct::SpecularResponse) == options.has_reflections() &&
-                includes(plan.pass(Stage::Composition).reads, FrameProduct::SpecularResponse) == options.has_reflections(),
+                actual.shadow_update_budget == (maps_shadows(actual.technique) ? options.shadow_update_budget : 0U) &&
+                actual.light_trial == options.light_trial && plan.executes(Stage::ReceiverLights) == (mode == Mode::Lists) &&
+                plan.executes(Stage::Reflections) == actual.has_reflections() &&
+                includes(plan.pass(Stage::Lighting).writes, FrameProduct::SpecularResponse) == actual.has_reflections() &&
+                includes(plan.pass(Stage::Composition).reads, FrameProduct::SpecularResponse) == actual.has_reflections(),
             "Unqualified geometry, direct or glossy provider");
     auto const& work = plan.indirect;
     require(work.probe_queries + work.reflection_slots <= actual.indirect_ray_budget, "Exceeded indirect budget");
     if (mode == Mode::NoRays) {
-        require(plan.visibility.fallback == FrameFallback::RaySceneUnavailable && plan.visibility.effective == Provider::FilteredShadows &&
-                    plan.diffuse.fallback == FrameFallback::RaySceneUnavailable && plan.diffuse.effective == Provider::ScreenSpaceDiffuse &&
+        require(plan.visibility.fallback == FrameFallback::RaySceneUnavailable && plan.visibility.effective == Provider::HardShadows &&
+                    plan.diffuse.fallback == FrameFallback::RaySceneUnavailable && plan.diffuse.effective == Provider::EnvironmentDiffuse &&
                     plan.reflections.fallback == FrameFallback::RaySceneUnavailable &&
-                    plan.reflections.effective == Provider::ScreenSpaceReflections && !actual.indirect_ray_budget,
-                "Missing software scene did not fall back to maps and screen space");
+                    plan.reflections.effective == Provider::EnvironmentSpecular && !actual.indirect_ray_budget,
+                "Missing software scene did not fall back to hard shadow maps and environment");
     } else {
         require(actual.technique == options.technique && actual.diffuse_indirect == options.diffuse_indirect &&
                     actual.specular_indirect == options.specular_indirect && plan.visibility.fallback == FrameFallback::None &&
@@ -342,7 +337,7 @@ struct Timing {
     std::array<std::vector<double>, stages.size()> passes;
     std::uint64_t                                  peak = 0, local = 0, waits = 0;
     unsigned                                       histories = 0, invalidations = 0, predictions = 0;
-    std::uint64_t                                  probes = 0, slots = 0, selected = 0, deferred = 0, ray = 0, missing = 0, redraws = 0;
+    std::uint64_t                                  probes = 0, slots = 0, selected = 0, deferred = 0, missing = 0, redraws = 0;
     std::uint64_t                                  requested = 0, resident = 0, loads = 0, staging = 0, reduced = 0;
     std::uint64_t probe_updates = 0, updated_pages = 0, over_budget = 0, invalid = 0, pending = 0, ready = 0;
     std::uint64_t directional_bytes = 0;
@@ -389,7 +384,6 @@ struct Timing {
         slots += plan.indirect.reflection_slots;
         selected += plan.shadow_work.selected_views;
         deferred += plan.shadow_work.deferred_views;
-        ray += plan.shadow_work.ray_views;
         missing += plan.shadow_work.missing_views;
         redraws += plan.directional_pages.redrawn;
         auto const& pages = frame.workload.detail_pages;
@@ -404,8 +398,7 @@ struct Timing {
         using test::percentile;
         require(requested && peak, "No page requests or tracked device allocations");
         if (mode == Mode::Pressure || mode == Mode::NoRays) {
-            require(reduced && resident < requested && deferred &&
-                        (mode == Mode::Pressure ? ray == deferred && !missing : missing == deferred && !ray),
+            require(reduced && resident < requested && deferred && missing == deferred,
                     "Budget pressure must exercise detail and shadow fallback");
         } else {
             require(!missing && requested == resident, "Unexpected page or shadow coverage loss");
@@ -425,18 +418,15 @@ struct Timing {
             memory.total.peak_allocated_bytes, memory.total.unmeasured_allocations);
         std::cout << std::format(
             "{} totals resident={} requested={} loads={} staging_B={} detail_budget_frames={} selected={} deferred={} "
-            "ray_views={} missing={} directional_redraws={} probe_rays={} glossy_slots={} taa_reused={} lighting_invalidations={} fsr_resets={} predicted={}\n",
-            tag, resident, requested, loads, staging, reduced, selected, deferred, ray, missing, redraws, probes, slots, histories,
+            "missing={} directional_redraws={} probe_rays={} glossy_slots={} taa_reused={} lighting_invalidations={} fsr_resets={} predicted={}\n",
+            tag, resident, requested, loads, staging, reduced, selected, deferred, missing, redraws, probes, slots, histories,
             invalidations, resets, predictions);
         std::cout << std::format(
             "{} shadows local_resident_peak_pages={} local_updated_pages={} over_budget_views={} directional_invalid_sum={} "
             "directional_pending_sum={} directional_ready_sum={} directional_peak_B={} probe_updates={} detail_fallback={} "
             "local_shadow_fallback={}\n",
             tag, resident_pages, updated_pages, over_budget, invalid, pending, ready, directional_bytes, probe_updates,
-            reduced ? "detail_budget" : "none",
-            missing ? "update_budget_no_ray_scene"
-            : ray   ? "update_budget_ray_replacement"
-                    : "none");
+            reduced ? "detail_budget" : "none", missing ? "update_budget_missing" : "none");
         std::cout << tag << " pass_median_ms_with_execution_count";
         for (std::size_t i = 0; i < stages.size(); ++i) {
             if (!passes[i].empty()) {
@@ -503,15 +493,15 @@ bool replay(graphics::Device& device, scene::RenderWorldSnapshot world, bool out
             // Readbacks are confined to the untimed first lap.
             if (!i) {
                 auto const& e = plan.effective;
-                std::cout << std::format(
-                    "{} plan internal={}x{} output={}x{} primary={} shadows={} diffuse={} glossy={} resolve={} "
-                    "fsr={} provider=\"{}\" page_KiB={} shadow_views={} ray_distance_m={} probe_updates={} indirect_limit={} "
-                    "ray_fallback={} luid={:08x}{:08x} settings={:016x}\n",
-                    tag, current->render_width, current->render_height, width, height, label(plan.primary), label(plan.visibility),
-                    label(plan.diffuse), label(plan.reflections), label(plan.output_producer), size.effective_quality, size.provider,
-                    e.mesh_page_budget_kib, e.shadow_update_budget, e.shadow_ray_distance_m, e.probe_updates_per_frame,
-                    e.indirect_ray_budget, plan.visibility.fallback == FrameFallback::RaySceneUnavailable ? "scene_unavailable" : "none",
-                    current->adapter_luid_high, current->adapter_luid_low, current->render_settings_identity);
+                std::cout << std::format("{} plan internal={}x{} output={}x{} primary={} shadows={} diffuse={} glossy={} resolve={} "
+                                         "fsr={} provider=\"{}\" page_KiB={} shadow_views={} probe_updates={} indirect_limit={} "
+                                         "ray_fallback={} luid={:08x}{:08x} settings={:016x}\n",
+                                         tag, current->render_width, current->render_height, width, height, label(plan.primary),
+                                         label(plan.visibility), label(plan.diffuse), label(plan.reflections), label(plan.output_producer),
+                                         size.effective_quality, size.provider, e.mesh_page_budget_kib, e.shadow_update_budget,
+                                         e.probe_updates_per_frame, e.indirect_ray_budget,
+                                         plan.visibility.fallback == FrameFallback::RaySceneUnavailable ? "scene_unavailable" : "none",
+                                         current->adapter_luid_high, current->adapter_luid_low, current->render_settings_identity);
             }
             auto image = viewer.capture_linear();
             require(image.width == width && image.height == height && image.pixels.size() == 4 * pixels, "Invalid reconstructed extent");

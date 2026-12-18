@@ -204,9 +204,9 @@ void check_frame(Renderer& view, scene::EvaluatedStaticMeshSection const& sheet,
 
 TEST(RendererRayUpdateComparisonGpu, MatchedDeformation) {
     graphics::Device device(test::validation());
-    if (device.capabilities().resource_binding < D3D12_RESOURCE_BINDING_TIER_2 || !device.timestamp_frequency() ||
-        !graphics::graphics_diagnostics_options().gpu_timestamps || device.diagnostics_status().gpu_validation) {
-        GTEST_SKIP() << "Requires tier 2 bindings and GPU timestamps without GPU validation instrumentation.";
+    if (!device.timestamp_frequency() || !graphics::graphics_diagnostics_options().gpu_timestamps ||
+        device.diagnostics_status().gpu_validation) {
+        GTEST_SKIP() << "Requires GPU timestamps without GPU validation instrumentation.";
     }
     std::array<Mesh, warmup + samples> poses;
     for (unsigned f = 0; f < poses.size(); ++f) {
@@ -228,8 +228,7 @@ TEST(RendererRayUpdateComparisonGpu, MatchedDeformation) {
             options.ray_geometry_mode = mode;
             options.ray_build.split_triangles = split;
             options.ray_build.gpu_binary = false;
-            Renderer view(device, test::shader_assets(), {}, options.descriptor_binding, RendererLifetime::WaitForIdle, mode,
-                          options.ray_build);
+            Renderer view(device, test::shader_assets(), {}, RendererLifetime::WaitForIdle, mode, options.ray_build);
             view.resize(width, height);
             Series        publication{}, primary{}, shadows{}, lighting{}, total{};
             unsigned      builds = 0, refits = 0, static_uploads = 0, pose_uploads = 0, tlas_refits = 0, tlas_builds = 0;
@@ -352,8 +351,7 @@ TEST(RendererGpuBvhGpu, CompressedRefitMatchesFreshBuildAcrossPoses) {
         options.ray_build.traversal = variant.traversal;
         options.ray_build.order = variant.order;
         options.ray_build.gpu_binary = variant.gpu;
-        Renderer view(device, test::shader_assets(), {}, options.descriptor_binding, RendererLifetime::WaitForIdle, variant.mode,
-                      options.ray_build);
+        Renderer view(device, test::shader_assets(), {}, RendererLifetime::WaitForIdle, variant.mode, options.ray_build);
         view.resize(width, height);
         for (unsigned f = 0; f < poses.size(); ++f) {
             SCOPED_TRACE(f);

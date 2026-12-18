@@ -330,15 +330,15 @@ Options parse_options(int argc, wchar_t** argv) {
                 capture.indirect_debug = static_cast<IndirectDebug>(it - names.begin());
             } else if (flag == L"--output") {
                 auto const output = std::ranges::find_if(outputs, [&](auto const& item) { return value == item.file_stem; });
-                if (output == outputs.end() || output->stage == Stage::Reference) {
-                    throw std::runtime_error("Unknown raster output. Use --path-samples for the path reference.");
+                if (output == outputs.end()) {
+                    throw std::runtime_error("Unknown capture output. Use path-reference for raw path tracing.");
                 }
                 repeated_selector = repeated_selector || capture.output.has_value();
                 capture.output = static_cast<Output>(output - outputs.begin());
             } else {
                 auto const technique = std::ranges::find_if(techniques, [&](auto const& item) { return value == item.file_stem; });
                 if (technique == techniques.end()) {
-                    throw std::runtime_error("Expected hard, filtered, soft, ray, off or near_rays_far_maps after --technique.");
+                    throw std::runtime_error("Expected hard, filtered, soft, ray, or off after --technique.");
                 }
                 repeated_selector = repeated_selector || capture.technique.has_value();
                 capture.technique = static_cast<Technique>(technique - techniques.begin());
@@ -358,7 +358,7 @@ Options parse_options(int argc, wchar_t** argv) {
     if (auto const& receiver = capture.shadow_receiver) {
         if (repeated_selector || capture.output != Output::Lighting || !capture.technique || capture.technique == Technique::Off ||
             capture.report_path.empty()) {
-            throw std::runtime_error("--shadow-receiver requires --output lighting, --technique hard|filtered|soft|ray|near_rays_far_maps "
+            throw std::runtime_error("--shadow-receiver requires --output lighting, --technique hard|filtered|soft|ray "
                                      "and --capture-report FILE exactly once each.");
         }
         if (capture.path_samples || capture.indirect_debug != IndirectDebug::None || capture.all_scenes || !capture.camera_route.empty()) {
@@ -401,9 +401,9 @@ void write_usage() {
                  "[--test-validation=api|gpu] [--test-artifacts DIRECTORY]\n";
 #endif
     std::cout
-        << "TajsEngine [--open FILE] [--capture-dir DIRECTORY] [--capture-report FILE] [--all-scenes] [--validate] [--no-ao] [--no-gpu-culling] [--reflections] [--timings] [--linear] [--path-samples COUNT [--path-bounces COUNT]] [--size WIDTHxHEIGHT] [--technique NAME] [--output NAME]\n";
+        << "TajsEngine [--open FILE] [--capture-dir DIRECTORY] [--capture-report FILE] [--all-scenes] [--validate] [--no-ao] [--no-gpu-culling] [--reflections] [--timings] [--linear] [--path-samples COUNT] [--path-bounces COUNT] [--size WIDTHxHEIGHT] [--technique NAME] [--output NAME]\n";
     std::cout << "Capture camera: --capture-camera ENTITY (default: Scene runtime camera, then lowest camera entity ID)\n";
-    std::cout << "Shadow diagnostics: --shadow-receiver X,Y,LIGHT --output lighting --technique hard|filtered|soft|ray|near_rays_far_maps "
+    std::cout << "Shadow diagnostics: --shadow-receiver X,Y,LIGHT --output lighting --technique hard|filtered|soft|ray "
                  "--capture-report FILE (zero-based pixel from top left and zero-based evaluated light slot, one scene without a route)\n";
     std::cout
         << "Use --output shadow-visibility --debug-light SLOT for a zero-based light slot. Indirect diagnostics require --output lighting. Use --indirect-view diffuse-weights|diffuse-radiance|specular-weights|specular-radiance. Add --linear for PFM.\n";

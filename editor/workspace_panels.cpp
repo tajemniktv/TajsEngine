@@ -83,13 +83,14 @@ constexpr std::array render_categories{
     RenderCategory{RenderGroup::Reflections, L"Specular indirect"},
     RenderCategory{RenderGroup::AmbientOcclusion, L"Ambient visibility"},
     RenderCategory{RenderGroup::PathTransport, L"Path transport"},
+    RenderCategory{RenderGroup::PathReference, L"Path Reference"},
     RenderCategory{RenderGroup::Reconstruction, L"Reconstruction"},
     RenderCategory{RenderGroup::Presentation, L"Presentation"},
     RenderCategory{RenderGroup::Display, L"Display"},
     RenderCategory{RenderGroup::Implementation, L"Advanced"},
     RenderCategory{RenderGroup::Camera, L"Camera"},
 };
-static_assert(render_categories.size() == static_cast<std::size_t>(RenderGroup::Quality) + 1U);
+static_assert(render_categories.size() == static_cast<std::size_t>(RenderGroup::PathReference) + 1U);
 
 constexpr float      modified_filter_width = 114.F;
 constexpr std::array field_names{L"Name",      L"X",       L"Y",           L"Z",           L"Red",        L"Green",      L"Blue",
@@ -2569,6 +2570,15 @@ void Workspace::State::build_project_settings(Item& dialog, float w, float h, Do
                 y += std::max(field_height, height + 10.F);
             } else {
                 y += field_height;
+            }
+            if (setting.key == "primary_visibility") {
+                // There is no DXR backend. Keep this capability out of the
+                // authored descriptor until the resolver can honor it.
+                auto& hardware = button(list, "project.render.hardware_ray_tracing.value", {28.F, y, field_width - 28.F, 26.F},
+                                        L"Use hardware ray tracing (unavailable)", {}, false, false, Role::Toggle, L"Off");
+                ui::style_button(hardware, editor_theme, {.quiet = true});
+                tooltips["project.render.hardware_ray_tracing.value"] = L"Ray Tracing currently uses software traversal on the GPU.";
+                y += 36.F;
             }
             if (quality_preview && reason.empty()) {
                 auto const* choice = renderer::setting_provider(preview, setting.key);

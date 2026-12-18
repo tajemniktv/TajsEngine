@@ -1,0 +1,30 @@
+# Staging sets shader_dir explicitly. install(SCRIPT) supplies the runtime prefix.
+block()
+    cmake_policy(SET CMP0057 NEW)
+    if(NOT DEFINED shader_dir)
+        set(shader_dir "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/assets")
+    endif()
+    if(NOT IS_ABSOLUTE "${shader_dir}" OR NOT IS_DIRECTORY "${shader_dir}" OR IS_SYMLINK "${shader_dir}")
+        message(FATAL_ERROR "Expected an absolute engine assets directory: ${shader_dir}")
+    endif()
+    set(active "@shader_names@")
+    set(retired
+        ResolveVisibility.dxil ShadeViewLayer-no-local-rays-read-only.dxil
+        RasterLocalShadowMask.dxil RasterLocalShadowMask-compact8.dxil RasterLocalShadowMask-compressed8.dxil
+        ScreenThenRaysReflections.dxil ScreenThenRaysReflectionsCounters.dxil ScreenThenRaysReflections-secondary.dxil
+        HardVisibility-receiver.dxil FilteredVisibility-receiver.dxil SoftVisibility-receiver.dxil
+        Shade-receiver.dxil ShadeScreenDiffuse-receiver.dxil ShadeScreenDiffuse-diffuse-receiver.dxil
+        ShadeScreenDiffuse-specular-receiver.dxil ShadeScreenDiffuse-source-receiver.dxil
+        ShadeScreenDiffuse-source-specular-receiver.dxil)
+    file(GLOB staged LIST_DIRECTORIES false RELATIVE "${shader_dir}" "${shader_dir}/*.dxil")
+    foreach(file IN LISTS staged)
+        if(file IN_LIST active OR NOT file MATCHES "^[A-Za-z0-9_-]+[.]dxil$")
+            continue()
+        endif()
+        string(REGEX REPLACE "-(bindless|extended)[.]dxil$" ".dxil" base "${file}")
+        if(base MATCHES "^TraceReference(LightTrial|Opaque|Thin)?(Counters)?-compact8[.]dxil$" OR
+           base IN_LIST retired OR base IN_LIST active OR base STREQUAL "TextureSampling.dxil")
+            file(REMOVE "${shader_dir}/${file}")
+        endif()
+    endforeach()
+endblock()

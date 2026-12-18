@@ -232,7 +232,7 @@ def run_fixture(name, args):
                 # Interactive providers must never affect independent path samples.
                 if attempt == "replay":
                     settings = {key: "false" for key in CONTRIBUTION_SWITCHES}
-                    settings.update(shadows_enabled="false", diffuse_indirect="screen_then_probes", specular_indirect="screen_then_rays",
+                    settings.update(shadows_enabled="false", diffuse_indirect="probes", specular_indirect="ray_traced",
                                     direct_light_sampling="reservoir_reuse", path_denoise="true", path_adaptive_budget="true",
                                     reconstruction_enabled="true", reconstruction_method="fsr", eye_adaptation="true")
                     edits = [arg for key, value in settings.items() for arg in ("--set-render-setting", key, value)]
@@ -246,7 +246,7 @@ def run_fixture(name, args):
                 check_camera(capture["camera"], camera_id, fixture)
                 scene_report, = json.loads(report_path.read_text(encoding="utf-8"))["scenes"]
                 frame, = scene_report["captures"]
-                for key, method in (("diffuse_indirect", "screen_then_probes"), ("specular_indirect", "screen_then_rays")):
+                for key, method in (("diffuse_indirect", "probes"), ("specular_indirect", "ray_traced")):
                     expected = method if attempt == "replay" else "environment"
                     if frame[key] != {"requested": expected, "effective": None}:
                         raise ValueError(f"Incorrect reference provider for {key}: {frame[key]}")

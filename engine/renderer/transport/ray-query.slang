@@ -65,8 +65,6 @@ public struct RayTriangleVertices
     public uint normal_b;
 };
 
-#if defined(TAJS_EXTENDED_MATERIAL_BINDINGS) || defined(TAJS_DIRECT_MATERIAL_BINDINGS)
-#define TAJS_SPLIT_RAY_GEOMETRY 1
 static const uint ray_split_pose = 1u;
 static const uint ray_split_primary = 2u;
 struct RayTriangleAttributes
@@ -91,22 +89,18 @@ RayGeometryTriangle ray_join_triangle(RayTriangleVertices v, RayTriangleAttribut
             a.color_a, a.color_b, a.color_c, a.previous_a, a.previous_b, a.previous_c,
             a.tangent_a, a.tangent_b, a.tangent_c};
 }
-#endif
 
 public RayBvhNode ray_blas_node(uint index, uint geometry_layout)
 {
-#ifdef TAJS_SPLIT_RAY_GEOMETRY
     if (geometry_layout == ray_split_pose)
     {
         return deformed_nodes[index];
     }
-#endif
     return blas_nodes[index];
 }
 
 public RayTriangleVertices ray_vertices(uint index, uint geometry_layout)
 {
-#ifdef TAJS_SPLIT_RAY_GEOMETRY
     if (geometry_layout == ray_split_pose)
     {
         return deformed_vertices[index];
@@ -115,14 +109,12 @@ public RayTriangleVertices ray_vertices(uint index, uint geometry_layout)
     {
         return primary_vertices[index];
     }
-#endif
     const RayGeometryTriangle t = ray_triangles[index];
     return {t.a, t.source_triangle, t.b, t.normal_a, t.c, t.normal_b};
 }
 
 RayGeometryTriangle ray_triangle(uint index, uint geometry_layout)
 {
-#ifdef TAJS_SPLIT_RAY_GEOMETRY
     if (geometry_layout == ray_split_pose)
     {
         return ray_join_triangle(deformed_vertices[index], deformed_attributes[index]);
@@ -131,7 +123,6 @@ RayGeometryTriangle ray_triangle(uint index, uint geometry_layout)
     {
         return ray_join_triangle(primary_vertices[index], primary_attributes[index]);
     }
-#endif
     return ray_triangles[index];
 }
 

@@ -72,12 +72,9 @@ public struct ProbeIrradiance
     public float3 value;
     // Valid, occluded cells still contribute coverage: occlusion must stay dark.
     public float coverage;
-    // Optional six signed-axis estimates for directional screen replacement.
-    // All lobes use the same validated corners and visibility as the receiver.
-    public float3 lobes[probe_axis_count];
 };
 
-public ProbeIrradiance probe_irradiance(float3 world, float3 geometric_normal, bool directional = false)
+public ProbeIrradiance probe_irradiance(float3 world, float3 geometric_normal)
 {
     ProbeIrradiance result = {};
     const float normal_squared = dot(geometric_normal, geometric_normal);
@@ -149,30 +146,10 @@ public ProbeIrradiance probe_irradiance(float3 world, float3 geometric_normal, b
         const float visibility_distance = probe_directional_lobes(slot, probe_to_surface).a * probe_controls.x;
         const float visibility = 1.0 - smoothstep(visibility_distance + 0.03 * spacing,
                 visibility_distance + 0.25 * spacing, distance);
-        if (directional)
-        {
-            [unroll] for (uint axis = 0u; axis < probe_axis_count; ++axis)
-            {
-                result.lobes[axis] += probe_lobe(slot, axis).rgb * (weight * visibility);
-            }
-        }
-        else
-        {
-            sum += probe_directional_lobes(slot, normal).rgb * (weight * visibility);
-        }
+        sum += probe_directional_lobes(slot, normal).rgb * (weight * visibility);
     }
     if (weights > 1e-8)
     {
-        if (directional)
-        {
-            sum = result.lobes[normal.x < 0.0 ? 1 : 0] * (normal.x * normal.x) +
-                  result.lobes[normal.y < 0.0 ? 3 : 2] * (normal.y * normal.y) +
-                  result.lobes[normal.z < 0.0 ? 5 : 4] * (normal.z * normal.z);
-            [unroll] for (uint axis = 0u; axis < probe_axis_count; ++axis)
-            {
-                result.lobes[axis] = result.lobes[axis] * (probe_controls.y * window / weights);
-            }
-        }
         const float3 irradiance = (sum / weights) * probe_controls.y;
         if (all(isfinite(irradiance)))
         {
