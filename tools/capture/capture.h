@@ -36,6 +36,7 @@ struct CaptureOptions {
     std::optional<renderer::ShadowReceiverRequest> shadow_receiver{};
     bool                                           all_scenes = false;
     bool                                           benchmark_sun = false;
+    bool                                           geometry_trace = false;
     bool                                           interactive_publication = false;
     // Hosts can withhold the ray scene to exercise actual renderer fallbacks.
     bool                               publish_ray_scene = true;
@@ -73,6 +74,7 @@ struct RouteSample {
 };
 
 struct FrameReport {
+    std::optional<renderer::GeometryTrace>        geometry_trace{};
     renderer::FramePlan                           plan;
     renderer::PassTimings                         timings;
     std::optional<unsigned>                       samples_per_pixel;

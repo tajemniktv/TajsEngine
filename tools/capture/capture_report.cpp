@@ -297,6 +297,41 @@ std::string json_contributions(FrameOptions const& options) {
                        options.technique != Technique::Off);
 }
 
+void write_geometry_trace(std::ostream& out, GeometryTrace const& trace) {
+    out << std::format(R"("geometry_trace":{{"world":"{}","generation":{},"revision":{},"publication":{},"camera":"{:016x}","rows":[)",
+                       trace.world.world, trace.world.generation, trace.world.revision, trace.publication, trace.camera);
+    bool first = true;
+    for (auto const& row : trace.rows) {
+        if (!first)
+            out << ',';
+        first = false;
+        out << std::format(R"({{"entity":"{}","foliage_owner":"{}","primitive":{},"page":{},"residency":{},"lod":{},)"
+                           R"("shadow_only":{},"camera_only":{},"casts_shadows":{},"mesh_stream_hash":"{:016x}",)"
+                           R"("gpu_material_hash":"{:016x}","transform_hash":"{:016x}","vertex_allocation":{},"index_allocation":{},)"
+                           R"("vertex_offset":{},"index_offset":{},"final_indirect_indices":{},"winning_pixels":{}}})",
+                           row.key.entity, row.key.foliage_owner, row.key.primitive, row.key.page, static_cast<unsigned>(row.residency),
+                           row.lod, row.shadow_only, row.camera_only, row.casts_shadows, row.geometry_hash, row.material_hash,
+                           row.transform_hash, row.vertex_allocation, row.index_allocation, row.vertex_offset, row.index_offset,
+                           trace.culling ? std::to_string(row.submitted_indices) : "null", row.winning_pixels);
+    }
+    out << R"(],"indirect_commands":)";
+    if (trace.culling) {
+        out << '[';
+        first = true;
+        for (auto const& command : trace.culling->rows) {
+            if (!first)
+                out << ',';
+            first = false;
+            out << std::format(R"({{"row":{},"first_index":{},"index_count":{},"predicted":{},"submitted":{}}})", command.source_row,
+                               command.first_index, command.index_count, command.predicted, command.submitted);
+        }
+        out << ']';
+    } else {
+        out << "null";
+    }
+    out << "},\n         ";
+}
+
 void write_frame(std::ostream& out, const FrameReport& report) {
     const auto& plan = report.plan;
     const auto  output = plan.requested.output;
@@ -304,6 +339,8 @@ void write_frame(std::ostream& out, const FrameReport& report) {
     const auto  samples = report.samples_per_pixel;
     auto const& camera = report.camera;
     out << "        {";
+    if (report.geometry_trace)
+        write_geometry_trace(out, *report.geometry_trace);
     write_work_limits(out, report);
     auto const settings = settings_report(plan);
     out << std::format("\"authored_settings\": {},\n         \"inactive_settings\": {},\n         "

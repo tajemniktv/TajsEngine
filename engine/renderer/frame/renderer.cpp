@@ -2938,6 +2938,31 @@ std::vector<std::uint8_t> Renderer::read_visibility_identities() {
     return bytes;
 }
 
+GeometryTrace Renderer::capture_geometry_trace() {
+    GeometryTrace trace;
+    auto const    ids = read_visibility_identities();
+    auto const    completed = latest_completed_frame();
+    if (!completed || completed->frame_id != last_recorded_frame_id_ || completed->scene_revision != scene_revision_)
+        throw std::logic_error("Geometry trace belongs to another frame.");
+    trace.camera = completed->context.camera_revision;
+    trace.world = world_revision();
+    trace.publication = scene_revision_;
+    trace.rows = scene_.geometry_trace_rows();
+    for (std::size_t offset = 0; offset < ids.size(); offset += 8U) {
+        unsigned id;
+        std::memcpy(&id, ids.data() + offset, sizeof(id));
+        if (id)
+            ++trace.rows.at(id - 1U).winning_pixels;
+    }
+    if (camera_culling_) {
+        trace.culling = capture_culling_decisions();
+        for (auto const& command : trace.culling->rows)
+            if (command.submitted)
+                trace.rows.at(command.source_row).submitted_indices += command.index_count;
+    }
+    return trace;
+}
+
 std::vector<Renderer::SourceHit> Renderer::capture_source_hits() {
     auto const             bytes = read_visibility_identities();
     auto const             rows = scene_.source_instances();

@@ -2312,6 +2312,116 @@ TEST(RendererGeometryComparisonGpu, AnimatedResidentRaySource) {
     device.wait_idle();
 }
 
+// Consumer fixture v1. The second sheet lies outside both camera frusta,
+// inside the fixed point light and on the positive bounded query.
+scene::RenderWorldSnapshot relief_readers() {
+    auto  world = scene::geometry_fixture("geo-relief");
+    auto& first = world.sections.front();
+    first.casts_shadows = true;
+    first.primitive = 17;
+    auto second = first;
+    second.id = 2;
+    second.transform._41 = 20;
+    second.bounds.min.x += 20;
+    second.bounds.max.x += 20;
+    world.bounds.max.x = second.bounds.max.x;
+    world.sections.push_back(second);
+    auto& light = world.lights.emplace_back();
+    light.entity = 40;
+    light.kind = scene::LightKind::Point;
+    light.position = {4, 2, -6};
+    light.properties.range = 32;
+    light.properties.intensity = 120;
+    light.properties.shadows = true;
+    return world;
+}
+
+TEST(RendererGeometryComparisonGpu, ReliefReaderOrder) {
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    auto const       world = relief_readers();
+    std::array       cameras{world.camera, world.camera};
+    cameras[0].position.x = -3;
+    cameras[1].position.x = 3;
+    std::array<GeometryTruth, 2> control;
+    for (bool reverse : {false, true}) {
+        auto     resources = std::make_shared<RenderResources>(device);
+        Renderer left(device, test::shader_assets(), resources), right(device, test::shader_assets(), resources);
+        left.resize(128, 80);
+        right.resize(128, 80);
+        for (unsigned readers : {0U, 1U, 2U, 3U}) {
+            bool const maps = (readers & 1U) != 0;
+            bool const rays = (readers & 2U) != 0;
+            for (unsigned step : {0U, 1U}) {
+                unsigned const i = reverse ? 1U - step : step;
+                SCOPED_TRACE(std::format("reverse={} readers={} view={}", reverse, readers, i));
+                auto& view = i ? right : left;
+                auto  frame = geometry_fixture_options(Output::VisibilityRow);
+                frame.capture_guides = true;
+                frame.capture_occlusion_counts = true;
+                frame.gpu_geometry = frame.mesh_cluster_culling = frame.gpu_frustum_culling = true;
+                frame.static_mesh_lod_error_pixels = .001F;
+                frame.mesh_page_budget_kib = i ? 32768U : 1U;
+                if (readers) {
+                    frame.output = Output::Lighting;
+                    frame.direct_diffuse = true;
+                    frame.technique = maps ? Technique::Hard : Technique::Off;
+                    frame.paged_local_shadows = maps;
+                    if (rays)
+                        frame.diffuse_indirect = scene::DiffuseIndirect::Probes;
+                }
+                auto snapshot = world;
+                snapshot.camera = cameras[i];
+                view.set_capture_world(std::move(snapshot), {&frame, 1});
+                view.draw(cameras[i], frame);
+                auto const& plan = view.frame_plan();
+                ASSERT_TRUE(plan.available() && plan.effective.gpu_geometry);
+                EXPECT_EQ(plan.pass(Stage::LocalShadows).required, maps);
+                EXPECT_EQ(plan.pass(Stage::Probes).required, rays);
+                EXPECT_EQ(view.mesh_lods().paging.resident > 0, i == 1);
+                auto const trace = view.capture_geometry_trace();
+                ASSERT_TRUE(trace.culling);
+                std::uint64_t winners = 0;
+                bool          offscreen = false;
+                for (auto const& row : trace.rows) {
+                    EXPECT_EQ(row.key.primitive, 17U);
+                    EXPECT_NE(row.geometry_hash, 0U);
+                    EXPECT_NE(row.material_hash, 0U);
+                    if (row.key.entity == 2) {
+                        offscreen = true;
+                        EXPECT_EQ(row.winning_pixels, 0U);
+                    }
+                    if (row.winning_pixels) {
+                        EXPECT_EQ(row.key.entity, 1U);
+                        EXPECT_GT(row.submitted_indices, 0U);
+                        EXPECT_NE(row.vertex_allocation, 0U);
+                        EXPECT_NE(row.index_allocation, 0U);
+                    }
+                    winners += row.winning_pixels;
+                }
+                EXPECT_TRUE(offscreen);
+                EXPECT_EQ(winners, 128U * 80U);
+                GeometryTruth actual{view.capture_visibility().depth, view.capture_source_hits()};
+                ASSERT_EQ(actual.hits.size(), 128U * 80U);
+                EXPECT_TRUE(std::ranges::all_of(actual.hits, [](auto const& hit) { return hit.entity == 1 && hit.primitive == 17; }));
+                if (!readers && !reverse)
+                    control[i] = actual;
+                else
+                    check_geometry_truth(control[i], actual);
+                if (rays) {
+                    auto const hit = view.trace_shadow_segment({20.03F, .01F, -1}, {20.03F, .01F, 1});
+                    ASSERT_EQ(hit.status, ShadowSegmentStatus::Blocked);
+                    EXPECT_EQ(hit.entity, 2U);
+                    EXPECT_EQ(hit.primitive, 17U);
+                    EXPECT_EQ(hit.source_triangle, 2U * (64 * 128 + 64));
+                    EXPECT_EQ(view.trace_shadow_segment({20.03F, .01F, -1}, {20.03F, .01F, -.1F}).status, ShadowSegmentStatus::Clear);
+                }
+            }
+        }
+        device.wait_idle();
+    }
+}
+
 TEST(RendererGeometryComparisonGpu, RaySourceSurvivesCameraPageTransitions) {
     using namespace renderer;
     graphics::Device device(test::validation());

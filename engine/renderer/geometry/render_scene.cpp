@@ -402,6 +402,57 @@ bool coarse(SceneInstance const& section) {
 }
 } // namespace
 
+std::vector<GeometryTraceRow> RenderScene::geometry_trace_rows() const {
+    auto hash = [](std::span<std::byte const> bytes, std::uint64_t value = 14695981039346656037ULL) {
+        for (auto byte : bytes)
+            value = (value ^ std::to_integer<unsigned>(byte)) * 1099511628211ULL;
+        return value;
+    };
+    std::unordered_map<ID3D12Resource*, std::size_t>            allocations;
+    std::unordered_map<assets::MeshAsset const*, std::uint64_t> fingerprints;
+    std::vector<GeometryTraceRow>                               rows;
+    rows.reserve(instances_.size());
+    for (auto const& source : instances_) {
+        auto const index = rows.size();
+        auto&      row = rows.emplace_back();
+        row.key = source.surface_key();
+        row.residency = source.page_residency;
+        row.lod = source.static_mesh_lod;
+        row.shadow_only = source.shadow_only;
+        row.camera_only = source.camera_only;
+        row.casts_shadows = source.casts_shadows;
+        row.transform_hash = hash(std::as_bytes(std::span(&source.transform, 1)));
+        if (index < instance_data_.size()) {
+            auto bytes = std::as_bytes(std::span(&instance_data_[index], 1));
+            row.material_hash = hash(bytes.subspan(offsetof(InstanceData, color_opacity)));
+            if (index < advanced_materials_.size())
+                row.material_hash = hash(std::as_bytes(std::span(&advanced_materials_[index], 1)), row.material_hash);
+        }
+        if (!source.mesh)
+            continue;
+        auto [it, inserted] = fingerprints.try_emplace(source.mesh.get());
+        if (inserted) {
+            auto const vertices = hash(std::as_bytes(std::span(source.mesh->vertices)));
+            it->second = hash(std::as_bytes(std::span(source.mesh->indices)), vertices);
+        }
+        row.geometry_hash = it->second;
+        if (auto found = meshes_.find(source.mesh.get()); found != meshes_.end() && found->second) {
+            auto const& mesh = *found->second;
+            if (mesh.vertices) {
+                row.vertex_allocation = allocations.try_emplace(mesh.vertices.Get(), allocations.size() + 1).first->second;
+                row.vertex_offset = mesh.vertex_view.BufferLocation - mesh.vertices->GetGPUVirtualAddress() +
+                                    std::uint64_t(mesh.base_vertex) * mesh.vertex_view.StrideInBytes;
+            }
+            if (mesh.indices) {
+                row.index_allocation = allocations.try_emplace(mesh.indices.Get(), allocations.size() + 1).first->second;
+                row.index_offset = mesh.index_view.BufferLocation - mesh.indices->GetGPUVirtualAddress() +
+                                   std::uint64_t(mesh.first_index) * (mesh.index_view.Format == DXGI_FORMAT_R16_UINT ? 2U : 4U);
+            }
+        }
+    }
+    return rows;
+}
+
 unsigned RenderScene::source_triangle(SceneInstance const& row, unsigned local) {
     if (!row.mesh || local >= row.mesh->indices.size() / 3)
         throw std::out_of_range("Triangle outside published mesh.");

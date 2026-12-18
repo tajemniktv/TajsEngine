@@ -19,6 +19,25 @@ struct VisibilityUpload;
 struct MeshChoice;
 struct MeshLodSelection;
 
+// Explicit readback diagnostics only. Hashes describe published bytes,
+// including texture slots. Allocation IDs are local to this snapshot.
+struct GeometryTraceRow {
+    scene::EvaluatedSurfaceKey key{};
+    scene::PageResidency       residency{};
+    unsigned                   lod = 0;
+    bool                       shadow_only = false, camera_only = false, casts_shadows = false;
+    std::uint64_t              geometry_hash = 0, material_hash = 0, transform_hash = 0;
+    std::size_t                vertex_allocation = 0, index_allocation = 0;
+    std::uint64_t              vertex_offset = 0, index_offset = 0;
+    std::uint64_t              submitted_indices = 0, winning_pixels = 0;
+};
+struct GeometryTrace {
+    scene::WorldRevision            world;
+    std::uint64_t                   publication = 0, camera = 0;
+    std::vector<GeometryTraceRow>   rows;
+    std::optional<CullingDecisions> culling;
+};
+
 struct ScenePublication {
     SceneUploadStats stats;
     bool             radiance_changed = false;
@@ -164,6 +183,7 @@ public:
     [[nodiscard]] scene::Bounds const& bounds() const { return world_bounds_; }
     // Borrowed until the next publication. Fine pages require complete caster coverage.
     [[nodiscard]] std::span<SceneInstance const> source_instances() const { return instances_; }
+    [[nodiscard]] std::vector<GeometryTraceRow> geometry_trace_rows() const;
     [[nodiscard]] bool complete_shadow_depth() const { return excluded_cells_.empty(); }
     [[nodiscard]] bool has_environment() const { return environment_texture_ != nullptr; }
     [[nodiscard]] scene::EvaluatedEnvironment const& environment() const { return environment_; }

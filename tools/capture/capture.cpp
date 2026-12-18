@@ -393,6 +393,8 @@ FrameReport capture_frame(Renderer& renderer, const scene::Camera& camera, scene
             throw std::runtime_error("No matching completed shadow receiver diagnostic.");
         }
     }
+    if (options.geometry_trace)
+        report.geometry_trace = renderer.capture_geometry_trace();
     auto const uploads = renderer.mesh_page_uploads();
     report.page_uploads.assign(uploads.begin(), uploads.end());
     auto const shadow_schedule = renderer.local_shadow_schedule();
@@ -504,6 +506,10 @@ CaptureReport capture_batch(const CaptureOptions& options, const std::filesystem
         }
         const auto camera_entity = world.camera_entity;
         const auto frames = capture_frames(options, opened.render_settings);
+        if (options.geometry_trace && (options.report_path.empty() || !route.empty() || frames.size() != 1 || options.timings ||
+                                       options.viewport_outputs || !frames.front().visibility_buffer() || frames.front().depth_only))
+            throw std::invalid_argument(
+                "Geometry tracing requires one raster visibility output with a capture report, without timings or a route.");
         if (!route.empty() && (frames.size() != 1 || frames.front().output == Output::PathReference ||
                                (frame_uses_path_transport(frames.front()) && !options.interactive_publication))) {
             throw std::invalid_argument("Camera routes require composable lighting or interactive path transport.");

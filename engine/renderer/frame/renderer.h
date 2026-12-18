@@ -134,6 +134,7 @@ public:
     // Optional aggregate diagnostic readback of the latest indirect camera draws.
     std::vector<unsigned> capture_culling_counts();
     [[nodiscard]] CullingDecisions capture_culling_decisions();
+    [[nodiscard]] GeometryTrace capture_geometry_trace();
     [[nodiscard]] DepthPredictionCounts capture_depth_prediction();
     // Raw D32 camera depth and R32G32 instance/primitive words for exact comparison.
     struct VisibilityReadback {
