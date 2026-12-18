@@ -22,10 +22,21 @@ enum class LightingTransport { Composable, Path };
 enum class DirectLightSampling { Exhaustive, Reservoir, ReservoirReuse, SpatialReservoir };
 inline constexpr std::array<std::string_view, 4> direct_light_sampling_names{"exhaustive", "reservoir", "reservoir_reuse",
                                                                              "spatial_reservoir"};
+enum class ShadowSource { ShadowMaps, RayTraced };
+inline constexpr std::array<std::string_view, 2> shadow_source_names{"shadow_maps", "ray_traced"};
+enum class ShadowFilter { Hard, Filtered, ContactHardening };
+inline constexpr std::array<std::string_view, 3> shadow_filter_names{"hard", "filtered", "contact_hardening"};
 // Off is a resolved frame state. Authored choices exclude that terminal value
 // so toggling a contribution never overwrites its estimator.
 enum class ShadowMethod { Hard, Filtered, ContactHardening, RayTraced, Off };
-inline constexpr std::array<std::string_view, 5> shadow_method_names{"hard", "filtered", "contact_hardening", "ray_traced", "off"};
+[[nodiscard]] constexpr ShadowSource shadow_source(ShadowMethod method) {
+    return method == ShadowMethod::RayTraced ? ShadowSource::RayTraced : ShadowSource::ShadowMaps;
+}
+[[nodiscard]] constexpr ShadowFilter shadow_filter_for(ShadowMethod method) {
+    if (method == ShadowMethod::ContactHardening)
+        return ShadowFilter::ContactHardening;
+    return method == ShadowMethod::Filtered ? ShadowFilter::Filtered : ShadowFilter::Hard;
+}
 enum class AmbientOcclusionMethod { ScreenSpace, RayTraced };
 enum class SpecularIndirect { Environment, ScreenSpace, RayTraced, Off };
 inline constexpr std::array<std::string_view, 4> specular_indirect_names{"environment", "screen_space", "ray_traced", "off"};
@@ -136,7 +147,8 @@ struct RenderSettings {
     bool                   transmission = true;
     bool                   participating_media = true;
     bool                   shadows_enabled = true;
-    ShadowMethod           shadow_method = ShadowMethod::Hard;
+    ShadowSource           shadow_method = ShadowSource::ShadowMaps;
+    ShadowFilter           shadow_filter = ShadowFilter::Hard;
     float                  shadow_filter_scale = 1;
     bool                   paged_local_shadows = false;
     bool                   ao_enabled = true;
@@ -190,7 +202,15 @@ struct RenderSettings {
     float                  camera_far_m = Camera::far_clip;
 
     [[nodiscard]] CameraClipping camera_clipping() const { return {camera_near_m, camera_far_m}; }
-    [[nodiscard]] ShadowMethod requested_shadows() const { return shadows_enabled ? shadow_method : ShadowMethod::Off; }
+    [[nodiscard]] ShadowMethod requested_shadows() const {
+        if (!shadows_enabled)
+            return ShadowMethod::Off;
+        if (shadow_method == ShadowSource::RayTraced)
+            return ShadowMethod::RayTraced;
+        if (shadow_filter == ShadowFilter::ContactHardening)
+            return ShadowMethod::ContactHardening;
+        return shadow_filter == ShadowFilter::Filtered ? ShadowMethod::Filtered : ShadowMethod::Hard;
+    }
     [[nodiscard]] DiffuseIndirect requested_diffuse() const { return diffuse_indirect_enabled ? diffuse_indirect : DiffuseIndirect::Off; }
     [[nodiscard]] SpecularIndirect requested_specular() const {
         return specular_indirect_enabled ? specular_indirect : SpecularIndirect::Off;

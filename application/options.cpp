@@ -291,6 +291,16 @@ Options parse_options(int argc, wchar_t** argv) {
             capture.gpu_frustum_culling = false;
         } else if (flag == L"--reflections") {
             capture.screen_reflections = true;
+        } else if (flag == L"--primary-visibility") {
+            if (++index == argc || capture.primary_visibility)
+                throw std::invalid_argument("Specify --primary-visibility once with raster or software_ray.");
+            std::wstring_view const value(argv[index]);
+            if (value == L"raster")
+                capture.primary_visibility = tajs::scene::PrimaryVisibility::Raster;
+            else if (value == L"software_ray")
+                capture.primary_visibility = tajs::scene::PrimaryVisibility::SoftwareRay;
+            else
+                throw std::invalid_argument("Expected raster or software_ray after --primary-visibility.");
         } else if (flag == L"--composable-outputs") {
             capture.viewport_outputs = true;
         } else if (flag == L"--linear") {
@@ -383,9 +393,10 @@ Options parse_options(int argc, wchar_t** argv) {
 
 bool has_capture_options(capture::CaptureOptions const& capture) {
     return capture.interactive_publication || capture.benchmark_sun || capture.all_scenes || !capture.report_path.empty() ||
-           !capture.camera_route.empty() || capture.viewport_outputs || capture.linear_capture || capture.path_samples != 0 ||
-           capture.path_bounces || capture.debug_light || capture.technique || capture.output || capture.camera_entity ||
-           capture.indirect_debug != IndirectDebug::None || capture.shadow_receiver || capture.width != 1280 || capture.height != 720;
+           !capture.camera_route.empty() || capture.viewport_outputs || capture.primary_visibility || capture.linear_capture ||
+           capture.path_samples != 0 || capture.path_bounces || capture.debug_light || capture.technique || capture.output ||
+           capture.camera_entity || capture.indirect_debug != IndirectDebug::None || capture.shadow_receiver || capture.width != 1280 ||
+           capture.height != 720;
 }
 
 void write_usage() {
@@ -403,7 +414,7 @@ void write_usage() {
                  "[--test-validation=api|gpu] [--test-artifacts DIRECTORY]\n";
 #endif
     std::cout
-        << "TajsEngine [--open FILE] [--capture-dir DIRECTORY] [--capture-report FILE] [--all-scenes] [--validate] [--no-ao] [--no-gpu-culling] [--reflections] [--timings] [--linear] [--path-samples COUNT] [--path-bounces COUNT] [--size WIDTHxHEIGHT] [--technique NAME] [--output NAME | --composable-outputs]\n";
+        << "TajsEngine [--open FILE] [--capture-dir DIRECTORY] [--capture-report FILE] [--all-scenes] [--validate] [--no-ao] [--no-gpu-culling] [--reflections] [--timings] [--linear] [--path-samples COUNT] [--path-bounces COUNT] [--size WIDTHxHEIGHT] [--technique NAME] [--output NAME | --composable-outputs] [--primary-visibility raster|software_ray]\n";
     std::cout << "Capture camera: --capture-camera ENTITY (default: Scene runtime camera, then lowest camera entity ID)\n";
     std::cout << "Shadow diagnostics: --shadow-receiver X,Y,LIGHT --output lighting --technique hard|filtered|soft|ray "
                  "--capture-report FILE (zero-based pixel from top left and zero-based evaluated light slot, one scene without a route)\n";

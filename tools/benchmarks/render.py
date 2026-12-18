@@ -459,7 +459,7 @@ def qualify_direct(root, cases):
         expected = dict(primary_visibility="raster",
                         material_resolve="split" if split else "fused",
                         lighting_transport="composable", direct_diffuse=True, direct_specular=True,
-                        surface_emission=True, shadows_enabled=True, shadow_method="hard",
+                        surface_emission=True, shadows_enabled=True, shadow_method="shadow_maps", shadow_filter="hard",
                         frame_generation=False, reconstruction_enabled=False, ao_enabled=False,
                         transmission=False, participating_media=False, visible_background=False,
                         environment_lighting=False, diffuse_indirect_enabled=False, specular_indirect_enabled=False)

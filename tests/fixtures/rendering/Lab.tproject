@@ -113,6 +113,7 @@
     "reconstruction_method": "taa",
     "specular_indirect": "environment",
     "reflection_range_m": 28.0,
+    "shadow_filter": "hard",
     "shadow_filter_scale": 1.0,
     "shadow_method": "ray_traced",
     "ssil_radius_m": 3.0,

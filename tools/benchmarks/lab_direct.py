@@ -165,7 +165,7 @@ def main():
 
 def survey_settings(technique, policy):
     gpu = policy == "gpu"
-    settings = dict(SETTINGS, shadow_method=technique, gpu_geometry=gpu,
+    settings = dict(SETTINGS, shadow_method="shadow_maps", shadow_filter=technique, gpu_geometry=gpu,
                     mesh_cluster_culling=True, gpu_frustum_culling=True)
     if gpu:
         settings.update(static_mesh_lod_enabled=True, static_mesh_lod_error_pixels=0.5,

@@ -123,6 +123,13 @@ def main():
             "assert-missing\tproject.render.exposure_ev.reset",
             "snapshot\tdefault exposure",
             perform(setting("exposure_ev") + ".value", "set-value", "1.5"),
+            category(1),
+            *choose("shadow_filter", "contact_hardening"),
+            *choose("shadow_method", "ray_traced"),
+            "assert\tproject.render.shadow_filter.inactive\trole\tlabel",
+            "assert\tproject.render.shadow_filter.value\tlabel\tContact hardening",
+            *choose("shadow_method", "shadow_maps"),
+            "assert-missing\tproject.render.shadow_filter.inactive",
             category(0),
             "assert\tproject.render.primary_visibility.value\tlabel\tRasterization",
             *choose("primary_visibility", "software_ray"),
@@ -226,7 +233,7 @@ def main():
                    for node in event["nodes"]):
                 raise RuntimeError("Project Settings still exposes a layer/override row")
         saved = json.loads(fixture_io.read(project))
-        expected = {"exposure_ev": 1.5, "primary_visibility": "raster",
+        expected = {"shadow_method": "shadow_maps", "shadow_filter": "contact_hardening", "exposure_ev": 1.5, "primary_visibility": "raster",
                     "ray_build_method": "binned_sah", "ray_traversal": "compressed8", "async_software_blas": True,
                     "ray_instance_builder": "morton", "ray_instance_rebuild_enabled": True, "ray_instance_rebuild_percent": 75,
                     "gpu_binary_bvh": False, "light_selection": "receiver_clusters", "split_material_resolve": True,
@@ -267,7 +274,10 @@ def main():
         if sha(project) != saved_hash or sha(level) != original_level:
             raise RuntimeError("The Reference output switch modified project or Scene authoring")
         editor("reopen", [
-            *open_settings(), category(8),
+            *open_settings(), category(1),
+            "assert\tproject.render.shadow_method.value\tlabel\tShadow maps",
+            "assert\tproject.render.shadow_filter.value\tlabel\tContact hardening",
+            category(8),
             assert_value("exposure_ev", "1.5"),
             "assert\tproject.render.exposure_ev.reset\trole\tbutton",
             category(0),

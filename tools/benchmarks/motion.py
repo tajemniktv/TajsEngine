@@ -686,8 +686,8 @@ def main():
     args = parser.parse_args()
     if args.frames < 2 or args.warmups < 0 or args.frames + args.warmups > 4096 or args.timeout < 1:
         parser.error("Use at least two frames, nonnegative warmups, at most 4096 total draws and a positive timeout.")
-    if any(key == "shadow_method" for key, _ in args.setting or []):
-        parser.error("Use --technique to choose the shadow method.")
+    if any(key in ("shadow_method", "shadow_filter") for key, _ in args.setting or []):
+        parser.error("Use --technique to choose the shadow method and filter.")
     if args.path_sweep is not None:
         if (args.path_sweep < 16 or args.route != "cornell" or args.compare or args.limits or args.geometry_pairs
                 or args.instrumentation not in ("timing", "rays")):

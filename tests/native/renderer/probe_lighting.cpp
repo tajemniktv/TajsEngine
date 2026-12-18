@@ -311,7 +311,7 @@ TEST(RendererProbeLightingGpu, AdmissionPreservesTheRequestAndRetriesOnlyNeededP
     EXPECT_EQ(denied.requested.diffuse_indirect, scene::DiffuseIndirect::Probes);
     EXPECT_EQ(denied.requested.specular_indirect, scene::SpecularIndirect::RayTraced);
     EXPECT_EQ(denied.diffuse.fallback, FrameFallback::ProbeAtlasUnavailable);
-    EXPECT_EQ(denied.reflections.fallback, FrameFallback::SpecularResponseUnavailable);
+    EXPECT_EQ(denied.specular.fallback, FrameFallback::SpecularResponseUnavailable);
     EXPECT_TRUE(denied.executes(Stage::Occlusion));
     EXPECT_FALSE(denied.executes(Stage::Probes));
     EXPECT_FALSE(denied.executes(Stage::Reflections));
@@ -326,7 +326,7 @@ TEST(RendererProbeLightingGpu, AdmissionPreservesTheRequestAndRetriesOnlyNeededP
     viewer.draw(world.camera, frame);
     auto const& recovered = viewer.frame_plan();
     EXPECT_EQ(recovered.diffuse.effective, FrameProvider::DiffuseProbes);
-    EXPECT_EQ(recovered.reflections.effective, FrameProvider::RayTracedReflections);
+    EXPECT_EQ(recovered.specular.effective, FrameProvider::RayTracedReflections);
     EXPECT_TRUE(recovered.executes(Stage::Probes));
     EXPECT_TRUE(recovered.executes(Stage::Reflections));
     EXPECT_FALSE(recovered.executes(Stage::Occlusion));

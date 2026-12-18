@@ -157,7 +157,7 @@ void check_render() {
                scene::render_setting_is_default(settings, index_of("ao_radius_m")),
            "Reset restores the shipped value and clears the reset affordance.");
 
-    scene::edit_render_setting(settings, "shadow_method", "filtered");
+    scene::edit_render_setting(settings, "shadow_filter", "filtered");
     scene::edit_render_setting(settings, "terrain_cell_proxies", "true");
     scene::edit_render_setting(settings, "paged_local_shadows", "true");
     scene::edit_render_setting(settings, "ray_geometry_mode", "split_deformations");
@@ -277,7 +277,8 @@ void check_render_pipeline_settings(std::filesystem::path const& root) {
                !json.contains("quality_profiles") && !json.contains("quality_profile"),
            "New project storage must contain one settings object without legacy layer keys.");
     expect(json.at("render_settings").size() == scene::render_setting_schema().size() &&
-               json.at("render_settings").at("shadow_method") == "hard" && json.at("render_settings").at("ao_enabled") == true,
+               json.at("render_settings").at("shadow_method") == "shadow_maps" &&
+               json.at("render_settings").at("shadow_filter") == "hard" && json.at("render_settings").at("ao_enabled") == true,
            "Saving concrete values includes values equal to shipped defaults, preventing default changes from changing saved projects.");
 
     for (auto key : switches)
@@ -298,6 +299,8 @@ void check_render_pipeline_settings(std::filesystem::path const& root) {
         std::pair{"primary_visibility", "visibility_buffer"},
         std::pair{"primary_visibility", "forward_control"},
         std::pair{"shadow_method", "near_rays_far_maps"},
+        std::pair{"shadow_method", "filtered"},
+        std::pair{"shadow_filter", "ray_traced"},
         std::pair{"diffuse_indirect", "screen_then_probes"},
         std::pair{"specular_indirect", "screen_then_rays"},
         std::pair{"direct_light_sampling", "spatial"},
@@ -544,6 +547,32 @@ TEST(SettingsTypedScopes, DisabledMethodsSurviveReloadAndIndependentReactivation
         EXPECT_EQ(request.technique != renderer::Technique::Off, active.shadows_enabled);
         EXPECT_TRUE(request.direct_diffuse && request.direct_specular);
         EXPECT_EQ(scene::decode_render_settings(scene::encode_render_settings(active)), active);
+    }
+}
+
+TEST(SettingsTypedScopes, ShadowFiltersSurviveSourceChangesAndDisabledReload) {
+    for (auto [key, expected] : {std::pair{"hard", scene::ShadowMethod::Hard},
+                                 {"filtered", scene::ShadowMethod::Filtered},
+                                 {"contact_hardening", scene::ShadowMethod::ContactHardening}}) {
+        SCOPED_TRACE(key);
+        scene::RenderSettings settings;
+        scene::edit_render_setting(settings, "shadow_filter", key);
+        auto const check = [&](scene::ShadowMethod method, bool filter_active) {
+            auto const restored = scene::decode_render_settings(scene::encode_render_settings(settings));
+            ASSERT_EQ(restored, settings);
+            EXPECT_EQ(restored.shadow_filter, scene::shadow_filter_for(expected));
+            EXPECT_EQ(renderer::frame_options(restored).technique, method);
+            EXPECT_EQ(renderer::ProjectRenderPlan(restored).inactive_reason("shadow_filter").empty(), filter_active);
+        };
+        check(expected, true);
+        ASSERT_TRUE(scene::edit_render_setting(settings, "shadow_method", "ray_traced"));
+        check(scene::ShadowMethod::RayTraced, false);
+        ASSERT_TRUE(scene::edit_render_setting(settings, "shadows_enabled", "false"));
+        check(scene::ShadowMethod::Off, false);
+        ASSERT_TRUE(scene::edit_render_setting(settings, "shadow_method", "shadow_maps"));
+        check(scene::ShadowMethod::Off, false);
+        ASSERT_TRUE(scene::edit_render_setting(settings, "shadows_enabled", "true"));
+        check(expected, true);
     }
 }
 

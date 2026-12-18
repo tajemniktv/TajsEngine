@@ -162,14 +162,14 @@ void replay(graphics::Device& device, scene::RenderWorldSnapshot world, bool out
         }
         if (mode == Mode::Unavailable) {
             EXPECT_EQ(plan.diffuse.fallback, FrameFallback::RaySceneUnavailable);
-            EXPECT_EQ(plan.reflections.fallback, FrameFallback::RaySceneUnavailable);
+            EXPECT_EQ(plan.specular.fallback, FrameFallback::RaySceneUnavailable);
             EXPECT_EQ(plan.visibility.fallback, FrameFallback::None);
             EXPECT_EQ(plan.visibility.effective, FrameProvider::FilteredShadows);
             EXPECT_EQ(gi.probe_queries + gi.reflection_slots, 0U);
         }
         if (mode == Mode::High || mode == Mode::Low || mode == Mode::Deferred || mode == Mode::NoAo) {
             EXPECT_EQ(plan.diffuse.effective, FrameProvider::DiffuseProbes);
-            EXPECT_EQ(plan.reflections.effective, FrameProvider::RayTracedReflections);
+            EXPECT_EQ(plan.specular.effective, FrameProvider::RayTracedReflections);
             EXPECT_EQ(plan.visibility.effective, FrameProvider::FilteredShadows);
             EXPECT_FALSE(plan.executes(Stage::Occlusion));
             EXPECT_EQ(plan.effective.specular_indirect, scene::SpecularIndirect::RayTraced);

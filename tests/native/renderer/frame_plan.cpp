@@ -359,7 +359,7 @@ TEST(RendererFramePlan, DormantChoicesSurviveRoundTripWithoutRequestingWork) {
     verify_dependencies(on);
     EXPECT_EQ(on.visibility.effective, Provider::RayTracedShadows);
     EXPECT_EQ(on.diffuse.effective, Provider::DiffuseProbes);
-    EXPECT_EQ(on.reflections.effective, Provider::RayTracedReflections);
+    EXPECT_EQ(on.specular.effective, Provider::RayTracedReflections);
     EXPECT_EQ(on.effective.fsr_quality, 4U);
     EXPECT_EQ(on.effective.fsr_sharpness, 0.F);
     EXPECT_EQ(on.effective.probe_radius, 17.F);
@@ -664,7 +664,7 @@ void verify_ray_availability() {
     require(plan.available() && plan.effective.technique == Technique::Hard &&
                 plan.visibility == ProviderChoice{Provider::RayTracedShadows, Provider::HardShadows, FrameFallback::RaySceneUnavailable},
             "Raster shadows must declare why they were selected for missing ray data.");
-    require(plan.occlusion.effective == Provider::ScreenSpaceOcclusion && plan.reflections.effective == Provider::EnvironmentSpecular &&
+    require(plan.occlusion.effective == Provider::ScreenSpaceOcclusion && plan.specular.effective == Provider::EnvironmentSpecular &&
                 plan.diffuse.effective == Provider::EnvironmentDiffuse && !plan.effective.uses_probes() && !plan.uses_probes &&
                 !plan.executes(Stage::Probes),
             "All unavailable ray consumers must use their effective fallbacks.");
@@ -1509,7 +1509,7 @@ TEST(RendererFramePlan, SpecularSettingsResolveOneProviderAndOneReceiverResponse
         verify_dependencies(plan);
         EXPECT_EQ(plan.requested.specular_indirect, mode.method);
         EXPECT_EQ(plan.effective.specular_indirect, mode.method);
-        EXPECT_EQ(plan.reflections, (ProviderChoice{mode.provider, mode.provider}));
+        EXPECT_EQ(plan.specular, (ProviderChoice{mode.provider, mode.provider}));
         bool const trace = mode.method != SpecularIndirect::Environment && mode.method != SpecularIndirect::Off;
         EXPECT_EQ(plan.executes(Stage::Reflections), trace);
         EXPECT_EQ(plan.composite_reflections, trace);
@@ -1540,7 +1540,7 @@ TEST(RendererFramePlan, SpecularSettingsResolveOneProviderAndOneReceiverResponse
             ready.specular_response_supported = false;
             plan = make_frame_plan(frame, ready);
             verify_dependencies(plan);
-            EXPECT_EQ(plan.reflections,
+            EXPECT_EQ(plan.specular,
                       (ProviderChoice{mode.provider, Provider::EnvironmentSpecular, FrameFallback::SpecularResponseUnavailable}));
             EXPECT_EQ(plan.effective.specular_indirect, SpecularIndirect::Environment);
             EXPECT_FALSE(plan.pass(Stage::Reflections).required);
@@ -1686,7 +1686,7 @@ TEST(RendererFramePlan, HiddenEmitterSourceFollowsTheEffectiveTracer) {
     auto const denied = make_frame_plan(frame, world);
     verify_dependencies(denied);
     EXPECT_FALSE(includes(denied.pass(Stage::Lighting).writes, Product::ReflectionSource));
-    EXPECT_EQ(denied.reflections.fallback, FrameFallback::SpecularResponseUnavailable);
+    EXPECT_EQ(denied.specular.fallback, FrameFallback::SpecularResponseUnavailable);
 }
 
 TEST(RendererFramePlan, ScreenSpaceDiffuse) {
@@ -1807,8 +1807,11 @@ TEST(RendererFramePlan, RaySettingsAndFallbacksStayConsistentAcrossLightingChoic
             for (auto shadow :
                  {scene::ShadowMethod::Hard, scene::ShadowMethod::Filtered, scene::ShadowMethod::RayTraced, scene::ShadowMethod::Off}) {
                 settings.shadows_enabled = shadow != scene::ShadowMethod::Off;
-                if (settings.shadows_enabled)
-                    settings.shadow_method = shadow;
+                if (settings.shadows_enabled) {
+                    settings.shadow_method = scene::shadow_source(shadow);
+                    if (settings.shadow_method == scene::ShadowSource::ShadowMaps)
+                        settings.shadow_filter = scene::shadow_filter_for(shadow);
+                }
                 for (bool secondary : {false, true}) {
                     settings.ao_method = secondary ? scene::AmbientOcclusionMethod::RayTraced : scene::AmbientOcclusionMethod::ScreenSpace;
                     auto const frame = frame_options(settings);
@@ -1854,7 +1857,7 @@ TEST(RendererFramePlan, RaySettingsAndFallbacksStayConsistentAcrossLightingChoic
 TEST(RendererFramePlan, QualityLimitsRespectOverridesAvailabilityAndReference) {
     using namespace tajs;
     auto settings = scene::decode_render_settings(
-        R"({"geometry_detail":"low","static_mesh_lod_enabled":true,"mesh_paging_enabled":true,"shadow_updates":"low","indirect_work":"low","shadow_method":"filtered","diffuse_indirect":"probes","ray_traversal":"compressed8","static_mesh_lod_error_pixels":0.25,"mesh_page_budget_kib":70000,"shadow_update_budget":42,"probe_updates_per_frame":96,"path_sample_limit":512,"path_max_bounces":6,"reference_sample_limit":128,"reference_max_bounces":8})");
+        R"({"geometry_detail":"low","static_mesh_lod_enabled":true,"mesh_paging_enabled":true,"shadow_updates":"low","indirect_work":"low","shadow_method":"shadow_maps","shadow_filter":"filtered","diffuse_indirect":"probes","ray_traversal":"compressed8","static_mesh_lod_error_pixels":0.25,"mesh_page_budget_kib":70000,"shadow_update_budget":42,"probe_updates_per_frame":96,"path_sample_limit":512,"path_max_bounces":6,"reference_sample_limit":128,"reference_max_bounces":8})");
     EXPECT_EQ(scene::decode_render_settings(scene::encode_render_settings(settings)), settings);
     for (auto key : {"static_mesh_lod_error_pixels", "mesh_page_budget_kib", "shadow_update_budget", "probe_updates_per_frame"}) {
         EXPECT_FALSE(tajs::renderer::ProjectRenderPlan(settings).inactive_reason(key).empty());
@@ -1956,7 +1959,7 @@ TEST(RendererFramePlan, IndirectBudgetDoesNotConsumeUnavailableOrReferenceWork) 
     EXPECT_EQ(plan.effective.indirect_ray_budget, 0U);
     EXPECT_EQ(plan.diffuse.effective, Provider::EnvironmentDiffuse);
     EXPECT_EQ(plan.diffuse.fallback, FrameFallback::RaySceneUnavailable);
-    EXPECT_EQ(plan.reflections.effective, Provider::EnvironmentSpecular);
+    EXPECT_EQ(plan.specular.effective, Provider::EnvironmentSpecular);
     ready.ray_scene = RaySceneStatus::Populated;
     ready.screen_diffuse_supported = false;
     ready.specular_response_supported = false;
@@ -1964,7 +1967,7 @@ TEST(RendererFramePlan, IndirectBudgetDoesNotConsumeUnavailableOrReferenceWork) 
     verify_dependencies(plan);
     EXPECT_EQ(plan.diffuse.effective, Provider::DiffuseProbes);
     EXPECT_EQ(plan.diffuse.fallback, FrameFallback::None);
-    EXPECT_EQ(plan.reflections.fallback, FrameFallback::SpecularResponseUnavailable);
+    EXPECT_EQ(plan.specular.fallback, FrameFallback::SpecularResponseUnavailable);
     EXPECT_EQ(plan.effective.probe_updates_per_frame, 10U);
     EXPECT_FALSE(plan.composite_reflections);
     frame.indirect_debug = IndirectDebug::SpecularWeights;
@@ -2052,15 +2055,15 @@ TEST(RendererFramePlan, PendingReflectionsAndBindingLimitsKeepAuthoredChoices) {
     EXPECT_FALSE(plan.effective.ray_build.split_triangles);
     EXPECT_EQ(plan.requested.specular_indirect, SpecularIndirect::RayTraced);
     EXPECT_EQ(plan.effective.specular_indirect, SpecularIndirect::Environment);
-    EXPECT_EQ(plan.reflections.effective, Provider::EnvironmentSpecular);
-    EXPECT_EQ(plan.reflections.fallback, FrameFallback::RayBuildPending);
+    EXPECT_EQ(plan.specular.effective, Provider::EnvironmentSpecular);
+    EXPECT_EQ(plan.specular.fallback, FrameFallback::RayBuildPending);
     EXPECT_FALSE(plan.composite_reflections);
 
     settings.specular_indirect = SpecularIndirect::ScreenSpace;
     plan = make_frame_plan(frame_options(settings), limits);
     verify_dependencies(plan);
     EXPECT_EQ(plan.effective.specular_indirect, SpecularIndirect::ScreenSpace);
-    EXPECT_EQ(plan.reflections.effective, Provider::ScreenSpaceReflections);
+    EXPECT_EQ(plan.specular.effective, Provider::ScreenSpaceReflections);
     settings.primary_visibility = scene::PrimaryVisibility::SoftwareRay;
     settings.lighting_transport = scene::LightingTransport::Path;
     EXPECT_TRUE(tajs::renderer::ProjectRenderPlan(settings).inactive_reason("split_ray_triangles").empty());
@@ -2408,7 +2411,7 @@ TEST(RendererFramePlan, ConcurrentFallbacksRetainEachCauseOnce) {
     auto const plan = make_frame_plan(frame, limits);
     verify_dependencies(plan);
     EXPECT_EQ(plan.diffuse.effective, Provider::EnvironmentDiffuse);
-    EXPECT_EQ(plan.reflections.effective, Provider::EnvironmentSpecular);
+    EXPECT_EQ(plan.specular.effective, Provider::EnvironmentSpecular);
     EXPECT_FALSE(plan.executes(Stage::DepthPyramid));
     EXPECT_FALSE(plan.executes(Stage::ShadowCulling));
     auto const reasons = plan.fallback_reasons();
@@ -2557,7 +2560,7 @@ TEST(RendererFramePlan, PublicationFollowsTheRequestedProducersBeforeAdmission) 
     auto const original = settings;
     auto       request = frame_options(settings);
     auto pending = make_frame_plan(request, {.ray_build = settings.ray_build(), .ray_build_pending = true, .interactive_materials = true});
-    EXPECT_EQ(pending.reflections.fallback, FrameFallback::RayBuildPending);
+    EXPECT_EQ(pending.specular.fallback, FrameFallback::RayBuildPending);
     EXPECT_EQ(pending.effective.specular_indirect, SpecularIndirect::Environment);
     EXPECT_EQ(pending.effective.material_mip_upload_kib, 0U);
     EXPECT_TRUE(frame_publication(request).defer_rays);

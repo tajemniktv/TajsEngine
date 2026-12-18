@@ -94,7 +94,7 @@ TEST(RendererShadowSegmentHardware, BackgroundBuildPublishesOnlyCurrentSources) 
     auto             settings = scene::RenderSettings{.ray_build_method = scene::RayBuildMethod::BinnedSah,
                                                       .ray_traversal = scene::RayTraversalMethod::Wide4,
                                                       .async_software_blas = true,
-                                                      .shadow_method = scene::ShadowMethod::RayTraced};
+                                                      .shadow_method = scene::ShadowSource::RayTraced};
     Renderer         viewer(device, test::shader_assets(), resources, RendererLifetime::WaitForIdle, settings.ray_geometry_mode,
                             settings.ray_build());
     viewer.resize(48, 32);

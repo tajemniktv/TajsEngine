@@ -357,8 +357,8 @@ std::uint64_t settings_identity(FramePlan const& plan, bool instrumented, bool d
         mix(o.ray_build.split_triangles);
         mix(o.ray_build.gpu_binary);
     }
-    for (auto const* choice : {&plan.output_producer, &plan.visibility, &plan.occlusion, &plan.reflections, &plan.diffuse, &plan.primary,
-                               &plan.reconstruction}) {
+    for (auto const* choice :
+         {&plan.output_producer, &plan.visibility, &plan.occlusion, &plan.specular, &plan.diffuse, &plan.primary, &plan.reconstruction}) {
         mix(choice->requested);
         mix(choice->effective);
         mix(choice->fallback);
@@ -2624,7 +2624,7 @@ void Renderer::draw_sky(ID3D12GraphicsCommandList& list, XMMATRIX const& centere
 
 void Renderer::draw_reflections(ID3D12GraphicsCommandList& list, XMMATRIX const& view_projection, FramePlan const& plan, bool instrument,
                                 bool secondary) const {
-    auto const provider = plan.reflections.effective;
+    auto const provider = plan.specular.effective;
     bool const preserve = plan.indirect.reflection_retained != 0U;
     bool const separate_source = plan.effective.separate_reflection_source();
     Device::transition(list, *targets_.reflections_.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);

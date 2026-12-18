@@ -30,6 +30,7 @@ struct CaptureOptions {
     bool                                           timings = false;
     bool                                           linear_capture = false;
     bool                                           viewport_outputs = false;
+    std::optional<scene::PrimaryVisibility>        primary_visibility{};
     std::optional<unsigned>                        debug_light;
     renderer::IndirectDebug                        indirect_debug = renderer::IndirectDebug::None;
     std::optional<renderer::ShadowReceiverRequest> shadow_receiver{};

@@ -125,6 +125,7 @@ TEST(RendererCaptureReport, ViewportBatchUsesOnlyEditorOutputsAndLeavesReference
     using namespace renderer;
     capture::CaptureOptions options{};
     options.viewport_outputs = true;
+    options.primary_visibility = scene::PrimaryVisibility::SoftwareRay;
     EXPECT_THROW(static_cast<void>(capture::capture_frames(options, {})), std::invalid_argument);
     options.technique = Technique::Hard;
     scene::RenderSettings settings;
@@ -132,8 +133,10 @@ TEST(RendererCaptureReport, ViewportBatchUsesOnlyEditorOutputsAndLeavesReference
     auto frames = capture::capture_frames(options, settings);
     for (auto const& frame : frames) {
         EXPECT_FALSE(frame.path_transport);
+        EXPECT_TRUE(frame.software_primary());
         ASSERT_TRUE(frame.intent);
         EXPECT_EQ(frame.intent->lighting_transport, scene::LightingTransport::Path);
+        EXPECT_EQ(frame.intent->primary_visibility, scene::PrimaryVisibility::Raster);
     }
     ASSERT_EQ(frames.size() + 1, viewport_outputs.size());
     for (auto output : viewport_outputs)
@@ -198,7 +201,7 @@ TEST(RendererCaptureReport, ProjectChoicesSurviveDisabledRequestsFallbacksAndRef
     auto&                  frames = report.scenes.emplace_back().captures;
     scene::RenderSettings  settings;
     settings.shadows_enabled = settings.diffuse_indirect_enabled = settings.specular_indirect_enabled = false;
-    settings.shadow_method = scene::ShadowMethod::RayTraced;
+    settings.shadow_method = scene::ShadowSource::RayTraced;
     settings.specular_indirect = scene::SpecularIndirect::RayTraced;
     settings.diffuse_indirect = scene::DiffuseIndirect::Probes;
     settings.reconstruction_method = scene::ReconstructionMethod::Fsr;
@@ -233,6 +236,9 @@ TEST(RendererCaptureReport, ProjectChoicesSurviveDisabledRequestsFallbacksAndRef
         EXPECT_TRUE(disabled.at("effective_settings").contains(field.key));
     }
     EXPECT_EQ(authored.at("shadow_method"), "ray_traced");
+    EXPECT_EQ(authored.at("shadow_filter"), "hard");
+    EXPECT_TRUE(disabled.at("requested_settings").at("shadow_filter").is_null());
+    EXPECT_TRUE(disabled.at("effective_settings").at("shadow_filter").is_null());
     EXPECT_EQ(authored.at("specular_indirect"), "ray_traced");
     EXPECT_EQ(authored.at("diffuse_indirect"), "probes");
     EXPECT_EQ(authored.at("fsr_quality"), "performance");
@@ -251,7 +257,9 @@ TEST(RendererCaptureReport, ProjectChoicesSurviveDisabledRequestsFallbacksAndRef
     auto const& effective = fallback.at("effective_settings");
     EXPECT_EQ(requested.at("shadow_method"), "ray_traced");
     EXPECT_EQ(requested.at("fsr_quality"), "performance");
-    EXPECT_EQ(effective.at("shadow_method"), "hard");
+    EXPECT_TRUE(requested.at("shadow_filter").is_null());
+    EXPECT_EQ(effective.at("shadow_method"), "shadow_maps");
+    EXPECT_EQ(effective.at("shadow_filter"), "hard");
     EXPECT_EQ(effective.at("specular_indirect"), "environment");
     EXPECT_EQ(effective.at("diffuse_indirect"), "environment");
     EXPECT_EQ(effective.at("reconstruction_method"), "taa");
@@ -270,6 +278,7 @@ TEST(RendererCaptureReport, ProjectChoicesSurviveDisabledRequestsFallbacksAndRef
     EXPECT_EQ(paths.at("primary_visibility"), "software_ray");
     EXPECT_FALSE(paths.contains("opaque_shading"));
     EXPECT_EQ(paths.at("shadow_method"), "ray_traced");
+    EXPECT_TRUE(paths.at("shadow_filter").is_null());
     EXPECT_EQ(paths.at("diffuse_indirect"), "path");
     EXPECT_EQ(paths.at("specular_indirect"), "path");
     EXPECT_EQ(paths.at("ao_method"), "off");
@@ -370,7 +379,7 @@ TEST(RendererCaptureReport, ContributionsAreIndependentOfEstimatorNames) {
     EXPECT_TRUE(composable.at("authored_settings").is_null());
     EXPECT_TRUE(composable.at("inactive_settings").is_null());
     EXPECT_TRUE(composable.at("view_overrides").is_null());
-    EXPECT_EQ(composable.at("providers").at("reflections").at("effective"), "specular_indirect_off");
+    EXPECT_EQ(composable.at("providers").at("specular").at("effective"), "specular_indirect_off");
     EXPECT_EQ(composable.at("specular_indirect").at("effective"), "off");
     auto const& channels = composable.at("contributions").at("effective");
     EXPECT_EQ(channels.at("environment_lighting"), false);
@@ -611,7 +620,7 @@ TEST(RendererCaptureReportGpu, FallbackAndSerializedReport) {
     EXPECT_TRUE(captured.at("providers").contains("reconstruction"));
     EXPECT_EQ(captured.at("specular_indirect").at("requested"), "environment");
     EXPECT_EQ(captured.at("specular_indirect").at("effective"), "environment");
-    EXPECT_EQ(captured.at("providers").at("reflections").at("effective"), "environment_specular");
+    EXPECT_EQ(captured.at("providers").at("specular").at("effective"), "environment_specular");
     auto const& channels = captured.at("contributions");
     EXPECT_EQ(channels.at("requested").at("shadows"), true);
     EXPECT_EQ(channels.at("effective").at("shadows"), true);

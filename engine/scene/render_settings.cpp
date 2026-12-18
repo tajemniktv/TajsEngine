@@ -54,9 +54,12 @@ template <class T> Choices choices() {
     } else if constexpr (std::is_same_v<T, DirectLightSampling>) {
         static constexpr std::array labels{"All lights"sv, "Reservoir"sv, "Reservoir with reuse"sv, "Spatial reservoir"sv};
         return {direct_light_sampling_names, labels};
-    } else if constexpr (std::is_same_v<T, ShadowMethod>) {
-        static constexpr std::array labels{"Hard maps"sv, "Filtered maps"sv, "Contact-hardening maps"sv, "Ray Tracing"sv};
-        return {std::span(shadow_method_names).first<static_cast<unsigned>(ShadowMethod::Off)>(), labels};
+    } else if constexpr (std::is_same_v<T, ShadowSource>) {
+        static constexpr std::array labels{"Shadow maps"sv, "Ray Tracing"sv};
+        return {shadow_source_names, labels};
+    } else if constexpr (std::is_same_v<T, ShadowFilter>) {
+        static constexpr std::array labels{"Hard"sv, "Filtered"sv, "Contact hardening"sv};
+        return {shadow_filter_names, labels};
     } else if constexpr (std::is_same_v<T, AmbientOcclusionMethod>) {
         static constexpr std::array names{"screen_space"sv, "ray_traced"sv};
         static constexpr std::array labels{"Screen space"sv, "Ray Tracing"sv};
@@ -210,9 +213,14 @@ std::array const schema{
         Group::Implementation),
     field<&Settings::shadows_enabled>("shadows_enabled", "Direct shadows",
                                       "Test visibility to analytic lights. Turning this off keeps direct illumination.", Group::Shadows),
-    field<&Settings::shadow_method>("shadow_method", "Shadow method",
-                                    "Choose hard, filtered or contact-hardening shadow maps, or trace visibility rays on the GPU.",
-                                    Group::Shadows),
+    field<&Settings::shadow_method>(
+        "shadow_method", "Shadow method",
+        "Use cascades for directional lights and local maps for point and spot lights, or trace visibility rays. Contact-hardening maps require a directional light.",
+        Group::Shadows),
+    field<&Settings::shadow_filter>(
+        "shadow_filter", "Shadow map filter",
+        "Contact-hardening maps apply to directional lights. Local maps use one tap for Hard and a 3 × 3 filter for both other choices.",
+        Group::Shadows),
     field<&Settings::directional_shadow_pages>(
         "directional_shadow_pages", "Directional detail pages",
         "Refine visible sun shadow receivers with a small page cache. Cascades supply missing or invalid coverage.", Group::Shadows),

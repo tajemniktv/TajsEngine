@@ -222,18 +222,18 @@ void choose_providers(FramePlan& plan, FrameNeeds const& needs, FrameAvailabilit
     if (needs.reflections) {
         // A raw hits view is a tracer request, even with environment-only Final.
         specular = requested.has_reflections() ? requested.specular_indirect : ScreenSpace;
-        plan.reflections = unchanged(specular == RayTraced ? Provider::RayTracedReflections : Provider::ScreenSpaceReflections);
+        plan.specular = unchanged(specular == RayTraced ? Provider::RayTracedReflections : Provider::ScreenSpaceReflections);
         if (final_lighting && !availability.specular_response_supported) {
-            plan.reflections.effective = Provider::EnvironmentSpecular;
-            plan.reflections.fallback = FrameFallback::SpecularResponseUnavailable;
+            plan.specular.effective = Provider::EnvironmentSpecular;
+            plan.specular.fallback = FrameFallback::SpecularResponseUnavailable;
             specular = Environment;
         } else if (specular == RayTraced && !ray_ready) {
-            plan.reflections =
+            plan.specular =
                 fallback(Provider::RayTracedReflections, final_lighting ? Provider::EnvironmentSpecular : Provider::Unavailable);
             specular = Environment;
         }
     } else if (final_lighting && !requested.diffuse_view()) {
-        plan.reflections = unchanged(specular == Off ? Provider::SpecularIndirectOff : Provider::EnvironmentSpecular);
+        plan.specular = unchanged(specular == Off ? Provider::SpecularIndirectOff : Provider::EnvironmentSpecular);
     }
     plan.composite_reflections = final_lighting && plan.effective.has_reflections();
     // Screen diffuse is applied after tracing. Specular views consume the
@@ -330,7 +330,7 @@ void describe_output(FramePlan& plan) {
             break;
         case Output::Reflections:
             plan.output_product = Product::Reflections;
-            plan.output_producer = plan.reflections;
+            plan.output_producer = plan.specular;
             break;
         case Output::TriangleIdentity:
             if (plan.availability.has_nontriangles) {
@@ -867,7 +867,7 @@ FramePlan plan_passes(FrameOptions requested, FrameAvailability const& published
             availability.visibility_addressable ? FrameFallback::VisibilityBudget : FrameFallback::VisibilityAddressLimit;
     }
     if (availability.ray_build_pending && !ray_ready) {
-        for (auto* choice : {&plan.output_producer, &plan.primary, &plan.visibility, &plan.diffuse, &plan.occlusion, &plan.reflections}) {
+        for (auto* choice : {&plan.output_producer, &plan.primary, &plan.visibility, &plan.diffuse, &plan.occlusion, &plan.specular}) {
             if (choice->fallback == FrameFallback::RaySceneUnavailable) {
                 choice->fallback = FrameFallback::RayBuildPending;
             }
@@ -1380,7 +1380,7 @@ std::vector<FrameFallback> FramePlan::fallback_reasons() const {
         if (reason != None && !std::ranges::contains(reasons, reason))
             reasons.push_back(reason);
     };
-    for (auto reason : {output_producer.fallback, primary.fallback, visibility.fallback, occlusion.fallback, reflections.fallback,
+    for (auto reason : {output_producer.fallback, primary.fallback, visibility.fallback, occlusion.fallback, specular.fallback,
                         diffuse.fallback, reconstruction.fallback, direct_sampling_fallback, generation_fallback, ray_layout_fallback,
                         ray_builder_fallback, depth_prediction_fallback})
         add(reason);

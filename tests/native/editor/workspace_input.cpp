@@ -626,6 +626,7 @@ TEST(EditorInputDesktop, NarrowDetachedSettingsSearchBothScopes) {
     ASSERT_TRUE(workspace.semantic_tree().perform("project.settings.search", ui::Action::SetValue, L"Contact-hardening maps"));
     check("project.render.shadows_enabled.value");
     check("project.render.shadow_method.value");
+    check("project.render.shadow_filter.value");
     EXPECT_EQ(workspace.semantic_tree().find("project.render.primary_visibility.value"), nullptr);
     ASSERT_TRUE(workspace.semantic_tree().perform("project.settings.search", ui::Action::SetValue, L"specular_indirect"));
     check("project.render.specular_indirect_enabled.value");

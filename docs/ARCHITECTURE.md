@@ -1860,6 +1860,13 @@ shadow policy. Atlas capacity alone cannot establish that a ray is unnecessary.
 The receiving surface owns the ray origin and normal. For finite emitters
 the shadow segment ends before the emitter. Lighting owns the BSDF and map filtering.
 
+Project settings select shadow maps or ray tracing independently of the
+retained map filter. Directional maps use cascades. Hard, filtered and
+contact-hardening modes select their receiver filter. Local maps use one
+tap for hard shadows and a 3×3 filter for either filtered choice. The
+resolved frame technique combines source and filter. Ray tracing and
+disabled shadows have no effective map filter.
+
 When the evaluated scene has no shadow-casting light, composable lighting
 uses unit visibility. It requires no shadow maps or shadow rays. Other
 ray consumers can still require the scene. The directional visibility

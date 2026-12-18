@@ -107,7 +107,7 @@ void verify_specular_ownership(renderer::Renderer& viewer, scene::RenderWorldSna
     test::set_translation(world.sections.front(), {0, 0, 1});
     test::publish(viewer, world, false);
     auto const missing = capture(frame, IndirectDebug::SpecularWeights);
-    EXPECT_EQ(viewer.frame_plan().reflections.fallback, FrameFallback::RaySceneUnavailable);
+    EXPECT_EQ(viewer.frame_plan().specular.fallback, FrameFallback::RaySceneUnavailable);
     EXPECT_FALSE(viewer.frame_plan().effective.secondary.active());
     EXPECT_EQ(viewer.frame_plan().indirect.reflection_slots, 0U);
     EXPECT_NEAR(missing[2], 1.F, .00001F);
@@ -246,11 +246,11 @@ void verify_reflections(renderer::Renderer& renderer) {
     };
     frame.specular_indirect = scene::SpecularIndirect::ScreenSpace;
     const auto screen = capture();
-    EXPECT_EQ(renderer.frame_plan().reflections.effective, renderer::FrameProvider::ScreenSpaceReflections);
+    EXPECT_EQ(renderer.frame_plan().specular.effective, renderer::FrameProvider::ScreenSpaceReflections);
     frame.specular_indirect = scene::SpecularIndirect::RayTraced;
     const auto ray = capture();
     require(screen[0] < 5 && ray[0] > 140 && ray[1] < 24 && ray[2] < 24 &&
-                renderer.frame_plan().reflections.effective == renderer::FrameProvider::RayTracedReflections,
+                renderer.frame_plan().specular.effective == renderer::FrameProvider::RayTracedReflections,
             "Only the ray provider sees the emitter behind the camera.");
     auto const raw = renderer.capture_linear(renderer::Output::Reflections);
     auto const center = ((height / 2) * width + width / 2) * 4U;
@@ -323,9 +323,9 @@ void verify_reflections(renderer::Renderer& renderer) {
     test::set_translation(document.sections.front(), {0.0F, 0.0F, 1.0F});
     test::publish(renderer, document, false);
     static_cast<void>(capture());
-    require(renderer.frame_plan().reflections == renderer::ProviderChoice{renderer::FrameProvider::RayTracedReflections,
-                                                                          renderer::FrameProvider::Unavailable,
-                                                                          renderer::FrameFallback::RaySceneUnavailable} &&
+    require(renderer.frame_plan().specular == renderer::ProviderChoice{renderer::FrameProvider::RayTracedReflections,
+                                                                       renderer::FrameProvider::Unavailable,
+                                                                       renderer::FrameFallback::RaySceneUnavailable} &&
                 !renderer.frame_plan().executes(renderer::Stage::Reflections),
             "Pure rays must report missing acceleration without substituting a screen trace.");
 }
@@ -448,7 +448,7 @@ TEST(RendererReconstructionGpu, ReflectionTargetsFollowTheEffectiveProvider) {
     frame.specular_indirect = scene::SpecularIndirect::ScreenSpace;
     device.set_optional_resources_enabled(false);
     EXPECT_EQ(draw(), environment);
-    EXPECT_EQ(viewer.frame_plan().reflections.fallback, FrameFallback::SpecularResponseUnavailable);
+    EXPECT_EQ(viewer.frame_plan().specular.fallback, FrameFallback::SpecularResponseUnavailable);
     EXPECT_FALSE(viewer.frame_plan().executes(Stage::Reflections));
     EXPECT_EQ(viewer.capture_linear().pixels, base.pixels);
 

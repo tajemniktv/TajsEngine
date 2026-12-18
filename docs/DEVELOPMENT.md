@@ -322,7 +322,14 @@ and report to inspect the viewport outputs on one scene publication. This
 overrides the view's transport and preserves project settings. Unavailable
 outputs retain their report and have no artifacts. Surface IDs use a
 row-major little-endian unsigned 64-bit file (`.u64`) to preserve entity
-identity. Capture Path Reference separately with `--output path-reference`.
+identity. Use `--primary-visibility raster` or `--primary-visibility software_ray`
+for a view-only override. Capture Path Reference separately with
+`--output path-reference`. For example, inspect a standalone Lab scene with
+`python tools/validation/output_audit.py --project projects/Lab/Content/glTF/MultiUVTest/MultiUVTest.tscene --camera 4 --primary-visibility raster --all`.
+Standalone scenes use native 854×480 and a 16-sample, four-bounce reference.
+The combined Lab stress view uses 320×180 and a one-sample, two-bounce
+reference. An unavailable output records its reasons and leaves the audit
+incomplete.
 
 For triangle-only scenes, `triangle-identity` returns the one-based row
 and the low and high 16-bit halves of the zero-based local triangle index

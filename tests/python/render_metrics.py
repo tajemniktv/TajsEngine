@@ -145,7 +145,7 @@ class DirectQualificationTests(unittest.TestCase):
             settings = dict(primary_visibility="raster",
                             material_resolve="split" if split else "fused",
                             lighting_transport="composable", direct_diffuse=True, direct_specular=True,
-                            surface_emission=True, shadows_enabled=True, shadow_method="hard",
+                            surface_emission=True, shadows_enabled=True, shadow_method="shadow_maps", shadow_filter="hard",
                             frame_generation=False, reconstruction_enabled=False, ao_enabled=False,
                             transmission=False, participating_media=False, visible_background=False,
                             environment_lighting=False, diffuse_indirect_enabled=False, specular_indirect_enabled=False)
@@ -177,6 +177,13 @@ class DirectQualificationTests(unittest.TestCase):
         self.change(lambda d: d["settings"][0]["effective_settings"].update(shadows_enabled=False))
         with self.assertRaisesRegex(ValueError, "shadows_enabled"):
             qualify_direct(self.root, self.cases)
+
+    def test_shadow_filter_change_cannot_qualify(self):
+        for value in ("filtered", "contact_hardening", None):
+            with self.subTest(shadow_filter=value):
+                self.change(lambda d: d["settings"][0]["effective_settings"].update(shadow_filter=value))
+                with self.assertRaisesRegex(ValueError, "shadow_filter"):
+                    qualify_direct(self.root, self.cases)
 
 
 if __name__ == "__main__":

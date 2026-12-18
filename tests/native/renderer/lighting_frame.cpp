@@ -311,13 +311,13 @@ void check(CompletedRenderFrame const& frame, FrameOptions const& options, Mode 
     if (mode == Mode::NoRays) {
         require(plan.visibility.fallback == FrameFallback::RaySceneUnavailable && plan.visibility.effective == Provider::HardShadows &&
                     plan.diffuse.fallback == FrameFallback::RaySceneUnavailable && plan.diffuse.effective == Provider::EnvironmentDiffuse &&
-                    plan.reflections.fallback == FrameFallback::RaySceneUnavailable &&
-                    plan.reflections.effective == Provider::EnvironmentSpecular && !actual.indirect_ray_budget,
+                    plan.specular.fallback == FrameFallback::RaySceneUnavailable &&
+                    plan.specular.effective == Provider::EnvironmentSpecular && !actual.indirect_ray_budget,
                 "Missing software scene did not fall back to hard shadow maps and environment");
     } else {
         require(actual.technique == options.technique && actual.diffuse_indirect == options.diffuse_indirect &&
                     actual.specular_indirect == options.specular_indirect && plan.visibility.fallback == FrameFallback::None &&
-                    plan.diffuse.fallback == FrameFallback::None && plan.reflections.fallback == FrameFallback::None,
+                    plan.diffuse.fallback == FrameFallback::None && plan.specular.fallback == FrameFallback::None,
                 "Unexpected provider fallback");
     }
     // All three spot maps fit alongside the sun and four base cascades.
@@ -497,7 +497,7 @@ bool replay(graphics::Device& device, scene::RenderWorldSnapshot world, bool out
                                          "fsr={} provider=\"{}\" page_KiB={} shadow_views={} probe_updates={} indirect_limit={} "
                                          "ray_fallback={} luid={:08x}{:08x} settings={:016x}\n",
                                          tag, current->render_width, current->render_height, width, height, label(plan.primary),
-                                         label(plan.visibility), label(plan.diffuse), label(plan.reflections), label(plan.output_producer),
+                                         label(plan.visibility), label(plan.diffuse), label(plan.specular), label(plan.output_producer),
                                          size.effective_quality, size.provider, e.mesh_page_budget_kib, e.shadow_update_budget,
                                          e.probe_updates_per_frame, e.indirect_ray_budget,
                                          plan.visibility.fallback == FrameFallback::RaySceneUnavailable ? "scene_unavailable" : "none",
@@ -643,12 +643,12 @@ platform::LinearImage capture_static(graphics::Device& device, scene::RenderWorl
         require(plan.primary.effective == Provider::HardwareRaster && actual.visibility_buffer() && actual.technique == frame.technique &&
                     actual.diffuse_indirect == frame.diffuse_indirect && actual.specular_indirect == frame.specular_indirect &&
                     plan.visibility.fallback == FrameFallback::None && plan.diffuse.fallback == FrameFallback::None &&
-                    plan.reflections.fallback == FrameFallback::None,
+                    plan.specular.fallback == FrameFallback::None,
                 "Unexpected static lighting fallback");
     }
     std::cout << std::format("{} extent={}x{} geometry=source draws={} primary={} visibility={} diffuse={} reflections={} output={}{}\n",
                              tag, current->render_width, current->render_height, draws, label(plan.primary), label(plan.visibility),
-                             label(plan.diffuse), label(plan.reflections), label(plan.output_producer),
+                             label(plan.diffuse), label(plan.specular), label(plan.output_producer),
                              path ? " spp=32 bounces=3 direct=exhaustive mesh_lights=on denoise=off" : "");
     auto image = viewer.capture_linear(frame.output);
     require(image.width == reference_width && image.height == reference_height, "Wrong static image extent");

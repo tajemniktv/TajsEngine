@@ -114,13 +114,10 @@ std::string ProjectRenderPlan::inactive_reason(std::string_view key) const {
             if (key == "paged_local_shadows" && shadow_maps && (final.effective.shadow_update_budget != 0)) {
                 return "A shadow update limit requires local page caching.";
             }
-            if (key == "shadow_filter_scale" && s.shadow_method != ShadowMethod::Filtered &&
-                s.shadow_method != ShadowMethod::ContactHardening)
-                return "Requires filtered or contact-hardening maps.";
-            if ((key == "paged_local_shadows" || key == "gpu_shadow_culling" || key == "directional_shadow_pages" ||
-                 key == "shadow_update_budget") &&
-                !shadow_maps)
+            if (!shadow_maps)
                 return "Requires shadow maps.";
+            if (key == "shadow_filter_scale" && s.shadow_filter == ShadowFilter::Hard)
+                return "Requires filtered or contact-hardening maps.";
             break;
         case Group::Reflections:
             if (key == "specular_indirect_enabled" || key == "specular_indirect")

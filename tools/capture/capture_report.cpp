@@ -427,7 +427,7 @@ void write_frame(std::ostream& out, const FrameReport& report) {
             ? "null"
             : json_string(scene::diffuse_indirect_names.at(static_cast<unsigned>(plan.effective.diffuse_indirect))),
         scene::specular_indirect_names.at(static_cast<unsigned>(plan.requested.specular_indirect)),
-        plan.reflections.effective == FrameProvider::Unavailable
+        plan.specular.effective == FrameProvider::Unavailable
             ? "null"
             : json_string(scene::specular_indirect_names.at(static_cast<unsigned>(plan.effective.specular_indirect))),
         json_string(ray_geometry_id(plan.requested.ray_geometry_mode)), json_string(ray_geometry_id(plan.effective.ray_geometry_mode)),

@@ -2611,7 +2611,7 @@ void Workspace::State::build_project_settings(Item& dialog, float w, float h, Do
             if (quality_preview) {
                 std::wstring line = L"Final on last view";
                 for (auto const& choice : {preview.output_producer, preview.primary, preview.visibility, preview.diffuse, preview.occlusion,
-                                           preview.reflections, preview.reconstruction}) {
+                                           preview.specular, preview.reconstruction}) {
                     if (choice.requested != renderer::FrameProvider::Unavailable) {
                         if (choice.requested != choice.effective) {
                             line += std::format(L" · {} → {}", renderer::provider_label(choice.requested),

@@ -247,7 +247,7 @@ struct FramePlan {
     ProviderChoice       output_producer;
     ProviderChoice       visibility;
     ProviderChoice       occlusion;
-    ProviderChoice       reflections;
+    ProviderChoice       specular;
     ProviderChoice       diffuse;
     ProviderChoice       primary;
     ProviderChoice       reconstruction;

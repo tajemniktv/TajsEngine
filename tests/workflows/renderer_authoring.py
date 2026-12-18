@@ -208,7 +208,7 @@ assert viewport_bounds(snapshots["Settled probes and TAA before popup"]) == view
 print("PASS refinement: bounded probe updates and temporal phases complete, then the viewport keeps rendering with and without a popup.", flush=True)
 
 # The editor and capture host must resolve the same project against real view capabilities.
-configure(lighting_transport="composable", reconstruction_enabled=False, shadow_method="filtered",
+configure(lighting_transport="composable", reconstruction_enabled=False, shadow_method="shadow_maps", shadow_filter="filtered",
           diffuse_indirect="probes", ray_traversal="compressed8", path_sample_limit=3, path_max_bounces=2,
           static_mesh_lod_enabled=True, static_mesh_lod_error_pixels=0.25, mesh_paging_enabled=True, mesh_page_budget_kib=128,
           shadow_update_budget=7, probe_updates_per_frame=32, path_adaptive_budget=True, path_phase_target_ms=4,
@@ -258,6 +258,8 @@ def capture_settings(label, *options):
 
 
 filtered = capture_settings("quality-filtered", "--output", "lighting", "--technique", "filtered")
+for key in ("authored_settings", "requested_settings", "effective_settings"):
+    assert filtered[key]["shadow_method"] == "shadow_maps" and filtered[key]["shadow_filter"] == "filtered", filtered[key]
 effective = filtered["work_limits"]
 assert (effective["lod_error_px"], effective["page_kib"], effective["shadow_views_per_frame"],
         effective["probe_updates_per_frame"]) == (4, 8192, 2, 16), effective
@@ -270,6 +272,8 @@ assert "shadow_receiver" not in filtered, filtered
 diagnostic = capture_settings("shadow-receiver", "--output", "lighting", "--technique", "ray",
                               "--shadow-receiver", "48,32,0")
 explanation = diagnostic["shadow_receiver"]
+for key in ("requested_settings", "effective_settings"):
+    assert diagnostic[key]["shadow_method"] == "ray_traced" and diagnostic[key]["shadow_filter"] is None, diagnostic[key]
 assert explanation["pixel"] == [48, 32] and explanation["light_slot"] == 0, explanation
 assert explanation["light_entity"] != 0 and explanation["frame"] > 0, explanation
 assert explanation["caster"] is None or explanation["ray_result"] == "blocked", explanation

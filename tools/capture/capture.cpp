@@ -90,7 +90,11 @@ std::vector<renderer::FrameOptions> capture_frames(const CaptureOptions& options
         throw std::invalid_argument("Path bounce overrides require a Path Reference capture and a supported bounce count.");
     if (reference && options.output && options.output != Output::PathReference)
         throw std::invalid_argument("--path-samples conflicts with the selected output.");
+    if (reference && options.primary_visibility)
+        throw std::invalid_argument("Path Reference owns primary visibility.");
     auto view = settings;
+    if (options.primary_visibility)
+        view.primary_visibility = *options.primary_visibility;
     if (options.viewport_outputs)
         view.lighting_transport = scene::LightingTransport::Composable;
     auto base = frame_options(view);

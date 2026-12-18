@@ -196,7 +196,7 @@ ProviderChoice const* setting_provider(FramePlan const& plan, std::string_view k
     if (key == "diffuse_indirect")
         return &plan.diffuse;
     if (key == "specular_indirect")
-        return &plan.reflections;
+        return &plan.specular;
     if (key == "reconstruction_method")
         return &plan.reconstruction;
     if (key == "lighting_transport" && plan.integrates_paths())
@@ -339,7 +339,10 @@ Json frame_settings(FrameOptions const& frame, FramePlan const* resolved) {
                   {"primary_visibility", frame.software_primary() ? "software_ray" : "raster"},
                   {"lighting_transport", frame.path_transport ? "path" : "composable"},
                   {"shadows_enabled", shadows},
-                  {"shadow_method", scene::shadow_method_names.at(index(frame.technique))},
+                  {"shadow_method", shadows ? scene::shadow_source_names.at(index(scene::shadow_source(frame.technique))) : "off"},
+                  {"shadow_filter", maps_shadows(frame.technique)
+                                        ? Json(scene::shadow_filter_names.at(index(scene::shadow_filter_for(frame.technique))))
+                                        : Json(nullptr)},
                   {"ao_enabled", ao},
                   {"ao_method", ao ? frame.ray_ambient_occlusion ? "ray_traced" : "screen_space" : "off"},
                   {"diffuse_indirect_enabled", diffuse},
@@ -519,7 +522,7 @@ FrameSettingsReport settings_report(FramePlan const& plan) {
     report.providers = Json{{"output", provider_record(plan.output_producer)},
                             {"visibility", provider_record(plan.visibility)},
                             {"occlusion", provider_record(plan.occlusion)},
-                            {"reflections", provider_record(plan.reflections)},
+                            {"specular", provider_record(plan.specular)},
                             {"diffuse", provider_record(plan.diffuse)},
                             {"primary", provider_record(plan.primary)},
                             {"reconstruction", provider_record(plan.reconstruction)}}

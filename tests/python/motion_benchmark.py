@@ -253,6 +253,10 @@ class MotionBenchmarkTests(unittest.TestCase):
                     check_device_failure(log)
 
     def test_lab_survey_only_changes_detail_policy(self):
+        for technique in ("hard", "filtered"):
+            settings = survey_settings(technique, "gpu")
+            self.assertEqual(settings["shadow_method"], "shadow_maps")
+            self.assertEqual(settings["shadow_filter"], technique)
         gpu = survey_settings("hard", "gpu")
         source = survey_settings("hard", "source")
         self.assertEqual({key for key in gpu if gpu[key] != source.get(key)}, {
