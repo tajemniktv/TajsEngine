@@ -446,7 +446,9 @@ inline void verify(Fixture const& fixture, platform::LinearImage const& image) {
                     auto const nearest = (1.95F - camera.near_distance_m) / (camera.far_distance_m - camera.near_distance_m);
                     require(std::abs(rgb[0] - nearest) < 1.e-5F, "Depth did not select the nearest layer.");
                 }
-            } else if (hit) {
+            } else if (!hit) {
+                require(rgb[1] == 0 && rgb[2] == 0, "Background contains stale primitive or facing data.");
+            } else {
                 if (name == "geo-relief" || name == "geo-occluded")
                     require(rgb[0] == 1, "Unexpected surface behind the front mesh.");
                 require(rgb[0] >= 1 && rgb[0] <= fixture.world.sections.size() && std::floor(rgb[0]) == rgb[0] && std::isfinite(rgb[1]) &&
@@ -496,9 +498,26 @@ inline void verify(Fixture const& fixture, platform::LinearImage const& image) {
                 auto const y = std::abs(double(i / image.width) + .5 - image.height * .5);
                 auto const edge = std::max(x, y) - extent * .5;
                 require(std::abs(edge) <= .5 || hit == (edge < 0), "Unit cube silhouette changed.");
+                if (depth && hit) {
+                    double const expected =
+                        (1. - camera.near_distance_m / 1.5) / (1. - double(camera.near_distance_m) / camera.far_distance_m);
+                    require(std::abs(rgb[0] - expected) < 1.e-5, "Incorrect unit cube depth.");
+                }
             }
         }
         require(covered > 0, "Empty geometry capture.");
+        if (name == "geo-cube" || name == "geo-sphere" || name == "geo-column" || name == "geo-plane" || name == "geo-cylinder" ||
+            name == "geo-cone" || name == "geo-capsule") {
+            auto const center = std::size_t(image.height / 2) * image.width + image.width / 2;
+            auto const value = image.pixels[4 * center];
+            require(depth ? value < 1 : value == 1, "Missing center of the engine primitive.");
+            if (image.width >= image.height && image.height >= 16) {
+                // Even the cone's projected base and sides span more than
+                // 5% of a square sensor at the fixture camera distance.
+                auto const square = std::size_t(image.height) * image.height;
+                require(covered > square / 20 && covered < square * 3 / 4, "Unexpected engine primitive silhouette area.");
+            }
+        }
         if (name == "geo-partial" && !depth && image.width >= 8 && image.height >= 4 && fixture.world.sections.size() >= 3) {
             auto const middle = std::size_t(image.height / 2) * image.width;
             require(image.pixels[4 * (middle + image.width / 4)] == 1.F &&

@@ -33,7 +33,8 @@ CONTROLS = {
     "cornell": None, "material": None, "energy": None, "penumbra": None,
     "studio": None, "courtyard": None, "indoor": None, "outdoor": None, "dynamic": "indoor", "streaming": "outdoor",
 }
-GEOMETRY = ("geo-cube", "geo-sphere", "geo-grid", "geo-grid-motion", "geo-corridor", "geo-overlap", "geo-occluded", "geo-partial", "geo-occlusion-route", "geo-mirrored", "geo-masked", "geo-cutout", "geo-seam", "geo-rigid", "geo-morph", "geo-skin", "geo-deform", "geo-relief", "geo-relief-route", "geo-relief-route-shared", "geo-relief-route-distinct")
+PRIMITIVES = ("geo-cube", "geo-column", "geo-plane", "geo-sphere", "geo-cylinder", "geo-cone", "geo-capsule")
+GEOMETRY = PRIMITIVES + ("geo-grid", "geo-grid-motion", "geo-corridor", "geo-overlap", "geo-occluded", "geo-partial", "geo-occlusion-route", "geo-mirrored", "geo-masked", "geo-cutout", "geo-seam", "geo-rigid", "geo-morph", "geo-skin", "geo-deform", "geo-relief", "geo-relief-route", "geo-relief-route-shared", "geo-relief-route-distinct")
 for geometry in GEOMETRY:
     CONTROLS[geometry + "-z"] = None
     CONTROLS[geometry] = geometry + "-z"
@@ -62,7 +63,8 @@ def sources(exe):
         return subprocess.check_output(["git", *args], cwd=ROOT, text=True).strip()
 
     paths = ["tests/support/benchmark_scenes.h", "tests/support/lighting_route.h", "tests/support/render_fixture.h"]
-    paths += ["engine/scene/geometry_fixture.h", "engine/scene/geometry_fixture.cpp"]
+    paths += ["engine/scene/geometry_fixture.h", "engine/scene/geometry_fixture.cpp",
+              "engine/assets/primitive_mesh.h", "engine/assets/primitive_mesh.cpp"]
     paths += [f"tests/fixtures/rendering/reference/{name.title()}.pbrt" for name in REFERENCE if name != "energy"]
     inputs = ROOT / "tests/fixtures/rendering/Content"
     paths.extend(p.relative_to(ROOT).as_posix() for p in sorted(inputs.rglob("*")) if p.is_file())
@@ -96,6 +98,9 @@ def validate(data, config, diagnostic):
         raise ValueError(f"{name}: incomplete or misclassified frame sequence")
     size = [config["width"], config["height"]]
     if name.startswith("geo-occlusion-route"):
+        yaw = (0, .28, .55, .55, .28, 0, 0, -.28, -.55, -.55, -.28, 0)
+        if any(abs(row["camera"][3] - yaw[row["pose"]]) > 1e-6 for row in rows):
+            raise ValueError(f"{name}: incorrect occlusion route yaw")
         if len({r["counters"]["scene_revision"] for r in rows}) != 1:
             raise ValueError(f"{name}: camera-only movement republished the scene")
     if name.startswith("geo-relief-route"):
@@ -137,6 +142,15 @@ def validate(data, config, diagnostic):
             raise ValueError(f"{name}: missing or unexpected CPU boundary")
         gpu = row["gpu_ms"]
         if name.startswith("geo-"):
+            expected = {"scene", "direct_list", "covered", "frame", "depth_prepass", "preview"}
+            if not name.endswith("-z"):
+                expected.add("surfaces")
+            if config["geometry_culling"] in ("history", "ordered"):
+                expected.update(("depth_pyramid", "occlusion_culling"))
+            if gpu.keys() - {"culling"} != expected:
+                raise ValueError(f"{name} frame {i}: incorrect geometry stages {sorted(gpu)}")
+            if name.removesuffix("-z") in PRIMITIVES and row["counters"]["authored_sections"] != 1:
+                raise ValueError(f"{name}: expected exactly one engine primitive")
             forbidden = ("authored_lights", "lighting_triangle_draws", "lighting_line_draws", "lighting_point_draws",
                          "lighting_indirect_calls", "lighting_fullscreen_draws", "path_pixel_samples", "mip_requests",
                          "mip_pending", "shadow_dirty_views", "shadow_updated_local_pages",
@@ -175,7 +189,10 @@ def validate(data, config, diagnostic):
         if row["memory_bytes"]["peak_allocated"] < row["memory_bytes"]["allocated"]:
             raise ValueError(f"{name}: invalid allocation ledger")
         if name != "clear":
-            decision = data["settings"][row["settings_index"]]
+            index = row["settings_index"]
+            if type(index) is not int or not 0 <= index < len(data["settings"]):
+                raise ValueError(f"{name} frame {i}: invalid settings index")
+            decision = data["settings"][index]
             if config["geometry_policy"] != "fixture":
                 effective = decision["effective_settings"]
                 if effective["gpu_geometry"] != (config["geometry_policy"] == "gpu"):
@@ -199,8 +216,9 @@ def validate(data, config, diagnostic):
                 if (effective["direct_diffuse"] != (name != "directional-specular")
                         or effective["direct_specular"] != (name != "directional-diffuse")):
                     raise ValueError(f"{name}: unexpected direct contributions")
-    if diagnostic:
-        counts = rows[-1]["counters"]
+        if not diagnostic:
+            continue
+        counts = row["counters"]
         if name in ("geo-relief", "geo-relief-z","geo-seam","geo-seam-z") and config["geometry_policy"] == "gpu":
             if (not counts["detail_pages_resident"] or not counts["geometry.depth_prepass.indirect"]
                     or counts["geometry.depth_prepass.direct_fallbacks"]):
@@ -268,7 +286,10 @@ def compare_case(current, baseline, root, previous):
         path = previous / old["file"]
         if sha256(path) != old["sha256"]:
             raise ValueError("Baseline linear image changed")
-        result["linear"][key] = compare_linear(path, root / image["file"], current["size"])
+        candidate = root / image["file"]
+        if sha256(candidate) != image["sha256"]:
+            raise ValueError("Current linear image changed")
+        result["linear"][key] = compare_linear(path, candidate, current["size"])
     return result
 
 
@@ -306,8 +327,10 @@ def measure(args, output, config, assets):
             if not i or diagnostic:
                 for capture in path.parent.glob("*.pfm"):
                     result["images"].setdefault(capture.stem, {"file": str(capture.relative_to(output)), "sha256": sha256(capture)})
-            if diagnostic and name in CHANGING and len(result["images"]) != PERIOD:
-                raise ValueError(f"{name}: incomplete linear route")
+            if diagnostic and name in CHANGING:
+                expected_poses = {"final"} | {f"pose-{pose}" for pose in range(PERIOD - 1)}
+                if result["images"].keys() != expected_poses:
+                    raise ValueError(f"{name}: incomplete linear route")
             if diagnostic and name.startswith("geo-occlusion-route"):
                 hashes = {key: value["sha256"] for key, value in result["images"].items()}
                 for group in ((0, 5, 6, 11), (1, 4), (2, 3), (7, 10), (8, 9)):
@@ -316,8 +339,10 @@ def measure(args, output, config, assets):
                 if hashes["pose-0"] == hashes["pose-2"] or hashes["pose-0"] == hashes["pose-8"]:
                     raise ValueError(f"{name}: camera failed to reveal the rear layers")
             if diagnostic and name in ANIMATED:
-                hashes = [sha256(image.with_name(f"pose-{pose}.pfm")) for pose in (0, 3, 6, 9)]
-                if hashes[0] != hashes[2] or len(set(hashes)) != 3:
+                hashes = [result["images"]["final" if p == PERIOD - 1 else f"pose-{p}"]["sha256"] for p in range(PERIOD)]
+                if any(hashes[a] != hashes[b] for a, b in ((0, 6), (1, 5), (2, 4), (7, 11), (8, 10))):
+                    raise ValueError(f"{name}: repeated animation pose changed")
+                if len({hashes[0], hashes[3], hashes[9]}) != 3:
                     raise ValueError(f"{name}: expected two opposite displacements and a return to bind pose")
             if diagnostic and name.startswith("geo-relief-route"):
                 for pose in range(0, PERIOD, 2):
@@ -372,6 +397,21 @@ def without_triangle_edges(path, size):
 
 
 def check_equivalence(output, cases):
+    # ID numbers are categorical. Compare the hit mask against the depth
+    # control at every captured pose, independent of page-local numbering.
+    for name in GEOMETRY:
+        if name not in cases or name + "-z" not in cases:
+            continue
+        ids, depth = cases[name], cases[name + "-z"]
+        if ids["size"] != depth["size"] or ids["images"].keys() != depth["images"].keys():
+            raise ValueError(f"{name}: unmatched depth and ID endpoints")
+        size = "%dx%d" % tuple(ids["size"])
+        for pose in ids["images"]:
+            entities = read_pfm(output / ids["images"][pose]["file"], size)
+            distances = read_pfm(output / depth["images"][pose]["file"], size)
+            if any((entities[i] != 0) != (distances[i] < 1) for i in range(0, len(entities), 3)):
+                raise ValueError(f"{name} {pose}: depth and ID coverage disagree")
+        ids["depth_coverage_matches"] = len(ids["images"])
     for suffix in ("", "-z"):
         reference = None
         for variant in ("", "-shared", "-distinct"):

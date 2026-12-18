@@ -277,7 +277,162 @@ void history(graphics::Device& device) {
                 "Default-Level camera roundtrip must preserve reflected projection and roll.");
     std::cout << "Camera history: stable accumulation, reflected TAA/path resets and default-Level preservation passed.\n";
 }
+// Independent, scalar camera oracle. Rotate local coordinates by roll,
+// pitch, then yaw. No production matrix or inverse-projection helpers.
+struct CameraPoint {
+    double x, y, z;
+};
+CameraPoint rotate_basis(scene::Camera const& camera, CameraPoint p) {
+    double const yaw = camera.yaw, pitch = camera.pitch, roll = camera.roll;
+    double const right = p.x * std::cos(roll) - p.y * std::sin(roll);
+    double const up = p.y * std::cos(roll) + p.x * std::sin(roll);
+    double const forward = p.z * std::cos(pitch) - up * std::sin(pitch);
+    return {right * std::cos(yaw) + forward * std::sin(yaw), up * std::cos(pitch) + p.z * std::sin(pitch),
+            forward * std::cos(yaw) - right * std::sin(yaw)};
+}
+XMFLOAT3 world_at(scene::Camera const& camera, CameraPoint p) {
+    auto const q = rotate_basis(camera, p);
+    return {float(q.x + camera.position.x), float(q.y + camera.position.y), float(q.z + camera.position.z)};
+}
+scene::Camera analytic_camera(unsigned lens, bool reflected) {
+    scene::Camera c;
+    c.position = {-2.25F, 1.5F, 3.75F};
+    c.yaw = .69F;
+    c.pitch = -.37F;
+    c.roll = .28F;
+    c.reflected_y = reflected;
+    c.projection_kind = lens == 2 ? scene::CameraProjection::Orthographic : scene::CameraProjection::Perspective;
+    c.near_distance_m = .375F;
+    c.far_distance_m = lens == 1 ? 0.F : 21.F;
+    c.vertical_fov_degrees = 53.F;
+    c.aspect_ratio = lens == 0 ? 1.65F : 0.F;
+    c.orthographic_width_m = 6.F;
+    c.orthographic_height_m = 4.F;
+    return c;
+}
+CameraPoint film_sample(scene::Camera const& c, double u, double v, double depth) {
+    double const y = c.reflected_y ? -v : v;
+    if (c.projection_kind == scene::CameraProjection::Orthographic)
+        return {u * c.orthographic_width_m * .5, y * c.orthographic_height_m * .5, depth};
+    double const half_height = depth * std::tan(c.vertical_fov_degrees * std::numbers::pi / 360.);
+    return {u * half_height * (c.aspect_ratio > 0 ? c.aspect_ratio : double(width) / height), y * half_height, depth};
+}
+double device_depth(scene::Camera const& c, double z) {
+    double const n = c.near_distance_m, f = c.far_distance_m;
+    if (c.projection_kind == scene::CameraProjection::Orthographic)
+        return (z - n) / (f - n);
+    return (1. - n / z) * (f == 0 ? 1. : f / (f - n));
+}
 } // namespace
+
+TEST(RendererCameraProjectionCpu, ScalarCameraSpace) {
+    for (unsigned lens = 0; lens < 3; ++lens) {
+        for (bool reflected : {false, true}) {
+            auto const camera = analytic_camera(lens, reflected);
+            auto const view = camera.view();
+            auto const projection = camera.projection(float(width) / height);
+            for (double z : {.25, .375, 1., 4., 21., 42.}) {
+                for (auto uv : std::array<CameraPoint, 4>{{{0, 0, 0}, {.75, -.5, 0}, {-1, 1, 0}, {1.25, .25, 0}}}) {
+                    auto const local = film_sample(camera, uv.x, uv.y, z);
+                    auto const point = world_at(camera, local);
+                    auto const eye = XMVector3TransformCoord(XMLoadFloat3(&point), view);
+                    EXPECT_NEAR(XMVectorGetX(eye), local.x, 1e-5);
+                    EXPECT_NEAR(XMVectorGetY(eye), local.y, 1e-5);
+                    EXPECT_NEAR(XMVectorGetZ(eye), z, 1e-5);
+                    auto const   clip = XMVector4Transform(eye, projection);
+                    double const w = XMVectorGetW(clip);
+                    EXPECT_NEAR(w, lens == 2 ? 1. : z, 1e-5);
+                    EXPECT_NEAR(XMVectorGetX(clip) / w, uv.x, 1e-5);
+                    EXPECT_NEAR(XMVectorGetY(clip) / w, uv.y, 1e-5);
+                    EXPECT_NEAR(XMVectorGetZ(clip) / w, device_depth(camera, z), 1e-5);
+                }
+            }
+        }
+    }
+}
+
+TEST(RendererCameraProjectionGpu, ObliqueFilmSamples) {
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    Renderer         viewer(device, test::shader_assets());
+    viewer.resize(width, height);
+    auto world = test::world();
+    world.camera = analytic_camera(0, false);
+    auto row = test::section(41);
+    row.mesh = plane(true);
+    row.material.double_sided = true;
+    row.authored_outward_normals = false;
+    // In eye coordinates the surface is z = 4 + .21x - .15y.
+    // Offset the local origin to keep the optical axis away from an edge.
+    auto const x = rotate_basis(world.camera, {24, 0, 5.04});
+    auto const y = rotate_basis(world.camera, {0, 20, -3});
+    auto const z = rotate_basis(world.camera, {0, 0, 1});
+    auto const origin = world_at(world.camera, {.125, 0, 4 + .21 * .125});
+    row.transform = XMFLOAT4X4{float(x.x), float(x.y), float(x.z), 0, float(y.x), float(y.y), float(y.z), 0,
+                               float(z.x), float(z.y), float(z.z), 0, origin.x,   origin.y,   origin.z,   1};
+    world.sections = {row};
+    test::publish(viewer, world, true);
+    for (auto const& provider : test::primary_cases) {
+        SCOPED_TRACE(provider.label);
+        for (unsigned lens = 0; lens < 3; ++lens) {
+            SCOPED_TRACE(lens);
+            for (bool reflected : {false, true}) {
+                SCOPED_TRACE(reflected);
+                auto const camera = analytic_camera(lens, reflected);
+                auto       frame = geometry_fixture_options(Output::WorldPosition);
+                provider.apply(frame);
+                viewer.draw(camera, frame);
+                ASSERT_TRUE(provider.matches(viewer.frame_plan()));
+                auto const position = viewer.capture_linear(Output::WorldPosition);
+                auto const depth = viewer.capture_linear(Output::Depth);
+                frame.output = Output::LinearDepth;
+                viewer.draw(camera, frame);
+                auto const axial = viewer.capture_linear(Output::LinearDepth);
+                ASSERT_EQ(position.pixels.size(), 4U * width * height);
+                ASSERT_EQ(depth.pixels.size(), position.pixels.size());
+                ASSERT_EQ(axial.pixels.size(), position.pixels.size());
+                for (unsigned py : {0U, 7U, height / 2, height - 1}) {
+                    for (unsigned px : {0U, 15U, width / 2, width - 1}) {
+                        SCOPED_TRACE(std::format("pixel {},{}", px, py));
+                        double const u = 2. * (px + .5) / width - 1., v = 1. - 2. * (py + .5) / height;
+                        auto const   sample = film_sample(camera, u, v, 1.);
+                        double const dz = .21 * sample.x - .15 * sample.y;
+                        double const distance = lens == 2 ? 4. + dz : 4. / (1. - dz);
+                        auto const   expected = world_at(camera, film_sample(camera, u, v, distance));
+                        auto const   i = 4U * (py * width + px);
+                        ASSERT_EQ(position.pixels[i + 3], 1.F);
+                        if (provider.primary_visibility == scene::PrimaryVisibility::Raster &&
+                            provider.opaque_shading == scene::OpaqueShading::ForwardControl) {
+                            // Forward interpolants use raster vertices snapped to the subpixel grid.
+                            // The unsnapped projection is a convex combination of those vertex
+                            // offsets, bounded by half a grid step per axis. Test in pixel units
+                            // so perspective and the plane slope cannot amplify a fixed metre bound.
+                            auto component = [&](CameraPoint axis) {
+                                auto const a = rotate_basis(camera, axis);
+                                return a.x * (position.pixels[i] - camera.position.x) + a.y * (position.pixels[i + 1] - camera.position.y) +
+                                       a.z * (position.pixels[i + 2] - camera.position.z);
+                            };
+                            double const     ex = component({1, 0, 0}), ey = component({0, 1, 0}), ez = component({0, 0, 1});
+                            auto const       edge = film_sample(camera, 1., 1., ez);
+                            constexpr double half_step = .5 / (1U << D3D12_SUBPIXEL_FRACTIONAL_BIT_COUNT);
+                            constexpr double arithmetic = 32. * std::numeric_limits<float>::epsilon() * width;
+                            EXPECT_NEAR((ex / edge.x - u) * width * .5, 0., half_step + arithmetic);
+                            EXPECT_NEAR((ey / edge.y - v) * height * .5, 0., half_step + arithmetic);
+                            EXPECT_NEAR(ez, 4. + .21 * ex - .15 * ey, .000015);
+                        } else {
+                            EXPECT_NEAR(position.pixels[i], expected.x, .00015);
+                            EXPECT_NEAR(position.pixels[i + 1], expected.y, .00015);
+                            EXPECT_NEAR(position.pixels[i + 2], expected.z, .00015);
+                        }
+                        EXPECT_NEAR(depth.pixels[i], device_depth(camera, distance), .00001);
+                        EXPECT_NEAR(axial.pixels[i], distance, .00015);
+                    }
+                }
+            }
+        }
+    }
+    device.wait_idle();
+}
 
 TEST(RendererCameraProjectionGpu, Contracts) {
     auto             validation = tajs::test::validation(graphics::ValidationMode::Api);

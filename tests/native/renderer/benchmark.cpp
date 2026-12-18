@@ -83,6 +83,33 @@ TEST(RendererBenchmark, QueueIntervalsCountOverlapOnceAndRejectGapsInEvidence) {
     EXPECT_THROW(add_queue_metrics(row, events, 8, last), std::runtime_error);
 }
 
+TEST(RendererBenchmark, RejectsStaleBackgroundAndMissingPrimitiveCenter) {
+    auto const            fixture = make_fixture("geo-sphere");
+    platform::LinearImage image{16, 16, std::vector<float>(16 * 16 * 4)};
+    for (unsigned y = 5; y < 11; ++y)
+        for (unsigned x = 5; x < 11; ++x)
+            image.pixels[4 * (y * 16 + x)] = 1;
+    image.pixels[4 * (8 * 16 + 8)] = 0;
+    EXPECT_THROW(verify(fixture, image), std::runtime_error);
+    image.pixels[4 * (8 * 16 + 8)] = 1;
+    EXPECT_NO_THROW(verify(fixture, image));
+    image.pixels[1] = 1;
+    EXPECT_THROW(verify(fixture, image), std::runtime_error);
+}
+
+TEST(RendererBenchmark, RejectsIncorrectCubeDepthWithinCorrectSilhouette) {
+    auto const            fixture = make_fixture("geo-cube-z");
+    platform::LinearImage image{16, 16, std::vector<float>(16 * 16 * 4, 1.F)};
+    auto const&           camera = fixture.world.camera;
+    auto const            depth = (1.F - camera.near_distance_m / 1.5F) / (1.F - camera.near_distance_m / camera.far_distance_m);
+    for (unsigned y = 2; y < 14; ++y)
+        for (unsigned x = 2; x < 14; ++x)
+            std::fill_n(image.pixels.data() + 4 * (y * 16 + x), 3, depth);
+    EXPECT_NO_THROW(verify(fixture, image));
+    std::fill_n(image.pixels.data() + 4 * (8 * 16 + 8), 3, .25F);
+    EXPECT_THROW(verify(fixture, image), std::runtime_error);
+}
+
 struct Collection {
     graphics::GraphicsDiagnosticsOptions previous = graphics::graphics_diagnostics_options();
     explicit Collection(bool diagnostic) {
@@ -123,6 +150,8 @@ Request load(bool present) {
     require(!request.instances || request.name == "geo-grid" || request.name == "geo-overlap" || request.name == "geo-occluded" ||
                 request.name == "geo-partial" || request.name == "geo-occlusion-route",
             "Instance counts require grid or overlap.");
+    require(request.instances <= 131072U && (request.name != "geo-occlusion-route" || request.instances != 1),
+            "Invalid fixture instance count.");
     require(request.culling == "fixture" ||
                 (request.name.starts_with("geo-") && !request.name.ends_with("-z") &&
                  (request.culling == "frustum" || request.culling == "history" || request.culling == "ordered")),
@@ -257,25 +286,27 @@ void run(bool present) {
             statistics.emplace(device);
     }
     device.wait_idle();
-    auto const     ready = now();
-    json           report{{"schema", 1},
-                          {"fixture", request.name},
-                          {"geometry_policy", request.geometry},
-                          {"geometry_culling", request.culling},
-                          {"geometry_instances", request.instances},
-                          {"diagnostic", request.diagnostic},
-                          {"present", present},
-                          {"configuration", TAJS_BENCH_CONFIG},
-                          {"compiler", TAJS_BENCH_COMPILER},
-                          {"setup_ms",
-                           {{"device", milliseconds(start, device_ready)},
-                            {"surface", milliseconds(device_ready, surface_ready)},
-                            {"fixture_and_renderer", milliseconds(surface_ready, ready)},
-                            {"total", milliseconds(start, ready)}}},
-                          {"hardware", hardware(device)},
-                          {"frames", json::array()},
-                          {"settings", json::array()}};
-    bool const     changing = fixture && fixture->changing;
+    auto const ready = now();
+    json       report{{"schema", 1},
+                      {"fixture", request.name},
+                      {"geometry_policy", request.geometry},
+                      {"geometry_culling", request.culling},
+                      {"geometry_instances", request.instances},
+                      {"diagnostic", request.diagnostic},
+                      {"present", present},
+                      {"configuration", TAJS_BENCH_CONFIG},
+                      {"compiler", TAJS_BENCH_COMPILER},
+                      {"setup_ms",
+                       {{"device", milliseconds(start, device_ready)},
+                        {"surface", milliseconds(device_ready, surface_ready)},
+                        {"fixture_and_renderer", milliseconds(surface_ready, ready)},
+                        {"total", milliseconds(start, ready)}}},
+                      {"hardware", hardware(device)},
+                      {"frames", json::array()},
+                      {"settings", json::array()}};
+    bool const changing = fixture && fixture->changing;
+    if (changing)
+        require(request.frames % period == 0 && request.warmup % period == 0, "Changing routes require complete cycles.");
     bool           streamed = false;
     bool           caster_redrawn = false;
     std::uint64_t  last_revision = 0;
@@ -567,8 +598,14 @@ void light_scaling(bool direct_only) {
         }
         auto const    image = view.capture_linear();
         std::uint64_t hash = 14695981039346656037ULL;
-        for (float channel : image.pixels)
+        auto const    width = direct_only ? 1920U : 1280U;
+        auto const    height = direct_only ? 1080U : 720U;
+        require(image.width == width && image.height == height && image.pixels.size() == 4U * width * height,
+                "Unexpected light sweep resolution.");
+        for (float channel : image.pixels) {
+            require(std::isfinite(channel), "Nonfinite lighting channel.");
             hash = (hash ^ std::bit_cast<std::uint32_t>(channel)) * 1099511628211ULL;
+        }
         double sum = 0, squared = 0;
         for (std::size_t i = 0; i < image.pixels.size(); i += 4) {
             double value = image.pixels[i];
@@ -578,28 +615,31 @@ void light_scaling(bool direct_only) {
         require(std::isfinite(squared), "Invalid lighting output");
         for (auto& series : times)
             std::ranges::sort(series);
-        json row = {{"size", direct_only ? "1920x1080" : "1280x720"},
-                    {"kind", kind == Point  ? "point"
-                             : kind == Spot ? "spot"
-                                            : "directional"},
-                    {"count", count},
-                    {"variant", variant},
-                    {"technique", technique == Technique::Off                ? "off"
-                                  : technique == Technique::Hard             ? "hard"
-                                  : technique == Technique::Filtered         ? "filtered"
-                                  : technique == Technique::ContactHardening ? "contact"
-                                                                             : "ray"},
-                    {"first_maps", first_maps},
-                    {"inline_rays", view.frame_plan().inline_local_shadows()},
-                    {"executed_mask", view.frame_plan().executes(Stage::LocalShadowMask)},
-                    {"rgba_hash", hash},
-                    {"red", sum},
-                    {"red_squared", squared},
-                    {"gpu", times.back()[18]},
-                    {"p95", times.back()[34]}};
+        auto const median = [](auto const& sorted) { return .5 * (sorted[(measured - 1) / 2] + sorted[measured / 2]); };
+        json       row = {{"size", direct_only ? "1920x1080" : "1280x720"},
+                          {"kind", kind == Point  ? "point"
+                                   : kind == Spot ? "spot"
+                                                  : "directional"},
+                          {"count", count},
+                          {"variant", variant},
+                          {"technique", technique == Technique::Off                ? "off"
+                                        : technique == Technique::Hard             ? "hard"
+                                        : technique == Technique::Filtered         ? "filtered"
+                                        : technique == Technique::ContactHardening ? "contact"
+                                                                                   : "ray"},
+                          {"first_maps", first_maps},
+                          {"inline_rays", view.frame_plan().inline_local_shadows()},
+                          {"executed_mask", view.frame_plan().executes(Stage::LocalShadowMask)},
+                          {"rgba_hash", hash},
+                          {"red", sum},
+                          {"red_squared", squared},
+                          {"gpu", median(times.back())},
+                          {"p95", percentile(times.back(), .95)},
+                          {"p99", percentile(times.back(), .99)},
+                          {"worst", times.back().back()}};
         for (unsigned j = 0; j < stages_to_time.size(); ++j) {
             auto key = std::string(stages[static_cast<unsigned>(stages_to_time[j])].key);
-            row[key] = times[j][18];
+            row[key] = median(times[j]);
             row[key + "_frames"] = executions[j];
         }
         std::cout << "LIGHT " << row.dump() << std::endl;

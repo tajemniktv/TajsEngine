@@ -2,17 +2,20 @@
 
 import copy
 from pathlib import Path
+import struct
 import sys
 import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools" / "benchmarks"))
-from render import HARDWARE_KEYS, compare_case, identity, validate
+from render import CONTROLS, HARDWARE_KEYS, PRIMITIVES, check_equivalence, compare_case, identity, validate
 
 
 class RendererBenchmarkTests(unittest.TestCase):
     def setUp(self):
         self.config = dict(schema=1, fixture="streaming", width=320, height=180, warmup=12, frames=12, present=False)
+        options = dict(geometry_policy="fixture", geometry_culling="fixture", geometry_instances=0)
+        self.config.update(options)
         hardware = dict.fromkeys(HARDWARE_KEYS, False)
         hardware.update(driver="v1", adapter="fixture", ray_counters=False, submission_counters=False, detailed_gpu=False)
         frames = []
@@ -25,14 +28,50 @@ class RendererBenchmarkTests(unittest.TestCase):
                 "memory_bytes": {"allocated": 20, "peak_allocated": 30},
                 "cpu_ms": dict(frame=6, prepare=1, acquire=1, record=1, submit=1, synchronize=2),
             })
-        self.data = dict(schema=1, fixture="streaming", hardware=hardware, present=False,
+        self.data = dict(**options, schema=1, fixture="streaming", hardware=hardware, present=False,
                          configuration="RelWithDebInfo", compiler="Clang", diagnostic=False, frames=frames,
                          settings=[dict(denied_resources=[], fallback_reasons=[], effective_settings={"shadow": "hard"},
                                         requested_settings={"shadow": "hard"}, providers={})])
 
+    def test_every_engine_primitive_has_an_independent_depth_control(self):
+        self.assertEqual(len(set(PRIMITIVES)), 7)
+        for primitive in PRIMITIVES:
+            self.assertEqual(CONTROLS[primitive], primitive + "-z")
+            self.assertIsNone(CONTROLS[primitive + "-z"])
+
+    def test_depth_and_id_coverage_checked_at_every_pose(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            def capture(name, values):
+                (root / name).write_bytes(b"PF\n2 1\n-1.0\n" + struct.pack("<6f", *values))
+                return {"file": name}
+            ids = capture("ids.pfm", (0, 0, 0, 1, 0, 1))
+            depth = capture("depth.pfm", (1, 1, 1, .6, .6, .6))
+            cases = {"geo-rigid": dict(size=[2, 1], images={"pose-0": ids, "final": ids}),
+                     "geo-rigid-z": dict(size=[2, 1], images={"pose-0": depth, "final": depth})}
+            check_equivalence(root, cases)
+            self.assertEqual(cases["geo-rigid"]["depth_coverage_matches"], 2)
+            cases["geo-rigid"]["images"]["pose-0"] = capture("stale.pfm", (1, 0, 0, 0, 0, 0))
+            with self.assertRaisesRegex(ValueError, "pose-0"):
+                check_equivalence(root, cases)
+
+    def test_bad_first_diagnostic_frame_cannot_hide_behind_valid_final_frame(self):
+        self.data["diagnostic"] = True
+        self.data["hardware"].update(ray_counters=True, submission_counters=True, detailed_gpu=True)
+        self.config["fixture"] = self.data["fixture"] = "unlit"
+        for row in self.data["frames"]:
+            row["pose"] = 0
+            if row["phase"] == "changing":
+                row["phase"] = "steady"
+            row["counters"] = dict(visible_receivers=1, receiver_pixels=320 * 90)
+        validate(self.data, self.config, True)
+        self.data["frames"][0]["counters"]["visible_receivers"] = 0
+        with self.assertRaisesRegex(ValueError, "receiver coverage"):
+            validate(self.data, self.config, True)
+
     def test_incomplete_or_unmatched_sample_rejected(self):
         validate(self.data, self.config, False)
-        for key, value in (("pose", 4), ("generated", True), ("submission_id", 100), ("phase", "steady"),
+        for key, value in (("settings_index", -1), ("settings_index", 1), ("pose", 4), ("generated", True), ("submission_id", 100), ("phase", "steady"),
                            ("render_size", [160, 90]), ("output_size", [640, 360]),
                            ("gpu_ms", {"direct_list": 2, "covered": 5, "frame": 4}),
                            ("memory_bytes", {"allocated": 50, "peak_allocated": 30})):

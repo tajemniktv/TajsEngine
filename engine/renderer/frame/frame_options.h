@@ -8,6 +8,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <stdexcept>
 #include <string>
 
 namespace tajs::renderer {
@@ -331,6 +332,12 @@ struct FrameOptions {
 };
 
 [[nodiscard]] inline FrameOptions geometry_fixture_options(Output output) {
+    // Transport diagnostics and Path Reference can enable their own providers
+    // irrespective of the contribution switches below.
+    if (!attribute_output(output) && !visibility_output(output) && output != Output::Depth && output != Output::SurfaceId &&
+        output != Output::MotionVectors && output != Output::Normals && output != Output::BaseColor && output != Output::Metallic &&
+        output != Output::Roughness)
+        throw std::invalid_argument("Geometry fixtures require a geometry or surface output");
     FrameOptions frame;
     frame.output = output;
     frame.depth_only = output == Output::Depth;

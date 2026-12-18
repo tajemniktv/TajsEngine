@@ -1,3 +1,4 @@
+#include "engine/assets/native_asset_codec.h"
 #include "tests/native/renderer/material_trial_fixture.h"
 #include "tests/support/graphics.h"
 
@@ -159,6 +160,123 @@ TEST(RendererMaterialCoverageGpu, LayeredCutoutsAcrossMipPromotions) {
             raster.prepare(world.camera, frame);
             ASSERT_EQ(raster.material_mips().pending, 1U);
             device.wait_idle();
+        }
+    }
+}
+
+namespace {
+using RGB = std::array<float, 3>;
+struct ReferencePaint {
+    RGB   base;
+    float roughness, metallic;
+    RGB   emission;
+};
+// Authored linear factors are exactly representable. The final patch uses
+// the same bytes as both sRGB colour and linear packed roughness/metal.
+constexpr std::array paints{ReferencePaint{{.5F, .5F, .5F}, .5F, 0, {}}, ReferencePaint{{.125F, .25F, .75F}, 1, 0, {}},
+                            ReferencePaint{{.875F, .625F, .25F}, .125F, 1, {}}, ReferencePaint{{0, 0, 0}, .25F, 0, {4, .5F, .0625F}},
+                            ReferencePaint{{.5F, .75F, 1}, .75F, .5F, {2, 1, .25F}}};
+constexpr Texel      swatch{10, 128, 224, 255};
+
+scene::RenderWorldSnapshot material_chart() {
+    using namespace assets;
+    using namespace DirectX;
+    AssetDatabase db;
+    auto image = db.create("Chart RGB", Texture2DAsset{.image = texture(4, [](unsigned, unsigned) { return swatch; }), .extent = {4, 4}});
+    auto world = test::world();
+    world.lights.clear();
+    world.environment.strength = 0;
+    world.camera.position = {0, 0, -4};
+    world.camera.projection_kind = scene::CameraProjection::Orthographic;
+    world.camera.orthographic_width_m = float(paints.size());
+    world.camera.orthographic_height_m = 1;
+    world.camera.far_distance_m = 10;
+    for (unsigned i = 0; i < paints.size(); ++i) {
+        auto const&   value = paints[i];
+        MaterialAsset asset{};
+        asset.surface.base_color = {value.base[0], value.base[1], value.base[2]};
+        asset.surface.roughness = value.roughness;
+        asset.surface.metallic = value.metallic;
+        asset.surface.emission = {value.emission[0], value.emission[1], value.emission[2]};
+        if (i + 1 == paints.size()) {
+            for (auto property :
+                 {MaterialProperty::BaseColorTexture, MaterialProperty::MetallicRoughnessTexture, MaterialProperty::EmissiveTexture})
+                asset.textures.at(static_cast<unsigned>(property) - static_cast<unsigned>(MaterialProperty::BaseColorTexture)).texture =
+                    image;
+        }
+        auto  id = db.create(std::format("Chart {}", i), asset);
+        auto  saved = encode_native_asset(*db.find(id), {});
+        auto  restored = decode_native_asset(saved, {});
+        auto& row = world.sections.emplace_back(test::section(i + 1, PrimitiveKind::Plane));
+        row.material = db.with_changes(std::span(&restored, 1), {}).resolve_material(id);
+        XMStoreFloat4x4(&row.transform, XMMatrixRotationX(-XM_PIDIV2));
+        test::set_translation(row, {float(i) - 2, 0, 0});
+        row.bounds = test::bounds(row);
+    }
+    world.bounds = {{-2.5F, -.5F, -.01F}, {2.5F, .5F, .01F}};
+    return world;
+}
+
+RGB expected_channel(unsigned patch, renderer::Output channel) {
+    auto value = paints.at(patch);
+    if (patch + 1 == paints.size()) {
+        for (unsigned c = 0; c < 3; ++c) {
+            double x = swatch[c] / 255.;
+            float  linear = static_cast<float>(x <= .04045 ? x / 12.92 : std::pow((x + .055) / 1.055, 2.4));
+            value.base[c] *= linear;
+            value.emission[c] *= linear;
+        }
+        value.roughness *= swatch[1] / 255.F;
+        value.metallic *= swatch[2] / 255.F;
+    }
+    using enum renderer::Output;
+    if (channel == BaseColor)
+        return value.base;
+    if (channel == Emission)
+        return value.emission;
+    float x = channel == Roughness ? value.roughness : value.metallic;
+    return {x, x, x};
+}
+} // namespace
+
+TEST(RendererMaterialCoverageGpu, NativeMaterialChart) {
+    using namespace renderer;
+    graphics::Device   device(test::validation());
+    auto const         world = material_chart();
+    constexpr unsigned size = 32, width = size * paints.size();
+    for (unsigned path = 0; path < 3; ++path) {
+        SCOPED_TRACE(path);
+        Renderer view(device, test::shader_assets());
+        view.resize(width, size);
+        for (auto channel : {Output::BaseColor, Output::Metallic, Output::Roughness, Output::Emission}) {
+            SCOPED_TRACE(static_cast<int>(channel));
+            FrameOptions frame{};
+            frame.ambient_occlusion = false;
+            frame.technique = Technique::Off;
+            frame.output = channel;
+            frame.surface_emission = true;
+            frame.opaque_shading = path == 0 ? scene::OpaqueShading::ForwardControl : scene::OpaqueShading::VisibilityBuffer;
+            if (path == 2)
+                frame.primary_visibility = scene::PrimaryVisibility::SoftwareRay;
+            view.set_capture_world(world, {&frame, 1});
+            view.draw(world.camera, frame);
+            auto const& plan = view.frame_plan();
+            ASSERT_TRUE(plan.available());
+            ASSERT_EQ(plan.primary.effective, path == 2 ? FrameProvider::SoftwarePrimary : FrameProvider::HardwareRaster);
+            if (path != 2)
+                ASSERT_EQ(plan.effective.opaque_shading, frame.opaque_shading);
+            ASSERT_FALSE(plan.executes(Stage::Lighting));
+            auto pixels = view.capture_linear(channel);
+            for (unsigned patch = 0; patch < paints.size(); ++patch) {
+                SCOPED_TRACE(patch);
+                auto expected = expected_channel(patch, channel);
+                for (unsigned y = 1; y < size - 1; ++y)
+                    for (unsigned x = 1; x < size - 1; ++x)
+                        for (unsigned c = 0; c < 3; ++c) {
+                            auto actual = pixels.pixels.at(4 * (y * width + patch * size + x) + c);
+                            ASSERT_NEAR(actual, expected[c], patch + 1 == paints.size() ? .002F : .0001F) << x << " " << y << " " << c;
+                        }
+            }
         }
     }
 }

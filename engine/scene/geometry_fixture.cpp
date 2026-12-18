@@ -150,7 +150,8 @@ RenderWorldSnapshot geometry_fixture(std::string_view name, unsigned count) {
     world.camera.position = {0, 0, -2};
     world.camera.vertical_fov_degrees = 50;
     world.sections.reserve(corridor ? count * 4U : count);
-    auto const kind = name == "geo-sphere" ? assets::PrimitiveKind::Sphere : assets::PrimitiveKind::Box;
+    auto const descriptor = std::ranges::find(assets::primitive_descriptors, name.substr(4), &assets::PrimitiveDescriptor::key);
+    auto const kind = descriptor == assets::primitive_descriptors.end() ? assets::PrimitiveKind::Box : descriptor->kind;
     bool const deform = animated_geometry_fixture(name);
     bool const sheet = name == "geo-masked" || name == "geo-cutout";
     bool const height_field = name == "geo-relief" || name == "geo-seam";
@@ -164,7 +165,10 @@ RenderWorldSnapshot geometry_fixture(std::string_view name, unsigned count) {
         row.mesh = mesh;
         row.authored_outward_normals = !deform && !height_field && !sheet && assets::primitive_descriptor(kind).authored_outward_normals;
         row.casts_shadows = false;
-        auto const transform = XMMatrixScalingFromVector(XMLoadFloat3(&size)) * XMMatrixTranslationFromVector(XMLoadFloat3(&center));
+        auto transform = XMMatrixScalingFromVector(XMLoadFloat3(&size)) * XMMatrixTranslationFromVector(XMLoadFloat3(&center));
+        // The native plane lies in XZ. Rotate its +Y face toward the camera.
+        if (kind == assets::PrimitiveKind::Plane)
+            transform = XMMatrixRotationX(-XM_PIDIV2) * transform;
         XMStoreFloat4x4(&row.transform, transform);
         row.bounds = mesh_bounds(*mesh, transform);
         if (world.sections.size() == 1U)
@@ -225,7 +229,12 @@ RenderWorldSnapshot geometry_fixture(std::string_view name, unsigned count) {
     } else if (name == "geo-mirrored") {
         place({-.55F, 0, 0}, {.8F, 1.2F, .5F});
         place({.55F, 0, 0}, {-.8F, 1.2F, .5F});
+    } else if (kind == assets::PrimitiveKind::Column) {
+        world.camera.position.z = -4;
+        place({0, -.5F, 0}, {1, 1, 1});
     } else {
+        if (kind == assets::PrimitiveKind::Capsule)
+            world.camera.position.z = -3;
         place({}, {1, 1, 1});
     }
     return world;
