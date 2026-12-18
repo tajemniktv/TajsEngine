@@ -668,6 +668,10 @@ exposed. Both stacks share the same instanced mesh. Compare
 the diagnostic IA primitive counts alongside ordinary GPU timings.
 The culling dispatch tests the full table even when a draw uses a subset.
 
+Use `--geometry-culling off` with geometry ID fixtures and their `-z` depth
+controls for full detail without GPU frustum, cluster or occlusion culling.
+This control rejects GPU detail selection, paging and static mesh LOD.
+
 Use `--fixture geo-occlusion-route --geometry-instances 8192` to orbit a
 static stack from both sides. Poses 2 and 8 expose the rear layers, then
 3 and 9 hold the view. Compare the per-pose GPU distributions and diagnostic

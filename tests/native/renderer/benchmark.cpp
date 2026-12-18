@@ -153,8 +153,9 @@ Request load(bool present) {
     require(request.instances <= 131072U && (request.name != "geo-occlusion-route" || request.instances != 1),
             "Invalid fixture instance count.");
     require(request.culling == "fixture" ||
-                (request.name.starts_with("geo-") && !request.name.ends_with("-z") &&
-                 (request.culling == "frustum" || request.culling == "history" || request.culling == "ordered")),
+                (request.name.starts_with("geo-") && (request.culling == "off" || !request.name.ends_with("-z")) &&
+                 ((request.culling == "off" && request.geometry != "gpu") || request.culling == "frustum" || request.culling == "history" ||
+                  request.culling == "ordered")),
             "Invalid geometry culling trial.");
     require(data.at("schema") == 1 && data.at("present") == present, "Benchmark request version or presentation mode mismatch.");
     require(request.width && request.height && request.width <= 8192 && request.height <= 8192 && request.warmup <= 10000 &&
@@ -248,8 +249,8 @@ void run(bool present) {
         fixture.emplace(make_fixture(request.name, request.instances));
         if (request.culling != "fixture") {
             auto& frame = fixture->frame;
-            frame.gpu_frustum_culling = true;
-            frame.gpu_occlusion_culling = request.culling != "frustum";
+            frame.gpu_frustum_culling = request.culling != "off";
+            frame.gpu_occlusion_culling = request.culling == "history" || request.culling == "ordered";
             frame.depth_prediction = request.culling == "ordered"   ? renderer::DepthPrediction::OrderedPrefix
                                      : request.culling == "history" ? renderer::DepthPrediction::Enabled
                                                                     : renderer::DepthPrediction::Off;
@@ -259,7 +260,7 @@ void run(bool present) {
             require(frame.primary_visibility == scene::PrimaryVisibility::Raster && frame.output != renderer::Output::PathReference,
                     "Geometry trials require raster visibility.");
             frame.opaque_shading = scene::OpaqueShading::VisibilityBuffer;
-            frame.gpu_frustum_culling = true;
+            frame.gpu_frustum_culling = request.culling != "off";
             frame.gpu_geometry = request.geometry == "gpu";
             frame.mesh_cluster_culling = frame.gpu_geometry;
             // One complete GPU subtree exceeds the ordinary 16 KiB streaming
@@ -408,9 +409,15 @@ void run(bool present) {
                 auto const  expected = request.culling == "ordered"             ? renderer::DepthPrediction::OrderedPrefix
                                        : request.culling == "history" && i != 0 ? renderer::DepthPrediction::Enabled
                                                                                 : renderer::DepthPrediction::Off;
-                require(effective.gpu_frustum_culling && effective.depth_prediction == expected &&
+                require(effective.gpu_frustum_culling == (request.culling != "off") &&
+                            frame->plan.executes(renderer::Stage::Culling) == effective.gpu_frustum_culling &&
+                            effective.depth_prediction == expected &&
                             effective.gpu_occlusion_culling == (request.culling == "ordered" || request.culling == "history"),
                         "Unexpected geometry culling method.");
+                if (request.culling == "off")
+                    require(!effective.gpu_geometry && !effective.mesh_cluster_culling && !effective.mesh_page_budget_kib &&
+                                effective.static_mesh_lod_error_pixels == 0,
+                            "Full-detail control unexpectedly enabled mesh selection.");
                 verify_geometry_work(*frame, request.name.ends_with("-z"),
                                      i == 0 && (request.name == "geo-cutout" || request.name == "geo-cutout-z"),
                                      !i || frame->scene_revision != last_revision, row["counters"]);

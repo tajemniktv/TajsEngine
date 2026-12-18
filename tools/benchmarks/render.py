@@ -203,11 +203,12 @@ def validate(data, config, diagnostic):
                 raise ValueError(f"{name}: wrong instance count")
             if trial != "fixture":
                 effective = decision["effective_settings"]
-                hiz = trial != "frustum"
-                method = {"ordered": "ordered_prefix", "history": "enabled", "frustum": "off"}[trial]
-                if (not effective["gpu_frustum_culling"] or effective["gpu_occlusion_culling"] != hiz
+                hiz = trial in ("history", "ordered")
+                frustum = trial != "off"
+                method = {"off": "off", "ordered": "ordered_prefix", "history": "enabled", "frustum": "off"}[trial]
+                if (effective["gpu_frustum_culling"] != frustum or effective["gpu_occlusion_culling"] != hiz
                         or effective["depth_prediction"] != ("off" if cold else method)
-                        or "culling" not in gpu or any((key in gpu) != hiz for key in ("depth_pyramid", "occlusion_culling"))):
+                        or ("culling" in gpu) != frustum or any((key in gpu) != hiz for key in ("depth_pyramid", "occlusion_culling"))):
                     raise ValueError(f"{name} frame {i}: culling trial did not execute as requested")
             if decision["denied_resources"] or decision["fallback_reasons"] != (["depth_history_unavailable"] if cold else []):
                 raise ValueError(f"{name}: unexpected provider fallback {decision['fallback_reasons']}")
@@ -563,8 +564,8 @@ def main():
     parser.add_argument("--geometry-policy", choices=("fixture", "source", "gpu"), default="fixture",
                         help="Use authored source or TajsGeometry with matched raster visibility-buffer shading.")
     parser.add_argument("--list", action="store_true", help="List fixture IDs, dimensions and controls.")
-    parser.add_argument("--geometry-culling", choices=("fixture", "frustum", "history", "ordered"), default="fixture",
-                        help="Override culling on native geometry ID fixtures.")
+    parser.add_argument("--geometry-culling", choices=("fixture", "off", "frustum", "history", "ordered"), default="fixture",
+                        help="Override culling on geometry ID fixtures. Off also supports depth fixtures.")
     parser.add_argument("--geometry-instances", type=int, default=0, help="Override placement count on grid, overlap and occlusion fixtures.")
     parser.add_argument("--out", type=Path, default=ROOT / ".codex/temp/benchmarks")
     parser.add_argument("--compare", type=Path, help="Compare against a compatible render.json and its PFMs.")
@@ -582,8 +583,13 @@ def main():
         parser.error("Use 1–131072 instances with explicit grid, overlap or occlusion fixtures.")
     if args.geometry_instances == 1 and "geo-occlusion-route" in args.fixture:
         parser.error("The occlusion route requires at least two instances.")
-    if args.geometry_culling != "fixture" and (not args.fixture or not set(args.fixture) <= set(GEOMETRY)):
+    culling_cases = set(GEOMETRY)
+    if args.geometry_culling == "off":
+        culling_cases.update(name + "-z" for name in GEOMETRY)
+    if args.geometry_culling != "fixture" and (not args.fixture or not set(args.fixture) <= culling_cases):
         parser.error("Culling trials require explicit geometry ID fixtures.")
+    if args.geometry_culling == "off" and args.geometry_policy == "gpu":
+        parser.error("GPU detail selection requires culling.")
     if args.geometry_policy != "fixture":
         eligible = {"unlit", "pbr", "directional", "geometry", "geometry-depth", "geometry-split-depth",
                     "geometry-degenerate-depth", "coverage", "textured", "layered", "shadow-static", "shadow-moving",
