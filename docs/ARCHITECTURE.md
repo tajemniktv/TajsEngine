@@ -1388,8 +1388,11 @@ Simplified pages can leave exact queries incomplete. Path Reference uses
 the original geometry.
 
 Interactive raster views can also limit [material mip uploads](../engine/renderer/materials/material_mips.cpp).
-Views merge projected footprint requests for opaque, uncompressed sRGB
-base color. The pinned chain keeps the levels with a longest edge of 64
+Views merge projected footprint requests for uncompressed sRGB opaque
+base color and linear normal, metallic-roughness and occlusion maps.
+Each binding uses its own UV scale. An incompatible use of the same
+texture interpretation pins the chain for all receivers in the view.
+The pinned suffix keeps the levels with a longest edge of 64
 texels or less available under pressure. A promotion uploads complete
 missing levels within the KiB limit. For eligible chains of at least
 512 texels on the longest edge, the first promotion reserves a tiled
@@ -1400,14 +1403,20 @@ the pinned chain releases the promoted backing after its last reader.
 Unsupported layouts and denied mappings use admitted replacement chains
 or retain the previous view. Texture batches use the copy queue with a
 direct fallback under slot pressure. Queue waits protect previous readers
-and shader publication without a CPU fence wait. The full encoded image and
-CPU mip chain still enter preparation. Streaming views under local memory
+and shader publication without a CPU fence wait. Preparation builds the
+full chain, then drops decoded RGBA8 level zero for streamed maps where
+that level is at least 4 MiB. A background task recovers it from the
+immutable source only when requested and affordable. Complete coarse
+chains skip streaming and CPU retention entirely. Streaming views under local memory
 pressure pause promotions and retire at most one promoted chain per
 update, prioritizing smaller requested footprints for eviction. A separate
 resume threshold limits churn. The view reports unmet demand under pressure.
-Disabling streaming never authorizes implicit detail reduction. Coverage maps, normals, mixed
-interpretations, ray views, independent captures and a zero limit use
-full textures.
+The upload limit is strict. If the next whole level exceeds it, the
+scheduler reports that texture as budget-blocked and considers other
+requests. Diagnostics separate CPU mip chains, pinned GPU payload and
+total resident payload. Disabling streaming never authorizes implicit
+detail reduction. Coverage maps, ray views, independent captures and a
+zero limit use full textures.
 
 **Mesh cluster culling** partitions eligible static meshes into ranges of
 at most 64 vertices and 124 triangles. Visibility-buffer draws prepend

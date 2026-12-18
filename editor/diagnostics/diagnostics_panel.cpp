@@ -981,6 +981,10 @@ void gpu_rows(Readouts& rows, DiagnosticsView const& state) {
             std::format(L"{} mapped tiles · {} suffix data reused", mips.mapped_tiles, bytes(mips.reused_bytes)));
         row(rows, L"Material mips",
             std::format(L"{} streamed · {} pinned · {} pending · {} deferred", mips.streamed, mips.pinned, mips.pending, mips.deferred));
+        if (mips.budget_blocked)
+            row(rows, L"Mip upload limit", std::format(L"Next mip exceeds the per-frame limit on {} textures", mips.budget_blocked), true);
+        row(rows, L"Texture backing",
+            std::format(L"{} pinned GPU payload · {} CPU mip chains", bytes(mips.pinned_bytes), bytes(mips.cpu_chain_bytes)));
         row(rows, L"Mip storage",
             std::format(L"{} resident · {} pending · {} uploaded since view opened", bytes(mips.resident_bytes), bytes(mips.pending_bytes),
                         bytes(mips.uploaded_bytes)));

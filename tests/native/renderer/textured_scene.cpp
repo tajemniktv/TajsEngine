@@ -19,6 +19,7 @@
 #include <array>
 #include <format>
 #include <fstream>
+#include <thread>
 #include <iostream>
 #include <stdexcept>
 #include <string_view>
@@ -627,6 +628,123 @@ TEST(RendererTexturedSceneGpu, OcclusionQueryCostAndCoverage) {
                       << " recovery_samples=" << recovered << '\n';
         }
     }
+}
+
+TEST(RendererTexturedSceneGpu, LinearMipDemandUsesEachBindingAndProtectsSharedPins) {
+    using namespace tajs;
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    auto             resources = std::make_shared<RenderResources>(device);
+    Renderer         view(device, test::shader_assets(), resources);
+    view.resize(width, height);
+    auto world = test::world();
+    world.lights.clear();
+    auto box = test::section(1);
+    auto image = [](std::uint8_t value) {
+        return std::make_shared<assets::ImageAsset const>(
+            assets::ImageAsset{platform::encode_texture_png({256, 256, std::vector<std::uint8_t>(256U * 256U * 4U, value)})});
+    };
+    auto& material = box.material;
+    material.normal_texture.image = image(128);
+    material.metallic_roughness_texture.image = std::make_shared<assets::ImageAsset const>(
+        assets::ImageAsset{platform::encode_texture_png({1024, 1024, std::vector<std::uint8_t>(1024U * 1024U * 4U, 127)})});
+    material.occlusion_texture.image = material.metallic_roughness_texture.image;
+    material.occlusion_texture.transform.scale = {.03125F, .03125F};
+    box.bounds = test::bounds(box);
+    world.bounds = box.bounds;
+    world.sections = {box};
+    auto& camera = world.camera;
+    camera.position = {0, 0, -6};
+    camera.projection_kind = scene::CameraProjection::Orthographic;
+    camera.orthographic_width_m = (box.bounds.max.x - box.bounds.min.x) * width / 32.F;
+    camera.orthographic_height_m = (box.bounds.max.y - box.bounds.min.y) * height / 32.F;
+    FrameOptions frame{.technique = Technique::Off, .ambient_occlusion = false};
+    frame.material_mip_upload_kib = 32U;
+    view.set_interactive_world(world, frame);
+    view.prepare(camera, frame);
+    auto const initial = view.material_mips();
+    EXPECT_EQ(initial.streamed, 2U);
+    EXPECT_EQ(initial.requests, 3U);
+    EXPECT_EQ(initial.requested_mip, 0U);
+    EXPECT_EQ(initial.budget_blocked, 1U);
+    EXPECT_EQ(initial.pending, 0U);
+    EXPECT_GT(initial.cpu_chain_bytes, initial.resident_bytes);
+    EXPECT_EQ(initial.product_bytes - initial.cpu_chain_bytes, 4U * 1024U * 1024U);
+    frame.material_mip_upload_kib = 4096U;
+    view.prepare(camera, frame);
+    device.wait_idle();
+    view.prepare(camera, frame);
+    ASSERT_EQ(view.material_mips().resident_mip, 1U);
+    auto const deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (view.material_mips().resident_mip && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        view.prepare(camera, frame);
+        device.wait_idle();
+    }
+    EXPECT_EQ(view.material_mips().resident_mip, 0U);
+    EXPECT_EQ(view.material_mips().budget_blocked, 0U);
+    world.sections.front().material.specular_texture.image = material.occlusion_texture.image;
+    view.set_interactive_world(world, frame);
+    EXPECT_EQ(view.material_mips().streamed, 1U);
+    EXPECT_EQ(view.material_mips().pinned, 1U);
+    EXPECT_GT(view.material_mips().pinned_bytes, 256U * 256U * 4U);
+    device.wait_idle();
+}
+
+TEST(RendererTexturedSceneGpu, StaleSparsePrefixRetiresExpandedMapping) {
+    using namespace tajs;
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    if (device.capabilities().tiled_resources < D3D12_TILED_RESOURCES_TIER_2)
+        GTEST_SKIP() << "Sparse suffix promotion requires tier 2";
+    auto     resources = std::make_shared<RenderResources>(device);
+    Renderer view(device, test::shader_assets(), resources);
+    view.resize(width, height);
+    auto world = test::world();
+    world.lights.clear();
+    auto box = test::section(1);
+    box.material.base_color_texture.image = std::make_shared<assets::ImageAsset const>(
+        assets::ImageAsset{platform::encode_texture_png({512, 512, std::vector<std::uint8_t>(512U * 512U * 4U, 255)})});
+    box.bounds = test::bounds(box);
+    world.bounds = box.bounds;
+    world.sections = {box};
+    auto camera = world.camera;
+    camera.position = {0, 0, -6};
+    camera.projection_kind = scene::CameraProjection::Orthographic;
+    auto project = [&](float pixels) {
+        camera.orthographic_width_m = (box.bounds.max.x - box.bounds.min.x) * width / pixels;
+        camera.orthographic_height_m = (box.bounds.max.y - box.bounds.min.y) * height / pixels;
+    };
+    FrameOptions frame{.technique = Technique::Off, .ambient_occlusion = false};
+    frame.material_mip_upload_kib = 256U;
+    project(100.F);
+    world.camera = camera;
+    view.set_interactive_world(world, frame);
+    auto const coarse = view.material_mips().resident_bytes;
+    view.prepare(camera, frame);
+    device.wait_idle();
+    view.prepare(camera, frame);
+    ASSERT_EQ(view.material_mips().resident_mip, 2U);
+    ASSERT_GT(view.material_mips().mapped_tiles, 0U);
+    project(200.F);
+    view.prepare(camera, frame);
+    ASSERT_EQ(view.material_mips().pending, 1U);
+    ASSERT_GT(view.material_mips().reused_bytes, 0U);
+    device.wait_idle();
+    // Return to the *previous resident* mip, not the coarse floor. Without
+    // retirement, this leaves a hidden prefix attached to the old SRV.
+    project(100.F);
+    device.set_optional_resources_enabled(false);
+    view.prepare(camera, frame);
+    EXPECT_EQ(view.material_mips().stale, 1U);
+    EXPECT_EQ(view.material_mips().mapped_tiles, 0U);
+    EXPECT_EQ(view.material_mips().resident_bytes, coarse);
+    device.set_optional_resources_enabled(true);
+    view.prepare(camera, frame);
+    device.wait_idle();
+    view.prepare(camera, frame);
+    EXPECT_EQ(view.material_mips().resident_mip, 2U);
+    EXPECT_GT(view.material_mips().mapped_tiles, 0U);
 }
 
 TEST(RendererTexturedSceneGpu, SharedMaterialMipRanges) {

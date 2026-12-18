@@ -202,9 +202,10 @@ std::array const schema{
                                            "Fine geometry for large static meshes. Uses the LOD error or 1 px.", Group::Geometry, "KiB",
                                            core::SettingRange{1, 1048576}),
     field<&Settings::mip_streaming_enabled>("mip_streaming_enabled", "Stream texture mips",
-                                            "Upload finer base color levels progressively in raster views.", Group::Geometry),
+                                            "Stream base color, normal, metallic-roughness and occlusion maps in raster views.",
+                                            Group::Geometry),
     field<&Settings::material_mip_upload_kib>(
-        "material_mip_upload_kib", "Base color mip uploads",
+        "material_mip_upload_kib", "Material mip uploads",
         "Maximum finer mip payload per interactive view update. Ray views, captures and alpha coverage always use full textures.",
         Group::Geometry, "KiB", core::SettingRange{1, 1048576}),
     field<&Settings::gpu_particle_instances>(

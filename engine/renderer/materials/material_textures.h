@@ -51,8 +51,9 @@ public:
             std::shared_ptr<unsigned>          demand;
         };
         struct Footprint {
-            unsigned instance;
-            unsigned slot;
+            unsigned                 instance;
+            unsigned                 slot;
+            assets::TextureTransform transform;
         };
         bool                           streaming = false;
         std::map<unsigned, StreamView> streams;

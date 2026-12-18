@@ -11,6 +11,8 @@ namespace tajs::renderer {
 struct MaterialMipStats {
     unsigned      streamed = 0, pinned = 0, requests = 0, shared = 0, pending = 0, deferred = 0;
     unsigned      stale = 0;
+    unsigned      budget_blocked = 0;
+    std::uint64_t pinned_bytes = 0, cpu_chain_bytes = 0;
     unsigned      requested_mip = 0, merged_mip = 0, resident_mip = 0;
     std::uint64_t source_bytes = 0, product_bytes = 0, uploaded_bytes = 0, copied_bytes = 0;
     std::uint64_t reused_bytes = 0;

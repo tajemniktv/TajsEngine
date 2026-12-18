@@ -265,11 +265,14 @@ MaterialTextures::Publication MaterialTextures::prepare(std::span<SceneInstance 
         visit_material_bindings(material, [&](auto const& binding, TextureColorSpace space, bool normal) {
             add(binding, space, normal);
             if (streaming) {
-                // A single coverage, layer, normal or incompatible use pins
-                // this interpretation for every repeated reference.
+                // A single incompatible use pins this interpretation for all receivers.
                 auto const key = texture_key(binding, space);
-                if (&binding != &material.base_color_texture || material.alpha_cutoff > 0.F || material.alpha_blend || !key.mipmaps ||
-                    key.color_space != TextureColorSpace::SRgb || key.compression != assets::TextureCompression::None ||
+                bool const color = &binding == &material.base_color_texture && material.alpha_cutoff <= 0.F && !material.alpha_blend &&
+                                   key.color_space == TextureColorSpace::SRgb;
+                bool const data = (&binding == &material.normal_texture || &binding == &material.metallic_roughness_texture ||
+                                   &binding == &material.occlusion_texture) &&
+                                  key.color_space == TextureColorSpace::Linear && !platform::is_hdr_image(binding.image->bytes());
+                if ((!color && !data) || !key.mipmaps || key.compression != assets::TextureCompression::None ||
                     binding.sampling.mipmaps == assets::TextureMipFilter::None) {
                     pinned.insert(key);
                 }
@@ -315,8 +318,10 @@ MaterialTextures::Publication MaterialTextures::prepare(std::span<SceneInstance 
                 publication.entries[slot] = shared->resident;
                 continue;
             }
-        } else {
-            if (auto shared = resources_.find_texture(request.key)) {
+        }
+        if (auto shared = resources_.find_texture(request.key)) {
+            auto const desc = shared->texture.resource->GetDesc();
+            if (!stream || (desc.Width <= coarse_material_extent && desc.Height <= coarse_material_extent)) {
                 publication.entries[slot] = std::move(shared);
                 continue;
             }
@@ -330,6 +335,7 @@ MaterialTextures::Publication MaterialTextures::prepare(std::span<SceneInstance 
     std::vector<std::vector<core::TextureMip>>  suffixes;
     suffixes.reserve(pending.size());
     products.resize(pending.size());
+    std::vector<std::size_t> omitted(pending.size());
     uploads.reserve(pending.size());
     {
         TAJS_PROFILE_SCOPE_CATEGORY("Renderer.TextureProducts", diagnostics::Category::Asset);
@@ -351,24 +357,31 @@ MaterialTextures::Publication MaterialTextures::prepare(std::span<SceneInstance 
                     products[index] = assets::build_texture_product(
                         assets::decoded_texture(bytes, 0U, cache),
                         {.color_space = key.color_space, .compression = key.compression, .generate_mips = key.mipmaps}, cache);
+                auto& product = products[index];
+                if (pending[index].stream && product.mips.size() > 1 && product.mips[1].offset >= 4U * 1024U * 1024U) {
+                    omitted[index] = product.mips[1].offset;
+                    product.bytes = std::vector<std::uint8_t>(product.bytes.begin() + omitted[index], product.bytes.end());
+                }
             }
         });
     }
-    for (auto const& upload : pending) {
+    for (auto& upload : pending) {
         auto const& product = products[uploads.size()];
         auto        transfer = texture_product_upload(product, L"Scene material texture");
         if (upload.stream) {
             auto const first = coarse_material_mip(product);
+            // A complete suffix needs neither demand tracking nor a retained CPU product.
+            upload.stream = first != 0;
             auto&      levels = suffixes.emplace_back(product.mips.begin() + first, product.mips.end());
             auto const offset = levels.front().offset;
             for (auto& level : levels) {
                 level.offset -= offset;
             }
             transfer.mips = levels;
-            transfer.bytes = transfer.bytes.subspan(offset);
+            transfer.bytes = transfer.bytes.subspan(offset - omitted[uploads.size()]);
         }
         publication.traffic.source_bytes += upload.request.image->bytes().size();
-        publication.traffic.product_bytes += product.bytes.size();
+        publication.traffic.product_bytes += product.bytes.size() + omitted[uploads.size()];
         publication.traffic.uploaded_bytes += transfer.bytes.size();
         uploads.push_back(transfer);
     }
@@ -382,6 +395,7 @@ MaterialTextures::Publication MaterialTextures::prepare(std::span<SceneInstance 
         if (stream) {
             auto shared = std::make_shared<MaterialMipStream>();
             shared->product = std::move(products[index]);
+            shared->omitted_bytes = omitted[index];
             shared->coarse = std::make_shared<RenderTexture const>(std::move(entry));
             shared->resident = shared->coarse;
             resources_.remember_stream(request.key, shared);
@@ -394,15 +408,13 @@ MaterialTextures::Publication MaterialTextures::prepare(std::span<SceneInstance 
     publication.uploads = static_cast<unsigned>(pending.size());
     publication.gpu_bindings.emplace_back();
     auto const bind = [&](SceneInstance const& instance) {
-        auto const& base = instance.material.base_color_texture;
-        if (!publication.streams.empty() && base.image) {
-            auto const slot = publication.slots.at(texture_key(base, TextureColorSpace::SRgb));
-            if (publication.streams.contains(slot)) {
-                publication.footprints.push_back({static_cast<unsigned>(&instance - instances.data()), slot});
-            }
-        }
         visit_material_bindings(instance.material, [&](assets::TextureBinding const& binding, TextureColorSpace space, bool) {
             auto const key = binding_key(binding, space);
+            if (!publication.streams.empty()) {
+                auto const slot = publication.slots.at(key.texture);
+                if (publication.streams.contains(slot))
+                    publication.footprints.push_back({static_cast<unsigned>(&instance - instances.data()), slot, binding.transform});
+            }
             if (publication.gpu_bindings.size() >= std::numeric_limits<unsigned>::max() / sizeof(GpuTextureBinding)) {
                 throw std::length_error("Material texture bindings exceed the GPU buffer size limit.");
             }
@@ -497,17 +509,22 @@ void MaterialTextures::publish(Publication publication) {
     }
     mip_stats_.pinned = mip_stats_.requests = mip_stats_.shared = mip_stats_.pending = mip_stats_.deferred = 0;
     mip_stats_.requested_mip = mip_stats_.merged_mip = mip_stats_.resident_mip = 0;
-    mip_stats_.resident_bytes = mip_stats_.pending_bytes = 0;
+    mip_stats_.resident_bytes = mip_stats_.pending_bytes = mip_stats_.pinned_bytes = mip_stats_.cpu_chain_bytes = 0;
+    mip_stats_.budget_blocked = 0;
     for (unsigned slot = 1U; slot < publication.entries.size(); ++slot) {
         auto const& entry = publication.entries[slot];
         if (!entry)
             continue;
         mip_stats_.resident_bytes += entry->payload_bytes;
         auto const stream = publication.streams.find(slot);
-        if (stream == publication.streams.end())
+        if (stream == publication.streams.end()) {
             ++mip_stats_.pinned;
-        else if (auto const& coarse = stream->second.stream->coarse; coarse != entry)
-            mip_stats_.resident_bytes += coarse->payload_bytes;
+            mip_stats_.pinned_bytes += entry->payload_bytes;
+        } else {
+            mip_stats_.cpu_chain_bytes += stream->second.stream->product.bytes.size();
+            if (auto const& coarse = stream->second.stream->coarse; coarse != entry)
+                mip_stats_.resident_bytes += coarse->payload_bytes;
+        }
     }
     current_ = std::move(publication);
 }
