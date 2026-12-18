@@ -1536,6 +1536,15 @@ TEST(RendererLightVisibilityHardware, ShadowReceiverExplainsActualVisibility) {
         EXPECT_LT(map.sample.region, local ? 6U : 4U);
         EXPECT_NEAR(map.sample.visibility, 0.F, .001F);
         EXPECT_FLOAT_EQ(map.sample.ray_weight, 0.F);
+        EXPECT_EQ(map.sample.comparison.w, local ? 0.F : 1.F);
+        EXPECT_EQ(hit.sample.comparison.w, 0.F);
+        if (!local) {
+            EXPECT_GT(map.sample.comparison.y, map.sample.comparison.z);
+            EXPECT_LT(map.sample.bias_m.z, 0.F);
+            EXPECT_NEAR(map.sample.geometric.z, -1.F, .001F);
+            auto const filtered = draw(Technique::Filtered);
+            EXPECT_EQ(filtered.sample.comparison.w, 0.F);
+        }
 
         world.sections[1].material.alpha_cutoff = .5F;
         world.sections[1].material.opacity = .25F;

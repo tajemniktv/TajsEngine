@@ -101,6 +101,14 @@ void write_shadow_receiver(std::ostream& out, FrameReport const& report) {
                        result.receiver ? std::format("{}", sample.visibility) : "null", map ? 1.F : 0.F, ray ? 1.F : 0.F,
                        shadow_reason(result, report.plan), result.complete_geometry, participant(result.caster),
                        occlusion.at(static_cast<unsigned>(result.ray_result)));
+    if (tested && result.receiver && sample.request.light == 0 && (sample.flags & (MapAttempted | RayIssued))) {
+        out << std::format(R"("geometric_normal": {}, "smooth_normal": {}, )", vector(sample.geometric), vector(sample.smooth_normal));
+        if (map && sample.comparison.w > 0) {
+            out << std::format(
+                R"("primary_hard_tap": {{"bias_m": {}, "projected_depth": {}, "comparison_depth": {}, "stored_depth": {}}}, )",
+                vector(sample.bias_m), sample.comparison.x, sample.comparison.y, sample.comparison.z);
+        }
+    }
     out << "\"map\": ";
     if (tested && result.receiver && (sample.flags & MapAttempted)) {
         bool const local = sample.request.light != 0;

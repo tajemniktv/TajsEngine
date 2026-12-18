@@ -17,13 +17,15 @@ public float directional_surface_visibility(float3 world, float3 normal, uint tr
     bool covered = false;
     ShadowEvidence evidence = {};
     evidence.map_value = 1.0;
+    evidence.geometric = normal;
+    evidence.smooth_normal = smooth_normal;
     if (trace_shadows == 0u)
     {
         // A smooth surface can bend across the shadow kernel. At a shared edge
         // the interpolated normal roughly bisects the neighboring face normals.
         const float bend = saturate(2.0 * length(cross(normal, smooth_normal)));
         evidence.map_value = directional_visibility(world, side * normal, filter_mode, filter_scale,
-                bend, covered, evidence.region, evidence.next_weight);
+                bend, covered, evidence.region, evidence.next_weight, evidence.comparison, evidence.bias);
         evidence.flags = 1u | (covered ? 2u : 0u);
         record_shadow_evidence(pixel, 0u, evidence);
         return evidence.map_value;

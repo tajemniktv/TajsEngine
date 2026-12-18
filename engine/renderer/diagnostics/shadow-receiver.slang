@@ -22,6 +22,10 @@ public struct ShadowEvidence
     public float maximum;
     public float3 direction;
     public uint caster;
+    public float4 comparison;
+    public float3 bias;
+    public float3 geometric;
+    public float3 smooth_normal;
 };
 
 public bool select_shadow_receiver(float2 pixel, uint row, float3 world)
@@ -68,6 +72,10 @@ public void record_shadow_evidence(float2 pixel, uint light, ShadowEvidence evid
             receiver_sample.Store(76u, asuint(evidence.maximum));
             receiver_sample.Store3(80u, asuint(evidence.direction));
             receiver_sample.Store(92u, evidence.caster);
+            receiver_sample.Store4(96u, asuint(evidence.comparison));
+            receiver_sample.Store3(112u, asuint(evidence.bias));
+            receiver_sample.Store3(124u, asuint(evidence.geometric));
+            receiver_sample.Store3(136u, asuint(evidence.smooth_normal));
         }
     }
 #endif

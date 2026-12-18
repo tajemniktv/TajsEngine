@@ -33,8 +33,10 @@ struct ShadowReceiverSample {
     float                 maximum_m = 0;
     DirectX::XMFLOAT3     direction{};
     unsigned              caster_row = 0;
+    DirectX::XMFLOAT4     comparison{};
+    DirectX::XMFLOAT3     bias_m{}, geometric{}, smooth_normal{};
 };
-static_assert(sizeof(ShadowReceiverSample) == 24U * sizeof(std::uint32_t));
+static_assert(sizeof(ShadowReceiverSample) == 37U * sizeof(std::uint32_t));
 
 enum class ReceiverSource { Background, Ambiguous, Inactive, Suppressed, Uncovered, Map, Ray };
 enum class ReceiverOcclusion { Unknown, Blocked, Clear, Incomplete };

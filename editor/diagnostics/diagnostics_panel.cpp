@@ -915,6 +915,12 @@ void gpu_rows(Readouts& rows, DiagnosticsView const& state) {
     }
     auto const& detail = frame->workload.detail_pages;
     auto const& routes = detail.routing;
+    auto const& publication = frame->context.publication;
+    if (publication.request_id) {
+        row(rows, L"Geometry source",
+            std::format(L"World {} · revision {} · request {}", publication.world_id, publication.source_revision, publication.request_id));
+        row(rows, L"View geometry", std::format(L"Scene {} · camera {:016x}", frame->scene_revision, frame->context.camera_revision));
+    }
     if (routes.total()) {
         row(rows, L"TajsGeometry sections",
             std::format(L"{} paged · {} instanced · {} source · {} specialized", routes.paged, routes.dense, routes.exact(),
@@ -1032,6 +1038,16 @@ void gpu_rows(Readouts& rows, DiagnosticsView const& state) {
     }
     auto const& work = frame->plan.shadow_work;
     if (frame->plan.pass(renderer::Stage::Shadow).required || frame->plan.pass(renderer::Stage::LocalShadows).required) {
+        auto depth_status = [&](renderer::Stage stage, renderer::FrameProduct product) {
+            if (!frame->plan.pass(stage).required)
+                return L"inactive";
+            if (frame->plan.executes(stage))
+                return L"updating";
+            return renderer::includes(frame->plan.published, product) ? L"cached" : L"unavailable";
+        };
+        row(rows, L"Shadow depth",
+            std::format(L"Sun {} · local {}", depth_status(renderer::Stage::Shadow, renderer::FrameProduct::DirectionalShadow),
+                        depth_status(renderer::Stage::LocalShadows, renderer::FrameProduct::LocalShadows)));
         row(rows, L"Shadow views",
             std::format(L"{} sun · {} of {} local · {} over budget", work.directional_views, work.selected_views, work.requested_views,
                         work.over_budget_views));

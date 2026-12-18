@@ -2422,6 +2422,97 @@ TEST(RendererGeometryComparisonGpu, ReliefReaderOrder) {
     }
 }
 
+TEST(RendererGeometryComparisonGpu, SphereShadowCutIsolation) {
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    Renderer         view(device, test::shader_assets());
+    view.resize(160, 120);
+    auto world = test::world();
+    world.camera.position = {0, 0, -2};
+    world.camera.far_distance_m = 8;
+    auto& light = world.lights.front();
+    light.kind = scene::LightKind::Directional;
+    light.properties.direction = {.6F, 0, -.8F};
+    light.properties.shadows = true;
+    light.properties.intensity = 4;
+    auto       sphere = test::section(1, assets::PrimitiveKind::Sphere);
+    auto const geometry = assets::cook_virtual_geometry(sphere.mesh);
+    ASSERT_TRUE(geometry.mesh);
+    // Freeze a complete coarse cut so the receiver and caster can be
+    // exchanged independently without camera-dependent admission.
+    auto coarse = std::make_shared<assets::MeshAsset>(*geometry.mesh);
+    coarse->indices.clear();
+    for (auto index : assets::select_geometry_cut(geometry, {0, 0, 0, 1}, 1, 1e6F)) {
+        auto const& group = geometry.groups.at(index);
+        auto const  span = std::span(geometry.mesh->indices).subspan(group.first_index, group.index_count);
+        coarse->indices.insert(coarse->indices.end(), span.begin(), span.end());
+    }
+    ASSERT_FALSE(coarse->indices.empty());
+    ASSERT_LT(coarse->indices.size(), sphere.mesh->indices.size());
+    FrameOptions frame;
+    frame.technique = Technique::Hard;
+    frame.ambient_occlusion = false;
+    frame.capture_guides = true;
+    frame.shadow_receiver = ShadowReceiverRequest{80, 60, 0};
+    std::array<std::vector<std::uint8_t>, 2> depths;
+    for (bool reduced_receiver : {false, true}) {
+        for (bool reduced_caster : {false, true}) {
+            float neutral = 0;
+            for (bool red : {false, true}) {
+                SCOPED_TRACE(std::format("receiver={} caster={} red={}", reduced_receiver, reduced_caster, red));
+                auto receiver = sphere;
+                if (red)
+                    receiver.material.base_color = {.7F, 0, 0};
+                auto caster = receiver;
+                caster.shadow_only = true;
+                caster.casts_shadows = true;
+                receiver.camera_only = true;
+                receiver.casts_shadows = false;
+                receiver.mesh_page = 1;
+                if (reduced_receiver)
+                    receiver.mesh = coarse;
+                if (reduced_caster)
+                    caster.mesh = coarse;
+                world.sections = {caster, receiver};
+                test::publish(view, world, true);
+                view.draw(world.camera, frame);
+                auto const fresh = view.shadow_receiver(*frame.shadow_receiver);
+                ASSERT_TRUE(fresh && fresh->receiver);
+                EXPECT_EQ(fresh->receiver->page, 1U);
+                auto const& s = fresh->sample;
+                EXPECT_EQ(s.comparison.w, 1.F);
+                EXPECT_EQ(s.next_cascade_weight, 0.F);
+                EXPECT_EQ(s.visibility, s.comparison.y <= s.comparison.z ? 1.F : 0.F);
+                // Matching surfaces must be lit. Leave the cross-cut defect
+                // observable without requiring future fixes to reproduce it.
+                if (reduced_receiver == reduced_caster)
+                    EXPECT_EQ(s.visibility, 1.F);
+                if (!red)
+                    neutral = s.visibility;
+                else
+                    EXPECT_EQ(s.visibility, neutral);
+                auto  depth = view.capture_visibility().depth;
+                auto& control = depths[reduced_receiver ? 1 : 0];
+                if (control.empty())
+                    control = depth;
+                else
+                    EXPECT_EQ(control, depth);
+                view.draw(world.camera, frame);
+                auto const reused = view.shadow_receiver(*frame.shadow_receiver);
+                ASSERT_TRUE(reused);
+                EXPECT_FALSE(view.frame_plan().executes(Stage::Shadow));
+                EXPECT_EQ(reused->sample.visibility, s.visibility);
+                EXPECT_EQ(reused->sample.comparison.z, s.comparison.z);
+                std::cout << std::format("sphere receiver={} caster={} red={} z={} comparison={} stored={} visibility={}\n",
+                                         reduced_receiver, reduced_caster, red, s.position_m.z, s.comparison.y, s.comparison.z,
+                                         s.visibility);
+            }
+        }
+    }
+    EXPECT_NE(depths[0], depths[1]);
+    device.wait_idle();
+}
+
 TEST(RendererGeometryComparisonGpu, RaySourceSurvivesCameraPageTransitions) {
     using namespace renderer;
     graphics::Device device(test::validation());
