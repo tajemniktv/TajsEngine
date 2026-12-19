@@ -110,6 +110,12 @@ add_library(tajs_native_tests OBJECT
     native/renderer/l3_sampling.cpp
     native/renderer/l3_glass.cpp
     native/renderer/l3_energy.cpp
+    native/renderer/l3_axes.cpp
+    native/renderer/l3_fiber.cpp
+    native/renderer/l3_film.cpp
+    native/renderer/l3_layers.cpp
+    native/renderer/l3_limits.cpp
+    native/renderer/l3_rough.cpp
     native/renderer/primary_modes.cpp
     native/renderer/primitive_topology.cpp
     native/renderer/probe_lighting.cpp

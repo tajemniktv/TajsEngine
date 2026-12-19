@@ -213,7 +213,7 @@ public float pbr_surface_distribution(PbrSurface surface, float3 half_vector)
 {
     if (surface.anisotropy <= 0.0)
     {
-        return pbr_ggx_distribution(saturate(dot(surface.normal, half_vector)), pbr_roughness_alpha(surface.roughness));
+        return pbr_ggx_distribution(surface.normal, half_vector, pbr_roughness_alpha(surface.roughness));
     }
     const float2 alpha = pbr_anisotropic_alpha(surface);
     const float3 local = pbr_surface_local(surface, half_vector);
@@ -299,11 +299,15 @@ public float3 pbr_scatter_albedo(PbrSurface surface, bool transmitted)
 }
 
 // Adapted from TajsGodot's standard_brdf_inc.glsl. Directions point outwards.
-public float pbr_ggx_distribution(float nh, float alpha)
+public float pbr_ggx_distribution(float3 n, float3 h, float alpha)
 {
     const float alpha_squared = alpha * alpha;
-    // Avoid cancellation for sharp lobes at NdotH near one.
-    const float denominator =(1.0 - nh) *(1.0 + nh) + alpha_squared * nh * nh;
+    // Near the mirror peak N.H can round to one while the transverse
+    // components still resolve the lobe. Evaluate sin² directly for both
+    // the BSDF and the visible-normal density.
+    const float3 transverse = cross(n, h);
+    const float nh = saturate(dot(n, h));
+    const float denominator = dot(transverse, transverse) + alpha_squared * nh * nh;
     return alpha_squared /(pbr_pi * denominator * denominator);
 }
 
@@ -321,13 +325,13 @@ public float pbr_ggx_g1(float nv, float alpha)
     return 2.0 * nv / max(nv + sqrt(a2 +(1.0 - a2) * nv * nv), 1.0e-20);
 }
 
-public float pbr_ggx_normal_pdf(float nv, float nh, float vh, float alpha)
+public float pbr_ggx_normal_pdf(float3 n, float3 h, float nv, float vh, float alpha)
 {
-    if (nv <= 0.0 || nh <= 0.0 || vh <= 0.0)
+    if (nv <= 0.0 || dot(n, h) <= 0.0 || vh <= 0.0)
     {
         return 0.0;
     }
-    return pbr_ggx_distribution(saturate(nh), alpha) * pbr_ggx_g1(nv, alpha) *(vh / nv);
+    return pbr_ggx_distribution(n, h, alpha) * pbr_ggx_g1(nv, alpha) *(vh / nv);
 }
 
 // Dupuy and Benyoub's spherical-cap VNDF, as used by TajsGodot.
@@ -366,7 +370,7 @@ public float pbr_ggx_reflection_pdf(float3 n, float3 v, float3 l, float alpha)
     }
     const float3 h = half_sum * rsqrt(length_squared);
     const float vh = dot(v, h);
-    return vh > 0.0 ? pbr_ggx_normal_pdf(dot(n, v), dot(n, h), vh, alpha) /(4.0 * vh) : 0.0;
+    return vh > 0.0 ? pbr_ggx_normal_pdf(n, h, dot(n, v), vh, alpha) /(4.0 * vh) : 0.0;
 }
 
 float charlie_exponent(float roughness)
@@ -532,8 +536,7 @@ float3 ggx_reflection(float4 reflectance, float alpha, float3 n, float3 v, float
         return 0.0;
     }
     const float3 h = half_sum * rsqrt(length_squared);
-    return pbr_fresnel(reflectance, dot(v, h)) *(pbr_ggx_distribution(saturate(dot(n, h)),
-                    alpha) * pbr_ggx_visibility(nv, nl, alpha) * nl);
+    return pbr_fresnel(reflectance, dot(v, h)) *(pbr_ggx_distribution(n, h, alpha) * pbr_ggx_visibility(nv, nl, alpha) * nl);
 }
 
 public struct PbrLobes

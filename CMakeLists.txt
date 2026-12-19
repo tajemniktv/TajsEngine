@@ -434,6 +434,12 @@ if(BUILD_TESTING)
     tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/l3_sampling.slang" L3Sampling compute)
     tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/l3_glass.slang" L3Glass compute)
     tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/l3_energy.slang" L3Energy compute)
+    tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/l3_axes.slang" L3Axes compute)
+    tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/l3_fiber.slang" L3Fiber compute)
+    tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/l3_film.slang" L3Film compute)
+    tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/l3_layers.slang" L3Layers compute)
+    tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/l3_limits.slang" L3Limits compute)
+    tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/l3_rough.slang" L3Rough compute)
 endif()
 
 # Benchmark fingerprints include all staged DXIL. Retire only known engine
