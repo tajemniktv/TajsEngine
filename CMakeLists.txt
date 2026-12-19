@@ -430,6 +430,10 @@ if(BUILD_TESTING)
     tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/texture_sampling.slang" TextureSampling compute)
     tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/volume_sampling.slang" VolumeSampling compute)
     tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/pbrt_transport.slang" PbrtTransportMath compute)
+    tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/l3_opaque.slang" L3Opaque compute)
+    tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/l3_sampling.slang" L3Sampling compute)
+    tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/l3_glass.slang" L3Glass compute)
+    tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/l3_energy.slang" L3Energy compute)
 endif()
 
 # Benchmark fingerprints include all staged DXIL. Retire only known engine
