@@ -440,6 +440,7 @@ if(BUILD_TESTING)
     tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/l3_layers.slang" L3Layers compute)
     tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/l3_limits.slang" L3Limits compute)
     tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/l3_rough.slang" L3Rough compute)
+    tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/l4_incident.slang" L4Incident compute)
 endif()
 
 # Benchmark fingerprints include all staged DXIL. Retire only known engine

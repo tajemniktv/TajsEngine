@@ -116,6 +116,10 @@ add_library(tajs_native_tests OBJECT
     native/renderer/l3_layers.cpp
     native/renderer/l3_limits.cpp
     native/renderer/l3_rough.cpp
+    native/renderer/l4_aperture.cpp
+    native/renderer/l4_direct.cpp
+    native/renderer/l4_incident.cpp
+    native/renderer/l4_visibility.cpp
     native/renderer/primary_modes.cpp
     native/renderer/primitive_topology.cpp
     native/renderer/probe_lighting.cpp
