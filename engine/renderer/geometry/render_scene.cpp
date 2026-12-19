@@ -562,6 +562,7 @@ RenderScene::RenderScene(RenderResources& resources, std::filesystem::path const
         .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
         .Texture2D = {.MostDetailedMip = 0U, .MipLevels = 1U, .PlaneSlice = 0U, .ResourceMinLODClamp = 0.0F}};
     device.CreateShaderResourceView(nullptr, &null_environment, srvs_.cpu(environment_srv));
+    device.CreateShaderResourceView(nullptr, &null_environment, srvs_.cpu(environment_filter_srv));
     resources_.environment_ggx().write_srv(device, srvs_.cpu(environment_ggx_srv));
     structured_view(device, nullptr, 1U, graphics::d3d_uint<sizeof(AnalyticLight)>(), srvs_.cpu(lights_srv));
     structured_view(device, nullptr, 1U, graphics::d3d_uint<sizeof(LightTreeNode)>(), srvs_.cpu(lighting_extension_srv));
@@ -2128,6 +2129,8 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     }
     if (environment_source_changed && environment_texture_ != nullptr) {
         retiring.push_back(environment_texture_->texture.resource.Get());
+        if (environment_texture_->filtered.resource)
+            retiring.push_back(environment_texture_->filtered.resource.Get());
     }
     if (bindings_changed) {
         std::unordered_map<ID3D12Resource*, ID3D12Resource*> retired_pools;
@@ -2259,6 +2262,8 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
         environment_texture_ = std::move(next_environment);
         if (environment_texture_ != nullptr) {
             environment_texture_->texture.write_srv(graphics_.native(), srvs_.cpu(environment_srv));
+            auto const& filtered = environment_texture_->filtered;
+            (filtered.resource ? filtered : environment_texture_->texture).write_srv(graphics_.native(), srvs_.cpu(environment_filter_srv));
         } else {
             constexpr D3D12_SHADER_RESOURCE_VIEW_DESC view{
                 .Format = scene_color_format,
@@ -2266,6 +2271,7 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
                 .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
                 .Texture2D = {.MostDetailedMip = 0U, .MipLevels = 1U, .PlaneSlice = 0U, .ResourceMinLODClamp = 0.0F}};
             graphics_.native().CreateShaderResourceView(nullptr, &view, srvs_.cpu(environment_srv));
+            graphics_.native().CreateShaderResourceView(nullptr, &view, srvs_.cpu(environment_filter_srv));
         }
     }
     environment_ = std::move(pending_environment);

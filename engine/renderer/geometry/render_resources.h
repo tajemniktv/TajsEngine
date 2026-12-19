@@ -83,6 +83,7 @@ struct RenderTexture {
 struct RenderEnvironment {
     std::shared_ptr<std::vector<std::uint8_t> const>     source;
     graphics::SampledTexture                             texture;
+    graphics::SampledTexture                             filtered;
     std::shared_ptr<assets::ImageBasedEnvironment const> image_based{};
 };
 

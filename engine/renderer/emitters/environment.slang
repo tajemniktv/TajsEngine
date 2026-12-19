@@ -3,6 +3,7 @@ module environment;
 import frame.frame_data;
 
 Texture2D<float4> environment_texture : register(t120);
+Texture2D<float4> environment_lobes : register(t155);
 public SamplerState environment_sampler : register(s10);
 
 public float3 environment_direction(float3 direction)
@@ -153,6 +154,14 @@ public float3 visible_environment_radiance(float3 direction)
     return min(lighting + detail * (any(detail > 0.0) ? sky_sample(local).a : 1.0) * environment_controls.z, 65504.0);
 }
 
+// Eight increasing roughness levels followed by the Lambertian response.
+// Longitude wraps. Clamp latitude to texel centers within a single strip.
+float3 hdr_lobe(float2 uv, float strip)
+{
+    uv.y = (strip + clamp(uv.y, 0.5 / 64.0, 63.5 / 64.0)) / 9.0;
+    return environment_lobes.SampleLevel(environment_sampler, uv, 0).rgb;
+}
+
 public float3 filtered_environment(float3 direction, float roughness)
 {
     if (!environment_lighting_enabled())
@@ -164,6 +173,18 @@ public float3 filtered_environment(float3 direction, float roughness)
         float slot = min(floor(level), 2.0);
         float3 lower = slot == 0 ? sky_sample(local).rgb : sky_lobe(local, slot - 1.0);
         return lerp(lower, sky_lobe(local, slot), level - slot) * environment_controls.z;
+    }
+    if (environment_controls.w == 1.0)
+    {
+        const float2 uv = environment_uv(direction);
+        float level = saturate(roughness) * 8.0;
+        const float slot = min(floor(level), 7.0);
+        // Keep the minimum-width lobe at source resolution.
+        if (slot == 0.0)
+            level = saturate((roughness - 0.045) / (0.125 - 0.045));
+        const float3 lower = slot == 0.0 ? environment_texture.SampleLevel(environment_sampler, uv, 0).rgb :
+            hdr_lobe(uv, slot - 1.0);
+        return lerp(lower, hdr_lobe(uv, slot), level - slot) * environment_controls.z;
     }
     uint width, height, levels;
     environment_texture.GetDimensions(0, width, height, levels);
@@ -181,7 +202,8 @@ public float3 environment_diffuse(float3 direction)
     if (environment_controls.w < 1.5)
     {
         // For L(w) = A + B*w.y, irradiance / pi is A + (2/3)*B*N.y.
-        return environment_controls.w == 0.0 ? hemisphere_radiance(direction, 1.0 / 3.0) : filtered_environment(direction, 0.85);
+        return environment_controls.w == 0.0 ? hemisphere_radiance(direction, 1.0 / 3.0) :
+            hdr_lobe(environment_uv(direction), 8.0) * environment_controls.z;
     }
     float3 d = normalize(environment_direction(direction));
     d.z = -d.z; // Stored glTF SH coefficients use the source right-handed frame.

@@ -1,6 +1,7 @@
 #include "engine/assets/image_based_environment.h"
 #include "engine/platform/hdr_image.h"
 #include "engine/renderer/materials/environment_ggx.h"
+#include "engine/renderer/emitters/environment_filter.h"
 #include "tests/support/graphics.h"
 #include "tests/support/primary_cases.h"
 #include "tests/support/render_fixture.h"
@@ -128,6 +129,76 @@ TEST_F(RendererL4EnvironmentGpu, OrientedIrradiance) {
         }
     }
 }
+// Integrate the original equirectangular pixels over solid angle. The
+// renderer instead projects the source into a smaller angular grid.
+RGB directional_integral(core::LinearImage const& image, double yaw, double roughness) {
+    RGB    sum{};
+    double a2 = std::pow(roughness, 4);
+    for (unsigned y = 0; y < image.height; ++y) {
+        double theta = (y + .5) * pi / image.height;
+        double area = 2 * pi / image.width * (std::cos(pi * y / image.height) - std::cos(pi * (y + 1) / image.height));
+        for (unsigned x = 0; x < image.width; ++x) {
+            double longitude = 2 * pi * ((x + .5) / image.width - .5);
+            double mu = std::sin(theta) * std::cos(longitude - yaw);
+            if (mu <= 0)
+                continue;
+            double w = mu / pi;
+            if (roughness > 0) {
+                double masking = 2 * mu / (mu + std::hypot(mu, std::sqrt(a2 * (1 - mu * mu))));
+                double nh2 = (1 + mu) * .5;
+                w = masking * a2 / (4 * pi * std::pow(1 - nh2 + a2 * nh2, 2));
+            }
+            for (unsigned c = 0; c < 3; ++c)
+                sum[c] += image.pixels[4 * (y * image.width + x) + c] * area * w;
+        }
+    }
+    return sum;
+}
+
+TEST_F(RendererL4EnvironmentGpu, DirectionalHdr) {
+    constexpr unsigned width = 512, height = 256;
+    core::LinearImage  image{.width = width, .height = height, .pixels = std::vector<float>(width * height * 4, 1.F)};
+    for (unsigned y = 0; y < height; ++y) {
+        for (unsigned x = 0; x < width; ++x) {
+            auto pixel = &image.pixels[4 * (y * width + x)];
+            // A small hot source straddles the longitude seam. Green
+            // separates north and south caps from the equatorial band.
+            pixel[0] = (x == 0 || x == width - 1) && (y == 127 || y == 128) ? 4096.F : 0.F;
+            pixel[1] = y < 48 || y >= 208 ? 2.F : 0.F;
+            pixel[2] = x >= width / 2 ? 1.F : 0.F;
+        }
+    }
+    world.environment.encoded = std::make_shared<std::vector<std::uint8_t> const>(platform::encode_radiance_hdr(image));
+    auto  decoded = platform::decode_radiance_hdr(*world.environment.encoded);
+    auto& m = world.sections.front().material;
+    m.base_color = {1, 1, 1};
+    for (float r : {0.F, .5F, .75F, 1.F}) {
+        SCOPED_TRACE(r);
+        m.metallic = r > 0 ? 1.F : 0.F;
+        m.specular_factor = m.metallic;
+        m.roughness = r > 0 ? r : .5F;
+        for (float yaw : {0.F, 90.F, 135.F, 180.F, 270.F}) {
+            SCOPED_TRACE(yaw);
+            world.environment.yaw_degrees = yaw;
+            auto expected = directional_integral(decoded, yaw * pi / 180, r);
+            for (auto primary : test::primary_cases) {
+                primary.apply(frame);
+                test::publish(viewer, world, frame.software_primary());
+                auto output = capture(r > 0 ? Output::EnvironmentSpecular : Output::EnvironmentDiffuse);
+                auto combined = capture(Output::Lighting);
+                for (unsigned c = 0; c < 3; ++c) {
+                    auto i = 4 * (side * side / 2) + c;
+                    if (primary.primary_visibility == scene::PrimaryVisibility::Raster)
+                        std::cout << "HDR r=" << r << " yaw=" << yaw << " c=" << c << " actual=" << output.pixels[i]
+                                  << " exact=" << expected[c] << '\n';
+                    double tolerance = .004 + .025 * expected[c];
+                    EXPECT_NEAR(output.pixels.at(i), expected[c], tolerance) << c;
+                    EXPECT_NEAR(combined.pixels.at(i), expected[c], tolerance) << c;
+                }
+            }
+        }
+    }
+}
 TEST_F(RendererL4EnvironmentGpu, MirrorDirectionAndSeam) {
     // Six constant cardinal patches. The +Z patch straddles the two
     // longitude endpoints. At normal view the center pixel reflects -Z.
@@ -192,6 +263,49 @@ double ggx(double roughness) {
     return sum / (n * (1 + a2));
 }
 
+// The narrowest lobes can conserve flux yet spread a sub-cell source.
+// Gate total flux and GPU sampling separately. Report peak error against
+// the original source without claiming that these peaks are qualified.
+TEST_F(RendererL4EnvironmentGpu, ConcentratedSourceFluxAndPeak) {
+    constexpr unsigned width = 512, height = 256;
+    core::LinearImage  image{.width = width, .height = height, .pixels = std::vector<float>(width * height * 4)};
+    for (unsigned y : {127U, 128U})
+        for (unsigned x : {0U, 511U})
+            image.pixels[4 * (y * width + x)] = 4096;
+    world.environment.encoded = std::make_shared<std::vector<std::uint8_t> const>(platform::encode_radiance_hdr(image));
+    auto decoded = platform::decode_radiance_hdr(*world.environment.encoded);
+    auto filtered = filter_environment(decoded);
+    auto strip = filtered.height / 9;
+    ASSERT_EQ(strip * 9, filtered.height);
+    double input = 4 * decoded.pixels[4 * 127 * width] * 2 * pi / width * std::sin(pi / height);
+    auto&  m = world.sections.front().material;
+    m.base_color = {1, 1, 1};
+    m.metallic = 1;
+    world.environment.yaw_degrees = 180;
+    for (unsigned l = 0; l < 8; ++l) {
+        double flux = 0;
+        for (unsigned y = 0; y < strip; ++y) {
+            double solid_angle = 2 * pi / filtered.width * (std::cos(pi * y / strip) - std::cos(pi * (y + 1) / strip));
+            for (unsigned x = 0; x < filtered.width; ++x)
+                flux += solid_angle * filtered.pixels.at(4 * ((strip * l + y) * filtered.width + x));
+        }
+        EXPECT_NEAR(flux / input, 1., .001) << l;
+        m.roughness = (l + 1) / 8.F;
+        auto expected = directional_integral(decoded, pi, m.roughness)[0];
+        auto peak = filtered.pixels.at(4 * ((strip * l + strip / 2) * filtered.width)) * ggx(m.roughness);
+        for (auto primary : test::primary_cases) {
+            primary.apply(frame);
+            test::publish(viewer, world, frame.software_primary());
+            auto actual = capture(Output::EnvironmentSpecular).pixels.at(4 * (side * side / 2));
+            std::cout << "HDR peak r=" << m.roughness << " flux_ratio=" << flux / input << " gpu=" << actual << " reference=" << expected
+                      << " relative=" << actual / expected - 1 << '\n';
+            // The four bilinear taps are symmetric about this seam.
+            EXPECT_NEAR(actual, peak, .002 * peak);
+            if (l >= 3)
+                EXPECT_NEAR(actual, expected, .025 * expected);
+        }
+    }
+}
 TEST(RendererL4Environment, IntegratedBasis) {
     auto table = integrate_environment_ggx();
     ASSERT_GT(table.width, 1U);

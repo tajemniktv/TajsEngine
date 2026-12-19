@@ -1916,15 +1916,26 @@ receiver has unit total coverage before tint and atmospheric attenuation.
 
 Environment diffuse uses irradiance divided by π before material tint.
 The built-in linear sky admits an exact cosine integral. Image-based
-lighting can supply preconvolved spherical harmonics. A plain HDR texture
-uses a blurred mip approximation. The diffuse substrate applies both
+lighting can supply preconvolved spherical harmonics. The diffuse substrate applies both
 the view and the mean incoming interface transmission.
+
+For a plain HDR panorama the renderer keeps source radiance for visible sky
+and transport misses. It projects texels by solid angle and convolves the
+whole sphere for cosine diffuse and eight normalized GGX lobes. Longitude
+wraps within each lobe. Constant fields share the source texture. Authored
+image-based lighting retains its supplied mips and irradiance. The scene
+holds the immutable source and filtered textures together and retires
+both on replacement. Changing strength or orientation reuses those textures.
 
 Filtered specular radiance carries the incident field. The renderer weights
 it once with a shared table of integrated single-scattering Smith GGX
 responses for the two Schlick terms. View cosine and perceptual roughness
 index the table independently of the environment source. This split
 approximates the correlation between directional lighting and the BRDF.
+The table also stores the normal-view anisotropic correction for both
+terms. The correction fades with view cosine since it cannot represent
+the full dependence on view azimuth. Single scattering omits paths that
+reflect between microfacets.
 
 **Specular indirect** defaults to Environment. Screen space and software rays
 estimate the same substrate lobe independently. The material supplies its attenuated receiver response once. Composition replaces

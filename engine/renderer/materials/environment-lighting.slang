@@ -40,14 +40,25 @@ public float3 material_diffuse_tint(PbrSurface material, float3 view)
 // integrated single-scattering response to every source and tracer replacement.
 Texture2D<float4> environment_ggx : register(t154);
 
-float3 pbr_environment_specular(float4 reflectance, float nv, float roughness)
+float3 pbr_environment_specular(float4 reflectance, float nv, float roughness, float anisotropy = 0.0)
 {
     uint width, height;
     environment_ggx.GetDimensions(width, height);
     const float2 size = float2(width, height);
     const float2 uv = float2(sqrt(saturate(nv)), clamp(roughness, pbr_min_roughness, 1.0));
-    const float2 weights = environment_ggx.SampleLevel(environment_sampler,
+    float2 weights = environment_ggx.SampleLevel(environment_sampler,
         (uv * (size - 1.0) + 0.5) / size, 0).rg;
+    if (anisotropy > 0.0)
+    {
+        // Normal incidence is azimuth-independent. At oblique angles a
+        // full integral also depends on tangent azimuth. Approximate the
+        // correction by fading with projected view area to preserve the
+        // isotropic grazing limit and avoid negative Schlick terms.
+        const float2 point = float2(saturate(anisotropy), uv.y);
+        const float2 delta = environment_ggx.SampleLevel(environment_sampler,
+            (point * (size - 1.0) + 0.5) / size, 0).ba;
+        weights = max(0.0, weights + saturate(nv) * delta);
+    }
     return reflectance.rgb * weights.x + reflectance.a * weights.y;
 }
 float3 pbr_environment_specular(PbrSurface surface, float nv)
@@ -59,7 +70,7 @@ float3 pbr_environment_specular(PbrSurface surface, float nv)
         const float3 film = pbr_surface_fresnel(surface, reflectance, nv);
         reflectance.rgb = saturate((film - reflectance.a * weight) / max(1.0 - weight, 1.0e-5));
     }
-    return pbr_environment_specular(reflectance, nv, surface.roughness);
+    return pbr_environment_specular(reflectance, nv, surface.roughness, surface.anisotropy);
 }
 
 public float environment_diffuse_weight(PbrSurface material)

@@ -1,5 +1,6 @@
 import frame.frame_data;
 import emitters.environment;
+import materials.pbr;
 
 // Kilometres keep planetary ray lengths and extinction in a comparable range.
 static const float planet = 6360.0;
@@ -231,7 +232,9 @@ float4 SkyFilter(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target0
         float cosine = tile == 3 ? sqrt(1.0 - u) : sqrt((1.0 - u) / (1.0 + (alpha * alpha - 1.0) * u));
         float3 h = cosine * n + sqrt(saturate(1.0 - cosine * cosine)) * (cos(az) * tangent + sin(az) * bitangent);
         float3 d = tile == 3 ? h : reflect(-n, h);
-        float w = tile == 3 ? 1.0 : saturate(dot(n,d));
+        // At normal view the half-vector PDF already includes D/4.
+        // Only the Smith masking factor remains in the projected GGX lobe.
+        float w = tile == 3 ? 1.0 : pbr_ggx_g1(saturate(dot(n,d)), alpha);
         sum += w * pass_input.SampleLevel(environment_sampler, sky_uv(d), 0).rgb;
         weight += w;
     }
