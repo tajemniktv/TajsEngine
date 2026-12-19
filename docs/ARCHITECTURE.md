@@ -1914,6 +1914,18 @@ A valid black probe keeps its coverage. In a coverage diagnostic the three
 channels describe screen, world and remaining environment. Each eligible
 receiver has unit total coverage before tint and atmospheric attenuation.
 
+Environment diffuse uses irradiance divided by π before material tint.
+The built-in linear sky admits an exact cosine integral. Image-based
+lighting can supply preconvolved spherical harmonics. A plain HDR texture
+uses a blurred mip approximation. The diffuse substrate applies both
+the view and the mean incoming interface transmission.
+
+Filtered specular radiance carries the incident field. The renderer weights
+it once with a shared table of integrated single-scattering Smith GGX
+responses for the two Schlick terms. View cosine and perceptual roughness
+index the table independently of the environment source. This split
+approximates the correlation between directional lighting and the BRDF.
+
 **Specular indirect** defaults to Environment. Screen space and software rays
 estimate the same substrate lobe independently. The material supplies its attenuated receiver response once. Composition replaces
 the covered part of the existing environment term using tracer confidence.

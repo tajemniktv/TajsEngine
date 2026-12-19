@@ -144,6 +144,7 @@ public:
         : device_(device), pipeline_worker_(std::move(pipeline_worker)) {}
 
     [[nodiscard]] graphics::Device& device() const { return device_; }
+    [[nodiscard]] graphics::SampledTexture const& environment_ggx();
     [[nodiscard]] FramePipelineWorker* pipeline_worker() const { return pipeline_worker_.get(); }
     // The source and its BLAS are owned by the LOD cache and live ray
     // atlases respectively. Never pin raster buffers just to reuse a BLAS.
@@ -204,6 +205,7 @@ private:
     std::map<std::filesystem::path, std::shared_ptr<GpuBvhBuilder>>                gpu_bvh_builders_;
 
     graphics::Device&                    device_;
+    graphics::SampledTexture             environment_ggx_;
     std::shared_ptr<FramePipelineWorker> pipeline_worker_;
     void retain_rigid_detail(RayAtlasInput& input, PackedRayGeometry const& prior, scene::RayBuildMethod method, bool paged) const;
     struct RigidSource {

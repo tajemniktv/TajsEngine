@@ -7,6 +7,7 @@
 #include "engine/graphics/memory/admission.h"
 #include "engine/graphics/memory/static_upload.h"
 #include "engine/platform/hdr_image.h"
+#include "engine/renderer/materials/environment_ggx.h"
 #include "engine/renderer/transport/gpu_bvh.h"
 #include "engine/renderer/transport/ray_acceleration.h"
 #include "engine/renderer/transport/ray_layout.h"
@@ -20,6 +21,14 @@
 #include <utility>
 
 namespace tajs::renderer {
+graphics::SampledTexture const& RenderResources::environment_ggx() {
+    if (!environment_ggx_.resource) {
+        static const auto table = integrate_environment_ggx();
+        environment_ggx_ = graphics::upload_hdr_texture_mips(device_, std::span(&table, 1), L"Environment GGX response");
+    }
+    return environment_ggx_;
+}
+
 std::size_t RenderTextureKeyHash::operator()(RenderTextureKey const& key) const noexcept {
     return std::hash<assets::ImageAsset const*>{}(key.image) ^ (static_cast<std::size_t>(key.color_space) << 1) ^
            (static_cast<std::size_t>(key.compression) << 2) ^ (key.mipmaps ? 1U : 0U) ^ (static_cast<std::size_t>(key.max_dimension) << 8);

@@ -180,7 +180,8 @@ public float3 environment_diffuse(float3 direction)
         return sky_lobe(environment_direction(direction), 3.0) * environment_controls.z;
     if (environment_controls.w < 1.5)
     {
-        return environment_controls.w == 0.0 ? environment_radiance(direction) : filtered_environment(direction, 0.85);
+        // For L(w) = A + B*w.y, irradiance / pi is A + (2/3)*B*N.y.
+        return environment_controls.w == 0.0 ? hemisphere_radiance(direction, 1.0 / 3.0) : filtered_environment(direction, 0.85);
     }
     float3 d = normalize(environment_direction(direction));
     d.z = -d.z; // Stored glTF SH coefficients use the source right-handed frame.

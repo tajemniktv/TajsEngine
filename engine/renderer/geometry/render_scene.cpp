@@ -562,6 +562,7 @@ RenderScene::RenderScene(RenderResources& resources, std::filesystem::path const
         .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
         .Texture2D = {.MostDetailedMip = 0U, .MipLevels = 1U, .PlaneSlice = 0U, .ResourceMinLODClamp = 0.0F}};
     device.CreateShaderResourceView(nullptr, &null_environment, srvs_.cpu(environment_srv));
+    resources_.environment_ggx().write_srv(device, srvs_.cpu(environment_ggx_srv));
     structured_view(device, nullptr, 1U, graphics::d3d_uint<sizeof(AnalyticLight)>(), srvs_.cpu(lights_srv));
     structured_view(device, nullptr, 1U, graphics::d3d_uint<sizeof(LightTreeNode)>(), srvs_.cpu(lighting_extension_srv));
     structured_view(device, nullptr, 1U, graphics::d3d_uint<sizeof(XMFLOAT4X4)>(), srvs_.cpu(local_matrices_srv));

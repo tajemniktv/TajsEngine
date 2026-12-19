@@ -200,7 +200,9 @@ void gpu(std::filesystem::path const& shaders, graphics::ValidationMode validati
     auto       specular = viewer.capture_linear();
     auto const pixel = (std::size_t(12) * 33 + 16) * 4U;
     near_value(specular.pixels[pixel], 0, "A fully rough metal must sample the authored final roughness mip.");
-    near_value(specular.pixels[pixel + 2], 6, "The supplied roughness range must span only the supplied levels.");
+    // At alpha = N.V = 1, unit-Fresnel Smith GGX integrates to
+    // integral_0^1 mu/(1+mu) dmu. Only the final mip supplies blue.
+    near_value(specular.pixels[pixel + 2], 6 * (1 - std::log(2.F)), "The supplied roughness range must span only the supplied levels.");
     device.wait_idle();
     std::cout << "[IBL] Authored final roughness mip passed" << std::endl;
 }

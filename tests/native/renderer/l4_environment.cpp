@@ -1,0 +1,327 @@
+#include "engine/assets/image_based_environment.h"
+#include "engine/platform/hdr_image.h"
+#include "engine/renderer/materials/environment_ggx.h"
+#include "tests/support/graphics.h"
+#include "tests/support/primary_cases.h"
+#include "tests/support/render_fixture.h"
+
+#include <array>
+#include <cmath>
+#include <iostream>
+#include <numbers>
+
+namespace {
+using namespace tajs;
+using namespace tajs::renderer;
+using RGB = std::array<double, 3>;
+constexpr unsigned side = 17;
+constexpr RGB      source{.25, 1, 2};
+constexpr RGB      albedo{.5, .25, .75};
+constexpr double   pi = std::numbers::pi;
+
+auto uniform_image() {
+    auto env = std::make_shared<assets::ImageBasedEnvironment>();
+    env->source_face_size = 8;
+    // Constant radiance L gives irradiance pi L and Y00 = 1/sqrt(4pi).
+    float const scale = float(pi * std::sqrt(4 * pi));
+    env->irradiance[0] = {.25F * scale, scale, 2 * scale};
+    for (unsigned size : {8U, 4U, 2U, 1U}) {
+        core::LinearImage image{.width = 4 * size, .height = 2 * size, .pixels = {}};
+        for (unsigned i = 0; i < image.width * image.height; ++i)
+            image.pixels.insert(image.pixels.end(), {.25F, 1.F, 2.F, 1.F});
+        env->radiance_mips.push_back(std::move(image));
+    }
+    return env;
+}
+
+struct EnvironmentFixture : testing::Test {
+    graphics::Device           device{test::validation()};
+    Renderer                   viewer{device, test::shader_assets()};
+    scene::RenderWorldSnapshot world;
+    FrameOptions               frame{.technique = Technique::Off, .ambient_occlusion = false};
+
+    void SetUp() override {
+        viewer.resize(side, side);
+        world.camera.position = {0, 0, -6};
+        auto& m = world.sections.emplace_back(test::section(1)).material;
+        m.base_color = {.5F, .25F, .75F};
+        m.metallic = 0;
+        m.specular_factor = 0;
+        frame.direct_diffuse = frame.direct_specular = frame.surface_emission = false;
+        frame.transmission = frame.participating_media = false;
+        frame.diffuse_indirect = scene::DiffuseIndirect::Environment;
+        frame.specular_indirect = scene::SpecularIndirect::Environment;
+    }
+
+    void set_image(std::shared_ptr<assets::ImageBasedEnvironment> env) {
+        world.environment.encoded =
+            std::make_shared<std::vector<std::uint8_t> const>(platform::encode_radiance_hdr(env->radiance_mips.front()));
+        world.environment.image_based = std::move(env);
+    }
+
+    core::LinearImage capture(Output output) {
+        select_frame_output(frame, output);
+        viewer.draw(world.camera, frame);
+        EXPECT_TRUE(viewer.frame_plan().available());
+        EXPECT_TRUE((frame.software_primary() ? test::software_primary : test::visibility_buffer).matches(viewer.frame_plan()));
+        return viewer.capture_linear(output);
+    }
+
+    static void check(core::LinearImage const& image, RGB expected, unsigned pixel = side * side / 2) {
+        ASSERT_EQ(image.pixels.size(), 4 * side * side);
+        for (unsigned k = 0; k < 3; ++k)
+            EXPECT_NEAR(image.pixels.at(4 * pixel + k), expected[k], .0015 * expected[k] + 1e-6) << "channel " << k << " pixel " << pixel;
+    }
+};
+using RendererL4EnvironmentGpu = EnvironmentFixture;
+
+TEST_F(RendererL4EnvironmentGpu, ConstantRadianceAndOwnership) {
+    set_image(uniform_image());
+    for (auto primary : test::primary_cases) {
+        SCOPED_TRACE(primary.label);
+        primary.apply(frame);
+        for (float strength : {0.F, .5F, 2.F}) {
+            world.environment.strength = strength;
+            test::publish(viewer, world, frame.software_primary());
+            for (unsigned mask = 0; mask < 8; ++mask) {
+                SCOPED_TRACE(mask);
+                frame.environment_lighting = (mask & 1) != 0;
+                frame.visible_background = (mask & 2) != 0;
+                frame.diffuse_indirect = (mask & 4) ? scene::DiffuseIndirect::Environment : scene::DiffuseIndirect::Off;
+                RGB surface{}, background{};
+                for (unsigned k = 0; k < 3; ++k) {
+                    if ((mask & 5) == 5)
+                        surface[k] = strength * source[k] * albedo[k];
+                    if (frame.visible_background)
+                        background[k] = strength * source[k];
+                }
+                auto image = capture(Output::Lighting);
+                check(image, surface);
+                check(image, background, 0);
+                if (mask == 7) {
+                    check(capture(Output::EnvironmentDiffuse), surface);
+                    check(capture(Output::EnvironmentSpecular), {});
+                }
+            }
+        }
+    }
+}
+
+TEST_F(RendererL4EnvironmentGpu, OrientedIrradiance) {
+    auto env = uniform_image();
+    // Add first-order lobes to the supplied diffuse field only. Native -Z
+    // maps to source +Z. A positive quarter turn maps that normal to +X.
+    float const scale = float(pi * std::sqrt(4 * pi / 3));
+    env->irradiance[2] = {scale * .125F, 0, 0};
+    env->irradiance[3] = {0, -scale * .5F, 0};
+    set_image(env);
+    for (auto primary : test::primary_cases) {
+        primary.apply(frame);
+        for (float yaw : {0.F, 90.F, 180.F, 270.F}) {
+            SCOPED_TRACE(yaw);
+            world.environment.yaw_degrees = yaw;
+            test::publish(viewer, world, frame.software_primary());
+            double theta = yaw * pi / 180;
+            RGB    expected{.5 * (.25 + .125 * std::cos(theta)), .25 * (1 + .5 * std::sin(theta)), 1.5};
+            check(capture(Output::EnvironmentDiffuse), expected);
+            check(capture(Output::Lighting), expected);
+        }
+    }
+}
+TEST_F(RendererL4EnvironmentGpu, MirrorDirectionAndSeam) {
+    // Six constant cardinal patches. The +Z patch straddles the two
+    // longitude endpoints. At normal view the center pixel reflects -Z.
+    auto env = uniform_image();
+    env->radiance_mips.resize(1);
+    auto&                        image = env->radiance_mips.front();
+    constexpr std::array<RGB, 6> patches{RGB{1, 0, 0}, RGB{0, 1, 0}, RGB{0, 0, 1}, RGB{1, 1, 0}, RGB{1, 0, 1}, RGB{0, 1, 1}};
+    for (unsigned y = 0; y < image.height; ++y) {
+        for (unsigned x = 0; x < image.width; ++x) {
+            unsigned index = y < 4 ? 4 : y >= 12 ? 5 : ((x + 4) / 8 + 2) % 4;
+            for (unsigned c = 0; c < 3; ++c)
+                image.pixels[4 * (y * image.width + x) + c] = float(patches[index][c]);
+        }
+    }
+    set_image(env);
+    auto& m = world.sections.front().material;
+    m.base_color = {1, 1, 1};
+    m.metallic = 1;
+    m.roughness = .045F;
+    constexpr float half = .70710678F;
+    for (auto primary : test::primary_cases) {
+        primary.apply(frame);
+        for (unsigned axis = 0; axis < 6; ++axis) {
+            SCOPED_TRACE(axis);
+            world.environment.yaw_degrees = axis < 4 ? 90.F * axis : 0.F;
+            world.environment.world_to_environment = {axis < 4 ? 0.F : axis == 4 ? half : -half, 0, 0, axis < 4 ? 1.F : half};
+            test::publish(viewer, world, frame.software_primary());
+            check(capture(Output::EnvironmentSpecular), patches[axis]);
+            check(capture(Output::Lighting), patches[axis]);
+        }
+    }
+}
+TEST_F(RendererL4EnvironmentGpu, LinearSkyCosineIntegral) {
+    constexpr RGB low{.14, .13, .12}, high{.23, .28, .36};
+    for (auto primary : test::primary_cases) {
+        primary.apply(frame);
+        for (float angle : {-.6F, 0.F, .6F}) {
+            SCOPED_TRACE(angle);
+            DirectX::XMStoreFloat4x4(&world.sections.front().transform, DirectX::XMMatrixRotationX(angle));
+            test::publish(viewer, world, frame.software_primary());
+            // The cosine-weighted mean incident vector on a hemisphere is 2N/3.
+            RGB expected{};
+            for (unsigned k = 0; k < 3; ++k)
+                expected[k] = albedo[k] * (.5 * (high[k] + low[k]) + (high[k] - low[k]) * std::sin(double(angle)) / 3);
+            check(capture(Output::EnvironmentDiffuse), expected);
+            check(capture(Output::Lighting), expected);
+        }
+    }
+}
+
+// At normal incidence and unit Fresnel integrate single-scattering Smith GGX
+// over outgoing cosine. A change of variable resolves the narrow mirror peak.
+double ggx(double roughness) {
+    constexpr unsigned n = 65536;
+    double const       a2 = std::pow(roughness, 4);
+    double             sum = 0;
+    for (unsigned i = 0; i < n; ++i) {
+        double const u = (i + .5) / (n * (1 + a2));
+        double const mu = 1 - 2 * a2 * u / (1 - (1 - a2) * u);
+        sum += 2 * mu / (mu + std::sqrt(a2 + (1 - a2) * mu * mu));
+    }
+    return sum / (n * (1 + a2));
+}
+
+TEST(RendererL4Environment, IntegratedBasis) {
+    auto table = integrate_environment_ggx();
+    ASSERT_GT(table.width, 1U);
+    ASSERT_GT(table.height, 1U);
+    ASSERT_EQ(table.pixels.size(), 4U * table.width * table.height);
+    for (unsigned y = 0; y < table.height; ++y) {
+        for (unsigned x = 0; x < table.width; ++x) {
+            auto   i = 4 * (y * table.width + x);
+            double a = table.pixels[i], b = table.pixels[i + 1];
+            ASSERT_GE(a, 0);
+            ASSERT_GE(b, 0);
+            ASSERT_LE(a + b, 1.0000001);
+            if (y == table.height - 1) {
+                // For alpha=1, D=1/pi and correlated masking reduces the
+                // unit-Fresnel integral to integral_0^1 t/(t+N.V) dt.
+                double nv = std::pow(double(x) / (table.width - 1), 2);
+                EXPECT_NEAR(a + b, x == 0 ? 1. : 1 - nv * std::log1p(1 / nv), .0003) << x;
+            }
+            if (x == table.width - 1)
+                EXPECT_NEAR(a + b, ggx(std::max(.045, double(y) / (table.height - 1))), .0007) << y;
+        }
+    }
+}
+TEST_F(RendererL4EnvironmentGpu, WhiteMetalFurnace) {
+    auto& m = world.sections.front().material;
+    m.metallic = 1;
+    m.specular_factor = 1;
+    m.base_color = {1, 1, 1};
+    // The analytic sky is symmetric about the horizontal reflection
+    // direction, so the vertical gradient integrates to zero here.
+    for (unsigned mode = 0; mode < 3; ++mode) {
+        SCOPED_TRACE(mode);
+        if (mode == 0)
+            set_image(uniform_image());
+        if (mode == 1)
+            world.environment.image_based.reset();
+        if (mode == 2)
+            world.environment.encoded.reset();
+        RGB field = mode == 2 ? RGB{.185, .205, .24} : source;
+        // Plain Radiance RGBE stores these channels at the lower edges of
+        // 1/64-wide bins (peak 2). Decoding returns their midpoints.
+        if (mode == 1)
+            for (auto& value : field)
+                value += 1. / 128;
+        for (auto primary : test::primary_cases) {
+            primary.apply(frame);
+            for (float r : {.045F, .25F, .5F, .75F, 1.F}) {
+                SCOPED_TRACE(r);
+                m.roughness = r;
+                test::publish(viewer, world, frame.software_primary());
+                frame.specular_indirect = scene::SpecularIndirect::Environment;
+                auto         spec = capture(Output::EnvironmentSpecular);
+                double const integral = ggx(r);
+                std::cout << "Environment mode=" << mode << " roughness=" << r
+                          << " measured=" << spec.pixels.at(4 * (side * side / 2) + 1) / field[1] << " integral=" << integral << '\n';
+                RGB expected{};
+                for (unsigned k = 0; k < 3; ++k)
+                    expected[k] = field[k] * integral;
+                check(spec, expected);
+                auto lighting = capture(Output::Lighting);
+                check(lighting, expected);
+                if (mode != 2)
+                    check(lighting, field, 0);
+                check(capture(Output::EnvironmentDiffuse), {});
+                frame.environment_lighting = false;
+                check(capture(Output::Lighting), {});
+                frame.environment_lighting = true;
+                frame.specular_indirect = scene::SpecularIndirect::Off;
+                check(capture(Output::Lighting), {});
+            }
+        }
+    }
+}
+
+// Integrate directly over outgoing directions, independently of any
+// half-vector sampling used by the renderer. Restrict this uniform grid to
+// broad lobes and verify convergence against a second resolution.
+double dielectric(double nv, double r, unsigned steps) {
+    double sum = 0;
+    double a2 = std::pow(r, 4);
+    double vx = std::sqrt(1 - nv * nv);
+    for (unsigned j = 0; j < steps; ++j) {
+        double nl = (j + .5) / steps;
+        double lx = std::sqrt(1 - nl * nl);
+        auto   lambda = [=](double cosine) { return .5 * (std::sqrt(1 + a2 * (1 / (cosine * cosine) - 1)) - 1); };
+        double masking = 1 / (1 + lambda(nv) + lambda(nl));
+        for (unsigned i = 0; i < steps; ++i) {
+            // Symmetric in azimuth, integrate only half the circle.
+            double vl = nv * nl + vx * lx * std::cos((i + .5) * pi / steps);
+            double vh = std::sqrt((1 + vl) * .5);
+            double nh = (nv + nl) / (2 * vh);
+            double distribution = a2 / (pi * std::pow(1 + (a2 - 1) * nh * nh, 2));
+            double fresnel = .04 + .96 * std::pow(1 - vh, 5);
+            sum += fresnel * distribution * masking / (4 * nv);
+        }
+    }
+    return 2 * pi * sum / (steps * steps);
+}
+
+TEST_F(RendererL4EnvironmentGpu, DielectricAtObliqueViews) {
+    auto& box = world.sections.front();
+    box.material.index_of_refraction = 1.5F;
+    box.material.specular_factor = 1;
+    set_image(uniform_image());
+    for (float angle : {0.F, .6F, 1.2F}) {
+        SCOPED_TRACE(angle);
+        // Rotate about the front-face center to keep the central hit fixed.
+        DirectX::XMStoreFloat4x4(&box.transform, DirectX::XMMatrixTranslation(0, 0, .5F) * DirectX::XMMatrixRotationX(angle));
+        double nv = std::cos(double(angle));
+        double transmission = .96 * (1 - std::pow(1 - nv, 5)) * .96 * 20 / 21;
+        for (float r : {.5F, 1.F}) {
+            SCOPED_TRACE(r);
+            box.material.roughness = r;
+            double integrated = dielectric(nv, r, 512);
+            EXPECT_NEAR(integrated, dielectric(nv, r, 256), .0001);
+            for (auto primary : test::primary_cases) {
+                primary.apply(frame);
+                test::publish(viewer, world, frame.software_primary());
+                auto diffuse = capture(Output::EnvironmentDiffuse);
+                auto specular = capture(Output::EnvironmentSpecular);
+                auto combined = capture(Output::Lighting);
+                for (unsigned k = 0; k < 3; ++k) {
+                    double   d = albedo[k] * transmission * source[k], s = integrated * source[k];
+                    unsigned index = 4 * (side * side / 2) + k;
+                    EXPECT_NEAR(diffuse.pixels.at(index), d, .002 * source[k]);
+                    EXPECT_NEAR(specular.pixels.at(index), s, .001 * source[k]);
+                    EXPECT_NEAR(combined.pixels.at(index), d + s, .002 * source[k]);
+                }
+            }
+        }
+    }
+}
+} // namespace

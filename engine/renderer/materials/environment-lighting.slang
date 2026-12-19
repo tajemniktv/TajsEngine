@@ -36,18 +36,37 @@ public float3 material_diffuse_tint(PbrSurface material, float3 view)
             sheen_substrate_weight(material, nv) * coat_environment_weight(material, view));
 }
 
-// A prefiltered source supplies directional radiance. The analytic
-// hemisphere uses the integrated specular fit and mean diffuse transmission.
-float3 substrate_reflectance(PbrSurface material, float nv)
+// The environment supplies filtered incident radiance. Apply the same
+// integrated single-scattering response to every source and tracer replacement.
+Texture2D<float4> environment_ggx : register(t154);
+
+float3 pbr_environment_specular(float4 reflectance, float nv, float roughness)
 {
-    return environment_controls.w != 0.0 ? pbr_surface_fresnel(material, nv) : pbr_environment_specular(material, nv);
+    uint width, height;
+    environment_ggx.GetDimensions(width, height);
+    const float2 size = float2(width, height);
+    const float2 uv = float2(sqrt(saturate(nv)), clamp(roughness, pbr_min_roughness, 1.0));
+    const float2 weights = environment_ggx.SampleLevel(environment_sampler,
+        (uv * (size - 1.0) + 0.5) / size, 0).rg;
+    return reflectance.rgb * weights.x + reflectance.a * weights.y;
+}
+float3 pbr_environment_specular(PbrSurface surface, float nv)
+{
+    float4 reflectance = pbr_reflectance(surface);
+    if (surface.iridescence > 0.0 && surface.iridescence_thickness_nm > 0.0)
+    {
+        const float weight = pbr_schlick_weight(nv);
+        const float3 film = pbr_surface_fresnel(surface, reflectance, nv);
+        reflectance.rgb = saturate((film - reflectance.a * weight) / max(1.0 - weight, 1.0e-5));
+    }
+    return pbr_environment_specular(reflectance, nv, surface.roughness);
 }
 
 public float environment_diffuse_weight(PbrSurface material)
 {
     if (!environment_lighting_enabled())
         return 0.0;
-    return environment_controls.w != 0.0 ? 1.0 : pbr_average_transmittance(material);
+    return pbr_average_transmittance(material);
 }
 
 // The reflection tracers follow the isotropic substrate's mirror direction.
@@ -61,7 +80,7 @@ public float3 material_reflection_response(PbrSurface material, float3 view)
     {
         return 0.0;
     }
-    return substrate_reflectance(material, nv) * (coat_environment_weight(material, view) * sheen_substrate_weight(material, nv));
+    return pbr_environment_specular(material, nv) * (coat_environment_weight(material, view) * sheen_substrate_weight(material, nv));
 }
 
 public float3 reflection_environment(float3 direction, float roughness)
@@ -151,7 +170,7 @@ public float3 material_environment(PbrSurface material, float3 view, float3 fron
                 reflected = lerp(reflected, reflection_environment(pbr_environment_direction(material,
                         pbr_retro_view(material.normal, view)), material.roughness), material.retroreflection);
             }
-            ambient += reflected * substrate_reflectance(material, nv) * substrate_weight;
+            ambient += reflected * pbr_environment_specular(material, nv) * substrate_weight;
             if (pbr_max_component(material.sheen_color) > 0.0)
                 ambient += coat_weight * material.sheen_color * pbr_sheen_albedo(nv,
                         material.sheen_roughness) * environment_diffuse(material.normal);

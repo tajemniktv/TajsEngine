@@ -707,30 +707,6 @@ public float3 pbr_composable_direct(PbrSurface surface, float3 geometric, float3
     return diffuse + lobes.dielectric_reflection + lobes.metallic_reflection + lobes.layers;
 }
 
-// TajsGodot's inherited Lazarov split-sum fit. A finite-width environment
-// approximation is kept separate from the shared direct-light BRDF.
-public float3 pbr_environment_specular(float4 reflectance, float nv, float roughness)
-{
-    const float4 fit = clamp(roughness, pbr_min_roughness, 1.0) * float4(-1.0, -0.0275, -0.572,
-            0.022) +
-    float4(1.0, 0.0425, 1.04, -0.04);
-    const float a004 = min(fit.x * fit.x, exp2(-9.28 * saturate(nv))) * fit.x + fit.y;
-    const float2 integrated = float2(-1.04, 1.04) * a004 + fit.zw;
-    return saturate(reflectance.rgb * integrated.x + reflectance.a * integrated.y);
-}
-
-public float3 pbr_environment_specular(PbrSurface surface, float nv)
-{
-    float4 reflectance = pbr_reflectance(surface);
-    if (surface.iridescence > 0.0 && surface.iridescence_thickness_nm > 0.0)
-    {
-        const float weight = pbr_schlick_weight(nv);
-        const float3 film = pbr_surface_fresnel(surface, reflectance, nv);
-        reflectance.rgb = saturate((film - reflectance.a * weight) / max(1.0 - weight, 1.0e-5));
-    }
-    return pbr_environment_specular(reflectance, nv, surface.roughness);
-}
-
 public float3 pbr_environment_direction(PbrSurface surface, float3 view)
 {
     if (surface.anisotropy <= 0.0)
