@@ -6,6 +6,7 @@
 #include "engine/graphics/shaders/bytecode.h"
 #include "engine/renderer/materials/material_textures.h"
 #include "engine/renderer/materials/texture_product_upload.h"
+#include "engine/assets/asset_database.h"
 #include "engine/assets/texture_product.h"
 
 #include <algorithm>
@@ -329,6 +330,112 @@ TEST(RendererTextureSamplingGpu, DirectHeapIndexing) {
 TEST(RendererTextureSamplingGpu, L0NormalDecodeAndFiltering) {
     graphics::Device device(tajs::test::validation());
     verify(device, tajs::test::shader_assets(), normal_fixture());
+}
+
+TEST(RendererTextureSamplingGpu, SignedDirectionAndTraceFootprint) {
+    graphics::Device device(test::validation());
+    auto             data = normal_fixture();
+    data.probes.clear();
+    data.normal_expectations.clear();
+    // Encode two opposite Z signs and twice the first vector in FP32.
+    // The lower mip is deliberately different from the base at this location.
+    using Pixel = std::array<float, 4>;
+    std::array const row{Pixel{.8F, .5F, .9F, 1}, Pixel{.8F, .5F, .1F, 1}, Pixel{1.1F, .5F, 1.3F, 1}};
+    for (unsigned y = 0; y < 8; ++y)
+        std::memcpy(data.bytes.data() + y * 8 * sizeof(Pixel), row.data(), sizeof(row));
+    auto probe = [&](unsigned binding, unsigned mode, unsigned x, Color expected, float step = 0) {
+        data.probes.push_back({binding, mode, {(float(x) + .5F) / 8, .5F}, {step, 0}, {0, step}});
+        data.normal_expectations.push_back(expected);
+    };
+    probe(1, 6, 0, {.6, 0, .8, 1});
+    probe(1, 6, 1, {.6, 0, -.8, 1});
+    probe(1, 6, 2, {1.2, 0, 1.6, 2});
+    probe(1, 2, 2, {.6, 0, .8, 1});
+    probe(2, 2, 0, {.6, 0, .8, 1});
+    probe(2, 2, 1, {.6, 0, .8, 1});
+    // A secondary hit without screen derivatives samples the base even when
+    // supplied unrelated gradients that would select the coarsest mip.
+    probe(1, 2, 1, {0, 0, 1, 1}, 1);
+    probe(1, 5, 1, {.6, 0, -.8, 1}, 1);
+    verify(device, test::shader_assets(), data);
+}
+
+TEST(RendererTextureSamplingGpu, MetricBumpRamp) {
+    graphics::Device device(test::validation());
+    auto             data = normal_fixture();
+    data.probes.clear();
+    data.normal_expectations.clear();
+    // Red is height in metres. At x = 2 the value is 0.5 with slope 1/4.
+    for (unsigned y = 0; y < 8; ++y)
+        for (unsigned x = 0; x < 8; ++x) {
+            float h = (float(x) + .5F) / 8;
+            std::memcpy(data.bytes.data() + (8 * y + x) * 4 * sizeof(float), &h, sizeof(h));
+        }
+    auto check = [&](Vec2 dx, Vec2 dy, Color normal) {
+        data.probes.push_back({1, 7, {.5F, .5F}, dx, dy});
+        data.normal_expectations.push_back(normal);
+    };
+    double k = 1 / std::sqrt(17.);
+    check({1, 0}, {0, 1}, {-k, 0, 4 * k, 1});
+    check({.125F, .0625F}, {.0625F, -.125F}, {-k, 0, 4 * k, 1});
+    check({.125F, 0}, {.25F, 0}, {0, 0, 1, 1});
+    verify(device, test::shader_assets(), data);
+}
+
+TEST(RendererTextureSamplingGpu, SignalProducersAndMixedImageUse) {
+    using namespace assets;
+    AssetDatabase database;
+    auto const    parent = database.create("Parent", MaterialAsset{});
+    auto const    instance = database.create("Instance", MaterialInstanceAsset{.parent = parent});
+    auto const    expression = database.create("Expression", MaterialAsset{});
+    ASSERT_TRUE(database.set_material_parameter(instance, "roughness", ".25"));
+    ASSERT_TRUE(database.set_material_parameter(expression, "roughness",
+                                                R"({"version":1,"nodes":[{"constant":0.5},{"constant":0.5},{"scale":[0,1]}]})"));
+    constexpr float constant = .25F;
+    EXPECT_EQ(database.resolve_material(instance).roughness, constant);
+    EXPECT_EQ(database.resolve_material(expression).roughness, constant);
+
+    graphics::Device device(test::validation());
+    auto const       shaders = test::shader_assets();
+    Fixture          data;
+    for (unsigned sampler : {0U, 4U}) {
+        renderer::GpuTextureBinding binding{};
+        binding.sampler = sampler;
+        binding.uv_row0 = {1, 0, 0};
+        binding.uv_row1 = {0, 1, 0};
+        data.bindings.push_back(binding);
+        data.probes.push_back({static_cast<unsigned>(data.bindings.size() - 1), 1, {.375F, .625F}, {}, {}});
+    }
+    auto sample = [&](TextureProduct const& product) {
+        return sample_texture(device, shaders, data, renderer::texture_product_upload(product, L"Signal producer"));
+    };
+    core::LinearImage floating{4, 4, std::vector<float>(64, constant)};
+    core::RgbaImage   packed{4, 4, {}};
+    for (unsigned i = 0; i < 16; ++i)
+        packed.pixels.insert(packed.pixels.end(), {64, 128, 255, 0});
+    auto const source = packed.pixels;
+    auto const exact = sample(build_hdr_texture_product(floating, true));
+    auto const linear = sample(build_texture_product(
+        packed, {.color_space = TextureColorSpace::Linear, .compression = TextureCompression::None}, {.enabled = false}));
+    auto const color = sample(build_texture_product(
+        packed, {.color_space = TextureColorSpace::SRgb, .compression = TextureCompression::None}, {.enabled = false}));
+    EXPECT_EQ(packed.pixels, source);
+    using Pixel = std::array<float, 4>;
+    for (unsigned i = 0; i < data.probes.size(); ++i) {
+        SCOPED_TRACE(i);
+        auto const raw = test::read_pixel<Pixel>(linear, i);
+        auto const rgb = test::read_pixel<Pixel>(color, i);
+        EXPECT_EQ(test::read_pixel<Pixel>(exact, i)[0], constant);
+        EXPECT_NEAR(raw[0] - constant, 64. / 255. - .25, 1e-7);
+        EXPECT_NEAR(raw[1], 128. / 255., 1e-7);
+        // Same green code, now sampled through an sRGB view. Allow device
+        // transfer precision while preserving straight RGB under zero alpha.
+        EXPECT_NEAR(rgb[0], .05126945837404324, .002);
+        EXPECT_NEAR(rgb[1], .21586050011389926, .002);
+        EXPECT_EQ(rgb[2], 1.F);
+        EXPECT_EQ(rgb[3], 0.F);
+        EXPECT_EQ(raw[3], 0.F);
+    }
 }
 
 TEST(RendererTextureSamplingGpu, L1ProductsAtEveryMip) {

@@ -1,10 +1,11 @@
 import materials.material_sampling;
 import materials.material_layers;
+import materials.bump_map;
 
 struct SamplingProbe
 {
     uint binding;
-    uint operation; // 0 gradients, 1 base level, 2 normal, 3 mirrored, 4 half strength
+    uint operation; // 0 gradients, 1 base level, 2 normal, 3 mirrored, 4 half strength, 5 traced normal, 6 decoded length, 7 bump
     float2 uv;
     float2 dx;
     float2 dy;
@@ -22,7 +23,24 @@ void TextureSampling(uint3 thread : SV_DispatchThreadID)
     const SamplingProbe probe = probes[thread.x];
     if (probe.operation >= 2u)
     {
-        const LayerCoordinates coords = material_coordinates(float4(probe.uv, 0, 0), false,
+        if (probe.operation == 7u)
+        {
+            // One unit of U spans four metres. V spans two metres.
+            float3 dx = float3(4.0 * probe.dx.x, 2.0 * probe.dx.y, 0);
+            float3 dy = float3(4.0 * probe.dy.x, 2.0 * probe.dy.y, 0);
+            float3 n = material_bump_normal(probe.binding, 1.0, probe.uv, float3(0, 0, 1),
+                dx, dy, float3(0), float3(0), probe.dx, probe.dy);
+            result[uint2(thread.x, 0)] = float4(n, 1);
+            return;
+        }
+        if (probe.operation == 6u)
+        {
+            const float3 texel = sample_material_texture_base_level(probe.binding, probe.uv).xyz;
+            const float3 value = decode_material_normal(probe.binding, texel);
+            result[uint2(thread.x, 0)] = float4(value, length(value));
+            return;
+        }
+        const LayerCoordinates coords = material_coordinates(float4(probe.uv, 0, 0), probe.operation == 5u,
             float4(probe.dx, 0, 0), float4(probe.dy, 0, 0), true);
         const float sign = probe.operation == 3u ? -1.0 : 1.0;
         const float scale = probe.operation == 4u ? 0.5 : 1.0;

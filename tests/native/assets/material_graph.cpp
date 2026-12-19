@@ -57,4 +57,22 @@ TEST(AssetsMaterialGraph, RejectsInvalidEditsWithoutChangingTheAsset) {
     EXPECT_EQ(assets.find(id)->revision, revision);
     EXPECT_FLOAT_EQ(assets.resolve_material(id).roughness, .5F);
 }
+TEST(AssetsMaterialGraph, UnavailableScreenInputKeepsIndependentValue) {
+    AssetDatabase assets;
+    auto const    id = assets.create("Independent", MaterialAsset{});
+    ASSERT_TRUE(assets.set_material_parameter(id, "roughness", R"({"version":1,"nodes":[{"constant":0.25}]})"));
+    auto const revision = assets.find(id)->revision;
+    // Author-time expressions have no screen projection, even on the primary view.
+    try {
+        assets.set_material_parameter(id, "metallic", R"({"version":1,"nodes":[{"screen_uv":[]}]})");
+        FAIL() << "Accepted a screen-dependent operation without a projection";
+    } catch (std::invalid_argument const& error) {
+        std::string_view message(error.what());
+        EXPECT_NE(message.find("screen_uv"), message.npos);
+        EXPECT_NE(message.find("Unsupported"), message.npos);
+        EXPECT_NE(message.find("metallic"), message.npos);
+    }
+    EXPECT_EQ(assets.find(id)->revision, revision);
+    EXPECT_EQ(assets.resolve_material(id).roughness, .25F);
+}
 } // namespace

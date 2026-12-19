@@ -478,6 +478,65 @@ void verify_transport_coverage(renderer::Renderer& viewer) {
 }
 } // namespace
 
+TEST(RendererMaterialExtensionsGpu, WetnessSignalReplay) {
+    graphics::Device   device(test::validation());
+    renderer::Renderer viewer(device, test::shader_assets());
+    viewer.resize(width, height);
+    auto world = test::world();
+    world.camera.position = {0, 0, -6};
+    world.lights.clear();
+    world.sections = {test::section(123)};
+    auto& row = world.sections.front();
+    row.mesh = sheet();
+    auto& material = row.material;
+    material = {};
+    material.roughness = .8F;
+    material.base_color_texture.image = texel({255, 255, 255, 255});
+    auto& layer = material.masked_layer.emplace();
+    layer.roughness = .2F;
+    // A two-texel linear ramp produces exact endpoint and midpoint weights.
+    // Move only the mask binding. Both image payloads remain immutable.
+    auto ramp = std::make_shared<assets::ImageAsset>();
+    ramp->encoded = texel({0, 0, 0, 255})->encoded;
+    ramp->encoded[12] = 2;
+    ramp->encoded.insert(ramp->encoded.end(), {0, 0, 255, 255});
+    layer.mask.image = ramp;
+    layer.mask.transform.scale = {0, 0};
+    struct Sample {
+        float  u;
+        double expected;
+    };
+    bool first = true;
+    for (auto sample : std::array{Sample{.25F, .8}, Sample{.5F, .5}, Sample{.75F, .2}, Sample{.25F, .8}}) {
+        SCOPED_TRACE(sample.u);
+        layer.mask.transform.offset = {sample.u, .5F};
+        auto const update = test::publish(viewer, world, true);
+        if (first) {
+            EXPECT_EQ(update.texture_uploads, 2U);
+            EXPECT_GT(update.mesh_uploads, 0U);
+            first = false;
+        } else {
+            EXPECT_EQ(update.texture_uploads, 0U);
+            EXPECT_EQ(update.mesh_uploads, 0U);
+            EXPECT_FALSE(update.ray_blas_uploaded);
+        }
+        for (auto primary : test::primary_cases) {
+            SCOPED_TRACE(primary.label);
+            renderer::FrameOptions frame;
+            primary.apply(frame);
+            frame.output = renderer::Output::Normals;
+            auto capture = [&] {
+                draw_material(viewer, world, frame);
+                auto image = viewer.capture_linear(frame.output);
+                return image.pixels.at(4U * ((height / 2U) * width + width / 2U) + 3U);
+            };
+            auto value = capture();
+            EXPECT_NEAR(value, sample.expected, .005);
+            EXPECT_EQ(capture(), value);
+        }
+    }
+}
+
 TEST(RendererMaterialExtensionsGpu, Contracts) {
     auto validation = tajs::test::validation();
     progress("device creation");

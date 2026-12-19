@@ -1916,6 +1916,8 @@ void Workspace::State::build_asset_inspector(Item& root, Box b, DocumentTab cons
                             }),
                      Icon::None, false, false, false, true);
         y += row;
+        if (image->compression == assets::TextureCompression::BC5)
+            readout("asset_inspector.normal_encoding", L"Normal Z", L"Positive only (Z discarded)");
         button(
             list, "asset_inspector.mipmaps", {.x = 0.0F, .y = y, .width = w, .height = 25.0F}, L"Generate mipmaps",
             [this, id, next = !image->generate_mips] {
