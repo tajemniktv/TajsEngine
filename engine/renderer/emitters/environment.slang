@@ -4,6 +4,7 @@ import frame.frame_data;
 
 Texture2D<float4> environment_texture : register(t120);
 Texture2D<float4> environment_lobes : register(t155);
+public Texture2D<float4> environment_ggx : register(t154);
 public SamplerState environment_sampler : register(s10);
 
 public float3 environment_direction(float3 direction)
@@ -156,10 +157,37 @@ public float3 visible_environment_radiance(float3 direction)
 
 // Eight increasing roughness levels followed by the Lambertian response.
 // Longitude wraps. Clamp latitude to texel centers within a single strip.
-float3 hdr_lobe(float2 uv, float strip)
+float3 hdr_lobe(float2 uv, float strip, uint peaks)
 {
-    uv.y = (strip + clamp(uv.y, 0.5 / 64.0, 63.5 / 64.0)) / 9.0;
+    uv.y = (strip * 64.0 + clamp(uv.y * 64.0, 0.5, 63.5)) / (576.0 + float(peaks != 0));
     return environment_lobes.SampleLevel(environment_sampler, uv, 0).rgb;
+}
+
+// High-frequency incident flux is stored separately from the filtered
+// remainder. Evaluate the normalized lobe at native source directions.
+float3 hdr_peaks(float3 local, uint count, float roughness)
+{
+    if (count == 0u)
+        return 0.0;
+    float3 sum = 0.0;
+    float a2 = roughness * roughness;
+    a2 *= a2;
+    [loop] for (uint i = 0; i < count; ++i)
+    {
+        float3 axis = normalize(environment_lobes.Load(int3(2u * i, 576, 0)).xyz);
+        float4 encoded = environment_lobes.Load(int3(2u * i + 1u, 576, 0));
+        float mu = saturate(dot(local, axis));
+        float d = 0.5 * ((1.0 - mu) + a2 * (1.0 + mu));
+        float g = 2.0 * mu / (mu + sqrt(a2 + (1.0 - a2) * mu * mu));
+        float weight = a2 * g / (4.0 * d * d);
+        sum += encoded.rgb * (exp2(encoded.a) * weight);
+    }
+    uint width, height;
+    environment_ggx.GetDimensions(width, height);
+    float2 size = float2(width, height);
+    float2 uv = (float2(1.0, roughness) * (size - 1.0) + 0.5) / size;
+    float2 response = environment_ggx.SampleLevel(environment_sampler, uv, 0).rg;
+    return sum * (0.31830988618 / (response.x + response.y));
 }
 
 public float3 filtered_environment(float3 direction, float roughness)
@@ -182,9 +210,11 @@ public float3 filtered_environment(float3 direction, float roughness)
         // Keep the minimum-width lobe at source resolution.
         if (slot == 0.0)
             level = saturate((roughness - 0.045) / (0.125 - 0.045));
+        const uint count = uint(environment_irradiance[0].w);
         const float3 lower = slot == 0.0 ? environment_texture.SampleLevel(environment_sampler, uv, 0).rgb :
-            hdr_lobe(uv, slot - 1.0);
-        return lerp(lower, hdr_lobe(uv, slot), level - slot) * environment_controls.z;
+            hdr_lobe(uv, slot - 1.0, count);
+        const float3 peaks = hdr_peaks(environment_direction(direction), count, clamp(roughness, 0.125, 1.0));
+        return (lerp(lower, hdr_lobe(uv, slot, count), level - slot) + saturate(level) * peaks) * environment_controls.z;
     }
     uint width, height, levels;
     environment_texture.GetDimensions(0, width, height, levels);
@@ -202,8 +232,10 @@ public float3 environment_diffuse(float3 direction)
     if (environment_controls.w < 1.5)
     {
         // For L(w) = A + B*w.y, irradiance / pi is A + (2/3)*B*N.y.
-        return environment_controls.w == 0.0 ? hemisphere_radiance(direction, 1.0 / 3.0) :
-            hdr_lobe(environment_uv(direction), 8.0) * environment_controls.z;
+        if (environment_controls.w == 0.0)
+            return hemisphere_radiance(direction, 1.0 / 3.0);
+        uint count = uint(environment_irradiance[0].w);
+        return hdr_lobe(environment_uv(direction), 8.0, count) * environment_controls.z;
     }
     float3 d = normalize(environment_direction(direction));
     d.z = -d.z; // Stored glTF SH coefficients use the source right-handed frame.

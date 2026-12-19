@@ -550,6 +550,8 @@ void RenderScene::TransportCounts::apply(SceneInstance const& row, int delta) {
         thin += delta;
 }
 
+unsigned RenderScene::environment_peak_count() const { return environment_texture_ ? environment_texture_->peak_count : 0; }
+
 RenderScene::RenderScene(RenderResources& resources, std::filesystem::path const& assets, graphics::DescriptorHeap const& srvs,
                          scene::RayGeometryMode ray_geometry_mode, scene::RayBuildSettings ray_build)
     : resources_(resources), graphics_(resources.device()), srvs_(srvs), material_textures_(resources, srvs, material_texture_srv),

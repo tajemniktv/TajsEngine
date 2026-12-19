@@ -9,6 +9,7 @@
 #include <limits>
 #include <numbers>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 
 namespace tajs::renderer {
@@ -167,6 +168,109 @@ inline core::LinearImage filter_environment(core::LinearImage const& input) {
                 }
             }
         }
+    }
+    return result;
+}
+
+// Keep a bounded set of high-contrast texels at source resolution. Selection
+// uses incident flux, so a polar texel competes with its actual solid angle.
+// Overflow stays in the ordinary convolution. The input is scratch storage
+// after the renderer has staged the original image for transport misses.
+inline core::LinearImage filter_environment(core::LinearImage& input, unsigned& count) {
+    using namespace environment_filter;
+    count = 0;
+    if (input.width < width || input.height < 2 * height || input.pixels.size() != std::size_t(input.width) * input.height * 4)
+        return filter_environment(std::as_const(input));
+    auto solid_angle = [&](unsigned y) {
+        return 2 * pi / input.width * (std::cos(pi * y / input.height) - std::cos(pi * (y + 1) / input.height));
+    };
+    auto   maximum = [&](std::size_t i) { return std::max({0.F, input.pixels[i], input.pixels[i + 1], input.pixels[i + 2]}); };
+    double total = 0;
+    float  highest = 0;
+    for (unsigned y = 0; y < input.height; ++y) {
+        double sum = 0;
+        for (unsigned x = 0; x < input.width; ++x) {
+            float value = maximum(4 * (std::size_t(y) * input.width + x));
+            highest = std::max(highest, value);
+            sum += value;
+        }
+        total += sum * solid_angle(y);
+    }
+    // Limit extra shading work to highlights above four stops over the mean.
+    double threshold = 16 * total / (4 * pi);
+    if (highest <= threshold)
+        return filter_environment(std::as_const(input));
+    struct Peak {
+        unsigned x, y;
+        double   flux;
+    };
+    constexpr unsigned capacity = 16;
+    static_assert(capacity * 2 <= width);
+    std::array<Peak, capacity> selected{};
+    auto                       weaker = [](Peak a, Peak b) { return a.flux > b.flux; };
+    for (unsigned y = 0; y < input.height; ++y) {
+        double area = solid_angle(y);
+        for (unsigned x = 0; x < input.width; ++x) {
+            double excess = maximum(4 * (std::size_t(y) * input.width + x)) - threshold;
+            if (excess <= 0)
+                continue;
+            Peak p{x, y, excess * area};
+            if (count == capacity) {
+                if (p.flux <= selected.front().flux)
+                    continue;
+                std::pop_heap(selected.begin(), selected.end(), weaker);
+                --count;
+            }
+            selected[count++] = p;
+            std::push_heap(selected.begin(), selected.begin() + count, weaker);
+        }
+    }
+    std::array<float, 4 * width> metadata{};
+    for (unsigned j = 0; j < count; ++j) {
+        auto const [x, y, flux] = selected[j];
+        auto   i = 4 * (std::size_t(y) * input.width + x);
+        double phi = 2 * pi * ((x + .5) / input.width - .5);
+        double theta = pi * (y + .5) / input.height;
+        auto*  row = metadata.data() + 8 * j;
+        row[0] = float(std::sin(theta) * std::sin(phi));
+        row[1] = float(std::cos(theta));
+        row[2] = float(-std::sin(theta) * std::cos(phi));
+        // Shared exponent keeps weak and very bright flux representable in FP16.
+        int exponent = 0;
+        std::frexp(flux, &exponent);
+        row[7] = float(exponent);
+        double fraction = threshold / maximum(i);
+        for (unsigned c = 0; c < 3; ++c) {
+            float& original = input.pixels[i + c];
+            float  remainder = float(original * fraction);
+            row[4 + c] = float(std::ldexp((original - remainder) * solid_angle(y), -exponent));
+            original = remainder;
+        }
+    }
+    auto result = filter_environment(std::as_const(input));
+    if (count) {
+        // Cosine diffuse has no sharp peak. Restore the extracted flux in
+        // its strip once at publication instead of per visible receiver.
+        std::array<double, capacity> scale{};
+        for (unsigned j = 0; j < count; ++j)
+            scale[j] = std::exp2(double(metadata[8 * j + 7])) / pi;
+        for (unsigned y = 0; y < height; ++y) {
+            double theta = pi * (y + .5) / height;
+            double sine = std::sin(theta), ny = std::cos(theta);
+            for (unsigned x = 0; x < width; ++x) {
+                double phi = 2 * pi * ((x + .5) / width - .5);
+                double nx = sine * std::sin(phi), nz = -sine * std::cos(phi);
+                auto   i = 4 * (((lobes - 1) * height + y) * width + x);
+                for (unsigned j = 0; j < count; ++j) {
+                    auto const* row = metadata.data() + 8 * j;
+                    double      w = scale[j] * std::max(0., nx * row[0] + ny * row[1] + nz * row[2]);
+                    for (unsigned c = 0; c < 3; ++c)
+                        result.pixels[i + c] += float(w * row[4 + c]);
+                }
+            }
+        }
+        result.pixels.insert(result.pixels.end(), metadata.begin(), metadata.end());
+        ++result.height;
     }
     return result;
 }

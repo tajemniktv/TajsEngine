@@ -1927,6 +1927,15 @@ image-based lighting retains its supplied mips and irradiance. The scene
 holds the immutable source and filtered textures together and retires
 both on replacement. Changing strength or orientation reuses those textures.
 
+For sufficiently detailed HDR sources the filter separates concentrated
+highlights before resampling. A bounded list retains each selected texel’s
+native direction and excess RGB flux, ranked by solid angle times excess
+peak channel. The convolved field retains the rest, including all unselected
+texels. Publication folds the list back into the diffuse strip. Specular
+shading integrates it against normalized GGX. Both specular terms fade together toward the original image
+at the mirror endpoint. The list lives in the filtered allocation and its
+count follows the same scene publication and lifetime.
+
 Filtered specular radiance carries the incident field. The renderer weights
 it once with a shared table of integrated single-scattering Smith GGX
 responses for the two Schlick terms. View cosine and perceptual roughness

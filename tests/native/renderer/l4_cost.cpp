@@ -74,17 +74,21 @@ TEST(RendererL4CostGpu, EnvironmentResponse) {
     frame.visible_background = false;
     // Toggle the complete specular response, including reflection direction
     // and incident field. This does not isolate a single texture instruction.
-    for (bool hdr : {false, true}) {
+    for (int highlights : {-1, 0, 4, 16}) {
+        bool hdr = highlights >= 0;
         if (hdr) {
             core::LinearImage image{.width = 512, .height = 256, .pixels = std::vector<float>(512 * 256 * 4, 1.F)};
             for (unsigned y = 0; y < image.height; ++y)
                 for (unsigned x = 0; x < image.width; ++x)
                     image.pixels[4 * (y * image.width + x)] = float(x) / image.width;
+            for (int i = 0; i < highlights; ++i)
+                image.pixels[4 * (128 * 512 + 16 * i)] = 4096;
             world.environment.encoded = std::make_shared<std::vector<std::uint8_t> const>(platform::encode_radiance_hdr(image));
             auto begin = Clock::now();
             auto resident = resources->environment(world.environment.encoded, {});
             auto cold = elapsed(begin);
             ASSERT_TRUE(resident->filtered.resource);
+            ASSERT_EQ(resident->peak_count, unsigned(highlights));
             auto desc_lobes = resident->filtered.resource->GetDesc();
             begin = Clock::now();
             auto cached = resources->environment(world.environment.encoded, {});
@@ -92,12 +96,16 @@ TEST(RendererL4CostGpu, EnvironmentResponse) {
             ASSERT_EQ(cached, resident);
             std::array<double, 5> filter{};
             for (auto& ms : filter) {
+                unsigned count = 0;
+                auto     scratch = image;
                 begin = Clock::now();
-                auto lobes = filter_environment(image);
+                auto lobes = filter_environment(scratch, count);
+                EXPECT_EQ(count, unsigned(highlights));
                 ms = elapsed(begin);
                 ASSERT_EQ(lobes.height, desc_lobes.Height);
             }
-            std::cout << "HDR filter allocation_bytes=" << device.native().GetResourceAllocationInfo(0, 1, &desc_lobes).SizeInBytes
+            std::cout << "HDR filter peaks=" << highlights
+                      << " allocation_bytes=" << device.native().GetResourceAllocationInfo(0, 1, &desc_lobes).SizeInBytes
                       << " first_ms=" << cold << " reuse_ms=" << reuse << " filter_p50_ms=" << test::percentile(filter, .5) << '\n';
             test::publish(view, world, false);
         }
@@ -129,7 +137,7 @@ TEST(RendererL4CostGpu, EnvironmentResponse) {
         ASSERT_GT(test::percentile(on, .5), 0);
         ASSERT_GT(test::percentile(off, .5), 0);
         for (double p : {.05, .5, .95})
-            std::cout << "L4 GGX 1080p hdr=" << hdr << " p=" << p << " lighting_off_ms=" << test::percentile(off, p)
+            std::cout << "L4 GGX 1080p peaks=" << highlights << " p=" << p << " lighting_off_ms=" << test::percentile(off, p)
                       << " lighting_on_ms=" << test::percentile(on, p) << " paired_lighting_delta_ms=" << test::percentile(delta, p)
                       << " paired_frame_delta_ms=" << test::percentile(total, p) << '\n';
     }

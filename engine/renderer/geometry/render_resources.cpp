@@ -111,21 +111,23 @@ std::shared_ptr<RenderEnvironment const> RenderResources::environment(std::share
         }
     }
     graphics::SampledTexture texture, filtered;
+    unsigned                 peak_count = 0;
     if (image_based) {
         assets::validate_image_based_environment(*image_based);
         texture = graphics::upload_hdr_texture_mips(device_, image_based->radiance_mips, L"Authored image-based environment");
     } else {
-        auto const image = platform::decode_hdr_image(*source);
+        auto image = platform::decode_hdr_image(*source);
         // Preserve full-resolution radiance for background and transport misses.
         texture = graphics::upload_hdr_texture_mips(device_, std::span(&image, 1), L"Scene HDR environment");
         if (!std::equal(image.pixels.begin() + 4, image.pixels.end(), image.pixels.begin())) {
-            auto const lobes = filter_environment(image);
+            auto const lobes = filter_environment(image, peak_count);
             filtered = graphics::upload_hdr_texture_mips(device_, std::span(&lobes, 1), L"Filtered HDR lighting");
         }
     }
     auto resident = std::make_shared<RenderEnvironment const>(RenderEnvironment{.source = std::move(source),
                                                                                 .texture = std::move(texture),
                                                                                 .filtered = std::move(filtered),
+                                                                                .peak_count = peak_count,
                                                                                 .image_based = std::move(image_based)});
     environments_.insert_or_assign(resident->source.get(), resident);
     return resident;

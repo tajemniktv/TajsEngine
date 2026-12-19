@@ -1660,6 +1660,8 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
     frame.previous_surface_view_projection = previous_surface_view_;
     frame.surface_controls = {1.0F / width, 1.0F / height, previous_surface_valid_ ? 1.0F : 0.0F, plan.integrates_paths() ? 1.0F : 0.0F};
     set_environment_constants(frame, scene_.environment(), scene_.has_environment());
+    // Only plain HDR sources use this spare channel. SH coefficients use RGB.
+    frame.environment_irradiance[0].w = float(scene_.environment_peak_count());
     if (!options.participating_media) {
         frame.aerial_controls = {};
         frame.height_fog_controls = {};

@@ -192,6 +192,7 @@ public:
     void trace_geometry(GeometryTrace& trace, std::span<SceneInstance const> original) const;
     [[nodiscard]] bool complete_shadow_depth() const { return excluded_cells_.empty(); }
     [[nodiscard]] bool has_environment() const { return environment_texture_ != nullptr; }
+    [[nodiscard]] unsigned environment_peak_count() const;
     [[nodiscard]] scene::EvaluatedEnvironment const& environment() const { return environment_; }
 
 private:

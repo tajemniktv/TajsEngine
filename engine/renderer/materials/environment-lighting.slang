@@ -38,8 +38,6 @@ public float3 material_diffuse_tint(PbrSurface material, float3 view)
 
 // The environment supplies filtered incident radiance. Apply the same
 // integrated single-scattering response to every source and tracer replacement.
-Texture2D<float4> environment_ggx : register(t154);
-
 float3 pbr_environment_specular(float4 reflectance, float nv, float roughness, float anisotropy = 0.0)
 {
     uint width, height;
