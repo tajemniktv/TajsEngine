@@ -1,3 +1,5 @@
+#include "engine/scene/document.h"
+#include "engine/scene/render_world.h"
 #include "tests/support/graphics.h"
 #include "tests/support/primary_cases.h"
 #include "tests/support/render_fixture.h"
@@ -52,14 +54,19 @@ TEST(RendererL4VisibilityGpu, OpaqueBlocker) {
     viewer.resize(side, side);
     for (auto primary : test::primary_cases) {
         SCOPED_TRACE(primary.label);
-        for (bool local : {false, true}) {
+        for (auto kind : {scene::LightKind::Directional, scene::LightKind::Point, scene::LightKind::Spot}) {
+            bool local = kind != scene::LightKind::Directional;
+            SCOPED_TRACE(static_cast<int>(kind));
             SCOPED_TRACE(local ? "point" : "directional");
-            for (auto technique : {Technique::Off, Technique::Hard, Technique::RayTraced}) {
+            for (auto technique :
+                 {Technique::Off, Technique::Hard, Technique::Filtered, Technique::ContactHardening, Technique::RayTraced}) {
                 bool const rays = technique == Technique::RayTraced;
                 SCOPED_TRACE(static_cast<int>(technique));
-                auto const   expected = rays                          ? FrameProvider::RayTracedShadows
-                                        : technique == Technique::Off ? FrameProvider::UnoccludedLights
-                                                                      : FrameProvider::HardShadows;
+                auto const   expected = rays                                       ? FrameProvider::RayTracedShadows
+                                        : technique == Technique::Off              ? FrameProvider::UnoccludedLights
+                                        : technique == Technique::Filtered         ? FrameProvider::FilteredShadows
+                                        : technique == Technique::ContactHardening ? FrameProvider::ContactHardeningShadows
+                                                                                   : FrameProvider::HardShadows;
                 FrameOptions frame{.technique = technique, .ambient_occlusion = false};
                 frame.environment_lighting = frame.visible_background = frame.surface_emission = false;
                 frame.transmission = frame.participating_media = false;
@@ -71,6 +78,13 @@ TEST(RendererL4VisibilityGpu, OpaqueBlocker) {
                     SCOPED_TRACE(offset);
                     bool const blocked = technique != Technique::Off && offset > 0 && (!local || offset < 4);
                     auto       world = fixture(local, offset);
+                    if (kind == scene::LightKind::Spot) {
+                        auto& light = world.lights.front();
+                        light.kind = kind;
+                        light.properties.direction = {-std::sqrt(.5F), 0, std::sqrt(.5F)};
+                        light.properties.inner_degrees = 40;
+                        light.properties.outer_degrees = 50;
+                    }
                     test::publish(viewer, world, rays || frame.software_primary());
                     for (auto output : {Output::ShadowVisibility, Output::DirectDiffuse}) {
                         SCOPED_TRACE(static_cast<int>(output));
@@ -86,6 +100,22 @@ TEST(RendererL4VisibilityGpu, OpaqueBlocker) {
                             ASSERT_EQ(plan.trace_local_shadows, rays);
                         auto image = viewer.capture_linear(output);
                         ASSERT_EQ(image.pixels.size(), side * side * 4U);
+                        if (output == Output::ShadowVisibility && offset == 2) {
+                            // At the nearest slab face to the point source the shadow extends
+                            // to .75 * 4 / 1.9 m. Parallel rays preserve the blocker height.
+                            // Check both penumbrae and the signed integral along the center line.
+                            double half = (local ? .75 * 4 / 1.9 : .75) * side / 12;
+                            double obscured = 0;
+                            for (int row = -30; row <= 30; ++row) {
+                                float v = image.pixels[4 * ((60 + row) * side + 60)];
+                                ASSERT_TRUE(std::isfinite(v) && v >= 0 && v <= 1);
+                                obscured += 1 - v;
+                                bool sharp = rays || technique == Technique::Hard;
+                                if (sharp || std::abs(std::abs(row) - half) > 3)
+                                    EXPECT_NEAR(v, std::abs(row) > half ? 1. : 0., .001) << row;
+                            }
+                            EXPECT_NEAR(obscured, 2 * half, 1.);
+                        }
                         for (int dy : {-25, 0, 25}) {
                             bool const lit = !blocked || dy != 0;
                             for (int y = 59 + dy; y <= 61 + dy; ++y) {
@@ -111,5 +141,188 @@ TEST(RendererL4VisibilityGpu, OpaqueBlocker) {
             }
         }
     }
+}
+
+TEST(RendererL4VisibilityGpu, MovingBlockerAndLight) {
+    graphics::Device device(test::validation());
+    Renderer         viewer(device, test::shader_assets());
+    viewer.resize(side, side);
+    for (auto primary : test::primary_cases)
+        for (bool local : {false, true})
+            for (auto method : {Technique::Hard, Technique::Filtered, Technique::ContactHardening, Technique::RayTraced})
+                for (bool pages : {false, true}) {
+                    if (pages && traces_shadows(method))
+                        continue;
+                    SCOPED_TRACE(int(method));
+                    SCOPED_TRACE(testing::Message() << primary.label << " local=" << local << " pages=" << pages);
+                    FrameOptions frame{.technique = method, .ambient_occlusion = false};
+                    primary.apply(frame);
+                    frame.paged_local_shadows = local && pages;
+                    frame.directional_shadow_pages = !local && pages;
+                    select_frame_output(frame, Output::DirectDiffuse);
+                    auto world = fixture(local, 2);
+                    enum Edit { Initial, MoveOut, MoveBack, TurnAway, Disable, Enable, Cutout, Solid, NoCast };
+                    for (auto step : {Initial, MoveOut, MoveBack, TurnAway, Disable, Enable, Cutout, Solid, NoCast}) {
+                        SCOPED_TRACE(int(step));
+                        auto& light = world.lights.front();
+                        if (step == MoveOut)
+                            test::set_translation(world.sections.back(), {2, 2, -2});
+                        if (step == MoveBack)
+                            test::set_translation(world.sections.back(), {2, 0, -2});
+                        if (step == TurnAway) {
+                            light.position.x = -4;
+                            light.properties.direction.x *= -1;
+                        }
+                        if (step == Disable) {
+                            light.position.x = 4;
+                            light.properties.direction.x *= -1;
+                            light.properties.shadows = false;
+                        }
+                        if (step == Enable)
+                            light.properties.shadows = true;
+                        if (step >= Cutout) {
+                            auto& caster = world.sections.back();
+                            caster.material.alpha_cutoff = .5F;
+                            caster.material.opacity = step == Cutout ? .25F : .75F;
+                            caster.casts_shadows = step != NoCast;
+                        }
+                        test::publish(viewer, world, frame.software_primary() || traces_shadows(method));
+                        int settled = 0;
+                        for (int repeat = 0; repeat < 10 && settled < 2; ++repeat) {
+                            viewer.draw(world.camera, frame);
+                            auto const& plan = viewer.frame_plan();
+                            ASSERT_TRUE(plan.available() && primary.matches(plan));
+                            if (step == Initial) {
+                                ASSERT_EQ(plan.effective.technique, method);
+                                if (pages)
+                                    ASSERT_TRUE(local ? plan.effective.paged_local_shadows : plan.directional_pages.admitted);
+                            }
+                            // Test every intermediate draw, then require a second settled draw without map regeneration.
+                            if (settled || step == Disable || traces_shadows(method))
+                                EXPECT_FALSE(plan.executes(local ? Stage::LocalShadows : Stage::Shadow));
+                            auto   image = viewer.capture_linear(frame.output);
+                            double lux = local ? 120. / 32 : 4.;
+                            bool   lit = step == MoveOut || step == TurnAway || step == Disable || step == Cutout || step == NoCast;
+                            EXPECT_NEAR(image.pixels.at(4 * (side * side / 2)), lit ? lux / (std::sqrt(2.) * std::numbers::pi) : 0., .001)
+                                << repeat;
+                            if (!viewer.shadows_pending())
+                                ++settled;
+                            else
+                                EXPECT_EQ(settled, 0);
+                        }
+                        ASSERT_EQ(settled, 2);
+                    }
+                }
+}
+
+TEST(RendererL4VisibilityGpu, PartialAperture) {
+    graphics::Device device(test::validation());
+    Renderer         viewer(device, test::shader_assets());
+    viewer.resize(side, side);
+    auto                 world = fixture(true, 2);
+    scene::SceneDocument doc;
+    auto                 id = doc.insert({.name = "Panel", .position = {4, 0, -4}, .id = 3});
+    doc.set<scene::LightComponent>(
+        id, {.kind = scene::LightKind::Area,
+             .properties = {.intensity = 120, .range = 0, .outer_degrees = 90, .shadows = true, .width_m = 2, .height_m = 2}});
+    world.lights = scene::extract_render_world(doc).lights;
+    ASSERT_EQ(world.lights.size(), 9U);
+    // At halfway the three rows cross y = 0 and +/-0.387 m.
+    // The slab covers the top row only, including both outer columns.
+    test::set_translation(world.sections.back(), {2, .95F, -2});
+    for (auto primary : test::primary_cases)
+        for (auto method : {Technique::Off, Technique::Hard, Technique::Filtered, Technique::ContactHardening, Technique::RayTraced}) {
+            SCOPED_TRACE(testing::Message() << primary.label << " method=" << int(method));
+            FrameOptions frame{.technique = method, .ambient_occlusion = false};
+            primary.apply(frame);
+            select_frame_output(frame, Output::DirectDiffuse);
+            test::publish(viewer, world, frame.software_primary() || traces_shadows(method));
+            viewer.draw(world.camera, frame);
+            auto const& plan = viewer.frame_plan();
+            ASSERT_TRUE(plan.available() && primary.matches(plan));
+            ASSERT_EQ(plan.effective.technique, method);
+            ASSERT_EQ(viewer.shadows_pending(), 0U);
+            double lux = 0;
+            for (int i = -1; i <= 1; ++i)
+                for (int j = -1; j <= 1; ++j) {
+                    if (j == 1 && method != Technique::Off)
+                        continue;
+                    double x = 4 + i * std::sqrt(.6), r2 = 16 + x * x + .6 * j * j;
+                    lux += 120. * (i ? 5 : 8) * (j ? 5 : 8) / 324 * 16 / (r2 * r2);
+                }
+            auto image = viewer.capture_linear(frame.output);
+            EXPECT_NEAR(image.pixels.at(4 * (side * side / 2)), lux / std::numbers::pi, .001);
+        }
+}
+
+TEST(RendererL4VisibilityGpu, IndependentSources) {
+    graphics::Device device(test::validation());
+    Renderer         viewer(device, test::shader_assets());
+    viewer.resize(side, side);
+    auto world = fixture(false, 2);
+    world.lights.front().properties.color = {1, 0, 0};
+    auto point = fixture(true, 0).lights.front();
+    point.entity = 4;
+    point.properties.color = {0, 1, 0};
+    world.lights.push_back(point);
+    for (auto primary : test::primary_cases)
+        for (auto method : {Technique::Hard, Technique::Filtered, Technique::ContactHardening, Technique::RayTraced}) {
+            FrameOptions frame{.technique = method, .ambient_occlusion = false};
+            primary.apply(frame);
+            select_frame_output(frame, Output::DirectDiffuse);
+            for (unsigned mask = 0; mask < 4; ++mask) {
+                SCOPED_TRACE(testing::Message() << primary.label << " method=" << int(method) << " mask=" << mask);
+                world.lights[0].properties.shadows = (mask & 1) != 0;
+                world.lights[1].properties.shadows = (mask & 2) != 0;
+                test::publish(viewer, world, frame.software_primary() || traces_shadows(method));
+                viewer.draw(world.camera, frame);
+                auto const& plan = viewer.frame_plan();
+                ASSERT_TRUE(plan.available() && primary.matches(plan));
+                if (!(mask & 1))
+                    EXPECT_FALSE(plan.executes(Stage::Shadow));
+                if (!(mask & 2)) {
+                    EXPECT_FALSE(plan.executes(Stage::LocalShadows));
+                    EXPECT_FALSE(plan.trace_local_shadows);
+                }
+                auto           image = viewer.capture_linear(frame.output);
+                constexpr auto center = 4 * (side * side / 2);
+                double         factor = 1 / (std::sqrt(2.) * std::numbers::pi);
+                EXPECT_NEAR(image.pixels.at(center), mask & 1 ? 0. : 4 * factor / .2126, .001);
+                EXPECT_NEAR(image.pixels.at(center + 1), mask & 2 ? 0. : 120. / 32 * factor / .7152, .001);
+                EXPECT_EQ(image.pixels.at(center + 2), 0);
+            }
+        }
+}
+
+TEST(RendererL4VisibilityGpu, ConvexReceiver) {
+    graphics::Device device(test::validation());
+    Renderer         viewer(device, test::shader_assets());
+    viewer.resize(side, side);
+    auto world = fixture(false, 0);
+    world.camera.projection_kind = scene::CameraProjection::Orthographic;
+    world.camera.orthographic_width_m = world.camera.orthographic_height_m = 1;
+    world.sections.front() = test::section(1, assets::PrimitiveKind::Sphere);
+    world.lights.front().properties.direction = {.6F, 0, -.8F};
+    for (auto primary : test::primary_cases)
+        for (auto method : {Technique::Hard, Technique::Filtered, Technique::ContactHardening, Technique::RayTraced}) {
+            SCOPED_TRACE(testing::Message() << primary.label << " method=" << int(method));
+            FrameOptions frame{.technique = method, .ambient_occlusion = false};
+            primary.apply(frame);
+            select_frame_output(frame, Output::ShadowVisibility);
+            test::publish(viewer, world, frame.software_primary() || traces_shadows(method));
+            viewer.draw(world.camera, frame);
+            auto const& plan = viewer.frame_plan();
+            ASSERT_TRUE(plan.available() && primary.matches(plan));
+            ASSERT_EQ(plan.effective.technique, method);
+            auto image = viewer.capture_linear(frame.output);
+            // Convex radius .5. Within the central .25 m the ideal normal has
+            // N.L >= .8 sqrt(.75) - .6/2, well clear of the mesh terminator.
+            for (int y = -30; y <= 30; ++y)
+                for (int x = -30; x <= 30; ++x) {
+                    if (x * x + y * y > 900)
+                        continue;
+                    ASSERT_NEAR(image.pixels.at(4 * ((60 + y) * side + 60 + x)), 1., .001) << x << "," << y;
+                }
+        }
 }
 } // namespace
