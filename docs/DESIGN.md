@@ -183,6 +183,9 @@ TajsShadows can use shadow maps, ray queries or a combination of the two.
 | **Scene** | One reusable authored hierarchy. Startup, independently openable and linked are roles of the same asset. Level, Composition, prefab and Blueprint do not name separate native hierarchy types. |
 | **Project authoring session** | The authority for edits, transactions, saved baselines and Undo and Redo across the open project. |
 | **Document / draft / view** | A document owns its draft within the project authoring session and exposes the actions that affect it. Views share that draft and keep their own interaction and display choices. |
+| **Edit target / transaction** | The edit target is the document or project content the author is changing. A transaction groups all changes from one action, including changes to other documents. |
+| **Undo scope** | The context used to choose a transaction from the shared history. It can select an action affecting several documents. |
+| **Editor selection** | The items the author has selected for inspection or editing. Selecting a Camera entity leaves the Scene's active camera unchanged. |
 | **Entity / component** | An entity is an object in a hierarchy. Components give it data and capabilities. An object in the UI refers to an entity, with no second actor hierarchy. |
 | **Placement / linked instance** | A placement locates a use of an asset. A linked Scene instance is a placement with a source Scene and local overrides. Two uses of one source remain distinct. |
 | **Material instance** | An asset that inherits a material or another material instance and overrides selected properties. Its inheritance chain is independent of Scene placement. |
@@ -545,18 +548,34 @@ already published versions safe for their [remaining readers](#resources-and-cac
 
 ### Saving and undo
 
-**One project, one transaction history.** The
+**One history per open project.** The
 [project authoring session](ARCHITECTURE.md#how-edits-become-durable)
 (`ProjectAuthoringSession`) records and restores whole actions. Each document
 owns its draft and shows the transactions affecting it. Tabs, detached windows,
-inspectors and commands all use the same session. Closing a view and saving
-the project, including its first save, preserve the history.
+inspectors and commands all use the same session. Closing a view or saving,
+including the first save, preserves history. Reopening the project starts
+a fresh Undo history.
 
-Undo and Redo must identify the action and all affected documents before
-applying it. A scoped Undo can skip independent work. If a later edit depends
-on the action, explain the conflict and leave the drafts intact. Never restore
-only one side of a transaction. For example, creating a material and assigning
-it to a mesh in one action must undo together, even across two editors.
+**Undo and Redo follow the active edit target.** Move a chair in Campus,
+edit a material in its own editor, then return to Campus. Ctrl+Z undoes
+the chair move. The material edit stays in place. During **Edit Source in Context**,
+Undo follows the linked source. The author can also open project-wide history
+to review, undo or redo actions across the project.
+
+Show the proposed action and affected documents. The scope selects a whole
+transaction. It can skip independent work. If a later edit depends on the
+action, explain the conflict and leave the drafts intact. If the context
+has nothing to undo, keep Undo unavailable there. Never silently switch
+to another document.
+
+| Action | Project history |
+| --- | --- |
+| Change a transform, property, hierarchy or project setting | One transaction per committed action. A continuous slider or gizmo drag commits once. Cancel restores the starting value. |
+| Create, delete, rename or move assets, import or reimport | Undo the complete action with its reference changes. If one action creates a material and assigns it to a mesh, undo both changes together. |
+| Select an object, navigate a viewport or open or close a tab | Changes only the editing context. |
+| Change editor preferences | Keep user preferences separate from project history. |
+| Save | Advance the saved baseline and preserve Undo and Redo. Undoing a saved edit changes the draft and can make it dirty again. |
+| Simulate or Play | Runtime changes stay in their own session and leave project history intact. |
 
 **Save** publishes the target and required new dependencies. Show what will
 be saved together. For a dependency already on disk, keep its saved revision
@@ -575,10 +594,9 @@ with drafts require a decision before replacement. Closing a tab releases
 the view. Resolve outstanding changes explicitly when closing the owning
 document or project.
 
-Reliable Undo and Redo within the authoring session come first. Longer term,
-support named project or asset checkpoints, automatic recovery snapshots
-and explicitly preserved
-[Experiment runs](#runs-and-reproduction). Show what each retains and allow
+Longer term, support named project or asset checkpoints and automatic
+recovery snapshots separately from Undo. As with explicitly preserved
+[Experiment runs](#runs-and-reproduction), show what each retains and allow
 retention limits and cleanup. Share compatible backing while protecting
 every retained version. Ordinary edits need no permanent archive. These
 authoring and research records have separate lifetimes from gameplay saves.
@@ -626,10 +644,10 @@ missing sources and identity collisions before publishing the hierarchy.
   Declare which components participate in authoring, duplication, reference
   remapping, overrides and persistence. Saving a Scene must exclude transient
   runtime components and evaluated poses.
-- A containing World owns evaluation, simulation and active selections.
-  Nested Scenes supply content without automatically replacing the active
-  camera, environment, clock or simulation. A [session](#sessions-and-worlds)
-  can run several Worlds independently.
+- A containing World evaluates the Scene's camera and environment choices
+  and runs simulation. Nested Scenes supply content without automatically
+  replacing the active camera, environment, clock or simulation. A
+  [runtime session](#sessions-and-worlds) can run several Worlds independently.
 
 ### Editing linked instances
 
@@ -878,7 +896,7 @@ overlays out of scene lighting, exposure measurement and path accumulation.
   required startup work. Prepare everything else without blocking entry.
 - Dock, detach and return panels through the same gestures. Show a preview
   of the destination before dropping. Moving a tab between windows preserves
-  its view, document and active selection.
+  its view, document and editor selection.
 - Create assets and Scenes in the Content Browser. Create objects from the
   viewport or Outliner through contextual actions. Support placement previews,
   direct gizmos, configurable shortcuts and numeric dragging. Keep units visible
@@ -1527,7 +1545,9 @@ would establish, without claiming the current engine passes it.
 
 | Exercise | What must be distinguishable |
 | --- | --- |
-| Place two linked lamps, override one, edit the source, undo, save and reopen | Local versus shared changes, persistent identity and active selections |
+| Place two linked lamps, override one, edit the source, undo, save and reopen | Local versus shared changes, persistent identity and the containing Scene's camera and environment choices |
+| Move a chair in Campus, edit a material elsewhere, return to Campus and undo | The chair moves back, the material stays edited and project history shows both actions |
+| Drag a property through several values, save, undo, redo and reopen the project | One transaction, dirty state relative to the save, saved value on reopen and fresh Undo history |
 | Create and assign a material in one action, edit an unrelated Scene, then undo the assignment from another view | One transaction for creation and assignment, preserved unrelated edits and consistent history across windows |
 | Connect a panel to a nested Door, duplicate both placements, then unload and return to the original cell | Correct targets in each copy, no load from lookup and rejection of expired handles |
 | Add a local child, suppress an inherited component, remove the source member and undo | Preserved local edits, unresolved attachments and recovery only for the original identity |
