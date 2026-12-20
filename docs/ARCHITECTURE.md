@@ -1103,7 +1103,7 @@ and automatic selection between split and fused shading remain deferred.
 Legacy additive reflection composition would count the covered environment
 twice and is excluded.
 
-Use the [regression fixtures](../tests/fixtures/rendering/README.md#contribution-and-visibility-checks)
+Use the [regression fixtures](DEVELOPMENT.md#capture-and-compare)
 to check analytic expectations independently of reference agreement. Use the
 [benchmark procedure](DEVELOPMENT.md#rdna1-direct-lighting-qualification)
 to qualify cost on a particular device and workload.

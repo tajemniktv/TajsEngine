@@ -22,8 +22,9 @@ what works for a particular revision and workload.
 | Product priorities and dependencies | [Direction](#direction) · [System map](#system-map) |
 | What a name means | [Vocabulary](#vocabulary) · [Named systems](#named-systems) |
 | What the engine builds on | [Core primitives](#core-primitives) · [Shared contracts](#shared-contracts) |
-| What happens to an edit | [Projects and assets](#projects-and-assets) · [Engine Content](#engine-content) · [Scenes and Worlds](#scenes-and-worlds) · [Authoring](#authoring-and-play) · [Simulate](#simulate) · [Play in Editor](#play-in-editor) |
-| Where to run an experiment | [Everyday controls](#everyday-controls) · [Lab workspace](#lab-workspace) · [Fixtures and experiments](#fixtures-and-experiments) · [Snapshots and captures](#snapshots-and-captures) |
+| What happens to an edit | [Projects and assets](#projects-and-assets) · [Saving and undo](#saving-and-undo) · [Engine Content](#engine-content) · [Scenes and Worlds](#scenes-and-worlds) |
+| What runs while editing | [Authoring](#authoring-and-play) · [Editor World](#editor-world) · [Simulate](#simulate) · [Play in Editor](#play-in-editor) |
+| Where to run an experiment | [Everyday controls](#everyday-controls) · [Lab workspace](#lab-workspace) · [Fixtures and experiments](#fixtures-and-experiments) · [Runs and reproduction](#runs-and-reproduction) · [Snapshots and captures](#snapshots-and-captures) |
 | What powers the editor and in-game interfaces | [TajsUI](#tajsui) |
 | Who owns time, poses, terrain, audio or behavior | [Simulation and other domains](#simulation-and-other-domains) |
 | Who decides what gets drawn | [Rendering](#rendering) · [TajsGeometry](#tajsgeometry) · [TajsMaterials](#tajsmaterials) · [Light transport](#light-transport) |
@@ -88,7 +89,8 @@ Systems can serve several branches, and their dependencies cross the tree.
   - Spatial indexing and queries
 - **World**
   - [Scenes, linked instances and TajsECS](#scenes-and-worlds)
-  - Simulation, environment, cells and session lifetime
+  - [Data Layers, visibility and cells](#world-membership)
+  - Simulation, environment and session lifetime
 - **Rendering**
   - [TajsRenderer, primary visibility and frame planning](#rendering)
   - [TajsGeometry](#tajsgeometry) and [TajsMaterials](#tajsmaterials)
@@ -112,7 +114,7 @@ Systems can serve several branches, and their dependencies cross the tree.
 - **[TajsUI](#tajsui)** — shared widgets, layout, interaction and drawing
 - **[Editor](#authoring-and-play)**
   - Workspace, documents, asset editors and viewport tools
-  - [Simulate](#simulate) and [Play in Editor](#play-in-editor)
+  - [Editor World](#editor-world), [Simulate](#simulate) and [Play in Editor](#play-in-editor)
 - **[Research and qualification](#research-and-comparison)**
   - [Lab workspace](#lab-workspace), captures and comparisons
   - [Fixtures and saved experiments](#fixtures-and-experiments)
@@ -178,11 +180,13 @@ TajsShadows can use shadow maps, ray queries or a combination of the two.
 | **Placement / linked instance** | A placement locates a use of an asset. A linked Scene instance is a placement with a source Scene and local overrides. Two uses of one source remain distinct. |
 | **Material instance** | An asset that inherits a material or another material instance and overrides selected properties. Its inheritance chain is independent of Scene placement. |
 | **World** | Live state for one independent session. Nested Scenes and loaded cells participate in their containing World. A World is internal execution state. |
-| **Play / PIE** | Play in Editor starts an isolated live session inside the editor window from the chosen authored state, including unsaved edits. Stop discards simulation changes. |
-| **Simulate** | Run the Scene under the editor camera to inspect its behavior without taking control of a player. |
+| **Editor World** | The current draft evaluated for editing. Selected systems can advance in preview while ordinary animation playback, physics and gameplay remain stopped. |
+| **Simulate** | Run animation and physics in an isolated session with the editor camera and inspection tools. Gameplay stays off. |
+| **Play / PIE** | Play in Editor runs gameplay, animation and physics in an isolated World inside the editor window, including unsaved edits. Stop discards live changes. |
 | **Player / observer** | The player remains controllable in gameplay. An observer can inspect the same World through an independent camera. A Play session can have an observer without a player. |
 | **Viewport / camera** | A viewport is a view onto a World. Its navigation camera can be independent of an authored Camera component. |
 | **Cell** | A spatial unit of world membership or streaming. An author need not split a Scene along cell boundaries. |
+| **Data Layer** | A named group whose activation controls participation in a World independently of where its members are placed. |
 | **TajsEngineLab / Lab workspace** | TajsEngineLab is an authored project. The Lab workspace brings comparison tools together in any project. |
 | **Fixture** | An asset defining a repeatable test case, its inputs, conditions and expected observations. |
 | **Experiment** | An asset defining what to run, measure and compare on a Fixture or Scene. A benchmark is an Experiment configured to measure performance. |
@@ -280,7 +284,9 @@ and serialization while the component still owns validation of an edit.
 - Preserve small local detail through hierarchy evaluation and large world
   handoffs. A view may choose a relative origin without moving another view's
   World. Pair history with the corresponding prior pose, camera and origin.
-  The storage precision and origin strategy for large worlds remain open.
+  Specify the intended extent and smallest meaningful edit, motion and contact
+  at distance. Test those limits from authoring through camera, ray and physics
+  queries. The numeric targets, storage precision and origin strategy remain open.
 - State the physical quantity and color interpretation at every conversion.
   Directional illuminance uses lux, point and spot intensity use candela,
   surface emission uses luminance in cd/m². Keep scene-linear lighting,
@@ -313,6 +319,12 @@ publication, pipeline creation and upload costs to account for. Bound queues
 and scratch space. Explain waits at genuine conflicts. A slow import must allow
 unrelated documents to remain usable.
 
+Under sustained load, reserve time for input and simulation and let admitted
+background work make progress. When work cannot advance, expose the waiting
+dependency, budget or cancellation. A second viewport must not advance a
+shared simulation twice. A slow GPU can skip intermediate presentations while
+the World continues to advance.
+
 ### Resources and caches
 
 Each persistent product has one owner. Specify its key, inputs and revisions,
@@ -333,6 +345,13 @@ peak. An eviction pending retirement can still occupy those bytes. Account for
 CPU source retention, worker scratch and disk caches separately. Budget denial
 must lead to a defined result, including under simultaneous demand from several
 views.
+
+For example, a Play view and two Lab views may need geometry pages, texture
+levels and a shadow update while a reimport holds old and new data. Count
+shared allocations once across all three views. Preserve required coverage
+and report deferred refinements to the affected readers. If a measured run
+requires detail that cannot be supplied, wait within its declared limits or
+report the unmet condition. A cheaper fallback changes what was measured.
 
 ## Projects and assets
 
@@ -363,11 +382,28 @@ overrides or Scenes. Key a cook by the relevant source contents, interpretation,
 settings and builder version. Storage layout, compression and deduplication
 must preserve the same authoring behavior.
 
-Save, Undo and Redo follow the edited document and affected assets across all
-views. Validate references and revisions together. A failed save must leave
-a recoverable project and a clear dirty state. Closing a tab should release
-the view without forcing loss of the draft. Resolve outstanding changes
-explicitly when closing the owning document or project.
+### Saving and undo
+
+An action can change several documents. Undo and Redo preserve that action
+as a unit across views. When undoing a source edit, leave unrelated work in
+other documents intact. The first save preserves the session and its history.
+
+**Save** publishes the target and required new dependencies. Show what will
+be saved together. For a dependency already on disk, keep its saved revision
+unless the author includes its edits. If the target needs an unsaved change,
+offer a joint save or explain what must be saved first. **Save All** publishes
+the dirty set together.
+
+For example, change a shared lamp material and move a chair in a room. Saving
+just the room preserves the chair's new position. On reopening, the lamp
+uses the last saved material. If the room instead uses a brand new material,
+include it in the save so the reference resolves.
+
+Validate references and revisions together. On failure, leave the project
+recoverable and the unsaved work visibly dirty. External changes that conflict
+with drafts require a decision before replacement. Closing a tab releases
+the view. Resolve outstanding changes explicitly when closing the owning
+document or project.
 
 ### Engine Content
 
@@ -401,19 +437,44 @@ and root count do not determine its role.
   Keep local overrides on the placement. **Edit Source in Context** targets
   the shared source while showing its surroundings. Detaching creates local
   editable content. Detect cycles, missing links and identity collisions.
+  If a source member disappears, preserve its overrides as unresolved.
+  Reapply them only to the same returning identity or an explicit remapping.
+  A matching name alone cannot establish continuity.
 - **TajsECS** supplies live entities and typed components. The entity hierarchy
   owns placement. Evaluate parents before children and validate reparenting
   before changing relationships. A mesh, light and camera can share an entity.
   Use a child for independent placement. Keep geometry pivots with the asset.
+  Declare which components participate in authoring, duplication, reference
+  remapping, overrides and persistence. Saving a Scene must exclude transient
+  runtime components and evaluated poses.
 - A containing World owns evaluation, simulation and active selections.
   Nested Scenes supply content without automatically replacing the active
   camera, environment, clock or simulation. A preview or Play session can own
   an independent World.
-- Support one continuous editable world. Keep cell selection, object visibility,
-  geometric detail and physical residency distinct. Declare which region,
-  layers, lights and off-camera objects a query requires. Moving a camera can
-  change visible detail without changing the source. Missing cells can make a
-  shadow or ray query incomplete. Exact partitioning and regional LOD remain open.
+
+### World membership
+
+Support one continuous editable world. An author should be able to hide a
+building in one viewport, deactivate a construction phase in the Scene, or
+walk far enough away for a region to stream out. These operations have
+different consequences.
+
+| Decision | Scope and effect |
+| --- | --- |
+| Viewport hiding | A local inspection choice. Other views, collision and gameplay keep their own state. |
+| Runtime visibility | A saved rendering choice. An invisible object can still have collision. |
+| Data Layer activation | A saved Scene choice evaluated per World. Inactive members and their descendants leave geometry, lighting, collision and navigation products. Preserve their authored hierarchy and references. |
+| Cell selection | Determines which regions are available to the World. A query that needs a missing region can be incomplete. |
+| Detail and residency | Readers choose among available representations. A camera detail change cannot add or remove a World member. |
+
+A Data Layer has a stable entity identity. Remap membership within each
+linked placement. Show why a member is inactive, including inherited effects.
+Keep the authored camera selection available for inspection. Specify the
+region, layers and off-camera contributors each query requires.
+
+**Open.** Define suspension and resumption of behavior, animation and audio
+when layer activation changes. Resolve partitioning and regional LOD against
+real editing, streaming and query requirements.
 
 ### Simulation and other domains
 
@@ -429,6 +490,19 @@ and root count do not determine its role.
 | Input and behavior | Route input through the active context. Keep simulation actions distinct from editor gestures. Attach behavior through typed components with inspectable properties and explicit references. |
 | Procedural generation | Preserve recipe inputs, relevant seeds and dependencies so a result can be regenerated. |
 | Effects | Evaluate time-dependent effects against the owning World and identify the state needed to restart them. Water, weather and fluid models remain open. |
+
+**Collision.** An explicit collider takes precedence. Otherwise the placement
+decides whether to use the mesh's collision policy. Project import defaults
+initialize that policy. Retain the author's choice on reimport. A replacement
+shape must match its inputs before publication. Show when a simulation still
+uses an earlier shape or needs a restart. Queries requiring the current shape
+must report when it is unavailable.
+
+**Shared surfaces.** Show the edit target before a brush stroke or property
+change. Sculpting a shared terrain locally preserves the other placements.
+Editing the terrain asset updates every linked use. Apply the same distinction
+to material and scatter edits. Keep any local copy and its reassignment in
+the same undoable action.
 
 **Scripting direction.** Readable, diffable text owns the program. A visual
 editor may edit a supported subset of that same program. Preserve unsupported
@@ -463,19 +537,22 @@ validation and cancellation across controls, popups and detached windows.
 When focus changes, release held input so a gesture cannot leak from a menu
 into gameplay or from a viewport into an editor command.
 
-The TajsUI Gallery exercises production widgets and their disabled, mixed,
-error and cross-window states. A reusable control should work there without
-an open project. Keep screen overlays out of scene lighting, exposure
-measurement and path accumulation.
+The TajsUI Gallery exercises production widgets, menus, popups, drag and
+drop, and docking across windows. Include disabled, mixed and error states.
+A reusable control should work there without an open project. Keep screen
+overlays out of scene lighting, exposure measurement and path accumulation.
 
 ## Authoring and Play
 
 - Make project discovery and opening straightforward. Show real progress for
   required startup work. Prepare everything else without blocking entry.
+- Dock, detach and return panels through the same gestures. Show a preview
+  of the destination before dropping. Moving a tab between windows preserves
+  its view, document and active selection.
 - Create assets and Scenes in the Content Browser. Create objects from the
-  viewport or Outliner. Support placement previews, direct gizmos, configurable
-  shortcuts and numeric dragging with explicit units. Let terrain tools reach
-  the relevant surface directly.
+  viewport or Outliner through contextual actions. Support placement previews,
+  direct gizmos, configurable shortcuts and numeric dragging. Keep units visible
+  while editing the number. Let terrain tools reach the relevant surface directly.
 - Keep the Outliner, viewport and Inspector synchronized. Distinguish viewport
   hiding from saved runtime visibility. Looking through a Camera, setting it
   active and aligning it to a free view are separate operations.
@@ -487,20 +564,43 @@ measurement and path accumulation.
   Reusing cached work and reaching a progressive sample limit are distinct
   from pausing the viewport. A disabled overlay leaves no background behind.
 - People and agents use the same validated commands, selection state and undo
-  semantics. Test deterministic results headlessly and use real native input
+  semantics. Let automation discover available controls and observe the result
+  of an action. Test deterministic results headlessly and use real native input
   when focus, capture or window behavior is the subject.
+
+### Editor World
+
+The Editor World shows the current draft. A breeze can move the trees while
+the author places a lamp. A character stays in its authored pose until the
+author previews a clip, starts Simulate or enters Play.
+
+| Mode | What advances | Who controls the view |
+| --- | --- | --- |
+| Edit | Sky, animated materials, foliage and particles can run. Animation clips run only on explicit preview. Physics and gameplay stay stopped. | The author |
+| Simulate | Animation and physics run alongside visual effects. Gameplay stays stopped. | The author, with inspection tools |
+| Play | Gameplay, animation and physics run together with visual effects. | The player when present, or an independent observer |
+
+Let the author start and pause each preview system and freeze all previews
+at once. Let them scrub a selected clip and return to the authored pose.
+An effect that needs physics or gameplay must identify that
+dependency and offer a supported preview or direct the author to the
+appropriate mode. Preview time, poses and particle state leave the draft,
+dirty flag and undo history intact.
+
+Views of the same Editor World share its evaluated time. Each keeps its own
+camera, visibility choices and render history. A frozen comparison retains
+its chosen snapshot while editing continues. Use a separate preview World
+when a tool needs independently advancing state. Pausing preview time still
+allows navigation, redraw and progressive rendering.
 
 ### Simulate
 
-Start from the view being edited. Run physics, animation and other time-based
-systems while keeping the editor camera and inspection tools. For example,
-watch a piece of cloth respond to motion, fly around it and inspect its
-deformation without creating a player. Stop discards simulation changes.
-
-Simulate and Play share World evaluation and simulation rules. They differ
-in the experience the author starts with. Simulate starts with inspection.
-Play starts with the project's gameplay and input context. Detaching a camera
-during Play keeps that gameplay running.
+Start an isolated simulation from the selected draft and its dependencies.
+Keep the editor camera and inspection tools. For example, watch a piece of
+cloth respond to an animated character, fly around it and inspect its
+deformation without creating a player or starting gameplay. Use the same
+animation and physics rules as Play. Stop discards simulation changes and
+restores the editing view.
 
 ### Play in Editor
 
@@ -583,16 +683,27 @@ Experiments and their meshes, materials and textures through
 They must work in an empty project and through headless automation without
 TajsEngineLab or a manual import.
 
-A **Fixture** defines the case to study. It identifies the inputs, initial
-state, relevant seeds and expected observations. Inputs can include a Scene,
-source files for an import check or generated data with a known generator
-version and parameters. An author can inspect the resulting case in a normal
-viewport and reuse it across many Experiments.
+A **Fixture** defines the inputs, initial state, relevant seeds and expected
+observations. Give each case one versioned definition across the editor, Lab,
+tests and command line. Inspect it in a normal viewport and reuse it across
+Experiments. The input determines where evaluation starts.
 
-An **Experiment** references a Fixture or an ordinary Scene. Choose a camera
-or route, timing, settings overrides and outputs. Define a single measurement
-or compare variants. Make the following tasks possible entirely in the editor
-and run the same saved definition headlessly.
+| Input | What the Fixture identifies | What the run must exercise |
+| --- | --- | --- |
+| Authored Scene | Scene identity, dependencies and initial state | Resolve and evaluate that content through the ordinary World path. |
+| Import source | Original bytes, format, conversion settings and expected source properties | Run the importer being tested. Replaying a previously saved Scene cannot verify import. |
+| Generated case | Generator identity, version, parameters and seeds | Produce the specified workload and record what was generated, including any limits reached. |
+
+These inputs can be combined. A generated camera route can traverse an
+imported Scene. Reuse the same route definition wherever it runs. A native
+generator or an independent evaluator can stay in code. Expose its inputs,
+outputs and version through the same authoring tools as other cases.
+
+An **Experiment** references a Fixture or an ordinary Scene. Choose the
+systems to advance, a camera or route where relevant, timing, settings
+overrides and outputs. Define a single measurement or compare variants.
+Author both kinds of check below in the editor and run the same saved
+definition headlessly.
 
 | Task | What the author specifies |
 | --- | --- |
@@ -605,20 +716,42 @@ the material into the project to try a different cutoff. In the Experiment,
 record the original revision and the override. Recheck whether the expected
 mask still applies.
 
-A quick comparison needs no saved asset. Saving an Experiment leaves Project
-Settings unchanged. Each **run** records the setup used, including the
-Experiment and Fixture revisions where applicable, resolved inputs, effective
-settings and actual providers. Captures and measurements are generated
-artifacts. Let authors retain and browse them alongside the Experiment.
-A previous capture can serve as a baseline. Its use as a reference requires
-[evidence for the claim](#qualification).
+### Runs and reproduction
 
-Show changes since the previous run. Distinguish testing current edits from
-reproducing earlier inputs. Report missing revisions, unavailable outputs and
-incompatible comparisons explicitly. None counts as a passing check.
+Use one run description for saved Experiments and quick comparisons. Record
+the Experiment and Fixture revisions where applicable, resolved inputs,
+variants, requested outputs, checks and stopping conditions. For a live
+Scene include the starting World state, clock, steps, camera and seeds.
+An editor run can use drafts. Show the selected inputs before starting.
+Saving an Experiment leaves Project Settings unchanged.
 
-**Open.** Decide how to retain old inputs, including unsaved edits, and how
-long to keep run artifacts.
+| Operation | Guarantee |
+| --- | --- |
+| Run with current inputs | Resolve the chosen drafts or saved content now. Show changes since the previous run. |
+| Preserve a run | Retain its definition and recoverable inputs, including relevant unsaved edits, without saving over authored assets. Identify any external requirement that cannot be preserved. |
+| Reproduce a run | Resolve the recorded versions and conditions. Report missing data or differences in build, device or execution conditions before interpreting the result. |
+
+Record actual providers, input identities, overrides, denials, sample counts
+and completed work alongside the [captures](#snapshots-and-captures) and
+[measurements](#evidence-for-a-decision). These generated artifacts can be
+retained and browsed alongside the Experiment. Running again preserves earlier
+evidence. A saved revision number alone cannot recover discarded content.
+
+**Keep the expected answer independent.** A Fixture can state that a sample
+should be lit. Identify the calculation, measured data or qualified run that
+supports that expectation, the inputs it applies to and the changes that
+invalidate it. An Experiment selects the check and tolerance. A captured
+image can be a baseline without establishing correctness. Report missing
+or incompatible evidence separately from pass and fail.
+
+**Separate exploration from timing.** Two live Lab views can share resources
+and compete for GPU time. To measure either variant in isolation, run each
+over the same route under declared cold or warm conditions. Reset or prime
+the relevant histories, residency and caches consistently. Record any other
+active workload. Measure simultaneous use explicitly when that is the question.
+
+**Open.** Choose storage, retention limits and cleanup rules for preserved
+inputs and run artifacts. Make the effect of deleting evidence visible.
 
 ### Snapshots and captures
 
@@ -677,9 +810,10 @@ frame generation. Optimizations that preserve the reference result can stay.
 Keep the raw output available for [independent checks](#reference-hierarchy).
 Selecting the reference leaves saved interactive settings intact.
 
-**Open.** Decide whether to expose Reference as a profile of Path Transport,
-a shortcut from any lighting setup, or both. Each entry point must produce
-the same reference for the same inputs.
+**Direction.** Expose Reference as a Path Transport profile and let any
+viewport request it temporarily for comparison. Both entry points use the
+same reference settings. Disclose changes to primary visibility, geometry
+or sampling so a difference can be attributed to the right stage.
 
 ### Settings and effective behavior
 
@@ -913,6 +1047,14 @@ entry, exit, extinction and transmittance for supported boundaries.
 | Environment | Control visible background and incident illumination separately. Account for celestial lights, emissive geometry and environment sampling without duplication. |
 | TajsPT | Integrate the requested path contributions for interactive or reference purposes. Preserve valid black samples and report actual work and convergence. |
 
+**Check the final sum.** For a complete breakdown, document where visible
+background, incident environment light, emission, transmission and media
+appear. Reconstruct the scene-linear image from the declared contributions
+before exposure and compare it with the original at matched samples. Apply
+visibility factors once. Verify the check catches a deliberately duplicated
+environment term. If the estimator exposes only part of the breakdown, name
+the missing terms and limit the claim accordingly.
+
 Specialize uncommon expensive paths where warranted. Measure whether enabling
 a capability taxes ordinary opaque work when no surface needs it. Compare
 shared traversal and shading with the cost of separate estimators.
@@ -1055,10 +1197,13 @@ would establish, without claiming the current engine passes it.
 | Exercise | What must be distinguishable |
 | --- | --- |
 | Place two linked lamps, override one, edit the source, undo, save and reopen | Local versus shared changes, persistent identity and active selections |
-| Simulate a Scene with no player, move the editor camera and stop | Camera control, live simulation and unchanged authored state |
+| Preview wind and one clip in two views, freeze time and move a camera | One shared preview clock, independent navigation, no physics step, gameplay event or dirty document |
+| Run the same Scene in Simulate and Play, then stop each | Animation and physics in both, gameplay only in Play, unchanged draft and restored editor controls |
+| Hide a building in one viewport, deactivate its Data Layer, then unload its cell | Local visibility, World participation and missing query coverage |
 | Compare the same fixture in an ordinary viewport and the Lab workspace, then capture several debug outputs | Equivalent inputs, intentional overrides, numerical differences and unavailable outputs |
 | Duplicate an Engine Content mesh into a project, customize its material and reopen | New project IDs, unchanged built-ins, retained dependency references and explicit reassignment |
 | Author a correctness check and a benchmark on one Fixture, edit a project variant and rerun headlessly | Unchanged standard inputs, changed dependencies, reference validity and separate run results |
+| Preserve an unsaved cutout test, change the mask, rerun and reproduce the original | Current versus retained inputs, independent expected coverage and a clear failure if recorded inputs are missing |
 | Import a mirrored animated cutout, change its material and reimport while older work finishes | Source conversion, posed bounds, sampler and tangent interpretation, old versus current revision |
 | Play an unsaved Scene in the editor viewport, steer the player from an observer view, change a live light and stop | Independent controls, visible live edits, unchanged draft and restored editing view |
 | Disable one technique inside a lighting contribution in a minimal Scene and an authored world | Same controls, actual remaining stages, shared work, image change and measured cost |
