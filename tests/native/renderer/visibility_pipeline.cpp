@@ -1549,6 +1549,7 @@ TEST(RendererVisibilityPipelineGpu, PageResidencyPreviewMatchesPublishedBacking)
         auto frame = geometry_fixture_options(Output::PageResidency);
         frame.gpu_geometry = frame.mesh_cluster_culling = budget != 0;
         frame.static_mesh_lod_error_pixels = budget ? .00001F : 0.F;
+        frame.recover_mesh_detail = false; // Exercise the page cut even with a retained source.
         frame.mesh_page_budget_kib = budget;
         view.set_capture_world(world, {&frame, 1});
         for (unsigned repeat = 0; repeat < 2; ++repeat) {

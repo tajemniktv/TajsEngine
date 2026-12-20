@@ -19,6 +19,19 @@
 #include <unordered_set>
 
 namespace tajs::renderer {
+std::size_t exact_mesh_backing(assets::MeshAsset const& mesh) {
+    // Match RenderScene's broadcast layout. Account for independent VB
+    // and IB alignment even when the uploader can pool several sources.
+    constexpr auto rounded = [](std::size_t bytes) {
+        constexpr std::size_t alignment = D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT;
+        return (bytes + alignment - 1) & ~(alignment - 1);
+    };
+    auto const count = mesh.vertices.size();
+    bool const packed = count >= 4096 && uniform_vertex_tail(mesh.vertices);
+    return rounded(packed ? count * vertex_prefix + vertex_tail : count * sizeof(assets::MeshVertex)) +
+           rounded(mesh.indices.size() * sizeof(unsigned));
+}
+
 float geometry_transform_scale(DirectX::FXMMATRIX transform) {
     using namespace DirectX;
     // The Frobenius norm also bounds sheared transforms. Shared sources
@@ -53,8 +66,9 @@ bool MeshLodWindow::covers(scene::Camera const& next, unsigned w, unsigned h, Fr
         return needs_mesh_lods(options) && uses_mesh_clusters(options) == clusters;
     float const distance = translation_m;
     // The sum of Euler deltas bounds the total rotation angle.
-    return gpu_geometry == options.gpu_geometry && (!gpu_geometry || mapped_shadows == shadow_maps) && width == w && height == h &&
-           needs_mesh_lods(options) && options.static_mesh_lod_error_pixels == error_pixels && options.mesh_page_budget_kib == budget_kib &&
+    return recover_mesh_detail == options.recover_mesh_detail && gpu_geometry == options.gpu_geometry &&
+           (!gpu_geometry || mapped_shadows == shadow_maps) && width == w && height == h && needs_mesh_lods(options) &&
+           options.static_mesh_lod_error_pixels == error_pixels && options.mesh_page_budget_kib == budget_kib &&
            uses_mesh_clusters(options) == clusters &&
            (view_independent || std::hypot(camera.position.x - next.position.x, camera.position.y - next.position.y,
                                            camera.position.z - next.position.z) <= distance) &&
@@ -307,18 +321,9 @@ bool exact_sources_fit(scene::RenderWorldSnapshot const& world, FrameOptions con
     }
     if (!pageable)
         return false;
-    // Match RenderScene's broadcast layout. Account for independent VB
-    // and IB alignment even when the uploader can pool several sources.
-    constexpr auto rounded = [](std::size_t bytes) {
-        constexpr std::size_t alignment = D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT;
-        return (bytes + alignment - 1) & ~(alignment - 1);
-    };
     std::size_t remaining = budget, growth = 0;
     for (auto const* mesh : seen) {
-        auto const count = mesh->vertices.size();
-        bool const packed = count >= 4096 && uniform_vertex_tail(mesh->vertices);
-        auto const bytes = rounded(packed ? count * vertex_prefix + vertex_tail : count * sizeof(assets::MeshVertex)) +
-                           rounded(mesh->indices.size() * sizeof(unsigned));
+        auto const bytes = exact_mesh_backing(*mesh);
         if (bytes > remaining)
             return false;
         remaining -= bytes;

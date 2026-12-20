@@ -3,6 +3,7 @@
 
 #include "engine/renderer/geometry/mesh_lod.h"
 #include "engine/renderer/geometry/virtual_geometry.h"
+#include "engine/renderer/geometry/vertex_stream.h"
 #include "engine/renderer/visibility/clip_bounds.h"
 #include "engine/renderer/geometry/render_resources.h"
 #include "engine/renderer/geometry/terrain_lod.h"
@@ -20,6 +21,7 @@
 #include <cmath>
 #include <limits>
 #include <map>
+#include <unordered_set>
 
 namespace tajs::renderer {
 void MeshPageDraw::apply_to(scene::EvaluatedStaticMeshSection& row) const {
@@ -244,7 +246,7 @@ bool MeshPageCache::cooks_ready() const {
 }
 
 void MeshPageCache::publish(Entry& entry, RenderResources& resources, bool clusters, MeshLodSelection& result, std::size_t& alive,
-                            std::size_t& growth, std::vector<PendingMeshPage>& uploads) {
+                            std::size_t& growth_remaining, std::vector<PendingMeshPage>& uploads) {
     auto&       stats = result.status.paging;
     auto&       device = resources.device();
     auto const& hierarchy = entry.hierarchy;
@@ -279,7 +281,7 @@ void MeshPageCache::publish(Entry& entry, RenderResources& resources, bool clust
             entry.resident[i] = hierarchy.pages[i].fallback_level();
         }
     };
-    if (!count) {
+    if (!count || entry.recover) {
         original();
         return;
     }
@@ -302,8 +304,7 @@ void MeshPageCache::publish(Entry& entry, RenderResources& resources, bool clust
         }
         pinned_bytes += bytes;
     }
-    auto       remaining = device.optional_growth_limit() - std::min<std::uint64_t>(growth, device.optional_growth_limit());
-    auto const initial = remaining;
+    std::uint64_t                remaining = growth_remaining;
     std::vector<PendingMeshPage> pending;
     std::size_t                  committed = 0, added = 0;
     auto const                   admit = [&](std::size_t group, std::uint8_t level,
@@ -515,7 +516,7 @@ void MeshPageCache::publish(Entry& entry, RenderResources& resources, bool clust
         if (next[i] != pinned[i])
             stats.reserved_tiles += next[i]->reserved_tiles;
     alive += added;
-    growth += initial - remaining;
+    growth_remaining = remaining;
     if (!reuse || next != *entry.published) {
         if (reuse && entry.gpu_geometry && !spare_ && !pending.empty() && device.optional_resources_enabled()) {
             for (std::size_t i = 0; i < count; ++i) {
@@ -630,6 +631,7 @@ void MeshPageCache::select(scene::RenderWorldSnapshot const& world, scene::Camer
         if (!entry.seen) {
             entry.seen = true;
             entry.instances = 0;
+            entry.recover = false;
             entry.projection_scale = gpu ? std::numeric_limits<float>::epsilon() : 0.F;
             entry.source_order = order.size();
             order.push_back(&entry);
@@ -665,7 +667,7 @@ void MeshPageCache::select(scene::RenderWorldSnapshot const& world, scene::Camer
                                                                                                 : 1.;
                     };
                     scale = projection(proxy.bounds);
-                    if (turn_radians > 0 && in_view(current, view_projection))
+                    if (turn_radians <= 0 || in_view(current, view_projection))
                         entry.demand[i].current = std::max(entry.demand[i].current, projection(current));
                 } else {
                     scale = mesh_projected_error(proxy, camera, width, height, 1.F, turn_radians);
@@ -819,6 +821,75 @@ void MeshPageCache::select(scene::RenderWorldSnapshot const& world, scene::Camer
         entry.selected[request.page] = selected;
         payload += page.bytes(selected);
     }
+    // Replace a whole forest atomically. An exact source is one camera row,
+    // never an extra draw layered on top of a degraded page. Equal page
+    // products can belong to distinct immutable raster meshes, so price each
+    // actual stream once even when many placements share the forest.
+    if (resources && options.gpu_geometry && options.recover_mesh_detail && stats.fallback == MeshPageFallback::DetailBudget) {
+        struct Recovery {
+            std::size_t                                  refund = 0, growth = 0;
+            std::unordered_set<assets::MeshAsset const*> streams;
+        };
+        std::unordered_map<Entry*, Recovery> candidates;
+        std::vector<Entry*>                  priority;
+        for (auto const& request : requests) {
+            auto* entry = request.entry;
+            if (request.current && entry->selected[request.page] != request.desired && candidates.try_emplace(entry).second)
+                priority.push_back(entry);
+        }
+        for (auto const& [entry, index] : placements) {
+            auto found = candidates.find(entry);
+            if (found == candidates.end())
+                continue;
+            auto&       candidate = found->second;
+            auto const& mesh = *world.sections[index].mesh;
+            if (candidate.growth > budget || !candidate.streams.insert(&mesh).second)
+                continue;
+            auto const live = resources->find_mesh(mesh);
+            if (live && live->vertices && live->indices)
+                continue;
+            // Avoid scanning an entire imported vertex stream to establish
+            // packability when even its smallest layout cannot fit.
+            auto const minimum = mesh.vertices.size() * vertex_prefix + mesh.indices.size() * sizeof(unsigned);
+            candidate.growth += minimum > budget - candidate.growth ? minimum : exact_mesh_backing(mesh);
+        }
+        auto&      device = resources->device();
+        auto const memory = device.video_memory_budget();
+        auto const before_recovery = payload;
+        for (auto* entry : priority) {
+            auto& candidate = candidates.at(entry);
+            for (std::size_t i = 0; i < entry->selected.size(); ++i) {
+                auto const& page = entry->hierarchy.pages[i];
+                if (entry->selected[i] != page.fallback_level())
+                    candidate.refund += page.bytes(entry->selected[i]);
+            }
+            auto const required = stats.recovery_growth_bytes + candidate.growth;
+            if (candidate.growth && (candidate.growth > budget - payload + candidate.refund || required > backing_limit || !memory ||
+                                     !memory->budget_bytes || !device.optional_resources_enabled() ||
+                                     !graphics::plan_admission(memory, device.optional_growth_limit(), {required}).growth))
+                continue;
+            entry->recover = true;
+            payload = payload - candidate.refund + candidate.growth;
+            stats.recovery_growth_bytes = required;
+            for (std::size_t i = 0; i < entry->selected.size(); ++i)
+                entry->selected[i] = entry->hierarchy.pages[i].fallback_level();
+        }
+        // A retained source can release enough space for another source's
+        // entire page. Reconsider those requests before compact branches.
+        if (payload < before_recovery) {
+            for (auto const& request : requests) {
+                auto&       entry = *request.entry;
+                auto const& page = entry.hierarchy.pages[request.page];
+                if (entry.recover || entry.selected[request.page] != page.fallback_level())
+                    continue;
+                auto const bytes = page.bytes(request.desired);
+                if (bytes <= budget - payload) {
+                    entry.selected[request.page] = request.desired;
+                    payload += bytes;
+                }
+            }
+        }
+    }
     // Whole detail has first claim. Spend only the residual budget on
     // visible, still-unfunded branches, using the same stable priority order.
     // The carrier remains intact because it owns cross-page ancestors.
@@ -831,8 +902,8 @@ void MeshPageCache::select(scene::RenderWorldSnapshot const& world, scene::Camer
             auto const  i = request.page;
             auto const& page = entry.hierarchy.pages[i];
             auto const  available = budget - payload;
-            if (request.desired || entry.selected[i] != page.fallback_level() || page.ancestor_indices || page.groups.empty() ||
-                available <= page.bytes(page.fallback_level()))
+            if (entry.recover || request.desired || entry.selected[i] != page.fallback_level() || page.ancestor_indices ||
+                page.groups.empty() || available <= page.bytes(page.fallback_level()))
                 continue;
             if (entry.partial_cost.empty())
                 entry.partial_cost.resize(entry.hierarchy.pages.size());
@@ -900,14 +971,21 @@ void MeshPageCache::select(scene::RenderWorldSnapshot const& world, scene::Camer
         if (!before.local || before.local->headroom_bytes() < backing_limit || !resources->device().optional_resources_enabled())
             spare_.reset();
         std::size_t alive = before.subsystem(page_group).allocated_bytes;
-        std::size_t growth = 0;
+        // RenderScene allocates new exact streams after this page batch.
+        // Reserve their share of both device headroom and the growth cap
+        // before any other source can spend the same bytes on refinements.
+        std::size_t growth_remaining = resources->device().optional_growth_limit();
+        if (stats.recovery_growth_bytes) {
+            growth_remaining = before.local ? std::min<std::size_t>(growth_remaining, before.local->headroom_bytes()) : 0;
+            growth_remaining -= std::min(growth_remaining, stats.recovery_growth_bytes);
+        }
         // Preserve atomic admission per source, then enqueue every funded
         // range in one queue submission. No partial publication may survive
         // an allocation, staging or submission failure.
         std::vector<PendingMeshPage> uploads;
         try {
             for (auto* entry : order)
-                publish(*entry, *resources, uses_mesh_clusters(options), result, alive, growth, uploads);
+                publish(*entry, *resources, uses_mesh_clusters(options), result, alive, growth_remaining, uploads);
             if (!uploads.empty())
                 upload_pages(*resources, uploads, result);
             // Publish only after the entire upload batch is queued. A failed
@@ -934,6 +1012,8 @@ void MeshPageCache::select(scene::RenderWorldSnapshot const& world, scene::Camer
         auto const  level = entry.selected[request.page];
         if ((resources && !entry.published) || level == page.fallback_level()) {
             ++stats.over_budget;
+            if (request.current && entry.published)
+                ++stats.unmet_pages;
             // A missing page outside the current view can enter before the
             // turn window expires. Watch its pinned draw only if fundable.
             if (interactive && entry.gpu_geometry && entry.published && !stats.pending_sources && turn_radians > 0 &&
@@ -946,6 +1026,8 @@ void MeshPageCache::select(scene::RenderWorldSnapshot const& world, scene::Camer
         stats.partial_pages += partial;
         stats.loads += entry.resident[request.page] != level || partial != request.was_partial;
         stats.degraded += level != request.desired || partial;
+        if (request.current && (level != request.desired || partial))
+            ++stats.unmet_pages;
         ++stats.resident;
     }
     stats.fully_resident = complete && stats.resident == stats.pages && stats.fallback == MeshPageFallback::None;
@@ -1001,6 +1083,8 @@ void MeshPageCache::select(scene::RenderWorldSnapshot const& world, scene::Camer
         if (entry.gpu_geometry) {
             if (entry.published)
                 ++stats.routing.paged;
+            else if (entry.recover)
+                ++stats.routing.recovered;
             else if (!entry.hierarchy.source)
                 ++stats.routing.pending;
             else if (entry.hierarchy.pages.empty())

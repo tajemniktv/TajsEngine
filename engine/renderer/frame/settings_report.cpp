@@ -383,6 +383,7 @@ Json frame_settings(FrameOptions const& frame, FramePlan const* resolved) {
                   {"gpu_geometry", frame.gpu_geometry},
                   {"mesh_paging_enabled", frame.mesh_page_budget_kib > 0},
                   {"mesh_page_budget_kib", frame.mesh_page_budget_kib},
+                  {"recover_mesh_detail", frame.recover_mesh_detail},
                   {"mip_streaming_enabled", frame.material_mip_upload_kib > 0},
                   {"material_mip_upload_kib", frame.material_mip_upload_kib},
                   {"material_cpu_budget_mib", frame.material_cpu_budget_mib},

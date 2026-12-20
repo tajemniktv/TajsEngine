@@ -327,6 +327,7 @@ std::uint64_t settings_identity(FramePlan const& plan, bool instrumented, bool d
         mix(o.mesh_cluster_culling);
         mix(o.gpu_geometry);
         mix(o.mesh_page_budget_kib);
+        mix(o.recover_mesh_detail);
         mix(o.geometry_detail_commands);
         mix(o.material_mip_upload_kib);
         mix(o.reference_samples);
@@ -910,7 +911,8 @@ MeshLodWindow selection_window(Camera const& camera, unsigned width, unsigned he
             detail.gpu_geometry,
             shadow_maps,
             pose_independent(selection.status),
-            detail.path_mesh_error_m};
+            detail.path_mesh_error_m,
+            detail.recover_mesh_detail};
 }
 } // namespace
 

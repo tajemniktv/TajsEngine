@@ -1220,6 +1220,17 @@ source share a single immutable vertex and index allocation. Each draw
 holds the allocation through its last use. Refinements have independent
 allocations so eviction never requires copying the pinned ranges.
 
+For GPU detail, a visible refinement that exceeds the payload budget
+triggers a whole-source recovery check. Reuse existing drawable vertex and
+index buffers first. A ray-only source may lack these buffers. New streams
+must fit the available budget after returning the source's planned pages,
+with independent buffer alignment, a known memory budget and device growth
+headroom. Each distinct source stream counts once. Other placements may
+use the returned capacity. When recovery cannot fit, keep complete proxy
+coverage and report unmet current-view requests separately from speculative
+misses. Captures distinguish recovered placements and estimated stream growth
+from page residency. A recovery changes draw layout and can require reassembly.
+
 Views sharing RenderResources on the render thread resolve immutable pages
 through a weak directory per canonical immutable source. Independently
 loaded copies may share a page producer after exact comparison of vertex

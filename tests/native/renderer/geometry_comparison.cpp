@@ -1256,6 +1256,7 @@ TEST(RendererGeometryComparisonGpu, QueuedReliefPageTransitions) {
     auto frame = geometry_fixture_options(Output::SurfaceId);
     frame.gpu_geometry = frame.mesh_cluster_culling = frame.gpu_frustum_culling = true;
     frame.static_mesh_lod_error_pixels = .5F;
+    frame.recover_mesh_detail = false; // Exercise the page cut even with a retained source.
     frame.mesh_page_budget_kib = 256;
     viewer.set_interactive_world(world, frame);
     viewer.draw(world.camera, frame);
@@ -1299,6 +1300,7 @@ TEST(RendererGeometryComparisonGpu, RetiredPageReusableDuringUnrelatedSubmission
     auto frame = geometry_fixture_options(Output::SurfaceId);
     frame.gpu_geometry = frame.mesh_cluster_culling = frame.gpu_frustum_culling = true;
     frame.static_mesh_lod_error_pixels = .5F;
+    frame.recover_mesh_detail = false; // Exercise the page cut even with a retained source.
     frame.mesh_page_budget_kib = 256;
     viewer.set_interactive_world(world, frame);
     viewer.draw(world.camera, frame);
@@ -2018,6 +2020,155 @@ TEST(RendererGeometryComparisonGpu, InteractiveReliefBudgetRecovery) {
     EXPECT_EQ(viewer.capture_source_hits(), exact);
 }
 
+TEST(RendererGeometryComparisonGpu, CameraPagePressureRecoversExactSourceWhenItFits) {
+    using namespace renderer;
+    constexpr unsigned pressure_kib = 256, recovery_kib = 1408, funded_kib = 4096;
+    constexpr unsigned alignment = D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT;
+    // The native relief has 129² vertices with a uniform secondary UV and
+    // color tail. Its packed VB and full 32-bit IB round independently.
+    constexpr auto align = [](unsigned bytes) { return (bytes + alignment - 1) & ~(alignment - 1); };
+    constexpr auto source_bytes = align(129U * 129U * 48U + 24U) + align(128U * 128U * 6U * sizeof(unsigned));
+    static_assert(source_bytes > pressure_kib * 1024U && source_bytes <= recovery_kib * 1024U);
+
+    graphics::Device device(test::validation());
+    auto             shared = std::make_shared<RenderResources>(device);
+    auto             isolated = std::make_shared<RenderResources>(device);
+    Renderer         source(device, test::shader_assets(), shared);
+    Renderer         warm(device, test::shader_assets(), shared);
+    Renderer         cold(device, test::shader_assets(), isolated);
+    for (auto* view : {&source, &warm, &cold}) {
+        view->resize(512, 256);
+    }
+    auto world = scene::geometry_fixture("geo-relief");
+    world.camera.projection_kind = scene::CameraProjection::Orthographic;
+    world.camera.orthographic_width_m = 16.F;
+    world.camera.orthographic_height_m = 8.F;
+    auto const& mesh = *world.sections.front().mesh;
+    auto        frame = geometry_fixture_options(Output::PageResidency);
+    auto const  source_upload = source.set_capture_world(world, {&frame, 1});
+    ASSERT_EQ(source_upload.mesh_uploads, 1U);
+    source.draw(world.camera, frame);
+    GeometryTruth const exact{source.capture_visibility().depth, source.capture_source_hits()};
+    ASSERT_EQ(exact.hits.size(), 512U * 256U);
+    ASSERT_TRUE(std::ranges::all_of(exact.hits, [](auto const& hit) { return hit.entity == 1U && hit.triangle != ~0U; }));
+    {
+        auto const raster = shared->find_mesh(mesh);
+        ASSERT_TRUE(raster && raster->vertices && raster->indices);
+    }
+    ASSERT_FALSE(isolated->find_mesh(mesh));
+
+    frame.gpu_geometry = frame.mesh_cluster_culling = frame.gpu_frustum_culling = true;
+    frame.static_mesh_lod_error_pixels = .00001F;
+    frame.mesh_page_budget_kib = pressure_kib;
+    auto const expect_exact = [&](Renderer& view, unsigned growth, unsigned uploads) {
+        auto const& plan = view.frame_plan();
+        ASSERT_TRUE(plan.available() && plan.effective.visibility_buffer());
+        auto const& paging = view.mesh_lods().paging;
+        EXPECT_EQ(paging.routing.recovered, 1U);
+        EXPECT_EQ(paging.recovery_growth_bytes, growth);
+        EXPECT_EQ(paging.unmet_pages, 0U);
+        auto const completed = view.latest_completed_frame();
+        ASSERT_TRUE(completed && completed->frame_id == view.last_recorded_frame_id());
+        EXPECT_EQ(completed->workload.uploads.mesh_uploads, uploads);
+        EXPECT_TRUE(view.capture_visibility().depth == exact.depth);
+        EXPECT_TRUE(view.capture_source_hits() == exact.hits);
+    };
+
+    {
+        SCOPED_TRACE("shared placements and independently loaded identical streams");
+        RenderResources resources(device);
+        MeshLodCache    cache(&resources);
+        auto            repeated = world;
+        auto            second = world.sections.front();
+        second.id = 2;
+        repeated.sections.push_back(second);
+        auto options = frame;
+        options.mesh_page_budget_kib = recovery_kib;
+        auto const repeated_cut = cache.select(repeated, world.camera, 512, 256, options);
+        EXPECT_EQ(repeated_cut.status.paging.routing.recovered, 2U);
+        EXPECT_EQ(repeated_cut.status.paging.recovery_growth_bytes, source_bytes);
+        // Equal content can share a page producer, but two distinct raster
+        // streams would exceed the available budget.
+        repeated.sections.back().mesh = std::make_shared<assets::MeshAsset>(mesh);
+        auto const distinct = cache.select(repeated, world.camera, 512, 256, options);
+        EXPECT_EQ(distinct.status.paging.routing.recovered, 0U);
+        EXPECT_EQ(distinct.status.paging.recovery_growth_bytes, 0U);
+        EXPECT_GT(distinct.status.paging.unmet_pages, 0U);
+        ASSERT_TRUE(distinct.choices.front().pages);
+        EXPECT_EQ(distinct.choices.front().pages, distinct.choices.back().pages);
+    }
+    {
+        SCOPED_TRACE("cold pressure");
+        // Synchronous cooking prevents a temporary authored draw from
+        // filling the isolated mesh cache before the pressure decision.
+        cold.set_capture_world(world, {&frame, 1});
+        cold.draw(world.camera, frame);
+        ASSERT_TRUE(cold.frame_plan().effective.gpu_geometry);
+        auto const& paging = cold.mesh_lods().paging;
+        EXPECT_EQ(paging.routing.recovered, 0U);
+        EXPECT_EQ(paging.recovery_growth_bytes, 0U);
+        EXPECT_GT(paging.unmet_pages, 0U);
+        EXPECT_FALSE(isolated->find_mesh(mesh));
+        auto const hits = cold.capture_source_hits();
+        ASSERT_EQ(hits.size(), exact.hits.size());
+        EXPECT_TRUE(std::ranges::all_of(hits, [](auto const& hit) { return hit.entity == 1U; }));
+        EXPECT_TRUE(std::ranges::any_of(hits, [](auto const& hit) { return hit.triangle == ~0U; }));
+        EXPECT_TRUE(cold.capture_visibility().depth != exact.depth);
+    }
+    {
+        SCOPED_TRACE("retained raster source");
+        EXPECT_EQ(warm.set_capture_world(world, {&frame, 1}).mesh_uploads, 0U);
+        warm.draw(world.camera, frame);
+        ASSERT_NO_FATAL_FAILURE(expect_exact(warm, 0U, 0U));
+        EXPECT_TRUE(source.capture_source_hits() == exact.hits);
+        // A policy change alone must invalidate the selection window.
+        auto pages_only = frame;
+        pages_only.recover_mesh_detail = false;
+        warm.draw(world.camera, pages_only);
+        EXPECT_GT(warm.mesh_lods().paging.unmet_pages, 0U);
+        EXPECT_NE(warm.capture_visibility().depth, exact.depth);
+        warm.draw(world.camera, frame);
+        ASSERT_NO_FATAL_FAILURE(expect_exact(warm, 0U, 0U));
+    }
+    {
+        SCOPED_TRACE("budget fits but device growth is denied");
+        auto const limit = device.optional_growth_limit();
+        device.set_optional_growth_limit(0);
+        auto denied = frame;
+        denied.mesh_page_budget_kib = recovery_kib - 1;
+        cold.draw(world.camera, denied);
+        device.set_optional_growth_limit(limit);
+        auto const& paging = cold.mesh_lods().paging;
+        EXPECT_EQ(paging.routing.recovered, 0U);
+        EXPECT_EQ(paging.recovery_growth_bytes, 0U);
+        EXPECT_GT(paging.unmet_pages, 0U);
+        EXPECT_FALSE(isolated->find_mesh(mesh));
+        EXPECT_TRUE(cold.capture_visibility().depth != exact.depth);
+    }
+    {
+        SCOPED_TRACE("new exact source fits the budget");
+        frame.mesh_page_budget_kib = recovery_kib;
+        cold.draw(world.camera, frame);
+        ASSERT_NO_FATAL_FAILURE(expect_exact(cold, source_bytes, 1U));
+    }
+    {
+        SCOPED_TRACE("funded GPU paging resumes");
+        frame.mesh_page_budget_kib = funded_kib;
+        cold.draw(world.camera, frame);
+        ASSERT_TRUE(cold.frame_plan().effective.gpu_geometry);
+        auto const& paging = cold.mesh_lods().paging;
+        EXPECT_EQ(paging.routing.recovered, 0U);
+        EXPECT_EQ(paging.recovery_growth_bytes, 0U);
+        EXPECT_EQ(paging.unmet_pages, 0U);
+        EXPECT_EQ(paging.resident, 8U);
+        EXPECT_TRUE(cold.capture_visibility().depth == exact.depth);
+        EXPECT_TRUE(cold.capture_source_hits() == exact.hits);
+        EXPECT_TRUE(std::ranges::any_of(cold.capture_geometry_trace().rows, [](auto const& row) {
+            return row.residency == scene::PageResidency::Detail && row.winning_pixels > 0U;
+        }));
+    }
+}
+
 TEST(RendererGeometryComparisonGpu, StreamedHierarchyViewport) {
     graphics::Device   device(test::validation());
     renderer::Renderer gpu(device, test::shader_assets()), reference(device, test::shader_assets());
@@ -2599,6 +2750,7 @@ TEST(RendererGeometryComparisonGpu, ReliefReaderOrder) {
                 frame.capture_occlusion_counts = true;
                 frame.gpu_geometry = frame.mesh_cluster_culling = frame.gpu_frustum_culling = true;
                 frame.static_mesh_lod_error_pixels = .001F;
+                frame.recover_mesh_detail = false; // Exercise the page cut even with a retained source.
                 frame.mesh_page_budget_kib = i ? 32768U : 1U;
                 if (readers) {
                     frame.output = Output::Lighting;
@@ -2687,6 +2839,7 @@ TEST(RendererGeometryComparisonGpu, ReliefCaptureReadersFollowPlannedPasses) {
     auto             geometry = geometry_fixture_options(Output::VisibilityRow);
     geometry.gpu_geometry = geometry.mesh_cluster_culling = geometry.gpu_frustum_culling = true;
     geometry.static_mesh_lod_error_pixels = .001F;
+    geometry.recover_mesh_detail = false; // Exercise the page cut even with a retained source.
     geometry.mesh_page_budget_kib = 1;
     // Both requests name the same map method. Only the lighting output
     // requires a shadow projection, including after a selection cache hit.
@@ -2729,6 +2882,7 @@ TEST(RendererGeometryComparisonGpu, ReliefMapDemandChangesWithCameraPages) {
     ray.diffuse_indirect = scene::DiffuseIndirect::Probes;
     ray.gpu_geometry = ray.mesh_cluster_culling = ray.gpu_frustum_culling = true;
     ray.static_mesh_lod_error_pixels = .001F;
+    ray.recover_mesh_detail = false; // Exercise the page cut even with a retained source.
     ray.mesh_page_budget_kib = 1;
     auto both = ray;
     both.mesh_page_budget_kib = 32768;
@@ -2791,6 +2945,7 @@ TEST(RendererGeometryComparisonGpu, ReliefCameraChangesPreserveFixedReaders) {
     frame.capture_guides = frame.capture_occlusion_counts = true;
     frame.gpu_geometry = frame.mesh_cluster_culling = frame.gpu_frustum_culling = true;
     frame.static_mesh_lod_error_pixels = .001F;
+    frame.recover_mesh_detail = false; // Exercise the page cut even with a retained source.
     frame.mesh_page_budget_kib = 32768;
     view.set_capture_world(world, {&frame, 1});
     struct Step {
@@ -3168,6 +3323,7 @@ TEST(RendererGeometryComparisonGpu, MaterialSignalsFollowGeometryCuts) {
             frame.primary_visibility = cut.ray ? scene::PrimaryVisibility::SoftwareRay : scene::PrimaryVisibility::Raster;
             frame.mesh_cluster_culling = frame.gpu_geometry = !cut.ray;
             frame.gpu_frustum_culling = true;
+            frame.recover_mesh_detail = false; // Exercise the page cut even with a retained source.
             frame.mesh_page_budget_kib = cut.budget;
             frame.static_mesh_lod_error_pixels = cut.error;
             if (cut.ray || cut.budget == 1)
@@ -3334,6 +3490,7 @@ TEST(RendererGeometryComparisonGpu, ReplacedRoughnessSurvivesCameraPageTransitio
     FrameOptions coarse{.technique = Technique::Off, .ambient_occlusion = false};
     coarse.gpu_geometry = coarse.mesh_cluster_culling = coarse.gpu_frustum_culling = true;
     coarse.static_mesh_lod_error_pixels = .001F;
+    coarse.recover_mesh_detail = false; // Exercise the page cut even with a retained source.
     coarse.mesh_page_budget_kib = 1;
     coarse.material_mip_upload_kib = 512;
     coarse.capture_guides = true;
@@ -3426,6 +3583,7 @@ TEST(RendererGeometryComparisonGpu, ReferenceReplacesCoarsePagesWithAuthoredTria
     frame.gpu_geometry = frame.mesh_cluster_culling = frame.gpu_frustum_culling = true;
     frame.technique = Technique::Off;
     frame.static_mesh_lod_error_pixels = .001F;
+    frame.recover_mesh_detail = false; // Exercise the page cut even with a retained source.
     frame.mesh_page_budget_kib = 1;
     viewport.set_interactive_world(world, frame);
     viewport.draw(world.camera, frame);

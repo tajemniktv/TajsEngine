@@ -58,12 +58,18 @@ class RendererBenchmarkTests(unittest.TestCase):
         rows = []
         for i, x in enumerate((-6, -6, -3, -3, 0, 0, 6, 6, 3, 3, 0, 0)):
             counters = dict(authored_sections=1, detail_page_staging_bytes=0, detail_page_patch=0,
+                            detail_recovered_sections=0, detail_unmet_pages=0, detail_recovery_growth_bytes=0,
                             detail_spare_bytes=0, detail_recycled_buffers=0, detail_pages_resident=2,
                             detail_fully_resident=1, detail_pending_sources=0, detail_page_loads=0, mesh_page_uploads=0)
             pages = [dict(entity=1, page=p, lod=0, backing=2, geometry=101 + p, winning_pixels=2) for p in (1, 2)]
             rows.append(dict(phase="changing", pose=i, camera=[x], counters=counters, detail_upload_ranges=[],
                              cpu_ms={"detail_assemble": 0}, relief_page_rows=pages))
         validate_relief_route(rows, RESIDENT_RELIEF, "gpu")
+        for field in ("detail_recovered_sections", "detail_recovery_growth_bytes", "detail_unmet_pages"):
+            rows[3]["counters"][field] = 1
+            with self.assertRaisesRegex(ValueError, "exact recovery|missed current demand"):
+                validate_relief_route(rows, RESIDENT_RELIEF, "gpu")
+            rows[3]["counters"][field] = 0
         with self.assertRaisesRegex(ValueError, "unexpected transition or stationary upload"):
             validate_relief_route(rows, "geo-relief-route", "gpu")
         rows[0]["counters"]["detail_page_staging_bytes"] = 32768

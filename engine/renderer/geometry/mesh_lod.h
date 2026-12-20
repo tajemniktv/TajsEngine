@@ -80,6 +80,8 @@ struct MeshLodSelection {
 inline constexpr std::size_t mesh_page_row_limit = 4096;
 inline constexpr std::size_t mesh_page_backing_limit = 128U * 1024U * 1024U;
 
+// Independent VB and IB alignment, including the immutable broadcast layout.
+std::size_t exact_mesh_backing(assets::MeshAsset const& mesh);
 float geometry_transform_scale(DirectX::FXMMATRIX transform);
 float geometry_focal_pixels(scene::Camera const& camera, unsigned width, unsigned height);
 bool needs_mesh_lods(FrameOptions const& options);
@@ -100,6 +102,7 @@ struct MeshLodWindow {
     bool                   mapped_shadows = false;
     bool                   view_independent = false;
     float                  path_mesh_error_m = 0;
+    bool                   recover_mesh_detail = true;
 
     bool covers(scene::Camera const& next, unsigned w, unsigned h, FrameOptions const& options, bool shadow_maps = false) const;
 };

@@ -222,6 +222,8 @@ struct FrameOptions {
     bool                    mesh_cluster_culling = false;
     bool                    gpu_geometry = false;
     unsigned                mesh_page_budget_kib = 0;
+    // Disable only for controlled measurements of page fallback itself.
+    bool recover_mesh_detail = true;
     // Optional camera cut limit in resident leaf commands, shared across
     // placements. Reserves all ancestors. Does not reduce page allocation.
     unsigned                 geometry_detail_commands = ~0U;

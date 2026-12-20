@@ -618,6 +618,9 @@ void run(bool present) {
             }
             row["counters"]["detail_peak_bytes"] = pages.peak_bytes;
             row["counters"]["detail_over_budget"] = pages.over_budget;
+            row["counters"]["detail_unmet_pages"] = pages.unmet_pages;
+            row["counters"]["detail_recovered_sections"] = pages.routing.recovered;
+            row["counters"]["detail_recovery_growth_bytes"] = pages.recovery_growth_bytes;
             if (relief_route) {
                 row["counters"]["detail_fully_resident"] = unsigned(pages.fully_resident);
                 row["counters"]["detail_pending_sources"] = pages.pending_sources;

@@ -138,16 +138,17 @@ void write_residency(std::ostream& out, FrameReport const& report) {
     auto const& pages = report.pages;
     out << std::format(
         "         \"mesh_residency\": {{\"error_px\": {}, \"levels\": [{}, {}, {}], "
-        "\"requested\": {}, \"resident\": {}, \"retained\": {}, \"degraded\": {}, \"partial_pages\": {}, \"over_budget\": {}, "
+        "\"requested\": {}, \"resident\": {}, \"retained\": {}, \"degraded\": {}, \"partial_pages\": {}, \"over_budget\": {}, \"unmet_pages\": {}, \"recovery_growth_bytes\": {}, \"recovered_sections\": {}, "
         "\"requested_bytes\": {}, \"resident_bytes\": {}, \"fallback_bytes\": {}, \"committed_bytes\": {}, \"reserved_tiles\": {}, "
         "\"pinned_bytes\": {}, \"ancestor_bytes\": {}, \"allocation_slack_bytes\": {}, \"spare_bytes\": {}, "
         "\"staging_bytes\": {}, \"device_peak_bytes\": {}, \"page_rows\": {}, \"uploads\": {}, "
         "\"device_denied\": {}, \"row_denied\": {}, \"backing_denied\": {}, \"fallback\": {}, \"ranges\": [",
         pages.target_error_pixels, pages.level_counts[0], pages.level_counts[1], pages.level_counts[2], pages.requested, pages.resident,
-        pages.retained, pages.degraded, pages.partial_pages, pages.over_budget, pages.requested_bytes, pages.resident_bytes,
-        pages.fallback_bytes, pages.committed_bytes, pages.reserved_tiles, pages.pinned_bytes, pages.ancestor_bytes,
-        pages.allocation_slack_bytes, pages.spare_bytes, pages.staging_bytes, pages.peak_bytes, pages.page_rows, pages.uploads,
-        pages.device_denied, pages.row_denied, pages.backing_denied, json_string(mesh_page_fallback_name(pages.fallback)));
+        pages.retained, pages.degraded, pages.partial_pages, pages.over_budget, pages.unmet_pages, pages.recovery_growth_bytes,
+        pages.routing.recovered, pages.requested_bytes, pages.resident_bytes, pages.fallback_bytes, pages.committed_bytes,
+        pages.reserved_tiles, pages.pinned_bytes, pages.ancestor_bytes, pages.allocation_slack_bytes, pages.spare_bytes,
+        pages.staging_bytes, pages.peak_bytes, pages.page_rows, pages.uploads, pages.device_denied, pages.row_denied, pages.backing_denied,
+        json_string(mesh_page_fallback_name(pages.fallback)));
     bool first = true;
     for (auto const& range : report.page_uploads) {
         out << std::format("{}{{\"source\": {}, \"group\": {}, \"level\": {}, \"staging_offset\": {}, \"bytes\": {}}}", first ? "" : ", ",
@@ -451,9 +452,9 @@ void write_frame(std::ostream& out, const FrameReport& report) {
                            lod.resident_instances, lod.replacement_bytes, lod.coverage_index_bytes);
         auto const& r = pages.routing;
         out << std::format(
-            R"("geometry_sections": {{"paged": {}, "dense": {}, "small": {}, "fragmented": {}, "pending": {}, "admission": {}, "no_reduction": {}, "terrain": {}, "material": {}, "topology": {}, "dynamic": {}, "preselected": {}}}, )",
-            r.paged, r.dense, r.small_meshes, r.fragmented, r.pending, r.admission, r.no_reduction, r.terrain, r.material, r.topology,
-            r.dynamic, r.preselected);
+            R"("geometry_sections": {{"paged": {}, "dense": {}, "small": {}, "fragmented": {}, "pending": {}, "admission": {}, "recovered": {}, "no_reduction": {}, "terrain": {}, "material": {}, "topology": {}, "dynamic": {}, "preselected": {}}}, )",
+            r.paged, r.dense, r.small_meshes, r.fragmented, r.pending, r.admission, r.recovered, r.no_reduction, r.terrain, r.material,
+            r.topology, r.dynamic, r.preselected);
         auto const& prep = pages.preparation;
         out << std::format(R"("page_patch": {}, )", prep.page_patch);
         out << std::format(R"("geometry_cpu_ms": {{"select": {}, "assemble": {}, "publish": {}}}, )", prep.select_ms, prep.assemble_ms,
@@ -469,12 +470,13 @@ void write_frame(std::ostream& out, const FrameReport& report) {
             lod.cluster_instances, std::isfinite(lod.maximum_error_pixels) ? std::format("{}", lod.maximum_error_pixels) : "null",
             lod.maximum_error_m);
         out << std::format(
-            "\"detail_pages\": {{\"watched_pages\": {}, \"feedback_refresh\": {}, \"fully_resident\": {}, \"pending_sources\": {}, \"pages\": {}, \"requested\": {}, \"admitted\": {}, \"resident\": {}, \"degraded\": {}, \"partial_pages\": {}, \"over_budget\": {}, "
+            "\"detail_pages\": {{\"watched_pages\": {}, \"feedback_refresh\": {}, \"fully_resident\": {}, \"pending_sources\": {}, \"pages\": {}, \"requested\": {}, \"admitted\": {}, \"resident\": {}, \"degraded\": {}, \"partial_pages\": {}, \"over_budget\": {}, \"unmet_pages\": {}, \"recovery_growth_bytes\": {}, \"recovered_sections\": {}, "
             "\"resident_bytes\": {}, \"fallback_index_bytes\": {}, \"loads\": {}, \"uploads\": {}, \"retained\": {}, \"requested_bytes\": {}, \"pinned_bytes\": {}, \"committed_bytes\": {}, \"backing_limit_bytes\": {}, \"backing_denied\": {}, \"row_denied\": {}, \"device_denied\": {}}}, ",
             pages.watched_pages, pages.feedback_refresh, pages.fully_resident, pages.pending_sources, pages.pages, pages.requested,
-            pages.admitted, pages.resident, pages.degraded, pages.partial_pages, pages.over_budget, pages.resident_bytes,
-            pages.fallback_bytes, pages.loads, pages.uploads, pages.retained, pages.requested_bytes, pages.pinned_bytes,
-            pages.committed_bytes, mesh_page_backing_limit, pages.backing_denied, pages.row_denied, pages.device_denied);
+            pages.admitted, pages.resident, pages.degraded, pages.partial_pages, pages.over_budget, pages.unmet_pages,
+            pages.recovery_growth_bytes, pages.routing.recovered, pages.resident_bytes, pages.fallback_bytes, pages.loads, pages.uploads,
+            pages.retained, pages.requested_bytes, pages.pinned_bytes, pages.committed_bytes, mesh_page_backing_limit, pages.backing_denied,
+            pages.row_denied, pages.device_denied);
         out << std::format("\"displacement\": {{\"requested_sections\": {}, \"displaced_sections\": {}, \"source_triangles\": {}, "
                            "\"displaced_triangles\": {}, \"derived_bytes\": {}}}",
                            displacement.requested_sections, displacement.displaced_sections, displacement.source_triangles,

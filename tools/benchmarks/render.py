@@ -128,6 +128,11 @@ def validate_relief_route(rows, name, geometry_policy):
             raise ValueError(f"{name}: invalid detail buffer retention or reuse")
         if gpu_pages and any(not r["counters"]["detail_pages_resident"] for r in cycle):
             raise ValueError(f"{name}: missing resident detail during motion")
+        if gpu_pages and any(r["counters"]["detail_recovered_sections"] or
+                             r["counters"]["detail_recovery_growth_bytes"] for r in cycle):
+            raise ValueError(f"{name}: exact recovery invalidates a page-only comparison")
+        if settled and gpu_pages and any(r["counters"]["detail_unmet_pages"] for r in cycle):
+            raise ValueError(f"{name}: resident detail missed current demand")
         if settled and gpu_pages and any(
                 not r["counters"]["detail_fully_resident"] or r["counters"]["detail_pages_resident"] < 2
                 or r["counters"]["detail_pending_sources"] or r["counters"]["detail_page_loads"]

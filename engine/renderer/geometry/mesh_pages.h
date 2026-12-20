@@ -74,9 +74,9 @@ struct MeshPreparation {
 };
 // Count authored placements once, before pages and shadow rows expand.
 struct GeometryRouting {
-    std::size_t paged = 0, dense = 0, small_meshes = 0, fragmented = 0, pending = 0, admission = 0, no_reduction = 0;
+    std::size_t paged = 0, dense = 0, small_meshes = 0, fragmented = 0, pending = 0, admission = 0, recovered = 0, no_reduction = 0;
     std::size_t terrain = 0, material = 0, topology = 0, dynamic = 0, preselected = 0;
-    [[nodiscard]] std::size_t exact() const { return small_meshes + fragmented + pending + admission + no_reduction; }
+    [[nodiscard]] std::size_t exact() const { return small_meshes + fragmented + pending + admission + recovered + no_reduction; }
     [[nodiscard]] std::size_t specialized() const { return terrain + material + topology + dynamic + preselected; }
     [[nodiscard]] std::size_t total() const { return paged + dense + exact() + specialized(); }
 };
@@ -94,9 +94,13 @@ struct MeshPageStatus {
     std::size_t      admitted = 0; // Detail funded by the payload budget before device publication.
     std::size_t      resident = 0;
     std::size_t      over_budget = 0;
-    std::size_t      resident_bytes = 0;
-    std::size_t      partial_pages = 0;
-    std::size_t      fallback_bytes = 0; // Requested fallback indices only.
+    // Current-view requests using an under-detailed proxy. Speculative
+    // misses and placements recovered from the original mesh are excluded.
+    std::size_t unmet_pages = 0;
+    std::size_t recovery_growth_bytes = 0;
+    std::size_t resident_bytes = 0;
+    std::size_t partial_pages = 0;
+    std::size_t fallback_bytes = 0; // Requested fallback indices only.
     // Bytes of the active publication. Ancestors are a subset, counted in
     // both allocations when the first detail page and pinned page coexist.
     std::size_t                pinned_bytes = 0;
@@ -159,6 +163,7 @@ private:
         std::shared_ptr<assets::ClusteredMesh const> clustered;
         unsigned                                     level = 0;
         bool                                         seen = false;
+        bool                                         recover = false;
         std::size_t                                  source_order = 0;
         std::size_t                                  instances = 0;
         bool                                         clusters = false;
