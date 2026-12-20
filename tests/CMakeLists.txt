@@ -208,6 +208,8 @@ target_link_libraries(TajsEngine PRIVATE tajs_native_tests GTest::gtest)
 include(GoogleTest)
 gtest_discover_tests(TajsEngine
     DISCOVERY_MODE PRE_TEST
+    # This opt-in workload takes a separate request and artifact directory.
+    TEST_FILTER "-AssetsTextureProducts.DISABLED_MetallicRoughnessBenchmark"
     DISCOVERY_EXTRA_ARGS --test --test-in-process
     EXTRA_ARGS --test --test-in-process --gtest_repeat=1 --gtest_output=
     TEST_LIST tajs_discovered_tests

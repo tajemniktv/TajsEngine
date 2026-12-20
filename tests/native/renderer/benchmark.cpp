@@ -439,7 +439,7 @@ void run(bool present) {
                 {"hardware", hardware(device)},
                 {"frames", json::array()},
                 {"settings", json::array()}};
-    if (resident_relief) {
+    if (resident_relief || request.name == "geo-relief-route" || request.name == "geo-relief-route-z") {
         auto const& camera = fixture->world.camera;
         report["relief_projection"] = {{"near_m", camera.near_distance_m},
                                        {"far_m", camera.far_distance_m},

@@ -11,10 +11,22 @@ from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools" / "benchmarks"))
 from render import measure, CONTROLS, HARDWARE_KEYS, PRIMITIVES, RESIDENT_RELIEF, check_equivalence, compare_case, identity, native_source_build
-from render import relief_page_route, validate, validate_primary, validate_relief_route
+from render import compare_relief_pair, relief_page_route, validate, validate_primary, validate_relief_route
 
 
 class RendererBenchmarkTests(unittest.TestCase):
+    def test_pressure_depth_miss_is_recorded_and_resident_miss_rejected(self):
+        case = {"identity": {"request": {"fixture": "geo-relief-route-z"}},
+                "relief_projection": {"near_m": 1, "far_m": 2, "depth_limit_m": .003},
+                "images": {"final": {"file": "final.pfm"}}, "size": (1, 1)}
+        with patch("render.read_pfm", side_effect=[[.5]*3, [0.]*3]*2):
+            point = compare_relief_pair(case, case, Path("."))["final"]
+            self.assertAlmostEqual(point["axial_max_abs_error_m"], 1/3)
+            self.assertFalse(point["meets_resident_depth_target"])
+            case["identity"]["request"]["fixture"] = RESIDENT_RELIEF + "-z"
+            with self.assertRaisesRegex(ValueError, "paired relief depth error"):
+                compare_relief_pair(case, case, Path("."))
+
     def test_native_build_revision_cannot_be_substituted_by_checkout(self):
         data = {"source_build": {"commit": "recorded", "dirty": True}}
         self.assertEqual(native_source_build(data, "recorded"), data["source_build"])

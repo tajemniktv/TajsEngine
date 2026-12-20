@@ -36,6 +36,7 @@ CONTROLS = {
 }
 PRIMITIVES = ("geo-cube", "geo-column", "geo-plane", "geo-sphere", "geo-cylinder", "geo-cone", "geo-capsule")
 RESIDENT_RELIEF = "geo-relief-route-resident"
+PAIRED_RELIEF = ("geo-relief-route", RESIDENT_RELIEF)
 GEOMETRY = PRIMITIVES + ("geo-grid", "geo-grid-motion", "geo-corridor", "geo-overlap", "geo-occluded", "geo-partial", "geo-occlusion-route", "geo-mirrored", "geo-masked", "geo-cutout", "geo-seam", "geo-rigid", "geo-morph", "geo-skin", "geo-deform", "geo-relief", "geo-relief-route", "geo-relief-route-shared", "geo-relief-route-distinct", RESIDENT_RELIEF)
 for geometry in GEOMETRY:
     CONTROLS[geometry + "-z"] = None
@@ -378,9 +379,12 @@ def compare_relief_pair(candidate, source, output):
                 raise ValueError(f"{name} {pose}: relief depth lost coverage")
             depth_scale = 1 - near / far
             worst = max(abs(near / (1 - x * depth_scale) - near / (1 - y * depth_scale)) for x, y in zip(a[::3], b[::3], strict=True))
-            if worst > limit:
+            if worst > limit and name.removesuffix("-z") == RESIDENT_RELIEF:
                 raise ValueError(f"{name} {pose}: paired relief depth error {worst:.6g} m exceeds {limit:.6g} m")
-            result[pose] = {"axial_max_abs_error_m": worst, "limit_m": limit}
+            # A pressure fallback is a valid timing sample even when it misses
+            # the resident quality target. Retain the miss in the report.
+            result[pose] = {"axial_max_abs_error_m": worst, "limit_m": limit,
+                            "meets_resident_depth_target": worst <= limit}
         else:
             if a[::3] != b[::3] or a[2::3] != b[2::3]:
                 raise ValueError(f"{name} {pose}: paired relief entity or front-facing coverage differs")
@@ -414,9 +418,9 @@ def measurement_steps(args, output, config, assets):
             result["diagnostic_counters"] = summarize([data["frames"]])["changing" if name in CHANGING else "steady"]["counters"]
             if name in DIRECT_CASES:
                 result["direct_control"] = validate_direct_control(name, data.get("direct_control"))
-            if name.removesuffix("-z") == RESIDENT_RELIEF:
+            if name.removesuffix("-z") in PAIRED_RELIEF:
                 result["relief_projection"] = data["relief_projection"]
-                if not name.endswith("-z"):
+                if name == RESIDENT_RELIEF:
                     result["relief_page_route"] = relief_page_route(data["frames"], config)
         else:
             result["raw"].append(relative)
@@ -499,7 +503,7 @@ def measure(args, output, config, assets):
     result["pair_order"] = ["gpu-first" if i % 2 else "source-first" for i in range(args.runs)]
     result["same_image"] = {key: value["sha256"] == source["images"][key]["sha256"]
                             for key, value in result["images"].items()}
-    if config["fixture"].removesuffix("-z") == RESIDENT_RELIEF:
+    if config["fixture"].removesuffix("-z") in PAIRED_RELIEF:
         result["relief_comparison"] = compare_relief_pair(result, source, output)
     return result
 
