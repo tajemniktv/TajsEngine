@@ -94,9 +94,49 @@ float3 visibility_quad_delta(float3 area, float3 step, uint lane)
     return (step - first * (step_sum / first_sum)) / (first_sum + step_sum);
 }
 
-public bool reconstruct_visibility(float4 pixel, out RasterSurface input,
-        out SurfaceDerivatives derivatives, out bool front_face)
+public bool proxy_receiver(float4 pixel)
 {
+    const uint2 hit = visibility_identity.Load(int3(uint2(pixel.xy), 0));
+    if (hit.x == 0u)
+        return false;
+    const uint start = visibility_history[hit.x - 1u].has_previous >> 4u;
+    return start != 0u && start <= (hit.y & 0x7fffffffu) + 1u;
+}
+
+// Estimate the local radius from the change in vertex normals. The edges
+// must agree on positive curvature. Keep planar, folded and concave faces.
+float3 curved_receiver(Surface a, Surface b, Surface c, Surface p, float3 weights)
+{
+    const float3 u = b.world - a.world;
+    const float3 v = c.world - a.world;
+    const float3 du = b.normal - a.normal;
+    const float3 dv = c.normal - a.normal;
+    const float3 w = v - u;
+    const float3 dw = dv - du;
+    const float curvature = dot(du, du) + dot(dv, dv) + dot(dw, dw);
+    if (curvature < 1e-6 || min(dot(a.normal, b.normal), min(dot(a.normal, c.normal), dot(b.normal, c.normal))) < 0.5)
+        return p.world;
+    const float radius = (dot(u, du) + dot(v, dv) + dot(w, dw)) / curvature;
+    const float3 ru = u - radius * du;
+    const float3 rv = v - radius * dv;
+    const float3 rw = w - radius * dw;
+    // Use the relative least-squares residual over all edges so a short
+    // edge with quantized normals cannot dominate a long thin triangle.
+    if (radius <= 0 || dot(ru, ru) + dot(rv, rv) + dot(rw, rw) > 0.01 * (dot(u, u) + dot(v, v) + dot(w, w)))
+        return p.world;
+    // Barycentric position variance is R^2 - |p-center|^2 on a sphere.
+    // Rationalize the difference of radii for shallow chords.
+    const float variance = max(0.0, dot(weights.xy * weights.yz, float2(dot(u, u), dot(w, w))) +
+            weights.x * weights.z * dot(v, v));
+    const float lift = variance / (radius + sqrt(max(0.0, radius * radius - variance)));
+    const float3 offset = lift * normalize(p.normal);
+    return all(isfinite(offset)) ? p.world + offset : p.world;
+}
+
+public bool reconstruct_visibility(float4 pixel, out RasterSurface input,
+        out SurfaceDerivatives derivatives, out bool front_face, out float3 shadow_position)
+{
+    shadow_position = 0;
     input = {};
     derivatives = {};
     front_face = true;
@@ -169,6 +209,7 @@ public bool reconstruct_visibility(float4 pixel, out RasterSurface input,
     input.surface.world = a.world + world_b * weight.y + world_c * weight.z;
     input.surface.uv = a.uv + uv_b * weight.y + uv_c * weight.z;
     input.surface.normal = a.normal * weight.x + b.normal * weight.y + c.normal * weight.z;
+    shadow_position = (history.has_previous >> 4u) - 1u <= primitive ? curved_receiver(a, b, c, input.surface, weight) : input.surface.world;
     input.surface.tangent = a.tangent * weight.x + b.tangent * weight.y + c.tangent * weight.z;
     input.surface.color_opacity = a.color_opacity * weight.x + b.color_opacity * weight.y + c.color_opacity * weight.z;
     input.surface.vertex_color = a.vertex_color * weight.x + b.vertex_color * weight.y + c.vertex_color * weight.z;
@@ -198,4 +239,11 @@ public bool reconstruct_visibility(float4 pixel, out RasterSurface input,
     input.has_previous = history.has_previous;
     front_face = (identity.y & 0x80000000u) != 0u;
     return all(isfinite(weight)) && all(isfinite(dx)) && all(isfinite(dy));
+}
+
+public bool reconstruct_visibility(float4 pixel, out RasterSurface input,
+        out SurfaceDerivatives derivatives, out bool front_face)
+{
+    float3 unused;
+    return reconstruct_visibility(pixel, input, derivatives, front_face, unused);
 }

@@ -272,7 +272,9 @@ local-space density grid and a single scattering color for reference
 path transport. It uses the first object's undeformed boundary at the
 saved frame. Area lights integrate a continuous aperture with fixed quadrature.
 Fast uses nine rectangle or eight ellipse samples. High uses 64 or 60,
-respectively. Both preserve on-axis candela and evaluate the BSDF and
+respectively. High spreads rectangle samples across 32 rows with
+positive, symmetric weights and staggers ellipse spokes to reduce
+correlated shadow steps. Both preserve on-axis candela and evaluate the BSDF and
 visibility per sample. High increases light and shadow work for every
 consumer. The minimum full spread is 1°. Narrow cones and occluder edges
 can still fall between samples. Under atlas pressure samples can share a
@@ -1391,7 +1393,13 @@ draws a group only when its parent needs refinement and the group does not.
 Mapped shadows use one fixed authored caster per paged or LOD-varying casting section.
 Camera pages never cast alongside it. The source remains resident while
 maps are active, so camera refinement costs extra storage but does not
-change caster identity. Command overflow uses the finest resident cut. The CPU
+change caster identity. The visibility buffer marks the simplified suffix
+of each camera page independently of the page's reported LOD. Directional
+map and software-ray shadows can lift the comparison point for these
+triangles when the three edges and vertex normals agree on local convex
+curvature. This estimates a smooth surface and cannot establish exact
+source correspondence. It leaves camera depth, materials and source
+geometry unchanged. Command overflow uses the finest resident cut. The CPU
 triangle estimate counts that cut, while GPU counts describe selection.
 Lens and error changes can replace selection metadata without replacing
 unchanged vertex or index buffers. Path Reference bypasses this hierarchy.

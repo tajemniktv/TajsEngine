@@ -959,6 +959,8 @@ FramePlan plan_passes(FrameOptions requested, FrameAvailability const& published
     if (output == Output::Visibility ||
         (needs.visibility && availability.has_shadow_casting_sun && plan.effective.technique != Technique::Off)) {
         auto source = ray_visibility && availability.has_shadow_casting_sun ? Product::RayScene | Product::GeometricNormals : Product::None;
+        if (source != Product::None && plan.effective.visibility_buffer())
+            source = source | Product::PrimitiveVisibility | Product::RasterScene;
         if (directional_map) {
             auto receivers = geometry;
             if (uses_primary_visibility_pass(plan.effective))

@@ -62,6 +62,19 @@ TEST(SceneCelestialLighting, AreaLightApertureAndPersistence) {
             EXPECT_NEAR(zz, ellipse ? 22.5F : 30.F, .001F);
 
             std::erase_if(rows, [](auto const& light) { return light.kind != 3U; });
+            if (dense && !ellipse) {
+                // Normalize the rotated 4 x 2 m rectangle to [-1,1]^2.
+                // All monomials through degree 14 have a separable integral.
+                for (unsigned i = 0; i <= 14; ++i)
+                    for (unsigned j = 0; i + j <= 14; ++j) {
+                        double moment = 0;
+                        for (auto const& sample : rows)
+                            moment += sample.radiance.x / 90. * std::pow(sample.position.x / 2., int(i)) *
+                                      std::pow(double(sample.position.z), int(j));
+                        double expected = (i % 2 || j % 2) ? 0. : 1. / ((i + 1) * (j + 1));
+                        EXPECT_NEAR(moment, expected, 1e-6) << i << " " << j;
+                    }
+            }
             auto& point = rows.emplace_back();
             point.kind = 1U;
             point.shadows = 1U;

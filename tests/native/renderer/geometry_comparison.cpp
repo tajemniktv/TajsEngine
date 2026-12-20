@@ -3049,8 +3049,10 @@ TEST(RendererGeometryComparisonGpu, SphereShadowCutIsolation) {
                 receiver.readers = {.camera = true, .caster = false, .rays = false};
                 receiver.casts_shadows = false;
                 receiver.mesh_page = 1;
-                if (reduced_receiver)
+                if (reduced_receiver) {
                     receiver.mesh = coarse;
+                    receiver.static_mesh_lod = 1;
+                }
                 if (reduced_caster)
                     caster.mesh = coarse;
                 world.sections = {caster, receiver};
@@ -3063,10 +3065,8 @@ TEST(RendererGeometryComparisonGpu, SphereShadowCutIsolation) {
                 EXPECT_EQ(s.comparison.w, 1.F);
                 EXPECT_EQ(s.next_cascade_weight, 0.F);
                 EXPECT_EQ(s.visibility, s.comparison.y <= s.comparison.z ? 1.F : 0.F);
-                // Matching surfaces must be lit. Leave the cross-cut defect
-                // observable without requiring future fixes to reproduce it.
-                if (reduced_receiver == reduced_caster)
-                    EXPECT_EQ(s.visibility, 1.F);
+                // All four cuts represent the same convex, directly lit surface.
+                EXPECT_EQ(s.visibility, 1.F);
                 if (!red)
                     neutral = s.visibility;
                 else

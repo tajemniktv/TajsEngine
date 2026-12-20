@@ -2486,10 +2486,25 @@ D3D12_GPU_VIRTUAL_ADDRESS RenderScene::surface_instances(unsigned const frame_sl
         auto const  previous = previous_surfaces_.find(instance.surface_key());
         bool const  has_previous = previous != previous_surfaces_.end() && continuous_pose(previous->second.mesh, instance.mesh);
         bool const  previous_pose = has_previous && previous->second.mesh != instance.mesh;
+        // Hierarchy pages append simplified clusters after the source faces.
+        // Encode first proxy triangle + 1 in the spare high bits. A fully
+        // exact page needs no per-pixel correction.
+        unsigned proxy = 0;
+        if (instance.mesh_page && !instance.readers.caster) {
+            if (instance.source_triangles) {
+                auto const& faces = *instance.source_triangles;
+                if (!faces.empty() && faces.back() == ~0U) {
+                    auto first = std::ranges::partition_point(faces, [](unsigned face) { return face != ~0U; }) - faces.begin();
+                    if (first < 0x0fff'ffff)
+                        proxy = static_cast<unsigned>(first) + 1;
+                }
+            } else if (instance.static_mesh_lod)
+                proxy = 1;
+        }
         records[i] = {.previous_transform = has_previous ? previous->second.transform : instance.transform,
                       .entity_id = {static_cast<std::uint32_t>(instance.id), static_cast<std::uint32_t>(instance.id >> 32)},
-                      .has_previous =
-                          (has_previous ? (previous_pose ? 3U : 1U) : 0U) | (static_cast<unsigned>(instance.page_residency) << 2U),
+                      .has_previous = (has_previous ? (previous_pose ? 3U : 1U) : 0U) |
+                                      (static_cast<unsigned>(instance.page_residency) << 2U) | (proxy << 4U),
                       .geometry_offset = visibility_geometry_ && visibility_geometry_->atlas->contains(*instance.mesh)
                                              ? visibility_geometry_->atlas->offset(*instance.mesh)
                                              : 0U};

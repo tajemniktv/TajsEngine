@@ -387,22 +387,43 @@ void extract_light(RenderWorldSnapshot& world, EntityId entity, LightComponent c
                                    {.538469310F, .239314335F},
                                    {.906179846F, .118463443F}};
             auto const     rings = light.dense_aperture ? std::span<Node const>(dense) : std::span<Node const>(fast);
-            unsigned const sectors = light.dense_aperture ? 12U : 4U;
             for (unsigned ring = 0; ring < rings.size(); ++ring) {
                 float const radius = std::sqrt(.5F * (1 + rings[ring].x));
+                // Keep the two smallest rings away from the aperture
+                // axes. Offset outer rings by alternating quarter sectors.
+                constexpr float phases[]{1.F, -2.F / 3.F, .5F, -.5F, .5F};
+                unsigned const  sectors = light.dense_aperture ? 12U : 4U;
+                float const     phase = light.dense_aperture ? phases[ring] : float(ring & 1U);
                 for (unsigned i = 0; i < sectors; ++i) {
-                    float const angle = (2.F * i + (ring & 1U)) * std::numbers::pi_v<float> / sectors;
+                    float const angle = (2.F * i + phase) * std::numbers::pi_v<float> / sectors;
                     sample(radius * std::cos(angle), radius * std::sin(angle), rings[ring].weight / sectors);
                 }
             }
+        } else if (light.dense_aperture) {
+            // Positive square cubature. Eight sign/swap orbits integrate
+            // uniform moments through degree 14. Unlike an 8x8 product rule,
+            // a straight axial shadow edge crosses just two nodes at a time.
+            struct Orbit {
+                float u, v, weight;
+            };
+            constexpr Orbit orbits[]{
+                {0.8658004215F, 0.9778730747F, 0.0050139825F}, {0.8364714664F, 0.1290858291F, 0.0180692607F},
+                {0.9353874564F, 0.5266775709F, 0.0130800242F}, {0.0760356015F, 0.2858397398F, 0.0191640148F},
+                {0.4902971098F, 0.1410457088F, 0.0167141572F}, {0.6460624002F, 0.3843720049F, 0.0335641594F},
+                {0.8225658640F, 0.7054684215F, 0.0133293061F}, {0.2118747858F, 0.9815586412F, 0.0060650905F},
+            };
+            // Keep each quadrant contiguous for shared shadow projections.
+            for (float sx : {-1.F, 1.F})
+                for (float sy : {-1.F, 1.F}) {
+                    for (auto node : orbits) {
+                        sample(sx * node.u, sy * node.v, node.weight);
+                        sample(sx * node.v, sy * node.u, node.weight);
+                    }
+                }
         } else {
             constexpr Node fast[]{{-.774596669F, 5.F / 18}, {0, 8.F / 18}, {.774596669F, 5.F / 18}};
-            constexpr Node dense[]{{-.960289856F, .050614268F}, {-.796666477F, .111190517F}, {-.525532410F, .156853323F},
-                                   {-.183434642F, .181341892F}, {.183434642F, .181341892F},  {.525532410F, .156853323F},
-                                   {.796666477F, .111190517F},  {.960289856F, .050614268F}};
-            auto const     axis = light.dense_aperture ? std::span<Node const>(dense) : std::span<Node const>(fast);
-            for (auto x : axis)
-                for (auto y : axis)
+            for (auto x : fast)
+                for (auto y : fast)
                     sample(x.x, y.x, x.weight * y.weight);
         }
         return;

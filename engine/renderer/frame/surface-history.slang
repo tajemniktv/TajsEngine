@@ -11,6 +11,8 @@ public struct SurfaceInstance
     // Bit 0: this view has corresponding history. Bit 1: use the exact previous
     // deformation stream. Paused poses keep bit 1 clear and use current vertices.
     // Bits 2-3 carry PageResidency for the current published row.
+    // Bits 4-31 encode the first proxy triangle + 1 on separate camera
+    // pages. Zero means no simplified suffix.
     public uint has_previous;
     public uint geometry_offset;
 };

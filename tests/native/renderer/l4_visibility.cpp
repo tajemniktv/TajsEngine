@@ -222,62 +222,94 @@ TEST(RendererL4VisibilityGpu, PartialAperture) {
     graphics::Device device(test::validation());
     Renderer         viewer(device, test::shader_assets());
     viewer.resize(side, side);
-    auto                 world = fixture(true, 2);
-    scene::SceneDocument doc;
-    auto                 id = doc.insert({.name = "Panel", .position = {4, 0, -4}, .id = 3});
-    doc.set<scene::LightComponent>(
-        id, {.kind = scene::LightKind::Area,
-             .properties = {
-                 .intensity = 120, .range = 0, .outer_degrees = 90, .shadows = true, .width_m = 2, .height_m = 2, .dense_aperture = true}});
-    world.lights = scene::extract_render_world(doc).lights;
-    ASSERT_EQ(world.lights.size(), 64U);
-    // The lower edge is on the symmetry plane, blocking the upper half.
-    test::set_translation(world.sections.back(), {2, .75F, -2});
-    for (auto primary : test::primary_cases)
-        for (auto method : {Technique::Off, Technique::Hard, Technique::Filtered, Technique::ContactHardening, Technique::RayTraced}) {
-            SCOPED_TRACE(testing::Message() << primary.label << " method=" << int(method));
-            FrameOptions frame{.technique = method, .ambient_occlusion = false};
-            primary.apply(frame);
-            select_frame_output(frame, Output::DirectDiffuse);
-            test::publish(viewer, world, frame.software_primary() || traces_shadows(method));
-            viewer.draw(world.camera, frame);
-            auto const& plan = viewer.frame_plan();
-            ASSERT_TRUE(plan.available() && primary.matches(plan));
-            ASSERT_EQ(plan.effective.technique, method);
-            ASSERT_EQ(viewer.shadows_pending(), 0U);
-            auto   image = viewer.capture_linear(frame.output);
-            double peak = 0, sum = 0;
-            for (int row = -12; row <= 12; ++row) {
-                double const receiver_y = -row * 12. / side;
-                // The ray need only cross the blocked half-space at one of
-                // the slab faces. All x coordinates there are within its width.
-                double const edge = -receiver_y * (receiver_y > 0 ? 2.1 / 1.9 : 1.9 / 2.1);
-                // Integrate over the exact visible subrectangle using the
-                // divergence theorem, independently of the GPU sample grid.
-                auto corner = [](double x, double y) {
-                    double a = std::hypot(4., x), b = std::hypot(4., y);
-                    return .5 * (x / a * std::atan(y / a) + y / b * std::atan(x / b));
-                };
-                auto radiance = [&](double top) {
-                    auto edge_value = [&](double y) { return corner(5, y - receiver_y) - corner(3, y - receiver_y); };
-                    return 30 * (edge_value(top) - edge_value(-1)) / std::numbers::pi;
-                };
-                double full = radiance(1);
-                double expected = method == Technique::Off ? full : radiance(std::clamp(edge, -1., 1.));
-                double measured = image.pixels.at(4 * ((60 + row) * side + 60));
-                double error = std::abs(measured - expected) / full;
-                ASSERT_TRUE(std::isfinite(measured));
-                if (row == 0 || std::abs(edge) >= 1 || method == Technique::Off)
-                    EXPECT_NEAR(measured, expected, .001) << row;
-                peak = std::max(peak, error);
-                sum += error * error;
+    auto world = fixture(true, 2);
+    for (bool disk : {false, true}) {
+        SCOPED_TRACE(disk);
+        scene::SceneDocument doc;
+        auto                 id = doc.insert({.name = "Panel", .position = {4, 0, -4}, .id = 3});
+        doc.set<scene::LightComponent>(id, {.kind = scene::LightKind::Area,
+                                            .properties = {.intensity = 120,
+                                                           .range = 0,
+                                                           .outer_degrees = 90,
+                                                           .shadows = true,
+                                                           .width_m = 2,
+                                                           .height_m = 2,
+                                                           .ellipse = disk,
+                                                           .dense_aperture = true}});
+        world.lights = scene::extract_render_world(doc).lights;
+        ASSERT_EQ(world.lights.size(), disk ? 60U : 64U);
+        // The lower edge is on the symmetry plane, blocking the upper half.
+        test::set_translation(world.sections.back(), {2, .75F, -2});
+        for (auto primary : test::primary_cases)
+            for (auto method : {Technique::Off, Technique::Hard, Technique::Filtered, Technique::ContactHardening, Technique::RayTraced}) {
+                SCOPED_TRACE(testing::Message() << primary.label << " method=" << int(method));
+                FrameOptions frame{.technique = method, .ambient_occlusion = false};
+                primary.apply(frame);
+                select_frame_output(frame, Output::DirectDiffuse);
+                test::publish(viewer, world, frame.software_primary() || traces_shadows(method));
+                viewer.draw(world.camera, frame);
+                auto const& plan = viewer.frame_plan();
+                ASSERT_TRUE(plan.available() && primary.matches(plan));
+                ASSERT_EQ(plan.effective.technique, method);
+                ASSERT_EQ(viewer.shadows_pending(), 0U);
+                auto   image = viewer.capture_linear(frame.output);
+                double peak = 0, sum = 0;
+                for (int row = -12; row <= 12; ++row) {
+                    double const receiver_y = -row * 12. / side;
+                    // The ray need only cross the blocked half-space at one of
+                    // the slab faces. All x coordinates there are within its width.
+                    double const edge = -receiver_y * (receiver_y > 0 ? 2.1 / 1.9 : 1.9 / 2.1);
+                    // Integrate over the exact visible subrectangle using the
+                    // divergence theorem, independently of the GPU sample grid.
+                    auto corner = [](double x, double y) {
+                        double a = std::hypot(4., x), b = std::hypot(4., y);
+                        return .5 * (x / a * std::atan(y / a) + y / b * std::atan(x / b));
+                    };
+                    auto radiance = [&](double top) {
+                        if (disk) {
+                            // Integrate horizontal chords of the circular segment
+                            // directly, independently of the radial sample rule.
+                            constexpr int n = 256;
+                            double        integral = 0;
+                            double        dy = (top + 1) / n;
+                            for (int j = 0; j < n; ++j) {
+                                double y = -1 + (j + .5) * dy;
+                                double dx = 2 * std::sqrt(1 - y * y) / n;
+                                for (int i = 0; i < n; ++i) {
+                                    double x = 4 + (i + .5 - n / 2) * dx;
+                                    double r2 = 16 + x * x + (y - receiver_y) * (y - receiver_y);
+                                    integral += 16 * dx * dy / (r2 * r2);
+                                }
+                            }
+                            return 120 * integral / (std::numbers::pi * std::numbers::pi);
+                        }
+                        auto edge_value = [&](double y) { return corner(5, y - receiver_y) - corner(3, y - receiver_y); };
+                        return 30 * (edge_value(top) - edge_value(-1)) / std::numbers::pi;
+                    };
+                    double full = radiance(1);
+                    double expected = method == Technique::Off ? full : radiance(std::clamp(edge, -1., 1.));
+                    double measured = image.pixels.at(4 * ((60 + row) * side + 60));
+                    double error = std::abs(measured - expected) / full;
+                    ASSERT_TRUE(std::isfinite(measured));
+                    // On the disk, a 3x3 visibility filter can straddle the
+                    // half-plane on the inner rings. Bound its center shift
+                    // separately from the point-sampled visibility checks.
+                    bool const filtered = method == Technique::Filtered || method == Technique::ContactHardening;
+                    if (row == 0 && disk && filtered)
+                        EXPECT_LT(error, .01);
+                    else if (row == 0 || std::abs(edge) >= 1 || method == Technique::Off)
+                        EXPECT_NEAR(measured, expected, .001) << row;
+                    peak = std::max(peak, error);
+                    sum += error * error;
+                }
+                std::cout << "PanelProfile disk=" << disk << " " << primary.label << " method=" << int(method) << " peak=" << peak
+                          << " rms=" << std::sqrt(sum / 25) << '\n';
+                // Hard maps include texel quantization. Guard both the
+                // largest step and the error across the entire profile.
+                EXPECT_LT(peak, method == Technique::Hard ? .06 : .04);
+                EXPECT_LT(std::sqrt(sum / 25), .022);
             }
-            std::cout << "PanelProfile " << primary.label << " method=" << int(method) << " peak=" << peak << " rms=" << std::sqrt(sum / 25)
-                      << '\n';
-            // The widest quadrature row carries 18.1% of the aperture.
-            // A discontinuity can round to either side by half that step.
-            EXPECT_LT(peak, .10);
-        }
+    }
 }
 
 TEST(RendererL4VisibilityGpu, IndependentSources) {
