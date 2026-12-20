@@ -16,6 +16,7 @@
 #include <filesystem>
 #include <format>
 #include <iostream>
+#include <numbers>
 #include <stdexcept>
 #include <string_view>
 #include <vector>
@@ -521,6 +522,74 @@ TEST(RendererTextureSamplingGpu, L1ProductsAtEveryMip) {
         check(
             product, format, [&](unsigned, unsigned, unsigned) { return Color{linear(132), linear(65), linear(198), alpha / 255.}; },
             codec == None ? .002 : .009);
+    }
+}
+
+TEST(RendererTextureSamplingGpu, NormalXYHardwareControl) {
+    using namespace assets;
+    graphics::Device            device(test::validation());
+    Fixture                     data;
+    renderer::GpuTextureBinding binding{.flags = 2U};
+    binding.uv_row0 = {1, 0, 0};
+    binding.uv_row1 = {0, 1, 0};
+    data.bindings.push_back(binding);
+    // Sixteen different X codes in each block force a lossy BC4 palette.
+    // XY always lies inside the disk. Use exactly the stored RG bytes at
+    // every mip so this measurement excludes positive-Z reconstruction loss.
+    core::RgbaImage image{8, 8, {}};
+    for (unsigned i = 0; i < 64; ++i) {
+        auto const index = i % 4 + 4 * (i / 8 % 4);
+        image.pixels.insert(image.pixels.end(), {static_cast<std::uint8_t>(68 + 8 * index), 128, 255, 255});
+    }
+    auto const raw = build_texture_product(image, {TextureColorSpace::Linear, TextureCompression::None, true}, {.enabled = false});
+    auto const bc = build_texture_product(image, {TextureColorSpace::Linear, TextureCompression::BC5, true}, {.enabled = false});
+    std::vector<core::TextureMip> mips;
+    std::vector<std::uint8_t>     rg;
+    for (auto const& level : raw.mips) {
+        auto const size = level.width;
+        mips.push_back({size, size, size * 2, size, rg.size()});
+        float const step = 1.F / size;
+        for (unsigned y = 0; y < size; ++y)
+            for (unsigned x = 0; x < size; ++x) {
+                auto const offset = level.offset + level.row_bytes * y + 4 * x;
+                rg.push_back(raw.bytes.at(offset));
+                rg.push_back(raw.bytes.at(offset + 1));
+                for (unsigned op : {0U, 2U})
+                    data.probes.push_back({1, op, {(x + .5F) * step, (y + .5F) * step}, {step, 0}, {0, step}});
+            }
+    }
+    auto const shaders = test::shader_assets();
+    auto const control = sample_texture(device, shaders, data, {DXGI_FORMAT_R8G8_UNORM, mips, rg, L"TM1 RG8 control"});
+    auto const encoded = sample_texture(device, shaders, data, renderer::texture_product_upload(bc, L"TM1 BC5"));
+    using Pixel = std::array<float, 4>;
+    for (auto const& level : mips) {
+        double peak = 0, sum = 0;
+        for (unsigned i = 0; i < level.width * level.height; ++i) {
+            unsigned const sample = static_cast<unsigned>(level.offset) + 2 * i;
+            auto const     xy = test::read_pixel<Pixel>(control, sample);
+            for (unsigned c = 0; c < 2; ++c)
+                ASSERT_NEAR(xy[c], rg.at(sample + c) / 255., 1e-5);
+            for (auto const* pixels : {&control, &encoded}) {
+                auto const   code = test::read_pixel<Pixel>(*pixels, sample);
+                auto const   n = test::read_pixel<Pixel>(*pixels, sample + 1);
+                double const x = 2. * code[0] - 1, y = 2. * code[1] - 1;
+                ASSERT_NEAR(n[0], x, 1e-5);
+                ASSERT_NEAR(n[1], y, 1e-5);
+                ASSERT_NEAR(n[2], std::sqrt(1 - x * x - y * y), 1e-5);
+            }
+            auto const   a = test::read_pixel<Pixel>(control, sample + 1);
+            auto const   b = test::read_pixel<Pixel>(encoded, sample + 1);
+            double const chord = std::hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+            double const degrees = 360 * std::asin(chord * .5) / std::numbers::pi;
+            peak = std::max(peak, degrees);
+            sum += degrees;
+        }
+        std::cout << "TM1 RG8 vs BC5 size=" << level.width << " mean_deg=" << sum / (level.width * level.height) << " peak_deg=" << peak
+                  << '\n';
+        if (level.width == 8)
+            EXPECT_GT(peak, 1.);
+        if (level.width <= 2)
+            EXPECT_LT(peak, .01);
     }
 }
 

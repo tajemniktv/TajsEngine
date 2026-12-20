@@ -192,11 +192,15 @@ float3 mapped_normal(Surface input, float3 normal, uint binding, float scale, bo
 
 float3 visible_material_normal(Surface input, bool front_face, SurfaceDerivatives derivatives, float3 normal)
 {
-    if (input.emissive_sided.y == 2u || material_uses_hair(surface_layers(input)))
-    {
+    if (material_uses_hair(surface_layers(input)))
         return normal;
-    }
-    return pbr_visible_normal(normal, material_geometric_normal(input, front_face, derivatives), surface_view_direction(input.world));
+    const float3 geometric = material_geometric_normal(input, front_face, derivatives);
+    const float3 view = surface_view_direction(input.world);
+    // Closed primitives preserve the outward frame on the interior.
+    // On the exterior, apply the same hemisphere test as ray surfaces.
+    if (input.emissive_sided.y == 2u && dot(geometric, view) <= 0.0)
+        return normal;
+    return pbr_visible_normal(normal, geometric, view);
 }
 
 float3 layered_normal(Surface input, float3 vertex_normal, GpuAdvancedMaterial advanced, SurfacePaint paint, SurfaceDerivatives derivatives)

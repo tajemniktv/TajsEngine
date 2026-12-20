@@ -1,5 +1,6 @@
 #include "tests/support/l3_probe.h"
 #include "tests/support/environment.h"
+#include "tests/support/tm1_specular.h"
 
 #include <array>
 #include <cmath>
@@ -49,6 +50,57 @@ std::array<double, 4> opaque(Example const& m, Direction v, Direction l, unsigne
     double through = (1 - dielectric(v.z, 1)) * (1 - dielectric(l.z, 1));
     return {albedo[c] * (1 - m.metal) * through / pi, (1 - m.metal) * dielectric(vh, m.tint[c]) * response,
             m.metal * schlick(vh, albedo[c]) * response, 0};
+}
+
+TEST(RendererL3Footprint, ProjectedSpecularMatchesSlopeSpace) {
+    using namespace tajs::test::tm1;
+    for (double r : {.045, .1, .25, .5, 1.}) {
+        Example const material{1.5, 0, r * r, 1, {1, 1, 1}};
+        for (auto v : directions)
+            for (auto l : directions) {
+                double const projected = specular({0, 0, 1}, {v.x, v.y, v.z}, {l.x, l.y, l.z}, r);
+                double const reference = opaque(material, v, l, 0)[1] * l.z;
+                EXPECT_NEAR(projected, reference, 1e-12 + reference * 1e-9);
+            }
+    }
+}
+
+TEST(RendererL3Footprint, NormalFilteringBeforeShadingChangesRadiance) {
+    using namespace tajs::test::tm1;
+    // Unit-area orthographic pixel with two equal-width stripes. Directions
+    // are constant, so the exact pixel integral is the mean of two values.
+    constexpr double     tilt = 4 * std::numbers::pi / 180;
+    Vec const            a{std::sin(tilt), 0, std::cos(tilt)}, b{-a[0], 0, a[2]};
+    Vec const            mean{0, 0, a[2]};
+    constexpr std::array roughness{.1, .25, .5, 1.};
+    constexpr std::array ratios{2459.5927304108, 5.009096061734, 1.1486773925, 1.};
+    for (unsigned i = 0; i < roughness.size(); ++i) {
+        double const r = roughness[i];
+        for (double degrees : {0., 30., 60., 75.}) {
+            double const angle = degrees * std::numbers::pi / 180;
+            Vec const    v{std::sin(angle), 0, std::cos(angle)};
+            for (double offset : {0., 2 * tilt}) {
+                Vec const    l{std::sin(offset - angle), 0, std::cos(offset - angle)};
+                auto const   response = [&](Vec n) { return specular(n, v, l, r); };
+                double const integrated = .5 * (response(a) + response(b));
+                double const filtered = response(mean);
+                ASSERT_GT(integrated, 0);
+                if (degrees == 0 && offset == 0) {
+                    // Closed form at normal incidence. The ratio is
+                    // (sin²(t)+r⁴cos²(t))² sqrt(r⁴+(1-r⁴)cos²(t)) / r⁸.
+                    EXPECT_NEAR(filtered / integrated, ratios[i], 1e-8);
+                }
+                if (r == .1) {
+                    // Moving the half vector onto one stripe reverses the
+                    // bias. A fixed brightness adjustment cannot repair both.
+                    if (offset == 0)
+                        EXPECT_GT(filtered, 100 * integrated);
+                    else
+                        EXPECT_GT(integrated, 100 * filtered);
+                }
+            }
+        }
+    }
 }
 
 TEST(RendererL3OpaqueGpu, ProjectedLobesAndReciprocity) {

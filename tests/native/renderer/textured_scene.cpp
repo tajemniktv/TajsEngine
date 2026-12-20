@@ -9,6 +9,8 @@
 #include "engine/assets/texture_product.h"
 #include "engine/renderer/materials/texture_product_upload.h"
 #include "tests/support/render_fixture.h"
+#include "tests/support/primary_cases.h"
+#include <numbers>
 #include "tools/capture/source_model.h"
 #include "engine/renderer/materials/material_textures.h"
 #include "engine/graphics/diagnostics/options.h"
@@ -423,6 +425,87 @@ void run(const std::filesystem::path& assets, graphics::ValidationMode validate)
     check_block_compression(device, viewer);
 }
 } // namespace
+
+TEST(RendererTexturedSceneGpu, NormalHemisphereSpecularBoundary) {
+    using namespace tajs;
+    using namespace renderer;
+    using enum assets::TextureCompression;
+    graphics::Device   device(test::validation());
+    Renderer           viewer(device, test::shader_assets());
+    constexpr unsigned side = 17, center = side * side / 2 * 4;
+    viewer.resize(side, side);
+    auto world = test::world();
+    world.camera.position = {0, 0, -4};
+    auto& material = world.sections.emplace_back(test::section(1)).material;
+    material.roughness = .5F;
+    material.metallic = 1;
+    material.base_color = {1, 1, 1};
+    auto& light = world.lights.front();
+    light.entity = 2;
+    light.kind = scene::LightKind::Directional;
+    light.properties.direction = {0, 0, -1};
+    light.properties.color = {1, 1, 1};
+    light.properties.intensity = 1;
+    light.properties.shadows = false;
+    FrameOptions frame{.technique = Technique::Off, .ambient_occlusion = false};
+    frame.environment_lighting = frame.visible_background = frame.surface_emission = false;
+    frame.transmission = frame.participating_media = false;
+    frame.specular_indirect = scene::SpecularIndirect::Off;
+    frame.diffuse_indirect = scene::DiffuseIndirect::Off;
+
+    // One code straddles the tangent plane. The second pair also
+    // exercises out-of-disk XY, which clamps reconstructed Z to zero.
+    for (auto const& provider : test::primary_cases) {
+        SCOPED_TRACE(provider.label);
+        provider.apply(frame);
+        for (unsigned x : {204U, 255U}) {
+            for (auto codec : {None, BC5}) {
+                std::array<float, 2> radiance{};
+                for (unsigned z : {127U, 128U}) {
+                    SCOPED_TRACE(std::format("x={} z={} BC5={}", x, z, codec == BC5));
+                    std::vector<std::uint8_t> bytes(16 * 16 * 4, 255);
+                    for (unsigned i = 0; i < bytes.size(); i += 4) {
+                        bytes[i] = static_cast<std::uint8_t>(x);
+                        bytes[i + 1] = 128;
+                        bytes[i + 2] = static_cast<std::uint8_t>(z);
+                    }
+                    material.normal_texture.image = std::make_shared<assets::ImageAsset const>(
+                        assets::ImageAsset{platform::encode_texture_png({16, 16, std::move(bytes)})});
+                    material.normal_texture.compression = codec;
+                    test::publish(viewer, world, frame.software_primary());
+                    double const     nx = (2. * x - 255) / 255, ny = 1. / 255;
+                    double const     nz = codec == BC5 ? std::sqrt(std::max(0., 1 - nx * nx - ny * ny)) : (2. * z - 255) / 255;
+                    double const     len = std::hypot(nx, ny, nz);
+                    bool const       fallback = nz <= 0;
+                    std::array const expected = fallback ? std::array{0., 0., -1.} : std::array{nx / len, -ny / len, -nz / len};
+                    for (auto output : {Output::Normals, Output::DirectSpecular}) {
+                        select_frame_output(frame, output);
+                        viewer.draw(world.camera, frame);
+                        ASSERT_TRUE(viewer.frame_plan().available());
+                        ASSERT_TRUE(provider.matches(viewer.frame_plan()));
+                        auto const image = viewer.capture_linear(output);
+                        if (output == Output::Normals) {
+                            for (unsigned c = 0; c < 3; ++c)
+                                EXPECT_NEAR(image.pixels.at(center + c), expected[c], .001);
+                        } else {
+                            radiance[z - 127] = image.pixels.at(center);
+                            // Unit white metal, V=L=N, alpha=1/4: D/4=4/pi.
+                            if (fallback)
+                                EXPECT_NEAR(radiance[z - 127], 4. / std::numbers::pi, .003);
+                        }
+                    }
+                }
+                std::cout << std::format("TM1 {} x={} BC5={} specular Z127={} Z128={}\n", provider.label, x, codec == BC5, radiance[0],
+                                         radiance[1]);
+                if (codec == BC5)
+                    EXPECT_EQ(radiance[0], radiance[1]);
+                else
+                    EXPECT_LT(radiance[1], radiance[0] * .1F);
+            }
+        }
+    }
+    device.wait_idle();
+}
 
 TEST(RendererTexturedSceneGpu, PackedStaticGeometry) {
     using namespace tajs;

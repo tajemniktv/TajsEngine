@@ -1838,6 +1838,13 @@ includes its projected cosine once. The geometric plane separates reflection
 and transmission even when a normal map tilts the shading frame. Shading
 resolves unlit emission or coat attenuation once for the outgoing direction.
 
+For an exterior non-hair surface, the base and coat shading normals must
+face both the view and the geometric normal. Otherwise the geometric
+normal replaces the invalid direction. Rasterized closed primitives keep
+their authored outward frame on interior views. This hemisphere check
+can change abruptly at grazing angles. It does not reconstruct the
+distribution of directions lost when averaging a normal map.
+
 Primary and secondary composable hits share the direct response and
 approximate absorption through a slab using the evaluated optical properties.
 Paths can follow refractive boundaries and integrate the actual medium

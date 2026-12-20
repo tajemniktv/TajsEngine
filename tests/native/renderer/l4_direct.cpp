@@ -2,7 +2,11 @@
 #include "tests/support/primary_cases.h"
 #include "tests/support/render_fixture.h"
 
+#include "engine/platform/image.h"
+#include "tests/support/tm1_specular.h"
+
 #include <array>
+#include <iostream>
 #include <cmath>
 #include <numbers>
 
@@ -95,6 +99,102 @@ TEST(RendererL4DirectGpu, AnalyticReceiverRadiance) {
                                             (output == Output::DirectSpecular ? 0 : transmitted * albedo[c]);
                     double const expected = sample.incident * tint[c] / luminance * response;
                     EXPECT_NEAR(image.pixels.at((side * side / 2) * 4 + c), expected, expected == 0 ? 0 : .002 * expected + 1e-6);
+                }
+            }
+        }
+    }
+}
+
+TEST(RendererL4DirectGpu, NormalFootprintSpecular) {
+    using namespace renderer;
+    using namespace test::tm1;
+    graphics::Device   device(test::validation());
+    Renderer           viewer(device, test::shader_assets());
+    constexpr unsigned side = 33, center = side * side / 2;
+    viewer.resize(side, side);
+    auto world = test::world();
+    world.camera.position = {0, 0, -6};
+    world.camera.projection_kind = scene::CameraProjection::Orthographic;
+    world.camera.orthographic_width_m = world.camera.orthographic_height_m = float(side) / 32;
+    auto& box = world.sections.emplace_back(test::section(1));
+    auto& m = box.material;
+    m.metallic = 0;
+    m.specular_factor = 1;
+    m.index_of_refraction = 1.5F;
+    auto& light = world.lights.front();
+    light.entity = 2;
+    light.properties.shadows = false;
+    light.properties.intensity = 1;
+    light.properties.color = {1, 1, 1};
+    light.properties.direction = {0, 0, -1};
+    FrameOptions frame{.technique = Technique::Off, .ambient_occlusion = false};
+    frame.environment_lighting = frame.visible_background = frame.surface_emission = false;
+    frame.transmission = frame.participating_media = false;
+    frame.specular_indirect = scene::SpecularIndirect::Off;
+    frame.diffuse_indirect = scene::DiffuseIndirect::Off;
+    // The front plane spans 32 pixels. Two endpoint codes fit one
+    // BC4 channel. A second duty cycle distinguishes all three mips.
+    auto& binding = m.normal_texture;
+    binding.sampling = {assets::TextureFilter::Nearest, assets::TextureFilter::Nearest, assets::TextureMipFilter::Nearest};
+    auto const normal = [](double red, bool xy) {
+        // T = +X, B = -Y, N = -Z. XY is the ideal RG8 control.
+        double const x = (2 * red - 255) / 255, y = 1. / 255;
+        return unit({x, -y, xy ? -std::sqrt(1 - x * x - y * y) : -229. / 255});
+    };
+    Renderer::SourceHit first;
+    for (unsigned low : {2U, 1U}) {
+        SCOPED_TRACE(low);
+        std::vector<std::uint8_t> bytes;
+        for (unsigned i = 0; i < 32 * 32; ++i)
+            bytes.insert(bytes.end(), {static_cast<std::uint8_t>((i % 4) < low ? 80 : 192), 128, 242, 255});
+        binding.image = std::make_shared<assets::ImageAsset const>(assets::ImageAsset{platform::encode_texture_png({32, 32, bytes})});
+        for (float roughness : {.25F, .5F}) {
+            m.roughness = roughness;
+            auto const   response = [&](Vec n) { return specular(n, {0, 0, -1}, {0, 0, -1}, roughness); };
+            auto const   integral = [&](bool xy) { return (low * response(normal(80, xy)) + (4 - low) * response(normal(192, xy))) / 4; };
+            double const integrated = integral(false);
+            for (bool xy : {false, true}) {
+                binding.compression = xy ? assets::TextureCompression::BC5 : assets::TextureCompression::None;
+                for (unsigned mip : {0U, 1U, 2U}) {
+                    SCOPED_TRACE(mip);
+                    SCOPED_TRACE(roughness);
+                    SCOPED_TRACE(xy);
+                    float const scale = float(1U << mip);
+                    binding.transform.scale = {scale, scale};
+                    binding.transform.offset = {scale / 64, scale / 64};
+                    double const red = mip == 2 ? 192 - 28 * low : mip == 1 && low == 1 ? 136 : 80;
+                    auto const   expected = normal(red, xy);
+                    test::publish(viewer, world, false);
+                    for (auto output : {Output::Normals, Output::DirectSpecular}) {
+                        select_frame_output(frame, output);
+                        viewer.draw(world.camera, frame);
+                        ASSERT_TRUE(viewer.frame_plan().available());
+                        ASSERT_TRUE(test::visibility_buffer.matches(viewer.frame_plan()));
+                        auto const hits = viewer.capture_source_hits();
+                        ASSERT_EQ(hits.size(), side * side);
+                        ASSERT_EQ(hits[center].entity, 1U);
+                        ASSERT_NE(hits[center].triangle, ~0U);
+                        if (!first.entity)
+                            first = hits[center];
+                        ASSERT_EQ(first, hits[center]);
+                        auto const image = viewer.capture_linear(output);
+                        ASSERT_EQ(image.pixels.size(), side * side * 4);
+                        auto const* pixel = image.pixels.data() + center * 4;
+                        if (output == Output::Normals) {
+                            for (unsigned c = 0; c < 3; ++c)
+                                EXPECT_NEAR(pixel[c], expected[c], .001);
+                        } else {
+                            double const predicted = response(expected);
+                            for (unsigned c = 0; c < 3; ++c)
+                                EXPECT_NEAR(pixel[c], predicted, .005 * predicted + 1e-6);
+                            if (mip == 2) {
+                                std::cout << "TM1 low=" << low << " matched integral=" << integral(xy) << " roughness=" << roughness
+                                          << " BC5=" << xy << " specular=" << pixel[0] << " filtered prediction=" << predicted
+                                          << " integrated XYZ=" << integrated << " amplification=" << pixel[0] / integrated << '\n';
+                                EXPECT_GT(pixel[0], integrated);
+                            }
+                        }
+                    }
                 }
             }
         }

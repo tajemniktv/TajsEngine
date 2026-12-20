@@ -5,7 +5,9 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdint>
+#include <numbers>
 #include <fstream>
 
 namespace {
@@ -134,5 +136,86 @@ TEST(AssetsL1Texture, ContentAndChannelChangesCannotReuseStalePayloads) {
     EXPECT_EQ(read(original, BC5MetallicRoughness), gb);
     EXPECT_EQ(read(revised, None).at(0), 192);
     EXPECT_EQ(read(original, None).at(0), 32);
+}
+
+// Decode a BC5_UNORM component as an ideal rational BC4 palette. Hardware
+// interpolation rounding belongs to the offscreen sampling checks.
+double bc5_signed_component(TextureProduct const& product, unsigned mip, unsigned x, unsigned y, unsigned channel) {
+    auto const&   layout = product.mips.at(mip);
+    auto const    base = layout.offset + (y / 4) * layout.row_bytes + (x / 4) * 16 + channel * 8;
+    double const  a = product.bytes.at(base), b = product.bytes.at(base + 1);
+    std::uint64_t selectors = 0;
+    for (unsigned i = 0; i < 6; ++i)
+        selectors |= std::uint64_t(product.bytes.at(base + 2 + i)) << (8 * i);
+    auto const   index = (selectors >> (3 * ((y % 4) * 4 + x % 4))) & 7U;
+    double const steps = a > b ? 7 : 5;
+    double const weight = (double(index) - 1) / steps;
+    double const code = index == 0 ? a : index == 1 ? b : (a <= b && index >= 6) ? (index == 6 ? 0 : 255) : a * (1 - weight) + b * weight;
+    return code / 127.5 - 1;
+}
+
+using Signal = std::array<double, 3>;
+double signal_length(Signal n) { return std::hypot(n[0], n[1], n[2]); }
+double angular_error(Signal a, Signal b) {
+    double const dot = a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    return std::acos(std::clamp(dot / (signal_length(a) * signal_length(b)), -1., 1.)) * 180 / std::numbers::pi;
+}
+
+TEST(AssetsL1Texture, NormalFilteringSeparatesReconstructionFromBlockEncoding) {
+    test::TestDirectory      temp;
+    const DerivedDataOptions cache{.directory = temp.path()};
+    auto const               reconstruct = [](double x, double y) { return Signal{x, y, std::sqrt(std::max(0., 1 - x * x - y * y))}; };
+    // Two representable endpoints per channel isolate filtering from codec
+    // loss. A full period cancels Y while X and Z remain unchanged.
+    for (double scale : {1., .5, -1.}) {
+        for (unsigned stripe : {1U, 2U, 4U}) {
+            SCOPED_TRACE(testing::Message() << "scale " << scale << " stripe " << stripe);
+            double const    length = std::abs(scale);
+            auto const      normal = [&](double sign) { return Signal{.4 * length, .6 * length * sign, std::sqrt(.48) * scale}; };
+            core::RgbaImage image{8, 8, {}};
+            for (unsigned i = 0; i < 64; ++i) {
+                for (double value : normal((i % 8 / stripe) % 2 ? -1. : 1.))
+                    image.pixels.push_back(static_cast<std::uint8_t>(std::lround((1 + value) * 127.5)));
+                image.pixels.push_back(255);
+            }
+            auto const bytes = platform::encode_texture_png(image);
+            auto const raw = cached_texture_product(bytes, {}, cache);
+            auto const blocks = cached_texture_product(bytes, {.compression = TextureCompression::BC5}, cache);
+            ASSERT_EQ(raw.mips.size(), 4U);
+            ASSERT_EQ(blocks.mips.size(), 4U);
+            for (unsigned level = 0; level < 4; ++level) {
+                SCOPED_TRACE(level);
+                unsigned const footprint = 1U << level;
+                bool const     filtered = footprint > stripe;
+                for (unsigned y = 0; y < 8 / footprint; ++y)
+                    for (unsigned x = 0; x < 8 / footprint; ++x) {
+                        auto const  expected = normal(filtered ? 0. : (x * footprint / stripe) % 2 ? -1. : 1.);
+                        auto const& mip = raw.mips.at(level);
+                        Signal      xyz{};
+                        for (unsigned c = 0; c < 3; ++c) {
+                            xyz[c] = raw.bytes.at(mip.offset + y * mip.row_bytes + 4 * x + c) / 127.5 - 1.;
+                            EXPECT_NEAR(xyz[c], expected[c], 1. / 255 + 1e-12);
+                        }
+                        EXPECT_NEAR(signal_length(xyz), length * (filtered ? .8 : 1.), .007);
+                        EXPECT_LT(angular_error(xyz, expected), 1.);
+                        // RG8 control uses the identical uncompressed R,G bytes
+                        // at this mip. No project format or sampler is changed.
+                        auto const rg = reconstruct(xyz[0], xyz[1]);
+                        auto const bc =
+                            reconstruct(bc5_signed_component(blocks, level, x, y, 0), bc5_signed_component(blocks, level, x, y, 1));
+                        EXPECT_LT(angular_error(bc, rg), .01);
+                        double const loss = angular_error(rg, xyz);
+                        if (scale < 0)
+                            EXPECT_GT(loss, 80.);
+                        else if (scale < 1)
+                            EXPECT_GT(loss, 15.);
+                        else if (filtered)
+                            EXPECT_NEAR(loss, 6.38, .2);
+                        else
+                            EXPECT_LT(loss, .5);
+                    }
+            }
+        }
+    }
 }
 } // namespace
