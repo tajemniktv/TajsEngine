@@ -22,6 +22,8 @@ what works for a particular revision and workload.
 | Product priorities and dependencies | [Direction](#direction) · [System map](#system-map) |
 | What a name means | [Vocabulary](#vocabulary) · [Named systems](#named-systems) · [Engine and hosts](#engine-and-hosts) |
 | What the engine builds on | [Core primitives](#core-primitives) · [Information model](#information-model) · [Shared contracts](#shared-contracts) |
+| Which assumptions an implementation must preserve | [Foundations](#fundamental-models-and-contracts) · [Numbers](#arithmetic-and-error) · [Space](#coordinates-numbers-and-physical-meaning) · [Projection and rays](#projection-coverage-and-rays) · [Sampling](#sampling-and-reconstruction) · [Execution](#machine-and-execution-model) · [Physics and light](#physical-models) |
+| What must survive a handoff | [Data and persistence](#data-and-persistence) · [Time and publication](#time-authority-and-change) · [Conformance](#conformance-and-uncertainty) |
 | How objects stay connected | [Typed references](#typed-references) · [Editing linked instances](#editing-linked-instances) · [World membership](#world-membership) · [Streaming](#streaming) |
 | What happens to an edit | [Projects and assets](#projects-and-assets) · [Asset ownership](#asset-ownership) · [Saving and undo](#saving-and-undo) · [Engine Content](#engine-content) · [Scenes and Worlds](#scenes-and-worlds) |
 | Who owns shared data | [Resources and caches](#resources-and-caches) · [Spatial queries](#spatial-queries-and-acceleration) · [Textures and materials](#texture-and-material-ownership) |
@@ -83,7 +85,10 @@ Browse TajsEngine by responsibility. The branches group related work.
 Systems can serve several branches, and their dependencies cross the tree.
 
 - **Foundations**
-  - [Mathematics, units and precision](#coordinates-numbers-and-physical-meaning)
+  - [Models and guarantees](#fundamental-models-and-contracts)
+  - [Arithmetic](#arithmetic-and-error), [coordinates](#coordinates-numbers-and-physical-meaning) and [sampling](#sampling-and-reconstruction)
+  - [Machine and execution model](#machine-and-execution-model)
+  - [Physical models](#physical-models)
   - [Identity, references and state](#information-model)
   - [Time, ownership and change](#time-authority-and-change)
   - [Core primitives](#core-primitives)
@@ -280,6 +285,47 @@ state. The preview viewport is one part of that presentation.
 | **Render pipeline / pass** | A render pipeline describes the operations that produce a rendered result. A pass is a unit of work scheduled by the render graph. A graphics or compute pipeline state object configures device execution. |
 | **Baseline / reference / qualified** | A baseline is a named comparison. A reference supplies an expected answer within stated limits. Qualified describes a tested claim for a specified scope. |
 
+## Fundamental models and contracts
+
+Two questions come before choosing an algorithm. What do we mean to
+represent? What can another system rely on when it uses the result?
+
+| Foundation | S0 · Model or assumption | S1 · Guarantee at an engine boundary |
+| --- | --- | --- |
+| Mathematics | Ideal quantities, discrete decisions and finite approximations | State the domain, representation and error that can change a decision. |
+| Machine | Finite storage, parallel execution and asynchronous devices | State who can access which bytes, in what order and until when. |
+| Physics | A chosen model of motion, contact, light or another phenomenon | Name the quantities, units, simplifications and range where the model applies. |
+| Information | Identity, relationships, state and change over time | Establish which version was observed, who can replace it and what remains valid. |
+| Product intent | An authoring task or research question | Identify the observable outcome, acceptable degradation and evidence needed to trust it. |
+
+S0 and S1 describe reasoning and obligations. The [system map](#system-map)
+locates the owners. The [reference hierarchy](#reference-hierarchy) tests
+their claims. A physical model can be too simple even when its implementation
+is mathematically exact. A correct calculation on an obsolete pose can still
+give the wrong answer for this frame.
+
+For a shared operation, make the following recoverable from its types,
+contract and checks. Keep the details next to the operation that owns them.
+
+1. **Question.** Identify the caller, quantity or decision, valid domain,
+   units, coordinate frame, time and input versions.
+2. **Answer.** Define the result, guarantees, uncertainty and treatment of
+   invalid, missing, stale and unsupported inputs.
+3. **Execution.** Identify the owner, readers, limits, publication point and
+   release conditions. Describe what happens when limits are exceeded.
+4. **Evidence.** Give an independent way to check the claim, an acceptance
+   rule and a case that would expose a wrong result.
+
+The numerical examples below give expected answers under stated assumptions.
+Use them to design checks. A result for an engine build needs its own
+[evidence](#evidence-for-a-decision).
+
+For example, “is this doorway clear?” needs a shape or ray, endpoints,
+World state and eligible blockers. A hit can prove obstruction even when
+part of the segment is unloaded. A clear answer needs evidence over the
+whole required segment. Finding the *nearest* hit adds a further obligation
+to exclude every closer candidate.
+
 ## Core primitives
 
 These are the low-level facilities that the rest of the engine can rely on.
@@ -431,38 +477,384 @@ recheck the affected scope.
 
 ## Shared contracts
 
+### Arithmetic and error
+
+Choose the comparison from the consequence of an error. A small position
+error can be acceptable for display and still reverse a visibility decision.
+
+| Kind of result | Required behavior |
+| --- | --- |
+| Discrete | Compare IDs, generations, counts, flags and topology exactly within their stated domain. Define tie handling where order affects the answer. |
+| Measured quantity | State units, a valid range and an absolute or relative error limit. Include a rule near zero. |
+| Conservative decision | State which mistake is forbidden. A broad phase may admit extra work. It must retain every possible hit in the supported domain. |
+| Estimate | State the target, sampling distribution, possible bias and uncertainty. One plausible sample cannot establish accuracy. |
+
+For finite scalars, one useful acceptance rule is
+`abs(actual − reference) ≤ absoluteLimit + relativeLimit × abs(reference)`.
+The absolute term carries the units of the quantity. Pick both limits
+before comparing methods. For directions, compare angles after separately
+checking length and validity. For rotations, compare their action on a
+basis or account for the equivalent quaternion signs. A universal epsilon
+cannot describe all these cases.
+
+- Check ranges **before** size arithmetic, indexing, narrowing or allocation.
+  Prove the entire byte interval fits, including stride, alignment and the
+  final element. Define zero-length behavior. Reserve wrapping arithmetic
+  for operations whose specified result uses it. Counter exhaustion must
+  never make an expired handle valid again.
+- State storage and evaluation precision separately. Account for input
+  conversion, rounding, quantization, accumulation and final encoding.
+  Specify rounding, clipping, signed ranges and endpoint mapping for each
+  packed format. Round conservative limits outward through decode as well.
+- Validate finite inputs and outputs where required. A zero direction,
+  singular basis, undefined derivative or failed solve needs a defined
+  outcome. Keep diagnostic evidence of the original failure. A repaired
+  normal or clamped value is a substitution that can change the claim.
+- Near a decision boundary, use a justified error bound, refine the test
+  or return an uncertain result. An uncertain cull keeps the candidate.
+  An uncertain contact requires further testing before applying an impulse.
+  A solver reports its stopping criterion, residual and iteration limit.
+  A small residual alone can hide a large error in an ill-conditioned problem.
+
+**Precision check.** At 100,000 metres, adjacent binary32 positions are
+7.8125 mm apart. Adding a 1 mm offset there can lose the entire edit.
+Subtracting a camera origin later cannot recover it. Check the smallest
+meaningful separation after every lossy handoff, including save and reload.
+
 ### Coordinates, numbers and physical meaning
 
-- Use metres for distance, seconds for time, kilograms for mass and dimensionless
-  scale. State angle units at boundaries. The native camera uses a left-handed
-  frame with +X right, +Y up and +Z forward at zero rotation. With row vectors,
-  compose `local × parentWorld` and `world × view × projection`. Specify the
-  memory layout separately from the mathematical convention.
-- Identify the space and origin of every position, direction, normal, bound and
-  ray endpoint. Convert source units, axes, winding and tangent handedness
-  together, once at a defined boundary. Transform normals by the inverse
-  transpose of the linear transform when invertible. Handle reflection,
-  singular transforms, degenerate triangles and missing attributes explicitly.
-- At a projection boundary state the viewport, sample center, jitter, clipping
-  and depth convention. The native camera maps near to 0 and far to 1 in
-  normalized device depth. An infinite perspective far plane approaches 1.
-  Compare physical depth in a common space. Screen depth, view-axis distance
-  and ray length are different quantities.
-- Bounds used to reject work must contain the relevant evaluated geometry,
-  including deformation. Validate finite values, indices and ranges before
-  publication. Distinguish conservative bounds from tight bounds. Specify
-  precision, conditioning, quantization and absolute or relative tolerances in
-  the units of the claim. A universal epsilon cannot describe all these cases.
-- Preserve small local detail through hierarchy evaluation and large world
-  handoffs. A view may choose a relative origin without moving another view's
-  World. Pair history with the corresponding prior pose, camera and origin.
-  Specify the intended extent and smallest meaningful edit, motion and contact
-  at distance. Test those limits from authoring through camera, ray and physics
-  queries. The numeric targets, storage precision and origin strategy remain open.
-- State the physical quantity and color interpretation at every conversion.
-  Directional illuminance uses lux, point and spot intensity use candela,
-  surface emission uses luminance in cd/m². Keep scene-linear lighting,
-  texture transfer, exposure, tone mapping and display encoding distinct.
+Use metres, seconds, kilograms and dimensionless scale. Name angle units at
+every boundary. Use radians in trigonometric expressions and convert degree
+fields explicitly. Distinguish axes, rotation order and local or World axes
+when exchanging Euler angles.
+
+| Convention | Native meaning |
+| --- | --- |
+| Axes | Left-handed World and camera frames. At zero camera rotation +X is right, +Y up and +Z forward. |
+| Composition | Row vectors. Apply a local transform before its parent with `local × parentWorld`. A local point reaches clip space through `point × world × view × projection`. |
+| Affine quantities | A point includes translation. A displacement uses the linear part only. A unit direction must be normalized in the space where its length matters. |
+| Normals | For an invertible linear part `A`, transform a row normal with `transpose(inverse(A))` and normalize. Check conditioning before inversion. |
+| Orientation | For a nondegenerate ordered triangle (a, b, c), `cross(b − a, c − a)` gives the oriented unit normal scaled by twice the area. Keep outward orientation, front-facing status and the shading normal distinguishable. |
+| Tangent frame | Use a unit normal N and perpendicular unit tangent T for the chosen UV chart. Reconstruct the bitangent as `sign × cross(N, T)` with sign +1 or −1. |
+
+Identify space, origin and time on both sides of a transform. Convert source
+units, basis, winding, animation and tangent signs coherently at import.
+Account for each reflection once. A mirrored placement changes orientation
+relative to vertex order. A reflected camera image changes projected winding
+without changing the object's material frame. Declare how generated surfaces,
+missing attributes, degenerate triangles and two-sided sheets obtain their
+orientation. Preserve the original side for medium transitions.
+
+**Transform check.** Start at (1, 2, 0), scale X by 2 and Y by 3, then
+translate by (4, 5, 0) in the parent frame. The parent sees (6, 11, 0).
+If the parent maps (x, y, z) to (−y, x, z), the World sees (−11, 6, 0).
+The same input treated as a displacement reaches (−6, 2, 0). Check both
+through CPU evaluation, shader upload and the return path used by picking.
+
+Composition can introduce shear even when each local transform contains
+only translation, rotation and scale. Preserve the evaluated affine result.
+If an edit such as reparenting cannot represent it, report the limitation
+before changing the hierarchy. A collapsed axis can leave a valid position
+while preventing inverse mapping or normal reconstruction.
+
+Bounds for rejection must enclose all relevant evaluated geometry, including
+deformation, displacement and representation error. A swept query must cover
+the requested time interval. The union of two endpoint boxes can miss the
+middle of a rotation. Preserve small local detail through hierarchy evaluation
+and large-world handoffs. A view may choose a relative origin without moving
+another view's World. Specify the intended extent and smallest meaningful edit,
+motion and contact at distance. The numeric targets, storage precision and
+origin strategy remain open.
+
+### Projection, coverage and rays
+
+The native camera uses forward depth. Clip in homogeneous space before the
+perspective divide. For ordinary depth clipping the visible interval is
+`−w ≤ x,y ≤ w` and `0 ≤ z ≤ w`. Require a valid divide at the sample.
+Normalized device depth is 0 at near and 1 at finite far. An infinite
+perspective far plane approaches 1. State the treatment of the far endpoint
+and the clear value. Where a valid depth can equal clear, carry hit validity
+separately.
+
+- Use top-left image coordinates, +X right and +Y down. At unit pixel spacing
+  the unjittered center of pixel (i, j) is (i + ½, j + ½) relative to the
+  viewport origin. Declare render extent, sample pattern, crop, jitter and
+  mapping to display pixels. The single-sample raster control uses top-left
+  edge ownership. In the native unreflected view a front-facing triangle
+  with outward winding appears clockwise. Account for orientation changes
+  before using a raster face flag. Specify ties for coincident surfaces separately.
+- For a perspective camera, identify the field-of-view axis and aspect.
+  Orthographic rays have varying origins and parallel directions. Reconstruct
+  depth in a common physical space. Device depth, view-axis distance and
+  distance along a ray answer different questions.
+- For `P(t) = O + tD`, t measures distance only for unit D in the stated
+  metric. Transform the origin as a point and D as a vector. Renormalizing
+  D requires rescaling the interval and converting hit parameters back before
+  comparing instances. Specify open or closed ends and tie behavior.
+- A finite visibility segment excludes its own endpoints. Account for
+  reconstruction error at both ends, offset on the appropriate geometric
+  side and recompute the segment after moving an endpoint. Check self-hits,
+  nearby blockers, grazing angles and blockers just beyond the light.
+  A collapsed segment needs an explicit result.
+- Pair previous geometry, camera, projection, jitter and origin with the
+  previous observation. For current-to-previous motion in top-left UV,
+  `previousUV = currentUV + motion`. Account for both jitters once. Reject
+  history when correspondence or a valid previous projection is missing.
+
+**Depth check.** For near 1 m and a view-axis distance of 3 m, a finite
+perspective projection with far 9 m gives device depth 3/4. An infinite
+perspective projection gives 2/3. An orthographic projection with the
+same finite limits gives 1/4. Use these values before depth quantization.
+
+**Ray check.** A World ray travels along +X from the origin to a plane
+at 6 m. In an instance scaled by 2 along X, the plane lies at local X = 3
+and the transformed direction has length ½. The hit still occurs at t = 6.
+Normalizing the local direction gives a local distance of 3. Comparing that
+number directly to a World blocker at 4 m would choose the wrong surface.
+
+**Cross-check.** Project a known point, reconstruct it and intersect the
+same surface with a camera ray at that sample. Include a non-square viewport,
+off-axis point, near-plane crossing and mirrored instance. Also compare
+against independently calculated coordinates. A pair of mutually incorrect
+forward and inverse transforms can round-trip perfectly.
+
+### Sampling and reconstruction
+
+Define the quantity over its domain before choosing the sampler. A center
+sample, the average over a pixel and the average over a moving shutter can
+all be correct answers to different questions.
+
+| Boundary | Required statement |
+| --- | --- |
+| Signal | Quantity, units, parameterization, support and discontinuities. Identify discrete categories such as material IDs. |
+| Footprint | How a pixel, ray, texel, time interval or other sample maps into the signal domain. Include orientation and anisotropy when they matter. |
+| Filter | Kernel, normalization, edge extension, transfer conversion and treatment of missing input. Define which space is filtered. |
+| Estimate | Sample positions or distribution, weights, correlation, expected bias and the rule for combining contributions. |
+| Reconstruction | Which samples and history are compatible, which guides may reject them and how confidence or absence is reported. |
+
+Use the local derivative or Jacobian only over a region where that
+approximation is meaningful. A neighboring pixel can belong to another
+surface. Distinguish an invalid footprint from an invalid center. Declare
+what a fallback samples. Mip selection for a camera does not define the
+footprint of a shadow, a reflection or a displaced surface.
+
+For a material point on a projected triangle, reconstruct continuous
+attributes with perspective-correct weights unless the attribute explicitly
+uses another interpolation rule. For screen barycentrics λ and valid clip
+coordinates w, normalize the three values `λᵢ / wᵢ` to sum to one. Carry
+attributes through clipping. Face IDs and material slots remain discrete.
+Compare derivatives on the same primitive before testing across seams.
+
+For random sampling, identify the generator, seed, sample index and meaning
+of each dimension. Specify the measure of every density. Include discrete
+selection probabilities, conditional densities, change-of-variable factors
+and survival probabilities where used. Keep point masses distinct from
+continuous densities. The combined proposals must cover every required
+contribution. State what truncation, clamping or reuse does to the estimate.
+
+For example, a valid zero-radiance path counts toward the average. A lost
+work item is missing evidence. Silently counting it as black or averaging
+only the remaining paths can both bias the result. Report incomplete work
+unless the sampling rule already accounts for that omission.
+
+**Filter checks.** A normalized linear filter should preserve a constant.
+Use an impulse, a ramp, an odd-sized image and a moving subpixel edge to
+check phase, energy, boundaries and stability. Check discrete IDs without
+averaging them. Compare filtered normals and the resulting highlight against
+their respective references. Shading the mean normal generally differs from
+averaging the shaded samples.
+
+### Machine and execution model
+
+Use the [target machine](#direction) to set the baseline. Zen 3 CPU cores,
+RDNA1 GPU execution, host memory, the 8 GB device and storage have different
+limits. On Windows 11 and D3D12, query capabilities and available budgets
+at the point of use. Record adapter, driver, runtime, shader target and
+compiler settings for claims that depend on them. Installed capacity is
+not the budget available to one workload.
+
+| Boundary | What must hold |
+| --- | --- |
+| CPU tasks | Declare who mutates each range and which operation makes completed writes visible. Conflicting accesses require synchronization. A priority or likely completion order gives no ordering guarantee. |
+| SIMD and GPU waves | Specify required widths, active lanes and collective participation. Handle partial groups, divergence, empty input and tails. A wave operation covers its participating lanes only. |
+| GPU workgroups | Define initialization, shared-memory visibility and legal barrier participation. Cross-group dependencies require a mechanism with sufficient scope. Avoid waiting for a group that may never be scheduled concurrently. |
+| CPU and shader data | Agree on scalar widths, signedness, offsets, strides, alignment, matrix layout, binding type and indexing. Check actual compiled layouts and decode asymmetric known values in both directions. |
+| Device queues | Establish execution order, memory visibility and required resource states for each access, including aliasing. Order producer and consumer queues explicitly. |
+| Storage and I/O | Bound requests, decompression size and scratch space. Check short reads, format, identity and cancellation before exposing results. |
+
+**Numerical execution.** A CPU calculation and a shader can differ through
+contraction, reassociation, intermediate precision, subnormal handling,
+transcendental approximations and reduction order. Record assumptions that
+affect the claim. Compare with a more accurate or independently derived
+answer. A compiler mode alone cannot establish equivalence. Exercise a
+non-symmetric matrix with translation to detect a layout mismatch hidden
+by identity matrices. The native CPU–Slang matrix exchange uses row-major
+storage and row-vector multiplication. Check each convention separately.
+
+**Capability selection.** Verify required format operations, feature levels,
+binding limits, shader features and dispatch sizes before selecting a path.
+Record why a candidate was excluded. A software adapter can exercise
+correctness checks within its capabilities. Establish throughput, latency
+and memory behavior on the intended hardware with the actual method active.
+
+**Publication and completion.** A task finishing, a queue accepting work,
+GPU completion and successful readback are distinct observations. Track
+the allocation generation and last use on every relevant queue. Fence
+values from different timelines have no common ordering without an explicit
+dependency. A resource barrier and a cross-queue wait address different
+parts of the handoff.
+
+For example, the copy queue uploads a page. A graphics pass waits for that
+upload and accesses the ready page. A compute reader may still be using it
+when the graphics pass finishes. Protect the bytes, descriptors and mapping
+until all readers finish, or establish a join that proves the same fact.
+Device loss invalidates device-backed claims. Recover from valid inputs or
+report failure without accepting work from the previous device lifetime.
+
+**Capacity.** State an upper bound or a checked growth policy for queues,
+indirect arguments, counters, recursion, scratch space and amplification
+from one input into many outputs. Check capacity before writing. On overflow
+preserve required coverage through a declared fallback, retry or report
+incomplete work. Measure transfers, synchronization, storage traffic and
+peak backing alongside arithmetic cost.
+
+### Physical models
+
+Name the physical quantity before choosing a storage format or slider.
+Distinguish a measured value, a parameter of an idealized model and an
+artistic control. Preserve the author's units across the Inspector, import,
+animation, simulation, shaders and capture metadata. Convert once at an
+identified boundary.
+
+#### Motion and contact
+
+| Quantity | Convention |
+| --- | --- |
+| Position and motion | Metres, metres per second and metres per second squared in a named frame. Express angular rates in radians per second about a stated axis. |
+| Inertia | Mass in kg, center of mass in a stated frame and inertia tensor in kg·m² about a named point and basis. Keep the visual pivot independent. |
+| Interaction | Force in newtons, impulse in N·s and torque in N·m. Specify point of application and duration. |
+| Contact | Identify both shapes, pose times, normal direction, separation sign, tolerance and the interval tested. State the friction, restitution and combination rules in use. |
+
+State which system drives a pose. An authored transform, animation target,
+kinematic motion and simulated body can all describe the same entity.
+Define the handoff of position and velocity when control changes. Recompute
+or invalidate dependent mass properties and collision shapes after scale
+or geometry changes. A teleport needs an explicit policy for contacts,
+velocity and motion history.
+
+Separate a broad-phase candidate from confirmed contact. A discrete overlap
+at the end of a step cannot establish that a fast body never crossed a thin
+wall. Declare when sweeps, substeps or continuous collision are needed.
+Expose the supported speeds, sizes, step lengths and solver tolerances for
+the claim. Qualify drift and penetration over time as well as a single tick.
+
+**Control.** In free space, a 2 N·s impulse through the center of mass of
+a 2 kg body changes its velocity by 1 m/s along the impulse. Apply it once.
+Rendering twice between ticks must leave the result unchanged.
+
+#### Light and color
+
+Keep radiometric energy quantities and photometric, vision-weighted
+quantities distinct. A conversion between them requires a declared spectral
+or color model. Report what the RGB channels encode and how to recover
+the physical quantity from any scaling or pre-exposure.
+
+| Role | Radiometric quantity | Photometric quantity |
+| --- | --- | --- |
+| Total emitted power | Flux in W | Luminous flux in lm |
+| Point or spot emission per solid angle | Intensity in W/sr | Luminous intensity in cd |
+| Light incident per unit area | Irradiance in W/m² | Illuminance in lx |
+| Directional flow per projected area and solid angle | Radiance in W/(m²·sr) | Luminance in cd/m² |
+
+The native controls use illuminance in lux on a plane perpendicular to the
+incoming direction for a directional light, intensity in candela for a point
+or spot light and luminance in cd/m² for surface emission. Specify the angular profile,
+emitting sides, emitting area and range falloff where applicable. A finite
+range fade is an explicit modeling choice. Near a singular source, declare
+the exclusion, finite emitter model or regularization used.
+
+Use scene-linear RGB with Rec.709 primaries and D65 white as the baseline
+for RGB comparisons. Identify a different working space and its conversion
+when used. For linear RGB in that basis, use
+`Y ≈ 0.2126 R + 0.7152 G + 0.0722 B` for relative luminance. When a physical
+intensity and a tint are independent, scale a valid tint to unit Y before
+applying the intensity. Handle black or invalid tint without division by zero.
+An authored RGB quantity that already includes amplitude keeps that amplitude.
+
+Decode color transfer once before linear-light filtering. Identify primaries,
+white point, transfer, range, alpha association and channel meaning at
+image boundaries. A normal, roughness or mask channel follows its own data
+encoding. Preserve scene-linear values above display white. Make exposure,
+tone mapping, gamut mapping and display encoding separately identifiable.
+Read back the pre-exposure scale when comparing values from different frames.
+
+**Lighting control.** In vacuum, an ideal 100 cd point source at 2 m gives
+25 lx on a perpendicular receiver. Tilt the receiver until the direction
+to the source is 60° from the normal. It now receives 12.5 lx. An ideal
+diffuse reflector with reflectance 0.5 then has
+luminance `0.5 × 12.5 / π ≈ 1.9894 cd/m²` from this source. Exclude ambient
+light, occlusion, range fades and display processing. Check each intermediate
+quantity to isolate distance, cosine and diffuse normalization errors.
+
+#### Scattering and media
+
+Use directions pointing from the surface toward the previous vertex and
+toward the next vertex when evaluating a scattering event. Convert incoming
+ray directions accordingly. State whether a returned value includes the
+projected cosine, sampling weights or visibility. Compare like quantities
+at the [transport boundary](#light-transport).
+
+For a passive, non-emissive model, test energy balance across reflected,
+transmitted and absorbed energy under its declared measure. Check reciprocity
+where the model predicts it. For refraction, name the incident and transmitted
+media, indices of refraction and transport convention. Test normal incidence,
+grazing angles and total internal reflection. Distinguish an oriented interface,
+a thin sheet and a closed volume. A normal map cannot move a medium boundary.
+
+For participating media, state whether coefficients are per metre or
+integrated over a segment. In a homogeneous medium with extinction σ in
+inverse metres, unscattered transmittance over distance d is `exp(−σd)`.
+It is one at zero distance and multiplies across adjacent segments. Treat
+in-scattering and emission separately. Use these limits to check atmospheric
+and volume approximations wherever that model applies.
+
+Other physical domains declare equivalent assumptions as they become active.
+For example, distinguish a dimensionless audio sample from calibrated sound
+pressure. State the sampling rate, channel interpretation and gain reference
+before comparing levels. Visual effects can be purely authored motion.
+
+### Data and persistence
+
+Follow the [information model](#information-model) across every handoff.
+Resolving an ID, reading a payload, accepting a change and durably saving
+it are separate operations. Each can succeed while the next remains pending.
+
+Keep the value and its validity separate. A zero value, a proven absence
+and an unknown result must remain distinguishable through a cache lookup,
+GPU readback, automation response and capture. For example, an empty hit
+list can be complete for the loaded cells and incomplete for the requested
+World region. Report the scope actually examined.
+
+| Boundary | Invariant |
+| --- | --- |
+| Schema | Identify the type and format version, field meaning, required and optional values, units, defaults and valid combinations. Distinguish absence, explicit zero and an inherited value. |
+| Stored representation | Define widths, byte order, string encoding, ranges and references. Serialize defined values. Process pointers, uninitialized padding, device addresses and transient handles carry no durable meaning. |
+| Source conversion | Retain source identity, content revision, import options, builder identity and known losses. Validate counts, indices, relationships and bounds independently of decode success. |
+| Snapshot or delta | Bind the payload to its owner, lifetime and revision. Apply a delta only to its declared baseline. Detect gaps, duplicates and obsolete replacements. |
+| Derived result | Key by all result-changing inputs, including interpretation, settings and relevant dependencies. Verify compatibility before reuse. Sharing bytes confers no shared authority to edit. |
+| Durable publication | Define the commit point and recovery behavior. A reader must observe a complete previous or new transaction. Preserve the recoverable baseline on failure. |
+
+Validate staged changes before replacing live state. Reject cycles where
+the relationship requires a hierarchy. Define cycle handling for graphs
+that permit them. Preserve unresolved references for repair when possible.
+An incompatible schema must produce a clear diagnostic. Native formats
+can evolve under the [project compatibility policy](#direction).
+
+**Recovery check.** Interrupt a save after writing new payloads but before
+publishing the catalog, then again after publication. Reopen and verify
+references and contents, including shared dependencies. Evict derived data
+and repeat. A recovery test must distinguish missing original data from
+products the engine can regenerate.
 
 ### Time, authority and change
 
@@ -470,6 +862,14 @@ A saved asset revision, unsaved edit, World revision, simulation tick, render
 sample, presentation and GPU completion fence answer different questions.
 One tick can feed many views. A view can skip publications or redraw without a
 tick. A submitted frame can outlive its view.
+
+Use a monotonic clock for elapsed work. Name the clock and epoch for each
+timestamp. Correlate devices explicitly before comparing timestamps. Define
+the simulation step, time scale, pause behavior, catch-up limit and treatment
+of excess elapsed time. Report discarded time or backlog. Consume an input
+edge once in its assigned context. Interpolation identifies the two states
+and fraction it uses. Presentation cannot advance authoritative simulation.
+A restart creates a new lifetime even when its first tick is again zero.
 
 1. The owner captures immutable inputs, their identities and revisions, the
    relevant time and the intended destination. State the work and memory limits.
@@ -1684,6 +2084,48 @@ Two paths can agree because they share the same faulty importer, simplifier
 or shader. Record shared assumptions. Test a known bad input
 to show that the comparison can fail. A passing fallback cannot qualify a
 provider that never executed.
+
+### Conformance and uncertainty
+
+Start with the smallest observable result that could disprove the claim.
+For example, verify the imported corner and normal, then the selected face,
+then the decoded signal and finally the lit pixel. Record the first point
+of disagreement. A later stage can accidentally cancel an earlier error.
+
+| Claim | Useful control | Failure to inject |
+| --- | --- | --- |
+| Exact identity or ordering | Known records with deliberately different contents, lifetimes and order | Reuse a slot or deliver an obsolete completion |
+| Numeric agreement | Analytic solution or independently derived higher-precision result with an error bound | Swap axes, alter a unit or transpose a non-symmetric matrix |
+| Conservative rejection | Exhaustive candidates on a bounded case, including boundaries and motion | Shrink a bound until it excludes a known hit |
+| Statistical estimate | Independent batches with known sampling rules, uncertainty and convergence checks | Drop valid zero samples or omit a selection probability |
+| Implementation actually used | Effective plan, executed work counters and observed result on the same input | Force fallback or skip a required pass |
+
+**Budget for the reference.** For a scalar with a fixed absolute tolerance
+T, let d be the measured absolute difference and u a defensible bound on
+the reference and measurement error together. Agreement is established if
+`d + u ≤ T`. Disagreement is established if `d − u > T`. Otherwise the result
+is inconclusive. Refine the reference or measurement. For example, with a
+1 mm tolerance and 0.2 mm uncertainty, a 0.9 mm difference is inconclusive.
+Use bounds appropriate to the metric. A statistical confidence interval
+requires an explicit confidence level and assumptions about sampling.
+Report a probabilistic conclusion as such. Zero observed misses in a
+finite sample cannot establish conservative rejection for all inputs.
+
+**Separate variation from bias.** For stochastic results, define the
+independent unit, sample count, seed policy, stopping rule and statistic.
+Use paired inputs to isolate changes where useful. Use independent repeats
+to estimate variation. Correlated neighboring pixels, consecutive frames
+and samples reusing the same history need a dependence model before being
+counted as independent observations. A stable average can still be biased.
+Check multiple sample counts, known limits, outliers and structured error.
+
+**Report the outcome per claim.** Pass and fail require valid evidence.
+Distinguish inconclusive measurements, incomplete coverage, unsupported
+inputs and skipped work. Keep an approximation's measured error separate
+from violations of hard guarantees such as a missing required surface.
+Record which assumptions or revisions changed before carrying evidence
+forward. A default, a historical result and a code path sharing the same
+mistake are insufficient grounds for promotion.
 
 ### Evidence for a decision
 
