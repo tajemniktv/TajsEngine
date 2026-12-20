@@ -7,7 +7,7 @@ RWStructuredBuffer<float4> results : register(u0);
 void CameraFootprintProbe(uint3 id : SV_DispatchThreadID)
 {
     // One thread per pixel, four records per thread.
-    if (id.x >= 6u * 1024u)
+    if (id.x >= 8u * 1024u)
         return;
     const uint mode = id.x / 1024u;
     const uint2 pixel = uint2(id.x % 32u, (id.x / 32u) % 32u);
@@ -23,6 +23,13 @@ void CameraFootprintProbe(uint3 id : SV_DispatchThreadID)
         c += float3(0.375, -0.125, 0.625);
     if (mode == 5u)
         b = a;
+    if (mode >= 6u)
+    {
+        const float base_x = mode == 6u ? -0.03125 : 0.15625;
+        a = float3(base_x, -0.5, 1.0);
+        b = float3(base_x, 0.5, 1.0);
+        c = float3(0.25, 0.0, 4.0);
+    }
     const float3 w = mode == 4u ? float3(1.0) : float3(a.z, b.z, c.z);
     const float3 depth = (float3(a.z,b.z,c.z) - 0.5) * (mode == 4u ? 1.0 : 8.0) / 7.5;
     CameraFootprint fp;

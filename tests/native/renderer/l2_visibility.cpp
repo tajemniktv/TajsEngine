@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <limits>
 #include <optional>
 #include <vector>
 
@@ -27,22 +28,25 @@ struct Hit {
 };
 
 // Camera at the origin. Solve the plane first, then recover barycentrics
-// from the Gram matrix. No engine projection, mesh or BVH helpers.
+// from signed subareas on the dominant projection plane. Forming a Gram
+// determinant can cancel to zero on thin triangles with a valid normal.
 std::optional<Hit> intersect(Triangle const& triangle, Point ray) {
     auto   a = triangle[0], e = triangle[1] - a, f = triangle[2] - a;
     auto   normal = cross(e, f);
     double divisor = dot(normal, ray);
-    if (divisor == 0)
+    if (divisor == 0 || !std::isfinite(divisor))
         return {};
     double t = dot(normal, a) / divisor;
-    if (t < .5 || t >= 8)
+    if (!std::isfinite(t) || t < .5 || t >= 8)
         return {};
-    auto   p = ray * t - a;
-    double ee = dot(e, e), ef = dot(e, f), ff = dot(f, f);
-    double determinant = ee * ff - ef * ef;
-    double u = (ff * dot(p, e) - ef * dot(p, f)) / determinant;
-    double v = (ee * dot(p, f) - ef * dot(p, e)) / determinant;
-    if (u < 0 || v < 0 || u + v > 1)
+    auto const   components = [](Point p) { return std::array{p.x, p.y, p.z}; };
+    auto const   areas = components(normal);
+    auto const   largest = std::ranges::max_element(areas, {}, [](double value) { return std::abs(value); });
+    auto const   axis = static_cast<std::size_t>(largest - areas.begin());
+    auto const   p = ray * t - a;
+    double const u = components(cross(p, f))[axis] / *largest;
+    double const v = components(cross(e, p))[axis] / *largest;
+    if (!std::isfinite(u) || !std::isfinite(v) || u < 0 || v < 0 || u + v > 1)
         return {};
     return Hit{t, u, v};
 }
@@ -59,6 +63,19 @@ TEST(RendererL0Intersection, PlaneAndAreaControls) {
     EXPECT_FALSE(intersect(tri, {.45, .45, 1}));
     EXPECT_FALSE(intersect(tri, {2, 0, 1}));
     EXPECT_FALSE(intersect(Triangle{{tri[0], tri[0], tri[2]}}, {0, 0, 1}));
+}
+
+TEST(RendererL0Intersection, SliverAndNonfiniteControls) {
+    constexpr double width = 0x1p-27;
+    Triangle const   sliver{{{0, 0, 2}, {1, 0, 2}, {1, width, 2}}};
+    auto const       hit = intersect(sliver, {.25, width / 8, 1});
+    ASSERT_TRUE(hit);
+    EXPECT_EQ(hit->z, 2);
+    EXPECT_EQ(hit->u, .25);
+    EXPECT_EQ(hit->v, .25);
+    EXPECT_FALSE(intersect(sliver, {.25, width / 2, 1}));
+    EXPECT_FALSE(intersect(sliver, {1, 0, 0}));
+    EXPECT_FALSE(intersect(sliver, {.25, 0, std::numeric_limits<double>::quiet_NaN()}));
 }
 
 constexpr unsigned side = 64;
@@ -251,7 +268,7 @@ void verify_visibility(Fixture fixture) {
 TEST(RendererL2VisibilityGpu, CameraFootprintAgainstIndependentRays) {
     // World-space ray/plane intersection and Gram inverse. Do not clip
     // helper lanes to the triangle: a neighboring surface can have unrelated UVs.
-    auto const samples = test::l3_probe("CameraFootprintProbe", 6 * 32 * 32 * 4);
+    auto const samples = test::l3_probe("CameraFootprintProbe", 8 * 32 * 32 * 4);
     for (unsigned mode = 0; mode < 6; ++mode) {
         SCOPED_TRACE(mode);
         Triangle t{{{-1.5, -1.25, 2}, {1.75, -1, 3}, {.25, 1.5, 1.75}}};
@@ -332,6 +349,78 @@ TEST(RendererL2VisibilityGpu, CameraFootprintAgainstIndependentRays) {
             EXPECT_GT(clipped, 0U);
         std::cout << "Footprint case=" << mode << " checked=" << checked << " edge=" << crossings << " clipped=" << clipped
                   << " worst=" << worst << '\n';
+    }
+
+    for (unsigned lane = 0; lane < 2; ++lane) {
+        SCOPED_TRACE(lane);
+        auto const  base = (((6 + lane) * 32 + 16) * 32 + 16 + lane) * 4;
+        auto const& center = samples.at(base);
+        ASSERT_EQ(center[3], 1.F);
+        EXPECT_NEAR(center[0], 19. / 48, 2e-5);
+        EXPECT_NEAR(center[1], 13. / 48, 2e-5);
+        EXPECT_NEAR(center[2], 1. / 3, 2e-5);
+        // On the two valid centers z=2 and world y=-1/16. The exact
+        // center derivatives are dz/dx=+/-2 and dz/dy=0 in pixel units.
+        double const direction = lane == 0 ? 1. : -1.;
+        auto const&  gradient = samples.at(base + 1);
+        EXPECT_NEAR(gradient[0], direction * 16. / 3, 2e-5);
+        EXPECT_NEAR(gradient[1], -direction * 19. / 384, 2e-5);
+        EXPECT_NEAR(gradient[2], 0., 2e-5);
+        EXPECT_NEAR(gradient[3], -1. / 64, 2e-5);
+    }
+}
+
+TEST(RendererL2VisibilityGpu, ParallelHelperPreservesVisibleCenter) {
+    graphics::Device   device(test::validation());
+    Renderer           viewer(device, test::shader_assets());
+    constexpr unsigned size = 32, pixel = 16 * size + 16;
+    viewer.resize(size, size);
+
+    auto world = test::world();
+    world.lights.clear();
+    auto& camera = world.camera;
+    camera.position = {};
+    camera.pitch = camera.yaw = camera.roll = camera.aspect_ratio = 0;
+    camera.vertical_fov_degrees = 90;
+    camera.near_distance_m = .5F;
+    camera.far_distance_m = 8;
+
+    // At (16.5, 16.5) the ray reaches the triangle at z=2. The
+    // horizontal helper ray is parallel to its plane x - 3z/32 = -1/8.
+    auto mesh = std::make_shared<assets::MeshAsset>();
+    mesh->min = {-.03125F, -.5F, 1};
+    mesh->max = {.25F, .5F, 4};
+    mesh->vertices = {
+        {.position = {-.03125F, -.5F, 1}, .normal = {0, 0, -1}, .uv = {0, 0}},
+        {.position = {-.03125F, .5F, 1}, .normal = {0, 0, -1}, .uv = {1, 0}},
+        {.position = {.25F, 0, 4}, .normal = {0, 0, -1}, .uv = {0, 1}},
+    };
+    mesh->indices = {0, 1, 2};
+    auto& section = world.sections.emplace_back(test::section(1));
+    section.mesh = mesh;
+    section.material.double_sided = true;
+    section.material.unlit = true;
+    constexpr std::array color{.125F, .5F, .75F};
+    section.material.base_color = {color[0], color[1], color[2]};
+    test::publish(viewer, world, false);
+
+    auto frame = geometry_fixture_options(Output::SurfaceId);
+    test::visibility_buffer.apply(frame);
+    viewer.draw(camera, frame);
+    ASSERT_TRUE(viewer.frame_plan().available());
+    ASSERT_TRUE(test::visibility_buffer.matches(viewer.frame_plan()));
+    auto const identity = viewer.capture_linear(Output::SurfaceId);
+    ASSERT_EQ(identity.pixels.at(4 * pixel), 1.F);
+    ASSERT_EQ(identity.pixels.at(4 * (pixel + 1)), 0.F);
+    EXPECT_NEAR(viewer.capture_linear(Output::Depth).pixels.at(4 * pixel), .8, 1e-6);
+
+    frame.output = Output::BaseColor;
+    viewer.draw(camera, frame);
+    ASSERT_TRUE(viewer.frame_plan().available());
+    ASSERT_TRUE(test::visibility_buffer.matches(viewer.frame_plan()));
+    auto const base_color = viewer.capture_linear(Output::BaseColor);
+    for (unsigned c = 0; c < color.size(); ++c) {
+        EXPECT_NEAR(base_color.pixels.at(4 * pixel + c), color[c], 1e-6);
     }
 }
 

@@ -39,7 +39,17 @@ public float3 camera_quad_delta(float3 area, float3 step, uint lane)
     const float3 first = area - float(lane) * step;
     const float first_sum = first.x + first.y + first.z;
     const float step_sum = step.x + step.y + step.z;
-    return (step - first * (step_sum / first_sum)) / (first_sum + step_sum);
+    const float second_sum = first_sum + step_sum;
+    if (abs(first_sum) > 1e-30 && abs(second_sum) > 1e-30 && isfinite(first_sum) && isfinite(second_sum))
+    {
+        const float3 delta = (step - first * (step_sum / first_sum)) / second_sum;
+        if (all(isfinite(delta)))
+            return delta;
+    }
+    // A helper ray can be parallel to this plane while the visible
+    // center is well defined. Use the local quotient-rule derivative.
+    const float center_sum = area.x + area.y + area.z;
+    return (step - area * (step_sum / center_sum)) / center_sum;
 }
 
 // A known triangle plane is not proof of coverage. Clients integrating
