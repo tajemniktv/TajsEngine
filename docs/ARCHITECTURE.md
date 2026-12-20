@@ -299,6 +299,10 @@ further authoring.
 
 ### Geometry and texture processing
 
+Native mesh bounds must contain every indexed position before publication
+or reimport. Conservative bounds may include unused vertices. This check
+covers stored geometry. Deformation and instance transforms need their own bounds.
+
 glTF preserves authored tangent frames. For missing frames, glTF, OBJ and
 FBX use [MikkTSpace](../engine/assets/tangents.cpp) with the selected UV
 channel. A split duplicates the matching skin and morph entries. Untextured

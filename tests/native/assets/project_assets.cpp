@@ -444,6 +444,53 @@ TEST(AssetsReimportMaterialAuthoring, BlenderProjectionRefreshKeepsAuthoredEdits
     EXPECT_EQ(database.resolve_authored_material(id).textures.front(), original);
 }
 
+TEST(AssetsNativeImport, IndexedBoundsContainImportedGeometry) {
+    test::TestDirectory temp;
+    auto const          directory = std::filesystem::absolute(temp.path());
+    auto const          source = directory / "bounds.gltf";
+    platform::write_png(directory / "parent.png", 1, 1, {255, 255, 255, 255});
+    write_mesh(source, Fixture::Original);
+    auto model = assets::load_gltf(source);
+    auto geometry = std::make_shared<assets::MeshAsset>(*model.meshes.front());
+    ASSERT_EQ(geometry->vertices.size(), 3U);
+    geometry->vertices.push_back({.position = {64, 32, -8}});
+    geometry->max = {2, 1, 0}; // A conservative bound. The extra vertex is not indexed.
+    model.meshes.front() = geometry;
+
+    assets::AssetDatabase catalog;
+    auto const            imported = assets::import_model_assets(catalog, source, model);
+    ASSERT_EQ(imported.size(), 2U);
+    ASSERT_EQ(assets::import_model_assets(catalog, source, model, true), imported);
+    auto const record = *catalog.find(imported.front());
+    auto const verify = [](assets::MeshAsset const& mesh) {
+        ASSERT_EQ(mesh.indices.size(), 3U);
+        ASSERT_EQ(mesh.vertices.size(), 4U);
+        auto const& a = mesh.vertices.at(mesh.indices[0]).position;
+        auto const& b = mesh.vertices.at(mesh.indices[1]).position;
+        auto const& c = mesh.vertices.at(mesh.indices[2]).position;
+        EXPECT_FLOAT_EQ((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x), -1.F);
+        EXPECT_FLOAT_EQ(mesh.max.x, 2.F);
+        EXPECT_FLOAT_EQ(mesh.max.y, 1.F);
+    };
+    verify(*record.get<assets::StaticMeshAsset>()->primitives.front().mesh);
+    auto const project_file = directory / "Bounds.tproject";
+    create_native_project(project_file, "Bounds", catalog, {});
+    auto const reopened = NativeProject(project_file).asset_store().load(record.id);
+    verify(*reopened.get<assets::StaticMeshAsset>()->primitives.front().mesh);
+
+    auto underbounded = std::make_shared<assets::MeshAsset>(*geometry);
+    underbounded->max.x = .5F;
+    model.meshes.front() = underbounded;
+    EXPECT_THROW(static_cast<void>(assets::import_model_assets(catalog, source, model, true)), std::invalid_argument);
+    auto out_of_range = std::make_shared<assets::MeshAsset>(*geometry);
+    out_of_range->indices[0] = static_cast<std::uint32_t>(out_of_range->vertices.size());
+    model.meshes.front() = out_of_range;
+    EXPECT_THROW(static_cast<void>(assets::import_model_assets(catalog, source, model, true)), std::invalid_argument);
+    EXPECT_TRUE(catalog.find(record.id)->shares_payload(record));
+    EXPECT_EQ(catalog.find(record.id)->revision, record.revision);
+    verify(*catalog.find(record.id)->get<assets::StaticMeshAsset>()->primitives.front().mesh);
+}
+
 TEST(AssetsReimportMaterialAuthoring, Contracts) {
     tajs::test::TestDirectory temp;
     const auto                directory = std::filesystem::absolute(temp.path()).lexically_normal();

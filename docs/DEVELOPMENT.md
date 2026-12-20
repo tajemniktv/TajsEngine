@@ -145,9 +145,14 @@ $exe = '.\cmake-build-clang-development\TajsEngine.exe'
 $project = 'E:\MyProjects\Study\Study.tproject'
 python tools/migrate_project.py $exe $project --switch
 & $exe --storage verify $project
+& $exe --storage verify-meshes $project
 & $exe --storage paths $project
 & $exe --storage read 'E:\MyProjects\Study\Content\Scenes\Main.tscene'
 ```
+
+Use `verify-meshes` to decode each native static mesh asset and check indexed geometry
+and bounds, one record at a time. It fails on an empty inventory or any invalid
+mesh. Source correspondence requires a separate check.
 
 For read-only GLB checks, point the scene audit at the original source tree.
 The mesh audit requires NumPy and a directory containing the single-file GLBs

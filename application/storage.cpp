@@ -104,6 +104,25 @@ int run_storage(int argc, wchar_t** argv) {
                 verify(file);
                 return 0;
             }
+            if (command == L"verify-meshes" && argc == 3) {
+                scene::NativeProject project(file);
+                auto const&          store = project.asset_store();
+                std::size_t          meshes = 0, primitives = 0, failures = 0;
+                for (auto const& entry : store.entries()) {
+                    if (entry.metadata.kind != assets::AssetKind::StaticMesh)
+                        continue;
+                    try {
+                        auto const record = store.load(entry.metadata.id);
+                        primitives += record.get<assets::StaticMeshAsset>()->primitives.size();
+                        ++meshes;
+                    } catch (std::exception const& error) {
+                        std::cerr << path_text(entry.path) << " - " << error.what() << '\n';
+                        ++failures;
+                    }
+                }
+                std::cout << std::format("Verified {} meshes ({} primitives), {} failed.\n", meshes, primitives, failures);
+                return meshes && !failures ? 0 : 1;
+            }
             if (command == L"compact" && argc == 3) {
                 with_transaction_lock(file.parent_path(), [&] {
                     verify(file);
@@ -226,7 +245,7 @@ int run_storage(int argc, wchar_t** argv) {
 #endif
         }
         throw std::invalid_argument(
-            "Usage: --storage verify|compact|paths PROJECT, read VIRTUAL_PATH, object PROJECT SHA256, convert SOURCE TARGET");
+            "Usage: --storage verify|verify-meshes|compact|paths PROJECT, read VIRTUAL_PATH, object PROJECT SHA256, convert SOURCE TARGET");
     } catch (std::exception const& e) {
         std::cerr << "Storage: " << e.what() << '\n';
         return 1;

@@ -102,13 +102,21 @@ void check_mesh(MeshAsset const& mesh, bool allow_terrain_cutouts = false) {
         (mesh.indices.empty() && (!allow_terrain_cutouts || mesh.topology != MeshTopology::Triangles)) ||
         mesh.indices.size() % primitive_size != 0U || mesh.texcoord_mask > 3 || mesh.tangent_texcoord > 1U || !finite_vector(mesh.min) ||
         !finite_vector(mesh.max) || mesh.min.x > mesh.max.x || mesh.min.y > mesh.max.y || mesh.min.z > mesh.max.z ||
-        std::ranges::any_of(mesh.indices, [&](auto const index) { return index >= mesh.vertices.size(); }) ||
         std::ranges::any_of(mesh.vertices, [](MeshVertex const& vertex) {
             return !finite_vector(vertex.position) || !finite_vector(vertex.normal) || !finite_vector(vertex.uv) ||
                    !finite_vector(vertex.tangent) || !finite_vector(vertex.uv1) || !finite_vector(vertex.color) || vertex.color.x < 0.0F ||
                    vertex.color.y < 0.0F || vertex.color.z < 0.0F || vertex.color.w < 0.0F || vertex.color.w > 1.0F;
         })) {
         throw std::invalid_argument("The mesh primitive contains invalid geometry, bounds, or UV channels.");
+    }
+    for (auto index : mesh.indices) {
+        if (index >= mesh.vertices.size()) {
+            throw std::invalid_argument("The mesh primitive contains an out-of-range index.");
+        }
+        auto const& p = mesh.vertices[index].position;
+        if (p.x < mesh.min.x || p.x > mesh.max.x || p.y < mesh.min.y || p.y > mesh.max.y || p.z < mesh.min.z || p.z > mesh.max.z) {
+            throw std::invalid_argument("The mesh bounds exclude an indexed vertex.");
+        }
     }
 }
 
