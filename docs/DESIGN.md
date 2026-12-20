@@ -22,7 +22,8 @@ what works for a particular revision and workload.
 | Product priorities and dependencies | [Direction](#direction) · [System map](#system-map) |
 | What a name means | [Vocabulary](#vocabulary) · [Named systems](#named-systems) |
 | What the engine builds on | [Core primitives](#core-primitives) · [Shared contracts](#shared-contracts) |
-| What happens to an edit | [Projects and assets](#projects-and-assets) · [Scenes and Worlds](#scenes-and-worlds) · [Authoring](#authoring-and-play) · [Play in Editor](#play-in-editor) |
+| What happens to an edit | [Projects and assets](#projects-and-assets) · [Scenes and Worlds](#scenes-and-worlds) · [Authoring](#authoring-and-play) · [Simulate](#simulate) · [Play in Editor](#play-in-editor) |
+| Where to run an experiment | [Everyday controls](#everyday-controls) · [Lab workspace](#lab-workspace) · [Snapshots and captures](#snapshots-and-captures) |
 | What powers the editor and in-game interfaces | [TajsUI](#tajsui) |
 | Who owns time, poses, terrain, audio or behavior | [Simulation and other domains](#simulation-and-other-domains) |
 | Who decides what gets drawn | [Rendering](#rendering) · [TajsGeometry](#tajsgeometry) · [TajsMaterials](#tajsmaterials) · [Light transport](#light-transport) |
@@ -73,22 +74,41 @@ Changing an existing guarantee calls for an explicit design decision.
 
 ## System map
 
-Follow one experiment through the engine. A leaf casts a solid rectangular
-shadow. Which decision could explain it? Start at the workflow and follow
-the evidence down to the relevant assumptions. The layers organize questions
-and can span several modules.
+Browse TajsEngine by responsibility. The branches group related work.
+Systems can serve several branches, and their dependencies cross the tree.
 
-| Layer | Where to look | Question for the leaf experiment |
-| --- | --- | --- |
-| S8 · Workflows | [Design checks](#design-checks) | Can I reproduce the shadow after reopening the project? |
-| S7 · Authoring | [TajsUI](#tajsui) and [editor tools](#authoring-and-play) | Did I edit one placement or the shared material? |
-| S6 · World | [Scenes and Worlds](#scenes-and-worlds) | Did the right World receive the edit, including the off-screen caster? |
-| S5 · Systems | [Rendering](#rendering) and [TajsShadows](#tajsshadows) | Which shadow method ran and did it refresh the affected region? |
-| S4 · Domain foundations | [TajsGeometry](#tajsgeometry) and [TajsMaterials](#tajsmaterials) | Which triangle, UV chart, sampler and cutoff supplied coverage? |
-| S3 · Infrastructure | [Assets](#projects-and-assets) and [resources](#resources-and-caches) | Which cooked texture and mip levels were available? |
-| S2 · Primitives | [Core primitives](#core-primitives) | Did a delayed job complete, and when did the upload finish? |
-| S1 · Contracts | [Publication](#time-authority-and-change) and [invalidation](#what-changes-invalidate) | Could an earlier material revision replace the current one? |
-| S0 · Models | [Coordinates and numbers](#coordinates-numbers-and-physical-meaning) and [sampling](#sampling-and-interpretation) | At the same sample location, should the filtered alpha pass the cutoff? |
+- **Foundations**
+  - [Mathematics, units and precision](#coordinates-numbers-and-physical-meaning)
+  - [Identity, time, ownership and change](#time-authority-and-change)
+  - [Core primitives](#core-primitives)
+- **Shared infrastructure**
+  - Platform, execution, synchronization and diagnostics
+  - [Projects, asset processing and storage](#projects-and-assets)
+  - [Graphics, resource management and streaming](#resources-and-caches)
+  - Spatial indexing and queries
+- **World**
+  - [Scenes, linked instances and TajsECS](#scenes-and-worlds)
+  - Simulation, environment, cells and session lifetime
+- **Rendering**
+  - [TajsRenderer, primary visibility and frame planning](#rendering)
+  - [TajsGeometry](#tajsgeometry) and [TajsMaterials](#tajsmaterials)
+  - [TajsRT and TajsBVH](#one-surface-several-readers)
+  - [TajsLighting](#tajslighting)
+    - Direct lighting and [TajsShadows](#tajsshadows)
+    - [TajsGI](#tajsgi), TajsAO and environment lighting
+    - [TajsPT and light transport](#light-transport)
+  - [Reconstruction and presentation](#reconstruction-and-presentation)
+- **[Engine systems](#simulation-and-other-domains)**
+  - Physics, navigation, animation and audio
+  - Terrain, foliage, procedural generation and effects
+  - Input, behavior and scripting
+- **[TajsUI](#tajsui)** — shared widgets, layout, interaction and drawing
+- **[Editor](#authoring-and-play)**
+  - Workspace, documents, asset editors and viewport tools
+  - [Simulate](#simulate) and [Play in Editor](#play-in-editor)
+- **[Research and qualification](#research-and-comparison)**
+  - [Lab workspace](#lab-workspace), fixtures, captures and comparisons
+  - [References, measurements and design checks](#qualification)
 
 **Ownership follows the decision.** Core supplies mechanisms. The domain
 defines valid inputs and substitutions. The owner of live state accepts or
@@ -150,9 +170,13 @@ TajsShadows can use shadow maps, ray queries or a combination of the two.
 | **Material instance** | An asset that inherits a material or another material instance and overrides selected properties. Its inheritance chain is independent of Scene placement. |
 | **World** | Live state for one independent session. Nested Scenes and loaded cells participate in their containing World. A World is internal execution state. |
 | **Play / PIE** | Play in Editor starts an isolated live session inside the editor window from the chosen authored state, including unsaved edits. Stop discards simulation changes. |
+| **Simulate** | Run the Scene under the editor camera to inspect its behavior without taking control of a player. |
 | **Player / observer** | The player remains controllable in gameplay. An observer can inspect the same World through an independent camera. A Play session can have an observer without a player. |
 | **Viewport / camera** | A viewport is a view onto a World. Its navigation camera can be independent of an authored Camera component. |
 | **Cell** | A spatial unit of world membership or streaming. An author need not split a Scene along cell boundaries. |
+| **TajsEngineLab / Lab workspace** | TajsEngineLab is a project containing Scenes and assets. The proposed Lab workspace is an editor layout for running comparisons in any project. |
+| **Fixture** | A repeatable test case with known inputs, conditions and a question to answer. A Scene can be part of a fixture. |
+| **Viewport snapshot / capture set** | A viewport snapshot saves one image. A capture set records several requested outputs and the conditions used to produce them. |
 
 ### Data and execution
 
@@ -426,6 +450,18 @@ measurement and path accumulation.
   semantics. Test deterministic results headlessly and use real native input
   when focus, capture or window behavior is the subject.
 
+### Simulate
+
+Start from the view being edited. Run physics, animation and other time-based
+systems while keeping the editor camera and inspection tools. For example,
+watch a piece of cloth respond to motion, fly around it and inspect its
+deformation without creating a player. Stop discards simulation changes.
+
+Simulate and Play share World evaluation and simulation rules. They differ
+in the experience the author starts with. Simulate starts with inspection.
+Play starts with the project's gameplay and input context. Detaching a camera
+during Play keeps that gameplay running.
+
 ### Play in Editor
 
 **Play Scene** starts in the editor viewport. The editor remains available.
@@ -454,6 +490,76 @@ window and pauses workspace interaction. Same-window Play is the design target.
 **Open.** Decide how to divide input devices and focus between player,
 observer and tools, which viewpoint drives audio and whether the authoring
 draft can also be edited concurrently.
+
+## Research and comparison
+
+An experiment can start at any point in ordinary editing. If a leaf casts a
+solid rectangle in a courtyard, inspect its mask and the shadow from the
+current viewport. Save the image, try a change and compare. A dedicated
+workspace becomes useful when the investigation needs several views, a
+repeatable setup or a reference.
+
+### Everyday controls
+
+- **Project Settings** exposes all user-configurable rendering options,
+  including experimental controls. Group them by result. For example, expanding
+  **Indirect Diffuse** could reveal a probe gather with individual tracing
+  toggles and a radiance cache with its own update controls. Several can be
+  active together. Show dependencies, effective values and why a control is
+  inactive. The available techniques can evolve.
+- **Each viewport** can show its own debug output, including intermediate
+  products such as normals, coverage, page residency and individual lighting
+  contributions. Looking at a diagnostic leaves other views and saved project
+  intent intact.
+- **Any project** can use the same inspection, capture and comparison
+  operations. Let the author start from the current view without moving
+  content to another project or rebuilding the Scene in a test harness.
+
+### Lab workspace
+
+**Direction.** A dedicated workspace could bring these tools together in the
+editor. Open it on the current Scene or choose a standardized fixture. Start
+with two viewports, A and B. Link their cameras and evaluated time for a
+matched comparison. Allow independent navigation for inspection. Each side
+can select its own settings overrides, reference or debug output.
+
+Show what differs between the two configurations. For compatible outputs,
+compute a difference automatically and let the user inspect the same pixel
+on both sides. Compare IDs and coverage as discrete values, depth in common
+physical units and lighting in scene-linear space. Flag mismatched cameras,
+sample positions, revisions or output meanings before interpreting a
+difference as an error. Two methods can disagree without either being a
+qualified reference.
+
+**TajsEngineLab** remains an ordinary authored project. A walkable Campus
+with graphics stations is the showcase direction. Small analytical fixtures
+and repeatable camera routes should also open through ordinary editing.
+Standard fixtures pin the relevant content, configuration, camera or route,
+time, seeds and expected observations. The same fixture should be usable
+interactively and through automation.
+
+### Snapshots and captures
+
+**Save an image** preserves the selected view as an individual picture.
+**Capture a set** runs a chosen group of outputs, such as final color, depth,
+surface identity, mask coverage and shadow visibility. Allow both operations
+from an ordinary viewport and from the Lab workspace.
+
+For a set, fix the evaluated World, pose, camera and relevant settings.
+Record the requested outputs, actual providers, input revisions and sampling
+state alongside the results. Preserve numeric data where a display image
+would lose information. Identify unavailable outputs and their reasons.
+Outputs can require separate draws or convergence. Record those differences
+so a set from one World snapshot can be distinguished from a single GPU frame.
+
+For the courtyard example, compare the original and changed masks at the same
+camera and time. Then isolate the leaf in a small fixture and use the same
+outputs to check which stage first disagrees. The existing
+[capture and comparison tools](DEVELOPMENT.md#capture-and-compare) provide
+part of this workflow.
+
+**Open.** Decide whether a comparison setup can be saved and rerun after the
+project changes, and what it would preserve beyond the captured results.
 
 ## Rendering
 
@@ -495,7 +601,7 @@ label such as “Hybrid” cannot identify which work produced a pixel.
 | Project | Rendering methods, quality and work budgets | Saved intent shared by views |
 | Scene and components | Active camera, environment, authored visibility, lens and light parameters | Saved with the owning asset or placement override |
 | Editor and user | Key bindings, workspace and presentation preferences | Independent of authored content |
-| View and capture | Free camera, diagnostic channel, reference override, export sample count | Local to the request or session |
+| View and capture | Free camera, diagnostic channel, A/B overrides, reference override, export sample count | Local to the request or session |
 | Device and experiment | Available features, budget denials, explicit trial switches | Report separately from authored intent |
 
 For each contribution expose enablement separately from its composition.
@@ -820,10 +926,10 @@ candidate. Imported assets, benchmark fixtures and references also need checks.
 | L7 · Production | Is the delivered method acceptable for the workload? | Matched comparisons under motion, edits, resource pressure and a declared frame budget |
 
 Use the [system map](#system-map) to locate a responsibility and these levels
-to test it. In the leaf example, an S5 shadow failure might come from an L1
-alpha conversion error or an L2 coverage error. Two paths
-using the same importer, simplifier or shader can detect disagreement while
-sharing the same mistake. Record shared assumptions. Test a known bad input
+to test it. In the [courtyard example](#research-and-comparison), an incorrect
+shadow might come from an L1 alpha conversion error or an L2 coverage error.
+Two paths can agree because they share the same faulty importer, simplifier
+or shader. Record shared assumptions. Test a known bad input
 to show that the comparison can fail. A passing fallback cannot qualify a
 provider that never executed.
 
@@ -859,6 +965,8 @@ would establish, without claiming the current engine passes it.
 | Exercise | What must be distinguishable |
 | --- | --- |
 | Place two linked lamps, override one, edit the source, undo, save and reopen | Local versus shared changes, persistent identity and active selections |
+| Simulate a Scene with no player, move the editor camera and stop | Camera control, live simulation and unchanged authored state |
+| Compare the same fixture in an ordinary viewport and the Lab workspace, then capture several debug outputs | Equivalent inputs, intentional overrides, numerical differences and unavailable outputs |
 | Import a mirrored animated cutout, change its material and reimport while older work finishes | Source conversion, posed bounds, sampler and tangent interpretation, old versus current revision |
 | Play an unsaved Scene in the editor viewport, steer the player from an observer view, change a live light and stop | Independent controls, visible live edits, unchanged draft and restored editing view |
 | Disable one technique inside a lighting contribution in a minimal Scene and an authored world | Same controls, actual remaining stages, shared work, image change and measured cost |
@@ -866,11 +974,6 @@ would establish, without claiming the current engine passes it.
 | Deny a child page, overflow a request queue and replace a mip with a frame in flight | Required coverage, exact recovery versus actual page use, physical peak and last-reader retirement |
 | Toggle a method off at startup and on → off → on during use | Requested and effective settings, exclusive work, retained shared inputs, history and release |
 | Translate a known scene far from the origin with two independent cameras | Local detail, world placement, ray endpoints, collision and motion continuity |
-
-TajsEngineLab is an ordinary authored project. A walkable Campus with graphics
-stations is the showcase direction. Keep small analytical fixtures and
-repeatable routes alongside realistic scenes. A showcase should remain useful
-to explore without a special test application.
 
 ### Open and deferred work
 
