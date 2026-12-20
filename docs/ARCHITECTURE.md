@@ -1,5 +1,10 @@
 # Architecture
 
+Read [Design](DESIGN.md) for intended behavior, terminology and decisions that
+span systems. This page describes how the engine implements those ideas, its
+current limitations and local design rationale. A stated target can still be
+unimplemented or awaiting qualification.
+
 Taj's Engine has one authoring model and several ways to use it. A Scene opened
 in the editor and the same Scene rendered from the command line go through the
 same scene evaluation and rendering code. A host decides what to open, when to

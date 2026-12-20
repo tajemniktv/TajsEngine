@@ -3,6 +3,11 @@
 Taj's Engine is a personal project. Check for overlapping changes before editing and
 preserve unrelated work. Treat historical results as evidence for the recorded revision.
 
+Start with [Design](docs/DESIGN.md) for engine terminology, product intent and
+cross-system contracts. Read the relevant sections before designing a feature,
+changing ownership or interpreting a default as intended behavior. Check the
+implementation separately. Flag conflicts and open decisions explicitly.
+
 ## Engineering rules
 
 - Keep the engine independent of editor and capture hosts. Route native input and
@@ -41,8 +46,9 @@ and parked ideas are context only. If board access fails, report it and continue
 
 ## Documentation
 
-[README](README.md) covers first use. [Architecture](docs/ARCHITECTURE.md) owns
-system boundaries, invariants and design rationale. Keep procedures in Development
+[README](README.md) covers first use. [Design](docs/DESIGN.md) owns intended
+behavior and vocabulary. [Architecture](docs/ARCHITECTURE.md) explains current
+system boundaries, mechanisms and limitations. Keep procedures in Development
 and coding policy in Conventions. Update the owning page in the same change when
 its guidance becomes inaccurate. Routine implementation changes need no prose update.
 

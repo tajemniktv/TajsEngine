@@ -134,6 +134,7 @@ Exporting a standalone game from the editor is not yet supported.
 
 ## Working on the engine
 
+- [Design](docs/DESIGN.md) defines the engine's goals, shared vocabulary and intended behavior.
 - [Architecture](docs/ARCHITECTURE.md) explains who owns state and how edits reach a frame.
 - [Development](docs/DEVELOPMENT.md) covers builds, tests, diagnostics and benchmarks.
 - [Conventions](docs/CONVENTIONS.md) covers first-party code and tests.
