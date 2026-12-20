@@ -22,7 +22,7 @@ what works for a particular revision and workload.
 | Product priorities and dependencies | [Direction](#direction) · [System map](#system-map) |
 | What a name means | [Vocabulary](#vocabulary) · [Named systems](#named-systems) |
 | What the engine builds on | [Core primitives](#core-primitives) · [Shared contracts](#shared-contracts) |
-| What happens to an edit | [Projects and assets](#projects-and-assets) · [Scenes and Worlds](#scenes-and-worlds) · [Authoring](#authoring-and-play) · [Simulate](#simulate) · [Play in Editor](#play-in-editor) |
+| What happens to an edit | [Projects and assets](#projects-and-assets) · [Engine Content](#engine-content) · [Scenes and Worlds](#scenes-and-worlds) · [Authoring](#authoring-and-play) · [Simulate](#simulate) · [Play in Editor](#play-in-editor) |
 | Where to run an experiment | [Everyday controls](#everyday-controls) · [Lab workspace](#lab-workspace) · [Fixtures and experiments](#fixtures-and-experiments) · [Snapshots and captures](#snapshots-and-captures) |
 | What powers the editor and in-game interfaces | [TajsUI](#tajsui) |
 | Who owns time, poses, terrain, audio or behavior | [Simulation and other domains](#simulation-and-other-domains) |
@@ -83,7 +83,7 @@ Systems can serve several branches, and their dependencies cross the tree.
   - [Core primitives](#core-primitives)
 - **Shared infrastructure**
   - Platform, execution, synchronization and diagnostics
-  - [Projects, asset processing and storage](#projects-and-assets)
+  - [Projects, asset processing and storage](#projects-and-assets), [Engine Content](#engine-content)
   - [Graphics, resource management and streaming](#resources-and-caches)
   - Spatial indexing and queries
 - **World**
@@ -171,6 +171,7 @@ TajsShadows can use shadow maps, ray queries or a combination of the two.
 | **Project** | The authoring boundary for content roots, catalog, project settings and optional startup Scene. |
 | **Catalog** | The authoritative inventory of persistent assets, paths, references, revisions and dependencies in a project. |
 | **Asset** | A persistently identified item. A path locates it. A rename or move preserves its identity. |
+| **Engine Content** | The engine's read-only asset library. Projects can reference its assets directly or duplicate them into editable project content. |
 | **Scene** | One reusable authored hierarchy. Startup, independently openable and linked are roles of the same asset. Level, Composition, prefab and Blueprint do not name separate native hierarchy types. |
 | **Document / draft / view** | A document owns editable state and history. Its draft contains the working changes. A view presents that state with its own interaction and display choices. |
 | **Entity / component** | An entity is an object in a hierarchy. Components give it data and capabilities. An object in the UI refers to an entity, with no second actor hierarchy. |
@@ -183,8 +184,9 @@ TajsShadows can use shadow maps, ray queries or a combination of the two.
 | **Viewport / camera** | A viewport is a view onto a World. Its navigation camera can be independent of an authored Camera component. |
 | **Cell** | A spatial unit of world membership or streaming. An author need not split a Scene along cell boundaries. |
 | **TajsEngineLab / Lab workspace** | TajsEngineLab is an authored project. The Lab workspace brings comparison tools together in any project. |
-| **Fixture** | A repeatable test case with known inputs, conditions and a question to answer. It includes or identifies the content it needs. |
-| **Experiment / run** | An Experiment describes what to compare and how. A run records one execution, its actual inputs and its results. |
+| **Fixture** | An asset defining a repeatable test case, its inputs, conditions and expected observations. |
+| **Experiment** | An asset defining what to run, measure and compare on a Fixture or Scene. A benchmark is an Experiment configured to measure performance. |
+| **Run** | One execution of an Experiment or an unsaved setup, with its actual inputs, measurements and results. |
 | **Viewport snapshot / capture set** | A viewport snapshot saves one image. A capture set records several requested outputs and the conditions used to produce them. |
 
 ### Data and execution
@@ -334,7 +336,8 @@ views.
 
 ## Projects and assets
 
-The Content Browser, importers, commands and editors use one project inventory.
+The Content Browser, importers, commands and editors use one inventory for
+project-owned assets and the same lookup for [Engine Content](#engine-content).
 Create, rename, move, delete and reference by stable identity. Folders and
 filtered views show the same hierarchy. Moving an asset preserves references.
 A missing startup Scene must leave the project openable for repair. Never
@@ -365,6 +368,28 @@ views. Validate references and revisions together. A failed save must leave
 a recoverable project and a clear dirty state. Closing a tab should release
 the view without forcing loss of the draft. Resolve outstanding changes
 explicitly when closing the owning document or project.
+
+### Engine Content
+
+Every project can use **Engine Content** directly. Browse it in the Content
+Browser and reference a built-in mesh, material or texture by ID. The editor,
+Play and headless tools resolve the same IDs and dependencies. A project
+saves its references while the engine supplies the built-in definitions.
+
+Each published engine ID is reserved and identifies one immutable revision.
+If a change would alter an existing Scene or test case, publish a new ID and
+keep the earlier definition available. A project cannot shadow an engine ID.
+Report an unknown revision as a missing dependency.
+
+Choose **Duplicate into project** to make an editable asset with a new project
+ID. The copy keeps its dependency references. Duplicating a mesh, for example,
+leaves its default material shared. To customize that material as well,
+duplicate it and assign the copy where wanted. For a few property overrides,
+create a project material instance with the built-in material as its parent.
+Existing users of the original continue to see it unchanged.
+
+The [current library](ARCHITECTURE.md#what-is-saved) provides primitives and
+defaults. Extend the same model to [standard research assets](#fixtures-and-experiments).
 
 ## Scenes and Worlds
 
@@ -550,33 +575,50 @@ in another project leaves that project and its content in place.
 
 ### Fixtures and experiments
 
-The engine supplies a versioned set of **standard fixtures**, including the
-meshes, materials, textures and other inputs each case needs. The editor and
-headless tools can resolve the same fixture without TajsEngineLab or a manual
-import. Each fixture identifies its setup, camera or route, time, relevant
-seeds and expected observations. Its reference claims still need evidence.
+**Direction.** Fixtures and Experiments are first-class assets. Create and
+duplicate them in the Content Browser. Edit and save them using the same
+dependency, undo and revision rules as other assets. Supply standard Fixtures,
+Experiments and their meshes, materials and textures through
+[Engine Content](#engine-content).
+They must work in an empty project and through headless automation without
+TajsEngineLab or a manual import.
 
-For example, open a cutout fixture in an ordinary viewport, inspect its mesh
-and material, then try changing the alpha cutoff on side B in the Lab. Keep
-the supplied original intact. To keep an edited material, make a project
-variant that records which fixture revision it came from. A later update to
-the supplied content must leave the author's changes intact.
+A **Fixture** defines the case to study. It identifies the inputs, initial
+state, relevant seeds and expected observations. Inputs can include a Scene,
+source files for an import check or generated data with a known generator
+version and parameters. An author can inspect the resulting case in a normal
+viewport and reuse it across many Experiments.
 
-**Direction.** Let an author save a comparison as a reusable **Experiment**
-in the project. It references a fixture or Scene and records the camera or
-route, timing, A/B overrides, requested outputs and comparison rules. Run it
-from the editor or through automation. A quick comparison needs no saved
-Experiment. Saving one leaves Project Settings unchanged.
+An **Experiment** references a Fixture or an ordinary Scene. Choose a camera
+or route, timing, settings overrides and outputs. Define a single measurement
+or compare variants. Make the following tasks possible entirely in the editor
+and run the same saved definition headlessly.
 
-A **run** records the resolved revisions, effective settings, captures and
-measurements separately. If a material has changed since the previous run,
-show that change alongside the difference image. Reproducing the earlier run
-requires the earlier inputs. Report missing revisions explicitly.
+| Task | What the author specifies |
+| --- | --- |
+| Correctness comparison | The quantity to compare, reference and its provenance, compatible inputs, metric, units and tolerance |
+| Benchmark | The workload, cache conditions, warmup, measurement interval, repetitions, counters and optional performance budget |
 
-**Open.** Should fixtures and Experiments have their own asset types in the
-Content Browser? Standard cases need stable identities and inspectable
-dependencies even if some are generated. The choice of how to retain old
-inputs, including unsaved edits, is also open.
+For example, use the same cutout Fixture to check a shadow against a known
+mask and to measure the cost of rendering it during a camera turn. Duplicate
+the material into the project to try a different cutoff. In the Experiment,
+record the original revision and the override. Recheck whether the expected
+mask still applies.
+
+A quick comparison needs no saved asset. Saving an Experiment leaves Project
+Settings unchanged. Each **run** records the setup used, including the
+Experiment and Fixture revisions where applicable, resolved inputs, effective
+settings and actual providers. Captures and measurements are generated
+artifacts. Let authors retain and browse them alongside the Experiment.
+A previous capture can serve as a baseline. Its use as a reference requires
+[evidence for the claim](#qualification).
+
+Show changes since the previous run. Distinguish testing current edits from
+reproducing earlier inputs. Report missing revisions, unavailable outputs and
+incompatible comparisons explicitly. None counts as a passing check.
+
+**Open.** Decide how to retain old inputs, including unsaved edits, and how
+long to keep run artifacts.
 
 ### Snapshots and captures
 
@@ -1015,7 +1057,8 @@ would establish, without claiming the current engine passes it.
 | Place two linked lamps, override one, edit the source, undo, save and reopen | Local versus shared changes, persistent identity and active selections |
 | Simulate a Scene with no player, move the editor camera and stop | Camera control, live simulation and unchanged authored state |
 | Compare the same fixture in an ordinary viewport and the Lab workspace, then capture several debug outputs | Equivalent inputs, intentional overrides, numerical differences and unavailable outputs |
-| Save an Experiment using a supplied fixture, edit a project variant and rerun headlessly | Unchanged standard inputs, changed dependencies, repeatable setup and separate run results |
+| Duplicate an Engine Content mesh into a project, customize its material and reopen | New project IDs, unchanged built-ins, retained dependency references and explicit reassignment |
+| Author a correctness check and a benchmark on one Fixture, edit a project variant and rerun headlessly | Unchanged standard inputs, changed dependencies, reference validity and separate run results |
 | Import a mirrored animated cutout, change its material and reimport while older work finishes | Source conversion, posed bounds, sampler and tangent interpretation, old versus current revision |
 | Play an unsaved Scene in the editor viewport, steer the player from an observer view, change a live light and stop | Independent controls, visible live edits, unchanged draft and restored editing view |
 | Disable one technique inside a lighting contribution in a minimal Scene and an authored world | Same controls, actual remaining stages, shared work, image change and measured cost |
