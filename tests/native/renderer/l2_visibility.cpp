@@ -1,5 +1,7 @@
 #include "tests/support/primary_cases.h"
 #include "tests/support/graphics.h"
+#include "tests/support/l3_probe.h"
+#include <iostream>
 #include "tests/support/render_fixture.h"
 
 #include <algorithm>
@@ -246,6 +248,93 @@ void verify_visibility(Fixture fixture) {
                 }
             }
 }
+TEST(RendererL2VisibilityGpu, CameraFootprintAgainstIndependentRays) {
+    // World-space ray/plane intersection and Gram inverse. Do not clip
+    // helper lanes to the triangle: a neighboring surface can have unrelated UVs.
+    auto const samples = test::l3_probe("CameraFootprintProbe", 6 * 32 * 32 * 4);
+    for (unsigned mode = 0; mode < 6; ++mode) {
+        SCOPED_TRACE(mode);
+        Triangle t{{{-1.5, -1.25, 2}, {1.75, -1, 3}, {.25, 1.5, 1.75}}};
+        if (mode == 1)
+            t[0] = {-.1875, -.125, .125};
+        if (mode == 2)
+            t[0].z = -.5;
+        if (mode == 3)
+            t[2] = {.625, 1.375, 2.375};
+        if (mode == 5)
+            t[1] = t[0];
+        auto const   e = t[1] - t[0], f = t[2] - t[0], n = cross(e, f);
+        double const ee = dot(e, e), ef = dot(e, f), ff = dot(f, f), determinant = ee * ff - ef * ef;
+        auto const   plane = [&](double x, double y) {
+            double const u = x / 16 - 1, v = 1 - y / 16;
+            Point const  origin = mode == 4 ? Point{u, v, 0} : Point{};
+            Point const  ray = mode == 4 ? Point{0, 0, 1} : Point{u, v, 1};
+            double const z = dot(n, t[0] - origin) / dot(n, ray);
+            Point const  local = ray * z - (t[0] - origin);
+            return Hit{z, (ff * dot(local, e) - ef * dot(local, f)) / determinant, (ee * dot(local, f) - ef * dot(local, e)) / determinant};
+        };
+        auto const inside = [](Hit h) { return h.u >= 0 && h.v >= 0 && h.u + h.v <= 1 && h.z >= .5 && h.z <= 8; };
+        unsigned   checked = 0, crossings = 0, clipped = 0;
+        double     worst = 0;
+        for (unsigned y = 0; y < 32; ++y)
+            for (unsigned x = 0; x < 32; ++x) {
+                unsigned const base = ((mode * 32 + y) * 32 + x) * 4;
+                auto const&    center = samples.at(base);
+                if (mode == 5) {
+                    ASSERT_EQ(center[3], 0.F);
+                    continue;
+                }
+                auto const h = plane(x + .5, y + .5);
+                if (!inside(h)) {
+                    if (h.z > 0 && h.z < .5 && h.u >= 0 && h.v >= 0 && h.u + h.v <= 1) {
+                        ASSERT_EQ(center[3], 1.F);
+                        EXPECT_LT(samples.at(base + 3)[3], 0.F);
+                        ++clipped;
+                    }
+                    continue;
+                }
+                ++checked;
+                ASSERT_EQ(center[3], 1.F);
+                auto const  corner = plane(x + 1., y);
+                auto const& actual = samples.at(base + 2);
+                ASSERT_EQ(actual[3], 1.F);
+                auto const check = [&](double value, double expected) {
+                    EXPECT_NEAR(value, expected, 2e-5) << x << "," << y;
+                    worst = std::max(worst, std::abs(value - expected));
+                };
+                check(center[0], 1 - h.u - h.v);
+                check(center[1], h.u);
+                check(center[2], h.v);
+                check(actual[0], 1 - corner.u - corner.v);
+                check(actual[1], corner.u);
+                check(actual[2], corner.v);
+                auto const hx = plane((x ^ 1U) + .5, y + .5), hy = plane(x + .5, (y ^ 1U) + .5);
+                if (!inside(hx) || !inside(hy) || !inside(corner))
+                    ++crossings;
+                auto const&  uv = samples.at(base + 1);
+                double const sx = x % 2 ? -1. : 1., sy = y % 2 ? -1. : 1.;
+                check(uv[0], 8 * sx * (hx.v - h.v));
+                check(uv[1], .125 * sx * (hx.u - h.u));
+                check(uv[2], 8 * sy * (hy.v - h.v));
+                check(uv[3], .125 * sy * (hy.u - h.u));
+                auto const&  surface = samples.at(base + 3);
+                double const len = std::hypot(h.u, h.v, 1.);
+                check(surface[0], h.u / len);
+                check(surface[1], h.v / len);
+                check(surface[2], 1 / len);
+                check(surface[3], (h.z - .5) / 7.5 * (mode == 4 ? 1. : 8 / h.z));
+            }
+        if (mode == 5)
+            continue;
+        EXPECT_GT(checked, 50U);
+        EXPECT_GT(crossings, 0U);
+        if (mode == 1)
+            EXPECT_GT(clipped, 0U);
+        std::cout << "Footprint case=" << mode << " checked=" << checked << " edge=" << crossings << " clipped=" << clipped
+                  << " worst=" << worst << '\n';
+    }
+}
+
 TEST(RendererL2VisibilityGpu, SeparateInstances) { verify_visibility(Fixture::Separate); }
 TEST(RendererL2VisibilityGpu, SingleMesh) { verify_visibility(Fixture::Grouped); }
 TEST(RendererL2VisibilityGpu, InteriorNodes) { verify_visibility(Fixture::Dense); }

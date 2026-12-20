@@ -873,6 +873,76 @@ TEST(RendererTexturedSceneGpu, LinearMipDemandUsesEachBindingAndProtectsSharedPi
     device.wait_idle();
 }
 
+TEST(RendererTexturedSceneGpu, SparseNormalFootprint) {
+    using namespace tajs;
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    if (device.capabilities().tiled_resources < D3D12_TILED_RESOURCES_TIER_2)
+        GTEST_SKIP() << "Requires tiled texture promotion";
+    Renderer           view(device, test::shader_assets());
+    constexpr unsigned size = 257;
+    view.resize(size, size);
+    auto world = test::world();
+    world.lights.front().properties.direction = {0, 0, -1};
+    world.lights.front().properties.intensity = 1;
+    world.lights.front().properties.color = {1, 1, 1};
+    world.lights.front().properties.shadows = false;
+    auto& box = world.sections.emplace_back(test::section(1));
+    box.bounds = test::bounds(box);
+    world.bounds = box.bounds;
+    // The four-texel period averages to red 136 at mip two.
+    // At mip one the center hits the first pair and retains red 80.
+    std::vector<std::uint8_t> bytes;
+    bytes.reserve(512 * 512 * 4);
+    for (unsigned i = 0; i < 512 * 512; ++i)
+        bytes.insert(bytes.end(), {static_cast<std::uint8_t>(i & 2 ? 192 : 80), 128, 242, 255});
+    auto& binding = box.material.normal_texture;
+    binding.image =
+        std::make_shared<assets::ImageAsset const>(assets::ImageAsset{platform::encode_texture_png({512, 512, std::move(bytes)})});
+    binding.sampling = {assets::TextureFilter::Nearest, assets::TextureFilter::Nearest, assets::TextureMipFilter::Nearest};
+    binding.transform.offset = {1.F / 512, 1.F / 512};
+    auto& camera = world.camera;
+    camera.position = {0, 0, -6};
+    camera.projection_kind = scene::CameraProjection::Orthographic;
+    auto frame = geometry_fixture_options(Output::Normals);
+    // Only interactive lighting admits sparse mips. Read its guides
+    // without switching to a diagnostic that pins the full texture.
+    frame.output = Output::Lighting;
+    frame.capture_guides = true;
+    frame.direct_specular = true;
+    frame.material_mip_upload_kib = 256;
+    bool initial = true;
+    for (float width_px : {100.F, 200.F, 100.F}) {
+        SCOPED_TRACE(width_px);
+        camera.orthographic_width_m = camera.orthographic_height_m = size / width_px;
+        if (initial)
+            view.set_interactive_world(world, frame);
+        initial = false;
+        for (unsigned step = 0; step < 4; ++step) {
+            view.prepare(camera, frame);
+            device.wait_idle();
+        }
+        view.draw(camera, frame);
+        ASSERT_TRUE(view.frame_plan().available());
+        auto const& stats = view.material_mips();
+        std::cout << "Footprint stream=" << stats.streamed << " pinned=" << stats.pinned << " requests=" << stats.requests
+                  << " resident=" << stats.resident_mip << " requested=" << stats.requested_mip << " mapped=" << stats.mapped_tiles
+                  << " pending=" << stats.pending << '\n';
+        ASSERT_EQ(stats.streamed, 1U);
+        ASSERT_GT(stats.mapped_tiles, 0U);
+        ASSERT_LE(view.material_mips().resident_mip, width_px == 100 ? 2U : 1U);
+        auto const       image = view.capture_linear(Output::Normals);
+        double const     x = width_px == 100 ? 17. : -95.;
+        double const     length = std::hypot(x, 1., 229.);
+        std::array const expected{x / length, -1. / length, -229. / length};
+        for (unsigned c = 0; c < 3; ++c)
+            ASSERT_NEAR(image.pixels.at((size * size / 2) * 4 + c), expected[c], .001);
+        std::cout << "Footprint width=" << width_px << " mip=" << view.material_mips().resident_mip
+                  << " tiles=" << view.material_mips().mapped_tiles << '\n';
+    }
+    device.wait_idle();
+}
+
 TEST(RendererTexturedSceneGpu, StaleSparsePrefixRetiresExpandedMapping) {
     using namespace tajs;
     using namespace renderer;

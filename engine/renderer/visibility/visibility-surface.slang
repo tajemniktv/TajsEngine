@@ -1,6 +1,7 @@
 module visibility_surface;
 
 import frame.frame_data;
+import materials.camera_footprint;
 import frame.raster_surface;
 import frame.surface_history;
 import materials.surface_eval;
@@ -81,17 +82,6 @@ Vertex visibility_vertex(ByteAddressBuffer stream, uint4 geometry, uint index, V
     result.maps1 = instance.layers.maps1;
     result.maps2 = instance.layers.maps2;
     return result;
-}
-
-float3 visibility_quad_delta(float3 area, float3 step, uint lane)
-{
-    // Evaluate both lanes of this triangle, even when its neighbor in the
-    // visibility image belongs to a different surface. Factoring the quotient
-    // difference preserves gradients when the UVs have a large common offset.
-    const float3 first = area - float(lane) * step;
-    const float first_sum = first.x + first.y + first.z;
-    const float step_sum = step.x + step.y + step.z;
-    return (step - first * (step_sum / first_sum)) / (first_sum + step_sum);
 }
 
 bool needs_receiver_correction(uint flags, uint primitive)
@@ -181,22 +171,13 @@ public bool reconstruct_visibility(float4 pixel, out RasterSurface input,
     const Surface a = instance_surface(va);
     const Surface b = instance_surface(vb);
     const Surface c = instance_surface(vc);
-    const float2 ndc = pixel.xy * surface_controls.xy * float2(2.0, -2.0) + float2(-1.0, 1.0);
-    const float3 clip_w = float3(a.position.w, b.position.w, c.position.w);
-    const float3 plane_x = float3(a.position.x, b.position.x, c.position.x) - ndc.x * clip_w;
-    const float3 plane_y = float3(a.position.y, b.position.y, c.position.y) - ndc.y * clip_w;
-    // Homogeneous equations work for perspective, orthographic, and near-plane
-    // crossing triangles without dividing individual vertices by clip W.
-    const float3 area = cross(plane_x, plane_y);
-    const float total = area.x + area.y + area.z;
-    if (abs(total) <= 1e-30 || !isfinite(total))
-    {
+    CameraFootprint footprint;
+    if (!camera_footprint(a.position,b.position,c.position,pixel.xy,surface_controls.xy,footprint))
         return false;
-    }
-    const float3 weight = area / total;
+    const float3 weight = footprint.weight;
     const uint2 lane = uint2(pixel.xy) & 1u;
-    const float3 dx = visibility_quad_delta(area, cross(-2.0 * surface_controls.x * clip_w, plane_y), lane.x);
-    const float3 dy = visibility_quad_delta(area, cross(plane_x, 2.0 * surface_controls.y * clip_w), lane.y);
+    const float3 dx = camera_quad_delta(footprint.area, footprint.step_x, lane.x);
+    const float3 dy = camera_quad_delta(footprint.area, footprint.step_y, lane.y);
     const float3 world_b = b.world - a.world;
     const float3 world_c = c.world - a.world;
     const float4 uv_b = b.uv - a.uv;

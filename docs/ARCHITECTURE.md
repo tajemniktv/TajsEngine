@@ -1838,6 +1838,16 @@ includes its projected cosine once. The geometric plane separates reflection
 and transmission even when a normal map tilts the shading frame. Shading
 resolves unlit emission or coat attenuation once for the outgoing direction.
 
+[Camera footprint](../engine/renderer/materials/camera-footprint.slang)
+uses the evaluated triangle in clip space and the internal pixel center.
+Its homogeneous barycentric plane supports off-center samples without
+dividing by each vertex W. Raster gradients evaluate the same triangle
+at both quad lanes, including across visibility boundaries. A projected
+point on that plane establishes neither coverage nor a matching source
+face. Integration must check clipping, edge ownership and occlusion
+before reusing a surface. A failed projection is unknown, distinct from
+a valid constant UV field.
+
 The evaluated mesh owns the tangent UV set. Its identity travels with
 the material row across page replacements and ray instance reordering.
 A normal binding can reuse the authored frame on that UV set under
