@@ -7,6 +7,8 @@ Start with [Design](docs/DESIGN.md) for engine terminology, product intent and
 cross-system contracts. Read the relevant sections before designing a feature,
 changing ownership or interpreting a default as intended behavior. Check the
 implementation separately. Flag conflicts and open decisions explicitly.
+Only edit `docs/DESIGN.md` when the user directly requests a change to it.
+If the request is unclear, ask the user before editing that file.
 
 ## Engineering rules
 
@@ -49,8 +51,10 @@ and parked ideas are context only. If board access fails, report it and continue
 [README](README.md) covers first use. [Design](docs/DESIGN.md) owns intended
 behavior and vocabulary. [Architecture](docs/ARCHITECTURE.md) explains current
 system boundaries, mechanisms and limitations. Keep procedures in Development
-and coding policy in Conventions. Update the owning page in the same change when
-its guidance becomes inaccurate. Routine implementation changes need no prose update.
+and coding policy in Conventions. Keep implementation documentation current
+when its guidance becomes inaccurate. If this exposes a design conflict,
+report it and follow the Design editing rule above. Routine implementation
+changes need no prose update.
 
 Prefer working examples, tests, configuration and built-in help for details they
 already express. Keep plans and historical results in issues, PRs or artifacts.

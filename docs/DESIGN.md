@@ -1,10 +1,14 @@
 # TajsEngine design
 
-Taj's Engine is a personal graphics research engine and editor. The central
-research goal is real-time global illumination that approaches a converged
-path-traced image on a Radeon RX 5700 XT, including while the camera and world
-move. The editor is part of the product. Creating a world, changing it, walking
-through it and finding out why a pixel looks wrong should all be enjoyable.
+Taj's Engine is a personal engine and editor for exploring ideas in graphics
+and game engine design. Its purpose is to make research easy to start and
+fun to pursue. Build a world, try an idea, see what changed and find out why.
+A surprising result should be easy to investigate and reproduce.
+
+The original challenge was real-time global illumination on a Radeon RX 5700 XT
+that approaches a converged path-traced image even as the camera and world
+move. It remains a useful test of how geometry, materials, lighting and
+reconstruction work together.
 
 This page defines **what the engine should do**, the vocabulary for discussing
 it and the decisions that implementations must preserve. Start here when a
@@ -16,11 +20,13 @@ what works for a particular revision and workload.
 | Find | Start here |
 | --- | --- |
 | Product priorities and dependencies | [Direction](#direction) · [System map](#system-map) |
-| What a name means | [Vocabulary](#vocabulary) |
-| What must stay true across systems | [Shared contracts](#shared-contracts) |
-| What happens to an edit | [Projects and assets](#projects-and-assets) · [Scenes and Worlds](#scenes-and-worlds) · [Authoring and Play](#authoring-and-play) |
+| What a name means | [Vocabulary](#vocabulary) · [Named systems](#named-systems) |
+| What the engine builds on | [Core primitives](#core-primitives) · [Shared contracts](#shared-contracts) |
+| What happens to an edit | [Projects and assets](#projects-and-assets) · [Scenes and Worlds](#scenes-and-worlds) · [Authoring](#authoring-and-play) · [Play in Editor](#play-in-editor) |
+| What powers the editor and in-game interfaces | [TajsUI](#tajsui) |
 | Who owns time, poses, terrain, audio or behavior | [Simulation and other domains](#simulation-and-other-domains) |
 | Who decides what gets drawn | [Rendering](#rendering) · [TajsGeometry](#tajsgeometry) · [TajsMaterials](#tajsmaterials) · [Light transport](#light-transport) |
+| How lighting methods cooperate | [TajsShadows](#tajsshadows) · [TajsGI](#tajsgi) · [Reconstruction and presentation](#reconstruction-and-presentation) |
 | What a change affects | [Settings](#settings-and-effective-behavior) · [Execution ownership](#execution-ownership) · [Invalidation](#what-changes-invalidate) |
 | How to judge a result | [Qualification](#qualification) · [Design checks](#design-checks) |
 | Which choices remain unsettled | [Open and deferred work](#open-and-deferred-work) |
@@ -37,10 +43,14 @@ Changing an existing guarantee calls for an explicit design decision.
 
 ## Direction
 
-- **Author first.** Create a project, import or make assets, assemble a Scene,
-  edit a linked source in context, undo, save, reopen and try unsaved changes in
-  Play. Prioritize this loop over standalone packaging. Shipping a game or a
-  commercial engine is outside the present goal.
+- **Make experimentation inviting.** Keep the path from an idea to its first
+  visible result short. Let the user explore freely, compare with a known
+  baseline, inspect intermediate results and return to what worked. Require
+  evidence when drawing conclusions, while keeping casual exploration easy.
+- **Make worlds easy to author.** Create a project, import or make assets,
+  assemble a Scene, edit a linked source in context, undo, save, reopen and
+  try unsaved changes in Play. Prioritize this loop over standalone packaging.
+  Shipping a game or a commercial engine is outside the present goal.
 - **Make experiments comparable.** Let people and agents change one meaningful
   method, inspect its actual inputs, see the result and explain the cost.
   Establish physical baselines, improve execution while preserving the answer,
@@ -61,21 +71,22 @@ Changing an existing guarantee calls for an explicit design decision.
 
 ## System map
 
-Use these layers to locate responsibilities. A layer can span several modules.
-A workflow can use several layers directly. The table implies neither a library
-per row nor a requirement to build everything in order.
+Follow one experiment through the engine. A leaf casts a solid rectangular
+shadow. Which decision could explain it? Start at the workflow and follow
+the evidence down to the relevant assumptions. The layers organize questions
+and can span several modules.
 
-| Layer | Responsibility | Question to answer |
+| Layer | Where to look | Question for the leaf experiment |
 | --- | --- | --- |
-| S0 · Models | Mathematics, machine behavior, physical models, information and change | What is being represented and what constitutes an error? |
-| S1 · Contracts | Units, coordinate frames, time, identity, ownership, consistency and validity | What can a caller rely on? |
-| S2 · Primitives | Values, math, containers, memory, tasks, synchronization, encoding and diagnostics | What mechanism has the same meaning for many owners? |
-| S3 · Infrastructure | Platform, graphics, storage, asset processing, ECS, documents, streaming, tests | How is work executed and data published safely? |
-| S4 · Domain foundations | Geometry, materials, texture signals, spatial queries, cameras, lights, poses, shapes and fields | What is the meaning of a surface, sample or query? |
-| S5 · Systems | Rendering, simulation, animation, audio, terrain, navigation and effects | How do algorithms consume those meanings? |
-| S6 · World orchestration | Sessions, evaluation, clocks, cells, environment and Play isolation | Which state belongs together now? |
-| S7 · Authoring | Workspace, documents, inspectors, viewport tools and previews | Who can inspect and change that state? |
-| S8 · Workflows | Import, edit, play, validate, optimize and deliver | Can the author accomplish the intended task? |
+| S8 · Workflows | [Design checks](#design-checks) | Can I reproduce the shadow after reopening the project? |
+| S7 · Authoring | [TajsUI](#tajsui) and [editor tools](#authoring-and-play) | Did I edit one placement or the shared material? |
+| S6 · World | [Scenes and Worlds](#scenes-and-worlds) | Did the right World receive the edit, including the off-screen caster? |
+| S5 · Systems | [Rendering](#rendering) and [TajsShadows](#tajsshadows) | Which shadow method ran and did it refresh the affected region? |
+| S4 · Domain foundations | [TajsGeometry](#tajsgeometry) and [TajsMaterials](#tajsmaterials) | Which triangle, UV chart, sampler and cutoff supplied coverage? |
+| S3 · Infrastructure | [Assets](#projects-and-assets) and [resources](#resources-and-caches) | Which cooked texture and mip levels were available? |
+| S2 · Primitives | [Core primitives](#core-primitives) | Did a delayed job complete, and when did the upload finish? |
+| S1 · Contracts | [Publication](#time-authority-and-change) and [invalidation](#what-changes-invalidate) | Could an earlier material revision replace the current one? |
+| S0 · Models | [Coordinates and numbers](#coordinates-numbers-and-physical-meaning) and [sampling](#sampling-and-interpretation) | At the same sample location, should the filtered alpha pass the cutoff? |
 
 **Ownership follows the decision.** Core supplies mechanisms. The domain
 defines valid inputs and substitutions. The owner of live state accepts or
@@ -103,6 +114,25 @@ Use these terms in new design discussions, interfaces, diagnostics and user
 documentation. Existing filenames, command flags and implementation types can
 retain historical names until changed deliberately.
 
+### Named systems
+
+These entries identify areas of responsibility. For diagnostics, record the
+specific method that ran as well. A label such as “shadow maps” tells the
+reader more about an experiment than the name of the responsible system alone.
+
+| Name | What it refers to |
+| --- | --- |
+| [TajsECS](#scenes-and-worlds) | The entity and component model used by a live World. |
+| [TajsUI](#tajsui) | The UI framework shared by editor and runtime hosts. |
+| [TajsRenderer](#rendering) | The renderer that plans and executes work for a view. |
+| [TajsGeometry](#tajsgeometry) | The primary geometry system, including virtualized detail and reader-specific representations. |
+| [TajsMaterials](#tajsmaterials) | Material definitions, signal interpretation and surface evaluation. |
+| [TajsRT and TajsBVH](#one-surface-several-readers) | Software ray queries and the acceleration structures and traversal that support them. |
+| [TajsShadows](#tajsshadows) | Direct light visibility and transmittance. A shadow map is one way to compute visibility. |
+| [TajsGI](#tajsgi) | Global illumination research and the handling of indirect light. |
+| [TajsAO](#light-transport) | Ambient occlusion for a declared unresolved ambient term. |
+| [TajsPT](#light-transport) | Path integration for interactive Path Transport and converging Path Reference. |
+
 ### Authored and live state
 
 | Term | Meaning |
@@ -116,7 +146,8 @@ retain historical names until changed deliberately.
 | **Placement / linked instance** | A placement locates a use of an asset. A linked Scene instance is a placement with a source Scene and local overrides. Two uses of one source remain distinct. |
 | **Material instance** | An asset that inherits a material or another material instance and overrides selected properties. Its inheritance chain is independent of Scene placement. |
 | **World** | Live state for one independent session. Nested Scenes and loaded cells participate in their containing World. A World is internal execution state. |
-| **Play / PIE** | Play-in-Editor starts an isolated live session from the chosen authored state, including unsaved edits. Stop discards simulation changes. |
+| **Play / PIE** | Play in Editor starts an isolated live session inside the editor window from the chosen authored state, including unsaved edits. Stop discards simulation changes. |
+| **Player / camera** | A player participates in gameplay. A camera supplies a viewpoint. A Play session can have a camera without a player. |
 | **Viewport / camera** | A viewport is a view onto a World. Its navigation camera can be independent of an authored Camera component. |
 | **Cell** | A spatial unit of world membership or streaming. An author need not split a Scene along cell boundaries. |
 
@@ -150,6 +181,35 @@ retain historical names until changed deliberately.
 | **Signal / binding / resident view** | A signal is a typed property. A binding supplies its producer and mapping. A resident texture view exposes available levels of a particular cooked product. |
 | **Contribution / estimator / output** | A contribution is a physical term. An estimator computes it. An output exposes a result for viewing or measurement. |
 | **Baseline / reference / qualified** | A baseline is a named comparison. A reference supplies an expected answer within stated limits. Qualified describes a tested claim for a specified scope. |
+
+## Core primitives
+
+These are the low-level facilities that the rest of the engine can rely on.
+Use standard, platform or library implementations where they fit. This list
+does not prescribe a directory layout or require a custom implementation.
+
+| Facility | What it provides | Where its responsibility ends |
+| --- | --- | --- |
+| Platform | Native windows, input and device discovery, clocks, files and OS services | The host decides which window or view receives an action. Graphics owns GPU operations. |
+| Memory | Allocation, arenas, pools, alignment, usage tracking and budget enforcement | A domain decides which products can be evicted or degraded. |
+| Execution | Jobs, worker pools, task dependencies, priorities and cancellation | The submitting owner decides whether to publish a result. |
+| Synchronization | Atomics, locks, events, queues and completion fences | A fence can establish completion. The reader still checks success and the relevant revision. |
+| Containers | Arrays, maps, sets, sparse storage and bitsets | Storage order carries no implied simulation or drawing order. |
+| Types | Numeric types, typed IDs and handles, optional values and results | Each owner defines identity scope, validity and missing-value behavior. |
+| Mathematics | Vectors, matrices, transforms, bounds and intersection primitives | Callers specify coordinate frames, units and required precision. |
+| Hashing | Content digests, identity hashing and cache key construction | A product owner declares every input that can change the result. |
+| Strings and paths | Encoding, formatting, interning and filesystem path operations | The catalog owns virtual paths and asset identity. |
+| Events | Dispatch, subscriptions, messaging and listener lifetime | Domains define event meaning and required ordering. |
+| Diagnostics | Logging, assertions, error reporting and crash context | The owner explains the failure and available recovery. |
+| Profiling | CPU scopes, GPU timestamps via Graphics, memory statistics and correlation IDs | A measurement needs a workload, interval and interpretation. |
+| Configuration | Typed values, defaults, validation and reporting of value sources | Each settings owner defines scope, precedence and permitted overrides. |
+| Serialization | Binary and structured encodings, schema representation and validation | Projects and domains own durable formats and transaction rules. |
+| Reflection | Type and property metadata, registration and lookup | Components and assets define legal operations. Editors choose how to present them. |
+
+Keep dependencies pointing toward the reusable mechanism. For example, a
+scheduler can prioritize a job with a deadline without knowing what a shadow
+map is. A shared property description can support the Inspector, a command
+and serialization while the component still owns validation of an edit.
 
 ## Shared contracts
 
@@ -309,15 +369,38 @@ Language, runtime and visual coverage are open. A useful first example is a
 streetlamp with editable intensity and an on/off event shared by the Inspector,
 text editor and Play.
 
-## Authoring and Play
+## TajsUI
 
-**TajsUI** owns consistent behavior for controls, menus, popups, docking and
-detached windows. Share focus, pointer capture, drag thresholds, drop validation,
-cancellation, keyboard navigation and accessible state. Keep item identity
-through filtering and multi-selection. A gesture that previews many changes
-should commit one undoable edit or restore its starting state. Exercise the
-same production widgets in the Gallery, including disabled, mixed, error and
-cross-window states.
+TajsUI is the engine's shared user interface framework. It powers editor
+workspaces and runtime interfaces such as menus and heads-up displays (HUDs).
+A game can use it without loading the editor. Each host supplies its own
+content, commands, styling and interaction context.
+
+| Responsibility | Owner |
+| --- | --- |
+| Widgets, layout, text, styling, focus, hit testing, input routing, accessibility and drawing | TajsUI |
+| Native windows, device input and OS integration | Platform |
+| GPU submission and resource lifetime for UI drawing | Graphics |
+| Docking a document, changing a property and recording an undoable edit | Editor using TajsUI controls and engine operations |
+| Opening a pause menu, showing player state and dispatching a gameplay action | Runtime host using TajsUI controls and World operations |
+
+For example, the Inspector and a game menu can use the same slider. The
+Inspector previews a change and commits one undoable edit. The menu routes
+the chosen value to the live session. The slider understands value changes,
+commit and cancellation. It needs no knowledge of either destination.
+
+Keep stable item identity through filtering and multi-selection. Use common
+rules for keyboard navigation, pointer capture, drag thresholds, drop
+validation and cancellation across controls, popups and detached windows.
+When focus changes, release held input so a gesture cannot leak from a menu
+into gameplay or from a viewport into an editor command.
+
+The TajsUI Gallery exercises production widgets and their disabled, mixed,
+error and cross-window states. A reusable control should work there without
+an open project. Keep screen overlays out of scene lighting, exposure
+measurement and path accumulation.
+
+## Authoring and Play
 
 - Make project discovery and opening straightforward. Show real progress for
   required startup work. Prepare everything else without blocking entry.
@@ -339,12 +422,29 @@ cross-window states.
   semantics. Test deterministic results headlessly and use real native input
   when focus, capture or window behavior is the subject.
 
-**Play Scene** takes the selected draft, its dependencies and relevant settings
-into an isolated World. Keep editor-only hides, navigation and tool overlays
-out of gameplay. Use ordered input and explicit simulation steps. A restart
-or restore must distinguish the new lifetime even if tick numbers repeat.
-Stop returns to the intact editing session. Shared immutable data may outlive
-either reader. Play does not implicitly write simulation changes back.
+### Play in Editor
+
+**Play Scene** starts in the editor window. The viewport shows an isolated
+Play World built from the selected draft, its dependencies and relevant
+settings. Keep editor-only hides, navigation and tool overlays out of gameplay.
+Preserve the editing view so Stop can restore it.
+
+The user can detach the view from a player, inspect the running Scene with a
+free camera and return to the player. Changing the viewpoint must leave the
+player's transform and the authored Camera untouched. A Scene can run without
+a player or a gameplay controller.
+
+Use ordered input and explicit simulation steps. A restart or restore must
+distinguish the new lifetime even if tick numbers repeat. Stop returns to the
+intact editing session. Shared immutable data may outlive either reader.
+Play does not implicitly write simulation changes back.
+
+The [current Play host](ARCHITECTURE.md#play-and-simulation) opens a separate
+window and pauses workspace interaction. Same-window Play is the design target.
+
+**Open.** Decide which tools can edit the live World during Play, whether the
+draft stays editable alongside it and how detached inspection routes player
+input, simulation time and the audio listener.
 
 ## Rendering
 
@@ -548,11 +648,11 @@ Count projected cosine, visibility, emission and each light path once.
 Geometric orientation separates reflection and transmission. Define medium
 entry, exit, extinction and transmittance for supported boundaries.
 
-| Product | Responsibility |
+| Contribution or operation | Responsibility |
 | --- | --- |
 | Direct light | Evaluate enabled lobes from declared emitters with consistent units, attenuation and sampling. Keep mesh emission and sampled emitter distributions consistent with the evaluated surface. |
-| TajsShadows | Supply visibility or transmittance for the light connection. Disabling direct shadows gives unit visibility. It does not select another hidden shadow provider. |
-| TajsGI and indirect specular | Account for indirect radiance. Reflections belong to the specular contribution. Define what a screen-space miss does and how estimates replace or combine with one another. |
+| [Direct shadows](#tajsshadows) | Supply visibility or transmittance for a direct light sample. |
+| [Indirect light](#tajsgi) | Account for diffuse and specular indirect contributions exactly once. |
 | TajsAO | Declare which unresolved ambient term is modulated. Avoid applying occlusion again to already integrated visibility. |
 | Environment | Control visible background and incident illumination separately. Account for celestial lights, emissive geometry and environment sampling without duplication. |
 | TajsPT | Integrate the requested path contributions for interactive or reference purposes. Preserve valid black samples and report actual work and convergence. |
@@ -561,7 +661,67 @@ Specialize uncommon expensive paths where warranted. Measure whether enabling
 a capability taxes ordinary opaque work when no surface needs it. Compare
 shared traversal and shading with the cost of separate estimators.
 
-**Reconstruction and presentation** consume compatible depth, motion, surface
+## TajsShadows
+
+For a point on a surface and a sample of a light, how much of the light reaches
+that point? The direct lighting calculation uses that answer when evaluating
+the light. A shadow is a factor on the connection. Adding a separate darkening
+pass over already shadowed light would count the same occlusion twice.
+
+The receiver supplies its position, geometric orientation and surface identity.
+The light supplies the connection to test. TajsGeometry supplies eligible
+casters over the required region, including objects outside the camera view.
+TajsMaterials supplies coverage and the applicable transmission rules.
+
+- A shadow map can answer from a light-space projection. A software ray can
+  test the segment directly. Expose which method answered, its supported
+  surfaces, precision, coverage and fallback.
+- Distinguish a known clear connection, a blocker, partial transmission and
+  missing information. Disabling direct shadows deliberately uses unit
+  visibility. Missing casters cannot establish a clear connection.
+- Reuse a cached answer only while its dependencies remain valid. Moving a
+  caster affects both the region it left and the region it entered. Changing
+  a mask can change visibility without moving a single vertex.
+
+**Design check.** Move an off-screen shutter across a lit doorway. Keep the
+receiver fixed. Then hold the shutter still and change only camera detail.
+Inspect the receiver position, light sample and blocker separately to explain
+any change in the shadow.
+
+## TajsGI
+
+What light arrives after interacting with the rest of the world? A red wall
+can tint a nearby white surface. A glossy floor can show a reflection of the
+same wall. The two effects have different sampling needs and can depend on
+the same geometry, material, light and visibility data.
+
+Expose indirect diffuse and indirect specular independently where the chosen
+estimator supports it. Reflections contribute to the specular result. For
+each method, specify what part of the signal it estimates, what data it can
+see and what happens outside that domain.
+
+- A screen-space trace that leaves the image has no answer beyond the edge.
+  A valid sample of a black surface can have zero radiance. Preserve that
+  distinction when choosing a fallback.
+- If another estimate covers the same paths, define replacement or weighting.
+  Keep environment lighting, direct light and ambient occlusion from supplying
+  the same contribution twice.
+- State which changes to geometry, materials, lights or the environment
+  invalidate stored lighting. Make the delay between an edit and an updated
+  result observable. Keep raw estimates available before reconstruction.
+
+**Design check.** Turn the camera until the red wall leaves the image but its
+reflection remains visible. Change the wall color, then remove it. Compare
+the diffuse tint and reflection separately against a matched reference.
+Inspect coverage, stale lighting, temporal response and frame cost under motion.
+
+**Open.** Decide whether TajsGI owns both indirect contributions or whether
+reflections have their own owner. Either way, each path has to be accounted
+for exactly once.
+
+## Reconstruction and presentation
+
+Reconstruction and presentation consume compatible depth, motion, surface
 guides and history. Key temporal state by view and relevant revisions. Reset
 or reject invalid history. Report rendered resolution, displayed resolution,
 samples per rendered frame, accumulated samples and generated frames separately.
@@ -593,7 +753,9 @@ candidate. Imported assets, benchmark fixtures and references also need checks.
 | L6 · Path Reference | Does the native control preserve qualified behavior? | Compare native raw output and convergence against lower-level controls |
 | L7 · Production | Is the delivered method acceptable for the workload? | Matched comparisons under motion, edits, resource pressure and a declared frame budget |
 
-These levels describe evidence. S0–S8 describe responsibilities. Two paths
+Use the [system map](#system-map) to locate a responsibility and these levels
+to test it. In the leaf example, an S5 shadow failure might come from an L1
+alpha conversion error or an L2 coverage error. Two paths
 using the same importer, simplifier or shader can detect disagreement while
 sharing the same mistake. Record shared assumptions. Test a known bad input
 to show that the comparison can fail. A passing fallback cannot qualify a
@@ -632,7 +794,7 @@ would establish, without claiming the current engine passes it.
 | --- | --- |
 | Place two linked lamps, override one, edit the source, undo, save and reopen | Local versus shared changes, persistent identity and active selections |
 | Import a mirrored animated cutout, change its material and reimport while older work finishes | Source conversion, posed bounds, sampler and tangent interpretation, old versus current revision |
-| Play an unsaved Scene, interact, stop and reopen the editor view | Draft versus runtime changes, shared immutable assets, independent clocks and safe teardown |
+| Play an unsaved Scene in the editor viewport, detach and return to the player, then stop | Viewpoint versus player state, isolated changes, input focus and restored editing view |
 | Cross a cell boundary with an off-screen caster while another view stays fixed | World membership versus camera detail, shadow validity and frozen versus live captures |
 | Deny a child page, overflow a request queue and replace a mip with a frame in flight | Required coverage, exact recovery versus actual page use, physical peak and last-reader retirement |
 | Toggle a method off at startup and on → off → on during use | Requested and effective settings, exclusive work, retained shared inputs, history and release |
@@ -661,7 +823,7 @@ to explore without a special test application.
   reverse impact and claim-specific evidence. Its representation is open.
   Keep the design readable without a separate tool or private research library.
 
-When a decision changes, update the relevant contract and its vocabulary here.
+Record explicitly requested design changes here with the affected vocabulary.
 Update [Architecture](ARCHITECTURE.md) when implementation boundaries change.
 Keep alternatives and experiments separate until a decision is made. A reader
 should be able to recover the intended behavior from this repository alone.
