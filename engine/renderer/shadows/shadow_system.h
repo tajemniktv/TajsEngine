@@ -107,6 +107,7 @@ private:
     std::vector<DirectX::XMFLOAT4X4>       animated_projections_;
     std::vector<std::uint64_t>             dirty_pages_;
     LocalShadowPageStats                   local_page_stats_;
+    ShadowAtlasCoverage                    atlas_coverage_;
     std::vector<LocalShadowOwner>          local_owners_;
     LocalShadowScheduler                   scheduler_;
     scene::EntityId                        sun_id_ = 0;

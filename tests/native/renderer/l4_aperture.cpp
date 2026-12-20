@@ -50,69 +50,74 @@ TEST(RendererL4ApertureGpu, ContinuousIrradiance) {
     frame.technique = renderer::Technique::Off;
     frame.ambient_occlusion = false;
     renderer::select_frame_output(frame, renderer::Output::DirectDiffuse);
-    for (bool disk : {false, true}) {
-        for (auto primary : test::primary_cases) {
-            primary.apply(frame);
-            SCOPED_TRACE(primary.label);
-            for (float offset : {0.F, 1.5F}) {
-                SCOPED_TRACE(offset);
-                for (float distance : {.5F, 1.F, 2.F, 8.F}) {
-                    SCOPED_TRACE(testing::Message() << "disk=" << disk << " distance=" << distance);
-                    scene::SceneDocument scene;
-                    auto                 id = scene.insert({.name = "Aperture", .position = {offset, 0, -.5F - distance}, .id = 2});
-                    scene.set<scene::LightComponent>(id, {.kind = scene::LightKind::Area,
-                                                          .properties = {.intensity = 8,
-                                                                         .range = 0,
-                                                                         .outer_degrees = 90,
-                                                                         .shadows = false,
-                                                                         .width_m = 2,
-                                                                         .height_m = disk ? 2.F : 1.F,
-                                                                         .ellipse = disk}});
-                    world.lights = scene::extract_render_world(scene).lights;
-                    ASSERT_EQ(world.lights.size(), disk ? 8U : 9U);
-                    double intensity = 0;
-                    for (auto const& element : world.lights) {
-                        ASSERT_EQ(element.kind, scene::LightKind::Area);
-                        ASSERT_GT(element.properties.intensity, 0);
-                        intensity += element.properties.intensity;
-                    }
-                    EXPECT_NEAR(intensity, 8., 1e-6);
-                    test::publish(viewer, world, frame.software_primary());
-                    viewer.draw(world.camera, frame);
-                    ASSERT_TRUE(primary.matches(viewer.frame_plan()));
-                    auto   image = viewer.capture_linear(frame.output);
-                    double expected = 8 * aperture_lux(disk, distance) / std::numbers::pi;
-                    if (offset > 0) {
-                        if (disk) {
-                            // Projected solid angle of an off-axis unit disk.
-                            double a = distance * distance + offset * offset - 1;
-                            expected = 4 * (1 - a / std::hypot(a, 2. * distance)) / std::numbers::pi;
-                        } else
-                            expected = 4 * rectangle(distance, offset - 1, offset + 1) / std::numbers::pi;
-                    }
-                    double discrete = 0;
-                    for (auto const& e : world.lights) {
-                        double r = std::hypot(e.position.x, e.position.y, distance);
-                        discrete += e.properties.intensity * distance * distance / (std::numbers::pi * r * r * r * r);
-                    }
-                    // Gate the discrete rule everywhere. Continuous agreement is
-                    // diagnostic only below 1 m on axis or 2 m off axis.
-                    double tolerance = distance == 1 ? (disk ? .008 : .028) : .0025;
-                    for (unsigned c = 0; c < 3; ++c) {
-                        double measured = image.pixels.at((side * side / 2) * 4 + c);
-                        if (c == 0)
-                            std::cout << "Aperture disk=" << disk << " offset=" << offset << " d=" << distance << " radiance=" << measured
-                                      << " exact=" << expected << " relative=" << measured / expected - 1 << '\n';
-                        EXPECT_NEAR(measured, discrete, discrete * .002);
-                        if (offset == 0 && distance >= 1)
-                            EXPECT_NEAR(measured, expected, expected * tolerance);
-                        if (offset > 0 && distance >= 2)
-                            EXPECT_NEAR(measured, expected, expected * .01);
+    for (bool dense : {false, true})
+        for (bool disk : {false, true}) {
+            SCOPED_TRACE(dense);
+            for (auto primary : test::primary_cases) {
+                primary.apply(frame);
+                SCOPED_TRACE(primary.label);
+                for (float offset : {0.F, 1.5F}) {
+                    SCOPED_TRACE(offset);
+                    for (float distance : {.5F, 1.F, 2.F, 8.F}) {
+                        SCOPED_TRACE(testing::Message() << "disk=" << disk << " distance=" << distance);
+                        scene::SceneDocument scene;
+                        auto                 id = scene.insert({.name = "Aperture", .position = {offset, 0, -.5F - distance}, .id = 2});
+                        scene.set<scene::LightComponent>(id, {.kind = scene::LightKind::Area,
+                                                              .properties = {.intensity = 8,
+                                                                             .range = 0,
+                                                                             .outer_degrees = 90,
+                                                                             .shadows = false,
+                                                                             .width_m = 2,
+                                                                             .height_m = disk ? 2.F : 1.F,
+                                                                             .ellipse = disk,
+                                                                             .dense_aperture = dense}});
+                        world.lights = scene::extract_render_world(scene).lights;
+                        ASSERT_EQ(world.lights.size(), dense ? (disk ? 60U : 64U) : (disk ? 8U : 9U));
+                        double intensity = 0;
+                        for (auto const& element : world.lights) {
+                            ASSERT_EQ(element.kind, scene::LightKind::Area);
+                            ASSERT_GT(element.properties.intensity, 0);
+                            intensity += element.properties.intensity;
+                        }
+                        EXPECT_NEAR(intensity, 8., 1e-6);
+                        test::publish(viewer, world, frame.software_primary());
+                        viewer.draw(world.camera, frame);
+                        ASSERT_TRUE(primary.matches(viewer.frame_plan()));
+                        auto   image = viewer.capture_linear(frame.output);
+                        double expected = 8 * aperture_lux(disk, distance) / std::numbers::pi;
+                        if (offset > 0) {
+                            if (disk) {
+                                // Projected solid angle of an off-axis unit disk.
+                                double a = distance * distance + offset * offset - 1;
+                                expected = 4 * (1 - a / std::hypot(a, 2. * distance)) / std::numbers::pi;
+                            } else
+                                expected = 4 * rectangle(distance, offset - 1, offset + 1) / std::numbers::pi;
+                        }
+                        double discrete = 0;
+                        for (auto const& e : world.lights) {
+                            double r = std::hypot(e.position.x, e.position.y, distance);
+                            discrete += e.properties.intensity * distance * distance / (std::numbers::pi * r * r * r * r);
+                        }
+                        // Gate the continuous integral independently of the extracted samples.
+                        for (unsigned c = 0; c < 3; ++c) {
+                            double measured = image.pixels.at((side * side / 2) * 4 + c);
+                            if (c == 0)
+                                std::cout << "Aperture dense=" << dense << " disk=" << disk << " offset=" << offset << " d=" << distance
+                                          << " radiance=" << measured << " exact=" << expected << " relative=" << measured / expected - 1
+                                          << '\n';
+                            EXPECT_NEAR(measured, discrete, discrete * .002);
+                            if (dense) {
+                                EXPECT_NEAR(measured, expected, expected * (distance == .5F ? .004 : .0025));
+                            } else if (offset == 0 && distance >= 1) {
+                                EXPECT_NEAR(measured, expected, expected * (distance == 1 ? (disk ? .008 : .028) : .0025));
+                            } else if (offset > 0 && distance >= 2) {
+                                EXPECT_NEAR(measured, expected, expected * .01);
+                            }
+                        }
                     }
                 }
             }
         }
-    }
 }
 
 TEST(RendererL4ApertureGpu, EmissiveRectangle) {

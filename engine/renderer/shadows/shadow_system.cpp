@@ -169,7 +169,9 @@ void ShadowSystem::begin_frame(bool paged_local_shadows, bool uses_local_maps) {
         }
     }
     local_page_stats_ = {.resident_pages = local_shadows_.layers() * LocalShadowMaps::pages_per_slice,
-                         .mask_bytes = dirty_pages_.capacity() * sizeof(std::uint64_t)};
+                         .mask_bytes = dirty_pages_.capacity() * sizeof(std::uint64_t),
+                         .unmapped_rows = atlas_coverage_.unmapped,
+                         .shared_rows = atlas_coverage_.shared};
 }
 
 void ShadowSystem::publish(scene::Bounds const& bounds, XMFLOAT3 const direction, float const clip_near, bool const casters_changed,
@@ -203,6 +205,7 @@ void ShadowSystem::publish(scene::Bounds const& bounds, XMFLOAT3 const direction
     }
     sun_id_ = sun_id;
     sun_enabled_ = sun != sources.end() && sun->properties.shadows;
+    atlas_coverage_ = shadow_atlas_coverage(lights.empty() ? lights : lights.subspan(1));
     auto     cursor = lights.size();
     unsigned end = static_cast<unsigned>(local_shadows_.matrices().size());
     bool     remapped = local_owners_.size() != end;

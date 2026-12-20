@@ -1406,6 +1406,9 @@ void Workspace::State::build_details(Item& root, Box b) {
         if (kind == scene::LightKind::Area) {
             choice_field("light.shape", L"Shape", light->ellipse ? "ellipse" : "rectangle",
                          {{"rectangle", L"Rectangle"}, {"ellipse", L"Ellipse"}});
+            choice_field("light.aperture", L"Integration", light->dense_aperture ? "dense" : "fast",
+                         {{"fast", light->ellipse ? L"Fast (8 samples)" : L"Fast (9 samples)"},
+                          {"dense", light->ellipse ? L"High (60 samples)" : L"High (64 samples)"}});
             light_row(Field::AreaWidth, L"Width");
             light_row(Field::AreaHeight, L"Height");
             light_row(Field::SpotOuter, L"Half-spread (\u00b0)");

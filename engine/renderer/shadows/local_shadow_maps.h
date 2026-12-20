@@ -15,6 +15,14 @@ class Device;
 namespace tajs::renderer {
 inline constexpr auto no_local_shadow_slice = std::numeric_limits<std::uint32_t>::max();
 
+// Counts refer to sample rows, excluding the dedicated sun. Shared rows
+// include the first sample in each group using a centroid projection.
+struct ShadowAtlasCoverage {
+    unsigned unmapped = 0;
+    unsigned shared = 0;
+};
+ShadowAtlasCoverage shadow_atlas_coverage(std::span<AnalyticLight const> rows);
+
 // In scene order, reserve six contiguous views per point/wide spot, one per
 // narrow spot, and one bounds-fitted view per additional directional emitter.
 // Only the supplied lights change. The caller can stage their GPU records before committing the atlas.

@@ -372,23 +372,38 @@ void extract_light(RenderWorldSnapshot& world, EntityId entity, LightComponent c
             light.intensity = component.properties.intensity * weight;
             world.lights.push_back({.entity = entity, .kind = kind, .position = position, .properties = light});
         };
+        // Gauss-Legendre weights are normalized to a mean so the sample
+        // count never changes the authored candela. Each connection keeps
+        // its own BSDF and visibility.
+        struct Node {
+            float x, weight;
+        };
         if (light.ellipse) {
-            // Two-point Gauss rule in squared radius with staggered azimuths.
-            for (unsigned ring = 0; ring < 2; ++ring) {
-                float const radius = std::sqrt(.5F + (ring ? 1.F : -1.F) * std::sqrt(1.F / 12.F));
-                for (unsigned i = 0; i < 4; ++i) {
-                    float const angle = (2.F * i + ring) * std::numbers::pi_v<float> / 4.F;
-                    sample(radius * std::cos(angle), radius * std::sin(angle), .125F);
+            // Squared radius is uniform in area. Stagger azimuths between rings.
+            constexpr Node fast[]{{-.577350269F, .5F}, {.577350269F, .5F}};
+            constexpr Node dense[]{{-.906179846F, .118463443F},
+                                   {-.538469310F, .239314335F},
+                                   {0, .284444444F},
+                                   {.538469310F, .239314335F},
+                                   {.906179846F, .118463443F}};
+            auto const     rings = light.dense_aperture ? std::span<Node const>(dense) : std::span<Node const>(fast);
+            unsigned const sectors = light.dense_aperture ? 12U : 4U;
+            for (unsigned ring = 0; ring < rings.size(); ++ring) {
+                float const radius = std::sqrt(.5F * (1 + rings[ring].x));
+                for (unsigned i = 0; i < sectors; ++i) {
+                    float const angle = (2.F * i + (ring & 1U)) * std::numbers::pi_v<float> / sectors;
+                    sample(radius * std::cos(angle), radius * std::sin(angle), rings[ring].weight / sectors);
                 }
             }
         } else {
-            // Tensor product of the three-point Gauss-Legendre rule.
-            float const node = std::sqrt(.6F);
-            for (int i = -1; i <= 1; ++i) {
-                for (int j = -1; j <= 1; ++j) {
-                    sample(float(i) * node, float(j) * node, (i ? 5.F : 8.F) * (j ? 5.F : 8.F) / 324.F);
-                }
-            }
+            constexpr Node fast[]{{-.774596669F, 5.F / 18}, {0, 8.F / 18}, {.774596669F, 5.F / 18}};
+            constexpr Node dense[]{{-.960289856F, .050614268F}, {-.796666477F, .111190517F}, {-.525532410F, .156853323F},
+                                   {-.183434642F, .181341892F}, {.183434642F, .181341892F},  {.525532410F, .156853323F},
+                                   {.796666477F, .111190517F},  {.960289856F, .050614268F}};
+            auto const     axis = light.dense_aperture ? std::span<Node const>(dense) : std::span<Node const>(fast);
+            for (auto x : axis)
+                for (auto y : axis)
+                    sample(x.x, y.x, x.weight * y.weight);
         }
         return;
     }

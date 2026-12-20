@@ -3086,6 +3086,21 @@ TEST(RendererGeometryComparisonGpu, SphereShadowCutIsolation) {
                 std::cout << std::format("sphere receiver={} caster={} red={} z={} comparison={} stored={} visibility={}\n",
                                          reduced_receiver, reduced_caster, red, s.position_m.z, s.comparison.y, s.comparison.z,
                                          s.visibility);
+                // A bias that hides cross-cut acne must not also hide a
+                // real blocker near the receiver. Put a caster-only slab
+                // 5 cm up the light ray, keeping the camera sample fixed.
+                auto blocker = test::section(2);
+                blocker.readers.camera = false;
+                blocker.readers.rays = false;
+                test::set_scale(blocker, {.12F, .12F, .005F});
+                test::set_translation(blocker, {s.position_m.x + .03F, s.position_m.y, s.position_m.z - .04F});
+                world.sections.push_back(blocker);
+                test::publish(view, world, true);
+                view.draw(world.camera, frame);
+                auto const occluded = view.shadow_receiver(*frame.shadow_receiver);
+                ASSERT_TRUE(occluded && occluded->receiver);
+                EXPECT_EQ(occluded->sample.visibility, 0.F);
+                EXPECT_LT(occluded->sample.comparison.z, s.comparison.z);
             }
         }
     }

@@ -137,6 +137,7 @@ struct LightProperties {
     float             width_m = 1;
     float             height_m = 1;
     bool              ellipse = false;
+    bool              dense_aperture = false;
 };
 
 struct SkyClock {
@@ -232,7 +233,7 @@ struct LightComponent {
         return kind == other.kind && a.color.x == b.color.x && a.color.y == b.color.y && a.color.z == b.color.z &&
                a.intensity == b.intensity && a.range == b.range && a.inner_degrees == b.inner_degrees &&
                a.outer_degrees == b.outer_degrees && a.shadows == b.shadows && a.width_m == b.width_m && a.height_m == b.height_m &&
-               a.ellipse == b.ellipse;
+               a.ellipse == b.ellipse && a.dense_aperture == b.dense_aperture;
     }
 };
 

@@ -275,6 +275,8 @@ Json write_component(LightComponent const& light, project::ObjectAccess const&) 
         result["width_m"] = properties.width_m;
         result["height_m"] = properties.height_m;
         result["ellipse"] = properties.ellipse;
+        if (properties.dense_aperture)
+            result["dense_aperture"] = true;
     }
     return result;
 }
@@ -282,7 +284,7 @@ Json write_component(LightComponent const& light, project::ObjectAccess const&) 
 LightComponent read_component(std::type_identity<LightComponent>, Json const& value, project::ObjectAccess const&) {
     if (value.at("kind") == "area") {
         require_fields(value, {"kind", "color", "intensity", "range_m", "inner_degrees", "outer_degrees", "shadows", "width_m", "height_m",
-                               "ellipse"});
+                               "ellipse", "dense_aperture"});
     } else {
         require_fields(value, {"kind", "color", "intensity", "range_m", "inner_degrees", "outer_degrees", "shadows"});
     }
@@ -297,6 +299,8 @@ LightComponent read_component(std::type_identity<LightComponent>, Json const& va
         read_field(value, "width_m", light.properties.width_m);
         read_field(value, "height_m", light.properties.height_m);
         read_field(value, "ellipse", light.properties.ellipse);
+        if (value.contains("dense_aperture"))
+            read_field(value, "dense_aperture", light.properties.dense_aperture);
     } else if (kind != "point") {
         throw std::invalid_argument("Unknown light kind.");
     }

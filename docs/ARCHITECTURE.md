@@ -270,8 +270,14 @@ The World becomes an environment image, evaluated as a panorama when
 needed. For direct Volume Scatter boundaries the bridge samples a 32³
 local-space density grid and a single scattering color for reference
 path transport. It uses the first object's undeformed boundary at the
-saved frame. Area lights use sampled apertures with a minimum 1° full
-spread. Grazing shadows can require ray visibility.
+saved frame. Area lights integrate a continuous aperture with fixed quadrature.
+Fast uses nine rectangle or eight ellipse samples. High uses 64 or 60,
+respectively. Both preserve on-axis candela and evaluate the BSDF and
+visibility per sample. High increases light and shadow work for every
+consumer. The minimum full spread is 1°. Narrow cones and occluder edges
+can still fall between samples. Under atlas pressure samples can share a
+centroid projection or receive no map. Diagnostics count those samples
+separately from deferred updates. Grazing shadows can require ray visibility.
 
 On Blender reimport an unchanged source can refresh revision-one
 materials from an older importer. Edited materials keep their native

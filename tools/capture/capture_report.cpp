@@ -239,11 +239,12 @@ void write_work_limits(std::ostream& out, FrameReport const& report) {
     }
     out << "],\n";
     auto const& work = plan.shadow_work;
-    out << std::format("         \"shadow_work\": {{\"directional_views\": {}, \"local_requested\": {}, \"local_selected\": {}, "
-                       "\"local_deferred\": {}, \"missing_views\": {}, \"over_budget_views\": {}, "
-                       "\"max_deferred_frames\": {}, \"updated_pages\": {}, \"draw_regions\": {}, \"requests\": [",
-                       work.directional_views, work.requested_views, work.selected_views, work.deferred_views, work.missing_views,
-                       work.over_budget_views, work.max_deferred_frames, work.updated_pages, work.draw_regions);
+    out << std::format(
+        "         \"shadow_work\": {{\"directional_views\": {}, \"local_requested\": {}, \"local_selected\": {}, "
+        "\"local_deferred\": {}, \"missing_views\": {}, \"over_budget_views\": {}, "
+        "\"unmapped_rows\": {}, \"shared_rows\": {}, \"max_deferred_frames\": {}, \"updated_pages\": {}, \"draw_regions\": {}, \"requests\": [",
+        work.directional_views, work.requested_views, work.selected_views, work.deferred_views, work.missing_views, work.over_budget_views,
+        work.unmapped_rows, work.shared_rows, work.max_deferred_frames, work.updated_pages, work.draw_regions);
     bool first = true;
     for (auto const& request : report.shadow_requests) {
         auto const source = request.source == LocalShadowSource::Updated ? "map" : "missing";

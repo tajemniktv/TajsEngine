@@ -1081,6 +1081,9 @@ void gpu_rows(Readouts& rows, DiagnosticsView const& state) {
                 : std::format(L"{} slots · counts disabled", gi.reflection_slots));
     }
     auto const& work = frame->plan.shadow_work;
+    if (renderer::maps_shadows(frame->plan.effective.technique) && (work.unmapped_rows || work.shared_rows))
+        row(rows, L"Shadow atlas", std::format(L"{} samples without maps · {} sharing projections", work.unmapped_rows, work.shared_rows),
+            true);
     if (frame->plan.pass(renderer::Stage::Shadow).required || frame->plan.pass(renderer::Stage::LocalShadows).required) {
         auto depth_status = [&](renderer::Stage stage, renderer::FrameProduct product) {
             if (!frame->plan.pass(stage).required)

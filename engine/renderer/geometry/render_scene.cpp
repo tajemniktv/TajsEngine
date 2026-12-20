@@ -2310,13 +2310,12 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     else if (layer_flags_changed)
         visibility_bytes_[0].reset();
     if (lights_changed) {
-        auto const unshadowed_directionals = std::ranges::count_if(std::span(lights).subspan(1), [](AnalyticLight const& light) {
-            return light.kind == 0U && light.shadows != 0U && light.shadow_slice == no_local_shadow_slice;
-        });
-        if (unshadowed_directionals != 0) {
-            core::log_format(core::LogLevel::Warning, "renderer",
-                             "{} directional lights exceed the raster shadow atlas capacity ({} layers); direct lighting remains enabled",
-                             unshadowed_directionals, shadows.layer_budget());
+        auto const coverage = shadow_atlas_coverage(std::span(lights).subspan(1));
+        if (coverage.unmapped || coverage.shared) {
+            core::log_format(
+                core::LogLevel::Warning, "renderer",
+                "Raster shadow atlas ({} layers): {} light samples without maps, {} sharing projections. Direct lighting remains enabled.",
+                shadows.layer_budget(), coverage.unmapped, coverage.shared);
         }
         if (pending_atlas) {
             local_shadows.swap_storage(*pending_atlas);

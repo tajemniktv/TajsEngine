@@ -507,6 +507,10 @@ bool apply_property_edit(EntityWorld& document, PropertyEdit const& edit) {
                 throw std::invalid_argument("Expected rectangle or ellipse.");
             }
             staged.properties.ellipse = value == "ellipse";
+        } else if (edit.property == "light.aperture" && staged.kind == LightKind::Area) {
+            if (value != "fast" && value != "dense")
+                throw std::invalid_argument("Expected fast or dense aperture integration.");
+            staged.properties.dense_aperture = value == "dense";
         } else if (edit.property == "light.casts_shadows") {
             if (value != "true" && value != "false") {
                 throw std::invalid_argument("Expected true or false.");

@@ -1,10 +1,13 @@
 #include "engine/scene/document.h"
 #include "engine/scene/render_world.h"
+#include "tests/native/renderer/direct_light_fixture.h"
 #include "tests/support/graphics.h"
 #include "tests/support/primary_cases.h"
 #include "tests/support/render_fixture.h"
 
+#include <algorithm>
 #include <cmath>
+#include <iostream>
 #include <numbers>
 
 namespace {
@@ -224,12 +227,12 @@ TEST(RendererL4VisibilityGpu, PartialAperture) {
     auto                 id = doc.insert({.name = "Panel", .position = {4, 0, -4}, .id = 3});
     doc.set<scene::LightComponent>(
         id, {.kind = scene::LightKind::Area,
-             .properties = {.intensity = 120, .range = 0, .outer_degrees = 90, .shadows = true, .width_m = 2, .height_m = 2}});
+             .properties = {
+                 .intensity = 120, .range = 0, .outer_degrees = 90, .shadows = true, .width_m = 2, .height_m = 2, .dense_aperture = true}});
     world.lights = scene::extract_render_world(doc).lights;
-    ASSERT_EQ(world.lights.size(), 9U);
-    // At halfway the three rows cross y = 0 and +/-0.387 m.
-    // The slab covers the top row only, including both outer columns.
-    test::set_translation(world.sections.back(), {2, .95F, -2});
+    ASSERT_EQ(world.lights.size(), 64U);
+    // The lower edge is on the symmetry plane, blocking the upper half.
+    test::set_translation(world.sections.back(), {2, .75F, -2});
     for (auto primary : test::primary_cases)
         for (auto method : {Technique::Off, Technique::Hard, Technique::Filtered, Technique::ContactHardening, Technique::RayTraced}) {
             SCOPED_TRACE(testing::Message() << primary.label << " method=" << int(method));
@@ -242,16 +245,38 @@ TEST(RendererL4VisibilityGpu, PartialAperture) {
             ASSERT_TRUE(plan.available() && primary.matches(plan));
             ASSERT_EQ(plan.effective.technique, method);
             ASSERT_EQ(viewer.shadows_pending(), 0U);
-            double lux = 0;
-            for (int i = -1; i <= 1; ++i)
-                for (int j = -1; j <= 1; ++j) {
-                    if (j == 1 && method != Technique::Off)
-                        continue;
-                    double x = 4 + i * std::sqrt(.6), r2 = 16 + x * x + .6 * j * j;
-                    lux += 120. * (i ? 5 : 8) * (j ? 5 : 8) / 324 * 16 / (r2 * r2);
-                }
-            auto image = viewer.capture_linear(frame.output);
-            EXPECT_NEAR(image.pixels.at(4 * (side * side / 2)), lux / std::numbers::pi, .001);
+            auto   image = viewer.capture_linear(frame.output);
+            double peak = 0, sum = 0;
+            for (int row = -12; row <= 12; ++row) {
+                double const receiver_y = -row * 12. / side;
+                // The ray need only cross the blocked half-space at one of
+                // the slab faces. All x coordinates there are within its width.
+                double const edge = -receiver_y * (receiver_y > 0 ? 2.1 / 1.9 : 1.9 / 2.1);
+                // Integrate over the exact visible subrectangle using the
+                // divergence theorem, independently of the GPU sample grid.
+                auto corner = [](double x, double y) {
+                    double a = std::hypot(4., x), b = std::hypot(4., y);
+                    return .5 * (x / a * std::atan(y / a) + y / b * std::atan(x / b));
+                };
+                auto radiance = [&](double top) {
+                    auto edge_value = [&](double y) { return corner(5, y - receiver_y) - corner(3, y - receiver_y); };
+                    return 30 * (edge_value(top) - edge_value(-1)) / std::numbers::pi;
+                };
+                double full = radiance(1);
+                double expected = method == Technique::Off ? full : radiance(std::clamp(edge, -1., 1.));
+                double measured = image.pixels.at(4 * ((60 + row) * side + 60));
+                double error = std::abs(measured - expected) / full;
+                ASSERT_TRUE(std::isfinite(measured));
+                if (row == 0 || std::abs(edge) >= 1 || method == Technique::Off)
+                    EXPECT_NEAR(measured, expected, .001) << row;
+                peak = std::max(peak, error);
+                sum += error * error;
+            }
+            std::cout << "PanelProfile " << primary.label << " method=" << int(method) << " peak=" << peak << " rms=" << std::sqrt(sum / 25)
+                      << '\n';
+            // The widest quadrature row carries 18.1% of the aperture.
+            // A discontinuity can round to either side by half that step.
+            EXPECT_LT(peak, .10);
         }
 }
 
@@ -322,6 +347,128 @@ TEST(RendererL4VisibilityGpu, ConvexReceiver) {
                     if (x * x + y * y > 900)
                         continue;
                     ASSERT_NEAR(image.pixels.at(4 * ((60 + y) * side + 60 + x)), 1., .001) << x << "," << y;
+                }
+        }
+}
+
+TEST(RendererL4VisibilityGpu, ApertureCost) {
+    graphics::Device device(test::validation());
+    Renderer         viewer(device, test::shader_assets());
+    viewer.resize(854, 480);
+    auto world = fixture(true, 2);
+    for (bool dense : {false, true}) {
+        scene::SceneDocument doc;
+        auto                 id = doc.insert({.name = "Panel", .position = {4, 0, -4}, .id = 3});
+        doc.set<scene::LightComponent>(id, {.kind = scene::LightKind::Area,
+                                            .properties = {.intensity = 120,
+                                                           .range = 0,
+                                                           .outer_degrees = 90,
+                                                           .shadows = true,
+                                                           .width_m = 2,
+                                                           .height_m = 2,
+                                                           .dense_aperture = dense}});
+        world.lights = scene::extract_render_world(doc).lights;
+        for (auto method : {Technique::Off, Technique::Hard, Technique::RayTraced}) {
+            FrameOptions frame{.technique = method, .ambient_occlusion = false};
+            select_frame_output(frame, Output::DirectDiffuse);
+            test::publish(viewer, world, traces_shadows(method));
+            for (int i = 0; i < 15; ++i) {
+                viewer.draw(world.camera, frame);
+                auto image = viewer.capture_linear(frame.output);
+                ASSERT_FALSE(image.pixels.empty());
+                auto done = viewer.latest_completed_frame();
+                if (done && done->frame_id == viewer.last_recorded_frame_id() && done->timings.measured(Stage::Lighting))
+                    std::cout << "PanelTiming " << world.lights.size() << " " << int(method) << " " << i << " "
+                              << done->timings.stage(Stage::Lighting) << " " << done->timings.stage(Stage::LocalShadowMask) << " "
+                              << done->timings.stage(Stage::LocalShadows) << '\n';
+            }
+        }
+    }
+}
+
+TEST(RendererL4VisibilityGpu, TexturedMask) {
+    graphics::Device device(test::validation());
+    Renderer         viewer(device, test::shader_assets());
+    viewer.resize(side, side);
+    for (auto primary : test::primary_cases)
+        for (bool local : {false, true})
+            for (auto method : {Technique::Hard, Technique::Filtered, Technique::ContactHardening, Technique::RayTraced}) {
+                SCOPED_TRACE(testing::Message() << primary.label << " local=" << local << " method=" << int(method));
+                auto world = fixture(local, 0);
+                auto sheet = test::direct_light::square(2, true);
+                auto mesh = std::make_shared<assets::MeshAsset>(*sheet.mesh);
+                for (auto& v : mesh->vertices)
+                    v.uv = {v.position.y + .5F, .5F};
+                sheet.mesh = mesh;
+                sheet.material.double_sided = true;
+                sheet.material.alpha_cutoff = .5F;
+                test::set_translation(sheet, {2, 0, -2});
+                test::set_scale(sheet, {2, 2, 1});
+                world.sections.push_back(sheet);
+                FrameOptions frame{.technique = method, .ambient_occlusion = false};
+                frame.debug_light = local ? 1 : 0;
+                primary.apply(frame);
+                select_frame_output(frame, Output::ShadowVisibility);
+                for (bool flip : {false, true}) {
+                    // Uncompressed 32-bit top-origin TGA. The left half is transparent on the first draw.
+                    auto image = std::make_shared<assets::ImageAsset>();
+                    image->encoded.resize(18 + 16 * 16 * 4);
+                    image->encoded[2] = 2;
+                    image->encoded[12] = image->encoded[14] = 16;
+                    image->encoded[16] = 32;
+                    image->encoded[17] = 0x28;
+                    for (int i = 0; i < 256; ++i)
+                        image->encoded[18 + 4 * i + 3] = ((i % 16 >= 8) != flip) ? 255 : 0;
+                    world.sections.back().material.base_color_texture.image = image;
+                    test::publish(viewer, world, frame.software_primary() || traces_shadows(method));
+                    viewer.draw(world.camera, frame);
+                    auto const& plan = viewer.frame_plan();
+                    ASSERT_TRUE(plan.available() && primary.matches(plan));
+                    ASSERT_EQ(plan.effective.technique, method);
+                    auto visibility = viewer.capture_linear(frame.output);
+                    // Probe quarter points of the UV ramp. A point light halves the offset at the sheet.
+                    for (int sign : {-1, 1}) {
+                        int row = 60 - sign * (local ? 10 : 5);
+                        EXPECT_NEAR(visibility.pixels.at(4 * (row * side + 60)), (sign < 0) != flip ? 1. : 0., .001)
+                            << sign << " flip=" << flip;
+                    }
+                }
+            }
+}
+
+TEST(RendererL4VisibilityGpu, GrazingThinBlocker) {
+    graphics::Device device(test::validation());
+    Renderer         viewer(device, test::shader_assets());
+    viewer.resize(side, side);
+    for (auto primary : test::primary_cases)
+        for (auto method : {Technique::Hard, Technique::Filtered, Technique::ContactHardening, Technique::RayTraced}) {
+            FrameOptions frame{.technique = method, .ambient_occlusion = false};
+            primary.apply(frame);
+            select_frame_output(frame, Output::ShadowVisibility);
+            for (bool local : {false, true})
+                for (float slope : {.5F, .125F, .03125F}) {
+                    SCOPED_TRACE(testing::Message() << primary.label << " method=" << int(method) << " slope=" << slope);
+                    SCOPED_TRACE(local);
+                    frame.debug_light = local ? 1 : 0;
+                    auto world = fixture(local, 2);
+                    world.lights.front().position.z = -4 * slope;
+                    world.lights.front().properties.direction = {1, 0, -slope};
+                    // A 1 cm slab centered on the light segment two meters to the
+                    // right. Moving it up by two meters clears the entire sample patch.
+                    test::set_scale(world.sections.back(), {1.5F, 1.5F, .01F});
+                    for (bool blocked : {false, true}) {
+                        test::set_translation(world.sections.back(), {2, blocked ? 0.F : 2.F, -2 * slope});
+                        test::publish(viewer, world, frame.software_primary() || traces_shadows(method));
+                        viewer.draw(world.camera, frame);
+                        auto const& plan = viewer.frame_plan();
+                        ASSERT_TRUE(plan.available() && primary.matches(plan));
+                        ASSERT_EQ(plan.effective.technique, method);
+                        auto  visibility = viewer.capture_linear(frame.output);
+                        float center = visibility.pixels.at(4 * (side * side / 2));
+                        std::cout << "Grazing local=" << local << " " << primary.label << " method=" << int(method) << " slope=" << slope
+                                  << " blocked=" << blocked << " visibility=" << center << '\n';
+                        EXPECT_NEAR(center, blocked ? 0. : 1., .001);
+                    }
                 }
         }
 }

@@ -438,6 +438,10 @@ Json frame_settings(FrameOptions const& frame, FramePlan const* resolved) {
     if (resolved) {
         if (!resolved->available())
             return nullptr;
+        if (maps_shadows(resolved->effective.technique)) {
+            settings["shadow_atlas_unmapped_rows"] = resolved->shadow_work.unmapped_rows;
+            settings["shadow_atlas_shared_rows"] = resolved->shadow_work.shared_rows;
+        }
         settings["material_resolve"] = paths ? (resolved->path_uses_surface() ? "shared_surface_path" : "ray_path")
                                        : !resolved->executes(Stage::Lighting) ? "inactive"
                                        : frame.software_primary()             ? "shared_ray_surface"

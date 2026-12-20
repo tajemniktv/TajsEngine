@@ -90,6 +90,12 @@ float cascade_visibility(uint index, float3 world, float3 normal, uint filter_mo
         comparison = float4(receiver.z, depths, all(int2(pixel) < int(extent)) ? 1.0 : 0.0);
         return gap <= 0.0 ? 1.0 : 0.0;
     }
+    // A circular footprint on the receiver projects to an ellipse in
+    // shadow texels. Its short axis follows the projected normal and
+    // contracts by |N.L|. I - n n^T / (1 + |N.L|) also handles flat
+    // receivers without normalizing a zero projected normal.
+    const float2 n = float2(dot(normal,normalize(clip_x)), -dot(normal,normalize(clip_y)));
+    const float2 contraction = n / (1.0 + facing);
     float step = filter_scale;
     if (filter_mode == 2u)
     {
@@ -121,7 +127,8 @@ float cascade_visibility(uint index, float3 world, float3 normal, uint filter_mo
     {
         [unroll] for (int x = -2; x <= 2; ++x)
         {
-            const int2 tap = int2(floor(pixel + float2(x, y) * step));
+            const float2 disk = float2(x,y) * step;
+            const int2 tap = int2(floor(pixel + (disk - contraction * dot(n,disk))));
             visibility += cascade_depth_gap(index, receiver, plane, tap) <= 0.0 ? 1.0 : 0.0;
         }
     }

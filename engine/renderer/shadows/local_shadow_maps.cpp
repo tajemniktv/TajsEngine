@@ -158,6 +158,21 @@ std::uint64_t LocalShadowMaps::caster_pages(XMFLOAT4X4 const& view_projection, s
     return mask;
 }
 
+ShadowAtlasCoverage shadow_atlas_coverage(std::span<AnalyticLight const> rows) {
+    ShadowAtlasCoverage result;
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+        auto const& row = rows[i];
+        if (!row.shadows)
+            continue;
+        if (row.shadow_slice == no_local_shadow_slice)
+            ++result.unmapped;
+        else if (row.kind == area_sample && ((i && rows[i - 1].shadow_slice == row.shadow_slice) ||
+                                             (i + 1 < rows.size() && rows[i + 1].shadow_slice == row.shadow_slice)))
+            ++result.shared;
+    }
+    return result;
+}
+
 unsigned LocalShadowMaps::layer_budget(Device const& device) {
     constexpr std::uint64_t bytes_per_layer = extent * extent * sizeof(float);
     if (auto const memory = device.video_memory_budget(); memory && memory->budget_bytes != 0U) {

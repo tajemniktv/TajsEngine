@@ -30,6 +30,8 @@ struct LocalShadowPageStats {
     unsigned    missing_views = 0;
     unsigned    over_budget_views = 0;
     unsigned    max_deferred_frames = 0;
+    unsigned    unmapped_rows = 0;
+    unsigned    shared_rows = 0;
 };
 
 enum class LocalShadowSource { Updated, Missing };
