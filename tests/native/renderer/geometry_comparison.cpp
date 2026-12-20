@@ -1,5 +1,6 @@
 #include "engine/renderer/geometry/layered_impostor.h"
 #include "engine/renderer/geometry/geometry_inventory.h"
+#include "engine/assets/asset_database.h"
 #include "engine/scene/geometry_fixture.h"
 #include "engine/platform/png.h"
 #include "engine/platform/image.h"
@@ -3275,6 +3276,142 @@ TEST(RendererGeometryComparisonGpu, RaySourceSurvivesCameraPageTransitions) {
         EXPECT_EQ(viewport.mesh_lods().paging.resident > 0, budget > 1);
     }
     device.wait_idle();
+}
+
+TEST(RendererGeometryComparisonGpu, ReplacedRoughnessSurvivesCameraPageTransition) {
+    using namespace renderer;
+    using namespace assets;
+    constexpr unsigned size = 257, center = size * size / 2;
+    constexpr unsigned extent = 512;
+    constexpr unsigned center_triangle = 2 * (64 * 128 + 64);
+    auto const         texture = [](std::uint8_t base) {
+        core::RgbaImage image{extent, extent, {}};
+        image.pixels.reserve(extent * extent * 4U);
+        for (unsigned y = 0; y < extent; ++y) {
+            for (unsigned x = 0; x < extent; ++x) {
+                image.pixels.insert(image.pixels.end(), {255, static_cast<std::uint8_t>(base + 8U * (x % 8U)), 0, 255});
+            }
+        }
+        auto source = std::make_shared<ImageAsset const>(ImageAsset{platform::encode_texture_png(image)});
+        return Texture2DAsset{.image = std::move(source), .color_space = TextureColorSpace::Linear};
+    };
+
+    AssetDatabase assets;
+    auto const    original = texture(16), superseded = texture(80), edited = texture(160);
+    auto const    texture_id = assets.create("Roughness", original);
+    MaterialAsset paint{};
+    paint.surface.roughness = 1.F;
+    paint.surface.double_sided = true;
+    auto const material_id = assets.create("Paged paint", paint);
+    assets.set_material_texture(
+        material_id, "metallic_roughness_texture",
+        AssetTextureBinding{.texture = texture_id,
+                            .sampling = {TextureFilter::Nearest, TextureFilter::Nearest, TextureMipFilter::Nearest}});
+
+    graphics::Device device(test::validation());
+    auto             resources = std::make_shared<RenderResources>(device);
+    Renderer         view(device, test::shader_assets(), resources);
+    Renderer         old_reader(device, test::shader_assets(), resources);
+    view.resize(size, size);
+    old_reader.resize(size, size);
+    auto  world = textured_grid();
+    auto& row = world.sections.front();
+    row.primitive = 17;
+    row.material = assets.resolve_material(material_id);
+    world.bounds = row.bounds;
+    world.lights.front().properties.shadows = false;
+    world.lights.front().properties.direction = {0, 0, -1};
+    auto distant = world.camera;
+    distant.projection_kind = scene::CameraProjection::Orthographic;
+    // The center has u=v=257/512 on both cuts and is inside source
+    // triangle 2*(64*128+64), away from the cell diagonal.
+    distant.position = {.03125F, .03125F, -7.F};
+    distant.orthographic_width_m = distant.orthographic_height_m = 16.F * size / 60.F;
+    auto close = distant;
+    close.orthographic_width_m = close.orthographic_height_m = 16.F * size / 200.F;
+    world.camera = distant;
+
+    FrameOptions coarse{.technique = Technique::Off, .ambient_occlusion = false};
+    coarse.gpu_geometry = coarse.mesh_cluster_culling = coarse.gpu_frustum_culling = true;
+    coarse.static_mesh_lod_error_pixels = .001F;
+    coarse.mesh_page_budget_kib = 1;
+    coarse.material_mip_upload_kib = 512;
+    coarse.capture_guides = true;
+    coarse.diffuse_indirect = scene::DiffuseIndirect::Off;
+    coarse.specular_indirect = scene::SpecularIndirect::Off;
+    auto detail = coarse;
+    detail.mesh_page_budget_kib = 32768;
+    // Leave C's coarse texture visible during the first detail page draw.
+    // The first finer 128x128 level cannot finish on a 1 KiB transfer.
+    detail.material_mip_upload_kib = 1;
+
+    auto const check_drawn = [&](Renderer& reader, unsigned triangle, unsigned mip, unsigned green) {
+        auto const& plan = reader.frame_plan();
+        ASSERT_TRUE(plan.available());
+        ASSERT_TRUE(plan.effective.gpu_geometry);
+        ASSERT_TRUE(plan.effective.visibility_buffer());
+        auto const& pages = reader.mesh_lods().paging;
+        ASSERT_EQ(pages.pending_sources, 0U);
+        if (triangle == ~0U) {
+            EXPECT_EQ(pages.resident, 0U);
+        } else {
+            EXPECT_GT(pages.resident, 0U);
+        }
+        auto const hit = reader.capture_source_hits().at(center);
+        ASSERT_EQ(hit.entity, row.id);
+        ASSERT_EQ(hit.primitive, row.primitive);
+        ASSERT_EQ(hit.triangle, triangle);
+        auto const& mips = reader.material_mips();
+        ASSERT_EQ(mips.streamed, 1U);
+        ASSERT_EQ(mips.resident_mip, mip);
+        // The roughness guide comes from the same Lighting frame as the
+        // winning face. Drawing Output::Roughness would pin the texture.
+        auto const image = reader.capture_linear(Output::Normals);
+        EXPECT_NEAR(image.pixels.at(4 * center + 3), green / 255., .001);
+    };
+    auto const replace = [&](Texture2DAsset const& source, scene::Camera const& camera, FrameOptions const& frame) {
+        assets.replace(texture_id, source);
+        row.material = assets.resolve_material(material_id);
+        world.camera = camera;
+        return view.set_interactive_world(world, frame);
+    };
+
+    view.set_interactive_world(world, coarse);
+    EXPECT_EQ(old_reader.set_interactive_world(world, coarse).texture_uploads, 0U);
+    view.draw(distant, coarse);
+    ASSERT_NO_FATAL_FAILURE(settle_pages(view, distant, coarse));
+    ASSERT_NO_FATAL_FAILURE(check_drawn(view, ~0U, 3U, 16 + 28));
+
+    auto const b = replace(superseded, distant, coarse);
+    EXPECT_EQ(b.texture_uploads, 1U);
+    EXPECT_EQ(b.mesh_uploads, 0U);
+    view.draw(distant, coarse);
+    ASSERT_NO_FATAL_FAILURE(check_drawn(view, ~0U, 3U, 80 + 28));
+    view.prepare(close, coarse);
+    ASSERT_EQ(view.mesh_lods().paging.resident, 0U);
+    ASSERT_EQ(view.material_mips().pending, 1U);
+    ASSERT_GT(view.material_mips().pending_bytes, 0U);
+
+    // Supersede B and admit detail pages in the same world update, before
+    // another prepare can publish B's completed mip descriptor.
+    EXPECT_EQ(replace(edited, close, detail).texture_uploads, 1U);
+    view.draw(close, detail);
+    ASSERT_NO_FATAL_FAILURE(check_drawn(view, center_triangle, 3U, 160 + 28));
+
+    detail.material_mip_upload_kib = 512;
+    for (unsigned i = 0; i < 4 && (view.material_mips().resident_mip != 1U || view.material_mips().pending); ++i) {
+        view.draw(close, detail);
+    }
+    ASSERT_EQ(view.material_mips().pending, 0U);
+    ASSERT_NO_FATAL_FAILURE(check_drawn(view, center_triangle, 1U, 160 + 4));
+
+    old_reader.draw(distant, coarse);
+    ASSERT_NO_FATAL_FAILURE(settle_pages(old_reader, distant, coarse));
+    ASSERT_NO_FATAL_FAILURE(check_drawn(old_reader, ~0U, 3U, 16 + 28));
+    // Rebind A on the same asset ID while the old view still uses it.
+    EXPECT_EQ(replace(original, distant, coarse).texture_uploads, 0U);
+    view.draw(distant, coarse);
+    ASSERT_NO_FATAL_FAILURE(check_drawn(view, ~0U, 3U, 16 + 28));
 }
 
 TEST(RendererGeometryComparisonGpu, ReferenceReplacesCoarsePagesWithAuthoredTriangles) {
