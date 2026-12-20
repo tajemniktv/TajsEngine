@@ -226,6 +226,12 @@ constexpr std::array tips{
              .summary = L"Intersection provider",
              .legend = L"Effective primary visibility provider for covered pixels.",
              .keywords = L"trace type"},
+    ViewHint{.output = Output::SourceCorrespondence,
+             .group = Group::Geometry,
+             .summary = L"Source correspondence",
+             .legend =
+                 L"Cyan identifies an exact source face. Orange marks simplified geometry without a source face. Black is background.",
+             .keywords = L"lod proxy simplified triangle correspondence exact"},
     ViewHint{.output = Output::TriangleIdentity,
              .group = Group::Geometry,
              .summary = L"Triangle identity",

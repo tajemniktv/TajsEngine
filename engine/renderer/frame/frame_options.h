@@ -66,7 +66,8 @@ enum class Output {
     FinalHdr,
     RayHitDistance,
     TraceType,
-    TriangleIdentity
+    TriangleIdentity,
+    SourceCorrespondence
 };
 inline constexpr std::array attribute_outputs{Output::Uv0, Output::VertexNormal, Output::Tangent};
 inline constexpr std::array geometry_shortcuts{Output::Uv0,           Output::VertexNormal, Output::Tangent,
@@ -75,7 +76,7 @@ inline constexpr std::array geometry_shortcuts{Output::Uv0,           Output::Ve
 constexpr bool cluster_output(Output value) { return value == Output::ClusterId || value == Output::ClusterHeight; }
 constexpr bool visibility_output(Output value) {
     return value == Output::VisibilityRow || value == Output::PrimitiveId || value == Output::FaceOrientation ||
-           value == Output::PageResidency || cluster_output(value);
+           value == Output::PageResidency || value == Output::SourceCorrespondence || cluster_output(value);
 }
 constexpr bool attribute_output(Output value) {
     return value == Output::TriangleIdentity || value == Output::Uv0 || value == Output::VertexNormal || value == Output::Tangent ||
@@ -617,7 +618,12 @@ inline constexpr std::array outputs{
                .file_stem = L"triangle-identity",
                .name = L"Triangle identity",
                .preview_mode = 26,
-               .stage = Stage::Materials}};
+               .stage = Stage::Materials},
+    PassOutput{.label = L"Source correspondence",
+               .file_stem = L"source-correspondence",
+               .name = L"Source correspondence",
+               .preview_mode = 27,
+               .stage = Stage::DepthPrepass}};
 
 inline constexpr std::array viewport_outputs{Output::Lighting,
                                              Output::Depth,
@@ -660,5 +666,6 @@ inline constexpr std::array viewport_outputs{Output::Lighting,
                                              Output::FinalHdr,
                                              Output::RayHitDistance,
                                              Output::TraceType,
-                                             Output::TriangleIdentity};
+                                             Output::TriangleIdentity,
+                                             Output::SourceCorrespondence};
 } // namespace tajs::renderer

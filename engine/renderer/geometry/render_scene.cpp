@@ -1,7 +1,7 @@
 #include "engine/renderer/geometry/render_scene.h"
 #include "engine/renderer/geometry/mesh_lod.h"
 #include "engine/renderer/geometry/vertex_stream.h"
-#include "engine/renderer/geometry/virtual_geometry.h"
+#include "engine/renderer/geometry/geometry_correspondence.h"
 #include "engine/renderer/visibility/clip_bounds.h"
 #include "engine/assets/mesh_detail.h"
 #include "engine/assets/terrain.h"
@@ -396,10 +396,6 @@ GpuAdvancedMaterial gpu_advanced_material(SceneInstance const& instance, Materia
     result.paint_modifier_maps[0] = textures.binding(material.paint_modifiers, TextureColorSpace::Linear);
     return result;
 }
-bool coarse(SceneInstance const& section) {
-    return section.static_mesh_lod != 0 ||
-           (section.terrain_lods && (section.terrain_lods->levels.empty() || section.mesh != section.terrain_lods->levels.front().mesh));
-}
 } // namespace
 
 void RenderScene::trace_geometry(GeometryTrace& trace, std::span<SceneInstance const> original) const {
@@ -407,8 +403,7 @@ void RenderScene::trace_geometry(GeometryTrace& trace, std::span<SceneInstance c
     trace.previous_surface_revision = previous_surface_revision_;
     std::unordered_map<SurfaceKey, assets::MeshAsset const*, SurfaceKeyHash> sources;
     for (auto const& section : original) {
-        auto key = section.surface_key();
-        key.page = 0;
+        auto key = logical_surface(section.surface_key());
         auto [it, inserted] = sources.try_emplace(key, section.mesh.get());
         if (!inserted && it->second != section.mesh.get())
             it->second = nullptr;
@@ -455,8 +450,7 @@ void RenderScene::trace_geometry(GeometryTrace& trace, std::span<SceneInstance c
         if (!source.mesh)
             continue;
         row.geometry_hash = fingerprint(*source.mesh);
-        auto key = row.key;
-        key.page = 0;
+        auto        key = logical_surface(row.key);
         auto const  logical = sources.find(key);
         auto const* evaluated = logical != sources.end() ? logical->second : source.mesh.get();
         if (evaluated) {
@@ -491,15 +485,7 @@ void RenderScene::trace_geometry(GeometryTrace& trace, std::span<SceneInstance c
 }
 
 unsigned RenderScene::source_triangle(SceneInstance const& row, unsigned local) {
-    if (!row.mesh || local >= row.mesh->indices.size() / 3)
-        throw std::out_of_range("Triangle outside published mesh.");
-    if (row.source_triangles)
-        return row.source_triangles->at(local);
-    if (coarse(row) || row.mesh_page)
-        return ~0U;
-    // Dense repeated placements append a simplified cut to the original indices.
-    auto const count = static_cast<unsigned>(row.mesh->indices.size());
-    return local < terminal_indices(row.mesh_clusters.get(), count) / 3 ? local : ~0U;
+    return triangle_correspondence(row, local).source_face.value_or(~0U);
 }
 
 static bool back_receiver(SceneInstance const& row) {
@@ -835,7 +821,7 @@ ShadowReceiverResult RenderScene::explain_receiver(ShadowPublication publication
         .publication = publication, .frame_id = frame_id, .light_entity = source_light(sample.request.light).value(), .sample = sample};
     bool const ray = (sample.flags & RayIssued) != 0;
     result.complete_geometry = complete_shadow_depth() && std::ranges::none_of(instances_, [ray](auto const& row) {
-                                   return (ray ? row.readers.rays && row.casts_shadows : row.map_caster()) && coarse(row);
+                                   return (ray ? row.readers.rays && row.casts_shadows : row.map_caster()) && has_proxy_faces(row);
                                });
     if (sample.receiver_count == 0) {
         return result;
@@ -865,12 +851,59 @@ ShadowReceiverResult RenderScene::explain_receiver(ShadowPublication publication
             // A GPU any-hit identifies one contributing row, never the closest.
             // A proxy hit cannot certify a blocker in the authored source.
             result.ray_result = ReceiverOcclusion::Incomplete;
-            if (!coarse(instances_.at(sample.caster_row))) {
+            if (!has_proxy_faces(instances_.at(sample.caster_row))) {
                 result.caster = participant(sample.caster_row);
                 result.ray_result = ReceiverOcclusion::Blocked;
             }
         }
     }
+    return result;
+}
+
+SourceProjection SourceProjectionView::project(GeometryPublication expected, scene::EvaluatedSurfaceKey surface, XMFLOAT3 start,
+                                               XMFLOAT3 end) const {
+    using Status = ProjectionStatus;
+    RayQuery ray{.origin = start, .direction = {}, .maximum = 1.F};
+    XMStoreFloat3(&ray.direction, XMLoadFloat3(&end) - XMLoadFloat3(&start));
+    auto const finite = [](XMFLOAT3 p) { return std::isfinite(p.x) && std::isfinite(p.y) && std::isfinite(p.z); };
+    if (!finite(start) || !finite(end) || !finite(ray.direction) || (ray.direction.x == 0 && ray.direction.y == 0 && ray.direction.z == 0))
+        return {Status::Invalid};
+    if (!publication.scene_revision || !acceleration || acceleration->instances().size() != sections.size())
+        return {Status::Unavailable};
+    if (expected != publication)
+        return {Status::Stale};
+    surface = logical_surface(surface);
+    auto const matches = [&](SceneInstance const& row) { return row.readers.rays && logical_surface(row.surface_key()) == surface; };
+    // A partial representation cannot rule out a second intersection.
+    bool found = false;
+    for (std::size_t i = 0; i < sections.size(); ++i) {
+        auto const& row = sections[i];
+        if (!matches(row))
+            continue;
+        if (!row.mesh || !acceleration->has_blas(i) || has_proxy_faces(row) || row.material.displacement_steps > 0)
+            return {Status::Incomplete};
+        found = true;
+    }
+    if (!found)
+        return {Status::Unavailable};
+    SourceProjection result{Status::Miss};
+    bool const       stopped = acceleration->trace_any(ray, [&](RayHit const& hit) {
+        auto const& row = sections[hit.instance];
+        if (!matches(row))
+            return false;
+        auto const face = triangle_correspondence(row, acceleration->triangle(hit).source_triangle).source_face;
+        if (!face) {
+            result = {Status::Incomplete};
+            return true;
+        }
+        if (result.status == Status::Unique)
+            return true;
+        result = {Status::Unique, *face, hit.barycentrics};
+        XMStoreFloat3(&result.position_m, XMLoadFloat3(&start) + XMLoadFloat3(&ray.direction) * hit.distance);
+        return false;
+    });
+    if (stopped && result.status == Status::Unique)
+        return {Status::Ambiguous};
     return result;
 }
 
@@ -903,12 +936,19 @@ ShadowSegmentResult ShadowSegmentView::trace(XMFLOAT3 receiver_m, XMFLOAT3 emitt
         auto const& section = sections[hit.instance];
         // The shadow segment runs from receiver to light. Single-sided
         // casters therefore use the reverse of camera-ray winding.
-        if (!participates(section) || !section.mesh || coarse(section) || (sidedness(section) == 0U && hit.front_face)) {
+        if (!participates(section) || !section.mesh || (sidedness(section) == 0U && hit.front_face)) {
             return false;
         }
         auto const& triangle = acceleration->triangle(hit);
-        auto const  face = RenderScene::source_triangle(section, triangle.source_triangle);
-        auto const  source_triangle = face == ~0U ? std::nullopt : std::optional{face};
+        auto const  source_triangle = triangle_correspondence(section, triangle.source_triangle).source_face;
+        if (!source_triangle) {
+            result = {.status = Status::Incomplete,
+                      .publication = publication,
+                      .omission = ShadowOmission::CoarseGeometry,
+                      .entity = section.id,
+                      .primitive = section.primitive};
+            return false;
+        }
         auto const& m = section.material;
         if (m.alpha_blend || m.alpha_cutoff > 0) {
             // GPU texture sampling and stochastic coverage have no exact CPU
@@ -946,7 +986,7 @@ ShadowSegmentResult ShadowSegmentView::trace(XMFLOAT3 receiver_m, XMFLOAT3 emitt
     };
     for (std::size_t row = 0; row < sections.size(); ++row) {
         auto const& section = sections[row];
-        bool const  proxy = coarse(section);
+        bool const  proxy = has_proxy_faces(section);
         if ((proxy || !section.mesh || !acceleration->has_blas(row)) && relevant(section)) {
             return {.status = Status::Incomplete,
                     .publication = publication,
@@ -2490,16 +2530,13 @@ D3D12_GPU_VIRTUAL_ADDRESS RenderScene::surface_instances(unsigned const frame_sl
         // Encode first proxy triangle + 1 in the spare high bits. A fully
         // exact page needs no per-pixel correction.
         unsigned proxy = 0;
-        if (instance.mesh_page && !instance.readers.caster) {
-            if (instance.source_triangles) {
-                auto const& faces = *instance.source_triangles;
-                if (!faces.empty() && faces.back() == ~0U) {
-                    auto first = std::ranges::partition_point(faces, [](unsigned face) { return face != ~0U; }) - faces.begin();
-                    if (first < 0x0fff'ffff)
-                        proxy = static_cast<unsigned>(first) + 1;
-                }
-            } else if (instance.static_mesh_lod)
-                proxy = 1;
+        if (has_proxy_faces(instance)) {
+            auto const first = exact_face_prefix(instance);
+            if (first >= 0x07ff'ffff)
+                throw std::overflow_error("Proxy face range exceeds the surface record.");
+            proxy = first + 1;
+            if (instance.mesh_page && !instance.readers.caster)
+                proxy |= 1U << 27U;
         }
         records[i] = {.previous_transform = has_previous ? previous->second.transform : instance.transform,
                       .entity_id = {static_cast<std::uint32_t>(instance.id), static_cast<std::uint32_t>(instance.id >> 32)},

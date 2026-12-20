@@ -94,13 +94,17 @@ float3 visibility_quad_delta(float3 area, float3 step, uint lane)
     return (step - first * (step_sum / first_sum)) / (first_sum + step_sum);
 }
 
+bool needs_receiver_correction(uint flags, uint primitive)
+{
+    return (flags & 0x80000000u) != 0u && simplified_face(flags, primitive);
+}
+
 public bool proxy_receiver(float4 pixel)
 {
     const uint2 hit = visibility_identity.Load(int3(uint2(pixel.xy), 0));
     if (hit.x == 0u)
         return false;
-    const uint start = visibility_history[hit.x - 1u].has_previous >> 4u;
-    return start != 0u && start <= (hit.y & 0x7fffffffu) + 1u;
+    return needs_receiver_correction(visibility_history[hit.x - 1u].has_previous, hit.y & 0x7fffffffu);
 }
 
 // Estimate the local radius from the change in vertex normals. The edges
@@ -209,7 +213,7 @@ public bool reconstruct_visibility(float4 pixel, out RasterSurface input,
     input.surface.world = a.world + world_b * weight.y + world_c * weight.z;
     input.surface.uv = a.uv + uv_b * weight.y + uv_c * weight.z;
     input.surface.normal = a.normal * weight.x + b.normal * weight.y + c.normal * weight.z;
-    shadow_position = (history.has_previous >> 4u) - 1u <= primitive ? curved_receiver(a, b, c, input.surface, weight) : input.surface.world;
+    shadow_position = needs_receiver_correction(history.has_previous, primitive) ? curved_receiver(a, b, c, input.surface, weight) : input.surface.world;
     input.surface.tangent = a.tangent * weight.x + b.tangent * weight.y + c.tangent * weight.z;
     input.surface.color_opacity = a.color_opacity * weight.x + b.color_opacity * weight.y + c.color_opacity * weight.z;
     input.surface.vertex_color = a.vertex_color * weight.x + b.vertex_color * weight.y + c.vertex_color * weight.z;

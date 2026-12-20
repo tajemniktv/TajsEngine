@@ -11,11 +11,17 @@ public struct SurfaceInstance
     // Bit 0: this view has corresponding history. Bit 1: use the exact previous
     // deformation stream. Paused poses keep bit 1 clear and use current vertices.
     // Bits 2-3 carry PageResidency for the current published row.
-    // Bits 4-31 encode the first proxy triangle + 1 on separate camera
-    // pages. Zero means no simplified suffix.
+    // Bits 4-30 encode first simplified triangle + 1 (zero for all exact).
+    // Bit 31 requests convex receiver correction on separate camera pages.
     public uint has_previous;
     public uint geometry_offset;
 };
+
+public bool simplified_face(uint flags, uint primitive)
+{
+    const uint start = (flags >> 4u) & 0x07ffffffu;
+    return start != 0u && primitive >= start - 1u;
+}
 
 StructuredBuffer<SurfaceInstance> surface_instances : register(t0, space2);
 

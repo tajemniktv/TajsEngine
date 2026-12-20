@@ -1,19 +1,9 @@
 #pragma once
 
-#include "engine/scene/render_world.h"
-
-#include <cstdint>
-#include <optional>
-#include <span>
+#include "engine/renderer/geometry/source_projection.h"
 
 namespace tajs::renderer {
-class RayAcceleration;
-
-struct ShadowPublication {
-    std::uint64_t renderer_id = 0;
-    std::uint64_t scene_revision = 0;
-    bool operator==(ShadowPublication const&) const = default;
-};
+using ShadowPublication = GeometryPublication;
 
 enum class ShadowSegmentStatus { InvalidSegment, Unprepared, Stale, Unavailable, Blocked, Clear, Incomplete };
 enum class ShadowOmission { None, AlphaCoverage, CoarseGeometry, MissingTriangles, ExcludedCell, UnknownBounds };

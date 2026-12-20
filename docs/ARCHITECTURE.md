@@ -1390,6 +1390,21 @@ backing. The ledger peak measures allocation overlap, separate from sampled
 DXGI residency.
 The GPU compares projected error against the camera for each instance and
 draws a group only when its parent needs refinement and the group does not.
+Within one renderer publication, geometry correspondence uses the entity,
+foliage owner and authored primitive. The page selects physical storage.
+An exact face remap survives reordering. Simplified faces have no source
+ID, even when they share a page with exact faces. A row-only witness on
+a mixed page cannot prove source occlusion. A triangle witness can prove
+it, so visibility queries keep searching past uncertain hits.
+
+For synchronous diagnostics, `project_source` intersects a bounded world
+segment against the named surface in the current prepared ray scene.
+It returns source identity, barycentrics and position only for a unique
+intersection. The caller chooses the segment and must handle missing,
+stale, ambiguous and incomplete results. This query does no alpha or
+lighting evaluation and never requests ray residency. It scans published
+rows and is intended for individual probes outside per-pixel shading.
+
 Mapped shadows use one fixed authored caster per paged or LOD-varying casting section.
 Camera pages never cast alongside it. The source remains resident while
 maps are active, so camera refinement costs extra storage but does not

@@ -180,6 +180,9 @@ public:
     [[nodiscard]] bool has_thin_path_transport() const { return !transport_.complex && transport_.thin != 0; }
     [[nodiscard]] bool ray_ready() const { return rays_.ready(); }
     // Borrowed until the next publication attempt.
+    [[nodiscard]] SourceProjectionView source_projection_view(GeometryPublication publication) const {
+        return {publication, rays_.prepared_acceleration(), instances_};
+    }
     [[nodiscard]] ShadowSegmentView shadow_segment_view(ShadowPublication publication) const {
         return {publication, rays_.prepared_acceleration(), instances_, excluded_cells_, cell_source_.get()};
     }

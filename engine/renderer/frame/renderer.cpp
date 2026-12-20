@@ -3177,6 +3177,13 @@ platform::LinearImage Renderer::capture_linear(Output const output) {
                     rgb[2] = static_cast<float>(hit[1]);
                     continue;
                 }
+                if (output == Output::SourceCorrespondence) {
+                    bool const proxy = id[0] && RenderScene::source_triangle(rows[id[0] - 1], primitive) == ~0U;
+                    rgb[0] = proxy ? 1.F : 0.F;
+                    rgb[1] = !id[0] ? 0.F : proxy ? .5F : .75F;
+                    rgb[2] = id[0] && !proxy ? 1.F : 0.F;
+                    continue;
+                }
                 if (output == Output::PageResidency) {
                     // R = backing, G = one-based page, B = published mesh LOD.
                     // Alpha separates unpaged geometry from the background.

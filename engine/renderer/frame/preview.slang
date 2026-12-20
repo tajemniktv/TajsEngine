@@ -48,7 +48,7 @@ float4 identity_color(uint key)
 
 float4 PreviewPixel(PreviewVertexOutput input) : SV_Target
 {
-    if (preview_mode >= 9u && preview_mode <= 14u)
+    if ((preview_mode >= 9u && preview_mode <= 14u) || preview_mode == 27u)
     {
         const uint2 hit = triangle_ids.Load(int3(int2(input.position.xy), 0));
         if (hit.x == 0u)
@@ -77,6 +77,11 @@ float4 PreviewPixel(PreviewVertexOutput input) : SV_Target
             if (height == 0u)
                 return float4(0, 1, 0, 1);
             return height == 1u ? float4(1, 0.75, 0, 1) : float4(1, 0, 0, 1);
+        }
+        if (preview_mode == 27u)
+        {
+            const uint flags = preview_instances[hit.x - 1u].has_previous;
+            return simplified_face(flags, hit.y & 0x7fffffffu) ? float4(1, 0.5, 0, 1) : float4(0, 0.75, 1, 1);
         }
         if (preview_mode == 12u)
         {

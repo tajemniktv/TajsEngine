@@ -1,7 +1,7 @@
 #pragma once
 
 #include "engine/assets/mesh_detail.h"
-#include "engine/assets/terrain.h"
+#include "engine/renderer/geometry/geometry_correspondence.h"
 #include "engine/scene/cloth.h"
 #include "engine/scene/particles.h"
 #include "engine/scene/render_world.h"
@@ -55,13 +55,11 @@ inline GeometryContract geometry_contract(scene::EvaluatedStaticMeshSection cons
                                 assets::static_mesh_candidate(mesh),
                             {},
                             "exact"};
-    bool             proxy = row.static_mesh_lod || (row.mesh_page && !row.source_triangles);
+    bool const       proxy = has_proxy_faces(row);
     if (row.terrain_lods) {
         result.producer = "terrain_chunk";
         result.bounds = "chunk";
         result.lifetime = "terrain_revision";
-        auto const& levels = row.terrain_lods->levels;
-        proxy |= levels.empty() || levels.front().mesh != row.mesh;
     } else if (row.primitive == scene::cloth_primitive) {
         result.producer = "cloth";
         result.bounds = "posed_mesh";

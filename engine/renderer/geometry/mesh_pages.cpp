@@ -126,6 +126,8 @@ std::shared_ptr<MeshPageDraw> cook_page(assets::MeshPageHierarchy const& hierarc
                 draw->mesh = commands.mesh;
             }
             selection.source_triangles.resize(draw->mesh->indices.size() / 3, ~0U);
+            if (!std::ranges::is_partitioned(selection.source_triangles, [](unsigned face) { return face != ~0U; }))
+                throw std::logic_error("Page source faces must precede simplified faces.");
             draw->source_triangles = std::make_shared<std::vector<unsigned> const>(std::move(selection.source_triangles));
         }
         commands.page_parent = local.parent;

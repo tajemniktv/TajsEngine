@@ -3145,6 +3145,14 @@ TEST(RendererGeometryComparisonGpu, RaySourceSurvivesCameraPageTransitions) {
         ASSERT_EQ(hit.status, ShadowSegmentStatus::Blocked);
         EXPECT_EQ(hit.primitive, 17U);
         EXPECT_EQ(hit.source_triangle, 2U * (64 * 128 + 64));
+        auto const projected = viewport.project_source(viewport.geometry_publication(), world.sections.front().surface_key(),
+                                                       {.04F, .03F, -1.F}, {.04F, .03F, 1.F});
+        ASSERT_EQ(projected.status, ProjectionStatus::Unique);
+        EXPECT_EQ(projected.source_face, 2U * (64 * 128 + 64));
+        // The 0.125 m grid cell has weights 0.44, 0.24 and 0.32.
+        double const z =
+            .125 * (.44 * std::sin(16.) * std::cos(16.) + .24 * std::sin(16.) * std::cos(16.25) + .32 * std::sin(16.25) * std::cos(16.));
+        EXPECT_NEAR(projected.position_m.z, z, 1e-6);
         EXPECT_EQ(viewport.mesh_lods().paging.resident > 0, budget > 1);
     }
     device.wait_idle();

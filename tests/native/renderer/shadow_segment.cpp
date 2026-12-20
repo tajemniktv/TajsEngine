@@ -2,6 +2,7 @@
 #include "tests/support/render_fixture.h"
 
 #include "engine/assets/terrain.h"
+#include "engine/renderer/geometry/geometry_correspondence.h"
 #include "engine/scene/authoring.h"
 #include "engine/scene/world_cells.h"
 
@@ -55,6 +56,75 @@ TEST(RendererShadowSegment, AcceptedBlockerSurvivesEarlierUncertainty) {
     EXPECT_EQ(view.trace(receiver, {.1F, .2F, -.75F}).status, Status::Incomplete);
     material.null_interface = true;
     EXPECT_EQ(view.trace(receiver, {.1F, .2F, -.75F}).status, Status::Clear);
+}
+
+TEST(RendererShadowSegment, MixedPageNeedsAnExactBlocker) {
+    // Both triangles cover the segment. The proxy at z=-1 is closer to
+    // the receiver, while only the far triangle maps to an authored face.
+    auto mesh = std::make_shared<assets::MeshAsset>();
+    for (float z : {1.F, -1.F}) {
+        for (auto position : {XMFLOAT3{-1, -1, z}, XMFLOAT3{1, -1, z}, XMFLOAT3{0, 1, z}}) {
+            assets::MeshVertex vertex;
+            vertex.position = position;
+            vertex.normal = {0, 0, 1};
+            mesh->vertices.push_back(vertex);
+        }
+    }
+    mesh->min = {-1, -1, -1};
+    mesh->max = {1, 1, 1};
+    mesh->indices = {0, 1, 2, 3, 4, 5};
+    auto section = test::section(9);
+    section.mesh = mesh;
+    section.primitive = 4;
+    section.mesh_page = 1;
+    section.material.double_sided = true;
+    section.bounds = test::bounds(section);
+    section.source_triangles = std::make_shared<std::vector<unsigned> const>(std::vector<unsigned>{37U, ~0U});
+    RayInstanceInput const placement{build_ray_blas(mesh->vertices, mesh->indices), section.transform, section.id};
+    RayAcceleration        acceleration;
+    acceleration.set_instances(std::span(&placement, 1));
+    ShadowSegmentView          view{published, &acceleration, std::span(&section, 1)};
+    SourceProjectionView const projection{published, &acceleration, std::span(&section, 1)};
+    auto                       key = section.surface_key();
+    key.page = 3;
+    EXPECT_EQ(projection.project(published, key, receiver, emitter).status, ProjectionStatus::Incomplete);
+    auto const mixed = section.source_triangles;
+    section.source_triangles = std::make_shared<std::vector<unsigned> const>(std::vector<unsigned>{37U, 15U});
+    auto const unique = projection.project(published, key, receiver, {.1F, .2F, 0});
+    ASSERT_EQ(unique.status, ProjectionStatus::Unique);
+    EXPECT_EQ(unique.source_face, 15U);
+    EXPECT_NEAR(unique.position_m.z, -1.F, 1e-6F);
+    EXPECT_EQ(projection.project(published, key, receiver, emitter).status, ProjectionStatus::Ambiguous);
+    EXPECT_EQ(projection.project(published, key, receiver, {.1F, .2F, -2}).status, ProjectionStatus::Miss);
+    EXPECT_EQ(projection.project(published, key, receiver, receiver).status, ProjectionStatus::Invalid);
+    EXPECT_EQ(projection.project({7, 41}, key, receiver, emitter).status, ProjectionStatus::Stale);
+    ++key.foliage_owner;
+    EXPECT_EQ(projection.project(published, key, receiver, emitter).status, ProjectionStatus::Unavailable);
+    section.source_triangles = mixed;
+    EXPECT_EQ(exact_face_prefix(section), 1U);
+    auto const exact = triangle_correspondence(section, 0);
+    EXPECT_EQ(exact.source_face, 37U);
+    EXPECT_FALSE(triangle_correspondence(section, 1).source_face);
+    auto other = section;
+    other.mesh_page = 7;
+    EXPECT_EQ(triangle_correspondence(other, 0).surface, exact.surface);
+    ++other.primitive;
+    EXPECT_NE(triangle_correspondence(other, 0).surface, exact.surface);
+    EXPECT_THROW((void)triangle_correspondence(section, 2), std::out_of_range);
+    auto const proxy = view.trace(receiver, {.1F, .2F, 0}, published);
+    ASSERT_EQ(proxy.status, Status::Incomplete);
+    EXPECT_EQ(proxy.omission, ShadowOmission::CoarseGeometry);
+    EXPECT_EQ(proxy.entity, section.id);
+    EXPECT_EQ(proxy.primitive, section.primitive);
+    EXPECT_FALSE(proxy.source_triangle.has_value());
+
+    for (auto const& ends : {std::array{receiver, emitter}, std::array{emitter, receiver}}) {
+        auto const hit = view.trace(ends[0], ends[1], published);
+        ASSERT_EQ(hit.status, Status::Blocked);
+        EXPECT_EQ(hit.entity, section.id);
+        EXPECT_EQ(hit.primitive, section.primitive);
+        EXPECT_EQ(hit.source_triangle, 37U);
+    }
 }
 
 TEST(RendererShadowSegment, BoundsAndCoarseGeometry) {

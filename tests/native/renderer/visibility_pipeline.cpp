@@ -1494,6 +1494,47 @@ TEST(RendererVisibilityPipelineGpu, VisibilityRowsShareEntity) {
     EXPECT_EQ(std::ranges::count(seen, true), pages.resident);
 }
 
+TEST(RendererVisibilityPipelineGpu, SourceCorrespondencePreview) {
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    Renderer         view(device, test::shader_assets());
+    view.resize(256, 128);
+    auto world = scene::geometry_fixture("geo-seam");
+    world.camera.projection_kind = scene::CameraProjection::Orthographic;
+    world.camera.orthographic_width_m = 20;
+    world.camera.orthographic_height_m = 10;
+    unsigned exact = 0, simplified = 0, background = 0;
+    for (unsigned budget : {0U, 256U, 32768U, 256U}) {
+        auto frame = geometry_fixture_options(Output::SourceCorrespondence);
+        frame.gpu_geometry = frame.mesh_cluster_culling = budget != 0;
+        frame.static_mesh_lod_error_pixels = budget ? .00001F : 0.F;
+        frame.mesh_page_budget_kib = budget;
+        view.set_capture_world(world, {&frame, 1});
+        view.draw(world.camera, frame);
+        ASSERT_TRUE(view.frame_plan().available());
+        ASSERT_FALSE(view.frame_plan().executes(Stage::Lighting) || view.frame_plan().executes(Stage::Materials));
+        auto const hits = view.capture_source_hits();
+        auto const raw = view.capture_linear(frame.output);
+        auto const rgb = view.capture();
+        ASSERT_EQ(hits.size(), 256U * 128U);
+        ASSERT_EQ(rgb.size(), hits.size() * 4);
+        ASSERT_EQ(raw.pixels.size(), rgb.size());
+        for (std::size_t i = 0; i < hits.size(); ++i) {
+            unsigned const state = !hits[i].entity ? 0U : hits[i].triangle == ~0U ? 2U : 1U;
+            ++(state == 0 ? background : state == 1 ? exact : simplified);
+            constexpr float palette[][3] = {{0, 0, 0}, {0, .75F, 1}, {1, .5F, 0}};
+            for (unsigned c = 0; c < 3; ++c) {
+                ASSERT_EQ(raw.pixels[4 * i + c], palette[state][c]);
+                ASSERT_NEAR(float(rgb[4 * i + c]), 255.F * palette[state][c], 1.F) << i << " budget " << budget;
+            }
+        }
+    }
+    EXPECT_GT(exact, 0U);
+    EXPECT_GT(simplified, 0U);
+    EXPECT_GT(background, 0U);
+    device.wait_idle();
+}
+
 TEST(RendererVisibilityPipelineGpu, PageResidencyPreviewMatchesPublishedBacking) {
     using namespace renderer;
     graphics::Device device(test::validation());

@@ -90,7 +90,12 @@ public:
     [[nodiscard]] scene::RayBuildSettings ray_build() const { return scene_.ray_build(); }
     // Synchronous CPU diagnostic for a closed receiver-to-emitter segment in
     // meters. A terrain LOD publication also advances the scene revision.
-    [[nodiscard]] ShadowPublication shadow_publication() const { return {diagnostics_id_, scene_revision_}; }
+    [[nodiscard]] GeometryPublication geometry_publication() const { return {diagnostics_id_, scene_revision_}; }
+    [[nodiscard]] ShadowPublication shadow_publication() const { return geometry_publication(); }
+    [[nodiscard]] SourceProjection project_source(GeometryPublication expected, scene::EvaluatedSurfaceKey surface, DirectX::XMFLOAT3 start,
+                                                  DirectX::XMFLOAT3 end) const {
+        return scene_.source_projection_view(geometry_publication()).project(expected, surface, start, end);
+    }
     // Returns only a matching, completed GPU diagnostic from the live publication.
     [[nodiscard]] std::optional<ShadowReceiverResult> shadow_receiver(ShadowReceiverRequest request) const;
     [[nodiscard]] ShadowSegmentResult trace_shadow_segment(DirectX::XMFLOAT3 receiver_m, DirectX::XMFLOAT3 emitter_m,

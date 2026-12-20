@@ -53,6 +53,7 @@ TEST(RendererVisibilityPipelineGpu, PhysicalPartialDetail) {
     }
     ASSERT_GT(budget, 0U);
     for (unsigned pass = 0; pass < 2; ++pass) {
+        frame.output = pass ? Output::SourceCorrespondence : Output::PageResidency;
         auto const mixed = select(budget);
         EXPECT_EQ(mixed.partial_pages, 1U);
         EXPECT_EQ(mixed.resident, 1U);
@@ -67,11 +68,18 @@ TEST(RendererVisibilityPipelineGpu, PhysicalPartialDetail) {
         auto const hits = view.capture_source_hits();
         auto const backing = view.capture_linear(Output::PageResidency);
         ASSERT_EQ(hits.size(), exact.size());
+        auto const preview = view.capture();
+        ASSERT_EQ(preview.size(), hits.size() * 4);
         unsigned leaves = 0, parents = 0;
         for (std::size_t i = 0; i < hits.size(); ++i) {
             ASSERT_EQ(hits[i].entity, world.sections.front().id);
             if (backing.pixels[4 * i] != float(scene::PageResidency::Detail))
                 continue;
+            if (pass) {
+                bool const proxy = hits[i].triangle == ~0U;
+                ASSERT_EQ(preview[4 * i], proxy ? 255 : 0);
+                ASSERT_EQ(preview[4 * i + 2], proxy ? 0 : 255);
+            }
             if (hits[i].triangle == ~0U)
                 ++parents;
             else {
