@@ -19,7 +19,9 @@ what works for a particular revision and workload.
 
 | Find | Start here |
 | --- | --- |
-| Product priorities and dependencies | [Direction](#direction) · [System map](#system-map) |
+| Product priorities and responsibilities | [Direction](#direction) · [System map](#system-map) |
+| What each system needs and supplies | [System dependencies](#system-dependencies) · [Shared services](#shared-services) · [Content](#content-and-authoring) · [World](#world-evaluation) · [Simulation](#simulation-and-other-domains) · [Images](#rendering-dependencies) · [Hosts](#hosts-and-tools) |
+| What can be shared or must change | [Feedback](#feedback-and-ordering) · [Change impact](#change-impact) · [Dependency checks](#dependency-checks) |
 | What a name means | [Vocabulary](#vocabulary) · [Named systems](#named-systems) · [Engine and hosts](#engine-and-hosts) |
 | What the engine builds on | [Core primitives](#core-primitives) · [Information model](#information-model) · [Shared contracts](#shared-contracts) |
 | Which assumptions an implementation must preserve | [Foundations](#fundamental-models-and-contracts) · [Numbers](#arithmetic-and-error) · [Space](#coordinates-numbers-and-physical-meaning) · [Projection and rays](#projection-coverage-and-rays) · [Sampling](#sampling-and-reconstruction) · [Execution](#machine-and-execution-model) · [Physics and light](#physical-models) |
@@ -82,7 +84,8 @@ Changing an existing guarantee calls for an explicit design decision.
 ## System map
 
 Browse TajsEngine by responsibility. The branches group related work.
-Systems can serve several branches, and their dependencies cross the tree.
+Follow [system dependencies](#system-dependencies) across branches to find
+the inputs to a feature or the readers affected by a change.
 
 - **Foundations**
   - [Models and guarantees](#fundamental-models-and-contracts)
@@ -156,13 +159,6 @@ requesting World can say whether a navigation build still applies.
 A graphics allocator knows whether bytes fit. TajsGeometry knows whether
 those bytes provide adequate surface coverage. A query specifies whether
 that coverage is acceptable.
-
-**Dependencies form a graph.** Distinguish containment, prerequisites, data
-flow, ownership and evidence. Record what a change invalidates. A GPU request
-in one frame can influence residency in a later frame without making either
-frame wait for its own result. Graph-based authoring tools may share typed
-connections, validation, diagnostics and undo. Each domain defines its own
-legal graphs and evaluation semantics.
 
 ## Vocabulary
 
@@ -932,6 +928,278 @@ and report deferred refinements to the affected readers. If a measured run
 requires detail that cannot be supplied, wait within its declared limits or
 report the unmet condition. A cheaper fallback changes what was measured.
 
+## System dependencies
+
+Start with a result someone needs. To explain a missing shadow, follow the
+light sample back to the receiver, eligible casters, pose and mask. To find
+the impact of changing that mask, follow its readers forward through shadow
+visibility, lighting and any history that used the result.
+
+The tables below describe intended handoffs. Read a row from **inputs** to
+**result** to **readers**. A reader needs the result only when the operation
+uses it. For example, a thumbnail of a texture can decode its image directly.
+A lit mesh thumbnail needs a camera, surfaces and lighting. Neither operation
+requires starting gameplay.
+
+| Follow this question | Start here |
+| --- | --- |
+| Which facilities can several systems use independently? | [Shared services](#shared-services) |
+| How does a file or edit become usable content? | [Content and authoring](#content-and-authoring) |
+| Which state belongs together at a particular time? | [World evaluation](#world-evaluation) and [simulation](#simulation-and-other-domains) |
+| Which inputs determine a pixel? | [Rendering dependencies](#rendering-dependencies) |
+| What changes when the same operation runs in another host? | [Hosts and tools](#hosts-and-tools) |
+| Which work can start now, wait or survive a change? | [Feedback and ordering](#feedback-and-ordering) and [change impact](#change-impact) |
+
+**Separate three kinds of dependency.** A code dependency gives a caller
+access to an interface. A data dependency names the particular input used.
+An execution dependency orders a producer and reader when their accesses
+require it. A World can publish a pose to a renderer without importing the
+renderer. Two readers of that immutable pose need no ordering between them.
+A stored reference can require validation at save time without requesting
+runtime residency.
+
+Keep the [relationship kinds](#dependencies-and-invalidation) distinct.
+The [source boundaries](ARCHITECTURE.md#system-boundaries) describe the
+implementation. A row here can span libraries, use a standard facility or
+describe a future capability. It imposes no requirement to create a module,
+global service or intermediate buffer.
+
+**For each handoff**, the producer declares identity, input versions,
+meaning, coverage and validity. The reader declares the scope, accuracy,
+freshness and readiness it requires. Record the version actually used,
+including any substitution. Preserve the result through its last read.
+If a prerequisite is missing, choose a declared alternative, wait within
+the operation's limits or report what cannot be answered. A disabled path
+can release only its own demand.
+
+**Share at the narrowest level that answers both requests.** Two linked
+lamps can share an immutable mesh while using different materials. Two
+views can use one pose while choosing different detail. Two methods can
+share a visibility result only if the connection, population, material
+rules, time and error allowance agree. Sharing a source ID alone proves
+none of those conditions.
+
+| Scope of reuse | Examples | Check before sharing |
+| --- | --- | --- |
+| Across projects or sessions | Engine Content, compatible immutable cooks | Source identity, interpretation, builder and access to the matching payload |
+| Within a device lifetime | Texture backing, geometry pages and pipeline objects | Device generation, layout, usage, synchronization and remaining readers |
+| Within a World observation | Poses, placed bounds, light and instance data | World lifetime, placement, evaluation stage, revision and region |
+| Within a view or sequence | A selected cut, projected footprint, motion and temporal history | Camera, output, actual surface, sample domain and compatible prior state |
+
+### Shared services
+
+The [core primitives](#core-primitives) supply values, math, containers,
+paths, allocation, synchronization and diagnostics wherever needed. Keep
+domain policies with the callers. In particular, Core can execute an asset
+job without learning the asset schema.
+
+| Provider | Inputs | Result | Readers |
+| --- | --- | --- | --- |
+| Platform | Host requests and OS events | Native windows, device events, clocks, files and I/O completions | Hosts, input routing, storage, streaming and profiling |
+| Execution and memory | Owned or protected inputs, prerequisites, priority and limits | Admitted work, storage, completion, cancellation or failure | Importers, builders, simulation, renderer and tools |
+| Type metadata and reflection | Domain declarations, field types, defaults and validation hooks | Inspectable schemas and permitted operations | Serialization, commands, Inspectors, scripting and graph tools |
+| Configuration | Typed definitions, values by scope and allowed overrides | Requested values with provenance and validation results | Project, World, editor and frame resolvers |
+| Graphics | Device request, resource descriptions, encoded work and synchronization requirements | Capabilities, allocations, submissions, readbacks and completion evidence | Resource management, renderer, UI compositor and diagnostics |
+| Shader and pipeline preparation | Shader sources and dependencies, specialization, compiler options, bindings and device features | Compiled code, checked layouts, pipeline readiness or diagnostics | Rendering providers, GPU processing and UI drawing |
+| Resource management | Reader demand, costs, physical usage, replacement peaks and retirement state | Admission, limits, denials and release eligibility | Streaming, domain caches and frame planning |
+| Streaming | Admitted requests, storage locations, domain decoders and transfer capacity | Prepared payloads and transfer status for domain publication | World cells, geometry pages, texture levels and other streaming readers |
+| Diagnostics and profiling | Owner, task, revision, view and submission identities with events and measurements | Correlated work, failures, waits and costs | Host reporting, editor diagnostics, Experiments and qualification |
+
+Configuration supplies intent. The owner responsible for an operation
+resolves it against the current content, capabilities and budget. A shared
+allocator can deny a request. Only the domain and its reader can decide
+whether a smaller result still answers the question.
+
+### Content and authoring
+
+| Provider | Inputs | Result | Readers |
+| --- | --- | --- | --- |
+| Project storage | Project location for reads, validated changes with expected versions and payloads for writes | Recoverable catalog generation and stable access to its referenced data | Project open, authoring, import and streaming |
+| Catalog and Engine Content | Saved project inventory and read-only engine definitions | ID, path, type, dependency and provenance lookup | Documents, Content Browser, builders and runtime resolution |
+| Import and reimport | Source bytes, conventions, settings, prior member identities and overrides | Staged native assets, relationships, correspondence and diagnostics | Project authoring session and import review |
+| Project authoring session | Saved baseline, current documents, edit targets and validated commands | Coherent working changes, shared history, dirty state and save requests | Editors, storage, previews, Play launch and Experiments |
+| Component and asset types | Field metadata, domain constraints, reference semantics and permitted edits | Validated values, dependencies, serialization and change information | Import, authoring, Scene composition and World instantiation |
+| Scene composition | Root Scene, linked sources, placement paths, bindings and overrides at chosen revisions | Resolved hierarchy, stable member identities and unresolved dependencies | World instantiation, source editing, validation and inspection |
+| Domain cooks | Resolved inputs, interpretation, product requirements and builder versions | Rebuildable products with compatibility keys and known losses | Derived data cache, streaming and domain readers |
+| Graph authoring | Typed ports, document operations and domain rules | Validated connections and diagnostics for the domain compiler | Material, procedural or behavior tools where supported |
+
+The editor reads the working overlay on the catalog. A saved-only process
+can start from a committed generation. A [Play launch](#play-in-editor)
+can capture unsaved state. A [preserved run](#runs-and-reproduction) needs
+recoverable inputs. Each reader identifies its choice before resolving
+dependencies. A later request for the latest asset must never silently
+replace one of those pinned inputs.
+
+Share graph editing and validation mechanisms where useful. Each domain
+defines legal cycles, types and evaluation. A material graph can produce a
+surface definition. The render graph orders device work. Changing a material
+parameter need not rebuild either graph if the existing structure remains valid.
+
+### World evaluation
+
+| Provider | Inputs | Result | Readers |
+| --- | --- | --- | --- |
+| Runtime session | Mode, chosen starting state, settings, clock and activation requests | Independent World lifetimes, enabled systems and update contexts | World systems, hosts, previews, Simulate and Play |
+| Time and update coordination | Elapsed or controlled time, step policy, pause state and ordered input | Tick intervals, evaluation times and interpolation context | Runtime systems, previews, replay checks and presentation |
+| TajsECS and entity hierarchy | Resolved members, component schemas and accepted structural changes | World-scoped handles, component queries and ordered relationships | Transform evaluation, simulation, extraction and inspection |
+| World membership | Logical identities, layer state, streaming sources and available regions | Active population, exclusions and missing coverage per operation | Simulation, spatial queries, extraction and tools |
+| Transform and pose evaluation | Parent relationships, local values, authoritative motion and deformation | Placed transforms, evaluated poses, bounds and valid previous correspondence | Geometry, collision, cameras, lights, audio and tools |
+| Camera evaluation | Selected component or navigation camera, transform, lens, viewport and origin | View and projection, ray mapping and previous-view correspondence where valid | Visibility, detail demand, picking, reconstruction and capture |
+| Spatial indexing | Population, evaluated bounds, query domain and change history | Candidate sets with region and validity information | Visibility, collision, navigation, ray builds and editor queries |
+| World publication | Agreed evaluation stage, member identities, poses, bindings, lights, environment and changes | Coherent observations and deltas for a known baseline | Render extraction, audio, tools, capture and downstream queries |
+
+The [simulation systems](#simulation-and-other-domains) operate on the
+World at named stages. A physics step can read starting transforms and
+provide new body poses. The published pose identifies which result won.
+Readers can use different subsets of the same state. A camera-visible
+instance list has insufficient scope for an audio listener, navigation
+agent or off-screen caster query.
+
+### Rendering dependencies
+
+Start from the requested outputs, including debug views and any future
+refresh that needs work now. Follow inputs backward until every required
+product has an available producer or an explicit failure. A [FramePlan](#rendering)
+records the selected combination. The tables describe possible paths through
+that combination. A single implementation may supply several results.
+
+| Provider | Inputs | Result | Readers |
+| --- | --- | --- | --- |
+| Scene extraction | World observation, region and reader requirements, referenced products | Stable instance and section identities, poses, bindings, lights, media and change ranges | Planning, geometry, material and light preparation |
+| TajsRenderer | View request, extracted state, intent, capabilities, valid caches and admission results | Effective settings, selected providers, required products and reader lifetimes | Render graph, diagnostics and capture |
+| Render graph | Pass declarations, external inputs, resource accesses and required outputs | Ordered work, synchronization and transient lifetimes | Graphics submission and profiling |
+| Texture processing and streaming | Image and binding semantics, sampler requirements, cooked products and demand | Published levels, sampling metadata and unmet detail | TajsMaterials, deformation, environment, tools and UI |
+| TajsGeometry | Evaluated sections, deformation, material requirements, reader regions and resident coverage | Per-reader representations, correspondence, bounds, draw or build inputs and refinement requests | Raster, TajsBVH, shadows, GI and picking |
+| TajsBVH | Eligible geometry, transforms, bounds and update history | Valid acceleration structures and traversal candidates | TajsRT and compatible spatial queries |
+| TajsRT | Ray interval, population, geometry, acceleration when used and hit acceptance rules | Intersections, visibility or transmittance with completeness | Camera rays, shadows, transport, selection and comparisons with other paths |
+| Primary visibility | Camera samples, eligible geometry, raster or ray provider and applicable material coverage | Winning surface identity, depth and reconstruction data or a classified miss | Shading, guides, picking and diagnostics |
+| Surface reconstruction | Winning primitive, placement, matching vertex data, sample coordinates and pose | Position, geometric and shading frames, UVs and footprint information | Material evaluation, receiver queries and guides |
+| TajsMaterials | Resolved bindings, texture views, procedural inputs, hit attributes and footprint as required | Coverage, displacement, surface response, emission or boundary properties | Geometry evaluation, hit tests, light preparation and shading |
+
+**Separate the material questions.** A displacement input can change
+geometry before a hit exists. A mask can reject a candidate before the
+winner is known. A roughness signal may only be needed for shading. Publish
+the binding requirements early enough to plan each operation. Making every
+candidate depend on a fully shaded winner would create a cycle.
+
+| Provider | Inputs | Result | Readers |
+| --- | --- | --- | --- |
+| Light and environment preparation | Evaluated emitters, emissive geometry, material signals, sky and sampling policy | Light samples, distributions, background and incident environment data | Direct lighting, GI and path integration |
+| Direct lighting | Surface response, light samples, weights and visibility for each enabled connection | Direct diffuse and specular estimates | Lighting composition and integrators |
+| TajsShadows | Receiver, light connection, eligible casters, coverage and transmission | Visibility or transmittance for that connection | Direct lighting and integrators requesting that connection |
+| TajsGI | Surface response, incident lighting, available scene queries and validated reuse | Indirect diffuse and specular estimates over declared paths | Lighting composition and diagnostics |
+| TajsAO | Declared ambient term, local visibility inputs and scale | Occlusion for that unresolved term | Its designated lighting consumer |
+| TajsPT | Camera or initial hit, scattering, emitters, media, successive queries and sampling policy | Path estimates, sample counts and convergence information | Path Transport, Path Reference and comparison tools |
+| TajsLighting | Enabled contributions, assignment of paths, visibility and estimator results | Accounted scene-linear contributions and combined lighting | Reconstruction, exposure, raw outputs and comparisons |
+| Temporal guides | Current and prior surface correspondence, depth, camera, jitter and origin | Motion, projected depth and validity for matching samples | Reprojection, denoising, upscaling and diagnostics |
+| Reconstruction | Requested image, compatible guides, motion, history and validity | Reconstructed image and next history for the view | Post-processing, display and diagnostic capture |
+| Post-processing and presentation | Selected image, exposure and display transform, optional UI and destination | Display output or export with processing identified | Editor, Play, headless output and capture |
+
+For example, a camera ray can use TajsRT without enabling ray-traced
+shadows. A shadow map can require off-screen geometry even if no ray runs.
+TajsPT can integrate an indirect path directly without invoking a separate
+GI estimator. An unlit ID capture can stop at visibility if its declared
+coverage is available. The [lighting rules](#composing-techniques) determine
+what can be combined. An independently computed reference must disclose
+any production inputs or code it shares.
+
+### Hosts and tools
+
+| Provider | Inputs | Result | Readers |
+| --- | --- | --- | --- |
+| Application | Launch mode, project location, arguments and available services | Configured host, validated operation requests and process outcomes | Editor, player, automation and command-line users |
+| TajsUI | Host widget tree, layout, style, text, routed input and accessibility state | Interaction events, layout and draw commands | Editor tools, runtime interfaces, Gallery and UI compositor |
+| Workspace and specialized editors | Documents, property metadata, selection, focus and UI events | Edit commands, view requests and user layout | Authoring session, viewports, previews and inspectors |
+| Viewport and picking | Camera, render view, displayed publication and requested selection semantics | Image and a selection candidate tied to a World and placement | Scene Editor, Outliner, Inspector, gizmos and Lab views |
+| Simulate and Play hosts | Launch snapshot, mode, controls and applicable project behavior | Session requests, observation and stop controls | Runtime, inspection, audio and presentation |
+| Fixture and Experiment tools | Defined case, procedure, variants, evidence requirements and input revisions | Run request usable interactively or headlessly | Lab, ordinary project tools and automation |
+| Capture and diagnostics | Requested products, execution identities, readback completion and measurement context | Images, numeric fields, work records and missing-output reasons | Debug views, comparisons and performance analysis |
+| Reference and qualification | Defined claim, recoverable inputs, independent expectations, measured outputs and uncertainty | Scoped conclusions and reasons to recheck | Research, adoption decisions and regression checks |
+
+An Inspector can request a change while a viewport is closed. A headless
+import can run without a render device when its products are CPU-only.
+A headless GPU comparison needs Graphics and the requested providers while
+the editor workspace stays optional. A game menu can use TajsUI without
+the document system. Keep these choices visible when composing a host.
+
+**Command routing.** Resolve the target while the initiating context is
+known. A widget, shortcut or automation command goes through the same
+validation for the operation. Only the project authoring session commits
+an authored edit. A gameplay action goes to the owning runtime session.
+Focus and docking changes cannot retarget an outstanding operation.
+
+### Feedback and ordering
+
+Give each feedback path an explicit boundary. A dependency on the result
+currently being computed needs a defined iteration with initialization,
+limits and failure behavior, or a different split of the operation.
+
+| Feedback | What can proceed now | What can change later |
+| --- | --- | --- |
+| GPU detail requests | Draw from a published, complete representation within the reader's allowance. | CPU admission and completed uploads can change a later mapping after revalidation. |
+| Budget denial | Resolve a feasible plan or report the unmet requirement before submitting dependent work. | Another request can retry after capacity changes. Avoid repeatedly requesting the same rejected plan. |
+| Animation and physics | Read a named starting pose and apply the declared drive policy. | Publish the resolved pose and pass valid contact or motion results to the next consuming stage. |
+| Temporal rendering | Use compatible prior observations or initialize without history. | Make the new history available only to a compatible successor. |
+| Editor preview | Display a working value under the current edit target. | Commit one transaction or cancel. A delayed preview cannot reinstate a canceled value. |
+| Picking | Decode the displayed identity against the publication that produced it. | Resolve the intended target in the current document before editing. Reject an expired or ambiguous mapping. |
+
+Keep the first usable state explicit. The first frame needs a way to
+obtain initial geometry coverage and discover missing pages before feedback
+exists. It can start without temporal history. A Scene can be inspected
+before any gameplay tick. The [component lifecycle](#component-and-system-lifecycle)
+and [machine contracts](#machine-and-execution-model) govern teardown and
+in-flight work.
+
+For example, the planner can inspect binding metadata and candidate costs
+before texture payloads are resident. Admission returns what can be funded.
+The resolver selects a feasible plan from those answers. Later GPU feedback
+can refine the next request. Waiting for the current draw to reveal which
+inputs must be bound before that same draw would deadlock this sequence.
+
+### Change impact
+
+Follow actual reads from the changed value to affected results. Include
+the previous influence of a moved or removed input. Check [surface changes](#what-changes-invalidate)
+separately. A retained input can be physically shared even when its readers
+must produce different answers.
+
+| Change | Reconsider | Preserve when still valid |
+| --- | --- | --- |
+| Rename or move an asset | Catalog paths, browser, search and any explicitly path-dependent inputs | ID-based references, placements and content-derived products |
+| Reimport a skeleton or mesh | Member matching, clip targets, skin bindings, material slots, correspondence, collision and derived products | Unrelated working edits and previously pinned Play or capture inputs |
+| Edit a linked Scene source | All placements using the changed version, local override validity, bounds and regional membership | Independent placements of other sources and unrelated overrides |
+| Sculpt terrain or open a hole | Surface samples, adjacent seams, anchored objects, scatter, collision, navigation, shadows and indirect influence | Distant regions whose dependencies exclude the changed area |
+| Change a layer or unload a cell | Participation, query completeness, subscriptions, retained state and remaining reader demand | Logical references, other Worlds and independently needed backing |
+| Change a light, sky or emissive material | Light selection, distributions, affected visibility and radiance caches, accumulation and exposure | Geometry and acceleration inputs unaffected by the edit |
+| Change the active method or output | Required providers, pipeline variants, guide demand, compatible history and effective cost | Products still required by another method or view |
+| Change a shader interface or compiler target | Reflected layouts, bindings, pipeline compatibility, dependent caches and evidence | Original assets and CPU results independent of that interface |
+| Close a viewport, stop Play or replace a device | Expired destinations, pending work, subscriptions, device generations and last-reader retirement | Authored state and compatible products outside the ended lifetime |
+| Change a Fixture, reference or error limit | Which claims earlier runs can support and which comparisons need repeating | Original evidence with its recorded conditions |
+
+**Example — two uses of one leaf.** A material preview and a running game
+can share source pixels. The author changes the previewed material's cutoff.
+The working binding now differs from the one captured at Play launch.
+Recheck mask-dependent mips, camera coverage and shadows for readers of
+that edit. Keep the playing game's binding and the old backing it still
+needs. A mip chain independent of the cutoff can remain shared. Undo during
+a rebuild changes the active request again. Check the completion against
+that request before publishing it.
+
+### Dependency checks
+
+For a proposed dependency, verify the smallest useful workflow in both
+directions. Remove the input and observe the declared failure or fallback.
+Remove the last reader and verify that exclusive work stops and backing
+retires safely. Include a second reader to catch premature release.
+
+| Exercise | Trace to inspect | What would reveal a broken boundary |
+| --- | --- | --- |
+| Reimport a moving cutout, then inspect one shadow | Source member → binding and pose → caster coverage → light connection → direct contribution | Camera and shadow silently use incompatible poses, or a stale cook replaces an edited binding |
+| Sculpt a path and start Simulate before its navigation rebuild finishes | Terrain edit → affected regions → collision and navigation readiness → query | An old route is presented as current through a new hole |
+| Open a material preview, change its light and close it during a texture upload | Preview World → view demand → shared upload → last reader | The authored Scene's light changes or its texture disappears |
+| Switch from a shaded view to object IDs | Requested output → effective plan → coverage reads → identity → selection | Lighting still runs without a reader, or an expired draw index selects a different entity |
+| Run one Fixture in the Lab and headlessly | Input revisions → effective providers → completed observations → comparison | A workspace preference changes a supposedly matched result or a fallback is credited to the requested provider |
+
 ## Projects and assets
 
 The Content Browser, importers, commands and editors use one inventory for
@@ -1202,18 +1470,35 @@ request a cell. Opening the Inspector only checks the reference.
 
 ### Simulation and other domains
 
-| Domain | Direction and shared boundary |
-| --- | --- |
-| Animation and deformation | Evaluate a pose for a specified time and placement. Share it across bounds, raster, rays and tools. Keep prior positions only across a valid correspondence. Skinning, morphing, cloth and particles must declare how they affect bounds and history. |
-| Physics | Derive collision shapes from declared inputs and evaluate motion and contacts at the World tick. Camera detail changes alone cannot change collision. |
-| Navigation | Derive traversability for an agent from the relevant World geometry and obstacles. Check delayed builds against changes to the region before publishing. |
-| Terrain | Treat terrain as an editable Scene object. Sculpting, paint and holes must agree across visible surfaces, collision, navigation and streamed regions. |
-| Foliage | Preserve scatter recipes and individual placement identity through batching, shadow selection and queries. Identify which placements depend on a surface edit. |
-| Environment | Own atmosphere, time of day, sun and moon. An authored Directional Light contributes independently. Separate visible sky from illumination and reflection products. Update dependent caches when inputs change. |
-| Audio | Follow live listeners, sources, transforms and session lifetime. Isolate preview and Play. Spatialization, acoustic queries, mixing and authoring depth remain open. |
-| Input and behavior | Route input through the active context. Keep simulation actions distinct from editor gestures. Attach behavior through typed components with inspectable properties and explicit references. |
-| Procedural generation | Preserve recipe inputs, relevant seeds and dependencies so a result can be regenerated. |
-| Effects | Evaluate time-dependent effects against the owning World and identify the state needed to restart them. Water, weather and fluid models remain open. |
+These systems share [World evaluation](#world-evaluation). Identify the
+World, region, time and dependencies of every result. A project can use a
+subset. Actual update rates and the order of independent systems remain open.
+
+| Provider | Inputs | Result | Readers |
+| --- | --- | --- | --- |
+| Input routing | Device events or recorded input, focus, capture and action bindings | Ordered actions for the intended context, including release on focus loss | Editor tools, UI, observer controls and gameplay |
+| Behavior and scripting | Enabled behavior components, World systems, typed references, actions and events | Validated requests to the responsible World or domain owner | Simulation, spawning, camera control, UI and project logic |
+| Animation and deformation | Clips, skeletons, poses, morphs, skinning, time and any physics constraints | Evaluated pose, deformed surface inputs, bounds and valid previous correspondence | Transform evaluation, raster, rays, collision where driven and authoring tools |
+| Physics | Active bodies, shapes, controls, forces, constraints and step interval | Simulated poses, contacts, sweeps and overlap results | World evaluation, gameplay, animation and inspection |
+| Navigation | Agent requirements, traversable surfaces, obstacles and regional coverage | Traversability, routes and incomplete-region status | Agents, project logic and authoring tools |
+| Terrain | Authored surface, placement, sculpt and paint edits, holes and region membership | Versioned surface, affected regions and sampling data | Geometry, materials, collision, navigation, scatter and terrain tools |
+| Foliage | Placement recipe, surface samples, overrides, wind and time | Stable placements, variation, motion and bounds | Geometry, shadows, spatial queries and editing |
+| Procedural generation | Recipe, parameters, seeds, source versions and requested region | Reproducible content or fields with provenance and bounds | World composition, terrain, scatter, effects and authoring |
+| Effects | Emitter state, fields, time, seeds and optional collision or pose inputs | Particles, deformation or volume data with bounds and restart conditions | Visibility, lighting, playback and preview |
+| Environment | World clock, atmosphere, celestial parameters and authored overrides | Sun and moon, visible sky and separately identified illumination and reflection products | Lighting, background, materials, effects and tools |
+| Audio | Listener and source poses, events, clips, session time and optional acoustic queries | Session-scoped playback and mix | Output device, project controls and preview tools |
+
+Camera detail alone cannot change collision. Check delayed navigation
+builds against intervening changes in the affected region. Treat terrain
+as an editable Scene object. Its visible surface, collision, navigation
+and streamed regions must agree on holes. Preserve foliage identity through
+batching and identify which placements depend on a surface edit. Skinning,
+morphing, cloth and particles must declare how they affect bounds and history.
+
+An authored Directional Light contributes independently of the Environment.
+Refresh only the sky and lighting products whose inputs changed. Isolate
+preview and Play audio. The depth of spatialization, acoustic simulation
+and audio authoring, along with water, weather and fluid models, remains open.
 
 **Collision.** An explicit collider takes precedence. Otherwise the placement
 decides whether to use the mesh's collision policy. Project import defaults
