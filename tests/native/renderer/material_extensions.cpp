@@ -478,6 +478,70 @@ void verify_transport_coverage(renderer::Renderer& viewer) {
 }
 } // namespace
 
+TEST(RendererMaterialExtensionsGpu, PackedSignalsAndIndependentCoverage) {
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    Renderer         viewer(device, test::shader_assets());
+    viewer.resize(width, height);
+    auto world = test::world();
+    world.camera.position = {0, 0, -6};
+    world.lights.clear();
+    auto& row = world.sections.emplace_back(test::section(123));
+    auto  mesh = std::make_shared<assets::MeshAsset>(*sheet());
+    for (auto& vertex : mesh->vertices)
+        vertex.uv1 = {1.25F, .5F};
+    mesh->texcoord_mask = 3;
+    row.mesh = mesh;
+    auto& material = row.material;
+    material = {};
+    material.metallic = .5F;
+    material.roughness = 1;
+    material.alpha_cutoff = .5F;
+    // A=1-G. The same image supplies coverage on UV0, and either
+    // linear G/B or gloss alpha on UV1. TGA stores BGRA.
+    auto map = std::make_shared<assets::ImageAsset>();
+    map->encoded = texel({128, 51, 102, 204})->encoded;
+    map->encoded[12] = 2;
+    map->encoded.insert(map->encoded.end(), {153, 204, 128, 51});
+    auto& coverage = material.base_color_texture;
+    coverage.image = map;
+    coverage.transform.scale = {0, 0};
+    coverage.transform.offset = {.25F, .5F};
+    for (auto primary : test::primary_cases) {
+        SCOPED_TRACE(primary.label);
+        for (bool gloss : {false, true}) {
+            SCOPED_TRACE(gloss);
+            material.specular_glossiness = gloss;
+            material.glossiness = 1.F;
+            material.specular_glossiness_texture = {};
+            material.metallic_roughness_texture = {};
+            auto& data = gloss ? material.specular_glossiness_texture : material.metallic_roughness_texture;
+            data.image = map;
+            data.texcoord = 1;
+            for (auto address : {assets::TextureAddress::Repeat, assets::TextureAddress::Clamp, assets::TextureAddress::Repeat}) {
+                data.address_u = address;
+                bool const first = address == assets::TextureAddress::Repeat;
+                for (bool covered : {true, false, true}) {
+                    coverage.transform.offset[0] = covered ? .25F : .75F;
+                    test::publish(viewer, world, true);
+                    FrameOptions frame;
+                    primary.apply(frame);
+                    for (auto output : {Output::Roughness, Output::Metallic}) {
+                        select_frame_output(frame, output);
+                        viewer.draw(world.camera, frame);
+                        ASSERT_TRUE(viewer.frame_plan().available());
+                        ASSERT_TRUE(primary.matches(viewer.frame_plan()));
+                        auto const   value = center(viewer.capture_linear(output))[0];
+                        double const roughness = first ? .2 : .8;
+                        double const metallic = gloss ? 0. : (first ? .2 : .3);
+                        EXPECT_NEAR(value, covered ? (output == Output::Roughness ? roughness : metallic) : 0., .002);
+                    }
+                }
+            }
+        }
+    }
+}
+
 TEST(RendererMaterialExtensionsGpu, WetnessSignalReplay) {
     graphics::Device   device(test::validation());
     renderer::Renderer viewer(device, test::shader_assets());

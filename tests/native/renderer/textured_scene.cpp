@@ -426,6 +426,56 @@ void run(const std::filesystem::path& assets, graphics::ValidationMode validate)
 }
 } // namespace
 
+TEST(RendererTexturedSceneGpu, TangentChart) {
+    using namespace tajs;
+    using namespace renderer;
+    graphics::Device   device(test::validation());
+    Renderer           viewer(device, test::shader_assets());
+    constexpr unsigned side = 17;
+    viewer.resize(side, side);
+    auto world = test::world();
+    world.camera.position = {0, 0, -4};
+    auto& row = world.sections.emplace_back(test::section(1));
+    auto  mesh = std::make_shared<assets::MeshAsset>(*row.mesh);
+    mesh->texcoord_mask = 3;
+    mesh->tangent_texcoord = 1;
+    // The supplied smooth tangent belongs to UV1 and differs deliberately
+    // from both flat triangle derivatives. UV0 follows +X, UV1 follows +Y.
+    for (auto& v : mesh->vertices) {
+        v.uv1 = {v.position.y + .5F, v.position.x + .5F};
+        if (v.normal.z < -.9F)
+            v.tangent = {.6F, .8F, 0, 1};
+    }
+    row.mesh = mesh;
+    auto& binding = row.material.normal_texture;
+    binding.image =
+        std::make_shared<assets::ImageAsset const>(assets::ImageAsset{platform::encode_texture_png({1, 1, {204, 128, 230, 255}})});
+    for (auto const& provider : test::primary_cases) {
+        SCOPED_TRACE(provider.label);
+        auto frame = geometry_fixture_options(Output::Normals);
+        provider.apply(frame);
+        for (unsigned mode : {0U, 1U, 2U, 3U}) {
+            SCOPED_TRACE(mode);
+            binding.texcoord = mode == 0 ? 0 : 1;
+            binding.transform.scale = {mode == 2 ? -1.F : mode == 3 ? 2.F : 1.F, 1.F};
+            binding.transform.offset = {mode == 3 ? .125F : 0.F, 0.F};
+            test::publish(viewer, world, frame.software_primary());
+            viewer.draw(world.camera, frame);
+            ASSERT_TRUE(viewer.frame_plan().available());
+            ASSERT_TRUE(provider.matches(viewer.frame_plan()));
+            auto const   normal = viewer.capture_linear(Output::Normals);
+            double const len = std::hypot(153., 1., 205.);
+            // +X/-Y, authored tangent and cross(-Z,T), or mirrored -Y/+X.
+            double const     x = mode == 0 ? 153. : mode != 2 ? 153 * .6 + .8 : 1.;
+            double const     y = mode == 0 ? -1. : mode != 2 ? 153 * .8 - .6 : -153.;
+            std::array const expected{x / len, y / len, -205. / len};
+            for (unsigned c = 0; c < 3; ++c)
+                EXPECT_NEAR(normal.pixels.at((side * side / 2) * 4 + c), expected[c], .001);
+        }
+    }
+    device.wait_idle();
+}
+
 TEST(RendererTexturedSceneGpu, NormalHemisphereSpecularBoundary) {
     using namespace tajs;
     using namespace renderer;

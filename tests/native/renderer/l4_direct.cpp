@@ -112,6 +112,9 @@ TEST(RendererL4DirectGpu, NormalFootprintSpecular) {
     Renderer           viewer(device, test::shader_assets());
     constexpr unsigned side = 33, center = side * side / 2;
     viewer.resize(side, side);
+    Renderer           resolved(device, test::shader_assets());
+    constexpr unsigned factor = 4;
+    resolved.resize(side * factor, side * factor);
     auto world = test::world();
     world.camera.position = {0, 0, -6};
     world.camera.projection_kind = scene::CameraProjection::Orthographic;
@@ -194,6 +197,51 @@ TEST(RendererL4DirectGpu, NormalFootprintSpecular) {
                                 EXPECT_GT(pixel[0], integrated);
                             }
                         }
+                    }
+                    if (mip == 2) {
+                        // Same receiver and UV. Traced hits currently use the
+                        // resident base mip, so this point lands on code 192.
+                        test::software_primary.apply(frame);
+                        test::publish(viewer, world, true);
+                        for (auto output : {Output::Normals, Output::DirectSpecular}) {
+                            select_frame_output(frame, output);
+                            viewer.draw(world.camera, frame);
+                            ASSERT_TRUE(viewer.frame_plan().available());
+                            ASSERT_TRUE(test::software_primary.matches(viewer.frame_plan()));
+                            auto const image = viewer.capture_linear(output);
+                            auto const traced = normal(192, xy);
+                            for (unsigned c = 0; c < 3; ++c) {
+                                double const value = output == Output::Normals ? traced[c] : response(traced);
+                                EXPECT_NEAR(image.pixels.at(center * 4 + c), value, output == Output::Normals ? .001 : .005 * value + 1e-6);
+                            }
+                            if (output == Output::DirectSpecular)
+                                std::cout << "TM1 base-mip specular=" << image.pixels.at(center * 4) << '\n';
+                        }
+                        // Exact quadrature for this piecewise constant signal:
+                        // the parent pixel spans four texels along each axis.
+                        // Shade the sixteen centers before reducing radiance.
+                        for (auto const& provider : test::primary_cases) {
+                            SCOPED_TRACE(provider.label);
+                            provider.apply(frame);
+                            test::publish(resolved, world, frame.software_primary());
+                            resolved.draw(world.camera, frame);
+                            ASSERT_TRUE(resolved.frame_plan().available());
+                            ASSERT_TRUE(provider.matches(resolved.frame_plan()));
+                            auto const fine = resolved.capture_linear(Output::DirectSpecular);
+                            ASSERT_EQ(fine.pixels.size(), side * side * factor * factor * 4);
+                            double             average = 0;
+                            constexpr unsigned start = side / 2 * factor;
+                            for (unsigned y = 0; y < factor; ++y)
+                                for (unsigned x = 0; x < factor; ++x) {
+                                    double const value = fine.pixels.at(((start + y) * side * factor + start + x) * 4);
+                                    double const exact = response(normal(x < low ? 80 : 192, xy));
+                                    EXPECT_NEAR(value, exact, .005 * exact + 1e-6);
+                                    average += value / (factor * factor);
+                                }
+                            EXPECT_NEAR(average, integral(xy), .005 * integral(xy) + 1e-6);
+                            std::cout << "TM1 integrated " << provider.label << "=" << average << " expected=" << integral(xy) << '\n';
+                        }
+                        test::visibility_buffer.apply(frame);
                     }
                 }
             }

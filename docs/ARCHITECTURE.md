@@ -1838,6 +1838,16 @@ includes its projected cosine once. The geometric plane separates reflection
 and transmission even when a normal map tilts the shading frame. Shading
 resolves unlit emission or coat attenuation once for the outgoing direction.
 
+The evaluated mesh owns the tangent UV set. Its identity travels with
+the material row across page replacements and ray instance reordering.
+A normal binding can reuse the authored frame on that UV set under
+translation or positive axis scaling. Other charts, rotations, reflections
+and singular scales use the mapped surface derivatives, with a reference
+tangent for degenerate UVs. Visibility reconstruction uses screen-space
+gradients. Traced shading and alpha coverage sample the resident base
+level. A shared mesh and material identity alone cannot guarantee
+matching filtered samples across these footprints.
+
 For an exterior non-hair surface, the base and coat shading normals must
 face both the view and the geometric normal. Otherwise the geometric
 normal replaces the invalid direction. Rasterized closed primitives keep

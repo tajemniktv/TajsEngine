@@ -5,6 +5,7 @@
 #include <array>
 #include <cmath>
 #include <numbers>
+#include <iostream>
 
 namespace {
 // The only shared inputs with the shader are the material examples and
@@ -99,6 +100,92 @@ TEST(RendererL3Footprint, NormalFilteringBeforeShadingChangesRadiance) {
                         EXPECT_GT(integrated, 100 * filtered);
                 }
             }
+        }
+    }
+}
+
+// These are reconstruction experiments, independent of production materials.
+// Four equal-area strips represent one pixel. Fit a two-point quadrature
+// to the dominant slope covariance axis, retaining its orientation.
+TEST(RendererL3Footprint, DistributionCandidates) {
+    using namespace tajs::test::tm1;
+    constexpr double rad = std::numbers::pi / 180;
+    struct Pattern {
+        double x, y;
+    };
+    constexpr std::array patterns{
+        std::array<Pattern, 4>{{{-1, 0}, {-1, 0}, {1, 0}, {1, 0}}}, std::array<Pattern, 4>{{{-1, 0}, {0, 0}, {0, 0}, {1, 0}}},
+        std::array<Pattern, 4>{{{-1, 0}, {-1, 0}, {-1, 0}, {1, 0}}}, std::array<Pattern, 4>{{{-1, 0}, {0, -1}, {0, 1}, {1, 0}}}};
+    for (double r : {.1, .25, .5, 1.}) {
+        for (bool quantized : {false, true}) {
+            double                energy = 0;
+            std::array<double, 3> squared{}, peak{};
+            for (unsigned shape = 0; shape < patterns.size(); ++shape)
+                for (double angle : {0., 30., 60., 90.}) {
+                    double const       x = std::cos(angle * rad), y = std::sin(angle * rad);
+                    std::array<Vec, 4> source{};
+                    Vec                mean{};
+                    double             sx = 0, sy = 0, xx = 0, xy = 0, yy = 0;
+                    for (unsigned i = 0; i < source.size(); ++i) {
+                        auto const [a, b] = patterns[shape][i];
+                        double const scale = std::tan(4 * rad);
+                        source[i] = unit({scale * (a * x - b * y), scale * (a * y + b * x), 1});
+                        auto n = source[i];
+                        if (quantized)
+                            for (auto& c : n)
+                                c = std::round(127.5 * (1 + c)) / 127.5 - 1;
+                        n = unit(n);
+                        for (unsigned c = 0; c < 3; ++c)
+                            mean[c] += .25 * n[c];
+                        double const u = n[0] / n[2], v = n[1] / n[2];
+                        sx += .25 * u;
+                        sy += .25 * v;
+                        xx += .25 * u * u;
+                        xy += .25 * u * v;
+                        yy += .25 * v * v;
+                    }
+                    xx -= sx * sx;
+                    xy -= sx * sy;
+                    yy -= sy * sy;
+                    double const gap = std::hypot(xx - yy, 2 * xy);
+                    // No privileged direction for isotropic covariance.
+                    double const theta = .5 * std::atan2(2 * xy, xx - yy);
+                    double const spread = gap < 1e-12 ? 0 : std::sqrt(gap);
+                    double const dx = spread * std::cos(theta), dy = spread * std::sin(theta);
+                    double const length = std::hypot(mean[0], mean[1], mean[2]);
+                    // Trial alpha-squared broadening. The two-point candidate
+                    // assigns residual isotropic variance to both lobes.
+                    auto const   widen = [&](double variance) { return std::pow(std::clamp(std::pow(r, 4) + variance, 0., 1.), .25); };
+                    double const scalar = widen((1 - length) / length), residual = widen(std::max(0., xx + yy - gap));
+                    for (double incidence : {0., 30., 60.})
+                        for (double offset : {-8., -4., 0., 4., 8.}) {
+                            Vec const view{std::sin(rad * incidence), 0, std::cos(rad * incidence)};
+                            Vec const light{std::sin(rad * (offset - incidence)), 0, std::cos(rad * (offset - incidence))};
+                            double    reference = 0;
+                            for (auto n : source)
+                                reference += .25 * specular(n, view, light, r);
+                            energy += reference * reference;
+                            double const     pair = .5 * (specular({sx + dx, sy + dy, 1}, view, light, residual) +
+                                                          specular({sx - dx, sy - dy, 1}, view, light, residual));
+                            std::array const estimates{specular(mean, view, light, r), specular(mean, view, light, scalar), pair};
+                            for (unsigned i = 0; i < estimates.size(); ++i) {
+                                ASSERT_TRUE(std::isfinite(estimates[i]));
+                                double const error = std::abs(reference - estimates[i]);
+                                squared[i] += error * error;
+                                peak[i] = std::max(peak[i], error);
+                            }
+                            if (!quantized && shape == 0)
+                                EXPECT_NEAR(pair, reference, 1e-9 + 1e-9 * reference);
+                            // A true central mode is lost by the two-point model.
+                            if (!quantized && shape == 1 && angle == 0 && r == .1 && incidence == 0 && offset == 0)
+                                EXPECT_LT(pair, .1 * reference);
+                        }
+                }
+            ASSERT_GT(energy, 0);
+            std::cout << "TM1 distribution roughness=" << r << " unorm8=" << quantized;
+            for (unsigned i = 0; i < squared.size(); ++i)
+                std::cout << " nrmse=" << std::sqrt(squared[i] / energy) << " peak=" << peak[i];
+            std::cout << '\n';
         }
     }
 }

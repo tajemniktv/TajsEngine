@@ -442,6 +442,13 @@ Json frame_settings(FrameOptions const& frame, FramePlan const* resolved) {
             settings["shadow_atlas_unmapped_rows"] = resolved->shadow_work.unmapped_rows;
             settings["shadow_atlas_shared_rows"] = resolved->shadow_work.shared_rows;
         }
+        // A sampling policy, independent of whether a particular hit has a map.
+        // Shared raster path guides and subsequent ray evaluations can differ.
+        settings["primary_material_sampling"] = resolved->primary.effective == FrameProvider::HardwareRaster    ? "raster_gradients"
+                                                : resolved->primary.effective == FrameProvider::SoftwarePrimary ? "resident_base_mip"
+                                                                                                                : "inactive";
+        settings["material_sampling_policy"] = {
+            {"raster_surface", "gradients"}, {"traced_surface", "resident_base_mip"}, {"coverage", "resident_base_mip"}};
         settings["material_resolve"] = paths ? (resolved->path_uses_surface() ? "shared_surface_path" : "ray_path")
                                        : !resolved->executes(Stage::Lighting) ? "inactive"
                                        : frame.software_primary()             ? "shared_ray_surface"

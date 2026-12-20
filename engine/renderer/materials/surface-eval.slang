@@ -166,7 +166,7 @@ public float3 material_geometric_normal(Surface input, bool front_face)
 public float4 material_tangent_frame(Surface input, float3 normal, uint binding,
         bool use_supplied_tangent, SurfaceDerivatives derivatives)
 {
-    if (use_supplied_tangent && input.tangent.w != 0.0 && material_accepts_tangent(binding))
+    if (use_supplied_tangent && input.tangent.w != 0.0 && material_accepts_tangent(binding, surface_layers(input)))
     {
         return material_supplied_frame(normal, input.tangent);
     }

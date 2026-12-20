@@ -2,6 +2,7 @@
 #include "engine/renderer/geometry/geometry_inventory.h"
 #include "engine/scene/geometry_fixture.h"
 #include "engine/platform/png.h"
+#include "engine/platform/image.h"
 #include "tests/support/environment.h"
 #include "engine/renderer/geometry/virtual_geometry.h"
 #include "engine/assets/virtual_geometry_product.h"
@@ -3105,6 +3106,124 @@ TEST(RendererGeometryComparisonGpu, SphereShadowCutIsolation) {
         }
     }
     EXPECT_NE(depths[0], depths[1]);
+    device.wait_idle();
+}
+
+TEST(RendererGeometryComparisonGpu, MaterialSignalsFollowGeometryCuts) {
+    using namespace renderer;
+    graphics::Device   device(test::validation());
+    Renderer           view(device, test::shader_assets());
+    constexpr unsigned side = 64;
+    view.resize(side, side);
+    auto world = textured_grid();
+    world.camera.projection_kind = scene::CameraProjection::Orthographic;
+    world.camera.orthographic_width_m = world.camera.orthographic_height_m = 16;
+    // Hit the first triangle of each sampled source cell at (.25,.25).
+    // The displaced Z never enters orthographic UV interpolation.
+    world.camera.position = {.03125F, .03125F, -7};
+    auto& row = world.sections.front();
+    row.primitive = 17;
+    // UV1 swaps U and V. Its authored smooth frame intentionally differs
+    // from the face derivative, so losing the chart during paging is visible.
+    auto mesh = std::make_shared<assets::MeshAsset>(*row.mesh);
+    mesh->texcoord_mask = 3;
+    mesh->tangent_texcoord = 1;
+    for (auto& v : mesh->vertices) {
+        v.uv1 = {v.uv.y, v.uv.x};
+        v.tangent = {.6F, .8F, 0, 1};
+    }
+    row.mesh = mesh;
+    auto& material = row.material;
+    material.base_color_texture = {};
+    auto texture = [](bool normal) {
+        core::RgbaImage image{8, 8, {}};
+        for (unsigned y = 0; y < 8; ++y)
+            for (unsigned x = 0; x < 8; ++x) {
+                auto const red = static_cast<std::uint8_t>(x % 2 ? 158 : 97);
+                auto const green = static_cast<std::uint8_t>(normal ? (y % 2 ? 148 : 107) : 48 + 20 * x);
+                auto const blue = static_cast<std::uint8_t>(normal ? 250 : 213 - 24 * y);
+                image.pixels.insert(image.pixels.end(), {red, green, blue, 255});
+            }
+        return std::make_shared<assets::ImageAsset const>(assets::ImageAsset{platform::encode_texture_png(image)});
+    };
+    material.normal_texture.image = texture(true);
+    material.metallic_roughness_texture.image = texture(false);
+    for (auto* binding : {&material.normal_texture, &material.metallic_roughness_texture})
+        binding->sampling = {assets::TextureFilter::Nearest, assets::TextureFilter::Nearest, assets::TextureMipFilter::Nearest};
+    auto frame = geometry_fixture_options(Output::Normals);
+    for (bool edit : {false, true}) {
+        material.normal_texture.texcoord = edit ? 1 : 0;
+        material.normal_scale = edit ? .5F : 1.F;
+        material.metallic = edit ? .75F : 1.F;
+        material.roughness = edit ? .625F : 1.F;
+        material.metallic_roughness_texture.transform.offset = {edit ? .125F : 0.F, 0};
+        struct Cut {
+            unsigned budget;
+            float    error;
+            bool     ray;
+        };
+        for (auto cut : {Cut{1, .001F, false}, Cut{32768, .001F, false}, Cut{32768, 128.F, false}, Cut{1, .001F, false}, Cut{0, 0, true}}) {
+            SCOPED_TRACE(testing::Message() << "edit " << edit << " budget " << cut.budget << " error " << cut.error);
+            frame.primary_visibility = cut.ray ? scene::PrimaryVisibility::SoftwareRay : scene::PrimaryVisibility::Raster;
+            frame.mesh_cluster_culling = frame.gpu_geometry = !cut.ray;
+            frame.gpu_frustum_culling = true;
+            frame.mesh_page_budget_kib = cut.budget;
+            frame.static_mesh_lod_error_pixels = cut.error;
+            if (cut.ray || cut.budget == 1)
+                view.set_capture_world(world, {&frame, 1});
+            for (auto output : {Output::Normals, Output::Metallic, Output::Roughness, Output::Uv0}) {
+                SCOPED_TRACE(static_cast<int>(output));
+                select_frame_output(frame, output);
+                view.draw(world.camera, frame);
+                ASSERT_TRUE(view.frame_plan().available());
+                ASSERT_EQ(view.frame_plan().effective.software_primary(), cut.ray);
+                ASSERT_EQ(view.frame_plan().effective.gpu_geometry, !cut.ray);
+                auto const image = view.capture_linear(output);
+                ASSERT_EQ(image.pixels.size(), side * side * 4);
+                std::vector<Renderer::SourceHit> hits;
+                if (!cut.ray) {
+                    hits = view.capture_source_hits();
+                    ASSERT_EQ(hits.size(), side * side);
+                }
+                unsigned proxies = 0;
+                for (unsigned i = 0; i < side * side; ++i) {
+                    unsigned const x = i % side, y = side - 1 - i / side;
+                    unsigned const tx = x / 8, ty = y / 8;
+                    if (!cut.ray) {
+                        auto const& hit = hits[i];
+                        ASSERT_EQ(hit.entity, row.id);
+                        ASSERT_EQ(hit.primitive, row.primitive);
+                        if (hit.triangle == ~0U)
+                            ++proxies;
+                        else
+                            ASSERT_EQ(hit.triangle, 2 * ((2 * y + 1) * 128 + 2 * x + 1));
+                    }
+                    auto const* pixel = image.pixels.data() + 4 * i;
+                    if (output == Output::Uv0) {
+                        ASSERT_NEAR(pixel[0], (2 * x + 1.25) / 128, .0006);
+                        ASSERT_NEAR(pixel[1], (2 * y + 1.25) / 128, .0006);
+                    } else if (output == Output::Normals) {
+                        // UV0 derives +X/+Y. UV1 uses (.6,.8) and (.8,-.6).
+                        double const nx = ((edit ? ty : tx) % 2 ? 61. : -61.) * material.normal_scale;
+                        double const ny = ((edit ? tx : ty) % 2 ? 41. : -41.) * material.normal_scale;
+                        double const length = std::hypot(nx, ny, 245.);
+                        ASSERT_NEAR(pixel[0], (edit ? .6 * nx + .8 * ny : nx) / length, .001);
+                        ASSERT_NEAR(pixel[1], (edit ? .8 * nx - .6 * ny : ny) / length, .001);
+                        ASSERT_NEAR(pixel[2], -245. / length, .001);
+                    } else {
+                        unsigned const column = (tx + unsigned(edit)) % 8;
+                        double const   expected = output == Output::Metallic ? material.metallic * (213 - 24 * ty) / 255.
+                                                                             : material.roughness * (48 + 20 * column) / 255.;
+                        ASSERT_NEAR(pixel[0], expected, .001);
+                    }
+                }
+                if (cut.budget == 1 || cut.error > 1)
+                    EXPECT_GT(proxies, 0U);
+                if (cut.budget == 32768 && cut.error < 1)
+                    EXPECT_EQ(proxies, 0U);
+            }
+        }
+    }
     device.wait_idle();
 }
 

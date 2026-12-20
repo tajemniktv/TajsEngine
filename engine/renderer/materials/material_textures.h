@@ -30,7 +30,7 @@ struct RenderMaterialBindingKeyHash {
 struct GpuTextureBinding {
     std::uint32_t     texture = 0; // Relative to the material texture descriptor range.
     std::uint32_t     sampler = 0;
-    std::uint32_t     flags = 0;     // UV1, BC5 XY normal, nonidentity transform.
+    std::uint32_t     flags = 0;     // UV1, BC5 XY normal, transform changes tangent frame.
     std::uint32_t     filtering = 0; // Nearest mag/min bits 0/1, mip mode in bits 2..3.
     DirectX::XMFLOAT3 uv_row0{1, 0, 0};
     DirectX::XMFLOAT3 uv_row1{0, 1, 0};

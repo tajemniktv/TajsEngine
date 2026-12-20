@@ -1,4 +1,5 @@
 #include "tests/support/graphics.h"
+#include "tests/support/tm1_specular.h"
 #include "engine/graphics/d3d12/device.h"
 #include "engine/graphics/descriptors/descriptor_heap.h"
 #include "engine/graphics/memory/texture_upload.h"
@@ -522,6 +523,79 @@ TEST(RendererTextureSamplingGpu, L1ProductsAtEveryMip) {
         check(
             product, format, [&](unsigned, unsigned, unsigned) { return Color{linear(132), linear(65), linear(198), alpha / 255.}; },
             codec == None ? .002 : .009);
+    }
+}
+
+TEST(RendererTextureSamplingGpu, MovingNormalFootprint) {
+    using namespace test::tm1;
+    graphics::Device            device(test::validation());
+    Fixture                     data;
+    renderer::GpuTextureBinding binding{};
+    binding.uv_row0 = {1, 0, 0};
+    binding.uv_row1 = {0, 1, 0};
+    data.bindings.push_back(binding);
+    // Two texels per stripe. The final two mips contain the unnormalized
+    // mean. Analytical FP32 data bypasses importer and compression.
+    using Pixel = std::array<float, 4>;
+    double const       tilt = 4 * std::numbers::pi / 180;
+    double const       x = std::sin(tilt), z = std::cos(tilt);
+    std::vector<Pixel> texels;
+    for (unsigned size : {8U, 4U, 2U, 1U}) {
+        data.mips.push_back({size, size, size * 16, size, texels.size() * sizeof(Pixel)});
+        for (unsigned i = 0; i < size * size; ++i) {
+            double const slope = size <= 2 ? 0 : (i % (size / 2) < size / 4 ? x : -x);
+            texels.push_back({float(.5 + .5 * slope), .5F, float(.5 + .5 * z), 1});
+        }
+    }
+    data.bytes.resize(texels.size() * sizeof(Pixel));
+    std::memcpy(data.bytes.data(), texels.data(), data.bytes.size());
+    // Move one full period. The last two cases have identical maximum
+    // gradients but very different coverage along the stripe axis.
+    constexpr unsigned steps = 32;
+    std::array const   footprints{Vec2{std::sqrt(8.F), std::sqrt(8.F)}, Vec2{4, 1}, Vec2{1, 4}};
+    for (auto extent : footprints)
+        for (unsigned i = 0; i <= steps; ++i)
+            data.probes.push_back({1, 2, {float(i) * 4 / (8 * steps), .5F}, {extent[0] / 8, 0}, {0, extent[1] / 8}});
+    auto const pixels = sample_texture(device, test::shader_assets(), data,
+                                       {DXGI_FORMAT_R32G32B32A32_FLOAT, data.mips, data.bytes, L"Moving normal signal"});
+    // Integral of the periodic indicator for the positive slope.
+    auto const area = [](double t) {
+        double const period = std::floor(t / 4);
+        return 2 * period + std::min(t - 4 * period, 2.);
+    };
+    Vec const  light{std::sin(2 * tilt), 0, std::cos(2 * tilt)};
+    auto const shade = [&](Vec n) { return specular(n, {0, 0, 1}, light, .25); };
+    for (unsigned f = 0; f < footprints.size(); ++f) {
+        double const width = footprints[f][0];
+        double       energy = 0, error = 0, delta = 0, previous = 0;
+        for (unsigned i = 0; i <= steps; ++i) {
+            auto const   normal = test::read_pixel<Pixel>(pixels, f * (steps + 1) + i);
+            double const t = double(i) * 4 / steps;
+            double const positive = (area(t + width / 2) - area(t - width / 2)) / width;
+            double const reference = std::lerp(shade({-x, 0, z}), shade({x, 0, z}), positive);
+            // At LOD 1.5 the linear interpolation of mip 1 has a triangle
+            // profile. Mip 2 contributes zero X for both long footprints.
+            double const profile = std::clamp(2. - std::abs(t - 1.), 0., 2.) - 1.;
+            double const slope = f == 0 ? .5 * x * (t < 3 ? profile : t - 4) : 0.;
+            Vec const    expected = unit({slope, 0, z});
+            for (unsigned c = 0; c < 3; ++c)
+                ASSERT_NEAR(normal[c], expected[c], .003) << f << " step " << i;
+            double const residual = shade({normal[0], normal[1], normal[2]}) - reference;
+            if (i < steps) {
+                energy += reference * reference;
+                error += residual * residual;
+            }
+            if (i > 0)
+                delta += (residual - previous) * (residual - previous);
+            previous = residual;
+        }
+        std::cout << "TM1 moving " << width << "x" << footprints[f][1] << " NRMSE=" << std::sqrt(error / energy)
+                  << " delta=" << std::sqrt(delta / energy) << '\n';
+        EXPECT_TRUE(std::isfinite(error));
+        if (f == 1)
+            EXPECT_LT(delta, 1e-10);
+        if (f == 2)
+            EXPECT_GT(delta, .001 * energy);
     }
 }
 

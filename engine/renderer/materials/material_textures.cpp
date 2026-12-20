@@ -458,15 +458,18 @@ MaterialTextures::Publication MaterialTextures::prepare(std::span<SceneInstance 
             if (!inserted) {
                 return;
             }
-            auto const        cosine = std::cos(key.transform.rotation);
-            auto const        sine = std::sin(key.transform.rotation);
-            GpuTextureBinding gpu{
-                .texture = publication.slots.at(key.texture),
-                .sampler = key.sampler,
-                .flags = (binding.texcoord == 1U ? 1U : 0U) | (binding.compression == assets::TextureCompression::BC5 ? 2U : 0U) |
-                         (key.transform != assets::TextureTransform{} ? 4U : 0U),
-                .filtering = static_cast<unsigned>(key.sampling.magnification) | (static_cast<unsigned>(key.sampling.minification) << 1U) |
-                             (static_cast<unsigned>(key.sampling.mipmaps) << 2U)};
+            auto const cosine = std::cos(key.transform.rotation);
+            auto const sine = std::sin(key.transform.rotation);
+            // Translation and positive axis scaling change the footprint
+            // while preserving tangent directions and handedness.
+            bool const changes_frame = key.transform.rotation != 0.F || key.transform.scale[0] <= 0.F || key.transform.scale[1] <= 0.F;
+            GpuTextureBinding gpu{.texture = publication.slots.at(key.texture),
+                                  .sampler = key.sampler,
+                                  .flags = (binding.texcoord == 1U ? 1U : 0U) |
+                                           (binding.compression == assets::TextureCompression::BC5 ? 2U : 0U) | (changes_frame ? 4U : 0U),
+                                  .filtering = static_cast<unsigned>(key.sampling.magnification) |
+                                               (static_cast<unsigned>(key.sampling.minification) << 1U) |
+                                               (static_cast<unsigned>(key.sampling.mipmaps) << 2U)};
             gpu.uv_row0 = {cosine * key.transform.scale[0], -sine * key.transform.scale[1], key.transform.offset[0]};
             gpu.uv_row1 = {sine * key.transform.scale[0], cosine * key.transform.scale[1], key.transform.offset[1]};
             publication.gpu_bindings.push_back(gpu);

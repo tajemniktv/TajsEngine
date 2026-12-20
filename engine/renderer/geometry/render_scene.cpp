@@ -314,6 +314,9 @@ InstanceData gpu_instance(SceneInstance const& instance, MaterialTextures::Publi
     auto const diffuse = m.diffuse_transmission_color;
     // Hair owns the full surface scattering event. Publish coverage and
     // emission normally and keep legacy optical boundary flags out of traversal.
+    // The tangent chart belongs to the evaluated mesh, independent of
+    // material overrides and of the page selected by each consumer.
+    unsigned const tangent_chart = instance.mesh->tangent_texcoord == 1 ? 256U : 0U;
     unsigned const coverage = m.alpha_blend ? 2U : 0U;
     unsigned const workflow = hair ? 128U
                                    : (m.unlit || mesh_unlit ? 1U : 0U) | (mesh_unlit && !m.unlit ? 4U : 0U) | (m.interface_thin ? 8U : 0U) |
@@ -324,7 +327,7 @@ InstanceData gpu_instance(SceneInstance const& instance, MaterialTextures::Publi
         .sheen = {sheen.x, sheen.y, sheen.z, m.sheen_roughness},
         .transmission = hair ? XMFLOAT4{} : XMFLOAT4{m.transmission, m.thickness_m, m.attenuation_distance_m, m.dispersion},
         .attenuation = {attenuation.x, attenuation.y, attenuation.z, hair ? 0.0F : m.diffuse_transmission},
-        .diffuse_transmission = {diffuse.x, diffuse.y, diffuse.z, static_cast<float>(coverage | workflow)},
+        .diffuse_transmission = {diffuse.x, diffuse.y, diffuse.z, static_cast<float>(coverage | workflow | tangent_chart)},
         .maps = {textures.binding(m.specular_texture, TextureColorSpace::Linear),
                  textures.binding(m.specular_color_texture, TextureColorSpace::SRgb),
                  textures.binding(m.coat_texture, TextureColorSpace::Linear),

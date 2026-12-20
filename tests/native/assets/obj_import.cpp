@@ -270,6 +270,42 @@ void missing_texture_recovery(Path const& directory) {
 }
 } // namespace
 
+TEST(AssetsObjImport, IndependentPackedChannels) {
+    test::TestDirectory        temp;
+    auto const                 directory = std::filesystem::absolute(temp.path()).lexically_normal();
+    constexpr std::string_view geometry =
+        "mtllib test.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nvt 0 0\nvt 1 0\nvt 0 1\nusemtl Test\nf 1/1 2/2 3/3\n";
+    auto store = [&](char const* file, unsigned a, unsigned b) {
+        auto const png =
+            platform::encode_texture_png({2, 1, {static_cast<std::uint8_t>(a), 9, 7, 255, static_cast<std::uint8_t>(b), 7, 9, 255}});
+        write(directory / file, {reinterpret_cast<char const*>(png.data()), png.size()});
+    };
+    store("r.png", 51, 204);
+    store("m.png", 102, 153);
+    auto check = [&](unsigned metal) {
+        write(directory / "test.mtl", "newmtl Test\nPr 1\nPm 0.5\nmap_Pr -imfchan r r.png\nmap_Pm -imfchan r m.png\n");
+        auto const  scene = load(directory, "test.obj", geometry);
+        auto const& m = *scene.material_sources.at(0).surface;
+        EXPECT_EQ(m.roughness, 1.F);
+        EXPECT_EQ(m.metallic, .5F);
+        auto const map = m.metallic_roughness_texture.image;
+        ASSERT_TRUE(map);
+        auto const packed = platform::decode_texture_image(map->bytes());
+        ASSERT_EQ(packed.pixels.size(), 8U);
+        EXPECT_EQ(packed.pixels[1], 51U);
+        EXPECT_EQ(packed.pixels[2], metal);
+        EXPECT_EQ(packed.pixels[5], 204U);
+        EXPECT_EQ(packed.pixels[6], 153U);
+    };
+    check(102);
+    store("m.png", 17, 153);
+    check(17);
+    for (auto option : {"-clamp on", "-o 0.5 0"}) {
+        write(directory / "test.mtl", std::string{"newmtl Test\nmap_Pr r.png\nmap_Pm "} + option + " m.png\n");
+        rejected(directory, geometry, "must share UV transforms");
+    }
+}
+
 TEST(AssetsObjImport, Contracts) {
     tajs::test::TestDirectory temp;
     auto const                directory = std::filesystem::absolute(temp.path()).lexically_normal();

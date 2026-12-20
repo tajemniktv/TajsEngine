@@ -109,7 +109,7 @@ float4 ray_surface_frame(RayHit hit, float3 normal, uint binding, bool use_suppl
     const RayGeometryTriangle triangle = ray_triangle(hit);
     float3x3 local_to_world;
     if (!ray_surface_transform(hit, local_to_world)) { return float4(pbr_reference_tangent(normal), 1.0); }
-    if (use_supplied_tangent && material_accepts_tangent(binding))
+    if (use_supplied_tangent && material_accepts_tangent(binding, ray_materials[hit.instance].layers))
     {
         const float4 tangent = ray_surface_source_tangent(hit, triangle, local_to_world);
         if (tangent.w != 0.0)

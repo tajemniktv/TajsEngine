@@ -171,9 +171,11 @@ public float3 material_base_emission(float3 emission, uint binding, LayerCoordin
 
 // Raster derivatives and ray triangle edges are two bases for the same
 // surface differential. Resolve the authored UV frame in either basis.
-public bool material_accepts_tangent(uint binding)
+public bool material_accepts_tangent(uint binding, GpuMaterialLayers layers)
 {
-    return !texture_uses_second_uv(binding) && !texture_has_transform(binding);
+    // An untextured anisotropic lobe still uses the mesh's authored frame.
+    const bool tangent_uv1 = (uint(layers.diffuse_transmission.w) & 256u) != 0u;
+    return binding == 0u || (texture_uses_second_uv(binding) == tangent_uv1 && !texture_has_transform(binding));
 }
 
 public float4 material_supplied_frame(float3 normal, float4 tangent)
