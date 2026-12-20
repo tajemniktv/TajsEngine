@@ -21,7 +21,8 @@ what works for a particular revision and workload.
 | --- | --- |
 | Product priorities and dependencies | [Direction](#direction) · [System map](#system-map) |
 | What a name means | [Vocabulary](#vocabulary) · [Named systems](#named-systems) |
-| What the engine builds on | [Core primitives](#core-primitives) · [Shared contracts](#shared-contracts) |
+| What the engine builds on | [Core primitives](#core-primitives) · [Information model](#information-model) · [Shared contracts](#shared-contracts) |
+| How objects stay connected | [Typed references](#typed-references) · [Editing linked instances](#editing-linked-instances) · [World membership](#world-membership) · [Streaming](#streaming) |
 | What happens to an edit | [Projects and assets](#projects-and-assets) · [Saving and undo](#saving-and-undo) · [Engine Content](#engine-content) · [Scenes and Worlds](#scenes-and-worlds) |
 | What runs while editing | [Authoring](#authoring-and-play) · [Editor World](#editor-world) · [Simulate](#simulate) · [Play in Editor](#play-in-editor) |
 | Where to run an experiment | [Everyday controls](#everyday-controls) · [Lab workspace](#lab-workspace) · [Fixtures and experiments](#fixtures-and-experiments) · [Runs and reproduction](#runs-and-reproduction) · [Snapshots and captures](#snapshots-and-captures) |
@@ -80,12 +81,14 @@ Systems can serve several branches, and their dependencies cross the tree.
 
 - **Foundations**
   - [Mathematics, units and precision](#coordinates-numbers-and-physical-meaning)
-  - [Identity, time, ownership and change](#time-authority-and-change)
+  - [Identity, references and state](#information-model)
+  - [Time, ownership and change](#time-authority-and-change)
   - [Core primitives](#core-primitives)
 - **Shared infrastructure**
   - Platform, execution, synchronization and diagnostics
   - [Projects, asset processing and storage](#projects-and-assets), [Engine Content](#engine-content)
-  - [Graphics, resource management and streaming](#resources-and-caches)
+  - [Graphics and resource management](#resources-and-caches)
+  - [Streaming](#streaming) across Worlds, geometry and textures
   - Spatial indexing and queries
 - **World**
   - [Scenes, linked instances and TajsECS](#scenes-and-worlds)
@@ -185,7 +188,7 @@ TajsShadows can use shadow maps, ray queries or a combination of the two.
 | **Play / PIE** | Play in Editor runs gameplay, animation and physics in an isolated World inside the editor window, including unsaved edits. Stop discards live changes. |
 | **Player / observer** | The player remains controllable in gameplay. An observer can inspect the same World through an independent camera. A Play session can have an observer without a player. |
 | **Viewport / camera** | A viewport is a view onto a World. Its navigation camera can be independent of an authored Camera component. |
-| **Cell** | A spatial unit of world membership or streaming. An author need not split a Scene along cell boundaries. |
+| **Cell** | A spatial unit for streaming parts of a World. An author need not split a Scene along cell boundaries. |
 | **Data Layer** | A named group whose activation controls participation in a World independently of where its members are placed. |
 | **TajsEngineLab / Lab workspace** | TajsEngineLab is an authored project. The Lab workspace brings comparison tools together in any project. |
 | **Fixture** | An asset defining a repeatable test case, its inputs, conditions and expected observations. |
@@ -197,15 +200,18 @@ TajsShadows can use shadow maps, ray queries or a combination of the two.
 
 | Term | Meaning |
 | --- | --- |
-| **Identity / revision** | Identity says which thing. Revision says which state of that thing. A revision is meaningful within its owner and lifetime. |
+| **Identity / version / revision** | Identity says which thing. A version identifies a particular state. A revision tracks change within an owner's history. Its number has meaning only in that scope. |
+| **Reference / resolution** | A reference names a target and the type expected there. Resolution checks what the target means in a specified context and whether it is available. |
+| **Scene binding** | An authored assignment connecting a declared input to a target. The Scene that makes the assignment owns it. |
 | **Owner** | The authority that can accept a change and publish the result. A worker or device performing computation does not thereby acquire that authority. |
-| **Handle / generation** | A handle locates a live object in a particular owner. A generation distinguishes reuse of a slot. Persist durable IDs and resolve them in the destination. |
+| **Handle / generation** | A handle locates a live object in a particular owner. A generation distinguishes successive lifetimes of an owner or slot. Persist durable IDs and resolve them in the destination. |
 | **Source / provenance** | Name the source boundary, such as a file, imported primitive or evaluated mesh. Provenance records the derivation and any lost correspondence. |
 | **Cook / product / DDC** | Cooking derives a usable representation. A product is a named result with dependencies. The derived data cache stores regenerable results. |
 | **Snapshot / publication** | A snapshot is a coherent, immutable observation of state. Publication makes a complete version available to its readers. A delta requires a known baseline. |
 | **FramePlan / render graph** | The plan identifies required products and effective providers. The render graph orders the work and manages execution dependencies. |
 | **Consumer / reader / provider** | A consumer asks for a result. A reader uses a particular product. A provider implements the method that produces it. One system can play several roles. |
 | **Demand / admission / residency** | Demand states what readers want. Admission decides what can be funded. Residency describes the backing available for use. A request or pending upload proves neither availability nor use. |
+| **Streaming** | Bringing data into use and releasing it as demand changes. World, geometry and texture streaming have different units of work and criteria for readiness. |
 | **Retirement** | A superseded resource remains protected until its final readers and submitted work are finished. A logical eviction can precede physical release. |
 | **Requested / effective** | Requested records intent. Effective identifies the resolved behavior and the reason for any difference. Execution evidence shows what actually ran. |
 
@@ -256,6 +262,89 @@ Keep dependencies pointing toward the reusable mechanism. For example, a
 scheduler can prioritize a job with a deadline without knowing what a shadow
 map is. A shared property description can support the Inspector, a command
 and serialization while the component still owns validation of an edit.
+
+## Information model
+
+### Identity and scope
+
+Place the same lamp twice in a room. Both bulbs come from one authored
+entity. The room has two distinct bulbs. Opening Play gives each bulb a
+live counterpart that can change independently of the editor.
+
+| What needs identifying | What distinguishes it |
+| --- | --- |
+| Asset | Its persistent ID in the project or Engine Content catalog |
+| Authored entity | Its owning Scene and persistent entity ID |
+| Member of a linked Scene | The containing Scene, placement and ordered path of source Scene and entity IDs through nested placements |
+| Live entity | The World lifetime and the entity's current handle and generation |
+| Evaluated surface | The live placement and section at a specified state and pose. A page or draw index can change while the section remains the same. |
+
+Preserve authored identities through moves, renames, saves and reloads.
+Undo can restore a removed entity. A new entity created after Undo must
+never inherit the removed entity's references or overrides by reusing its
+ID. Persist the target's durable identity and resolve it in the destination
+World. A handle from a previous Play session expires even if the same Scene
+starts again at the same tick.
+
+### Typed references
+
+A reusable Scene owns its internal references. Each copy of a lamp
+connects its switch to its own bulb. A containing Scene owns the
+connections it makes between placements, including deeply nested members.
+The same rule applies whether the author picks a target in the Inspector,
+drags it from the Outliner or uses a command.
+
+For example, place a Security Panel and a Building in Campus. Drag the
+Building's Door onto the panel's **Target Door** property. Check that the
+Door provides the required component. Save the assignment in Campus. The
+panel source remains usable in another building. **Edit Source in Context**
+must keep Campus-specific connections out of that reusable source.
+
+Let a Scene expose named properties, events and connection points. Show
+the expected type, assigned target and owning Scene. When duplicating a
+group, connect copied members to their counterparts in the copy. Preserve
+valid references outside the copied group and flag any that need repair.
+
+**Looking up a reference never requests a load.** Storing, inspecting or
+resolving it does not activate a layer, load a cell, fetch a payload or
+keep a resource resident. A reader that needs data must express that demand
+separately. A reference can still be a dependency for validation and saving.
+
+| Observation | What the caller can conclude |
+| --- | --- |
+| Unassigned | No target was chosen. The property determines whether this is allowed. |
+| Known but unavailable | The target still exists. Its cell may be unloaded, its layer inactive or a required product pending. Preserve the reference and report the reason. |
+| Unverified | Available information cannot establish existence or compatibility. Preserve the target for later resolution. |
+| Missing or incompatible | The target was removed or cannot provide the required type. Show the broken assignment and allow repair. |
+| Resolved | The requested target is usable in this context. Check its lifetime again after a World change. |
+
+Returning to a cell can make the same logical Door available through a new
+live handle. A different Door with the same name must never take its place
+silently.
+
+### State and versions
+
+Distinguish the version of the data from the operation that produced it.
+An edit can change a draft without saving it. An asynchronous save can
+advance the saved baseline while the draft moves on. Undo can restore
+earlier content while work from the abandoned edit is still running.
+
+| Scope | What a change tells us |
+| --- | --- |
+| Saved asset | Which state the project published for that asset. Its dependencies can change separately. |
+| Draft history | Which edits the document currently includes and which remain unsaved. |
+| Evaluated World | Which inputs, overrides, poses and simulation state were observed together in this World lifetime. |
+| Reader's change history | Which changes this reader can account for since its last observation. Different readers can have different histories. |
+| Publication and frame | Which data a reader accepted and which execution used it. Publishing identical data twice can produce two distinct observations. |
+
+For a Lab comparison, identify the shared World snapshot and record each
+view's camera, overrides and actual inputs. Matching revision numbers from
+two renderers cannot establish that both saw the same World state.
+
+For example, edit a white material to red, undo, then edit it to blue. If
+both branches report revision 2, the number alone cannot authorize a late
+red result to replace blue. The owner must establish which inputs produced
+the result and whether the current request still accepts them.
 
 ## Shared contracts
 
@@ -431,15 +520,9 @@ defaults. Extend the same model to [standard research assets](#fixtures-and-expe
 
 An author can open a lamp Scene alone, link it twice into a room and place that
 room in Campus. The same Scene may also be selected for startup. Folder, size
-and root count do not determine its role.
+and root count do not determine its role. Detect cycles in Scene inclusion,
+missing sources and identity collisions before publishing the hierarchy.
 
-- Identify a linked member through its placement and ordered source path.
-  Keep local overrides on the placement. **Edit Source in Context** targets
-  the shared source while showing its surroundings. Detaching creates local
-  editable content. Detect cycles, missing links and identity collisions.
-  If a source member disappears, preserve its overrides as unresolved.
-  Reapply them only to the same returning identity or an explicit remapping.
-  A matching name alone cannot establish continuity.
 - **TajsECS** supplies live entities and typed components. The entity hierarchy
   owns placement. Evaluate parents before children and validate reparenting
   before changing relationships. A mesh, light and camera can share an entity.
@@ -451,6 +534,29 @@ and root count do not determine its role.
   Nested Scenes supply content without automatically replacing the active
   camera, environment, clock or simulation. A preview or Play session can own
   an independent World.
+
+### Editing linked instances
+
+Keep the source link when customizing a placement. Show which values and
+members are inherited, overridden, added locally or suppressed. Make each
+local change reversible without discarding unrelated edits.
+
+| Author's intent | Where the change belongs |
+| --- | --- |
+| Change a property, assign a target or hide an inherited member | Store the override on this placement. Hiding leaves the member addressable. |
+| Attach a local child or add a component to an inherited member | The containing Scene owns the addition and its attachment to that member. |
+| Disable or remove an inherited component here | Keep a local override. Reverting restores the component from the current source. |
+| Reparent, delete or replace an inherited entity | Use **Edit Source in Context** to change the shared hierarchy, or **Detach** to restructure just this placement. |
+
+If a source member disappears, preserve affected overrides, bindings and
+local attachments for repair. Reapply them only to the same returning
+identity or through explicit remapping. Detach keeps the placement identity,
+gives inherited children local identities and remaps affected references
+in the same transaction. Shared mesh and material assets can stay linked.
+
+The [current resolver](ARCHITECTURE.md#registering-an-authored-component)
+restricts references from linked members to their own placement. Connections
+between placements and the full set of local edits above are design targets.
 
 ### World membership
 
@@ -464,7 +570,7 @@ different consequences.
 | Viewport hiding | A local inspection choice. Other views, collision and gameplay keep their own state. |
 | Runtime visibility | A saved rendering choice. An invisible object can still have collision. |
 | Data Layer activation | A saved Scene choice evaluated per World. Inactive members and their descendants leave geometry, lighting, collision and navigation products. Preserve their authored hierarchy and references. |
-| Cell selection | Determines which regions are available to the World. A query that needs a missing region can be incomplete. |
+| Cell selection | Determines which regional data is available. Entities in unloaded cells retain their logical identities. A query that needs missing data can be incomplete. |
 | Detail and residency | Readers choose among available representations. A camera detail change cannot add or remove a World member. |
 
 A Data Layer has a stable entity identity. Remap membership within each
@@ -475,6 +581,29 @@ region, layers and off-camera contributors each query requires.
 **Open.** Define suspension and resumption of behavior, animation and audio
 when layer activation changes. Resolve partitioning and regional LOD against
 real editing, streaming and query requirements.
+
+### Streaming
+
+Share I/O scheduling, memory accounting, publication and retirement. Each
+domain decides what to request, when it is usable and what a reader can do
+while it waits. Expose demand, budget, progress and fallback separately for
+each domain so a single “loaded” flag never has to describe all of them.
+
+| Domain | Unit of demand | What readiness means |
+| --- | --- | --- |
+| World streaming | A region or cell and the systems that need it | The requested entities or services are available for the specified operation. A visual terrain proxy alone cannot supply collision or gameplay. |
+| Geometry streaming | Hierarchy pages and coverage for a particular reader | A valid representation covers the required surface. Report the detail actually supplied. |
+| Texture streaming | Levels or tiles of a particular cooked texture product | The binding can sample the published levels with the declared interpretation. Report missing detail or unmet coverage requirements. |
+
+Walking into a building can bring its Door into simulation before the
+camera needs the finest mesh or paint texture. Moving closer can request
+both without reloading the building. A second viewport can keep the paint
+texture in use after the first view leaves. The panel's reference to the
+Door alone keeps none of that data resident.
+
+World systems and tools can explicitly request streaming for an operation.
+An author using **Go to target**, for example, can request the destination
+cell. Opening the panel's Inspector only reports the target's current status.
 
 ### Simulation and other domains
 
@@ -1197,6 +1326,10 @@ would establish, without claiming the current engine passes it.
 | Exercise | What must be distinguishable |
 | --- | --- |
 | Place two linked lamps, override one, edit the source, undo, save and reopen | Local versus shared changes, persistent identity and active selections |
+| Connect a panel to a nested Door, duplicate both placements, then unload and return to the original cell | Correct targets in each copy, no load from lookup and rejection of expired handles |
+| Add a local child, suppress an inherited component, remove the source member and undo | Preserved local edits, unresolved attachments and recovery only for the original identity |
+| Edit white to red, undo, edit to blue and finish the red cook last | Repeated revision numbers cannot authorize stale publication |
+| Stream a Door into physics, refine its geometry and texture separately, then move one of two cameras away | Independent readiness, retained shared backing and unchanged logical references |
 | Preview wind and one clip in two views, freeze time and move a camera | One shared preview clock, independent navigation, no physics step, gameplay event or dirty document |
 | Run the same Scene in Simulate and Play, then stop each | Animation and physics in both, gameplay only in Play, unchanged draft and restored editor controls |
 | Hide a building in one viewport, deactivate its Data Layer, then unload its cell | Local visibility, World participation and missing query coverage |
