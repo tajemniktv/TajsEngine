@@ -24,6 +24,8 @@ what works for a particular revision and workload.
 | What the engine builds on | [Core primitives](#core-primitives) · [Information model](#information-model) · [Shared contracts](#shared-contracts) |
 | How objects stay connected | [Typed references](#typed-references) · [Editing linked instances](#editing-linked-instances) · [World membership](#world-membership) · [Streaming](#streaming) |
 | What happens to an edit | [Projects and assets](#projects-and-assets) · [Saving and undo](#saving-and-undo) · [Engine Content](#engine-content) · [Scenes and Worlds](#scenes-and-worlds) |
+| Why a change reached a reader | [State and versions](#state-and-versions) · [Dependencies and invalidation](#dependencies-and-invalidation) · [Publishing an edit](#publishing-an-edit) |
+| Who runs a project | [Runtime](#runtime) · [Sessions and Worlds](#sessions-and-worlds) · [Component and system lifecycle](#component-and-system-lifecycle) |
 | What runs while editing | [Authoring](#authoring-and-play) · [Editor World](#editor-world) · [Simulate](#simulate) · [Play in Editor](#play-in-editor) |
 | Where to run an experiment | [Everyday controls](#everyday-controls) · [Lab workspace](#lab-workspace) · [Fixtures and experiments](#fixtures-and-experiments) · [Runs and reproduction](#runs-and-reproduction) · [Snapshots and captures](#snapshots-and-captures) |
 | What powers the editor and in-game interfaces | [TajsUI](#tajsui) |
@@ -93,7 +95,8 @@ Systems can serve several branches, and their dependencies cross the tree.
 - **World**
   - [Scenes, linked instances and TajsECS](#scenes-and-worlds)
   - [Data Layers, visibility and cells](#world-membership)
-  - Simulation, environment and session lifetime
+  - [Runtime, sessions and World systems](#runtime)
+  - [Simulation and environment](#simulation-and-other-domains)
 - **Rendering**
   - [TajsRenderer, primary visibility and frame planning](#rendering)
   - [TajsGeometry](#tajsgeometry) and [TajsMaterials](#tajsmaterials)
@@ -182,10 +185,13 @@ TajsShadows can use shadow maps, ray queries or a combination of the two.
 | **Entity / component** | An entity is an object in a hierarchy. Components give it data and capabilities. An object in the UI refers to an entity, with no second actor hierarchy. |
 | **Placement / linked instance** | A placement locates a use of an asset. A linked Scene instance is a placement with a source Scene and local overrides. Two uses of one source remain distinct. |
 | **Material instance** | An asset that inherits a material or another material instance and overrides selected properties. Its inheritance chain is independent of Scene placement. |
-| **World** | Live state for one independent session. Nested Scenes and loaded cells participate in their containing World. A World is internal execution state. |
+| **Runtime** | The part of the engine that runs Worlds and executes project behavior. |
+| **Session** | One run of an activity such as Play or Simulate. It owns the lifetime of one or more Worlds. |
+| **World** | An independent set of live entities, systems, time and simulation state. Nested Scenes and loaded cells participate in their containing World. |
+| **Behavior component / World system** | A behavior component acts on behalf of an entity. A World system coordinates work across the World and can outlive individual entities. |
 | **Editor World** | The current draft evaluated for editing. Selected systems can advance in preview while ordinary animation playback, physics and gameplay remain stopped. |
 | **Simulate** | Run animation and physics in an isolated session with the editor camera and inspection tools. Gameplay stays off. |
-| **Play / PIE** | Play in Editor runs gameplay, animation and physics in an isolated World inside the editor window, including unsaved edits. Stop discards live changes. |
+| **Play / PIE** | Play in Editor starts a fresh session in the editor window using the selected draft, including unsaved edits. Gameplay, animation and physics run in isolation from authoring. |
 | **Player / observer** | The player remains controllable in gameplay. An observer can inspect the same World through an independent camera. A Play session can have an observer without a player. |
 | **Viewport / camera** | A viewport is a view onto a World. Its navigation camera can be independent of an authored Camera component. |
 | **Cell** | A spatial unit for streaming parts of a World. An author need not split a Scene along cell boundaries. |
@@ -331,9 +337,11 @@ earlier content while work from the abandoned edit is still running.
 
 | Scope | What a change tells us |
 | --- | --- |
-| Saved asset | Which state the project published for that asset. Its dependencies can change separately. |
-| Draft history | Which edits the document currently includes and which remain unsaved. |
+| Saved asset | Which revision the catalog publishes for that asset. Its dependencies can change separately. |
+| Draft history | Which edits the document currently includes and which remain unsaved. Closing a view leaves that history with the document. |
 | Evaluated World | Which inputs, overrides, poses and simulation state were observed together in this World lifetime. |
+| Derived product | Which inputs and interpretation the producing domain used. Its content can remain valid across several publications. |
+| Experiment run | Which inputs and results the run recorded. Later edits to the Experiment leave that evidence intact. |
 | Reader's change history | Which changes this reader can account for since its last observation. Different readers can have different histories. |
 | Publication and frame | Which data a reader accepted and which execution used it. Publishing identical data twice can produce two distinct observations. |
 
@@ -345,6 +353,41 @@ For example, edit a white material to red, undo, then edit it to blue. If
 both branches report revision 2, the number alone cannot authorize a late
 red result to replace blue. The owner must establish which inputs produced
 the result and whether the current request still accepts them.
+
+Undo can reuse a cooked white material when its inputs still match. A late
+red cook can enter the cache under its own validated key even after its
+request expires. Publishing either result to a live reader requires a fresh
+check against that reader's request. Across sessions, a stable key can
+identify a cached product. Reproducing it after eviction requires recoverable
+inputs. Process-local handles expire.
+
+### Dependencies and invalidation
+
+The catalog tracks authored dependencies. Each World tracks live relationships
+and evaluation. Materials track signal inputs, the renderer tracks frame
+products and history, and streaming tracks demand. Each domain owns its graph.
+Use common identities, scoped versions and reasons for changes so a tool can
+follow a dependency across those boundaries.
+
+| Relationship | Example | Consequence |
+| --- | --- | --- |
+| References | A panel names a Door | Validate the assignment. Loading requires separate demand. |
+| Owns | A World owns a live entity | The World controls its lifetime and accepts changes to it. |
+| Derives from | A coverage mip uses alpha and a cutoff | Recheck the product when either input changes. |
+| Requires | A shadow query needs caster coverage | Report incomplete coverage if a required input is unavailable. |
+| Observes | A viewport reads a World snapshot | Identify the exact publication seen and protect it through use. |
+| Invalidates | A changed mask makes a cached shadow suspect | Withdraw the affected validity claim until checked or replaced. |
+
+Trace in both directions. From a shadow, show the caster, mask and revisions
+used. From the mask, show [which results can change](#what-changes-invalidate).
+Renaming the image updates the browser. Editing its alpha can affect camera
+coverage, shadows and ray hits while leaving vertex positions intact.
+
+Explain why a product was invalidated, rebuilt, reused, retained or retired,
+including the triggering change and remaining readers. Invalidation can be
+immediate while rebuilding waits for demand. Narrow the affected set when
+the dependencies establish it. If a reader missed changes, conservatively
+recheck the affected scope.
 
 ## Shared contracts
 
@@ -471,6 +514,24 @@ overrides or Scenes. Key a cook by the relevant source contents, interpretation,
 settings and builder version. Storage layout, compression and deduplication
 must preserve the same authoring behavior.
 
+### Publishing an edit
+
+**Accept an authored change atomically.** Validate the affected assets,
+references and overrides together. An edit, import or reimport either applies
+as one undoable action or leaves the previous graph intact. Saving that
+action and preparing its runtime products have separate completion points.
+
+**Publish runtime products progressively.** Replace the smallest group that
+must agree for the operation. For example, reimporting a city can change
+mesh sections and their material assignments together. A reader can switch
+one building at a time if each building is independent. It must never apply
+the new slot assignments to incompatible old sections. Report which buildings
+still use a previous version, have degraded detail or are unavailable.
+
+Undo can arrive halfway through preparation. Recheck the destination and
+inputs before each publication. Stop accepting superseded results and keep
+already published versions safe for their [remaining readers](#resources-and-caches).
+
 ### Saving and undo
 
 An action can change several documents. Undo and Redo preserve that action
@@ -493,6 +554,14 @@ recoverable and the unsaved work visibly dirty. External changes that conflict
 with drafts require a decision before replacement. Closing a tab releases
 the view. Resolve outstanding changes explicitly when closing the owning
 document or project.
+
+Reliable Undo and Redo within the authoring session come first. The document
+owns that history across views and saves. Longer term, support named project
+or asset checkpoints, automatic recovery snapshots and explicitly preserved
+[Experiment runs](#runs-and-reproduction). Show what each retains and allow
+retention limits and cleanup. Share compatible backing while protecting
+every retained version. Ordinary edits need no permanent archive. These
+authoring and research records have separate lifetimes from gameplay saves.
 
 ### Engine Content
 
@@ -532,8 +601,8 @@ missing sources and identity collisions before publishing the hierarchy.
   runtime components and evaluated poses.
 - A containing World owns evaluation, simulation and active selections.
   Nested Scenes supply content without automatically replacing the active
-  camera, environment, clock or simulation. A preview or Play session can own
-  an independent World.
+  camera, environment, clock or simulation. A [session](#sessions-and-worlds)
+  can run several Worlds independently.
 
 ### Editing linked instances
 
@@ -578,9 +647,10 @@ linked placement. Show why a member is inactive, including inherited effects.
 Keep the authored camera selection available for inspection. Specify the
 region, layers and off-camera contributors each query requires.
 
-**Open.** Define suspension and resumption of behavior, animation and audio
-when layer activation changes. Resolve partitioning and regional LOD against
-real editing, streaming and query requirements.
+**Open.** Decide which state survives cell eviction or layer deactivation
+and how behavior, animation and audio [resume](#component-and-system-lifecycle).
+Resolve partitioning and regional LOD against real editing, streaming and
+query requirements.
 
 ### Streaming
 
@@ -636,9 +706,89 @@ the same undoable action.
 **Scripting direction.** Readable, diffable text owns the program. A visual
 editor may edit a supported subset of that same program. Preserve unsupported
 text or decline the edit with a diagnostic. Keep editor-time execution explicit.
-Language, runtime and visual coverage are open. A useful first example is a
+Language, execution technology and visual coverage are open. A useful example is a
 streetlamp with editable intensity and an on/off event shared by the Inspector,
 text editor and Play.
+
+## Runtime
+
+An author can open an empty Scene and press Play. The engine can run that
+World without creating a player, controller or HUD. The author can add those
+pieces individually or start from an example.
+
+| Owner | Decisions |
+| --- | --- |
+| Engine runtime | Create and stop sessions and Worlds, manage lifetimes, route input, advance simulation, execute behaviors and publish evaluated state. Supply reusable services such as physics, animation, UI and serialization. |
+| Host | Choose the activity and starting inputs, provide windows and views where needed, route focus and expose session controls. The editor also supplies inspection and observer tools. |
+| Project | Define gameplay, input actions and bindings, spawning, controllers, gameplay cameras, menus, HUDs, progression and save or checkpoint rules. |
+
+Use **behavior components** for entity-specific logic and **World systems**
+for project logic that coordinates entities. A traffic light component can
+apply a signal to its lamps. A traffic system can coordinate an intersection
+and continue to own the timing plan as individual lights come and go.
+Expose typed inputs, references and configuration for both. The scripting
+language and native project interface remain open.
+
+Retire the [current Play demo](ARCHITECTURE.md#play-and-simulation) as the
+model for running projects. Movement controls, animation shortcuts, lighting
+experiments, sample audio and a checkpoint menu belong in optional examples
+or tools. A project decides what survives a gameplay restore and how to
+reconstruct it. A generic Play session has no built-in checkpoint slot.
+
+### Sessions and Worlds
+
+Start a session with an explicit mode, selected root Scene, settings and
+input revisions. Instantiate the root in a fresh World, resolve placements
+and bind required inputs before activating their consumers. Report missing
+requirements. An optional or unloaded reference can remain unresolved.
+Enable gameplay only in Play or an equivalent gameplay host.
+
+One World usually suffices. A game can run its main World and an independent
+inventory preview in the same session. Each has its own identity, entities,
+clock, simulation and system instances. The preview can rotate an item while
+the game is paused. Another camera on the game, a linked Scene and a loaded
+cell all use the existing World.
+
+Share immutable assets and compatible products. Exchange state between
+Worlds explicitly, for example by passing an item description to the preview
+and resolving it there. A live entity handle belongs to its originating World.
+Closing the preview releases its demand while the game continues. Ending
+the session stops every World it owns.
+
+### Component and system lifecycle
+
+These guarantees apply to components and systems with live work. A component
+that only holds data needs no callbacks.
+
+| Transition | Guarantee |
+| --- | --- |
+| Create | Assign the owner and live identity. Establish initial values before exposing the instance to other work. |
+| Initialize | Bind dependencies and prepare local state. Report failure or pending requirements before activation. |
+| Activate | Begin participation once required inputs are usable and the mode permits it. |
+| Run | Process events or updates against declared inputs. Publish changes through the owning World. |
+| Suspend and resume | Pause participation while retaining the instance. Revalidate dependencies before resuming. |
+| Deactivate | End active or suspended participation. Release subscriptions and active demand. A retained instance may activate again. |
+| Destroy | End the lifetime, invalidate handles and reject late results. Release remaining state after its final readers finish. |
+
+Stop accepting new work before teardown. Deactivate consumers while the
+services they need for cleanup are still available. Clean up partially
+initialized instances even if they never activated. A delayed result from
+the previous session cannot target a replacement at the same tick. When a
+restore replaces a World, give the replacement a new lifetime.
+
+Declare which inputs an update reads, who can write each result and when
+other systems can observe it. The exact schedule for input, gameplay,
+physics, animation and publication remains open, including update rates,
+ordering of independent work and assignment to threads.
+
+### Repeatable simulation checks
+
+For a test or Experiment, record the starting state, build, ordered inputs,
+time steps, seeds and observations that matter. Compare repeated runs under
+the stated conditions and tolerances. Identify any omitted state. Matching
+camera motion alone says little about contacts or cloth. These checks do
+not require a gameplay save system or general determinism across builds
+and devices.
 
 ## TajsUI
 
@@ -653,7 +803,7 @@ content, commands, styling and interaction context.
 | Native windows, device input and OS integration | Platform |
 | GPU submission and resource lifetime for UI drawing | Graphics |
 | Docking a document, changing a property and recording an undoable edit | Editor using TajsUI controls and engine operations |
-| Opening a pause menu, showing player state and dispatching a gameplay action | Runtime host using TajsUI controls and World operations |
+| Opening a pause menu, showing player state and dispatching a gameplay action | Project using TajsUI controls and World operations |
 
 For example, the Inspector and a game menu can use the same slider. The
 Inspector previews a change and commits one undoable edit. The menu routes
@@ -733,28 +883,24 @@ restores the editing view.
 
 ### Play in Editor
 
-**Play Scene** starts in the editor viewport. The editor remains available.
-The viewport shows an isolated Play World built from the selected draft, its
+**Play Scene** starts a fresh [session](#sessions-and-worlds) in the editor
+viewport each time. Use the selected draft, including unsaved edits, its
 dependencies and relevant settings. Keep editor-only hides, navigation and
-tool overlays out of gameplay. Preserve the editing view so Stop can restore it.
+tool overlays out of gameplay. Preserve the editing view for Stop.
 
-Let the user inspect live entities, change a light or try a different material
-while the simulation runs. Make the Play World target visible in the tools.
-These experiments belong to the session. Even an edit to a shared asset must
-leave the authored asset and its undo history intact. Stop discards the live
-changes.
+The editor remains available. **The Play World is read-only to editor tools.**
+Gameplay and simulation can change it normally. Where selection or inspection
+is available, make the observed World clear. Stop discards live state and
+restores the editing view with its drafts and undo history intact.
 
 The user can detach the view, observe the running Scene with a free camera
 and return to the player's view. The player remains controllable while the
 observer moves independently. Detaching changes neither the player's pose nor
 the authored Camera. A Scene can run without a player or gameplay controller.
 
-Use ordered input and explicit simulation steps. A restart or restore must
-distinguish the new lifetime even if tick numbers repeat. Stop returns to the
-intact editing session. Shared immutable data may outlive either reader.
-
 The [current Play host](ARCHITECTURE.md#play-and-simulation) opens a separate
-window and pauses workspace interaction. Same-window Play is the design target.
+window and pauses workspace interaction. Its optional in-memory checkpoint
+lasts only until Stop. Starting Play already creates a fresh session.
 
 **Open.** Decide how to divide input devices and focus between player,
 observer and tools, which viewpoint drives audio and whether the authoring
@@ -1338,7 +1484,11 @@ would establish, without claiming the current engine passes it.
 | Author a correctness check and a benchmark on one Fixture, edit a project variant and rerun headlessly | Unchanged standard inputs, changed dependencies, reference validity and separate run results |
 | Preserve an unsaved cutout test, change the mask, rerun and reproduce the original | Current versus retained inputs, independent expected coverage and a clear failure if recorded inputs are missing |
 | Import a mirrored animated cutout, change its material and reimport while older work finishes | Source conversion, posed bounds, sampler and tangent interpretation, old versus current revision |
-| Play an unsaved Scene in the editor viewport, steer the player from an observer view, change a live light and stop | Independent controls, visible live edits, unchanged draft and restored editing view |
+| Play an unsaved Scene, steer the player from an observer view, open a Door, stop and play again | Independent controls, read-only editor tools, intact draft and fresh gameplay state |
+| Play a Scene without a player or game rules | Working simulation and observation without an implicit controller, HUD or checkpoint menu |
+| Close an inventory preview while a load is pending, then reopen it | Independent World lifetimes, rejection of late results and uninterrupted use of shared assets in the game |
+| Undo a city reimport while buildings are becoming ready | One authored change, compatible sections and bindings per publication, and no late replacement from the abandoned edit |
+| Rename a mask, then edit its alpha and follow the change to a shadow | Traceable reasons for reuse and invalidation, affected readers and unchanged positions |
 | Disable one technique inside a lighting contribution in a minimal Scene and an authored world | Same controls, actual remaining stages, shared work, image change and measured cost |
 | Cross a cell boundary with an off-screen caster while another view stays fixed | World membership versus camera detail, shadow validity and frozen versus live captures |
 | Deny a child page, overflow a request queue and replace a mip with a frame in flight | Required coverage, exact recovery versus actual page use, physical peak and last-reader retirement |
@@ -1347,6 +1497,9 @@ would establish, without claiming the current engine passes it.
 
 ## Open and deferred work
 
+- **Deferred runtime extensions** — arbitrary project extensions to engine
+  infrastructure, live Play editing and transferring simulation changes back
+  to authored content can be considered separately.
 - **Open** — large-world precision and partitioning, hierarchy and page layout,
   exact error budgets by reader, cross-view priority policy, material graph
   representation, advanced filtering, gameplay scope and the detailed simulation
