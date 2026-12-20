@@ -1,5 +1,6 @@
 #include "engine/core/diagnostics/diagnostics.h"
 #include "engine/assets/fbx.h"
+#include "engine/assets/texture_product.h"
 #include "engine/assets/fbx_animation.h"
 #include "engine/assets/material_edit.h"
 #include "engine/platform/image.h"
@@ -150,9 +151,10 @@ UvMapping mapping(ufbx_texture const& texture) {
 }
 
 struct Material {
-    std::string                            name, key;
-    std::shared_ptr<SurfaceMaterial const> surface;
-    std::vector<UvMapping>                 mappings;
+    std::string                                     name, key;
+    std::shared_ptr<SurfaceMaterial const>          surface;
+    std::vector<UvMapping>                          mappings;
+    std::optional<ModelMetallicRoughnessExpression> metallic_roughness;
 };
 
 struct Image {
@@ -605,21 +607,20 @@ private:
         if (r && m) {
             same_mapping(*r, *m);
         }
-        auto const*         rp = r ? &image(*r->file).pixels : nullptr;
-        auto const*         mp = m ? &image(*m->file).pixels : nullptr;
-        platform::RgbaImage pixels{
-            std::max(rp ? rp->width : 0U, mp ? mp->width : 0U), std::max(rp ? rp->height : 0U, mp ? mp->height : 0U), {}};
-        pixels.pixels.resize(std::size_t(pixels.width) * pixels.height * 4, 255);
-        for (unsigned y = 0; y < pixels.height; ++y) {
-            for (unsigned x = 0; x < pixels.width; ++x) {
-                auto const offset = (std::size_t(y) * pixels.width + x) * 4;
-                auto const value = rp ? sample(*rp, x, y, pixels.width, pixels.height, gltf_channels ? Channel::Green : Channel::Red) : 1;
-                pixels.pixels[offset + 1] = byte(glossiness && rp ? 1 - value : value);
-                pixels.pixels[offset + 2] =
-                    mp ? byte(sample(*mp, x, y, pixels.width, pixels.height, gltf_channels ? Channel::Blue : Channel::Red)) : 255;
-            }
-        }
-        surface.metallic_roughness_texture = bind(material, r ? *r : *m, derived(material, "Metallic roughness", pixels), true);
+        using enum RoughnessChannel;
+        auto const& primary = r ? *r : *m;
+        auto        binding = bind(material, primary, image(*primary.file).source, true);
+        auto        metallic = r && m ? image(*m->file).source : nullptr;
+        if (metallic == binding.image)
+            metallic.reset();
+        MetallicRoughnessChannels const channels{.roughness = r ? (gltf_channels ? Green : Red) : One,
+                                                 .metallic = m ? (gltf_channels ? Blue : Red) : One,
+                                                 // ufbx preserves the texture unchanged when the shader marks it
+                                                 // as glossiness. Keep FBX's existing separate scalar conversion.
+                                                 .invert_roughness = glossiness && r.has_value()};
+        material.metallic_roughness = ModelMetallicRoughnessExpression{binding, metallic, channels};
+        binding.image = metallic_roughness_image(binding.image, metallic, channels);
+        surface.metallic_roughness_texture = std::move(binding);
         if (r && !roughness.has_value) {
             surface.roughness = 1;
         }
@@ -852,6 +853,8 @@ private:
                 auto const& binding = material_texture(*variant, property);
                 if (binding.image && !(binding.texcoord == 0 ? first_uv : second_uv)) {
                     material_detail::set_texture_binding(*variant, property, {});
+                    if (property == MaterialProperty::MetallicRoughnessTexture)
+                        material.metallic_roughness.reset();
                 }
             }
             diagnostic("FBX mesh '" + name + "' lacks unambiguous UV coordinates. Omitted affected texture bindings for '" + material.name +
@@ -1010,7 +1013,8 @@ private:
             }
             source.primitives.push_back(result_.meshes.size());
             result_.meshes.push_back(std::move(shape));
-            result_.material_sources.push_back({.name = item.name, .key = item.key, .surface = item.surface});
+            result_.material_sources.push_back(
+                {.name = item.name, .key = item.key, .surface = item.surface, .metallic_roughness = std::move(item.metallic_roughness)});
         }
         if (source.primitives.empty()) {
             meshes_.emplace(std::move(key), std::nullopt);

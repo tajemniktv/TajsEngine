@@ -1,4 +1,5 @@
 #include "engine/assets/native_import.h"
+#include "engine/assets/native_asset_codec.h"
 #include "engine/assets/texture_product.h"
 #include "engine/project/native_project.h"
 #include "tests/support/environment.h"
@@ -25,6 +26,56 @@ constexpr std::uint8_t source[] = {
     0x52, 0x4a, 0x1f, 0x87, 0x1d, 0xcf, 0x13, 0x80, 0xd4, 0x75, 0x5d, 0x59, 0x5d, 0xf7, 0x2d, 0x49, 0xc3, 0x92, 0x9d, 0x7e,
     0x1e, 0x00, 0x76, 0xd7, 0xfb, 0x92, 0x71, 0xce, 0xac, 0xae, 0xef, 0xb3, 0xed, 0x61, 0xfb, 0x07, 0x96, 0x90, 0x3e, 0xa1,
     0x98, 0x64, 0x77, 0x94, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82};
+
+TEST(AssetsL1Texture, MetallicRoughnessRecipeUsesLinearEightBitChannels) {
+    auto const input = std::make_shared<ImageAsset const>(ImageAsset::imported(source));
+    auto const packed = metallic_roughness_image(input, {}, {RoughnessChannel::Blue, RoughnessChannel::Alpha, true});
+    ASSERT_TRUE(packed);
+    auto const pixels = platform::decode_texture_image(packed->bytes());
+    ASSERT_EQ(pixels.width, 4U);
+    ASSERT_EQ(pixels.height, 4U);
+    ASSERT_TRUE(std::ranges::equal(source, input->bytes()));
+    auto const precise = platform::decode_texture_unorm(input->bytes());
+    for (unsigned i = 0; i < 16; ++i) {
+        auto const blue16 = i % 4 == i / 4 ? 0x12ffU : 0xe001U;
+        auto const alpha16 = i * 4369U;
+        EXPECT_EQ(pixels.pixels.at(i * 4 + 1U), 255U - (blue16 >> 8));
+        EXPECT_EQ(pixels.pixels.at(i * 4 + 2U), alpha16 >> 8);
+        EXPECT_NEAR(precise.pixels.at(i * 4 + 2U), blue16 / 65535., 3e-8);
+    }
+    // The full-precision input and the cooked signal differ measurably.
+    EXPECT_GT(std::abs((1.F - precise.pixels.at(2U)) - pixels.pixels.at(1U) / 255.F), 0.003F);
+}
+
+TEST(AssetsL1Texture, RecipeCompressionIsLocalToMaterialUse) {
+    using enum TextureCompression;
+    AssetDatabase database;
+    auto const    image = std::make_shared<ImageAsset const>(ImageAsset::imported(source));
+    auto const    id = database.create("Source", Texture2DAsset{.image = image, .compression = BC5});
+    auto const    material = database.create("Shared source", MaterialAsset{});
+    database.set_material_texture(material, "normal_texture", AssetTextureBinding{id});
+    AssetTextureBinding binding{
+        .texture = id, .metallic_roughness = MetallicRoughnessExpression{.channels = {RoughnessChannel::Red, RoughnessChannel::Green}}};
+    constexpr auto slot = "metallic_roughness_texture";
+    database.set_material_texture(material, slot, binding);
+    auto const initial = database.resolve_material(material);
+    EXPECT_EQ(initial.metallic_roughness_texture.compression, None);
+    for (auto codec : {BC5MetallicRoughness, BC7, None}) {
+        binding.metallic_roughness->compression = codec;
+        database.set_material_texture(material, slot, binding);
+        auto const encoded = encode_native_asset(*database.find(material), {});
+        auto const restored = decode_native_asset(encoded, {});
+        database.replace(material, *restored.get<MaterialAsset>());
+        auto const resolved = database.resolve_material(material);
+        EXPECT_EQ(resolved.metallic_roughness_texture.image, initial.metallic_roughness_texture.image);
+        EXPECT_EQ(resolved.metallic_roughness_texture.compression, codec);
+        EXPECT_EQ(resolved.normal_texture.image, image);
+        EXPECT_EQ(resolved.normal_texture.compression, BC5);
+    }
+    binding.metallic_roughness->compression = BC4;
+    EXPECT_THROW(database.set_material_texture(material, slot, binding), std::invalid_argument);
+    EXPECT_EQ(database.resolve_material(material).metallic_roughness_texture.compression, None);
+}
 
 TEST(AssetsL1Texture, ImportStoreReopenAndDecode16Bit) {
     test::TestDirectory temp;

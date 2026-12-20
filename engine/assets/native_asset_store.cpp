@@ -423,7 +423,7 @@ NativeAssetStore::StagedAssets NativeAssetStore::stage(std::span<NativeAssetWrit
         if (original != nullptr && (record.kind() == AssetKind::Material || record.kind() == AssetKind::MaterialInstance)) {
             changed_materials.push_back(record.id);
         }
-        if (auto const* texture = record.get<Texture2DAsset>(); texture != nullptr && requires_linear_slot(texture->compression)) {
+        if (record.kind() == AssetKind::Texture2D) {
             for (auto const id : references_to(record.id)) {
                 if (auto const kind = require(id).metadata.kind;
                     !removed.contains(id) && (kind == AssetKind::Material || kind == AssetKind::MaterialInstance)) {

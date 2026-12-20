@@ -57,6 +57,22 @@ enum class TextureCompression { None, BC1, BC3, BC5, BC7, BC4, BC5MetallicRoughn
     return format == BC5 || format == BC4 || format == BC5MetallicRoughness;
 }
 
+enum class RoughnessChannel { One, Red, Green, Blue, Alpha };
+
+struct MetallicRoughnessChannels {
+    RoughnessChannel roughness = RoughnessChannel::Green;
+    RoughnessChannel metallic = RoughnessChannel::Blue;
+    bool             invert_roughness = false;
+
+    bool operator==(MetallicRoughnessChannels const&) const = default;
+};
+
+constexpr bool valid_metallic_roughness_channels(MetallicRoughnessChannels const& channels) {
+    using enum RoughnessChannel;
+    return channels.roughness >= One && channels.roughness <= Alpha && channels.metallic >= One && channels.metallic <= Alpha &&
+           (channels.roughness != One || channels.metallic != One) && (!channels.invert_roughness || channels.roughness != One);
+}
+
 struct TextureTransform {
     std::array<float, 2U> offset{0, 0};
     std::array<float, 2U> scale{1, 1};

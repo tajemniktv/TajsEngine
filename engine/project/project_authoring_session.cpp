@@ -206,7 +206,15 @@ private:
             if (property == normal || property == coat_normal || (overridden && !overridden->test(property))) {
                 continue;
             }
-            auto const  id = material.textures[index].texture;
+            auto const& binding = material.textures[index];
+            if (binding.metallic_roughness) {
+                for (auto const id : {binding.texture, binding.metallic_roughness->metallic_texture}) {
+                    if (id && changed(saved_.find(id), draft_.find(id)))
+                        include(id);
+                }
+                continue;
+            }
+            auto const  id = binding.texture;
             auto const* record = saved_.find(id);
             if (record != nullptr && changed(record, draft_.find(id)) && record->kind() == assets::AssetKind::Texture2D &&
                 assets::requires_linear_slot(record->texture_compression())) {

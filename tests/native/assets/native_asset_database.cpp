@@ -44,6 +44,114 @@ TEST(AssetSnapshots, TextureEncodingChecksBindingsWithoutRevalidatingScenes) {
     EXPECT_EQ(project.asset_store().load(id).texture_compression(), TextureCompression::BC7);
 }
 
+TEST(AssetSnapshots, MetallicRoughnessExpressionTracksBothSourcesAndInstanceOverrides) {
+    using enum RoughnessChannel;
+    auto const texel = [](std::uint8_t red) {
+        return std::make_shared<ImageAsset const>(ImageAsset{tajs::platform::encode_texture_png({1, 1, {red, 0, 0, 255}})});
+    };
+    AssetDatabase             assets;
+    auto const                primary = assets.create("Gloss", Texture2DAsset{texel(191)});
+    auto const                secondary = assets.create("Metallicity", Texture2DAsset{texel(102)});
+    auto const                material = assets.create("Paint", MaterialAsset{});
+    auto const                instance = assets.create("Paint variant", MaterialInstanceAsset{.parent = material});
+    constexpr auto            slot = "metallic_roughness_texture";
+    AssetTextureBinding const split{
+        .texture = primary, .metallic_roughness = MetallicRoughnessExpression{.channels = {Red, Red, true}, .metallic_texture = secondary}};
+    assets.set_material_texture(material, slot, split);
+    auto invalid_source = split;
+    invalid_source.metallic_roughness->metallic_texture = instance;
+    EXPECT_THROW(assets.set_material_texture(material, slot, invalid_source), std::invalid_argument);
+    invalid_source.metallic_roughness->metallic_texture = new_asset_id();
+    EXPECT_THROW(assets.set_material_texture(material, slot, invalid_source), std::invalid_argument);
+    EXPECT_EQ(assets.references_to(primary), std::vector{material});
+    EXPECT_EQ(assets.references_to(secondary), std::vector{material});
+    auto const manifest = encode_native_asset(*assets.find(material), {});
+    EXPECT_EQ(inspect_native_asset(manifest).dependencies, assets.find(material)->dependencies());
+    auto const restored = decode_native_asset(manifest, {});
+    assets.replace(material, *restored.get<MaterialAsset>());
+    tajs::test::TestDirectory temp;
+    auto const                path = temp.path() / "Roughness.tproject";
+    tajs::scene::create_native_project(path, "Roughness");
+    tajs::scene::NativeProject            project(path);
+    std::array<NativeAssetWrite, 4> const writes{{{*assets.find(primary), std::nullopt, {}},
+                                                  {*assets.find(secondary), std::nullopt, {}},
+                                                  {*assets.find(material), std::nullopt, {}},
+                                                  {*assets.find(instance), std::nullopt, {}}}};
+    project.write(writes);
+    assets = project.asset_store().load_catalog();
+    ASSERT_TRUE(assets.find(material)->is_deferred());
+    ASSERT_TRUE(assets.find(primary)->is_deferred());
+    ASSERT_TRUE(assets.find(secondary)->is_deferred());
+    EXPECT_EQ(assets.references_to(secondary), std::vector{material});
+    EXPECT_EQ(assets.resolve_texture_binding(split).color_space, TextureColorSpace::Linear);
+    auto const sampled = [&](AssetId id) { return assets.resolve_material(id).metallic_roughness_texture.image; };
+    auto const readback = [](std::shared_ptr<ImageAsset const> const& image) {
+        return tajs::platform::decode_texture_image(image->bytes()).pixels;
+    };
+    auto const first = sampled(material);
+    ASSERT_TRUE(first);
+    EXPECT_EQ(first, sampled(instance));
+    EXPECT_EQ(readback(first), (std::vector<std::uint8_t>{255, 64, 102, 255}));
+
+    auto       changed = *assets.find(secondary)->get<Texture2DAsset>();
+    auto const revision = assets.find(secondary)->revision;
+    changed.generate_mips = false;
+    auto invalid = *assets.find(secondary);
+    ++invalid.revision;
+    invalid.payload = std::make_shared<AssetPayload>(changed);
+    invalid.deferred_payload.reset();
+    auto const invalid_write = std::array{NativeAssetWrite{invalid, revision, {}}};
+    EXPECT_THROW(project.write(invalid_write), std::invalid_argument);
+    EXPECT_EQ(project.asset_store().load(secondary).revision, revision);
+    EXPECT_THROW(assets.replace(secondary, changed), std::invalid_argument);
+    EXPECT_EQ(assets.find(secondary)->revision, revision);
+    EXPECT_EQ(sampled(instance), first);
+    changed.generate_mips = true;
+    changed.image = texel(204);
+    assets.replace(secondary, changed);
+    auto const second = sampled(instance);
+    ASSERT_TRUE(second);
+    EXPECT_NE(first, second);
+    EXPECT_EQ(readback(second), (std::vector<std::uint8_t>{255, 64, 204, 255}));
+    EXPECT_EQ(readback(first), (std::vector<std::uint8_t>{255, 64, 102, 255}));
+
+    assets.set_material_texture(instance, slot, AssetTextureBinding{primary});
+    EXPECT_EQ(sampled(instance), assets.find(primary)->get<Texture2DAsset>()->image);
+    assets.set_material_texture(instance, slot, AssetTextureBinding{});
+    EXPECT_FALSE(sampled(instance));
+    assets.set_material_texture(instance, slot, std::nullopt);
+    EXPECT_EQ(sampled(instance), second);
+}
+
+TEST(AssetSnapshots, MetallicRoughnessExpressionKeepsDuplicatedSourceAssetsIndependent) {
+    using enum RoughnessChannel;
+    auto const texel = [](std::uint8_t red, std::uint8_t green) {
+        return std::make_shared<ImageAsset const>(ImageAsset{tajs::platform::encode_texture_png({1, 1, {red, green, 0, 255}})});
+    };
+    AssetDatabase assets;
+    auto const    primary = assets.create("Gloss", Texture2DAsset{texel(191, 102)});
+    auto const    secondary = assets.duplicate(primary, "Metallicity");
+    auto const    material = assets.create("Paint", MaterialAsset{});
+    ASSERT_NE(primary, secondary);
+    ASSERT_EQ(assets.find(primary)->get<Texture2DAsset>()->image, assets.find(secondary)->get<Texture2DAsset>()->image);
+    assets.set_material_texture(material, "metallic_roughness_texture",
+                                AssetTextureBinding{.texture = primary,
+                                                    .metallic_roughness = MetallicRoughnessExpression{.channels = {Red, Green, true},
+                                                                                                      .metallic_texture = secondary}});
+    EXPECT_EQ(assets.references_to(primary), std::vector{material});
+    EXPECT_EQ(assets.references_to(secondary), std::vector{material});
+    auto const readback = [&] {
+        auto const product = assets.resolve_material(material).metallic_roughness_texture.image;
+        return tajs::platform::decode_texture_image(product->bytes()).pixels;
+    };
+    EXPECT_EQ(readback(), (std::vector<std::uint8_t>{255, 64, 102, 255}));
+
+    auto updated = *assets.find(secondary)->get<Texture2DAsset>();
+    updated.image = texel(25, 204);
+    assets.replace(secondary, std::move(updated));
+    EXPECT_EQ(readback(), (std::vector<std::uint8_t>{255, 64, 204, 255}));
+}
+
 TEST(AssetSnapshots, IsolateChangedPagesAndDependencyEdges) {
     AssetDatabase assets;
     auto const    a = assets.create("A", MaterialAsset{});

@@ -390,22 +390,31 @@ std::size_t reimport_textures(scene::NativeProject& project) {
     using namespace assets;
     auto                                                   database = project.asset_store().load_catalog();
     std::unordered_map<AssetId, TextureGroup, AssetIdHash> groups;
+    auto const                                             preserve = [&](AssetTextureBinding const& binding) {
+        if (binding.texture)
+            groups[binding.texture] = TextureGroup::Preserve;
+        if (binding.metallic_roughness && binding.metallic_roughness->metallic_texture)
+            groups[binding.metallic_roughness->metallic_texture] = TextureGroup::Preserve;
+    };
     for (auto const& record : database.records()) {
         if (auto const* material = record.get<MaterialAsset>()) {
-            for (std::size_t slot = 0; slot < material->textures.size(); ++slot)
-                if (auto id = material->textures[slot].texture)
-                    include_texture_usage(groups[id], material->surface, slot);
+            for (std::size_t slot = 0; slot < material->textures.size(); ++slot) {
+                auto const& binding = material->textures[slot];
+                // Packing policy applies to the product, not its scalar inputs.
+                if (binding.metallic_roughness)
+                    preserve(binding);
+                else if (binding.texture)
+                    include_texture_usage(groups[binding.texture], material->surface, slot);
+            }
         } else if (auto const* instance = record.get<MaterialInstanceAsset>()) {
             // Inherited texture bindings can acquire alpha coverage via a scalar override.
             for (auto const& binding : instance->overrides.textures)
-                if (binding.texture)
-                    groups[binding.texture] = TextureGroup::Preserve;
+                preserve(binding);
             auto const* parent = database.find(instance->parent);
             while (parent) {
                 if (auto const* base = parent->get<MaterialAsset>()) {
                     for (auto const& binding : base->textures)
-                        if (binding.texture)
-                            groups[binding.texture] = TextureGroup::Preserve;
+                        preserve(binding);
                     break;
                 }
                 auto const* next = parent->get<MaterialInstanceAsset>();

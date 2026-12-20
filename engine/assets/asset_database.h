@@ -111,13 +111,39 @@ struct SharedCollisionGeometry {
 
 std::optional<SharedCollisionGeometry> shared_collision_geometry(StaticMeshAsset const& asset);
 
+struct MetallicRoughnessExpression {
+    MetallicRoughnessChannels channels;
+    // Both operands use the binding's coordinates and sampler. An absent
+    // secondary source reads both channels from the primary image.
+    AssetId                           metallic_texture;
+    std::optional<TextureCompression> compression{};
+
+    [[nodiscard]] bool valid(AssetId primary) const {
+        using enum RoughnessChannel;
+        return primary && valid_metallic_roughness_channels(channels) &&
+               (!metallic_texture || (metallic_texture != primary && channels.roughness != One && channels.metallic != One)) &&
+               (!compression || *compression == TextureCompression::None || *compression == TextureCompression::BC7 ||
+                *compression == TextureCompression::BC5MetallicRoughness);
+    }
+
+    [[nodiscard]] TextureCompression product_format(TextureCompression source) const {
+        // A red-only or tangent-normal source codec describes the source's
+        // other consumers. Neither layout can carry cooked G/B fields.
+        return compression.value_or(source == TextureCompression::BC4 || source == TextureCompression::BC5 ? TextureCompression::None
+                                                                                                           : source);
+    }
+
+    bool operator==(MetallicRoughnessExpression const&) const = default;
+};
+
 struct AssetTextureBinding {
-    AssetId          texture;
-    unsigned         texcoord = 0;
-    TextureAddress   address_u = TextureAddress::Repeat;
-    TextureAddress   address_v = TextureAddress::Repeat;
-    TextureTransform transform{};
-    TextureSampling  sampling{};
+    AssetId                                    texture;
+    unsigned                                   texcoord = 0;
+    TextureAddress                             address_u = TextureAddress::Repeat;
+    TextureAddress                             address_v = TextureAddress::Repeat;
+    TextureTransform                           transform{};
+    TextureSampling                            sampling{};
+    std::optional<MetallicRoughnessExpression> metallic_roughness{};
 
     bool operator==(AssetTextureBinding const&) const = default;
 };

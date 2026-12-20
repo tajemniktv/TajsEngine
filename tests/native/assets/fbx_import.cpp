@@ -1,6 +1,7 @@
 #include "tests/support/environment.h"
 #include "tests/support/fixture_text.h"
 #include "engine/assets/fbx.h"
+#include "engine/assets/native_import.h"
 #include "engine/platform/image.h"
 #include "thirdparty/ufbx/ufbx.h"
 
@@ -285,6 +286,24 @@ void images_and_pbr(Path const& directory, std::string const& original) {
     auto packed = platform::decode_texture_image(surface.metallic_roughness_texture.image->encoded);
     require(packed.pixels[1] == 255 && packed.pixels[5] == 20 && packed.pixels[2] == 255,
             "Separate FBX roughness images must populate the native green channel without tinting metalness.");
+    assets::AssetDatabase catalog;
+    auto const            imported = assets::import_model_assets(catalog, directory / "Workshop.fbx", source);
+    require(!imported.empty(), "The FBX fixture must import into the native catalog.");
+    auto const* native = catalog.find(directory / "Workshop.fbx", "material:name:Painted");
+    require(native != nullptr, "The FBX material must retain its source identity when imported.");
+    constexpr auto slot = static_cast<std::size_t>(assets::MaterialProperty::MetallicRoughnessTexture) -
+                          static_cast<std::size_t>(assets::MaterialProperty::BaseColorTexture);
+    auto const&    binding = native->get<assets::MaterialAsset>()->textures[slot];
+    require(binding.metallic_roughness && binding.metallic_roughness->channels.roughness == assets::RoughnessChannel::Red,
+            "Native FBX roughness must retain the selected channel expression.");
+    auto const* input = catalog.find(binding.texture);
+    require(input && input->source_key == "texture:path:Textures/Colors.tga" &&
+                input->get<assets::Texture2DAsset>()->group == assets::TextureGroup::Preserve,
+            "The expression must reference the retained source image in the catalog.");
+    auto const resolved = catalog.resolve_material(native->id);
+    require(resolved.metallic_roughness_texture.image &&
+                platform::decode_texture_image(resolved.metallic_roughness_texture.image->bytes()).pixels == packed.pixels,
+            "The native material resolver must cook the same pixels as the FBX source adapter.");
 }
 
 void malformed(Path const& directory, std::string const& original) {

@@ -360,6 +360,23 @@ Create a material instance for a variation. It can override the scattering
 model and individual parameters independently and reset each to its parent.
 Switching models preserves inactive values.
 
+A metallic/roughness binding can carry a recipe for one or two original
+textures. It selects a linear channel or a constant one for each field and
+can invert the roughness sample. Both fields share a UV mapping and sampler.
+Separate inputs must agree on extent, mip generation and dimension limit.
+The [product builder](../engine/assets/texture_product.cpp) derives green
+roughness and blue metallic from the resolved inputs. Material factors apply
+after sampling. The original texture IDs remain dependencies of the material.
+Changing the sampling settings keeps the recipe. Assigning a replacement
+texture in the inspector replaces the entire binding's image recipe.
+Use **UV → Texture channels** to select the channels, invert roughness or
+choose a second texture for metallic. **UV → Product compression** controls
+the format of the combined texture. The
+derived image uses linear RGBA8 before optional BC5 G/B or BC7 encoding.
+An override leaves other uses of the same source untouched. Automatic uses
+the primary texture's compression unless it is BC4 or normal-map BC5, in
+which case the combined product stays uncompressed.
+
 Use a literal for a known material value. For example, `--set-asset-property
 ID roughness 0.625` writes that value directly. For a variation based on the
 current material, the same option accepts a [JSON graph](../engine/assets/material_graph.h)

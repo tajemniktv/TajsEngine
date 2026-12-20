@@ -45,6 +45,7 @@ constexpr std::array<std::string_view, 7U> compressions{"none", "bc1", "bc3", "b
 constexpr std::array<std::string_view, 3U> addresses{"repeat", "clamp", "mirror"};
 constexpr std::array<std::string_view, 2U> texture_filters{"linear", "nearest"};
 constexpr std::array<std::string_view, 3U> mip_filters{"linear", "nearest", "none"};
+constexpr std::array<std::string_view, 5U> roughness_channels{"one", "r", "g", "b", "a"};
 constexpr std::array<std::string_view, 2U> import_source_modes{"standalone", "managed"};
 constexpr std::string_view                 hex_digits = "0123456789abcdef";
 
@@ -287,10 +288,21 @@ Json write_binding(AssetTextureBinding const& binding) {
                               {"magnification", texture_filters.at(static_cast<std::size_t>(binding.sampling.magnification))},
                               {"mipmaps", mip_filters.at(static_cast<std::size_t>(binding.sampling.mipmaps))}};
     }
+    if (binding.metallic_roughness) {
+        auto const& expression = *binding.metallic_roughness;
+        result["metallic_roughness"] = {
+            {"roughness_channel", roughness_channels.at(static_cast<std::size_t>(expression.channels.roughness))},
+            {"metallic_channel", roughness_channels.at(static_cast<std::size_t>(expression.channels.metallic))},
+            {"invert_roughness", expression.channels.invert_roughness}};
+        if (expression.metallic_texture)
+            result["metallic_roughness"]["metallic_texture"] = asset_id_string(expression.metallic_texture);
+        if (expression.compression)
+            result["metallic_roughness"]["compression"] = compressions.at(static_cast<std::size_t>(*expression.compression));
+    }
     return result;
 }
 
-AssetTextureBinding read_binding(Json const& serialized) {
+AssetTextureBinding read_binding(Json const& serialized, MaterialProperty property) {
     if (serialized.is_null()) {
         return {};
     }
@@ -309,6 +321,19 @@ AssetTextureBinding read_binding(Json const& serialized) {
         binding.sampling.minification = read_enum<TextureFilter>(sampling->at("minification"), texture_filters);
         binding.sampling.magnification = read_enum<TextureFilter>(sampling->at("magnification"), texture_filters);
         binding.sampling.mipmaps = read_enum<TextureMipFilter>(sampling->at("mipmaps"), mip_filters);
+    }
+    if (auto const expression = serialized.find("metallic_roughness"); expression != serialized.end()) {
+        read_object(*expression);
+        binding.metallic_roughness = MetallicRoughnessExpression{
+            .channels = {.roughness = read_enum<RoughnessChannel>(expression->at("roughness_channel"), roughness_channels),
+                         .metallic = read_enum<RoughnessChannel>(expression->at("metallic_channel"), roughness_channels),
+                         .invert_roughness = expression->at("invert_roughness").get<bool>()},
+            .metallic_texture = expression->contains("metallic_texture") ? read_id(expression->at("metallic_texture")) : AssetId{}};
+        if (auto const codec = expression->find("compression"); codec != expression->end())
+            binding.metallic_roughness->compression = read_enum<TextureCompression>(*codec, compressions);
+        if (property != MaterialProperty::MetallicRoughnessTexture || !binding.metallic_roughness->valid(binding.texture)) {
+            throw std::runtime_error("Invalid native metallic and roughness texture expression.");
+        }
     }
     return binding;
 }
@@ -366,7 +391,7 @@ MaterialAsset read_material(Json const& serialized, MaterialMask& present) {
                 static_cast<void>(material_detail::set_value(result.surface, property, value.get<bool>()));
                 break;
             case MaterialPropertyKind::Texture:
-                result.textures[index - first_texture] = read_binding(value);
+                result.textures[index - first_texture] = read_binding(value, property);
                 break;
         }
     }
@@ -427,6 +452,8 @@ void inspect_dependencies(NativeAssetMetadata& metadata, Json const& payload) {
         MaterialMask present;
         for (auto const material = read_material(parameters, present); auto const& binding : material.textures) {
             dependencies.push_back(binding.texture);
+            if (binding.metallic_roughness)
+                dependencies.push_back(binding.metallic_roughness->metallic_texture);
         }
     };
     switch (metadata.kind) {

@@ -4,8 +4,11 @@
 #include "engine/entity_graph/native_graph.h"
 #include "engine/scene/scene_instances.h"
 #include "engine/assets/engine_content.h"
+#include "engine/assets/native_import.h"
+#include "engine/platform/image.h"
 #include "engine/platform/png.h"
 #include "engine/project/project_authoring_session.h"
+#include "engine/runtime/play_session.h"
 #include "engine/scene/components.h"
 
 #include <algorithm>
@@ -1019,6 +1022,122 @@ TEST(SceneProjectAuthoringSession, AuthoringValidationIsIndependentOfRenderPaylo
 TEST(SceneProjectAuthoringSession, SavedLevelsProtectMaterialCompatibility) {
     tajs::test::TestDirectory temp;
     saved_levels_protect_material_compatibility(temp.path());
+}
+
+TEST(SceneProjectAuthoringSession, MetallicRoughnessRecipeEditHistoryAndPlayIsolation) {
+    using namespace assets;
+    using enum RoughnessChannel;
+    test::TestDirectory     scratch;
+    Fixture                 fixture(scratch.path());
+    ProjectAuthoringSession session;
+    session.reset(std::make_unique<NativeProject>(fixture.project));
+    auto const id = session.open_scene(session.project()->startup_scene());
+    auto       document = *session.find_scene(id)->document;
+    auto       catalog = std::make_shared<AssetDatabase>(*session.database());
+
+    auto const imported_texel = [&](AssetDatabase& draft, char const* file, std::uint8_t code, AssetId existing = {}) {
+        auto const                path = fixture.directory / file;
+        std::vector<std::uint8_t> pixels(4U * 4U * 4U, 255U);
+        for (std::size_t i = 0U; i < pixels.size(); i += 4U)
+            pixels[i] = code;
+        platform::write_png(path, 4U, 4U, std::move(pixels));
+        return apply_native_import(draft, read_native_import(path, AssetKind::Texture2D), {.existing = existing, .refresh = bool(existing)})
+            .asset;
+    };
+    auto const                gloss = imported_texel(*catalog, "Gloss.png", 191U);
+    auto const                metallic = imported_texel(*catalog, "Metallic.png", 83U);
+    auto const                instance = catalog->create("Inherited recipe", MaterialInstanceAsset{.parent = fixture.first_material});
+    AssetTextureBinding const binding{
+        .texture = gloss, .metallic_roughness = MetallicRoughnessExpression{.channels = {Red, Red, true}, .metallic_texture = metallic}};
+    ASSERT_TRUE(apply_asset_edit(*catalog, {.operation = AssetOperation::SetMaterialTexture,
+                                            .asset = fixture.first_material,
+                                            .property = "metallic_roughness_texture",
+                                            .texture = binding})
+                    .changed);
+    ASSERT_TRUE(
+        apply_asset_edit(*catalog,
+                         {.operation = AssetOperation::SetMaterialParameter, .asset = instance, .property = "metallic", .value = "0.5"})
+            .changed);
+    auto const receiver_mesh = catalog->duplicate(engine_primitive_id(PrimitiveKind::Box), "Receiver mesh");
+    auto const unrelated_mesh = catalog->duplicate(engine_primitive_id(PrimitiveKind::Sphere), "Unrelated mesh");
+    auto const receiver = place_mesh(document, receiver_mesh, "Receiver");
+    auto const unrelated = place_mesh(document, unrelated_mesh, "Unrelated");
+    auto const slot = std::string(catalog->find(receiver_mesh)->get<StaticMeshAsset>()->slots.front().identifier());
+    set_material_slot(document, receiver, slot, instance);
+    session.commit({.scene = id, .document = std::move(document), .database = std::move(catalog)});
+    session.save_all();
+
+    auto const extract = [&](ProjectAuthoringSession const& project) {
+        return extract_render_world(*project.find_scene(id)->document, *project.database());
+    };
+    auto const row = [](RenderWorldSnapshot const& world, EntityId entity) -> EvaluatedStaticMeshSection const& {
+        auto const found = std::ranges::find(world.sections, entity, &EvaluatedStaticMeshSection::id);
+        expect(found != world.sections.end(), "Expected authored receiver in the render snapshot.");
+        return *found;
+    };
+    auto const texels = [&](RenderWorldSnapshot const& world) {
+        auto const& material = row(world, receiver).material;
+        EXPECT_FLOAT_EQ(material.metallic, .5F);
+        auto const& input = material.metallic_roughness_texture.image;
+        expect(bool(input), "The inherited recipe needs a cooked image.");
+        auto const decoded = platform::decode_texture_image(input->bytes());
+        return std::array{decoded.pixels.at(1U), decoded.pixels.at(2U)};
+    };
+    auto const           baseline = extract(session);
+    auto const           old_gloss = session.database()->find(gloss)->get<Texture2DAsset>()->image;
+    auto const           receiver_record = *session.database()->find(receiver_mesh);
+    auto const           unrelated_record = *session.database()->find(unrelated_mesh);
+    auto const           scene_record = *session.database()->find(id);
+    runtime::PlaySession play(*session.find_scene(id)->document, *session.database());
+    ASSERT_EQ(texels(baseline), (std::array<std::uint8_t, 2>{64, 83}));
+    ASSERT_EQ(texels(play.world()), texels(baseline));
+
+    auto next = std::make_shared<AssetDatabase>(*session.database());
+    ASSERT_TRUE(apply_asset_edit(*next, {.operation = AssetOperation::SetTextureCompression, .asset = gloss, .value = "bc7"}).changed);
+    auto const format_edit = session.commit({.database = std::move(next)});
+    EXPECT_EQ(format_edit.render_inputs, std::vector{asset(gloss)});
+    EXPECT_EQ(format_edit.documents, std::vector{asset(gloss)});
+    EXPECT_EQ(session.database()->find(gloss)->get<Texture2DAsset>()->image, old_gloss);
+    auto const formatted = extract(session);
+    EXPECT_EQ(texels(formatted), texels(baseline));
+    EXPECT_EQ(row(formatted, receiver).material.metallic_roughness_texture.compression, TextureCompression::BC7);
+
+    next = std::make_shared<AssetDatabase>(*session.database());
+    ASSERT_EQ(imported_texel(*next, "Metallic.png", 201U, metallic), metallic);
+    auto const source_edit = session.commit({.database = std::move(next)});
+    EXPECT_EQ(source_edit.render_inputs, std::vector{asset(metallic)});
+    EXPECT_EQ(source_edit.documents, std::vector{asset(metallic)});
+    auto const edited = extract(session);
+    EXPECT_EQ(texels(edited), (std::array<std::uint8_t, 2>{64, 201}));
+    EXPECT_EQ(row(edited, receiver).mesh, row(baseline, receiver).mesh);
+    EXPECT_EQ(row(edited, unrelated).mesh, row(baseline, unrelated).mesh);
+    EXPECT_TRUE(session.database()->find(receiver_mesh)->shares_payload(receiver_record));
+    EXPECT_TRUE(session.database()->find(unrelated_mesh)->shares_payload(unrelated_record));
+    EXPECT_TRUE(session.database()->find(id)->shares_payload(scene_record));
+    play.advance(std::chrono::milliseconds(20));
+    EXPECT_EQ(texels(play.world()), texels(baseline));
+    EXPECT_EQ(row(play.world(), receiver).material.metallic_roughness_texture.compression, TextureCompression::None);
+    runtime::PlaySession fresh_play(*session.find_scene(id)->document, *session.database());
+    EXPECT_EQ(texels(fresh_play.world()), texels(edited));
+
+    EXPECT_EQ(session.restore(HistoryDirection::Undo).render_inputs, std::vector{asset(metallic)});
+    EXPECT_EQ(texels(extract(session)), texels(baseline));
+    EXPECT_EQ(session.restore(HistoryDirection::Undo).render_inputs, std::vector{asset(gloss)});
+    EXPECT_EQ(row(extract(session), receiver).material.metallic_roughness_texture.compression, TextureCompression::None);
+    EXPECT_EQ(session.restore(HistoryDirection::Redo).render_inputs, std::vector{asset(gloss)});
+    EXPECT_EQ(session.restore(HistoryDirection::Redo).render_inputs, std::vector{asset(metallic)});
+    EXPECT_EQ(texels(extract(session)), texels(edited));
+    session.save_all();
+
+    ProjectAuthoringSession reopened;
+    reopened.reset(std::make_unique<NativeProject>(fixture.project));
+    ASSERT_EQ(reopened.open_scene(reopened.project()->startup_scene()), id);
+    auto const loaded = extract(reopened);
+    EXPECT_EQ(texels(loaded), texels(edited));
+    EXPECT_EQ(row(loaded, receiver).material.metallic_roughness_texture.compression, TextureCompression::BC7);
+    EXPECT_EQ(reopened.database()->find(receiver_mesh)->revision, receiver_record.revision);
+    EXPECT_EQ(reopened.database()->find(unrelated_mesh)->revision, unrelated_record.revision);
+    EXPECT_EQ(reopened.database()->find(id)->revision, scene_record.revision);
 }
 
 TEST(SceneProjectAuthoringSession, OutdoorAtmosphereUndoAndReopen) {

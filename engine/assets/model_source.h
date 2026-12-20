@@ -103,10 +103,17 @@ struct ModelMeshSource {
     std::vector<ModelMaterialVariant> variants{};
 };
 
+struct ModelMetallicRoughnessExpression {
+    TextureBinding                    primary;
+    std::shared_ptr<ImageAsset const> metallic;
+    MetallicRoughnessChannels         channels;
+};
+
 struct ModelMaterialSource {
-    std::string                            name, key;
-    std::shared_ptr<SurfaceMaterial const> surface;
-    std::optional<std::uint32_t>           source_index{};
+    std::string                                     name, key;
+    std::shared_ptr<SurfaceMaterial const>          surface;
+    std::optional<std::uint32_t>                    source_index{};
+    std::optional<ModelMetallicRoughnessExpression> metallic_roughness{};
 };
 
 struct ModelImageSource {

@@ -21,6 +21,12 @@ struct TextureProduct {
     std::vector<std::uint8_t>     bytes;
 };
 
+// Linear inputs with a common extent. The derived GB view uses the existing
+// UNORM8 decoder, so higher-precision source bytes remain available separately.
+std::shared_ptr<ImageAsset const> metallic_roughness_image(std::shared_ptr<ImageAsset const> const& primary,
+                                                           std::shared_ptr<ImageAsset const> const& metallic,
+                                                           MetallicRoughnessChannels                channels);
+
 TextureProduct cached_texture_product(std::span<std::uint8_t const> encoded, TextureProductSettings settings,
                                       DerivedDataOptions const& cache = derived_data_options());
 void validate_texture_product_input(platform::RgbaImage const& image, TextureProductSettings settings);

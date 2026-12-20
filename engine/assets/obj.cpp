@@ -1,4 +1,5 @@
 #include "engine/assets/obj.h"
+#include "engine/assets/texture_product.h"
 #include "engine/platform/import_scratch.h"
 #include "engine/platform/image.h"
 #include "engine/platform/dds_image.h"
@@ -405,12 +406,13 @@ struct Map {
     float          bump_scale = 1;
 };
 struct Material {
-    std::string                          name;
-    SurfaceMaterial                      surface;
-    std::unordered_map<std::string, Map> maps;
-    std::vector<UvTransform>             transforms;
-    bool                                 explicit_roughness = false, explicit_metallic = false;
-    double                               shininess = 1000;
+    std::string                                     name;
+    SurfaceMaterial                                 surface;
+    std::unordered_map<std::string, Map>            maps;
+    std::vector<UvTransform>                        transforms;
+    bool                                            explicit_roughness = false, explicit_metallic = false;
+    double                                          shininess = 1000;
+    std::optional<ModelMetallicRoughnessExpression> metallic_roughness;
 };
 
 Map texture_map(std::string_view text, Path const& directory, bool reflection = false) {
@@ -926,6 +928,67 @@ private:
         }
     }
 
+    static std::optional<RoughnessChannel> direct_channel(Map const* map) {
+        using enum RoughnessChannel;
+        if (!map)
+            return One;
+        if (map->base != 0 || map->gain != 1)
+            return std::nullopt;
+        switch (map->channel) {
+            case 'r':
+                return Red;
+            case 'g':
+                return Green;
+            case 'b':
+                return Blue;
+            case 'm':
+                return Alpha;
+            default:
+                return std::nullopt;
+        }
+    }
+
+    TextureBinding metallic_roughness_map(Material& material, Map const* roughness, Map const* metalness, bool shininess) {
+        if (roughness && metalness)
+            matching_maps(*roughness, *metalness);
+        auto const& primary = roughness ? *roughness : *metalness;
+        auto const* r = roughness ? &image(roughness->path) : nullptr;
+        auto const* m = metalness ? &image(metalness->path) : nullptr;
+        auto const  roughness_channel = direct_channel(roughness);
+        auto const  metallic_channel = direct_channel(metalness);
+        auto const  same_extent = !r || !m || (r->pixels->width == m->pixels->width && r->pixels->height == m->pixels->height);
+        if (roughness_channel && metallic_channel && !shininess && same_extent) {
+            auto result = binding(material, primary, (r ? r : m)->source);
+            result.color_space = TextureColorSpace::Linear;
+            auto const                      secondary = r && m && r->source != m->source ? m->source : nullptr;
+            MetallicRoughnessChannels const channels{.roughness = *roughness_channel, .metallic = *metallic_channel};
+            material.metallic_roughness = ModelMetallicRoughnessExpression{result, secondary, channels};
+            result.image = metallic_roughness_image(result.image, secondary, channels);
+            return result;
+        }
+        if (!same_extent)
+            diagnostic("MTL metallic and roughness maps for '" + material.name +
+                       "' use different dimensions and were resampled to pack them.");
+        auto const*         rp = r ? &*r->pixels : nullptr;
+        auto const*         mp = m ? &*m->pixels : nullptr;
+        platform::RgbaImage packed{
+            std::max(rp ? rp->width : 0U, mp ? mp->width : 0U), std::max(rp ? rp->height : 0U, mp ? mp->height : 0U), {}};
+        packed.pixels.resize(std::size_t(packed.width) * packed.height * 4, 255);
+        for (unsigned y = 0; y < packed.height; ++y) {
+            for (unsigned x = 0; x < packed.width; ++x) {
+                auto const offset = (std::size_t(y) * packed.width + x) * 4;
+                auto       value = roughness ? sample_scalar(*rp, *roughness, x, y, packed.width, packed.height) : 1;
+                if (shininess)
+                    value = std::sqrt(2 / (material.shininess * value + 2));
+                packed.pixels[offset + 1U] = byte(value);
+                packed.pixels[offset + 2U] = metalness ? byte(sample_scalar(*mp, *metalness, x, y, packed.width, packed.height)) : 255;
+            }
+        }
+        auto result = binding(material, primary, derived(material, "Metallic roughness", packed));
+        result.color_space = TextureColorSpace::Linear;
+        return result;
+    }
+
     TextureBinding color_binding(Material& material, Map const& definition) {
         if (definition.base != 0 || definition.gain != 1 || definition.channel != 'l') {
             throw std::invalid_argument(
@@ -983,29 +1046,8 @@ private:
             roughness = shininess;
         }
         if (roughness || metalness) {
-            if (roughness && metalness) {
-                matching_maps(*roughness, *metalness);
-            }
-            auto const*         r = roughness ? &*image(roughness->path).pixels : nullptr;
-            auto const*         m = metalness ? &*image(metalness->path).pixels : nullptr;
-            platform::RgbaImage packed_image{
-                std::max(r ? r->width : 0U, m ? m->width : 0U), std::max(r ? r->height : 0U, m ? m->height : 0U), {}};
-            packed_image.pixels.resize(std::size_t(packed_image.width) * packed_image.height * 4, 255);
-            for (unsigned y = 0; y < packed_image.height; ++y) {
-                for (unsigned x = 0; x < packed_image.width; ++x) {
-                    auto const offset = (std::size_t(y) * packed_image.width + x) * 4;
-                    auto       rv = roughness ? sample_scalar(*r, *roughness, x, y, packed_image.width, packed_image.height) : 1;
-                    if (roughness && roughness == shininess) {
-                        rv = std::sqrt(2 / (material.shininess * rv + 2));
-                    }
-                    packed_image.pixels[offset + 1] = byte(rv);
-                    packed_image.pixels[offset + 2] =
-                        metalness ? byte(sample_scalar(*m, *metalness, x, y, packed_image.width, packed_image.height)) : 255;
-                }
-            }
             surface.metallic_roughness_texture =
-                binding(material, roughness ? *roughness : *metalness, derived(material, "Metallic roughness", packed_image));
-            surface.metallic_roughness_texture.color_space = TextureColorSpace::Linear;
+                metallic_roughness_map(material, roughness, metalness, roughness && roughness == shininess);
             if (roughness && (!material.explicit_roughness || roughness == shininess)) {
                 surface.roughness = 1;
             }
@@ -1205,8 +1247,10 @@ private:
                 source.primitives.push_back(primitive);
                 staging_.stage(*mesh);
                 result_.meshes.push_back(std::move(mesh));
-                result_.material_sources.push_back(
-                    {.name = material.name, .key = name.empty() ? "default" : "name:" + name, .surface = surface->second});
+                result_.material_sources.push_back({.name = material.name,
+                                                    .key = name.empty() ? "default" : "name:" + name,
+                                                    .surface = surface->second,
+                                                    .metallic_roughness = material.metallic_roughness});
                 result_.instances.push_back({.name = part.batches.size() == 1 ? part.name : part.name + " / " + material.name,
                                              .mesh = primitive,
                                              .transform = identity});

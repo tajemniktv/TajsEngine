@@ -14,6 +14,7 @@ import tempfile
 
 
 TEXTURE_FIELD = "asset_inspector.material.base_color_texture"
+METALLIC_ROUGHNESS_FIELD = "asset_inspector.material.metallic_roughness_texture"
 
 
 def read(path):
@@ -54,6 +55,26 @@ def source_member(catalog, key):
 
 def texture_binding(material):
     return material["payload"]["parameters"].get("base_color_texture")
+
+
+def metallic_roughness_binding(material):
+    return material["payload"]["parameters"].get("metallic_roughness_texture")
+
+
+def open_texture_channels():
+    return [perform(METALLIC_ROUGHNESS_FIELD + ".sampling"), perform("asset.binding.channels")]
+
+
+def open_product_choices():
+    return [perform(METALLIC_ROUGHNESS_FIELD + ".sampling"), perform("asset.binding.product")]
+
+
+def assert_texture_channels(roughness, metallic, inverted):
+    inversion = "Use roughness directly" if inverted else "Invert roughness"
+    return [*open_texture_channels(),
+            f"assert\tasset.roughness.{roughness}\tenabled\tfalse",
+            f"assert\tasset.metallic.{metallic}\tenabled\tfalse",
+            f"assert\tasset.roughness.invert\tlabel\t{inversion}", "key\tEscape"]
 
 
 def write_tga(path, color):
@@ -325,6 +346,57 @@ steps += ["snapshot\tSaved texture identities reused after reopen and repeated d
 execute("reopen-direct-textures", steps)
 assert set(records()) == set(dropped), "Repeated source drops after reopen created duplicate texture assets"
 print("PASS direct texture drops: mixed-case TGA/DDS extensions, native image bytes and dimensions, automatic save, reopen, and stable reuse.", flush=True)
+
+open_repaired_material = [perform("command.126"), perform("content.asset_search", "set-value", missing["name"]),
+                          perform(f"content.asset.{missing['id']}")]
+metal_texture = textures[direct_dds]
+replacement = textures[direct_tga]
+execute("author-metallic-roughness-channels", [
+    *open_repaired_material,
+    f"assert\t{METALLIC_ROUGHNESS_FIELD}\tlabel\tChoose texture…",
+    perform(METALLIC_ROUGHNESS_FIELD), perform(f"asset.choice.{present['id']}"),
+    *assert_texture_channels(2, 3, False),
+    *open_texture_channels(), perform("asset.roughness.1"),
+    *open_texture_channels(), perform("asset.metallic.4"),
+    *open_texture_channels(), perform("asset.metallic.source"), perform(f"asset.choice.{metal_texture['id']}"),
+    *open_product_choices(), perform("asset.product.1"),
+    *open_texture_channels(), perform("asset.roughness.invert"),
+    *assert_texture_channels(1, 4, True),
+    *menu_command(109), *assert_texture_channels(1, 4, False),
+    *menu_command(110), *assert_texture_channels(1, 4, True),
+    *menu_command(101), wait_for("status.save", "label", "Saved"),
+    "snapshot\tSaved a split metallic and inverted roughness binding",
+])
+channel_authored = records()
+authored_binding = metallic_roughness_binding(channel_authored[missing["id"]])
+assert authored_binding["texture"] == present["id"], authored_binding
+assert authored_binding["metallic_roughness"] == {"roughness_channel": "r", "metallic_channel": "a",
+                                                 "invert_roughness": True, "metallic_texture": metal_texture["id"],
+                                                 "compression": "none"}, authored_binding
+
+execute("reassign-and-reset-metallic-roughness", [
+    *open_repaired_material,
+    f"assert\t{METALLIC_ROUGHNESS_FIELD}\tlabel\t{present['name']}",
+    *open_product_choices(), "assert\tasset.product.1\tenabled\tfalse", "key\tEscape",
+    *assert_texture_channels(1, 4, True),
+    perform(METALLIC_ROUGHNESS_FIELD), perform(f"asset.choice.{replacement['id']}"),
+    f"assert\t{METALLIC_ROUGHNESS_FIELD}\tlabel\t{replacement['name']}",
+    *open_product_choices(), "assert\tasset.product.0\tenabled\tfalse", "key\tEscape",
+    *assert_texture_channels(2, 3, False),
+    *menu_command(109), f"assert\t{METALLIC_ROUGHNESS_FIELD}\tlabel\t{present['name']}",
+    *assert_texture_channels(1, 4, True),
+    *menu_command(110), f"assert\t{METALLIC_ROUGHNESS_FIELD}\tlabel\t{replacement['name']}",
+    *assert_texture_channels(2, 3, False),
+    *menu_command(101), wait_for("status.save", "label", "Saved"),
+    "snapshot\tTexture reassignment reset the split channel and inversion choices",
+])
+reassigned = records()
+reset_binding = metallic_roughness_binding(reassigned[missing["id"]])
+assert reset_binding["texture"] == replacement["id"] and "metallic_roughness" not in reset_binding, reset_binding
+assert texture_binding(reassigned[missing["id"]]) == texture_binding(dropped[missing["id"]]), "Reassignment altered the base color repair"
+assert ({k: v for k, v in reassigned.items() if k != missing["id"]}
+        == {k: v for k, v in dropped.items() if k != missing["id"]}), "Channel authoring or reassignment changed unrelated assets"
+print("PASS metallic and roughness channels: split source, inversion, Undo/Redo, save, reopen, and reassignment reset.", flush=True)
 
 characters = project.parent / "Content" / "Characters"
 characters.mkdir()

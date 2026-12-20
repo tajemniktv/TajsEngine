@@ -51,6 +51,97 @@ std::wstring asset_name(assets::AssetDatabase const& database, AssetId id, std::
     return id ? L"Missing asset" : std::wstring(empty);
 }
 
+constexpr std::array scalar_channels{L"1", L"R", L"G", L"B", L"A"};
+
+std::wstring channel_source(assets::AssetDatabase const& database, AssetId id, assets::RoughnessChannel channel) {
+    if (channel == assets::RoughnessChannel::One) {
+        return L"1";
+    }
+    return asset_name(database, id, L"Missing texture") + L" · " + scalar_channels.at(static_cast<unsigned>(channel));
+}
+
+std::vector<MenuItem> channel_choices(assets::AssetTextureBinding const& binding, std::function<void(assets::AssetTextureBinding)> apply,
+                                      std::function<void(std::function<void(AssetId)>)> choose_source) {
+    auto       recipe = binding.metallic_roughness.value_or(assets::MetallicRoughnessExpression{});
+    auto const update = [binding, apply](assets::MetallicRoughnessExpression expression) {
+        auto value = binding;
+        value.metallic_roughness = expression;
+        apply(value);
+    };
+    std::vector<MenuItem> channels;
+    for (bool rough : {true, false}) {
+        for (unsigned i = 0; i < scalar_channels.size(); ++i) {
+            auto       next = recipe;
+            auto const channel = static_cast<assets::RoughnessChannel>(i);
+            if (rough) {
+                next.channels.roughness = channel;
+                if (!i)
+                    next.channels.invert_roughness = false;
+            } else {
+                next.channels.metallic = channel;
+                if (!i)
+                    next.metallic_texture = {};
+            }
+            channels.push_back({.id = std::format("asset.{}.{}", rough ? "roughness" : "metallic", i),
+                                .label = std::wstring(rough ? L"Roughness · " : L"Metallic · ") + scalar_channels[i],
+                                .choose = [update, next] { update(next); },
+                                .enabled = next != recipe && assets::valid_metallic_roughness_channels(next.channels) &&
+                                           !(rough && !i && next.metallic_texture)});
+        }
+    }
+    channels.push_back({.id = "asset.roughness.invert",
+                        .label = recipe.channels.invert_roughness ? L"Use roughness directly" : L"Invert roughness",
+                        .choose =
+                            [update, recipe]() mutable {
+                                recipe.channels.invert_roughness = !recipe.channels.invert_roughness;
+                                update(recipe);
+                            },
+                        .enabled = recipe.channels.roughness != assets::RoughnessChannel::One});
+
+    channels.push_back({.id = "asset.metallic.source",
+                        .label = L"Metallic texture…",
+                        .choose =
+                            [choose_source, recipe, primary = binding.texture, update] {
+                                choose_source([recipe, primary, update](AssetId source) mutable {
+                                    recipe.metallic_texture = source == primary ? AssetId{} : source;
+                                    update(recipe);
+                                });
+                            },
+                        .enabled = recipe.channels.roughness != assets::RoughnessChannel::One &&
+                                   recipe.channels.metallic != assets::RoughnessChannel::One});
+    channels.push_back({.id = "asset.binding.packed",
+                        .label = L"Use original packed texture",
+                        .choose =
+                            [value = binding, apply]() mutable {
+                                value.metallic_roughness.reset();
+                                apply(value);
+                            },
+                        .enabled = binding.metallic_roughness.has_value()});
+    return channels;
+}
+
+std::vector<MenuItem> product_choices(assets::AssetTextureBinding const& binding, std::function<void(assets::AssetTextureBinding)> apply) {
+    auto const            recipe = binding.metallic_roughness.value_or(assets::MetallicRoughnessExpression{});
+    std::vector<MenuItem> formats_menu;
+    using Format = assets::TextureCompression;
+    constexpr std::array<std::optional<Format>, 4> formats{std::nullopt, Format::None, Format::BC5MetallicRoughness, Format::BC7};
+    constexpr std::array labels{L"Product · Automatic", L"Product · RGBA8", L"Product · BC5 G/B", L"Product · BC7"};
+    for (unsigned i = 0; i < formats.size(); ++i) {
+        auto next = recipe;
+        next.compression = formats[i];
+        formats_menu.push_back({.id = std::format("asset.product.{}", i),
+                                .label = labels[i],
+                                .choose =
+                                    [apply, binding, next] {
+                                        auto value = binding;
+                                        value.metallic_roughness = next;
+                                        apply(value);
+                                    },
+                                .enabled = next != recipe});
+    }
+    return formats_menu;
+}
+
 Color display_color(DirectX::XMFLOAT3 color) {
     auto const channel = [](float value) {
         value = std::clamp(value, 0.F, 1.F);
@@ -1582,6 +1673,8 @@ void Workspace::State::build_asset_inspector(Item& root, Box b, DocumentTab cons
                     auto const drop = [edit, binding](AssetId reference) {
                         auto value = binding;
                         value.texture = reference;
+                        // A new slot assignment replaces every input of an imported recipe.
+                        value.metallic_roughness.reset();
                         return edit(value);
                     };
                     auto const assign = [this, drop](AssetId reference) { send_asset(drop(reference)); };
@@ -1608,16 +1701,48 @@ void Workspace::State::build_asset_inspector(Item& root, Box b, DocumentTab cons
                                          .enabled = !inherited}});
                                });
                     style_button(select, Icon::Image, false, false, false, true);
+                    if (auto const& recipe = binding.metallic_roughness) {
+                        auto const& channels = recipe->channels;
+                        auto const  metal = recipe->metallic_texture ? recipe->metallic_texture : binding.texture;
+                        tooltips[widget_id] = std::format(L"Roughness · {}{}\nMetallic · {}\nLinear channels · shared UV and sampler",
+                                                          channels.invert_roughness ? L"1 − " : L"",
+                                                          channel_source(native_assets(), binding.texture, channels.roughness),
+                                                          channel_source(native_assets(), metal, channels.metallic));
+                    }
                     auto const options_id = widget_id + ".sampling";
                     auto&      options = button(
                         list, options_id, {.x = w - 62.0F, .y = y + 16.0F, .width = 62.0F, .height = 22.0F},
                         L"UV " + std::to_wstring(binding.texcoord) + (binding.transform == assets::TextureTransform{} ? L"" : L" *"),
-                        [this, options_id, binding, apply] {
+                        [this, options_id, binding, apply, property_id] {
                             auto const* anchor = tree.find(options_id);
                             if (!anchor) {
                                 return;
                             }
                             std::vector<MenuItem> settings;
+                            if (property_id == MaterialProperty::MetallicRoughnessTexture) {
+                                settings.push_back(
+                                    {.id = "asset.binding.channels",
+                                     .label = L"Texture channels…",
+                                     .choose = [this, options_id, binding, apply] {
+                                         auto const* target = tree.find(options_id);
+                                         if (!target)
+                                             return;
+                                         auto channels = channel_choices(binding, apply, [this, options_id](auto choose) {
+                                             open_asset_choices(
+                                                 "menu.asset.metallic_source", options_id,
+                                                 [](AssetRecord const& record) { return record.kind() == AssetKind::Texture2D; },
+                                                 std::move(choose));
+                                         });
+                                         open_menu("menu.asset.channels", target->bounds, std::move(channels));
+                                     }});
+                                settings.push_back({.id = "asset.binding.product",
+                                                    .label = L"Product compression…",
+                                                    .choose = [this, options_id, binding, apply] {
+                                                        if (auto const* target = tree.find(options_id))
+                                                            open_menu("menu.asset.product", target->bounds,
+                                                                      product_choices(binding, apply));
+                                                    }});
+                            }
                             for (unsigned channel = 0U; channel < 2U; ++channel) {
                                 auto value = binding;
                                 value.texcoord = channel;

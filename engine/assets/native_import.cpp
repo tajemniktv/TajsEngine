@@ -18,6 +18,7 @@
 
 #include <algorithm>
 #include <fstream>
+#include <limits>
 #include <map>
 #include <set>
 #include <stdexcept>
@@ -272,7 +273,7 @@ AssetId store(AssetDatabase& database, ImportRun& run, std::string key, std::str
 }
 
 AssetId import_image(AssetDatabase& database, ImportRun& run, std::string key, std::string name, Texture2DAsset texture, bool const refresh,
-                     TextureGroup group = TextureGroup::Unused) {
+                     TextureGroup group = TextureGroup::Unused, std::vector<AssetRecord>* image_edits = nullptr) {
     if (platform::is_dds_image(texture.image->bytes())) {
         auto const info = platform::dds_image_info(texture.image->bytes());
         if (info.block_compressed && info.channels == 2 && info.extent.width % 4U == 0 && info.extent.height % 4U == 0) {
@@ -281,7 +282,8 @@ AssetId import_image(AssetDatabase& database, ImportRun& run, std::string key, s
             texture.compression_override = true;
         }
     }
-    if (auto const* record = database.find(run.source, key)) {
+    auto const* record = database.find(run.source, key);
+    if (record) {
         if (!refresh || run.preserve_existing(record->import_provenance, key)) {
             return record->id;
         }
@@ -300,6 +302,16 @@ AssetId import_image(AssetDatabase& database, ImportRun& run, std::string key, s
         texture.extent = {.width = width, .height = height};
     }
     apply_texture_import_policy(texture, group);
+    if (record && image_edits) {
+        auto edit = *record;
+        if (edit.revision == std::numeric_limits<std::uint64_t>::max())
+            throw std::overflow_error("Asset revision exhausted.");
+        ++edit.revision;
+        edit.payload = std::make_shared<AssetPayload>(std::move(texture));
+        edit.deferred_payload.reset();
+        image_edits->push_back(std::move(edit));
+        return record->id;
+    }
     return store(database, run, std::move(key), std::move(name), L"Textures", std::move(texture), refresh);
 }
 
@@ -314,15 +326,32 @@ std::vector<AssetId> import_gltf_meshes(AssetDatabase& staged, GltfAsset const& 
             continue;
         for (std::size_t slot = 0; slot < material_texture_count; ++slot) {
             auto const property = static_cast<MaterialProperty>(static_cast<unsigned>(MaterialProperty::BaseColorTexture) + slot);
+            if (property == MaterialProperty::MetallicRoughnessTexture && identity.metallic_roughness) {
+                auto const& expression = *identity.metallic_roughness;
+                groups[expression.primary.image.get()] = TextureGroup::Preserve;
+                if (expression.metallic)
+                    groups[expression.metallic.get()] = TextureGroup::Preserve;
+                continue;
+            }
             if (auto const& binding = material_texture(*identity.surface, property); binding.image)
                 include_texture_usage(groups[binding.image.get()], *identity.surface, slot);
         }
     }
+    std::vector<AssetRecord> image_edits;
     for (auto const& image : gltf.images) {
-        auto const id =
-            import_image(staged, run, "texture:" + image.key, image.name,
-                         Texture2DAsset{.image = image.image, .color_space = image.color_space}, run.refresh, groups[image.image.get()]);
+        auto const id = import_image(staged, run, "texture:" + image.key, image.name,
+                                     Texture2DAsset{.image = image.image, .color_space = image.color_space}, run.refresh,
+                                     groups[image.image.get()], &image_edits);
         static_cast<void>(images.emplace(image.image.get(), id));
+    }
+    if (!image_edits.empty()) {
+        // A split material can refresh both dimensions in one model reimport.
+        // Check the authored recipe against the complete new image set.
+        staged = staged.with_changes(image_edits);
+        if (run.provenance) {
+            for (auto const& edit : image_edits)
+                staged.set_import_source(edit.id, run.source, *run.provenance);
+        }
     }
     auto const imported_material = [&](ModelMaterialSource const& identity) {
         if (identity.surface == nullptr) {
@@ -330,14 +359,23 @@ std::vector<AssetId> import_gltf_meshes(AssetDatabase& staged, GltfAsset const& 
         }
         MaterialAsset material{.surface = *identity.surface, .textures = {}};
         for (std::size_t slot = 0U; slot < material.textures.size(); ++slot) {
-            auto const property = static_cast<MaterialProperty>(static_cast<unsigned>(MaterialProperty::BaseColorTexture) + slot);
-            if (auto const& binding = material_texture(material.surface, property); binding.image) {
+            auto const  property = static_cast<MaterialProperty>(static_cast<unsigned>(MaterialProperty::BaseColorTexture) + slot);
+            auto const* expression = property == MaterialProperty::MetallicRoughnessTexture && identity.metallic_roughness
+                                         ? &*identity.metallic_roughness
+                                         : nullptr;
+            auto const& binding = expression ? expression->primary : material_texture(material.surface, property);
+            if (binding.image) {
                 material.textures[slot] = {.texture = images.at(binding.image.get()),
                                            .texcoord = binding.texcoord,
                                            .address_u = binding.address_u,
                                            .address_v = binding.address_v,
                                            .transform = binding.transform,
                                            .sampling = binding.sampling};
+                if (expression) {
+                    material.textures[slot].metallic_roughness = MetallicRoughnessExpression{
+                        .channels = expression->channels,
+                        .metallic_texture = expression->metallic ? images.at(expression->metallic.get()) : AssetId{}};
+                }
                 material_detail::set_texture_binding(material.surface, property, {});
             }
         }
@@ -379,7 +417,9 @@ std::vector<AssetId> import_gltf_meshes(AssetDatabase& staged, GltfAsset const& 
             for (std::size_t slot = 0; slot < material.textures.size(); ++slot) {
                 auto&       saved = material.textures[slot];
                 auto const  property = static_cast<MaterialProperty>(static_cast<unsigned>(MaterialProperty::BaseColorTexture) + slot);
-                auto const& incoming = material_texture(*identity.surface, property);
+                auto const& incoming = property == MaterialProperty::MetallicRoughnessTexture && identity.metallic_roughness
+                                           ? identity.metallic_roughness->primary
+                                           : material_texture(*identity.surface, property);
                 // Preserve cleared slots, replacements, sampler edits and factors.
                 if (incoming.image && saved.texture == images.at(incoming.image.get()) && saved.texcoord != incoming.texcoord) {
                     saved.texcoord = incoming.texcoord;
@@ -1037,7 +1077,17 @@ NativeImportResult apply_native_import(AssetDatabase& database, NativeImportSour
             continue;
         }
         if (!keys.contains(record.source_key)) {
-            result.diagnostics.push_back("Source object missing, retained " + record.name + " (" + record.source_key + ").");
+            bool const baked_metallic_roughness = gltf && (gltf->format == ModelFormat::Fbx || gltf->format == ModelFormat::Obj) &&
+                                                  record.source_key.starts_with("texture:derived:") &&
+                                                  record.source_key.ends_with(":Metallic roughness");
+            if (baked_metallic_roughness) {
+                result.diagnostics.push_back("Source object missing, retained baked metallic and roughness texture " + record.name + " (" +
+                                             record.source_key +
+                                             "). Existing bindings still use the saved image. Assign the source channels as a texture "
+                                             "expression to use refreshed inputs.");
+            } else {
+                result.diagnostics.push_back("Source object missing, retained " + record.name + " (" + record.source_key + ").");
+            }
         }
         if (!same_path(effective, record.source) ||
             (record.import_provenance && record.import_provenance->allow_missing_textures != allow_missing)) {

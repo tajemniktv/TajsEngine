@@ -1,13 +1,17 @@
 #include "engine/assets/texture_product.h"
 
 #include "engine/assets/block_compression.h"
+#include "engine/assets/native_asset_codec.h"
+#include "engine/platform/hdr_image.h"
 
 #include <algorithm>
 #include <array>
 #include <bit>
 #include <cmath>
 #include <cstring>
+#include <mutex>
 #include <stdexcept>
+#include <unordered_map>
 
 namespace tajs::assets {
 namespace {
@@ -81,7 +85,94 @@ std::array<std::uint8_t, 11U> cache_settings(RgbaImage const& image, TextureProd
     bytes[10U] = settings.generate_mips ? std::uint8_t{1U} : std::uint8_t{0U};
     return bytes;
 }
+
+struct MetallicRoughnessImage {
+    std::weak_ptr<ImageAsset const> primary;
+    std::weak_ptr<ImageAsset const> metallic;
+    MetallicRoughnessChannels       channels;
+    std::weak_ptr<ImageAsset const> derived;
+    bool                            has_metallic;
+};
+
+std::uint8_t scalar_channel(std::uint8_t const* pixel, RoughnessChannel channel) {
+    return channel == RoughnessChannel::One ? std::uint8_t{255U} : pixel[static_cast<std::size_t>(channel) - 1U];
+}
 } // namespace
+
+std::shared_ptr<ImageAsset const> metallic_roughness_image(std::shared_ptr<ImageAsset const> const& primary,
+                                                           std::shared_ptr<ImageAsset const> const& metallic,
+                                                           MetallicRoughnessChannels                channels) {
+    using enum RoughnessChannel;
+    if (!primary || !valid_metallic_roughness_channels(channels) || (metallic && (channels.roughness == One || channels.metallic == One))) {
+        throw std::invalid_argument("Invalid metallic and roughness texture inputs.");
+    }
+    // Distinct asset IDs can share source bytes. Reuse the primary decode
+    // without changing either authored dependency.
+    auto const                                                                separate_image = metallic && metallic != primary;
+    static std::mutex                                                         mutex;
+    static std::unordered_multimap<ImageAsset const*, MetallicRoughnessImage> images;
+    auto const                                                                find = [&]() -> std::shared_ptr<ImageAsset const> {
+        auto const [begin, end] = images.equal_range(primary.get());
+        for (auto it = begin; it != end; ++it) {
+            auto const& entry = it->second;
+            if (entry.channels == channels && entry.has_metallic == static_cast<bool>(metallic) && entry.primary.lock() == primary &&
+                entry.metallic.lock() == metallic) {
+                if (auto image = entry.derived.lock())
+                    return image;
+            }
+        }
+        return {};
+    };
+    {
+        std::scoped_lock lock(mutex);
+        if (auto image = find())
+            return image;
+    }
+
+    auto const source = primary->bytes();
+    auto const second = separate_image ? metallic->bytes() : std::span<std::uint8_t const>{};
+    if (platform::is_hdr_image(source) || (separate_image && platform::is_hdr_image(second)))
+        throw std::invalid_argument("Metallic and roughness packing requires linear UNORM inputs.");
+    auto const [width, height] = platform::texture_image_dimensions(source);
+    if (!width || !height || width > maximum_texture_extent || height > maximum_texture_extent)
+        throw std::invalid_argument("Invalid dimensions for metallic and roughness packing.");
+    if (separate_image) {
+        auto const [second_width, second_height] = platform::texture_image_dimensions(second);
+        if (width != second_width || height != second_height)
+            throw std::invalid_argument("Metallic and roughness inputs must have equal dimensions to pack.");
+    }
+    std::array const settings{static_cast<std::uint8_t>(channels.roughness), static_cast<std::uint8_t>(channels.metallic),
+                              static_cast<std::uint8_t>(channels.invert_roughness)};
+    auto const       secondary_hash = separate_image ? hash_asset_bytes(second) : std::string{};
+    std::array<std::string_view, 1> const dependencies{secondary_hash};
+    auto const                            encoded = derived_bytes(
+        {.product = "linear-metallic-roughness-image", .input = source, .settings = settings, .dependency_versions = dependencies},
+        derived_data_options(), [&] {
+            auto       packed = decoded_texture(source);
+            auto const metal = separate_image ? decoded_texture(second) : RgbaImage{};
+            for (std::size_t i = 0U; i < packed.pixels.size(); i += rgba_components) {
+                auto* const pixel = packed.pixels.data() + i;
+                auto const  roughness = scalar_channel(pixel, channels.roughness);
+                auto const  metalness = scalar_channel(separate_image ? metal.pixels.data() + i : pixel, channels.metallic);
+                pixel[0U] = 255U;
+                pixel[1U] = channels.invert_roughness ? static_cast<std::uint8_t>(255U - roughness) : roughness;
+                pixel[2U] = metalness;
+                pixel[3U] = 255U;
+            }
+            return platform::encode_texture_png(packed);
+        });
+    auto             image = std::make_shared<ImageAsset const>(ImageAsset::imported(encoded));
+    std::scoped_lock lock(mutex);
+    if (auto existing = find())
+        return existing;
+    // Drop unused items periodically. Live render worlds keep their products
+    // available across publication, undo and view changes.
+    static unsigned insertions = 0;
+    if (++insertions % 64U == 0U)
+        std::erase_if(images, [](auto const& entry) { return entry.second.derived.expired(); });
+    images.emplace(primary.get(), MetallicRoughnessImage{primary, metallic, channels, image, static_cast<bool>(metallic)});
+    return image;
+}
 
 void validate_texture_product_input(RgbaImage const& image, TextureProductSettings settings) {
     if (image.width == 0U || image.height == 0U || image.width > maximum_texture_extent || image.height > maximum_texture_extent) {

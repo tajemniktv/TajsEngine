@@ -1,5 +1,6 @@
 #include "tests/support/environment.h"
 #include "engine/assets/obj.h"
+#include "engine/assets/native_import.h"
 #include "engine/platform/image.h"
 
 #include <algorithm>
@@ -71,7 +72,7 @@ void fixture(Path const& source_directory) {
         require(observed.insert(path).second, "The same OBJ source dependency must not be observed twice.");
     });
     require(source.format == assets::ModelFormat::Obj && source.mesh_sources.size() == 2 && source.meshes.size() == 3 &&
-                source.instances.size() == 3 && source.nodes.size() == 2 && source.images.size() == 7 && observed.size() == 6,
+                source.instances.size() == 3 && source.nodes.size() == 2 && source.images.size() == 6 && observed.size() == 6,
             "The workshop must produce two native meshes, three primitives, shared materials, and complete source/derived textures.");
     require(source.mesh_sources[0].key == "name:Panel" && source.mesh_sources[1].key == "name:Corner" &&
                 source.mesh_sources[1].primitives == std::vector<std::size_t>{1, 2},
@@ -114,7 +115,12 @@ void fixture(Path const& source_directory) {
             "Diffuse and opacity packing must preserve color and all four alpha values.");
     require(painted.base_color_texture.image->encoded[0] == 137, "Derived import textures must use lossless native PNG payloads.");
     auto const& brushed = *source.material_sources[1].surface;
-    auto const  packed = platform::decode_texture_image(brushed.metallic_roughness_texture.image->encoded);
+    auto const& recipe = source.material_sources[1].metallic_roughness;
+    require(recipe && recipe->channels.roughness == assets::RoughnessChannel::Green &&
+                recipe->channels.metallic == assets::RoughnessChannel::Blue && !recipe->metallic &&
+                std::ranges::contains(source.images, recipe->primary.image, &assets::ModelImageSource::image),
+            "The source catalog must retain the shared image and both authored channels of the roughness recipe.");
+    auto const packed = platform::decode_texture_image(brushed.metallic_roughness_texture.image->encoded);
     require(near(brushed.roughness, 0.65F) && near(brushed.metallic, 0.9F) && packed.pixels[1] == 32 && packed.pixels[2] == 220 &&
                 brushed.metallic_roughness_texture.color_space == assets::TextureColorSpace::Linear,
             "MTL roughness and metalness maps must occupy native green/blue channels and retain explicit factors.");
@@ -275,31 +281,83 @@ TEST(AssetsObjImport, IndependentPackedChannels) {
     auto const                 directory = std::filesystem::absolute(temp.path()).lexically_normal();
     constexpr std::string_view geometry =
         "mtllib test.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nvt 0 0\nvt 1 0\nvt 0 1\nusemtl Test\nf 1/1 2/2 3/3\n";
-    auto store = [&](char const* file, unsigned a, unsigned b) {
-        auto const png =
-            platform::encode_texture_png({2, 1, {static_cast<std::uint8_t>(a), 9, 7, 255, static_cast<std::uint8_t>(b), 7, 9, 255}});
+    auto store = [&](char const* file, unsigned a, unsigned b, unsigned height = 1) {
+        std::array const    row{static_cast<std::uint8_t>(a), std::uint8_t{9}, std::uint8_t{7}, std::uint8_t{255},
+                                static_cast<std::uint8_t>(b), std::uint8_t{7}, std::uint8_t{9}, std::uint8_t{255}};
+        platform::RgbaImage input{2, height, {}};
+        for (unsigned y = 0; y < height; ++y)
+            input.pixels.insert(input.pixels.end(), row.begin(), row.end());
+        auto const png = platform::encode_texture_png(input);
         write(directory / file, {reinterpret_cast<char const*>(png.data()), png.size()});
     };
     store("r.png", 51, 204);
     store("m.png", 102, 153);
-    auto check = [&](unsigned metal) {
+    assets::AssetDatabase catalog;
+    assets::AssetId       scene_id;
+    assets::AssetId       material_id;
+    assets::AssetId       roughness_id;
+    assets::AssetId       metallic_id;
+    auto                  check = [&](unsigned rough, unsigned metal, unsigned height = 1) {
         write(directory / "test.mtl", "newmtl Test\nPr 1\nPm 0.5\nmap_Pr -imfchan r r.png\nmap_Pm -imfchan r m.png\n");
-        auto const  scene = load(directory, "test.obj", geometry);
+        auto const source = directory / "test.obj";
+        write(source, geometry);
+        auto        imported = assets::read_native_import(source, assets::AssetKind::Scene);
+        auto const& scene = std::get<assets::ModelSource>(imported.payload);
         auto const& m = *scene.material_sources.at(0).surface;
         EXPECT_EQ(m.roughness, 1.F);
         EXPECT_EQ(m.metallic, .5F);
         auto const map = m.metallic_roughness_texture.image;
         ASSERT_TRUE(map);
         auto const packed = platform::decode_texture_image(map->bytes());
-        ASSERT_EQ(packed.pixels.size(), 8U);
-        EXPECT_EQ(packed.pixels[1], 51U);
+        ASSERT_EQ(packed.pixels.size(), 8U * height);
+        EXPECT_EQ(packed.pixels[1], rough);
         EXPECT_EQ(packed.pixels[2], metal);
         EXPECT_EQ(packed.pixels[5], 204U);
         EXPECT_EQ(packed.pixels[6], 153U);
+        ASSERT_TRUE(scene.material_sources.at(0).metallic_roughness);
+        auto const fingerprint = imported.fingerprint;
+        auto const result = assets::apply_native_import(catalog, std::move(imported), {.existing = scene_id});
+        ASSERT_TRUE(result.asset);
+        EXPECT_FALSE(result.replace_hierarchy);
+        if (scene_id)
+            EXPECT_EQ(result.asset, scene_id);
+        scene_id = result.asset;
+        auto const* native = catalog.find(source, "material:name:Test");
+        ASSERT_NE(native, nullptr);
+        auto const* roughness = catalog.find(source, "texture:path:r.png");
+        auto const* metallic = catalog.find(source, "texture:path:m.png");
+        ASSERT_NE(roughness, nullptr);
+        ASSERT_NE(metallic, nullptr);
+        ASSERT_TRUE(roughness->import_provenance);
+        ASSERT_TRUE(metallic->import_provenance);
+        EXPECT_EQ(roughness->import_provenance->fingerprint, fingerprint);
+        EXPECT_EQ(metallic->import_provenance->fingerprint, fingerprint);
+        if (material_id) {
+            EXPECT_EQ(native->id, material_id);
+            EXPECT_EQ(roughness->id, roughness_id);
+            EXPECT_EQ(metallic->id, metallic_id);
+        }
+        material_id = native->id;
+        roughness_id = roughness->id;
+        metallic_id = metallic->id;
+        auto const resolved = catalog.resolve_material(material_id);
+        ASSERT_TRUE(resolved.metallic_roughness_texture.image);
+        auto const output = platform::decode_texture_image(resolved.metallic_roughness_texture.image->bytes());
+        EXPECT_EQ(output.height, height);
+        EXPECT_EQ(output.pixels, packed.pixels);
     };
-    check(102);
+    check(51, 102);
     store("m.png", 17, 153);
-    check(17);
+    check(51, 17);
+    store("r.png", 89, 204, 2);
+    store("m.png", 122, 153, 2);
+    check(89, 122, 2);
+    auto const previous = catalog;
+    store("r.png", 44, 204, 3);
+    auto const source = directory / "test.obj";
+    EXPECT_THROW(assets::apply_native_import(catalog, assets::read_native_import(source, assets::AssetKind::Scene), {.existing = scene_id}),
+                 std::invalid_argument);
+    EXPECT_TRUE(catalog.change_candidates(previous).empty());
     for (auto option : {"-clamp on", "-o 0.5 0"}) {
         write(directory / "test.mtl", std::string{"newmtl Test\nmap_Pr r.png\nmap_Pm "} + option + " m.png\n");
         rejected(directory, geometry, "must share UV transforms");
