@@ -180,24 +180,31 @@ TrialRun sample_lights(Renderer& view, scene::Camera const& camera, Settings con
     std::vector<double> squared(width * height), cost;
     result.raw.resize(width * height * 4U);
     for (unsigned i = 0; i < batches; ++i) {
+        auto const before = view.last_recorded_frame_id();
         view.draw(camera, frame);
-        auto const completed = view.latest_completed_frame();
-        require(completed && completed->frame_id == view.last_recorded_frame_id() && completed->plan.available() &&
-                    !completed->plan.path_uses_surface() && completed->plan.effective.light_selection == trial &&
+        auto const phases = view.diagnostics_history(before);
+        test::require_path_batch(phases, i * batch, batch);
+        require(phases.back()->frame_id == view.last_recorded_frame_id(), "Missing final all-hit light phase.");
+        double batch_cost = 0;
+        for (auto const& completed : phases) {
+            require(
+                completed->plan.available() && !completed->plan.path_uses_surface() && completed->plan.effective.light_selection == trial &&
                     completed->plan.effective.direct_light_sampling == frame.direct_light_sampling &&
-                    completed->plan.executes(Stage::Reference) && completed->path_phase_count == 1U &&
-                    completed->path_sample_begin == i * batch && completed->path_samples_generated == batch &&
                     completed->plan.effective.reference_bounces == bounces &&
                     completed->plan.effective.mesh_light_sampling == (bounces >= 2U) && completed->ray_counters.instrumented == instrument,
                 "All-hit light trial requires equal fresh sample batches");
-        if (instrument) {
-            auto const& counters = completed->ray_counters;
-            require(counters.status == diagnostics::Status::Valid, "A complete counter replay is required");
-            result.candidates += counters.values[15];
-            result.shadows += counters.values[17];
-            result.paths += counters.values[8];
-        } else {
-            cost.push_back(test::frame_cost(*completed).total_ms);
+            if (instrument) {
+                auto const& counters = completed->ray_counters;
+                require(counters.status == diagnostics::Status::Valid, "A complete counter replay is required");
+                result.candidates += counters.values[15];
+                result.shadows += counters.values[17];
+                result.paths += counters.values[8];
+            } else {
+                batch_cost += test::frame_cost(*completed).total_ms;
+            }
+        }
+        if (!instrument) {
+            cost.push_back(batch_cost);
         }
         auto image = view.capture_linear(frame.output);
         require(image.pixels.size() == result.raw.size(), "Missing light comparison pixels");
@@ -297,6 +304,7 @@ TEST(RendererDirectLightHardware, AllHitProposalsUseReceiverSpaceAndFreshVisibil
     EXPECT_EQ(displayed->plan.direct_sampling_fallback, FrameFallback::ReferenceSampling);
     EXPECT_EQ(displayed->path_sample_begin, 0U);
     EXPECT_EQ(displayed->path_samples_generated, batch);
+    EXPECT_EQ(displayed->path_phase + 1U, displayed->path_phase_count);
     auto const prefix = view.capture_linear(Output::PathReference);
     EXPECT_EQ(sample_lights(view, world.camera, settings, Trial::None, 3, false, 1).raw, prefix.pixels);
 

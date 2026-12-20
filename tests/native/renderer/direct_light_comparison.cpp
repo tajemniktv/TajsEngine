@@ -1,5 +1,6 @@
 #include "engine/graphics/diagnostics/options.h"
 #include "tests/native/renderer/direct_light_fixture.h"
+#include "tests/support/frame_measurement.h"
 #include "tests/support/graphics.h"
 
 #include <algorithm>
@@ -92,34 +93,27 @@ TEST(RendererDirectLightHardware, MatchedGpuBudget) {
     auto const draw = [&](Mode mode, unsigned start, unsigned batch) {
         frame.direct_light_sampling = mode;
         frame.reference_samples_per_frame = static_cast<float>(batch);
+        auto const before = viewer.last_recorded_frame_id();
         viewer.draw(initial.camera, frame);
-        auto const result = viewer.latest_completed_frame();
-        require(result != nullptr, "Missing completed direct-light batch.");
-        EXPECT_EQ(result->frame_id, viewer.last_recorded_frame_id());
-        EXPECT_EQ(result->status, diagnostics::Status::Valid);
-        EXPECT_EQ(result->plan.effective.direct_light_sampling, mode);
-        EXPECT_TRUE(result->plan.executes(renderer::Stage::Reference));
-        // Wait drains the entire reference grid. Only interactive optimizations
-        // use the last submission as the cost and counter sample.
-        EXPECT_EQ(result->path_phase + 1U, result->path_phase_count);
-        if (frame.output == renderer::Output::Lighting)
-            EXPECT_EQ(result->path_phase_count, 1U);
-        EXPECT_EQ(result->path_samples_total, start + batch);
-        EXPECT_EQ(result->path_sample_begin, start);
-        EXPECT_EQ(result->path_samples_generated, batch);
-        EXPECT_EQ(result->ray_counters.instrumented, options.ray_counters);
+        auto phases = viewer.diagnostics_history(before);
+        test::require_path_batch(phases, start, batch);
+        EXPECT_EQ(phases.back()->frame_id, viewer.last_recorded_frame_id());
+        for (auto const& phase : phases) {
+            EXPECT_EQ(phase->plan.effective.direct_light_sampling, mode);
+            EXPECT_EQ(phase->ray_counters.instrumented, options.ray_counters);
+        }
         require(!HasFailure(), "Invalid direct-light batch.");
-        return result;
+        return phases;
     };
     // Bound the complete renderer interval, including proposal history reads,
     // resampling, final visibility, accumulation and preview. Exclude CPU waits
     // and the independent capture, publication and counter replay submissions.
-    auto const elapsed = [](renderer::CompletedRenderFrame const& result) {
-        auto const& gpu = result.gpu;
-        require(gpu.status == diagnostics::Status::Valid && gpu.frequency && gpu.ticks.size() == renderer::stages.size() + 1 &&
-                    !result.ray_counters.instrumented,
-                "Expected an uninstrumented full GPU timestamp span.");
-        return 1000. * static_cast<double>(gpu.ticks.back() - gpu.ticks.front()) / static_cast<double>(gpu.frequency);
+    auto const elapsed = [](auto const& phases) {
+        double result = 0;
+        for (auto const& phase : phases) {
+            result += test::frame_cost(*phase).total_ms;
+        }
+        return result;
     };
 
     std::array<platform::LinearImage, 2> truth;
@@ -147,7 +141,7 @@ TEST(RendererDirectLightHardware, MatchedGpuBudget) {
             test::publish(viewer, worlds[state], true);
             constexpr unsigned pilot = 8;
             draw(mode, 0, pilot);
-            cost[state] = elapsed(*draw(mode, pilot, pilot)) / pilot;
+            cost[state] = elapsed(draw(mode, pilot, pilot)) / pilot;
             if (!(cost[state] > 0)) {
                 GTEST_SKIP() << "GPU timer cannot resolve the pilot batch.";
             }
@@ -165,7 +159,7 @@ TEST(RendererDirectLightHardware, MatchedGpuBudget) {
                 auto const proposed = std::round(remaining / cost[state]);
                 auto const batch = mode == Exhaustive ? 1U : static_cast<unsigned>(std::clamp<double>(proposed, 1, max_batch));
                 measured.batches[i] = batch;
-                measured.ms += elapsed(*draw(mode, samples, batch));
+                measured.ms += elapsed(draw(mode, samples, batch));
                 samples += batch;
                 if (measured.ms > 0) {
                     cost[state] = measured.ms / samples;
@@ -191,11 +185,13 @@ TEST(RendererDirectLightHardware, MatchedGpuBudget) {
             auto&    measured = results[m][state];
             unsigned samples = 0;
             for (auto const batch : measured.batches) {
-                auto const counters = draw(mode, samples, batch)->ray_counters;
-                ASSERT_EQ(counters.status, diagnostics::Status::Valid);
-                measured.candidates += counters.values[15];
-                measured.proposals += counters.values[16];
-                measured.visibility += counters.values[17];
+                for (auto const& phase : draw(mode, samples, batch)) {
+                    auto const& counters = phase->ray_counters;
+                    ASSERT_EQ(counters.status, diagnostics::Status::Valid);
+                    measured.candidates += counters.values[15];
+                    measured.proposals += counters.values[16];
+                    measured.visibility += counters.values[17];
+                }
                 samples += batch;
             }
             // Every primary hits the receiver. A reused row replaces one
@@ -221,14 +217,19 @@ TEST(RendererDirectLightHardware, MatchedGpuBudget) {
     initial.camera.medium_absorption = {.01F, .02F, .03F};
     test::publish(viewer, initial, true);
     frame.reproject_light_proposals = true;
-    auto const optical = draw(ReservoirReuse, 0, 2);
-    ASSERT_TRUE(optical->plan.complex_path_transport);
-    EXPECT_FALSE(optical->plan.effective.reproject_light_proposals);
-    EXPECT_EQ(optical->plan.direct_sampling_fallback, renderer::FrameFallback::None);
-    ASSERT_EQ(optical->ray_counters.status, diagnostics::Status::Valid);
-    EXPECT_EQ(optical->ray_counters.values[15], side * side * 2U * 8U);
-    EXPECT_EQ(optical->ray_counters.values[16], side * side);
-    EXPECT_EQ(optical->ray_counters.values[17], side * side * 2U);
+    std::uint64_t candidates = 0, proposals = 0, visibility = 0;
+    for (auto const& optical : draw(ReservoirReuse, 0, 2)) {
+        ASSERT_TRUE(optical->plan.complex_path_transport);
+        EXPECT_FALSE(optical->plan.effective.reproject_light_proposals);
+        EXPECT_EQ(optical->plan.direct_sampling_fallback, renderer::FrameFallback::None);
+        ASSERT_EQ(optical->ray_counters.status, diagnostics::Status::Valid);
+        candidates += optical->ray_counters.values[15];
+        proposals += optical->ray_counters.values[16];
+        visibility += optical->ray_counters.values[17];
+    }
+    EXPECT_EQ(candidates, side * side * 2U * 8U);
+    EXPECT_EQ(proposals, side * side);
+    EXPECT_EQ(visibility, side * side * 2U);
 }
 constexpr unsigned poses = 5;
 
