@@ -999,6 +999,112 @@ TEST(RendererTexturedSceneGpu, StaleSparsePrefixRetiresExpandedMapping) {
     EXPECT_GT(view.material_mips().mapped_tiles, 0U);
 }
 
+TEST(RendererTexturedSceneGpu, ReplacedRoughnessRejectsPendingMipPublication) {
+    using namespace tajs;
+    using namespace renderer;
+    using namespace assets;
+    constexpr unsigned size = 257, center = size * size / 2;
+    constexpr unsigned extent = 512;
+    auto const         texture = [](std::uint8_t base) {
+        std::vector<std::uint8_t> bytes;
+        bytes.reserve(extent * extent * 4);
+        for (unsigned y = 0; y < extent; ++y) {
+            for (unsigned x = 0; x < extent; ++x) {
+                bytes.insert(bytes.end(), {255, static_cast<std::uint8_t>(base + 8 * (x % 8)), 0, 255});
+            }
+        }
+        auto image = std::make_shared<ImageAsset const>(ImageAsset{platform::encode_texture_png({extent, extent, std::move(bytes)})});
+        return Texture2DAsset{.image = std::move(image), .color_space = TextureColorSpace::Linear};
+    };
+
+    AssetDatabase assets;
+    auto const    original = texture(16), superseded = texture(80), edited = texture(160);
+    auto const    texture_id = assets.create("Roughness", original);
+    MaterialAsset paint{};
+    paint.surface.roughness = 1.F;
+    auto const material_id = assets.create("Paint", paint);
+    assets.set_material_texture(
+        material_id, "metallic_roughness_texture",
+        AssetTextureBinding{.texture = texture_id,
+                            .transform = {.offset = {1.F / extent, 1.F / extent}},
+                            .sampling = {TextureFilter::Nearest, TextureFilter::Nearest, TextureMipFilter::Nearest}});
+
+    graphics::Device device(test::validation());
+    auto             resources = std::make_shared<RenderResources>(device);
+    Renderer         view(device, test::shader_assets(), resources);
+    Renderer         old_reader(device, test::shader_assets(), resources);
+    view.resize(size, size);
+    old_reader.resize(size, size);
+    auto world = test::world();
+    world.lights.front().properties.shadows = false;
+    world.lights.front().properties.direction = {0, 0, -1};
+    auto& box = world.sections.emplace_back(test::section(1));
+    box.bounds = test::bounds(box);
+    world.bounds = box.bounds;
+    world.camera.position = {0, 0, -6};
+    world.camera.projection_kind = scene::CameraProjection::Orthographic;
+    world.camera.orthographic_width_m = world.camera.orthographic_height_m = size / 60.F;
+    auto close = world.camera;
+    close.orthographic_width_m = close.orthographic_height_m = size / 200.F;
+    FrameOptions frame{.technique = Technique::Off, .ambient_occlusion = false};
+    frame.capture_guides = true;
+    frame.material_mip_upload_kib = 512U;
+    box.material = assets.resolve_material(material_id);
+    view.set_interactive_world(world, frame);
+    EXPECT_EQ(old_reader.set_interactive_world(world, frame).texture_uploads, 0U);
+
+    auto read = [&](Renderer& renderer, scene::Camera const& camera, unsigned mip, unsigned green) {
+        renderer.draw(camera, frame);
+        ASSERT_TRUE(renderer.frame_plan().available());
+        ASSERT_TRUE(test::visibility_buffer.matches(renderer.frame_plan()));
+        auto const& stats = renderer.material_mips();
+        ASSERT_EQ(stats.streamed, 1U);
+        ASSERT_EQ(stats.resident_mip, mip);
+        ASSERT_EQ(stats.pending, 0U);
+        auto const image = renderer.capture_linear(Output::Normals);
+        EXPECT_NEAR(image.pixels.at(4 * center + 3), green / 255., .001);
+    };
+    auto replace = [&](Texture2DAsset const& texture) {
+        assets.replace(texture_id, texture);
+        box.material = assets.resolve_material(material_id);
+        auto const stats = view.set_interactive_world(world, frame);
+        EXPECT_EQ(stats.mesh_uploads, 0U);
+        EXPECT_FALSE(stats.ray_blas_uploaded);
+        return stats.texture_uploads;
+    };
+
+    read(view, world.camera, 3, 16 + 28);
+    auto const original_hits = view.capture_source_hits();
+    ASSERT_EQ(original_hits.at(center).entity, 1U);
+    EXPECT_EQ(replace(superseded), 1U);
+    read(view, world.camera, 3, 80 + 28);
+    view.prepare(close, frame);
+    ASSERT_EQ(view.material_mips().pending, 1U);
+    ASSERT_GT(view.material_mips().pending_bytes, 0U);
+
+    // Replace the source before another prepare can publish the old
+    // promotion. The old reader still owns its original stream.
+    EXPECT_EQ(replace(edited), 1U);
+    read(view, world.camera, 3, 160 + 28);
+    EXPECT_TRUE(view.capture_source_hits() == original_hits);
+    read(old_reader, world.camera, 3, 16 + 28);
+    EXPECT_TRUE(old_reader.capture_source_hits() == original_hits);
+
+    view.prepare(close, frame);
+    ASSERT_EQ(view.material_mips().pending, 1U);
+    device.wait_idle();
+    read(view, close, 1, 160 + 4);
+    EXPECT_EQ(view.capture_source_hits().at(center).entity, 1U);
+
+    // Rebind the original immutable bytes under the same ID, then replay
+    // the edit. The original view proves the old SRV remains usable.
+    EXPECT_EQ(replace(original), 0U);
+    read(view, world.camera, 3, 16 + 28);
+    static_cast<void>(replace(edited));
+    read(view, world.camera, 3, 160 + 28);
+    read(old_reader, world.camera, 3, 16 + 28);
+}
+
 TEST(RendererTexturedSceneGpu, SharedMaterialMipRanges) {
     using namespace tajs;
     using namespace renderer;

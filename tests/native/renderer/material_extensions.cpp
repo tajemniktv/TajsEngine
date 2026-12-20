@@ -1,10 +1,16 @@
+#include "engine/assets/texture_product.h"
+#include "engine/platform/image.h"
+#include "engine/project/native_project.h"
+#include "tests/support/environment.h"
 #include "tests/support/primary_cases.h"
 #include "tests/support/graphics.h"
 #include "tests/support/render_fixture.h"
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <format>
 #include <iostream>
 #include <numbers>
@@ -601,6 +607,199 @@ TEST(RendererMaterialExtensionsGpu, WetnessSignalReplay) {
     }
 }
 
+TEST(RendererMaterialExtensionsGpu, RoughnessMipEncodingAndDirectLobes) {
+    using namespace renderer;
+    using namespace assets;
+    using enum TextureCompression;
+
+    constexpr unsigned size = 16;
+    auto const         codes = [](unsigned x, unsigned y) {
+        return std::array{80U + 8U * (x % 4) + 32U * (y % 4), 16U + 16U * (x % 4) + 24U * (y % 4)};
+    };
+    core::RgbaImage source{size, size, {}};
+    for (unsigned y = 0; y < size; ++y) {
+        for (unsigned x = 0; x < size; ++x) {
+            auto const [roughness, metallic] = codes(x, y);
+            source.pixels.insert(source.pixels.end(),
+                                 {213, static_cast<std::uint8_t>(roughness), static_cast<std::uint8_t>(metallic), 177});
+        }
+    }
+    auto const raw = build_texture_product(source, {.color_space = TextureColorSpace::Linear}, {.enabled = false});
+    auto const blocks =
+        build_texture_product(source, {.color_space = TextureColorSpace::Linear, .compression = BC5MetallicRoughness}, {.enabled = false});
+    ASSERT_EQ(raw.mips.size(), 5U);
+    ASSERT_EQ(blocks.mips.size(), raw.mips.size());
+
+    struct Sample {
+        double value, interpolation_error;
+    };
+    auto const decode_plane = [&](unsigned level, unsigned x, unsigned y, unsigned plane) -> Sample {
+        auto const&   layout = blocks.mips.at(level);
+        auto const    start = layout.offset + (y / 4) * layout.row_bytes + (x / 4) * 16 + plane * 8;
+        double const  a = blocks.bytes.at(start) / 255., b = blocks.bytes.at(start + 1) / 255.;
+        std::uint64_t selectors = 0;
+        for (unsigned i = 0; i < 6; ++i) {
+            selectors |= std::uint64_t(blocks.bytes.at(start + 2 + i)) << (8 * i);
+        }
+        auto const selector = (selectors >> (3 * ((y % 4) * 4 + x % 4))) & 7U;
+        if (selector < 2) {
+            return {selector == 0 ? a : b, 0};
+        }
+        if (a <= b && selector >= 6) {
+            return {selector == 6 ? 0. : 1., 0};
+        }
+        // The stored palette is a rational interpolation of two endpoints.
+        // D3D sampling may round the weight to the nearest 1/64 step.
+        return {std::lerp(a, b, (double(selector) - 1.) / (a > b ? 7. : 5.)), std::abs(a - b) / 128.};
+    };
+
+    graphics::Device device(test::validation());
+    Renderer         view(device, test::shader_assets());
+    view.resize(size, size);
+    auto world = test::world();
+    world.camera.position = {0, 0, -6};
+    world.camera.projection_kind = scene::CameraProjection::Orthographic;
+    world.camera.orthographic_width_m = world.camera.orthographic_height_m = 4.F;
+    auto& receiver = world.sections.emplace_back(test::section(1));
+    receiver.mesh = sheet();
+    auto&         paint = receiver.material;
+    constexpr Rgb base{.125, .5, .875};
+    paint.base_color = {float(base[0]), float(base[1]), float(base[2])};
+    paint.roughness = paint.metallic = 1.F;
+    paint.index_of_refraction = 1.5F;
+    paint.specular_factor = 1.F;
+    auto& binding = paint.metallic_roughness_texture;
+    binding.image = std::make_shared<ImageAsset const>(ImageAsset{platform::encode_texture_png(source)});
+    binding.color_space = TextureColorSpace::Linear;
+    binding.sampling = {TextureFilter::Nearest, TextureFilter::Nearest, TextureMipFilter::Nearest};
+    auto& light = world.lights.front().properties;
+    light.direction = {0, 0, -1};
+    light.intensity = 1.F;
+    light.color = {1, 1, 1};
+    light.shadows = false;
+    FrameOptions frame{.technique = Technique::Off, .ambient_occlusion = false};
+    frame.environment_lighting = frame.visible_background = frame.surface_emission = false;
+    frame.diffuse_indirect = scene::DiffuseIndirect::Off;
+    frame.specular_indirect = scene::SpecularIndirect::Off;
+
+    auto const response = [&](Output output, unsigned channel, double roughness, double metallic) {
+        if (output == Output::Roughness) {
+            return roughness;
+        }
+        if (output == Output::Metallic) {
+            return metallic;
+        }
+        // V=L=N, unit illuminance. At the GGX peak the Smith factor is
+        // one and D=1/(pi r^4). Diffuse crosses the dielectric twice.
+        if (output == Output::DirectDiffuse) {
+            return base[channel] * (1. - metallic) * .96 * .96 / pi;
+        }
+        return std::lerp(.04, base[channel], metallic) / (4. * pi * std::pow(roughness, 4));
+    };
+
+    for (unsigned level = 0; level < raw.mips.size(); ++level) {
+        SCOPED_TRACE(level);
+        auto const footprint = 1U << level;
+        auto const mip_size = size / footprint;
+        struct Signals {
+            std::array<double, 2> source;
+            std::array<Sample, 2> encoded;
+            Rgb                   footprint_specular;
+        };
+        std::vector<Signals> mip;
+        double               worst_roughness_error = 0.;
+        for (unsigned y = 0; y < mip_size; ++y) {
+            for (unsigned x = 0; x < mip_size; ++x) {
+                std::array<unsigned, 2> sum{};
+                Signals                 signal{};
+                auto const              count = footprint * footprint;
+                for (unsigned sy = 0; sy < footprint; ++sy) {
+                    for (unsigned sx = 0; sx < footprint; ++sx) {
+                        auto const code = codes(x * footprint + sx, y * footprint + sy);
+                        sum[0] += code[0];
+                        sum[1] += code[1];
+                        for (unsigned channel = 0; channel < base.size(); ++channel) {
+                            signal.footprint_specular[channel] +=
+                                response(Output::DirectSpecular, channel, code[0] / 255., code[1] / 255.) / count;
+                        }
+                    }
+                }
+                auto const& layout = raw.mips.at(level);
+                auto const  raw_texel = layout.offset + y * layout.row_bytes + 4 * x;
+                for (unsigned plane = 0; plane < sum.size(); ++plane) {
+                    ASSERT_EQ(sum[plane] % count, 0U);
+                    ASSERT_EQ(raw.bytes.at(raw_texel + plane + 1), sum[plane] / count);
+                    signal.source[plane] = sum[plane] / (255. * count);
+                    signal.encoded[plane] = decode_plane(level, x, y, plane);
+                }
+                worst_roughness_error = std::max(worst_roughness_error, std::abs(signal.encoded[0].value - signal.source[0]));
+                mip.push_back(signal);
+            }
+        }
+        if (level == 0) {
+            // Both a channel swap and a false claim of lossless block
+            // encoding must produce a difference beyond the test bounds.
+            ASSERT_GT(std::abs(mip[0].source[0] - mip[0].source[1]), .2);
+            EXPECT_GT(worst_roughness_error, 1. / 255.);
+        }
+
+        // The box-filtered mip is selected by assigning one texel of that
+        // mip to each pixel. A fixed wrap sampler repeats small levels.
+        binding.transform.scale = {float(footprint), float(footprint)};
+        for (auto codec : {None, BC5MetallicRoughness}) {
+            SCOPED_TRACE(static_cast<int>(codec));
+            binding.compression = codec;
+            test::publish(view, world, false);
+            for (auto output : {Output::Roughness, Output::Metallic, Output::DirectDiffuse, Output::DirectSpecular}) {
+                SCOPED_TRACE(static_cast<int>(output));
+                select_frame_output(frame, output);
+                view.draw(world.camera, frame);
+                ASSERT_TRUE(view.frame_plan().available());
+                ASSERT_TRUE(test::visibility_buffer.matches(view.frame_plan()));
+                auto const image = view.capture_linear(output);
+                double     peak = 0, squared = 0, filtering_peak = 0;
+                for (unsigned i = 0; i < size * size; ++i) {
+                    auto const  x = (i % size) % mip_size, y = (size - 1 - i / size) % mip_size;
+                    auto const& signal = mip.at(y * mip_size + x);
+                    auto const  r = codec == None ? Sample{signal.source[0], 0} : signal.encoded[0];
+                    auto const  m = codec == None ? Sample{signal.source[1], 0} : signal.encoded[1];
+                    for (unsigned channel = 0; channel < base.size(); ++channel) {
+                        auto const lo = response(output, channel, r.value - r.interpolation_error, m.value - m.interpolation_error);
+                        auto const hi = response(output, channel, r.value + r.interpolation_error, m.value + m.interpolation_error);
+                        auto       lower = std::min(lo, hi), upper = std::max(lo, hi);
+                        if (output == Output::DirectSpecular) {
+                            lower = response(output, channel, r.value + r.interpolation_error, m.value - m.interpolation_error);
+                            upper = response(output, channel, r.value - r.interpolation_error, m.value + m.interpolation_error);
+                        }
+                        double const value = image.pixels.at(4 * i + channel);
+                        double const margin = upper * .003 + 1e-6;
+                        ASSERT_TRUE(std::isfinite(value) && value >= lower - margin && value <= upper + margin)
+                            << x << "," << y << " RGB " << channel << ": " << value << " outside " << lower << " to " << upper;
+                        double const source_response = response(output, channel, signal.source[0], signal.source[1]);
+                        double const error = value - source_response;
+                        peak = std::max(peak, std::abs(error));
+                        squared += error * error;
+                        if (output == Output::DirectSpecular) {
+                            filtering_peak = std::max(filtering_peak, std::abs(source_response - signal.footprint_specular[channel]));
+                        }
+                    }
+                }
+                std::cout << "Roughness mip=" << level << " codec=" << static_cast<int>(codec) << " output=" << static_cast<int>(output)
+                          << " peak=" << peak << " rms=" << std::sqrt(squared / (size * size * 3));
+                if (output == Output::DirectSpecular) {
+                    std::cout << " raw mip vs footprint peak=" << filtering_peak;
+                    if (level == 0) {
+                        EXPECT_NEAR(filtering_peak, 0., 1e-12);
+                    } else {
+                        EXPECT_GT(filtering_peak, 1e-3);
+                    }
+                }
+                std::cout << '\n';
+            }
+        }
+    }
+}
+
 TEST(RendererMaterialExtensionsGpu, Contracts) {
     auto validation = tajs::test::validation();
     progress("device creation");
@@ -616,4 +815,127 @@ TEST(RendererMaterialExtensionsGpu, Contracts) {
     device.wait_idle();
     std::cout
         << "Iridescence, native specular/glossiness, anisotropic GGX, authored tangents and shared masked overlay provider parity passed.\n";
+}
+
+TEST(RendererMaterialExtensionsGpu, PersistedRoughnessAcrossLightingAndPathProviders) {
+    using namespace renderer;
+    using namespace assets;
+    using enum RoughnessChannel;
+
+    test::TestDirectory temp;
+    auto const          path = temp.path() / "ProviderRoughness.tproject";
+    scene::create_native_project(path, "Provider roughness");
+    scene::NativeProject project(path);
+    AssetDatabase        assets;
+    auto const           gloss = assets.create("Gloss", Texture2DAsset{.image = texel({127, 17, 229, 9}), .generate_mips = false});
+    auto const           metallic = assets.create("Metallicity", Texture2DAsset{.image = texel({0, 211, 57, 91}), .generate_mips = false});
+    MaterialAsset        paint{};
+    paint.surface.base_color = {};
+    paint.surface.roughness = paint.surface.metallic = 1.F;
+    paint.surface.index_of_refraction = 1.5F;
+    paint.surface.specular_factor = 1.F;
+    auto const    black = assets.create("Black dielectric", paint);
+    constexpr Rgb color{.125, .5, .875};
+    paint.surface.base_color = {float(color[0]), float(color[1]), float(color[2])};
+    auto const                colored = assets.create("Colored dielectric", paint);
+    AssetTextureBinding const recipe{.texture = gloss,
+                                     .sampling = {TextureFilter::Nearest, TextureFilter::Nearest, TextureMipFilter::Nearest},
+                                     .metallic_roughness =
+                                         MetallicRoughnessExpression{.channels = {Red, Red, true}, .metallic_texture = metallic}};
+    for (auto material : {black, colored}) {
+        assets.set_material_texture(material, "metallic_roughness_texture", recipe);
+    }
+    std::array<NativeAssetWrite, 4> const writes{{{*assets.find(gloss), std::nullopt, {}},
+                                                  {*assets.find(metallic), std::nullopt, {}},
+                                                  {*assets.find(black), std::nullopt, {}},
+                                                  {*assets.find(colored), std::nullopt, {}}}};
+    project.write(writes);
+    auto const reopened = project.asset_store().load_catalog();
+
+    graphics::Device device(test::validation());
+    Renderer         view(device, test::shader_assets());
+    view.resize(width, height);
+    auto world = test::world();
+    world.environment.strength = 0.F;
+    world.camera.position = {0, 0, -6};
+    world.camera.projection_kind = scene::CameraProjection::Orthographic;
+    world.camera.orthographic_width_m = world.camera.orthographic_height_m = 2.F;
+    auto& receiver = world.sections.emplace_back(test::section(1));
+    receiver.mesh = sheet();
+    auto& light = world.lights.front().properties;
+    light.direction = {0, 0, -1};
+    light.color = {1, 1, 1};
+    light.shadows = false;
+    light.intensity = 1.F;
+    FrameOptions frame{.technique = Technique::Off, .ambient_occlusion = false};
+    frame.environment_lighting = frame.visible_background = frame.surface_emission = false;
+    frame.transmission = frame.participating_media = false;
+    frame.diffuse_indirect = scene::DiffuseIndirect::Off;
+    frame.specular_indirect = scene::SpecularIndirect::Off;
+    frame.reference_bounces = frame.reference_samples = 1U;
+
+    struct Route {
+        const char* name;
+        Output      output;
+        bool        transport, split;
+    };
+    constexpr std::array routes{Route{"Composable fused", Output::Lighting, false, false},
+                                Route{"Composable split", Output::Lighting, false, true},
+                                Route{"Raster-assisted Path Transport", Output::Lighting, true, false},
+                                Route{"Raw Path Reference", Output::PathReference, false, false}};
+    // Both assets resolve r=128/255 from gloss and m=0. At normal
+    // incidence, black isolates the dielectric specular peak. The colored
+    // receiver adds only Lambert times the two interface transmissions.
+    constexpr double r = 128. / 255.;
+    auto const       specular = .04 / (4. * pi * std::pow(r, 4));
+    for (auto const material : {black, colored}) {
+        SCOPED_TRACE(material == black ? "black" : "colored");
+        ASSERT_TRUE(reopened.find(material)->is_deferred());
+        receiver.material = reopened.resolve_material(material);
+        test::publish(view, world, true);
+        Rgb fused{};
+        for (auto const& route : routes) {
+            SCOPED_TRACE(route.name);
+            select_frame_output(frame, route.output);
+            frame.path_transport = route.transport;
+            frame.split_material_resolve = route.split;
+            view.reset_surface_history();
+            view.draw(world.camera, frame);
+            auto const& plan = view.frame_plan();
+            bool const  reference = route.output == Output::PathReference;
+            bool const  path_product = route.transport || reference;
+            ASSERT_TRUE(plan.available());
+            EXPECT_EQ(plan.primary.effective, reference ? FrameProvider::SoftwarePrimary : FrameProvider::HardwareRaster);
+            EXPECT_EQ(plan.primary.fallback, FrameFallback::None);
+            EXPECT_EQ(plan.output_producer.effective, path_product ? FrameProvider::PathIntegration : FrameProvider::SurfaceLighting);
+            EXPECT_EQ(plan.output_producer.fallback, FrameFallback::None);
+            EXPECT_EQ(plan.path_uses_surface(), route.transport);
+            EXPECT_EQ(plan.executes(Stage::Reference), path_product);
+            EXPECT_EQ(plan.executes(Stage::Lighting), !path_product);
+            EXPECT_FALSE(plan.executes(Stage::Denoise));
+            EXPECT_FALSE(plan.executes(Stage::Reconstruction));
+            if (path_product) {
+                EXPECT_EQ(view.path_samples(), 1U);
+            }
+            bool const split_executed = route.split && plan.availability.split_material_supported;
+            EXPECT_EQ(plan.executes(Stage::MaterialResolve), split_executed);
+            if (route.split && !split_executed) {
+                EXPECT_TRUE(std::ranges::contains(plan.fallback_reasons(), FrameFallback::SplitMaterialStorageUnavailable));
+                std::cout << "Split material storage unavailable for the persisted roughness fixture\n";
+            }
+
+            auto const value = center(view.capture_linear(route.output));
+            for (unsigned c = 0; c < color.size(); ++c) {
+                double const diffuse = material == black ? 0. : color[c] * .96 * .96 / pi;
+                double const expected = specular + diffuse;
+                EXPECT_NEAR(value[c], expected, expected * .002 + 1e-6);
+                if (split_executed) {
+                    EXPECT_NEAR(value[c], fused[c], expected * .001 + 1e-6);
+                }
+            }
+            if (!path_product && !route.split) {
+                fused = value;
+            }
+        }
+    }
 }

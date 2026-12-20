@@ -80,6 +80,7 @@ add_library(tajs_native_tests OBJECT
     native/renderer/l0_coordinates.cpp
     native/renderer/l0_radiometry.cpp
     native/renderer/l2_visibility.cpp
+    native/renderer/pixel_reference.cpp
     native/renderer/lighting_frame.cpp
     native/renderer/benchmark.cpp
     support/benchmark_metrics.cpp
@@ -192,6 +193,7 @@ if(TAJS_INTERACTIVE_EDITOR_TESTS)
 endif()
 set_source_files_properties(native/renderer/benchmark.cpp PROPERTIES COMPILE_DEFINITIONS
     "TAJS_BENCH_CONFIG=\"$<CONFIG>\";TAJS_BENCH_COMPILER=\"${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION}\"")
+tajs_configure_build_identity(tajs_native_tests)
 target_link_libraries(tajs_native_tests PRIVATE Tajs::Capture GTest::gtest tajs_exr_decoder)
 target_include_directories(tajs_native_tests SYSTEM PRIVATE "${PROJECT_SOURCE_DIR}/thirdparty")
 target_compile_definitions(tajs_native_tests PRIVATE TAJS_LAB_DIR="${TAJS_RENDER_TEST_PROJECT}"
