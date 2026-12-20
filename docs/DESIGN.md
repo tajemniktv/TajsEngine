@@ -20,15 +20,16 @@ what works for a particular revision and workload.
 | Find | Start here |
 | --- | --- |
 | Product priorities and dependencies | [Direction](#direction) · [System map](#system-map) |
-| What a name means | [Vocabulary](#vocabulary) · [Named systems](#named-systems) |
+| What a name means | [Vocabulary](#vocabulary) · [Named systems](#named-systems) · [Engine and hosts](#engine-and-hosts) |
 | What the engine builds on | [Core primitives](#core-primitives) · [Information model](#information-model) · [Shared contracts](#shared-contracts) |
 | How objects stay connected | [Typed references](#typed-references) · [Editing linked instances](#editing-linked-instances) · [World membership](#world-membership) · [Streaming](#streaming) |
-| What happens to an edit | [Projects and assets](#projects-and-assets) · [Saving and undo](#saving-and-undo) · [Engine Content](#engine-content) · [Scenes and Worlds](#scenes-and-worlds) |
+| What happens to an edit | [Projects and assets](#projects-and-assets) · [Asset ownership](#asset-ownership) · [Saving and undo](#saving-and-undo) · [Engine Content](#engine-content) · [Scenes and Worlds](#scenes-and-worlds) |
+| Who owns shared data | [Resources and caches](#resources-and-caches) · [Spatial queries](#spatial-queries-and-acceleration) · [Textures and materials](#texture-and-material-ownership) |
 | Why a change reached a reader | [State and versions](#state-and-versions) · [Dependencies and invalidation](#dependencies-and-invalidation) · [Publishing an edit](#publishing-an-edit) |
 | Who runs a project | [Runtime](#runtime) · [Sessions and Worlds](#sessions-and-worlds) · [Component and system lifecycle](#component-and-system-lifecycle) |
 | What runs while editing | [Authoring](#authoring-and-play) · [Editor World](#editor-world) · [Simulate](#simulate) · [Play in Editor](#play-in-editor) |
 | Where to run an experiment | [Everyday controls](#everyday-controls) · [Lab workspace](#lab-workspace) · [Fixtures and experiments](#fixtures-and-experiments) · [Runs and reproduction](#runs-and-reproduction) · [Snapshots and captures](#snapshots-and-captures) |
-| What powers the editor and in-game interfaces | [TajsUI](#tajsui) |
+| How the editor fits together | [TajsUI](#tajsui) · [Editor terminology](#editor-terminology) · [Windows and docking](#windows-and-docking) · [Specialized editors](#specialized-editors) · [Selection and focus](#selection-and-focus) |
 | Who owns time, poses, terrain, audio or behavior | [Simulation and other domains](#simulation-and-other-domains) |
 | Who decides what gets drawn | [Rendering](#rendering) · [TajsGeometry](#tajsgeometry) · [TajsMaterials](#tajsmaterials) · [Light transport](#light-transport) |
 | How lighting methods cooperate | [TajsLighting](#tajslighting) · [TajsShadows](#tajsshadows) · [TajsGI](#tajsgi) · [Reconstruction and presentation](#reconstruction-and-presentation) |
@@ -91,7 +92,7 @@ Systems can serve several branches, and their dependencies cross the tree.
   - [Projects, asset processing and storage](#projects-and-assets), [Engine Content](#engine-content)
   - [Graphics and resource management](#resources-and-caches)
   - [Streaming](#streaming) across Worlds, geometry and textures
-  - Spatial indexing and queries
+  - [Spatial indexing and queries](#spatial-queries-and-acceleration)
 - **World**
   - [Scenes, linked instances and TajsECS](#scenes-and-worlds)
   - [Data Layers, visibility and cells](#world-membership)
@@ -100,11 +101,11 @@ Systems can serve several branches, and their dependencies cross the tree.
 - **Rendering**
   - [TajsRenderer, primary visibility and frame planning](#rendering)
   - [TajsGeometry](#tajsgeometry) and [TajsMaterials](#tajsmaterials)
-  - [TajsRT and TajsBVH](#one-surface-several-readers)
+  - [TajsRT and TajsBVH](#spatial-queries-and-acceleration)
   - [TajsLighting](#tajslighting)
     - Direct lighting and [TajsShadows](#tajsshadows)
     - [TajsGI](#tajsgi) — indirect diffuse and indirect specular
-    - TajsAO and environment lighting
+    - [TajsAO and environment lighting](#light-transport)
     - [TajsPT and light transport](#light-transport)
   - [Reconstruction and presentation](#reconstruction-and-presentation)
 - **[Engine systems](#simulation-and-other-domains)**
@@ -119,25 +120,37 @@ Systems can serve several branches, and their dependencies cross the tree.
   - Input, behavior and scripting
 - **[TajsUI](#tajsui)** — shared widgets, layout, interaction and drawing
 - **[Editor](#authoring-and-play)**
-  - Workspace, documents, asset editors and viewport tools
+  - [Workspace and docking](#windows-and-docking), [specialized editors](#specialized-editors) and viewport tools
   - [Editor World](#editor-world), [Simulate](#simulate) and [Play in Editor](#play-in-editor)
 - **[Research and qualification](#research-and-comparison)**
   - [Lab workspace](#lab-workspace), captures and comparisons
   - [Fixtures and saved experiments](#fixtures-and-experiments)
   - [References, measurements and design checks](#qualification)
 
-**Ownership follows the decision.** Core supplies mechanisms. The domain
-defines valid inputs and substitutions. The owner of live state accepts or
-rejects results. Graphics owns device operations, submission and physical
-lifetime. Platform owns native windows, input and OS integration. Runtime is
-part of the engine. Application composes services and hosts commands. Editor
-owns interaction, workspace and presentation. Engine operations must work
-without editor or capture state.
+### Engine and hosts
 
-For example, a worker can finish a navigation build, but only the requesting
-World can say whether the result still applies. A graphics allocator knows
-whether bytes fit. TajsGeometry knows whether those bytes provide adequate
-surface coverage. A query specifies whether that coverage is acceptable.
+The **Engine** supplies operations that work without editor or capture state.
+A **host** chooses what to run and where results go. Several hosts can use
+the same engine services in one process.
+
+| Owner | Responsibility |
+| --- | --- |
+| Core | Reusable mechanisms and value types. Each domain defines which inputs and substitutions are valid. |
+| Platform | Native window lifetime, device input and OS integration. The host chooses which windows to open. |
+| Graphics | Device resources, queues, submission, synchronization and presentation to a surface. |
+| Runtime | The engine services that run Worlds. Projects supply gameplay. |
+| Application | Process entry, mode selection, service composition and translation of command-line requests into engine operations. |
+| Editor | Authoring interactions, windows, tools and workspace layout. The project authoring session validates and commits edits. |
+
+For example, the Editor chooses which viewport displays a Scene. TajsRenderer
+produces the image. TajsUI arranges it alongside controls. Graphics submits
+the work and presents the window. Platform delivers the next input event.
+
+The owner of live state accepts or rejects a worker's result. Only the
+requesting World can say whether a navigation build still applies.
+A graphics allocator knows whether bytes fit. TajsGeometry knows whether
+those bytes provide adequate surface coverage. A query specifies whether
+that coverage is acceptable.
 
 **Dependencies form a graph.** Distinguish containment, prerequisites, data
 flow, ownership and evidence. Record what a change invalidates. A GPU request
@@ -165,27 +178,30 @@ TajsShadows can use shadow maps, ray queries or a combination of the two.
 | [TajsRenderer](#rendering) | The renderer that plans and executes work for a view. |
 | [TajsGeometry](#tajsgeometry) | The primary geometry system, including virtualized detail and reader-specific representations. |
 | [TajsMaterials](#tajsmaterials) | Material definitions, signal interpretation and surface evaluation. |
-| [TajsRT and TajsBVH](#one-surface-several-readers) | Software ray queries and the acceleration structures and traversal that support them. |
+| [TajsRT](#spatial-queries-and-acceleration) | Software ray queries, including hit and visibility results over a declared population. |
+| [TajsBVH](#spatial-queries-and-acceleration) | Bounding volume hierarchies and the algorithms that build, update and traverse them. |
 | [TajsLighting](#tajslighting) | The common lighting framework. It defines what each contribution means and how methods combine to produce illumination. |
 | [TajsShadows](#tajsshadows) | Visibility and transmittance along lighting connections, including shadows from directional and local lights. |
 | [TajsGI](#tajsgi) | The branch of TajsLighting covering indirect diffuse and indirect specular illumination. |
 | [TajsAO](#light-transport) | Ambient occlusion for a declared unresolved ambient term. |
 | [TajsPT](#light-transport) | Path integration shared by interactive rendering and Path Reference. One integrator can estimate several lighting contributions. |
+| [TajsScaler](#reconstruction-and-presentation) | Provisional name for scaling research. Identify the actual reconstruction technique in results. |
 
 ### Authored and live state
 
 | Term | Meaning |
 | --- | --- |
 | **Project** | The authoring boundary for content roots, catalog, project settings and optional startup Scene. |
-| **Catalog** | The authoritative inventory of persistent assets, paths, references, revisions and dependencies in a project. |
-| **Asset** | A persistently identified item. A path locates it. A rename or move preserves its identity. |
+| **Catalog** | The authoritative inventory of saved assets, paths, references, revisions and dependencies in a project. The authoring session overlays unsaved changes for editor tools. |
+| **Asset** | A persistently identified item. A virtual path locates it in a content library. A rename or move preserves its identity. |
+| **Source file / imported asset / native asset** | A source file supplies input to an importer. Imported describes how an asset originated. Native describes its TajsEngine representation. An imported mesh can be a native asset. |
 | **Engine Content** | The engine's read-only asset library. Projects can reference its assets directly or duplicate them into editable project content. |
 | **Scene** | One reusable authored hierarchy. Startup, independently openable and linked are roles of the same asset. Level, Composition, prefab and Blueprint do not name separate native hierarchy types. |
 | **Project authoring session** | The authority for edits, transactions, saved baselines and Undo and Redo across the open project. |
-| **Document / draft / view** | A document owns its draft within the project authoring session and exposes the actions that affect it. Views share that draft and keep their own interaction and display choices. |
+| **Document** | The editable state of an asset or settings in the authoring session. Opening another editor on it shares the same document. |
+| **Saved state / working state** | The last successfully saved contents and the current editable contents. A new document can have working state before its first save. |
 | **Edit target / transaction** | The edit target is the document or project content the author is changing. A transaction groups all changes from one action, including changes to other documents. |
 | **Undo scope** | The context used to choose a transaction from the shared history. It can select an action affecting several documents. |
-| **Editor selection** | The items the author has selected for inspection or editing. Selecting a Camera entity leaves the Scene's active camera unchanged. |
 | **Entity / component** | An entity is an object in a hierarchy. Components give it data and capabilities. An object in the UI refers to an entity, with no second actor hierarchy. |
 | **Placement / linked instance** | A placement locates a use of an asset. A linked Scene instance is a placement with a source Scene and local overrides. Two uses of one source remain distinct. |
 | **Material instance** | An asset that inherits a material or another material instance and overrides selected properties. Its inheritance chain is independent of Scene placement. |
@@ -193,19 +209,35 @@ TajsShadows can use shadow maps, ray queries or a combination of the two.
 | **Runtime session** | One run of an activity such as Play or Simulate. It owns the lifetime of one or more Worlds. |
 | **World** | An independent set of live entities, systems, time and simulation state. Nested Scenes and loaded cells participate in their containing World. |
 | **Behavior component / World system** | A behavior component acts on behalf of an entity. A World system coordinates work across the World and can outlive individual entities. |
-| **Editor World** | The current draft evaluated for editing. Selected systems can advance in preview while ordinary animation playback, physics and gameplay remain stopped. |
+| **Editor World** | The Scene's working state evaluated for editing. Selected systems can advance in preview while ordinary animation playback, physics and gameplay remain stopped. |
 | **Simulate** | Run animation and physics in an isolated session with the editor camera and inspection tools. Gameplay stays off. |
-| **Play / PIE** | Play in Editor starts a fresh session in the editor window using the selected draft, including unsaved edits. Gameplay, animation and physics run in isolation from authoring. |
+| **Play / PIE** | Play in Editor starts a fresh session in the editor window from the chosen Scene's working state, including unsaved edits. Gameplay, animation and physics run in isolation from authoring. |
 | **Player / observer** | The player remains controllable in gameplay. An observer can inspect the same World through an independent camera. A Play session can have an observer without a player. |
-| **Viewport / camera** | A viewport is a view onto a World. Its navigation camera can be independent of an authored Camera component. |
 | **Cell** | A spatial unit for streaming parts of a World. An author need not split a Scene along cell boundaries. |
 | **Streaming source** | A requester that specifies the region and services it needs, such as a player needing collision or a camera needing visible surfaces. |
 | **Data Layer** | A named group whose activation controls participation in a World independently of where its members are placed. |
-| **TajsEngineLab / Lab workspace** | TajsEngineLab is an authored project. The Lab workspace brings comparison tools together in any project. |
+| **TajsEngineLab / Lab workspace** | TajsEngineLab is an authored project. The Lab workspace is a layout for comparison tools in any project. |
 | **Fixture** | An asset defining a repeatable test case, its inputs, conditions and expected observations. |
 | **Experiment** | An asset defining what to run, measure and compare on a Fixture or Scene. A benchmark is an Experiment configured to measure performance. |
 | **Run** | One execution of an Experiment or an unsaved setup, with its actual inputs, measurements and results. |
 | **Viewport snapshot / capture set** | A viewport snapshot saves one image. A capture set records several requested outputs and the conditions used to produce them. |
+
+### Editor terminology
+
+| Term | Meaning |
+| --- | --- |
+| **Workspace / layout** | The workspace is the author's working environment across all editor windows. Its layout describes where editors, panels and tabs sit. |
+| **Native window / editor window** | A native window is an OS window managed through Platform. An editor window hosts part of the workspace in a native window. |
+| **Widget / panel / tab** | A widget is a TajsUI element. A panel groups tools for a task. A tab brings a panel or editor to the front of a group. |
+| **Specialized editor** | The tools and layout for working on a particular kind of content, such as a Scene or material. Closing its tab can leave the document open. |
+| **Inspector** | A panel for inspecting and editing the properties of the current target in its editor. |
+| **Viewport / camera** | A viewport presents an interactive rendered view of a World. Its navigation camera can be independent of an authored Camera component. |
+| **Selection / focus** | Selection identifies the items being inspected or manipulated. Focus determines which control receives keyboard input. Neither by itself changes authored content. |
+
+Use the content name on the tab and the editor name for the tool. Opening
+**BrushedMetal** opens the **Material Editor**. A document view is an
+internal term for one presentation of the document, including its local UI
+state. The preview viewport is one part of that presentation.
 
 ### Data and execution
 
@@ -217,9 +249,11 @@ TajsShadows can use shadow maps, ray queries or a combination of the two.
 | **Owner** | The authority that can accept a change and publish the result. A worker or device performing computation does not thereby acquire that authority. |
 | **Handle / generation** | A handle locates a live object in a particular owner. A generation distinguishes successive lifetimes of an owner or slot. Persist durable IDs and resolve them in the destination. |
 | **Source / provenance** | Name the source boundary, such as a file, imported primitive or evaluated mesh. Provenance records the derivation and any lost correspondence. |
-| **Cook / product / DDC** | Cooking derives a usable representation. A product is a named result with dependencies. The derived data cache stores regenerable results. |
+| **Product / cook / derived data cache (DDC)** | A product is a named result with dependencies, from a cooked texture to a frame's depth buffer. Cooking builds a usable representation from source data. The DDC stores regenerable build products. |
+| **Resource / backing** | A resource is a usable allocation or object such as a GPU texture. Backing is the storage that supports it. Several readers or logical products can share backing. |
 | **Snapshot / publication** | A snapshot is a coherent, immutable observation of state. Publication makes a complete version available to its readers. A delta requires a known baseline. |
-| **FramePlan / render graph** | The plan identifies required products and effective providers. The render graph orders the work and manages execution dependencies. |
+| **Render view / frame** | A render view identifies one observation and its history across frames. A frame is one rendering of that view. A headless run can render without a viewport or window. |
+| **FramePlan / render graph** | The plan identifies required products and effective providers for a frame. The render graph orders the work and manages execution dependencies. |
 | **Consumer / reader / provider** | A consumer asks for a result. A reader uses a particular product. A provider implements the method that produces it. One system can play several roles. |
 | **Demand / admission / residency** | Demand states what readers want. Admission decides what can be funded. Residency describes the backing available for use. A request or pending upload proves neither availability nor use. |
 | **Streaming** | Bringing data into use and releasing it as demand changes. World, geometry and texture streaming have different units of work and criteria for readiness. |
@@ -242,7 +276,8 @@ TajsShadows can use shadow maps, ray queries or a combination of the two.
 | **Coverage / visibility / transmittance** | Coverage decides participation at a sample. Visibility asks whether a connection is blocked. Transmittance measures how much passes along it. |
 | **Signal / binding / resident view** | A signal is a typed property. A binding supplies its producer and mapping. A resident texture view exposes available levels of a particular cooked product. |
 | **Contribution / estimator / output** | A contribution is a physical term. An estimator computes it. An output exposes a result for viewing or measurement. |
-| **Technique / composition** | A technique performs a particular operation. A composition specifies how techniques cooperate, which data they share and how their results are used. |
+| **Method / technique / composition** | A method is a way to obtain a result. It can use one technique or a composition of cooperating techniques. A provider implements that method. |
+| **Render pipeline / pass** | A render pipeline describes the operations that produce a rendered result. A pass is a unit of work scheduled by the render graph. A graphics or compute pipeline state object configures device execution. |
 | **Baseline / reference / qualified** | A baseline is a named comparison. A reference supplies an expected answer within stated limits. Qualified describes a tested claim for a specified scope. |
 
 ## Core primitives
@@ -336,14 +371,14 @@ silently.
 ### State and versions
 
 Distinguish the version of the data from the operation that produced it.
-An edit can change a draft without saving it. An asynchronous save can
-advance the saved baseline while the draft moves on. Undo can restore
+An edit can change working state without saving it. An asynchronous save can
+advance the saved baseline while editing continues. Undo can restore
 earlier content while work from the abandoned edit is still running.
 
 | Scope | What a change tells us |
 | --- | --- |
 | Saved asset | Which revision the catalog publishes for that asset. Its dependencies can change separately. |
-| Authoring transaction | Which drafts changed together in one action. Each document exposes its part of the shared history and its changes since the saved baseline. |
+| Authoring transaction | Which documents changed together in one action. Each exposes its part of the shared history and its changes since the saved baseline. |
 | Evaluated World | Which inputs, overrides, poses and simulation state were observed together in this World lifetime. |
 | Derived product | Which inputs and interpretation the producing domain used. Its content can remain valid across several publications. |
 | Experiment run | Which inputs and results the run recorded. Later edits to the Experiment leave that evidence intact. |
@@ -431,7 +466,7 @@ recheck the affected scope.
 
 ### Time, authority and change
 
-A saved asset revision, draft edit, World revision, simulation tick, render
+A saved asset revision, unsaved edit, World revision, simulation tick, render
 sample, presentation and GPU completion fence answer different questions.
 One tick can feed many views. A view can skip publications or redraw without a
 tick. A submitted frame can outlive its view.
@@ -463,6 +498,13 @@ shared simulation twice. A slow GPU can skip intermediate presentations while
 the World continues to advance.
 
 ### Resources and caches
+
+| Decision | Owner |
+| --- | --- |
+| Is a product valid, and what can replace it? | The producing domain defines the alternatives. Each reader states what it can accept. |
+| Which requests fit together? | Shared resource management combines demand, budgets competing uses and accounts for shared backing. |
+| How does admitted data reach its readers? | Streaming schedules reads, preparation and transfer. The domain publishes ready mappings after checking the result. |
+| When can device memory be reused? | Graphics tracks submitted work and completion. Release requires both GPU completion and the end of outstanding reader claims. |
 
 Each persistent product has one owner. Specify its key, inputs and revisions,
 readers, validity domain, error allowance, invalidation triggers, byte budget,
@@ -498,6 +540,22 @@ Create, rename, move, delete and reference by stable identity. Folders and
 filtered views show the same hierarchy. Moving an asset preserves references.
 A missing startup Scene must leave the project openable for repair. Never
 silently choose another startup asset.
+
+### Asset ownership
+
+| Operation | Authority |
+| --- | --- |
+| Browse and resolve | The Content Browser presents the project's catalog and working changes. Search indexes and thumbnails can be rebuilt from that inventory. |
+| Import and reimport | The importer interprets source members and proposes changes with provenance. The authoring session validates and accepts the transaction. |
+| Edit | The asset type defines legal values and relationships. The document holds working state. The specialized editor supplies controls. |
+| Save | Project storage publishes the validated catalog changes and required payloads together. A storage location can change without changing an asset ID. |
+| Cook | The product owner specifies the representation and its inputs for the intended readers. Asset processing runs the build and can reuse matching cached results. |
+
+For example, one building file can produce a Scene, meshes and materials.
+The import record relates source members to their project IDs. Moving a
+material in the Content Browser changes its virtual path. Relocating the
+original file changes where reimport looks. Recooking a mesh can replace
+its cluster pages while leaving both paths and authored content intact.
 
 **Import is a conversion with evidence.** Preserve source provenance and the
 information needed to reproduce supported products. Handle glTF/GLB, FBX,
@@ -551,7 +609,7 @@ already published versions safe for their [remaining readers](#resources-and-cac
 **One history per open project.** The
 [project authoring session](ARCHITECTURE.md#how-edits-become-durable)
 (`ProjectAuthoringSession`) records and restores whole actions. Each document
-owns its draft and shows the transactions affecting it. Tabs, detached windows,
+holds its working state and shows the transactions affecting it. Tabs, detached windows,
 inspectors and commands all use the same session. Closing a view or saving,
 including the first save, preserves history. Reopening the project starts
 a fresh Undo history.
@@ -564,7 +622,7 @@ to review, undo or redo actions across the project.
 
 Show the proposed action and affected documents. The scope selects a whole
 transaction. It can skip independent work. If a later edit depends on the
-action, explain the conflict and leave the drafts intact. If the context
+action, explain the conflict and leave the documents intact. If the context
 has nothing to undo, keep Undo unavailable there. Never silently switch
 to another document.
 
@@ -574,7 +632,7 @@ to another document.
 | Create, delete, rename or move assets, import or reimport | Undo the complete action with its reference changes. If one action creates a material and assigns it to a mesh, undo both changes together. |
 | Select an object, navigate a viewport or open or close a tab | Changes only the editing context. |
 | Change editor preferences | Keep user preferences separate from project history. |
-| Save | Advance the saved baseline and preserve Undo and Redo. Undoing a saved edit changes the draft and can make it dirty again. |
+| Save | Advance the saved baseline and preserve Undo and Redo. Undoing a saved edit changes the working state and can make the document dirty again. |
 | Simulate or Play | Runtime changes stay in their own session and leave project history intact. |
 
 **Save** publishes the target and required new dependencies. Show what will
@@ -590,8 +648,8 @@ include it in the save so the reference resolves.
 
 Validate references and revisions together. On failure, leave the project
 recoverable and the unsaved work visibly dirty. External changes that conflict
-with drafts require a decision before replacement. Closing a tab releases
-the view. Resolve outstanding changes explicitly when closing the owning
+with local edits require a decision before replacement. Closing a tab releases
+that presentation. Resolve outstanding changes explicitly when closing the owning
 document or project.
 
 Longer term, support named project or asset checkpoints and automatic
@@ -871,11 +929,12 @@ content, commands, styling and interaction context.
 | Widgets, layout, text, styling, focus, hit testing, input routing, accessibility and drawing | TajsUI |
 | Native windows, device input and OS integration | Platform |
 | GPU submission and resource lifetime for UI drawing | Graphics |
-| Docking a document and submitting a property edit | Editor using TajsUI controls. The project authoring session records the transaction. |
+| Tabs, splits, drop previews and moving dockable content across windows | TajsUI supplies the interaction and layout mechanisms. The host chooses the contents and allowed destinations. |
+| Organizing editors and panels, choosing an edit target and submitting a property edit | Editor using TajsUI controls. The project authoring session records the transaction. |
 | Opening a pause menu, showing player state and dispatching a gameplay action | Project using TajsUI controls and World operations |
 
 For example, the Inspector and a game menu can use the same slider. The
-Inspector previews a change and commits one undoable edit. The menu routes
+Inspector previews a change and submits one undoable edit. The menu routes
 the chosen value to the live session. The slider understands value changes,
 commit and cancellation. It needs no knowledge of either destination.
 
@@ -894,16 +953,10 @@ overlays out of scene lighting, exposure measurement and path accumulation.
 
 - Make project discovery and opening straightforward. Show real progress for
   required startup work. Prepare everything else without blocking entry.
-- Dock, detach and return panels through the same gestures. Show a preview
-  of the destination before dropping. Moving a tab between windows preserves
-  its view, document and editor selection.
 - Create assets and Scenes in the Content Browser. Create objects from the
   viewport or Outliner through contextual actions. Support placement previews,
   direct gizmos, configurable shortcuts and numeric dragging. Keep units visible
   while editing the number. Let terrain tools reach the relevant surface directly.
-- Keep the Outliner, viewport and Inspector synchronized. Distinguish viewport
-  hiding from saved runtime visibility. Looking through a Camera, setting it
-  active and aligning it to a free view are separate operations.
 - Keep Editor and Project settings searchable with common controls. Show the
   owning scope, inherited value, override, effective result and reset behavior.
   Keep lens and scene choices with their owners. Experimental methods can be
@@ -916,9 +969,68 @@ overlays out of scene lighting, exposure measurement and path accumulation.
   of an action. Test deterministic results headlessly and use real native input
   when focus, capture or window behavior is the subject.
 
+### Windows and docking
+
+The main window and detached windows share one workspace and one project
+authoring session. By default, opening a new editor for a Scene or another
+asset creates a separate dockable window. **Project Settings** and
+**Editor Settings** open the same way. Reopening an existing editor brings
+it forward. The author can explicitly open another view of the same content.
+
+Let the author dock an editor or settings as a tab beside a panel, split a
+region or move it to another editor window. The Documents area is one possible
+destination. For example, dock Project Settings next to the Outliner while
+keeping Campus visible. Use the same drag gesture and destination preview
+for docking and detaching. Preserve the active tools, selection and unsaved
+work. Avoid duplicate tab bars for the same content.
+
+Each specialized editor maintains its own internal layout. Moving the Material
+Editor as a whole keeps its preview, graph and Inspector together. Rearranging
+those panels leaves the Scene Editor's layout intact. Keep shared tools such
+as the Content Browser and Output Log available across editors. Layout changes
+belong to the user and leave project history untouched.
+
+### Specialized editors
+
+| Editor | What the author works with |
+| --- | --- |
+| Scene Editor | One or more World viewports, Outliner, Inspector and placement tools |
+| Material Editor | Preview viewport, parameters, Inspector and eventually a material graph |
+| Mesh Editor | Preview viewport, geometry diagnostics, material slots and collision |
+| Texture Editor | Image viewer, channels, mip levels and encoding |
+| Animation Editor | Preview viewport, timeline, curves and skeleton |
+| Script Editor | Source text, diagnostics and exposed properties |
+
+These are intended uses of shared tools. A Material Editor can show a sphere
+in a preview World with adjustable lighting. The viewport uses the same
+renderer, geometry and material evaluation as a Scene. Changing the preview
+light leaves the material and the Scene untouched. Editing the material
+updates every reader of its working state. A texture viewer can inspect
+texels directly without creating a World.
+
+### Selection and focus
+
+**All views of a Scene document share its entity selection.** Select a chair
+in the perspective viewport and move it in the top view. The Outliner,
+Inspector and both viewports agree on the chair. Each viewport keeps its
+own camera, navigation, local visibility, debug output, rendering overrides
+and history. Selecting a Camera, looking through it, aligning it to a free
+view and making it active in the Scene are distinct operations.
+
+Each specialized editor has its own Inspector and edit context. Share the
+property controls, reflection, validation and transaction rules. Browsing
+for a material in the Content Browser keeps the chair selected. Focusing a
+numeric field routes typing to that field while the edit still targets the
+chair. The [Undo scope](#saving-and-undo) follows the edit target across
+panels and windows.
+
+**Later**, allow additional Inspectors to follow the current context or
+stay pinned to a particular object or asset. Show the pinned target and
+report when it disappears. A pin must never redirect an edit silently.
+
 ### Editor World
 
-The Editor World shows the current draft. A breeze can move the trees while
+The Editor World shows the Scene's working state. A breeze can move the trees while
 the author places a lamp. A character stays in its authored pose until the
 author previews a clip, starts Simulate or enters Play.
 
@@ -932,7 +1044,7 @@ Let the author start and pause each preview system and freeze all previews
 at once. Let them scrub a selected clip and return to the authored pose.
 An effect that needs physics or gameplay must identify that
 dependency and offer a supported preview or direct the author to the
-appropriate mode. Preview time, poses and particle state leave the draft,
+appropriate mode. Preview time, poses and particle state leave the document,
 dirty flag and undo history intact.
 
 Views of the same Editor World share its evaluated time. Each keeps its own
@@ -943,7 +1055,7 @@ allows navigation, redraw and progressive rendering.
 
 ### Simulate
 
-Start an isolated simulation from the selected draft and its dependencies.
+Start an isolated simulation from the Scene's working state and its dependencies.
 Keep the editor camera and inspection tools. For example, watch a piece of
 cloth respond to an animated character, fly around it and inspect its
 deformation without creating a player or starting gameplay. Use the same
@@ -953,14 +1065,14 @@ restores the editing view.
 ### Play in Editor
 
 **Play Scene** starts a fresh [session](#sessions-and-worlds) in the editor
-viewport each time. Use the selected draft, including unsaved edits, its
+viewport each time. Use the Scene's working state, including unsaved edits, its
 dependencies and relevant settings. Keep editor-only hides, navigation and
 tool overlays out of gameplay. Preserve the editing view for Stop.
 
 The editor remains available. **The Play World is read-only to editor tools.**
 Gameplay and simulation can change it normally. Where selection or inspection
 is available, make the observed World clear. Stop discards live state and
-restores the editing view with its drafts and undo history intact.
+restores the editing view with its documents and undo history intact.
 
 The user can detach the view, observe the running Scene with a free camera
 and return to the player's view. The player remains controllable while the
@@ -972,8 +1084,8 @@ window and pauses workspace interaction. Its optional in-memory checkpoint
 lasts only until Stop. Starting Play already creates a fresh session.
 
 **Open.** Decide how to divide input devices and focus between player,
-observer and tools, which viewpoint drives audio and whether the authoring
-draft can also be edited concurrently.
+observer and tools, which viewpoint drives audio and whether authors can
+also edit the original documents concurrently.
 
 ## Research and comparison
 
@@ -999,7 +1111,7 @@ repeatable setup or a reference.
 
 ### Lab workspace
 
-The **Lab** is a dedicated editor workspace for comparisons in any project.
+The **Lab** is a dedicated workspace layout for comparisons in any project.
 Open it on the current Scene or choose a standardized fixture. Start
 with two viewports, A and B. Link their cameras and evaluated time for a
 matched comparison. Allow independent navigation for inspection. Each side
@@ -1062,16 +1174,22 @@ mask still applies.
 
 ### Runs and reproduction
 
+The Fixture owns the case. The Experiment owns the comparison or measurement
+procedure. The host starts a run and records what actually happened. A
+capture preserves observations. Qualification attaches a conclusion to a
+specific claim, with the run and its reference as evidence. Repeating a
+benchmark on a new build creates new evidence for that build.
+
 Use one run description for saved Experiments and quick comparisons. Record
 the Experiment and Fixture revisions where applicable, resolved inputs,
 variants, requested outputs, checks and stopping conditions. For a live
 Scene include the starting World state, clock, steps, camera and seeds.
-An editor run can use drafts. Show the selected inputs before starting.
+An editor run can use unsaved edits. Show the selected inputs before starting.
 Saving an Experiment leaves Project Settings unchanged.
 
 | Operation | Guarantee |
 | --- | --- |
-| Run with current inputs | Resolve the chosen drafts or saved content now. Show changes since the previous run. |
+| Run with current inputs | Resolve the chosen working or saved state now. Show changes since the previous run. |
 | Preserve a run | Retain its definition and recoverable inputs, including relevant unsaved edits, without saving over authored assets. Identify any external requirement that cannot be preserved. |
 | Reproduce a run | Resolve the recorded versions and conditions. Report missing data or differences in build, device or execution conditions before interpreting the result. |
 
@@ -1124,17 +1242,19 @@ runs and captures use the same evaluation and planning rules. A host declares
 its World, time, camera, output and overrides. A frozen comparison and a live
 streaming run can intentionally use different populations. Record that choice.
 
-1. Publish a coherent World snapshot with geometry, poses, materials, lights,
-   media, environment and changes.
-2. Resolve project intent, permitted view overrides, content, device capabilities
-   and resource availability into one immutable effective configuration and
-   **FramePlan**. Expose active, inactive, unsupported and fallback reasons.
+1. The World publishes a coherent snapshot with geometry, poses, materials,
+   lights, media, environment and changes.
+2. TajsRenderer resolves project intent, permitted view overrides, content,
+   device capabilities and resource availability into an immutable effective
+   configuration and **FramePlan**. Expose active, inactive, unsupported and
+   fallback reasons.
    A denial requiring a different plan goes back through the resolver.
-3. Identify the producer and readers of every needed product, including inputs
-   required for future refreshes. The execution graph schedules passes,
-   barriers, queues and transient lifetimes. Avoid hidden method changes within
-   passes. A fused implementation can keep a logical product in registers.
-4. Publish visible results and diagnostics against the same frame identity.
+3. The FramePlan identifies the producer and readers of each product, including
+   inputs required for future refreshes. The render graph schedules passes,
+   barriers, queues and transient lifetimes. Graphics records and submits
+   device commands. Passes must follow the resolved plan.
+   A fused implementation can keep a logical product in registers.
+4. TajsRenderer publishes results and diagnostics against the same frame identity.
    Distinguish planned, cached, executed, completed and displayed work. A debug
    output can itself change demand.
 
@@ -1165,9 +1285,10 @@ or sampling so a difference can be attributed to the right stage.
 | --- | --- | --- |
 | Project | Rendering methods, quality and work budgets | Saved intent shared by views |
 | Scene and components | Active camera, environment, authored visibility, lens and light parameters | Saved with the owning asset or placement override |
-| Editor and user | Key bindings, workspace and presentation preferences | Independent of authored content |
-| View and capture | Free camera, diagnostic channel, A/B overrides, reference override, export sample count | Local to the request or session |
-| Device and experiment | Available features, budget denials, explicit trial switches | Report separately from authored intent |
+| Editor Settings | Key bindings, workspace layout and presentation preferences | User-owned, independent of authored content |
+| View and capture | Free camera, diagnostic channel, temporary reference override, export sample count | Local to the request or session |
+| Experiment | Named variants, method overrides, checks and stopping conditions | Saved in the Experiment when authored. Quick comparisons can stay local. |
+| Device and runtime | Available features, budget denials and effective fallbacks | Report as execution conditions. Leave saved intent intact. |
 
 For each contribution expose enablement separately from its composition.
 If nothing reads the result, mark it inactive. When a requested combination
@@ -1242,10 +1363,6 @@ streams.
   evaluated surface and querying collision. Each operation names the surface
   it promises. Picking an exact masked surface must honor its sampler and
   cutoff at the agreed sample.
-- **TajsRT** supplies reusable software intersection and visibility queries.
-  **TajsBVH** supplies acceleration, build, refit and traversal products.
-  Preserve exact intersection controls. Choose layouts and CPU/GPU build work
-  by update, transfer, traversal, memory and whole-frame cost together.
 
 The [current GPU detail implementation](ARCHITECTURE.md#geometry) is an
 opt-in path. Production intent does not qualify today's defaults. CPU reference
@@ -1253,6 +1370,27 @@ selection and exact controls remain useful. Existing LOD selectors, dense
 instance optimizations and special fallbacks need a named purpose and evidence
 before consolidation or removal. Hierarchy topology, page encoding, proxy
 algorithm and compute raster thresholds remain open.
+
+### Spatial queries and acceleration
+
+The caller chooses the question. A click can ask for the visible object at
+a pixel, a ray can ask for the first surface along a segment and a physics
+sweep can ask where a moving body will collide. State the World, time,
+eligible objects, surface rules and completeness needed for that question.
+
+| Owner | Decision |
+| --- | --- |
+| World | Which placements and poses exist and which regions can answer the request |
+| TajsGeometry | Which surface representations meet the request and how hits map back to the evaluated surface |
+| TajsBVH | How to build, refit and traverse a hierarchy to find candidates conservatively |
+| TajsRT | How software rays test candidates, apply the requested hit rules and return a hit, miss or incomplete answer |
+| TajsMaterials | How to evaluate the mask or transmission at the candidate surface |
+| Physics | Which collision shapes, filters and motion rules apply to a collision query |
+
+For example, a ray through a gap in a cutout can reject the nearest triangle
+and continue. A solid collider on the same placement can still stop a player.
+Preserve exact intersection controls. Choose acceleration layouts and CPU/GPU
+build work by update, transfer, traversal, memory and whole-frame cost together.
 
 ## TajsMaterials
 
@@ -1285,6 +1423,27 @@ definition. MaterialX, OpenPBR and any particular graph language remain open.
 4. Reconstruct the hit attributes for the correct pose and surface. Evaluate
    coverage, shading properties, emission, scattering and optical boundaries
    consistently across primary hits, shadow queries, secondary hits and previews.
+
+### Texture and material ownership
+
+A **texture asset** holds image content and authored interpretation defaults.
+A **texture binding** says how a particular material signal uses that content.
+The surface's **material binding** selects the material or material instance
+for a section.
+An **image** can also be generated or rendered without a persistent asset.
+
+| Owner | Responsibility |
+| --- | --- |
+| Importer | Preserve source bytes and translate the source format's channel, coordinate and sampler conventions. |
+| TajsMaterials | Define signal meaning, binding overrides, required filtering and how evaluated values determine coverage, emission and scattering. |
+| Texture processing | Build and validate mip levels, channel layouts and encoded products for the requested interpretation. Serve non-material consumers such as UI as well. |
+| Texture streaming | Translate reader demand into level or tile requests and expose ready levels under shared admission and retirement rules. |
+| Visibility or ray provider | Supply the hit, coordinates and available footprint information for the sample. |
+| TajsLighting | Use the evaluated material response when estimating contributions. |
+
+For a roughness map, the texture sampler returns a filtered value. The
+material defines how that value changes the scattering lobe. The lighting
+method chooses which incident directions to evaluate and how to weight them.
 
 ### Sampling and interpretation
 
@@ -1330,6 +1489,12 @@ the affected work.
 each contribution once. **TajsGI** groups the indirect contributions.
 **TajsShadows** answers how much light gets through on a connection.
 **TajsPT** can integrate many contributions together in one path calculation.
+
+Keep the contribution, method and implementation visible in diagnostics.
+For example, a direct light sample requires visibility. TajsShadows can
+choose a composition that consults a map and refines uncertain samples with
+TajsRT. Report which technique answered and what the other stage contributed.
+The map lookup and ray test can share one pass or run in separate passes.
 
 Consider a lamp beside a red wall and a glossy white floor.
 
@@ -1474,7 +1639,13 @@ contributions and whether reflections need a dedicated implementation.
 
 ## Reconstruction and presentation
 
-Reconstruction and presentation consume compatible depth, motion, surface
+Reconstruction estimates an image from samples and guides. Upscaling produces
+a higher-resolution image. Post-processing prepares the image for display.
+The host chooses where to present it and Graphics manages the output surface.
+**TajsScaler** is a provisional name for scaling research. The choice of
+upscaler remains open.
+
+Reconstruction consumes compatible depth, motion, surface
 guides and history. Key temporal state by view and relevant revisions. Reset
 or reject invalid history. Report rendered resolution, displayed resolution,
 samples per rendered frame, accumulated samples and generated frames separately.
@@ -1545,6 +1716,9 @@ would establish, without claiming the current engine passes it.
 
 | Exercise | What must be distinguishable |
 | --- | --- |
+| Open Project Settings separately, dock beside the Outliner and detach again | Valid destinations outside the Documents area, preserved settings context and unchanged project state |
+| Rearrange a Material Editor's preview and Inspector, dock the editor as a whole and return to Campus | Preserved internal layout, independent Scene Editor layout and one working material |
+| Select a chair in one viewport, browse materials, then move it in a second viewport of the same Scene | Shared entity selection, independent asset selection, cameras and debug outputs, and one undoable move |
 | Place two linked lamps, override one, edit the source, undo, save and reopen | Local versus shared changes, persistent identity and the containing Scene's camera and environment choices |
 | Move a chair in Campus, edit a material elsewhere, return to Campus and undo | The chair moves back, the material stays edited and project history shows both actions |
 | Drag a property through several values, save, undo, redo and reopen the project | One transaction, dirty state relative to the save, saved value on reopen and fresh Undo history |
@@ -1554,7 +1728,7 @@ would establish, without claiming the current engine passes it.
 | Edit white to red, undo, edit to blue and finish the red cook last | Repeated revision numbers cannot authorize stale publication |
 | Stream a Door into physics, refine its geometry and texture separately, then move one of two cameras away | Independent readiness, retained shared backing and unchanged logical references |
 | Preview wind and one clip in two views, freeze time and move a camera | One shared preview clock, independent navigation, no physics step, gameplay event or dirty document |
-| Run the same Scene in Simulate and Play, then stop each | Animation and physics in both, gameplay only in Play, unchanged draft and restored editor controls |
+| Run the same Scene in Simulate and Play, then stop each | Animation and physics in both, gameplay only in Play, unchanged working state and restored editor controls |
 | Hide a building in one viewport, deactivate its Data Layer, then unload its cell | Local visibility, World participation and missing query coverage |
 | Compare the same fixture in an ordinary viewport and the Lab workspace, then capture several debug outputs | Equivalent inputs, intentional overrides, numerical differences and unavailable outputs |
 | Duplicate an Engine Content mesh into a project, customize its material and reopen | New project IDs, unchanged built-ins, retained dependency references and explicit reassignment |
@@ -1562,7 +1736,7 @@ would establish, without claiming the current engine passes it.
 | Author a correctness check and a benchmark on one Fixture, edit a project variant and rerun headlessly | Unchanged standard inputs, changed dependencies, reference validity and separate run results |
 | Preserve an unsaved cutout test, change the mask, rerun and reproduce the original | Current versus retained inputs, independent expected coverage and a clear failure if recorded inputs are missing |
 | Import a mirrored animated cutout, change its material and reimport while older work finishes | Source conversion, posed bounds, sampler and tangent interpretation, old versus current revision |
-| Play an unsaved Scene, steer the player from an observer view, open a Door, stop and play again | Independent controls, read-only editor tools, intact draft and fresh gameplay state |
+| Play an unsaved Scene, steer the player from an observer view, open a Door, stop and play again | Independent controls, read-only editor tools, intact working state and fresh gameplay state |
 | Play a Scene without a player or game rules | Working simulation and observation without an implicit controller, HUD or checkpoint menu |
 | Close an inventory preview while a load is pending, then reopen it | Independent World lifetimes, rejection of late results and uninterrupted use of shared assets in the game |
 | Raise a roof, change the facade and undo the reimport while products are becoming ready | One authored change, compatible bindings, affected shadows and GI across the street, and rejection of obsolete work |
