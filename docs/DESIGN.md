@@ -32,7 +32,7 @@ what works for a particular revision and workload.
 | Who owns time, poses, terrain, audio or behavior | [Simulation and other domains](#simulation-and-other-domains) |
 | Who decides what gets drawn | [Rendering](#rendering) · [TajsGeometry](#tajsgeometry) · [TajsMaterials](#tajsmaterials) · [Light transport](#light-transport) |
 | How lighting methods cooperate | [TajsLighting](#tajslighting) · [TajsShadows](#tajsshadows) · [TajsGI](#tajsgi) · [Reconstruction and presentation](#reconstruction-and-presentation) |
-| What a change affects | [Settings](#settings-and-effective-behavior) · [Execution ownership](#execution-ownership) · [Invalidation](#what-changes-invalidate) |
+| What a change affects | [Settings](#settings-and-effective-behavior) · [Geometry execution](#geometry-execution) · [Invalidation](#what-changes-invalidate) |
 | How to judge a result | [Qualification](#qualification) · [Design checks](#design-checks) |
 | Which choices remain unsettled | [Open and deferred work](#open-and-deferred-work) |
 
@@ -181,12 +181,13 @@ TajsShadows can use shadow maps, ray queries or a combination of the two.
 | **Asset** | A persistently identified item. A path locates it. A rename or move preserves its identity. |
 | **Engine Content** | The engine's read-only asset library. Projects can reference its assets directly or duplicate them into editable project content. |
 | **Scene** | One reusable authored hierarchy. Startup, independently openable and linked are roles of the same asset. Level, Composition, prefab and Blueprint do not name separate native hierarchy types. |
-| **Document / draft / view** | A document owns editable state and history. Its draft contains the working changes. A view presents that state with its own interaction and display choices. |
+| **Project authoring session** | The authority for edits, transactions, saved baselines and Undo and Redo across the open project. |
+| **Document / draft / view** | A document owns its draft within the project authoring session and exposes the actions that affect it. Views share that draft and keep their own interaction and display choices. |
 | **Entity / component** | An entity is an object in a hierarchy. Components give it data and capabilities. An object in the UI refers to an entity, with no second actor hierarchy. |
 | **Placement / linked instance** | A placement locates a use of an asset. A linked Scene instance is a placement with a source Scene and local overrides. Two uses of one source remain distinct. |
 | **Material instance** | An asset that inherits a material or another material instance and overrides selected properties. Its inheritance chain is independent of Scene placement. |
 | **Runtime** | The part of the engine that runs Worlds and executes project behavior. |
-| **Session** | One run of an activity such as Play or Simulate. It owns the lifetime of one or more Worlds. |
+| **Runtime session** | One run of an activity such as Play or Simulate. It owns the lifetime of one or more Worlds. |
 | **World** | An independent set of live entities, systems, time and simulation state. Nested Scenes and loaded cells participate in their containing World. |
 | **Behavior component / World system** | A behavior component acts on behalf of an entity. A World system coordinates work across the World and can outlive individual entities. |
 | **Editor World** | The current draft evaluated for editing. Selected systems can advance in preview while ordinary animation playback, physics and gameplay remain stopped. |
@@ -195,6 +196,7 @@ TajsShadows can use shadow maps, ray queries or a combination of the two.
 | **Player / observer** | The player remains controllable in gameplay. An observer can inspect the same World through an independent camera. A Play session can have an observer without a player. |
 | **Viewport / camera** | A viewport is a view onto a World. Its navigation camera can be independent of an authored Camera component. |
 | **Cell** | A spatial unit for streaming parts of a World. An author need not split a Scene along cell boundaries. |
+| **Streaming source** | A requester that specifies the region and services it needs, such as a player needing collision or a camera needing visible surfaces. |
 | **Data Layer** | A named group whose activation controls participation in a World independently of where its members are placed. |
 | **TajsEngineLab / Lab workspace** | TajsEngineLab is an authored project. The Lab workspace brings comparison tools together in any project. |
 | **Fixture** | An asset defining a repeatable test case, its inputs, conditions and expected observations. |
@@ -338,7 +340,7 @@ earlier content while work from the abandoned edit is still running.
 | Scope | What a change tells us |
 | --- | --- |
 | Saved asset | Which revision the catalog publishes for that asset. Its dependencies can change separately. |
-| Draft history | Which edits the document currently includes and which remain unsaved. Closing a view leaves that history with the document. |
+| Authoring transaction | Which drafts changed together in one action. Each document exposes its part of the shared history and its changes since the saved baseline. |
 | Evaluated World | Which inputs, overrides, poses and simulation state were observed together in this World lifetime. |
 | Derived product | Which inputs and interpretation the producing domain used. Its content can remain valid across several publications. |
 | Experiment run | Which inputs and results the run recorded. Later edits to the Experiment leave that evidence intact. |
@@ -521,12 +523,21 @@ references and overrides together. An edit, import or reimport either applies
 as one undoable action or leaves the previous graph intact. Saving that
 action and preparing its runtime products have separate completion points.
 
-**Publish runtime products progressively.** Replace the smallest group that
-must agree for the operation. For example, reimporting a city can change
-mesh sections and their material assignments together. A reader can switch
-one building at a time if each building is independent. It must never apply
-the new slot assignments to incompatible old sections. Report which buildings
-still use a previous version, have degraded detail or are unavailable.
+**Publish runtime products progressively.** Each consumer defines which
+inputs must agree, how fresh they must be and what to do while a replacement
+is pending. For example, reimport a building with a taller roof and a new
+facade. The author sees one edit. Its effects reach different readers.
+
+| Reader | What must agree |
+| --- | --- |
+| Surface evaluation | Mesh sections, material assignments and attributes must match. A ready building can appear while independent buildings are still preparing. |
+| Shadows | The taller roof can cast a shadow across the street. Recheck affected light connections in the old and new regions of influence, including receivers on other buildings. |
+| Indirect lighting | The facade can change the light reaching nearby rooms. Invalidate affected cached lighting even where the receiving geometry stayed unchanged. |
+
+Use the smallest coherent replacement for each reader. If an interactive
+view permits delayed lighting, report the stale contribution until it catches
+up. A comparison requiring current lighting must wait or report incomplete
+inputs. Unaffected parts of the city can remain in use.
 
 Undo can arrive halfway through preparation. Recheck the destination and
 inputs before each publication. Stop accepting superseded results and keep
@@ -534,9 +545,18 @@ already published versions safe for their [remaining readers](#resources-and-cac
 
 ### Saving and undo
 
-An action can change several documents. Undo and Redo preserve that action
-as a unit across views. When undoing a source edit, leave unrelated work in
-other documents intact. The first save preserves the session and its history.
+**One project, one transaction history.** The
+[project authoring session](ARCHITECTURE.md#how-edits-become-durable)
+(`ProjectAuthoringSession`) records and restores whole actions. Each document
+owns its draft and shows the transactions affecting it. Tabs, detached windows,
+inspectors and commands all use the same session. Closing a view and saving
+the project, including its first save, preserve the history.
+
+Undo and Redo must identify the action and all affected documents before
+applying it. A scoped Undo can skip independent work. If a later edit depends
+on the action, explain the conflict and leave the drafts intact. Never restore
+only one side of a transaction. For example, creating a material and assigning
+it to a mesh in one action must undo together, even across two editors.
 
 **Save** publishes the target and required new dependencies. Show what will
 be saved together. For a dependency already on disk, keep its saved revision
@@ -555,9 +575,9 @@ with drafts require a decision before replacement. Closing a tab releases
 the view. Resolve outstanding changes explicitly when closing the owning
 document or project.
 
-Reliable Undo and Redo within the authoring session come first. The document
-owns that history across views and saves. Longer term, support named project
-or asset checkpoints, automatic recovery snapshots and explicitly preserved
+Reliable Undo and Redo within the authoring session come first. Longer term,
+support named project or asset checkpoints, automatic recovery snapshots
+and explicitly preserved
 [Experiment runs](#runs-and-reproduction). Show what each retains and allow
 retention limits and cleanup. Share compatible backing while protecting
 every retained version. Ordinary edits need no permanent archive. These
@@ -570,10 +590,17 @@ Browser and reference a built-in mesh, material or texture by ID. The editor,
 Play and headless tools resolve the same IDs and dependencies. A project
 saves its references while the engine supplies the built-in definitions.
 
-Each published engine ID is reserved and identifies one immutable revision.
-If a change would alter an existing Scene or test case, publish a new ID and
-keep the earlier definition available. A project cannot shadow an engine ID.
-Report an unknown revision as a missing dependency.
+An engine ID identifies a built-in asset. Its revision identifies the
+definition used. Keep the ID stable for a continuing asset and never reuse
+it for unrelated content. A project cannot shadow an engine ID. The engine
+ships the current library and can retire earlier definitions.
+
+When a breaking change affects TajsEngineLab, preserve what the project needs
+or update the project and affected fixtures explicitly. A preserved Experiment
+run retains the exact built-in inputs it needs, including dependencies, or
+identifies an external requirement. Report a missing or incompatible revision
+instead of substituting today's definition in a reproduction. Retaining those
+inputs creates no obligation to ship old libraries or maintain legacy readers.
 
 Choose **Duplicate into project** to make an editable asset with a new project
 ID. The copy keeps its dependency references. Duplicating a mesh, for example,
@@ -629,28 +656,36 @@ between placements and the full set of local edits above are design targets.
 
 ### World membership
 
-Support one continuous editable world. An author should be able to hide a
-building in one viewport, deactivate a construction phase in the Scene, or
-walk far enough away for a region to stream out. These operations have
-different consequences.
+Support a continuous editable world that can stay alive beyond the player's
+surroundings. A train can keep its timetable while nobody nearby needs its
+mesh. Answer six questions independently for each entity.
 
-| Decision | Scope and effect |
+| Question | Scope and effect |
 | --- | --- |
-| Viewport hiding | A local inspection choice. Other views, collision and gameplay keep their own state. |
-| Runtime visibility | A saved rendering choice. An invisible object can still have collision. |
-| Data Layer activation | A saved Scene choice evaluated per World. Inactive members and their descendants leave geometry, lighting, collision and navigation products. Preserve their authored hierarchy and references. |
-| Cell selection | Determines which regional data is available. Entities in unloaded cells retain their logical identities. A query that needs missing data can be incomplete. |
-| Detail and residency | Readers choose among available representations. A camera detail change cannot add or remove a World member. |
+| Does it exist? | An entity can retain its logical identity while its cell is unloaded. Destruction ends that identity in the World. |
+| Is it active? | Evaluate saved Data Layer choices per World. Inactive members and their descendants leave geometry, lighting, collision and navigation products. Preserve authored hierarchy and references. |
+| What advances? | Each system declares when it simulates, suspends or delegates ongoing work to a World system. |
+| Which representation is needed? | A camera, a shadow query and a physics step can require different products for the same object. |
+| What is resident? | Check the actual backing available to each reader. Missing regional data can leave a query incomplete. |
+| Is it visible? | Runtime visibility is an authored rendering choice. Viewport hiding affects only that view. An invisible object can still have collision. |
 
 A Data Layer has a stable entity identity. Remap membership within each
 linked placement. Show why a member is inactive, including inherited effects.
 Keep the authored camera selection available for inspection. Specify the
 region, layers and off-camera contributors each query requires.
 
-**Open.** Decide which state survives cell eviction or layer deactivation
-and how behavior, animation and audio [resume](#component-and-system-lifecycle).
-Resolve partitioning and regional LOD against real editing, streaming and
-query requirements.
+**Preserve logical state and suspend local simulation by default when a cell
+unloads.** A locked Door stays locked. Its live components can be released
+and recreated with new handles. Restore the retained state before resuming.
+The World owns this state for its lifetime. The project decides what goes
+into a gameplay save.
+
+Systems can declare other policies. A fountain can restart cosmetic particles.
+A World system can advance the train's route and hand its current position
+back to detailed simulation when needed. Make the handoff explicit so both
+systems cannot advance the same train twice. Keep Data Layer deactivation
+separate from distance-based unloading. The exact pause and resume rules
+for layer changes, partitioning and regional LOD remain open.
 
 ### Streaming
 
@@ -671,9 +706,23 @@ both without reloading the building. A second viewport can keep the paint
 texture in use after the first view leaves. The panel's reference to the
 Door alone keeps none of that data resident.
 
-World systems and tools can explicitly request streaming for an operation.
-An author using **Go to target**, for example, can request the destination
-cell. Opening the panel's Inspector only reports the target's current status.
+**Combine demand from independent streaming sources.** A player can request
+nearby gameplay and collision. A moving train can request the track ahead.
+Shadow and GI readers can need off-camera surfaces. Releasing one source
+leaves the others' requirements in force.
+
+A detached observer requests visual content by default. Flying away must
+leave the player's physics and gameplay running. Let the author explicitly
+request simulation around the observer and show when that request affects
+the World. Releasing it restores the ordinary demand rules. Observation
+alone must never start gameplay in a distant region.
+
+**Operations on unavailable targets.** A Security Panel can unlock an
+unloaded Door if the state owner supports that change directly. An operation
+that needs the physical Door can explicitly request activation and recheck
+the target when ready. Otherwise report why the operation is unavailable.
+Never silently queue commands for an absent target. **Go to target** can
+request a cell. Opening the Inspector only checks the reference.
 
 ### Simulation and other domains
 
@@ -729,11 +778,13 @@ and continue to own the timing plan as individual lights come and go.
 Expose typed inputs, references and configuration for both. The scripting
 language and native project interface remain open.
 
-Retire the [current Play demo](ARCHITECTURE.md#play-and-simulation) as the
-model for running projects. Movement controls, animation shortcuts, lighting
-experiments, sample audio and a checkpoint menu belong in optional examples
-or tools. A project decides what survives a gameplay restore and how to
-reconstruct it. A generic Play session has no built-in checkpoint slot.
+Separate the [current Play demo](ARCHITECTURE.md#play-and-simulation) from
+reusable services. Projects or optional tools choose movement controls,
+which characters change clips, lighting experiments and sample audio.
+The animation service transitions the requested characters. Physics follows
+[simulation demand](#streaming) independently of a preview camera.
+A project decides what survives a gameplay restore and how to reconstruct it.
+A generic Play session has no built-in checkpoint slot.
 
 ### Sessions and Worlds
 
@@ -802,7 +853,7 @@ content, commands, styling and interaction context.
 | Widgets, layout, text, styling, focus, hit testing, input routing, accessibility and drawing | TajsUI |
 | Native windows, device input and OS integration | Platform |
 | GPU submission and resource lifetime for UI drawing | Graphics |
-| Docking a document, changing a property and recording an undoable edit | Editor using TajsUI controls and engine operations |
+| Docking a document and submitting a property edit | Editor using TajsUI controls. The project authoring session records the transaction. |
 | Opening a pause menu, showing player state and dispatching a gameplay action | Project using TajsUI controls and World operations |
 
 For example, the Inspector and a game menu can use the same slider. The
@@ -1115,9 +1166,14 @@ resident backing. World owns placement and time. Readers declare their extent,
 projection, tolerance, completeness and freshness requirements. Shared resource
 management arbitrates physical capacity across domains and views.
 
-### Execution ownership
+### Geometry execution
 
-| Operation | Owner | Required result |
+TajsGeometry defines the rules for valid coverage, refinement and fallback.
+Graphics manages device work and lifetime. TajsRenderer coordinates the
+frame. The table specifies where the work runs. An execution choice leaves
+those responsibilities intact.
+
+| Operation | Execution | Required result |
 | --- | --- | --- |
 | Import, simplification, cluster generation, hierarchy construction and page compression | CPU, asynchronous at import or cook time | Versioned products, conservative bounds and error, recoverable source and explicit correspondence. |
 | Storage, I/O and publication | CPU | Schedule reads and preparation. Publish coherent changes to instance tables and available page mappings. |
@@ -1472,6 +1528,7 @@ would establish, without claiming the current engine passes it.
 | Exercise | What must be distinguishable |
 | --- | --- |
 | Place two linked lamps, override one, edit the source, undo, save and reopen | Local versus shared changes, persistent identity and active selections |
+| Create and assign a material in one action, edit an unrelated Scene, then undo the assignment from another view | One transaction for creation and assignment, preserved unrelated edits and consistent history across windows |
 | Connect a panel to a nested Door, duplicate both placements, then unload and return to the original cell | Correct targets in each copy, no load from lookup and rejection of expired handles |
 | Add a local child, suppress an inherited component, remove the source member and undo | Preserved local edits, unresolved attachments and recovery only for the original identity |
 | Edit white to red, undo, edit to blue and finish the red cook last | Repeated revision numbers cannot authorize stale publication |
@@ -1481,16 +1538,19 @@ would establish, without claiming the current engine passes it.
 | Hide a building in one viewport, deactivate its Data Layer, then unload its cell | Local visibility, World participation and missing query coverage |
 | Compare the same fixture in an ordinary viewport and the Lab workspace, then capture several debug outputs | Equivalent inputs, intentional overrides, numerical differences and unavailable outputs |
 | Duplicate an Engine Content mesh into a project, customize its material and reopen | New project IDs, unchanged built-ins, retained dependency references and explicit reassignment |
+| Retire a built-in revision after preserving a run | The current Lab opens and the run uses its retained inputs or reports the missing requirement |
 | Author a correctness check and a benchmark on one Fixture, edit a project variant and rerun headlessly | Unchanged standard inputs, changed dependencies, reference validity and separate run results |
 | Preserve an unsaved cutout test, change the mask, rerun and reproduce the original | Current versus retained inputs, independent expected coverage and a clear failure if recorded inputs are missing |
 | Import a mirrored animated cutout, change its material and reimport while older work finishes | Source conversion, posed bounds, sampler and tangent interpretation, old versus current revision |
 | Play an unsaved Scene, steer the player from an observer view, open a Door, stop and play again | Independent controls, read-only editor tools, intact draft and fresh gameplay state |
 | Play a Scene without a player or game rules | Working simulation and observation without an implicit controller, HUD or checkpoint menu |
 | Close an inventory preview while a load is pending, then reopen it | Independent World lifetimes, rejection of late results and uninterrupted use of shared assets in the game |
-| Undo a city reimport while buildings are becoming ready | One authored change, compatible sections and bindings per publication, and no late replacement from the abandoned edit |
+| Raise a roof, change the facade and undo the reimport while products are becoming ready | One authored change, compatible bindings, affected shadows and GI across the street, and rejection of obsolete work |
 | Rename a mask, then edit its alpha and follow the change to a shadow | Traceable reasons for reuse and invalidation, affected readers and unchanged positions |
 | Disable one technique inside a lighting contribution in a minimal Scene and an authored world | Same controls, actual remaining stages, shared work, image change and measured cost |
 | Cross a cell boundary with an off-screen caster while another view stays fixed | World membership versus camera detail, shadow validity and frozen versus live captures |
+| Fly the observer away from a moving player, then request simulation at the destination | Uninterrupted player collision, visual demand alone on arrival and explicit additional simulation |
+| Unload a locked Door, unlock it remotely through its state owner and return | Same logical Door, correct lock state before activation and no command delivered to a replacement |
 | Deny a child page, overflow a request queue and replace a mip with a frame in flight | Required coverage, exact recovery versus actual page use, physical peak and last-reader retirement |
 | Toggle a method off at startup and on → off → on during use | Requested and effective settings, exclusive work, retained shared inputs, history and release |
 | Translate a known scene far from the origin with two independent cameras | Local detail, world placement, ray endpoints, collision and motion continuity |
