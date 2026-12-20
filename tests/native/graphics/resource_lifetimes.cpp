@@ -525,11 +525,29 @@ TEST(GraphicsResourceLifetimesGpu, SceneMemoryCycles) {
         device.begin();
         device.submit();
     }
-    auto const    initial = device.gpu_memory_snapshot();
-    auto const    resources = std::make_shared<renderer::RenderResources>(device);
+    auto const device_only = device.gpu_memory_snapshot();
+    auto       resources = std::make_shared<renderer::RenderResources>(device);
+    // This immutable lookup belongs to the shared owner and should survive
+    // every viewer, then leave the ledger when the owner is released.
+    ASSERT_TRUE(resources->environment_ggx().resource);
+    device.wait_idle();
+    auto const initial = device.gpu_memory_snapshot();
+    auto const allocated = [](graphics::GpuMemorySnapshot const& snapshot) {
+        return snapshot.total.allocated_bytes - snapshot.subsystem(MemorySubsystem::Upload).allocated_bytes;
+    };
+    auto const live = [](graphics::GpuMemorySnapshot const& snapshot) {
+        return snapshot.total.live_allocations - snapshot.subsystem(MemorySubsystem::Upload).live_allocations;
+    };
+    auto const& initial_scene = initial.subsystem(MemorySubsystem::Scene);
+    auto const& device_scene = device_only.subsystem(MemorySubsystem::Scene);
+    ASSERT_GT(initial_scene.allocated_bytes, device_scene.allocated_bytes);
+    auto const shared_lookup_bytes = initial_scene.allocated_bytes - device_scene.allocated_bytes;
+    EXPECT_EQ(initial_scene.live_allocations, device_scene.live_allocations + 1U);
+    EXPECT_EQ(allocated(initial), allocated(device_only) + shared_lookup_bytes);
+    EXPECT_EQ(live(initial), live(device_only) + 1U);
     auto const    assets = test::shader_assets();
     auto const    frame = renderer::FrameOptions{.ambient_occlusion = false, .gpu_frustum_culling = false};
-    std::uint64_t previous_peak = 0;
+    std::uint64_t previous_peak = initial.total.peak_allocated_bytes;
     for (unsigned cycle = 0; cycle < 3U; ++cycle) {
         {
             renderer::Renderer viewer(device, assets, resources);
@@ -552,13 +570,23 @@ TEST(GraphicsResourceLifetimesGpu, SceneMemoryCycles) {
         resources->prune();
         auto const closed = device.gpu_memory_snapshot();
         EXPECT_EQ(closed.total.unmeasured_allocations, initial.total.unmeasured_allocations);
-        EXPECT_EQ(closed.total.allocated_bytes - closed.subsystem(MemorySubsystem::Upload).allocated_bytes, initial.total.allocated_bytes);
-        EXPECT_EQ(closed.total.live_allocations - closed.subsystem(MemorySubsystem::Upload).live_allocations,
-                  initial.total.live_allocations);
+        EXPECT_EQ(allocated(closed), allocated(initial));
+        EXPECT_EQ(live(closed), live(initial));
+        EXPECT_EQ(closed.subsystem(MemorySubsystem::Scene).allocated_bytes, initial_scene.allocated_bytes);
+        EXPECT_EQ(closed.subsystem(MemorySubsystem::Scene).live_allocations, initial_scene.live_allocations);
+        EXPECT_EQ(closed.total.pending_retirement_bytes, initial.total.pending_retirement_bytes);
         EXPECT_GE(closed.total.peak_allocated_bytes, previous_peak);
         std::cout << "Scene cycle " << cycle + 1U << " closed at " << closed.total.allocated_bytes << " committed bytes, peak "
                   << closed.total.peak_allocated_bytes << '\n';
     }
+    resources.reset();
+    device.wait_idle();
+    auto const released = device.gpu_memory_snapshot();
+    EXPECT_EQ(allocated(released), allocated(device_only));
+    EXPECT_EQ(live(released), live(device_only));
+    EXPECT_EQ(released.total.pending_retirement_bytes, device_only.total.pending_retirement_bytes);
+    EXPECT_EQ(released.total.unmeasured_allocations, device_only.total.unmeasured_allocations);
+    std::cout << "Shared environment GGX lookup released " << shared_lookup_bytes << " committed bytes\n";
 }
 
 TEST(GraphicsResourceLifetimesGpu, FreshCopiesBypassBusyDirectSlots) {
@@ -624,18 +652,43 @@ TEST(GraphicsResourceLifetimesGpu, SparseTexturePrefix) {
         SampledTextureUpload request{.format = DXGI_FORMAT_R8G8B8A8_UNORM,
                                      .mips = levels,
                                      .bytes = bytes,
+                                     .subsystem = MemorySubsystem::Materials,
                                      .virtual_width = 512,
                                      .virtual_height = 512,
                                      .virtual_levels = 10};
         return tail ? promote_sampled_texture(device, request, *tail) : upload_sampled_textures(device, std::span(&request, 1U)).front();
     };
     auto coarse = upload(3, 10, nullptr);
-    auto middle = upload(2, 3, &coarse);
+    device.wait_idle();
+    auto const baseline = device.gpu_memory_snapshot().subsystem(MemorySubsystem::Materials);
+    auto       middle = upload(2, 3, &coarse);
     ASSERT_GT(middle.mapped_tiles, 0U);
     EXPECT_EQ(middle.first_mip, 2U);
-    auto full = upload(0, 2, &middle);
-    ASSERT_EQ(full.resource.Get(), middle.resource.Get());
-    EXPECT_GT(full.mapped_tiles, middle.mapped_tiles);
+    device.wait_idle();
+    constexpr auto tile = std::uint64_t{D3D12_TILED_RESOURCE_TILE_SIZE_IN_BYTES};
+    auto const     middle_bytes = middle.mapped_tiles * tile;
+    SampledTexture full;
+    run_with_gpu_held(device, [&] {
+        device.begin();
+        device.defer_release(std::array{middle.resource.Get(), middle.resource.Get()});
+        device.submit(false);
+        auto const held = device.gpu_memory_snapshot().subsystem(MemorySubsystem::Materials);
+        EXPECT_EQ(held.allocated_bytes, baseline.allocated_bytes + middle_bytes);
+        EXPECT_EQ(held.pending_retirement_bytes, baseline.pending_retirement_bytes + middle_bytes);
+        // A live view still owns the same underlying resource and can grow
+        // disjoint mips while earlier readers keep the backing retirement-held.
+        full = upload(0, 2, &middle);
+        require(full.resource.Get() == middle.resource.Get() && full.mapped_tiles > middle.mapped_tiles,
+                "Sparse texture did not grow in place while held.");
+        auto const grown = device.gpu_memory_snapshot().subsystem(MemorySubsystem::Materials);
+        EXPECT_EQ(grown.allocated_bytes, baseline.allocated_bytes + full.mapped_tiles * tile);
+        EXPECT_EQ(grown.pending_retirement_bytes, baseline.pending_retirement_bytes + full.mapped_tiles * tile);
+    });
+    device.wait_idle();
+    auto const full_bytes = full.mapped_tiles * tile;
+    auto const drained = device.gpu_memory_snapshot().subsystem(MemorySubsystem::Materials);
+    EXPECT_EQ(drained.pending_retirement_bytes, baseline.pending_retirement_bytes);
+    EXPECT_EQ(drained.allocated_bytes, baseline.allocated_bytes + full_bytes);
     EXPECT_EQ(full.first_mip, 0U);
     auto  readback = create_buffer(device.native(), 5120, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST, L"Mip samples");
     auto& list = device.begin();
@@ -655,6 +708,25 @@ TEST(GraphicsResourceLifetimesGpu, SparseTexturePrefix) {
     for (unsigned i = 0; i < 10; ++i)
         EXPECT_EQ(static_cast<std::uint8_t*>(data)[i * 512U], i + 1);
     readback->Unmap(0, nullptr);
+
+    GpuMemorySnapshot retiring;
+    run_with_gpu_held(device, [&] {
+        device.begin();
+        device.defer_release(std::array{middle.resource.Get(), full.resource.Get()});
+        device.submit(false);
+        middle.resource.Reset();
+        full.resource.Reset();
+        retiring = device.gpu_memory_snapshot();
+        auto const& materials = retiring.subsystem(MemorySubsystem::Materials);
+        EXPECT_EQ(materials.allocated_bytes, baseline.allocated_bytes + full_bytes);
+        EXPECT_EQ(materials.pending_retirement_bytes, baseline.pending_retirement_bytes + full_bytes);
+    });
+    device.wait_idle();
+    auto const after = device.gpu_memory_snapshot();
+    EXPECT_EQ(after.subsystem(MemorySubsystem::Materials).allocated_bytes, baseline.allocated_bytes);
+    EXPECT_EQ(after.subsystem(MemorySubsystem::Materials).pending_retirement_bytes, baseline.pending_retirement_bytes);
+    EXPECT_GE(retiring.backing_bytes, after.backing_bytes + full_bytes);
+    EXPECT_GT(retiring.block_count, after.block_count);
 }
 
 TEST(GraphicsResourceLifetimesGpu, ReservedGeometryPageRemap) {

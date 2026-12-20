@@ -2420,6 +2420,9 @@ backing and scratch to available headroom. The DXGI sample already includes
 resident old resources. Pending retirement is a subset of live bytes, counted
 once per resource across submission holds. Canceling a recording keeps
 replacements alive through earlier submissions.
+Explicit sparse texture heaps count toward backing alongside allocator blocks.
+The virtual texture's outstanding holds charge all its mapped heaps once,
+including tiles added before the last hold clears.
 
 When budget data is missing, attempt allocation within the caller's growth
 limit. A denied depth pyramid disables occlusion for that frame. Shadow

@@ -57,7 +57,7 @@ public:
         }
     }
 
-    void retirement(MemorySubsystem group, std::uint64_t size, unsigned& holds, bool acquire) {
+    void retirement(MemorySubsystem group, std::uint64_t size, std::uint64_t const& mapped_bytes, unsigned& holds, bool acquire) {
         std::scoped_lock lock(mutex_);
         // The same backing may appear in several views or submission slots.
         auto const previously_held = holds != 0;
@@ -66,19 +66,23 @@ public:
         } else {
             --holds;
         }
-        if (previously_held != (holds != 0)) {
-            for (auto* stats : {&stats_.total, &stats_.subsystems[static_cast<std::size_t>(group)]}) {
-                if (acquire) {
-                    stats->pending_retirement_bytes += size;
-                } else {
-                    stats->pending_retirement_bytes -= size;
-                }
-            }
-        }
+        if (previously_held != (holds != 0))
+            adjust_pending(group, size + mapped_bytes, acquire);
     }
 
-    void allocated(MemorySubsystem const group, std::uint64_t const size, bool const retained) {
+    void extend_mapped_backing(MemorySubsystem group, std::uint64_t size, std::uint64_t& mapped_bytes, unsigned const& holds) {
         std::scoped_lock lock(mutex_);
+        mapped_bytes += size;
+        if (holds)
+            adjust_pending(group, size, true);
+    }
+
+    void allocated(MemorySubsystem const group, std::uint64_t const size, bool const retained, bool const dedicated_heap = false) {
+        std::scoped_lock lock(mutex_);
+        if (dedicated_heap) {
+            stats_.backing_bytes += size;
+            ++stats_.block_count;
+        }
         for (auto* stats : {&stats_.total, &stats_.subsystems[static_cast<std::size_t>(group)]}) {
             ++stats->allocation_count;
             if (!retained || size == unknown_size) {
@@ -92,8 +96,12 @@ public:
         }
     }
 
-    void released(MemorySubsystem const group, std::uint64_t const size) {
+    void released(MemorySubsystem const group, std::uint64_t const size, bool const dedicated_heap) {
         std::scoped_lock lock(mutex_);
+        if (dedicated_heap) {
+            stats_.backing_bytes -= size;
+            --stats_.block_count;
+        }
         for (auto* stats : {&stats_.total, &stats_.subsystems[static_cast<std::size_t>(group)]}) {
             --stats->live_allocations;
             stats->allocated_bytes -= size == unknown_size ? 0U : size;
@@ -108,6 +116,15 @@ public:
     }
 
 private:
+    void adjust_pending(MemorySubsystem group, std::uint64_t size, bool acquire) {
+        for (auto* stats : {&stats_.total, &stats_.subsystems[static_cast<std::size_t>(group)]}) {
+            if (acquire)
+                stats->pending_retirement_bytes += size;
+            else
+                stats->pending_retirement_bytes -= size;
+        }
+    }
+
     static std::optional<VideoMemorySample> sample_segment(std::optional<VideoMemoryBudget> const budget, std::uint64_t& peak) {
         if (!budget) {
             return std::nullopt;
@@ -138,8 +155,8 @@ ComPtr<DeviceMemory> device_memory(ID3D12Device& device) {
 // reporting final native destruction rather than an arbitrary ComPtr release.
 class Lifetime final : public ComObject {
 public:
-    Lifetime(ComPtr<DeviceMemory> memory, MemorySubsystem const group, std::uint64_t const size)
-        : memory_(std::move(memory)), group_(group), size_(size) {}
+    Lifetime(ComPtr<DeviceMemory> memory, MemorySubsystem const group, std::uint64_t const size, bool const dedicated_heap = false)
+        : memory_(std::move(memory)), group_(group), size_(size), dedicated_heap_(dedicated_heap) {}
 
     std::shared_ptr<ResourceAllocator> owner;
     ComPtr<D3D12MA::Allocation>        allocation;
@@ -153,13 +170,20 @@ public:
 
     void retirement(bool acquire) {
         if (memory_ && size_ != unknown_size) {
-            memory_->retirement(group_, size_, retirement_holds_, acquire);
+            memory_->retirement(group_, size_, mapped_bytes_, retirement_holds_, acquire);
         }
+    }
+
+    [[nodiscard]] MemorySubsystem group() const { return group_; }
+
+    void extend_mapped_backing(std::uint64_t size) {
+        if (memory_)
+            memory_->extend_mapped_backing(group_, size, mapped_bytes_, retirement_holds_);
     }
 
     void attached() {
         if (memory_) {
-            memory_->allocated(group_, size_, true);
+            memory_->allocated(group_, size_, true, dedicated_heap_);
         }
         attached_ = true;
     }
@@ -192,7 +216,7 @@ public:
 
     ~Lifetime() override {
         if (attached_ && memory_) {
-            memory_->released(group_, size_);
+            memory_->released(group_, size_, dedicated_heap_);
         }
         if (!metadata_ || !graphics_diagnostics_options().resource_events) {
             return;
@@ -209,9 +233,11 @@ public:
 
 private:
     unsigned                            retirement_holds_ = 0;
+    std::uint64_t                       mapped_bytes_ = 0;
     ComPtr<DeviceMemory>                memory_;
     MemorySubsystem                     group_;
     std::uint64_t                       size_;
+    bool                                dedicated_heap_;
     std::unique_ptr<diagnostics::Event> metadata_;
     bool                                attached_ = false;
 };
@@ -255,8 +281,8 @@ GpuMemorySnapshot sample_gpu_memory(ID3D12Device& device, std::optional<VideoMem
     if (auto owner = memory->allocator.load().lock()) {
         D3D12MA::Budget gpu{}, cpu{};
         owner->allocator->GetBudget(&gpu, &cpu);
-        snapshot.backing_bytes = gpu.Stats.BlockBytes + cpu.Stats.BlockBytes;
-        snapshot.block_count = gpu.Stats.BlockCount + cpu.Stats.BlockCount;
+        snapshot.backing_bytes += gpu.Stats.BlockBytes + cpu.Stats.BlockBytes;
+        snapshot.block_count += gpu.Stats.BlockCount + cpu.Stats.BlockCount;
     }
     return snapshot;
 }
@@ -355,12 +381,15 @@ ID3D12Heap* extend_texture_tiles(Device& device, ID3D12Resource& resource, unsig
         check(resource.SetPrivateDataInterface(resource_lifetime_guid, owner.Get()), "Attach texture mappings");
         owner->attached();
     }
-    auto ledger = Make<Lifetime>(memory, subsystem, bytes);
+    // Keep every heap in the group's original accounting domain. The heap
+    // owns allocation accounting, and the virtual resource owns queue holds.
+    auto ledger = Make<Lifetime>(memory, owner->group(), bytes, true);
     if (!ledger)
         throw std::bad_alloc();
     check(heap->SetPrivateDataInterface(resource_lifetime_guid, ledger.Get()), "Track texture heap");
     ledger->attached();
     owner->texture_heaps.push_back(heap);
+    owner->extend_mapped_backing(bytes);
     owner->texture_tiles += count;
     record_admission(native, choice.result, bytes, bytes, true);
     return heap.Get();
