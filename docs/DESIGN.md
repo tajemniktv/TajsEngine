@@ -23,7 +23,7 @@ what works for a particular revision and workload.
 | What a name means | [Vocabulary](#vocabulary) · [Named systems](#named-systems) |
 | What the engine builds on | [Core primitives](#core-primitives) · [Shared contracts](#shared-contracts) |
 | What happens to an edit | [Projects and assets](#projects-and-assets) · [Scenes and Worlds](#scenes-and-worlds) · [Authoring](#authoring-and-play) · [Simulate](#simulate) · [Play in Editor](#play-in-editor) |
-| Where to run an experiment | [Everyday controls](#everyday-controls) · [Lab workspace](#lab-workspace) · [Snapshots and captures](#snapshots-and-captures) |
+| Where to run an experiment | [Everyday controls](#everyday-controls) · [Lab workspace](#lab-workspace) · [Fixtures and experiments](#fixtures-and-experiments) · [Snapshots and captures](#snapshots-and-captures) |
 | What powers the editor and in-game interfaces | [TajsUI](#tajsui) |
 | Who owns time, poses, terrain, audio or behavior | [Simulation and other domains](#simulation-and-other-domains) |
 | Who decides what gets drawn | [Rendering](#rendering) · [TajsGeometry](#tajsgeometry) · [TajsMaterials](#tajsmaterials) · [Light transport](#light-transport) |
@@ -95,19 +95,27 @@ Systems can serve several branches, and their dependencies cross the tree.
   - [TajsRT and TajsBVH](#one-surface-several-readers)
   - [TajsLighting](#tajslighting)
     - Direct lighting and [TajsShadows](#tajsshadows)
-    - [TajsGI](#tajsgi), TajsAO and environment lighting
+    - [TajsGI](#tajsgi) — indirect diffuse and indirect specular
+    - TajsAO and environment lighting
     - [TajsPT and light transport](#light-transport)
   - [Reconstruction and presentation](#reconstruction-and-presentation)
 - **[Engine systems](#simulation-and-other-domains)**
-  - Physics, navigation, animation and audio
-  - Terrain, foliage, procedural generation and effects
+  - Physics
+  - Navigation
+  - Animation and deformation
+  - Audio
+  - Terrain
+  - Foliage
+  - Procedural generation
+  - Effects
   - Input, behavior and scripting
 - **[TajsUI](#tajsui)** — shared widgets, layout, interaction and drawing
 - **[Editor](#authoring-and-play)**
   - Workspace, documents, asset editors and viewport tools
   - [Simulate](#simulate) and [Play in Editor](#play-in-editor)
 - **[Research and qualification](#research-and-comparison)**
-  - [Lab workspace](#lab-workspace), fixtures, captures and comparisons
+  - [Lab workspace](#lab-workspace), captures and comparisons
+  - [Fixtures and saved experiments](#fixtures-and-experiments)
   - [References, measurements and design checks](#qualification)
 
 **Ownership follows the decision.** Core supplies mechanisms. The domain
@@ -152,9 +160,9 @@ TajsShadows can use shadow maps, ray queries or a combination of the two.
 | [TajsRT and TajsBVH](#one-surface-several-readers) | Software ray queries and the acceleration structures and traversal that support them. |
 | [TajsLighting](#tajslighting) | The common lighting framework. It defines what each contribution means and how methods combine to produce illumination. |
 | [TajsShadows](#tajsshadows) | Visibility and transmittance along lighting connections, including shadows from directional and local lights. |
-| [TajsGI](#tajsgi) | Indirect illumination and the techniques that estimate it. |
+| [TajsGI](#tajsgi) | The branch of TajsLighting covering indirect diffuse and indirect specular illumination. |
 | [TajsAO](#light-transport) | Ambient occlusion for a declared unresolved ambient term. |
-| [TajsPT](#light-transport) | Path integration for interactive Path Transport and converging Path Reference. |
+| [TajsPT](#light-transport) | Path integration shared by interactive rendering and Path Reference. One integrator can estimate several lighting contributions. |
 
 ### Authored and live state
 
@@ -174,8 +182,9 @@ TajsShadows can use shadow maps, ray queries or a combination of the two.
 | **Player / observer** | The player remains controllable in gameplay. An observer can inspect the same World through an independent camera. A Play session can have an observer without a player. |
 | **Viewport / camera** | A viewport is a view onto a World. Its navigation camera can be independent of an authored Camera component. |
 | **Cell** | A spatial unit of world membership or streaming. An author need not split a Scene along cell boundaries. |
-| **TajsEngineLab / Lab workspace** | TajsEngineLab is a project containing Scenes and assets. The proposed Lab workspace is an editor layout for running comparisons in any project. |
-| **Fixture** | A repeatable test case with known inputs, conditions and a question to answer. A Scene can be part of a fixture. |
+| **TajsEngineLab / Lab workspace** | TajsEngineLab is an authored project. The Lab workspace brings comparison tools together in any project. |
+| **Fixture** | A repeatable test case with known inputs, conditions and a question to answer. It includes or identifies the content it needs. |
+| **Experiment / run** | An Experiment describes what to compare and how. A run records one execution, its actual inputs and its results. |
 | **Viewport snapshot / capture set** | A viewport snapshot saves one image. A capture set records several requested outputs and the conditions used to produce them. |
 
 ### Data and execution
@@ -199,6 +208,9 @@ TajsShadows can use shadow maps, ray queries or a combination of the two.
 | Term | Meaning |
 | --- | --- |
 | **Evaluated surface** | A placed section at a specified World revision and pose, including its material binding and applicable deformation. |
+| **Source geometry** | The geometry a product derives from. Name the stage and revision, such as an imported mesh before simplification or a surface after deformation. Exactness refers to that named input. |
+| **Proxy** | A substitute representation with a stated approximation and limits, such as a coarse mesh covering a region while finer pages load. |
+| **Fallback** | An alternative used when the requested result cannot be supplied. A geometry fallback can use an exact retained mesh or an acceptable proxy. Report which was used and why. |
 | **Representation** | A physical form serving a reader, such as indexed streams, cluster pages, ray acceleration input or a collision shape. |
 | **Cluster / page / cut** | A cluster groups geometry for processing. A page groups data for transfer and residency. A cut selects hierarchy elements that together represent the required surface. |
 | **LOD / residency / winner** | Level of detail describes a representation's fidelity. Resident alternatives are available to choose from. The winner is the representation that actually supplied a sample. |
@@ -383,12 +395,15 @@ and root count do not determine its role.
 | Domain | Direction and shared boundary |
 | --- | --- |
 | Animation and deformation | Evaluate a pose for a specified time and placement. Share it across bounds, raster, rays and tools. Keep prior positions only across a valid correspondence. Skinning, morphing, cloth and particles must declare how they affect bounds and history. |
-| Physics and navigation | Use the same entities, spaces, terrain and time. Give collision shapes and traversability their own derivation and validity. Camera detail changes alone cannot change collision. Validate delayed builds against the live World. |
-| Terrain and foliage | Treat terrain as an ordinary editable Scene object. Sculpting, paint, holes, collision and streaming must agree on the edit. Preserve scatter recipes and placement identity through batching, shadow selection and queries. |
+| Physics | Derive collision shapes from declared inputs and evaluate motion and contacts at the World tick. Camera detail changes alone cannot change collision. |
+| Navigation | Derive traversability for an agent from the relevant World geometry and obstacles. Check delayed builds against changes to the region before publishing. |
+| Terrain | Treat terrain as an editable Scene object. Sculpting, paint and holes must agree across visible surfaces, collision, navigation and streamed regions. |
+| Foliage | Preserve scatter recipes and individual placement identity through batching, shadow selection and queries. Identify which placements depend on a surface edit. |
 | Environment | Own atmosphere, time of day, sun and moon. An authored Directional Light contributes independently. Separate visible sky from illumination and reflection products. Update dependent caches when inputs change. |
 | Audio | Follow live listeners, sources, transforms and session lifetime. Isolate preview and Play. Spatialization, acoustic queries, mixing and authoring depth remain open. |
 | Input and behavior | Route input through the active context. Keep simulation actions distinct from editor gestures. Attach behavior through typed components with inspectable properties and explicit references. |
-| Procedural worlds and effects | Preserve recipe inputs, seeds where relevant, time and dependencies. Water, weather, fluid models and the breadth of gameplay systems remain open. |
+| Procedural generation | Preserve recipe inputs, relevant seeds and dependencies so a result can be regenerated. |
+| Effects | Evaluate time-dependent effects against the owning World and identify the state needed to restart them. Water, weather and fluid models remain open. |
 
 **Scripting direction.** Readable, diffable text owns the program. A visual
 editor may edit a supported subset of that same program. Preserve unsupported
@@ -502,11 +517,9 @@ repeatable setup or a reference.
 ### Everyday controls
 
 - **Project Settings** exposes all user-configurable rendering options,
-  including experimental controls. Group them by result. For example, expanding
-  **Indirect Diffuse** could reveal a probe gather with individual tracing
-  toggles and a radiance cache with its own update controls. Several can be
-  active together. Show dependencies, effective values and why a control is
-  inactive. The available techniques can evolve.
+  including experimental controls. Group them by result. Expand **Indirect
+  Diffuse** to inspect and adjust the techniques working together to produce
+  it. Show dependencies, effective values and why a control is inactive.
 - **Each viewport** can show its own debug output, including intermediate
   products such as normals, coverage, page residency and individual lighting
   contributions. Looking at a diagnostic leaves other views and saved project
@@ -517,8 +530,8 @@ repeatable setup or a reference.
 
 ### Lab workspace
 
-**Direction.** A dedicated workspace could bring these tools together in the
-editor. Open it on the current Scene or choose a standardized fixture. Start
+The **Lab** is a dedicated editor workspace for comparisons in any project.
+Open it on the current Scene or choose a standardized fixture. Start
 with two viewports, A and B. Link their cameras and evaluated time for a
 matched comparison. Allow independent navigation for inspection. Each side
 can select its own settings overrides, reference or debug output.
@@ -531,12 +544,39 @@ sample positions, revisions or output meanings before interpreting a
 difference as an error. Two methods can disagree without either being a
 qualified reference.
 
-**TajsEngineLab** remains an ordinary authored project. A walkable Campus
-with graphics stations is the showcase direction. Small analytical fixtures
-and repeatable camera routes should also open through ordinary editing.
-Standard fixtures pin the relevant content, configuration, camera or route,
-time, seeds and expected observations. The same fixture should be usable
-interactively and through automation.
+**TajsEngineLab** remains an ordinary authored project. Its walkable Campus
+with graphics stations can showcase experiments. Opening the Lab workspace
+in another project leaves that project and its content in place.
+
+### Fixtures and experiments
+
+The engine supplies a versioned set of **standard fixtures**, including the
+meshes, materials, textures and other inputs each case needs. The editor and
+headless tools can resolve the same fixture without TajsEngineLab or a manual
+import. Each fixture identifies its setup, camera or route, time, relevant
+seeds and expected observations. Its reference claims still need evidence.
+
+For example, open a cutout fixture in an ordinary viewport, inspect its mesh
+and material, then try changing the alpha cutoff on side B in the Lab. Keep
+the supplied original intact. To keep an edited material, make a project
+variant that records which fixture revision it came from. A later update to
+the supplied content must leave the author's changes intact.
+
+**Direction.** Let an author save a comparison as a reusable **Experiment**
+in the project. It references a fixture or Scene and records the camera or
+route, timing, A/B overrides, requested outputs and comparison rules. Run it
+from the editor or through automation. A quick comparison needs no saved
+Experiment. Saving one leaves Project Settings unchanged.
+
+A **run** records the resolved revisions, effective settings, captures and
+measurements separately. If a material has changed since the previous run,
+show that change alongside the difference image. Reproducing the earlier run
+requires the earlier inputs. Report missing revisions explicitly.
+
+**Open.** Should fixtures and Experiments have their own asset types in the
+Content Browser? Standard cases need stable identities and inspectable
+dependencies even if some are generated. The choice of how to retain old
+inputs, including unsaved edits, is also open.
 
 ### Snapshots and captures
 
@@ -557,9 +597,6 @@ camera and time. Then isolate the leaf in a small fixture and use the same
 outputs to check which stage first disagrees. The existing
 [capture and comparison tools](DEVELOPMENT.md#capture-and-compare) provide
 part of this workflow.
-
-**Open.** Decide whether a comparison setup can be saved and rerun after the
-project changes, and what it would preserve beyond the captured results.
 
 ## Rendering
 
@@ -582,17 +619,25 @@ streaming run can intentionally use different populations. Record that choice.
    Distinguish planned, cached, executed, completed and displayed work. A debug
    output can itself change demand.
 
-| Purpose | Guarantee |
+| Lighting approach | Guarantee |
 | --- | --- |
 | **Composable Lighting** | Independently controllable contributions, including direct diffuse and specular. Several techniques can cooperate within each contribution. |
-| **Path Transport** | Interactive integration with explicit sampling, termination, bounce, work and reconstruction policies. Show which contributions can actually be isolated. |
-| **Path Reference** | Native-resolution converging control with explicit seeds, samples, depth and reset conditions. Bypass interactive approximations, estimator-changing caches, upscaling and frame generation. Selecting it leaves persisted interactive settings intact. |
+| **Path Transport** | TajsPT integrates light paths with explicit sampling, termination, bounce, work and reconstruction policies. Show which contributions can actually be isolated. |
 
-Keep primary visibility independent of lighting where supported. Compare
-conventional raster, visibility-buffer raster with split or fused resolve, and
-software camera rays with matched inputs. Preserve a software-ray primary and
-an independent reference path. Name the actual providers in settings. A broad
-label such as “Hybrid” cannot identify which work produced a pixel.
+Primary visibility is independent of lighting. Rasterization writes a
+visibility buffer for deferred surface shading. Ray tracing finds the primary
+hit with camera rays. Both use the same surface and material definitions.
+
+**Path Reference** uses TajsPT to produce a converging native-resolution
+control. Pin the seeds, sample count, path depth and reset conditions. Bypass
+interactive approximations, caches that change the estimator, upscaling and
+frame generation. Optimizations that preserve the reference result can stay.
+Keep the raw output available for [independent checks](#reference-hierarchy).
+Selecting the reference leaves saved interactive settings intact.
+
+**Open.** Decide whether to expose Reference as a profile of Path Transport,
+a shortcut from any lighting setup, or both. Each entry point must produce
+the same reference for the same inputs.
 
 ### Settings and effective behavior
 
@@ -756,11 +801,25 @@ the affected work.
 
 ## TajsLighting
 
-TajsLighting is the shared framework for computing illumination. It defines
-the contributions, the inputs they require and the rules for combining them.
-TajsRenderer plans and schedules the work for a view. TajsMaterials defines
-the surface response. TajsGeometry and TajsRT supply geometry and queries.
-Composable Lighting, Path Transport and Path Reference use these same meanings.
+**TajsLighting** defines which light contributes to a pixel and how to count
+each contribution once. **TajsGI** groups the indirect contributions.
+**TajsShadows** answers how much light gets through on a connection.
+**TajsPT** can integrate many contributions together in one path calculation.
+
+Consider a lamp beside a red wall and a glossy white floor.
+
+| What the floor shows | How TajsLighting accounts for it |
+| --- | --- |
+| Light from the lamp reaching the floor directly | Direct diffuse and direct specular, including the highlight from the lamp |
+| A shadow cast by a chair between the lamp and floor | TajsShadows determines how much of that direct light reaches the floor |
+| A soft red tint from light bouncing off the wall | TajsGI · indirect diffuse |
+| A glossy image of the lit wall | TajsGI · indirect specular |
+
+These names describe the result independently of the method. If TajsPT
+already includes the reflected wall, adding a separate reflection estimate
+for those paths would count its light twice. TajsRenderer schedules the work.
+TajsMaterials defines the surface response. TajsGeometry and TajsRT supply
+geometry and queries.
 
 ### Composing techniques
 
@@ -850,27 +909,17 @@ any change in the shadow.
 
 ## TajsGI
 
-What light arrives after interacting with the rest of the world? A red wall
-can tint a nearby white surface. A glossy floor can show a reflection of the
-same wall. The two effects have different sampling needs and can depend on
-the same geometry, material, light and visibility data.
+Use **TajsGI** as the umbrella term for indirect illumination in TajsEngine.
+Under it, expose **Indirect Diffuse** and **Indirect Specular** independently
+where the estimator supports it. The distinction describes how the receiving
+surface scatters the arriving light. The red tint and the reflected wall in
+the [floor example](#tajslighting) can share incoming radiance even though
+they sample it differently.
 
-Expose indirect diffuse and indirect specular independently where the chosen
-estimator supports it. Reflections contribute to the specular result. For
-each method, specify what part of the signal it estimates, what data it can
-see and what happens outside that domain.
-
-**Future experiment — indirect diffuse.** A screen probe gather could use
-screen traces for nearby detail and query a world-space radiance cache for
-incoming light beyond the visible surfaces. Radiance probes at several scales
-could populate that cache. A voxel representation might help answer particular
-visibility queries. The user could disable screen traces to isolate their
-effect while keeping the probe gather and cache active, provided the remaining
-configuration can still supply the required samples.
-
-The experiment produces one indirect diffuse result. Adding every intermediate
-buffer to the image would count some paths more than once. The choice of
-probes, cascades, caches, voxelization and tracing methods remains open.
+Each contribution can use a [composition of techniques](#composing-techniques).
+Let the author isolate a technique and see which others still ran. Report
+the actual composition when comparing results. Selecting “TajsGI” alone
+would tell the author nothing about how the light was estimated.
 
 - A screen-space trace that leaves the image has no answer beyond the edge.
   A valid sample of a black surface can have zero radiance. Preserve that
@@ -887,9 +936,8 @@ reflection remains visible. Change the wall color, then remove it. Compare
 the diffuse tint and reflection separately against a matched reference.
 Inspect coverage, stale lighting, temporal response and frame cost under motion.
 
-**Open.** Decide whether TajsGI owns both indirect contributions or whether
-reflections have their own owner. Either way, each path has to be accounted
-for exactly once.
+**Open.** Decide which techniques to offer, how to share work between
+contributions and whether reflections need a dedicated implementation.
 
 ## Reconstruction and presentation
 
@@ -967,6 +1015,7 @@ would establish, without claiming the current engine passes it.
 | Place two linked lamps, override one, edit the source, undo, save and reopen | Local versus shared changes, persistent identity and active selections |
 | Simulate a Scene with no player, move the editor camera and stop | Camera control, live simulation and unchanged authored state |
 | Compare the same fixture in an ordinary viewport and the Lab workspace, then capture several debug outputs | Equivalent inputs, intentional overrides, numerical differences and unavailable outputs |
+| Save an Experiment using a supplied fixture, edit a project variant and rerun headlessly | Unchanged standard inputs, changed dependencies, repeatable setup and separate run results |
 | Import a mirrored animated cutout, change its material and reimport while older work finishes | Source conversion, posed bounds, sampler and tangent interpretation, old versus current revision |
 | Play an unsaved Scene in the editor viewport, steer the player from an observer view, change a live light and stop | Independent controls, visible live edits, unchanged draft and restored editing view |
 | Disable one technique inside a lighting contribution in a minimal Scene and an authored world | Same controls, actual remaining stages, shared work, image change and measured cost |
@@ -975,12 +1024,12 @@ would establish, without claiming the current engine passes it.
 | Toggle a method off at startup and on → off → on during use | Requested and effective settings, exclusive work, retained shared inputs, history and release |
 | Translate a known scene far from the origin with two independent cameras | Local detail, world placement, ray endpoints, collision and motion continuity |
 
-### Open and deferred work
+## Open and deferred work
 
 - **Open** — large-world precision and partitioning, hierarchy and page layout,
   exact error budgets by reader, cross-view priority policy, material graph
-  representation, advanced filtering and the detailed simulation and scripting
-  choices above. Resolve them against real consumers.
+  representation, advanced filtering, gameplay scope and the detailed simulation
+  and scripting choices above. Resolve them against real consumers.
 - **Research** — advanced GI compositions, compute rasterization, alternative
   acceleration and reuse strategies, learned techniques and advanced compression
   require matched controls. Perceptual shortcuts follow qualified physical baselines.
@@ -989,9 +1038,11 @@ would establish, without claiming the current engine passes it.
   for another ray. TajsAdaptiveBVH explores choosing traversal work from
   measured costs. The combined experiment and its TajsMaterials research
   milestone (TM5) are outside current foundation work.
-- **Tooling direction** — an architecture explorer could expose dependencies,
-  reverse impact and claim-specific evidence. Its representation is open.
-  Keep the design readable without a separate tool or private research library.
+- **Open tooling idea** — an Architecture Explorer could be a read-only editor
+  panel. For a selected system, show its design, the dependencies reported by
+  the running build and the claims tested at specific revisions. Link back to
+  each source and flag missing or outdated evidence. Defer the panel if it
+  would require maintaining a second description of the engine by hand.
 - **Longer-term possibility** — a visual editor for custom rendering pipelines
   is deferred beyond the lighting research above. Code-defined compositions
   and their editor controls stand on their own. Material authoring graphs are
