@@ -6,6 +6,7 @@ import csv
 from datetime import datetime, timezone
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import platform
@@ -34,7 +35,8 @@ CONTROLS = {
     "studio": None, "courtyard": None, "indoor": None, "outdoor": None, "dynamic": "indoor", "streaming": "outdoor",
 }
 PRIMITIVES = ("geo-cube", "geo-column", "geo-plane", "geo-sphere", "geo-cylinder", "geo-cone", "geo-capsule")
-GEOMETRY = PRIMITIVES + ("geo-grid", "geo-grid-motion", "geo-corridor", "geo-overlap", "geo-occluded", "geo-partial", "geo-occlusion-route", "geo-mirrored", "geo-masked", "geo-cutout", "geo-seam", "geo-rigid", "geo-morph", "geo-skin", "geo-deform", "geo-relief", "geo-relief-route", "geo-relief-route-shared", "geo-relief-route-distinct")
+RESIDENT_RELIEF = "geo-relief-route-resident"
+GEOMETRY = PRIMITIVES + ("geo-grid", "geo-grid-motion", "geo-corridor", "geo-overlap", "geo-occluded", "geo-partial", "geo-occlusion-route", "geo-mirrored", "geo-masked", "geo-cutout", "geo-seam", "geo-rigid", "geo-morph", "geo-skin", "geo-deform", "geo-relief", "geo-relief-route", "geo-relief-route-shared", "geo-relief-route-distinct", RESIDENT_RELIEF)
 for geometry in GEOMETRY:
     CONTROLS[geometry + "-z"] = None
     CONTROLS[geometry] = geometry + "-z"
@@ -50,6 +52,8 @@ SHADER_TRIALS = {
     "Switch to software primary rays": ("directional", "directional-software"),
 }
 PERIOD = 12
+DIRECT_CASES = ("direct-1080", "direct-split")
+DIRECT_FRAME_BUDGET_MS = 16.67
 HARDWARE_KEYS = ("adapter", "vendor_id", "device_id", "subsystem_id", "revision", "driver",
                  "shader_model", "gpu_validation", "api_validation", "gpu_markers", "resource_events")
 
@@ -63,6 +67,9 @@ def sources(exe):
         return subprocess.check_output(["git", *args], cwd=ROOT, text=True).strip()
 
     paths = ["tests/support/benchmark_scenes.h", "tests/support/lighting_route.h", "tests/support/render_fixture.h"]
+    paths += ["tests/native/renderer/benchmark.cpp", "tests/support/benchmark_metrics.cpp",
+              "tools/benchmarks/render.py", "tools/benchmarks/render_metrics.py", "tools/benchmarks/motion.py",
+              "tools/benchmarks/lab.py"]
     paths += ["engine/scene/geometry_fixture.h", "engine/scene/geometry_fixture.cpp",
               "engine/assets/primitive_mesh.h", "engine/assets/primitive_mesh.cpp"]
     paths += [f"tests/fixtures/rendering/reference/{name.title()}.pbrt" for name in REFERENCE if name != "energy"]
@@ -96,6 +103,37 @@ def validate_primary(name, decision, gpu):
             raise ValueError(f"{name}: missing ordered Hi-Z work")
 
 
+def validate_relief_route(rows, name, geometry_policy):
+    settled = name.removesuffix("-z") == RESIDENT_RELIEF
+    gpu_pages = geometry_policy == "gpu"
+    sections = 1 if name.removesuffix("-z") in ("geo-relief-route", RESIDENT_RELIEF) else 513
+    if any(r["counters"]["authored_sections"] != sections for r in rows):
+        raise ValueError(f"{name}: incorrect static placement count")
+    measured = [row for row in rows if row["phase"] == "changing"]
+    for start in range(0, len(measured), PERIOD):
+        cycle = measured[start:start + PERIOD]
+        if [r["camera"][0] for r in cycle] != [-6, -6, -3, -3, 0, 0, 6, 6, 3, 3, 0, 0]:
+            raise ValueError(f"{name}: relief camera route changed")
+        uploads = [r["counters"]["detail_page_staging_bytes"] for r in cycle]
+        if any(uploads[1::2]) or any(uploads) != (gpu_pages and not settled):
+            raise ValueError(f"{name}: unexpected transition or stationary upload pattern {uploads}")
+        if gpu_pages and any(r["cpu_ms"]["detail_assemble"] or
+                             bool(r["counters"]["detail_page_patch"]) != bool(upload)
+                             for r, upload in zip(cycle, uploads, strict=True)):
+            raise ValueError(f"{name}: expected incremental replacement on upload frames only")
+        if any(r["counters"]["detail_spare_bytes"] > 1024 * 1024 or
+               r["counters"]["detail_recycled_buffers"] > int(bool(upload))
+               for r, upload in zip(cycle, uploads, strict=True)):
+            raise ValueError(f"{name}: invalid detail buffer retention or reuse")
+        if gpu_pages and any(not r["counters"]["detail_pages_resident"] for r in cycle):
+            raise ValueError(f"{name}: missing resident detail during motion")
+        if settled and gpu_pages and any(
+                not r["counters"]["detail_fully_resident"] or r["counters"]["detail_pages_resident"] < 2
+                or r["counters"]["detail_pending_sources"] or r["counters"]["detail_page_loads"]
+                or r["counters"]["mesh_page_uploads"] or r["detail_upload_ranges"] for r in cycle):
+            raise ValueError(f"{name}: resident detail changed during measured motion")
+
+
 def validate(data, config, diagnostic):
     name = config["fixture"]
     for field in ("fixture", "schema", "present", "geometry_policy", "geometry_culling", "geometry_instances"):
@@ -118,28 +156,7 @@ def validate(data, config, diagnostic):
         if len({r["counters"]["scene_revision"] for r in rows}) != 1:
             raise ValueError(f"{name}: camera-only movement republished the scene")
     if name.startswith("geo-relief-route"):
-        gpu_pages = config["geometry_policy"] == "gpu"
-        sections = 1 if name.removesuffix("-z") == "geo-relief-route" else 513
-        if any(r["counters"]["authored_sections"] != sections for r in rows):
-            raise ValueError(f"{name}: incorrect static placement count")
-        measured = [row for row in rows if row["phase"] == "changing"]
-        for start in range(0, len(measured), PERIOD):
-            cycle = measured[start:start + PERIOD]
-            if [r["camera"][0] for r in cycle] != [-6, -6, -3, -3, 0, 0, 6, 6, 3, 3, 0, 0]:
-                raise ValueError(f"{name}: relief camera route changed")
-            uploads = [r["counters"]["detail_page_staging_bytes"] for r in cycle]
-            if any(uploads[1::2]) or any(uploads) != gpu_pages:
-                raise ValueError(f"{name}: unexpected transition or stationary upload pattern {uploads}")
-            if gpu_pages and any(r["cpu_ms"]["detail_assemble"] or
-                                 bool(r["counters"]["detail_page_patch"]) != bool(upload)
-                                 for r, upload in zip(cycle, uploads)):
-                raise ValueError(f"{name}: expected incremental replacement on upload frames only")
-            if any(r["counters"]["detail_spare_bytes"] > 1024 * 1024 or
-                   r["counters"]["detail_recycled_buffers"] > int(bool(upload))
-                   for r, upload in zip(cycle, uploads)):
-                raise ValueError(f"{name}: invalid detail buffer retention or reuse")
-            if gpu_pages and any(not r["counters"]["detail_pages_resident"] for r in cycle):
-                raise ValueError(f"{name}: missing resident detail during motion")
+        validate_relief_route(rows, name, config["geometry_policy"])
     previous = 0
     for i, row in enumerate(rows):
         if row["render_size"] != size or row["output_size"] != size:
@@ -259,6 +276,17 @@ def launch(exe, directory, config, diagnostic):
     return data, files[0]
 
 
+def native_source_build(data, commit):
+    source = data["source_build"]
+    if source.get("commit") != commit or type(source.get("dirty")) is not bool:
+        raise ValueError(f"Native benchmark build identity {source!r} does not match runner checkout {commit}")
+    return source
+
+
+def evidence_file(output, path):
+    return {"file": str(path.relative_to(output)), "sha256": sha256(path)}
+
+
 def identity(data):
     # Include the ordered decisions and camera route, without volatile frame IDs.
     route = []
@@ -300,26 +328,96 @@ def compare_case(current, baseline, root, previous):
     return result
 
 
+def relief_page_route(rows, config):
+    traced = [row for row in rows if "relief_page_rows" in row]
+    if [row["pose"] for row in traced] != list(range(PERIOD)):
+        raise ValueError("Resident relief is missing per-pose page identities")
+    area = config["width"] * config["height"]
+    result = {}
+    for row in traced:
+        page_rows = row["relief_page_rows"]
+        if sum(page["winning_pixels"] for page in page_rows) != area or any(page["entity"] != 1 for page in page_rows):
+            raise ValueError("Resident relief page trace lost coverage or selected the wrong surface")
+        if config["geometry_policy"] == "gpu" and len({page["page"] for page in page_rows if page["backing"] == 2}) < 2:
+            raise ValueError("Resident relief did not retain two distinct detail pages")
+        signature = sorted(tuple(page[k] for k in ("entity", "page", "lod", "backing", "geometry")) for page in page_rows)
+        if result and result[0]["signature"] != signature:
+            raise ValueError("Resident relief page identity changed between poses")
+        result[row["pose"]] = {"signature": signature, "winning_pixels": [page["winning_pixels"] for page in page_rows]}
+    return result
+
+
+def relief_timings(runs):
+    result = {}
+    for parity, label in enumerate(("transition", "hold")):
+        selected = [[row for row in run if row["phase"] == "changing" and row["pose"] % 2 == parity] for run in runs]
+        timing = summarize(selected)["changing"]
+        result[label] = {
+            "frames": timing["frames"],
+            "gpu_ms": {key: timing["gpu_ms"][key] for key in ("frame", "covered", "direct_list_gap", "direct_list_overlap")},
+            "cpu_ms": {key: timing["cpu_ms"][key] for key in ("frame", "prepare", "record", "detail_select", "detail_assemble", "detail_publish")},
+            "replacements": sum(bool(row["counters"]["detail_page_staging_bytes"]) for run in selected for row in run),
+        }
+    return result
+
+
+def compare_relief_pair(candidate, source, output):
+    name = candidate["identity"]["request"]["fixture"]
+    projection = candidate["relief_projection"]
+    if projection != source["relief_projection"] or candidate["images"].keys() != source["images"].keys():
+        raise ValueError(f"{name}: unmatched relief captures")
+    width, height = candidate["size"]
+    size = f"{width}x{height}"
+    near, far, limit = (projection[key] for key in ("near_m", "far_m", "depth_limit_m"))
+    result = {}
+    for pose, value in candidate["images"].items():
+        a = read_pfm(output / value["file"], size)
+        b = read_pfm(output / "source" / source["images"][pose]["file"], size)
+        if name.endswith("-z"):
+            if any(not (0 <= x < 1 and 0 <= y < 1) for x, y in zip(a[::3], b[::3], strict=True)):
+                raise ValueError(f"{name} {pose}: relief depth lost coverage")
+            depth_scale = 1 - near / far
+            worst = max(abs(near / (1 - x * depth_scale) - near / (1 - y * depth_scale)) for x, y in zip(a[::3], b[::3], strict=True))
+            if worst > limit:
+                raise ValueError(f"{name} {pose}: paired relief depth error {worst:.6g} m exceeds {limit:.6g} m")
+            result[pose] = {"axial_max_abs_error_m": worst, "limit_m": limit}
+        else:
+            if a[::3] != b[::3] or a[2::3] != b[2::3]:
+                raise ValueError(f"{name} {pose}: paired relief entity or front-facing coverage differs")
+            result[pose] = {"matching_entity_and_facing_pixels": width * height}
+    return result
+
+
 def measurement_steps(args, output, config, assets):
     name = config["fixture"]
     size = [config["width"], config["height"]]
-    result = {"size": size, "control": CONTROLS[name], "runs": args.runs, "raw": [], "images": {}, "replay": []}
+    result = {"size": size, "control": CONTROLS[name], "runs": args.runs, "raw": [], "images": {}, "replay": [], "evidence": []}
     if name.startswith("geo-"):
         result["channels"] = ["depth"] * 3 if name.endswith("-z") else ["entity", "page_primitive", "front_face"]
     runs, setup = [], []
-    expected = None
+    expected = expected_build = None
     for i in range(args.runs + int(name != "clear")):
         diagnostic = i == args.runs
         label = "diagnostic" if diagnostic else f"run-{i + 1}"
-        data, path = launch(args.exe, output / name / label, config, diagnostic)
+        directory = output / name / label
+        data, path = launch(args.exe, directory, config, diagnostic)
+        native_build = native_source_build(data, args.source_commit)
         key = identity(data)
-        if expected is not None and key != expected:
-            raise ValueError(f"{name}: hardware, route or settings changed between replays")
-        expected = key
+        if expected is not None and (key != expected or native_build != expected_build):
+            raise ValueError(f"{name}: build, hardware, route or settings changed between replays")
+        expected, expected_build = key, native_build
+        files = [directory / "benchmark-input.json", directory / "native.log", path, *sorted(path.parent.glob("*.pfm"))]
+        result["evidence"].append({"run": label, "files": [evidence_file(output, file) for file in files]})
         relative = str(path.relative_to(output))
         if diagnostic:
             result["diagnostic"] = relative
             result["diagnostic_counters"] = summarize([data["frames"]])["changing" if name in CHANGING else "steady"]["counters"]
+            if name in DIRECT_CASES:
+                result["direct_control"] = validate_direct_control(name, data.get("direct_control"))
+            if name.removesuffix("-z") == RESIDENT_RELIEF:
+                result["relief_projection"] = data["relief_projection"]
+                if not name.endswith("-z"):
+                    result["relief_page_route"] = relief_page_route(data["frames"], config)
         else:
             result["raw"].append(relative)
             runs.append(data["frames"])
@@ -333,7 +431,7 @@ def measurement_steps(args, output, config, assets):
                     raise ValueError(f"{name}: scene-linear replay diverged on {label}: {comparison}")
             if not i or diagnostic:
                 for capture in path.parent.glob("*.pfm"):
-                    result["images"].setdefault(capture.stem, {"file": str(capture.relative_to(output)), "sha256": sha256(capture)})
+                    result["images"].setdefault(capture.stem, evidence_file(output, capture))
             if diagnostic and name in CHANGING:
                 expected_poses = {"final"} | {f"pose-{pose}" for pose in range(PERIOD - 1)}
                 if result["images"].keys() != expected_poses:
@@ -359,6 +457,7 @@ def measurement_steps(args, output, config, assets):
                         raise ValueError(f"{name}: coverage or geometry changed while holding pose {pose}")
         yield None
     result["identity"] = dict(expected, request=config, asset_sha256=digest(assets))
+    result["native_build"] = expected_build
     result["setup_ms"] = {key: distribution([sample[key] for sample in setup]) for key in setup[0]}
     result["summary"] = summarize(runs)
     result["repetitions"] = []
@@ -373,6 +472,8 @@ def measurement_steps(args, output, config, assets):
             pose: summarize([[r for r in run if r["phase"] == "changing" and r["pose"] == pose] for run in runs])["changing"]["gpu_ms"]["frame"]
             for pose in range(PERIOD)
         }
+    if name.startswith("geo-relief-route"):
+        result["relief_timing"] = relief_timings(runs)
     yield result
 
 
@@ -398,6 +499,8 @@ def measure(args, output, config, assets):
     result["pair_order"] = ["gpu-first" if i % 2 else "source-first" for i in range(args.runs)]
     result["same_image"] = {key: value["sha256"] == source["images"][key]["sha256"]
                             for key, value in result["images"].items()}
+    if config["fixture"].removesuffix("-z") == RESIDENT_RELIEF:
+        result["relief_comparison"] = compare_relief_pair(result, source, output)
     return result
 
 
@@ -484,12 +587,58 @@ def check_equivalence(output, cases):
             raise ValueError(f"{name}: control radiance changed: {error}")
 
 
+def validate_direct_control(name, control):
+    expected_mode = "split" if name == "direct-split" else "fused"
+    if not isinstance(control, dict) or control.get("material_resolve") != expected_mode or control.get("extent") != [321, 181]:
+        raise ValueError(f"{name}: missing or mismatched independent direct-light control")
+    expected_cases = {"directional_diffuse", "directional_specular", "directional_combined", "spot_combined"}
+    samples = control["normal_incidence"]
+    if samples.keys() != expected_cases:
+        raise ValueError(f"{name}: incomplete independent direct-light samples")
+    for label, sample in samples.items():
+        actual, expected = sample["actual"], sample["expected"]
+        if len(actual) != 3 or len(expected) != 3 or any(
+                type(a) not in (int, float) or type(e) not in (int, float) or not math.isfinite(a) or not math.isfinite(e)
+                or a < 0 or e <= 0 or abs(a - e) > .002 * e + 1e-6 for a, e in zip(actual, expected)):
+            raise ValueError(f"{name}: independent direct-light radiance failed for {label}")
+    shadow = control["hard_shadow"]
+    occluded, exposed = shadow["occluded"], shadow["exposed"]
+    if (shadow["maximum_ratio"] != .25 or any(type(v) not in (int, float) or not math.isfinite(v) for v in (occluded, exposed))
+            or not 0 <= occluded < .25 * exposed):
+        raise ValueError(f"{name}: independent hard-shadow control failed")
+    return control
+
+
+def direct_frame_tails(samples, *, recovery=False):
+    result = {}
+    for clock in ("gpu_ms", "cpu_ms"):
+        values = [frame[clock]["frame"] for frame in samples]
+        observations = (spikes(values)[str(DIRECT_FRAME_BUDGET_MS)] if recovery
+                        else {"frames": sum(value > DIRECT_FRAME_BUDGET_MS for value in values)})
+        result[clock] = dict(distribution(values), limit_ms=DIRECT_FRAME_BUDGET_MS, **observations)
+    return result
+
+
+def map_refresh_samples(frames):
+    result = {}
+    for stage in ("shadow", "local_shadows"):
+        phases = {}
+        for phase in ("cold", "warm", "warmup", "steady"):
+            active = [f for f in frames if f["phase"] == phase and stage in f["gpu_ms"]]
+            if active:
+                phases[phase] = {"map_stage_ms": distribution([f["gpu_ms"][stage] for f in active]),
+                                 "direct_elapsed_ms": distribution([f["gpu_ms"]["frame"] for f in active])}
+        result[stage] = phases
+    return result
+
+
 def qualify_direct(root, cases):
-    """Gate the ordinary fused path. The matched split pass isolates material cost."""
+    """Gate serialized stationary p95 costs and untimed direct-light controls."""
     checks = {}
     issues = []
-    for name in ("direct-1080", "direct-split"):
+    for name in DIRECT_CASES:
         case = cases[name]
+        control = validate_direct_control(name, case.get("direct_control"))
         split = name == "direct-split"
         expected = dict(primary_visibility="raster",
                         material_resolve="split" if split else "fused",
@@ -502,12 +651,13 @@ def qualify_direct(root, cases):
         # the lighting shader. Measure the complete queue interval separately.
         groups = {"primary": (4, ("culling", "depth_prepass", "depth_pyramid", "occlusion_culling", "surfaces")),
                   "shadow_maps": (4, ("shadow_culling", "shadow", "local_shadows", "visibility", "local_shadow_mask")),
-                  "frame": (16.67, ("frame",))}
+                   "frame": (DIRECT_FRAME_BUDGET_MS, ("frame",))}
         if split:
             groups["material"] = (3, ("material_resolve",))
         groups["direct" if split else "material_and_direct"] = (3 if split else 6, ("receiver_lights", "lighting"))
         samples = []
         headroom = []
+        repeats = []
         for raw in case["raw"]:
             data = json.loads((root / raw).read_text(encoding="utf-8"))
             for decision in data["settings"]:
@@ -518,6 +668,7 @@ def qualify_direct(root, cases):
                                      f"{decision['denied_resources']}")
             if not all(any(stage in f["gpu_ms"] for f in data["frames"]) for stage in ("shadow", "local_shadows")):
                 raise ValueError(f"{name}: missing directional or local map generation")
+            steady = []
             for frame in data["frames"]:
                 mem = frame["memory_bytes"]
                 budget = mem["dxgi_local_budget"]
@@ -526,8 +677,12 @@ def qualify_direct(root, cases):
                     if not {"depth_prepass", "lighting", "visibility"} <= frame["gpu_ms"].keys() or (
                             split and "material_resolve" not in frame["gpu_ms"]):
                         raise ValueError(f"{name}: incomplete direct stages")
-                    samples.append(frame)
-        table = checks[name] = {"minimum_headroom_bytes": min(headroom)}
+                    steady.append(frame)
+            samples.extend(steady)
+            repeats.append({"raw": raw, "frame_tails": direct_frame_tails(steady, recovery=True),
+                            "map_refresh_by_phase": map_refresh_samples(data["frames"])})
+        table = checks[name] = {"minimum_headroom_bytes": min(headroom), "independent_control": control,
+                                "frame_tails": direct_frame_tails(samples), "repeats": repeats}
         if min(headroom) < 0:
             issues.append(f"{name} memory budget")
         for group, (limit, keys) in groups.items():
@@ -536,13 +691,19 @@ def qualify_direct(root, cases):
             if stats["p95"] > limit:
                 issues.append(f"{name} {group}")
         table["serialized_cpu_frame"] = distribution([row["cpu_ms"]["frame"] for row in samples])
-        if table["serialized_cpu_frame"]["p95"] > 16.67:
+        if table["serialized_cpu_frame"]["p95"] > DIRECT_FRAME_BUDGET_MS:
             issues.append(f"{name} serialized CPU frame")
     images = [root / cases[n]["images"]["final"]["file"] for n in checks]
     comparison = compare_linear(*images, (1920, 1080))
+    if min(comparison["reference_rgb_mean"], comparison["candidate_rgb_mean"]) <= 1e-4:
+        issues.append("insufficient direct workload radiance")
     if comparison["linear_rgb_relative_rmse"] is None or comparison["linear_rgb_relative_rmse"] > .002:
         issues.append("split linear error")
-    return dict(passed=not issues, failures=issues, budgets=checks, split_comparison=comparison)
+    return dict(passed=not issues, failures=issues, budgets=checks, split_comparison=comparison,
+                scope={"budget": "serialized stationary source-frame p95 at native 1920x1080",
+                       "controls": "independent untimed raster radiance and directional hard-shadow checks",
+                       "tails": "observed source-frame overruns and recovery by repeat; no pacing gate",
+                       "map_refresh": "observed map generation by phase; no dirty refresh budget"})
 
 
 def shader_profile(root, cases):
@@ -640,6 +801,9 @@ def main():
         eligible.update(name for name in CONTROLS if name.startswith("geo-"))
         if not args.fixture or not set(args.fixture) <= eligible or args.profile_shaders or args.qualify_direct:
             parser.error("Geometry trials require explicit raster fixtures without qualification or profiling overrides.")
+    if args.geometry_policy == "fixture" and not args.list and any(
+            name.removesuffix("-z") == RESIDENT_RELIEF for name in args.fixture or ()):
+        parser.error("Use an explicit source or GPU policy for the resident relief control.")
     if args.profile_shaders:
         if args.fixture or args.qualify_direct:
             parser.error("Shader profiling uses its own fixed fixture set.")
@@ -655,7 +819,8 @@ def main():
         parser.error("Use a 16:9 raster resolution with a width of 256 through 8192.")
     if not 2 <= args.runs <= 100 or any(n % PERIOD or not PERIOD <= n <= 10000 for n in (args.warmup, args.frames)):
         parser.error("Use 2–100 runs and positive multiples of 12 through 10000 for warmup and frames.")
-    configs = [request(args, name) for name in dict.fromkeys(args.fixture or CONTROLS)]
+    names = args.fixture or [name for name in CONTROLS if args.list or name.removesuffix("-z") != RESIDENT_RELIEF]
+    configs = [request(args, name) for name in dict.fromkeys(names)]
     if args.list:
         for config in configs:
             print(config["fixture"], f'{config["width"]}x{config["height"]}', "control", CONTROLS[config["fixture"]] or "-")
@@ -684,6 +849,7 @@ def main():
         if not build["shader_sha256"]:
             raise ValueError("No staged shader identities")
         report.update(build=build, source=sources(args.exe))
+        args.source_commit = report["source"]["commit"]
         for config in configs:
             name = config["fixture"]
             print(f"Running {name}", flush=True)

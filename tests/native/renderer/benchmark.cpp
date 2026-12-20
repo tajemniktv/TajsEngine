@@ -10,6 +10,7 @@
 #include "engine/platform/hdr_image.h"
 #include "engine/platform/window.h"
 #include "engine/renderer/frame/renderer.h"
+#include "tajs_build_identity.h"
 
 #include <algorithm>
 #include <array>
@@ -115,6 +116,126 @@ TEST(RendererBenchmark, RejectsIncorrectCubeDepthWithinCorrectSilhouette) {
     EXPECT_NO_THROW(verify(fixture, image));
     std::fill_n(image.pixels.data() + 4 * (8 * 16 + 8), 3, .25F);
     EXPECT_THROW(verify(fixture, image), std::runtime_error);
+}
+
+TEST(RendererBenchmark, RejectsMissingDirectLobesAndUnoccludedShadow) {
+    auto const combined = normal_incidence_radiance(8, true, true);
+    EXPECT_NO_THROW(verify_direct_radiance(combined, combined));
+    EXPECT_THROW(verify_direct_radiance(normal_incidence_radiance(8, true, false), combined), std::runtime_error);
+    EXPECT_THROW(verify_direct_radiance(normal_incidence_radiance(8, false, true), combined), std::runtime_error);
+    EXPECT_NO_THROW(verify_hard_shadow((std::array{.02, .4})));
+    EXPECT_THROW(verify_hard_shadow((std::array{.4, .4})), std::runtime_error);
+    EXPECT_THROW(verify_hard_shadow((std::array{0., 0.})), std::runtime_error);
+}
+
+TEST(RendererBenchmark, RejectsEmissiveOnlyDirectEndpoint) {
+    auto const            fixture = make_fixture("direct-1080");
+    constexpr unsigned    width = 32, height = 18;
+    platform::LinearImage image{width, height, std::vector<float>(width * height * 4, .1F)};
+    EXPECT_NO_THROW(verify(fixture, image));
+    std::ranges::fill(image.pixels, 0.F);
+    image.pixels[4U * (height / 2 * width + width / 2)] = 1.F;
+    EXPECT_THROW(verify(fixture, image), std::runtime_error);
+    for (unsigned y = 0; y < height; ++y) {
+        for (unsigned x = 9; x < 23; ++x) {
+            image.pixels[4U * (y * width + x)] = 3.F;
+        }
+    }
+    EXPECT_THROW(verify(fixture, image), std::runtime_error);
+}
+
+TEST(RendererBenchmark, RejectsReliefDepthShiftAndCoverageHole) {
+    auto fixture = make_fixture("geo-relief-route-resident-z");
+    pose(fixture, 0);
+    auto const&           camera = fixture.world.camera;
+    constexpr unsigned    width = 32, height = 18;
+    platform::LinearImage image{width, height, std::vector<float>(width * height * 4)};
+    for (unsigned y = 0; y < height; ++y) {
+        for (unsigned x = 0; x < width; ++x) {
+            double const distance = relief_probe_depth_m(x, y, width, height, camera);
+            auto const   z = float((1 - camera.near_distance_m / distance) / (1 - double(camera.near_distance_m) / camera.far_distance_m));
+            std::fill_n(image.pixels.data() + 4U * (y * width + x), 3, z);
+        }
+    }
+    EXPECT_NO_THROW(verify(fixture, image));
+    auto* const probe = image.pixels.data() + 4U * (height / 2 * width + width / 2);
+    std::fill_n(probe, 3, .5F);
+    EXPECT_THROW(verify(fixture, image), std::runtime_error);
+    std::fill_n(probe, 3, 1.F);
+    EXPECT_THROW(verify(fixture, image), std::runtime_error);
+}
+
+json direct_control(renderer::Renderer& viewer, bool split) {
+    using namespace renderer;
+    constexpr unsigned width = 321, height = 181;
+    viewer.resize(width, height);
+    FrameOptions frame = make_fixture("directional").frame;
+    frame.split_material_resolve = split;
+    frame.surface_emission = false;
+    auto world = test::world();
+    world.camera.position = {0, 0, -6};
+    auto& receiver = world.sections.emplace_back(test::section(1));
+    receiver.material.base_color = {.125F, .5F, .875F};
+    receiver.material.metallic = 0;
+    receiver.material.roughness = .5F;
+    receiver.material.index_of_refraction = 1.5F;
+    receiver.material.specular_factor = 1;
+    auto& light = world.lights.front();
+    light.entity = 2;
+    light.properties.direction = {0, 0, -1};
+    light.properties.shadows = false;
+    light.properties.color = {1, 1, 1};
+    light.properties.intensity = 8;
+    light.properties.range = 10;
+    light.properties.inner_degrees = 30;
+    light.properties.outer_degrees = 60;
+    test::publish(viewer, world, false);
+
+    auto const draw = [&](scene::Camera const& camera, FrameOptions const& options) {
+        viewer.draw(camera, options);
+        auto const& plan = viewer.frame_plan();
+        require(plan.available() && plan.primary.effective == FrameProvider::HardwareRaster && plan.effective.visibility_buffer() &&
+                    plan.effective.split_material_resolve == split && plan.executes(Stage::Lighting),
+                "Direct control did not execute the selected raster and material paths.");
+        auto image = viewer.capture_linear(Output::Lighting);
+        require(image.width == width && image.height == height && image.pixels.size() == 4U * width * height,
+                "Missing direct control readback.");
+        return image;
+    };
+
+    json       samples = json::object();
+    auto const record = [&](std::string_view name, double illuminance) {
+        auto const     image = draw(world.camera, frame);
+        auto const*    pixel = image.pixels.data() + 4U * (height / 2 * width + width / 2);
+        Radiance const actual{pixel[0], pixel[1], pixel[2]};
+        auto const     expected = normal_incidence_radiance(illuminance, frame.direct_diffuse, frame.direct_specular);
+        verify_direct_radiance(actual, expected);
+        samples[std::string(name)] = {{"actual", actual}, {"expected", expected}};
+    };
+    frame.direct_specular = false;
+    record("directional_diffuse", 8);
+    frame.direct_diffuse = false;
+    frame.direct_specular = true;
+    record("directional_specular", 8);
+    frame.direct_diffuse = true;
+    record("directional_combined", 8);
+
+    // The box's front surface at z=-.5 is 2 m down the spotlight's axis.
+    light.kind = scene::LightKind::Spot;
+    light.position = {0, 0, -2.5F};
+    light.properties.direction = {0, 0, 1};
+    test::publish(viewer, world, false);
+    record("spot_combined", 2);
+
+    auto shadow = make_fixture("shadow-static");
+    shadow.frame.split_material_resolve = split;
+    test::publish(viewer, shadow.world, false);
+    auto const regions = hard_shadow_regions(draw(shadow.world.camera, shadow.frame), shadow.world.sections.at(1).transform._41);
+    verify_hard_shadow(regions);
+    return {{"material_resolve", split ? "split" : "fused"},
+            {"extent", {width, height}},
+            {"normal_incidence", samples},
+            {"hard_shadow", {{"occluded", regions[0]}, {"exposed", regions[1]}, {"maximum_ratio", .25}}}};
 }
 
 struct Collection {
@@ -252,6 +373,8 @@ void run(bool present) {
     std::optional<renderer::Renderer>   viewer;
     std::optional<DiagnosticPrimitives> statistics;
     bool const                          relief_route = request.name.starts_with("geo-relief-route");
+    bool const                          resident_relief = resident_relief_fixture(request.name);
+    unsigned const                      relief_budget = resident_relief ? relief_resident_budget_kib : relief_pressure_budget_kib;
     if (request.name != "clear") {
         fixture.emplace(make_fixture(request.name, request.instances));
         if (request.culling != "fixture") {
@@ -276,7 +399,7 @@ void run(bool present) {
                 frame.mesh_page_budget_kib = 256;
             }
             if (relief_route) {
-                frame.mesh_page_budget_kib = 256;
+                frame.mesh_page_budget_kib = relief_budget;
                 frame.static_mesh_lod_error_pixels = .5F;
             }
             if (!frame.gpu_geometry) {
@@ -303,14 +426,25 @@ void run(bool present) {
                       {"present", present},
                       {"configuration", TAJS_BENCH_CONFIG},
                       {"compiler", TAJS_BENCH_COMPILER},
-                      {"setup_ms",
-                       {{"device", milliseconds(start, device_ready)},
-                        {"surface", milliseconds(device_ready, surface_ready)},
-                        {"fixture_and_renderer", milliseconds(surface_ready, ready)},
-                        {"total", milliseconds(start, ready)}}},
-                      {"hardware", hardware(device)},
-                      {"frames", json::array()},
-                      {"settings", json::array()}};
+#ifdef TAJS_SOURCE_REVISION
+                {"source_build", {{"commit", TAJS_SOURCE_REVISION}, {"dirty", std::string_view(TAJS_SOURCE_DIRTY) == "true"}}},
+#else
+                {"source_build", {{"commit", nullptr}, {"dirty", nullptr}}},
+#endif
+                {"setup_ms",
+                 {{"device", milliseconds(start, device_ready)},
+                  {"surface", milliseconds(device_ready, surface_ready)},
+                  {"fixture_and_renderer", milliseconds(surface_ready, ready)},
+                  {"total", milliseconds(start, ready)}}},
+                {"hardware", hardware(device)},
+                {"frames", json::array()},
+                {"settings", json::array()}};
+    if (resident_relief) {
+        auto const& camera = fixture->world.camera;
+        report["relief_projection"] = {{"near_m", camera.near_distance_m},
+                                       {"far_m", camera.far_distance_m},
+                                       {"depth_limit_m", relief_depth_error_limit_m(request.height, camera)}};
+    }
     bool const changing = fixture && fixture->changing;
     if (changing)
         require(request.frames % period == 0 && request.warmup % period == 0, "Changing routes require complete cycles.");
@@ -484,8 +618,21 @@ void run(bool present) {
             }
             row["counters"]["detail_peak_bytes"] = pages.peak_bytes;
             row["counters"]["detail_over_budget"] = pages.over_budget;
-            if (relief_route && request.geometry == "gpu")
-                require(pages.resident_bytes <= 256U * 1024U, "Relief detail exceeded its residency budget.");
+            if (relief_route) {
+                row["counters"]["detail_fully_resident"] = unsigned(pages.fully_resident);
+                row["counters"]["detail_pending_sources"] = pages.pending_sources;
+                row["counters"]["detail_page_rows"] = pages.page_rows;
+                row["detail_upload_ranges"] = json::array();
+                for (auto const& upload : viewer->mesh_page_uploads())
+                    row["detail_upload_ranges"].push_back({upload.source, upload.group, upload.level, upload.bytes});
+                if (request.geometry == "gpu") {
+                    require(pages.resident_bytes <= relief_budget * 1024U, "Relief detail exceeded its residency budget.");
+                    if (resident_relief && measured)
+                        require(pages.fully_resident && pages.resident >= 2 && !pages.staging_bytes && !pages.loads && !pages.uploads &&
+                                    !pages.preparation.page_patch && !pages.pending_sources,
+                                "Resident relief requires at least two unchanged, fully resident pages throughout measurement.");
+                }
+            }
             row["counters"]["authored_lights"] = fixture->world.lights.size();
             row["counters"]["authored_triangles"] =
                 std::accumulate(fixture->world.sections.begin(), fixture->world.sections.end(), std::size_t{},
@@ -525,8 +672,21 @@ void run(bool present) {
             auto const image = viewer->capture_linear(fixture->frame.output);
             verify(*fixture, image);
             platform::write_pfm(output.path() / (i + 1 == count ? "final.pfm" : std::format("pose-{}.pfm", index)), image);
+            if (request.diagnostic && resident_relief && !request.name.ends_with("-z")) {
+                auto const trace = viewer->capture_geometry_trace();
+                auto&      page_rows = report["frames"].back()["relief_page_rows"] = json::array();
+                for (auto const& item : trace.rows)
+                    page_rows.push_back({{"entity", item.key.entity},
+                                         {"page", item.key.page},
+                                         {"lod", item.lod},
+                                         {"backing", unsigned(item.residency)},
+                                         {"geometry", item.geometry_hash},
+                                         {"winning_pixels", item.winning_pixels}});
+            }
         }
     }
+    if (request.diagnostic && direct_qualification_fixture(request.name))
+        report["direct_control"] = direct_control(*viewer, fixture->frame.split_material_resolve);
     require(request.name != "streaming" || (request.geometry == "source" ? !streamed : streamed),
             "Unexpected mesh streaming activity for the selected geometry policy.");
     require(request.name != "shadow-moving" || caster_redrawn, "Moving caster failed to invalidate shadows.");

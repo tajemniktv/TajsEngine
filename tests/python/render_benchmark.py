@@ -10,10 +10,20 @@ from unittest.mock import patch
 from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools" / "benchmarks"))
-from render import measure, CONTROLS, HARDWARE_KEYS, PRIMITIVES, check_equivalence, compare_case, identity, validate, validate_primary
+from render import measure, CONTROLS, HARDWARE_KEYS, PRIMITIVES, RESIDENT_RELIEF, check_equivalence, compare_case, identity, native_source_build
+from render import relief_page_route, validate, validate_primary, validate_relief_route
 
 
 class RendererBenchmarkTests(unittest.TestCase):
+    def test_native_build_revision_cannot_be_substituted_by_checkout(self):
+        data = {"source_build": {"commit": "recorded", "dirty": True}}
+        self.assertEqual(native_source_build(data, "recorded"), data["source_build"])
+        with self.assertRaisesRegex(ValueError, "does not match runner checkout"):
+            native_source_build(data, "current")
+        data["source_build"]["dirty"] = "false"
+        with self.assertRaisesRegex(ValueError, "does not match runner checkout"):
+            native_source_build(data, "recorded")
+
     def test_paired_runs_alternate_before_separate_diagnostics(self):
         order = []
 
@@ -26,10 +36,39 @@ class RendererBenchmarkTests(unittest.TestCase):
                    "repetitions": [{"poses": "same", "gpu_ms": times}] * args.runs}
 
         with patch("render.measurement_steps", trial):
-            result = measure(SimpleNamespace(pair_source=True, runs=2), Path("."), {"geometry_policy": "gpu"}, {})
+            result = measure(SimpleNamespace(pair_source=True, runs=2), Path("."),
+                             {"fixture": "streaming", "geometry_policy": "gpu"}, {})
         self.assertEqual(order, [("source", 0), ("gpu", 0), ("gpu", 1), ("source", 1), ("source", 2), ("gpu", 2)])
         self.assertEqual(result["same_image"], {"final": False})
         self.assertEqual(result["paired_gpu"]["gpu_ms.p99"]["improved_pairs"], 2)
+
+    def test_settled_relief_rejects_replacement_and_requires_distinct_pages(self):
+        rows = []
+        for i, x in enumerate((-6, -6, -3, -3, 0, 0, 6, 6, 3, 3, 0, 0)):
+            counters = dict(authored_sections=1, detail_page_staging_bytes=0, detail_page_patch=0,
+                            detail_spare_bytes=0, detail_recycled_buffers=0, detail_pages_resident=2,
+                            detail_fully_resident=1, detail_pending_sources=0, detail_page_loads=0, mesh_page_uploads=0)
+            pages = [dict(entity=1, page=p, lod=0, backing=2, geometry=101 + p, winning_pixels=2) for p in (1, 2)]
+            rows.append(dict(phase="changing", pose=i, camera=[x], counters=counters, detail_upload_ranges=[],
+                             cpu_ms={"detail_assemble": 0}, relief_page_rows=pages))
+        validate_relief_route(rows, RESIDENT_RELIEF, "gpu")
+        with self.assertRaisesRegex(ValueError, "unexpected transition or stationary upload"):
+            validate_relief_route(rows, "geo-relief-route", "gpu")
+        rows[0]["counters"]["detail_page_staging_bytes"] = 32768
+        with self.assertRaisesRegex(ValueError, "unexpected transition or stationary upload"):
+            validate_relief_route(rows, RESIDENT_RELIEF, "gpu")
+        rows[0]["counters"]["detail_page_staging_bytes"] = 0
+        rows[0]["detail_upload_ranges"] = [[0, 1, 0, 128]]
+        with self.assertRaisesRegex(ValueError, "resident detail changed"):
+            validate_relief_route(rows, RESIDENT_RELIEF, "gpu")
+        config = {"width": 2, "height": 2, "geometry_policy": "gpu"}
+        self.assertEqual(len(relief_page_route(rows, config)), 12)
+        rows[7]["relief_page_rows"][1]["geometry"] = 222
+        with self.assertRaisesRegex(ValueError, "page identity changed"):
+            relief_page_route(rows, config)
+        rows[7]["relief_page_rows"][1]["page"] = 1
+        with self.assertRaisesRegex(ValueError, "two distinct detail pages"):
+            relief_page_route(rows, config)
 
     def setUp(self):
         self.config = dict(schema=1, fixture="streaming", width=320, height=180, warmup=12, frames=12, present=False)

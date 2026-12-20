@@ -2,11 +2,15 @@
 #include "engine/assets/texture_product.h"
 #include "engine/platform/dds_image.h"
 #include "engine/assets/asset_database.h"
+#include "engine/assets/native_asset_codec.h"
+#include "engine/core/diagnostics/diagnostics.h"
+#include "tajs_build_identity.h"
 
 #include <algorithm>
 #include <array>
 #include <atomic>
 #include <barrier>
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <cstring>
@@ -15,6 +19,7 @@
 #include <iostream>
 #include <stdexcept>
 #include <thread>
+#include <nlohmann/json.hpp>
 
 namespace {
 
@@ -316,4 +321,204 @@ TEST(AssetsTextureProducts, CutoutBlockAlphaClassification) {
     ASSERT_EQ(decoded.pixels.size(), image.pixels.size());
     for (unsigned i = 3; i < image.pixels.size(); i += 4)
         EXPECT_EQ(image.pixels[i] >= 128, decoded.pixels[i] >= 128);
+}
+
+namespace {
+using Json = nlohmann::json;
+
+// Orthogonal sawtooth and threshold signals isolate the channels and exercise
+// block variation and a metallic edge outside the 4-texel block boundaries.
+unsigned roughness_code(unsigned x) { return 24U + 3U * (x % 64U); }
+unsigned metallic_code(unsigned y) { return y % 64U < 27U ? 17U : 233U; }
+
+std::shared_ptr<ImageAsset const> benchmark_texture(unsigned side, bool metallic) {
+    RgbaImage image{side, side, std::vector<std::uint8_t>(std::size_t(side) * side * 4U, 255U)};
+    for (unsigned y = 0; y < side; ++y) {
+        auto* const row = image.pixels.data() + std::size_t(y) * side * 4U;
+        for (unsigned x = 0; x < side; ++x) {
+            row[4U * x + (metallic ? 3U : 0U)] = static_cast<std::uint8_t>(metallic ? metallic_code(y) : 255U - roughness_code(x));
+        }
+    }
+    return std::make_shared<ImageAsset const>(ImageAsset::imported(tajs::platform::encode_texture_png(image)));
+}
+
+struct ErrorStats {
+    double absolute = 0, squared = 0, maximum = 0;
+    void add(double error) {
+        absolute += std::abs(error);
+        squared += error * error;
+        maximum = std::max(maximum, std::abs(error));
+    }
+    Json summarize(std::size_t samples) const {
+        return {{"mae", absolute / (255. * samples)}, {"rmse", std::sqrt(squared / samples) / 255.}, {"max_abs", maximum / 255.}};
+    }
+};
+
+// Independent UNORM block decode in code-value units. Both modes use
+// little-endian 3-bit selectors, with the six-entry mode appending 0 and 255.
+struct Bc4Decode {
+    std::array<double, 8> values;
+    std::uint64_t         selectors = 0;
+    explicit Bc4Decode(std::uint8_t const* block) : values{double(block[0]), double(block[1])} {
+        for (unsigned i = 0; i < 6; ++i)
+            selectors |= std::uint64_t(block[i + 2]) << (8U * i);
+        unsigned const intervals = block[0] > block[1] ? 7U : 5U;
+        for (unsigned i = 1; i < intervals; ++i)
+            values[i + 1U] = ((intervals - i) * values[0] + i * values[1]) / intervals;
+        if (intervals == 5U) {
+            values[6] = 0;
+            values[7] = 255;
+        }
+    }
+    double operator[](unsigned pixel) const { return values[(selectors >> (3U * pixel)) & 7U]; }
+};
+
+Json benchmark_mip_errors(TextureProduct const& product, unsigned side, bool compressed) {
+    auto axis_prefix = [side](auto code) {
+        std::vector<unsigned> sums(side + 1U);
+        for (unsigned i = 0; i < side; ++i)
+            sums[i + 1U] = sums[i] + code(i);
+        return sums;
+    };
+    auto const roughness = axis_prefix(roughness_code), metallic = axis_prefix(metallic_code);
+    Json       report = Json::array();
+    unsigned   level = 0;
+    for (auto const& mip : product.mips) {
+        unsigned const stride = 1U << level;
+        expect(mip.width == side / stride && mip.height == mip.width, "Unexpected texture benchmark mip extent.");
+        auto const mean = [stride](auto const& prefix, unsigned coordinate) {
+            auto const start = coordinate * stride;
+            return (prefix[start + stride] - prefix[start]) / double(stride);
+        };
+        auto const* base = product.bytes.data() + mip.offset;
+        ErrorStats  rough_error, metal_error;
+        auto const  check = [&](unsigned x, unsigned y, double g, double b) {
+            rough_error.add(g - mean(roughness, x));
+            metal_error.add(b - mean(metallic, y));
+        };
+        if (compressed) {
+            for (unsigned by = 0; by < mip.row_count; ++by) {
+                for (unsigned bx = 0; bx < (mip.width + 3U) / 4U; ++bx) {
+                    auto const*     block = base + std::size_t(by) * mip.row_bytes + 16U * bx;
+                    Bc4Decode const g(block), b(block + 8U);
+                    for (unsigned y = 0; y < 4U && by * 4U + y < mip.height; ++y)
+                        for (unsigned x = 0; x < 4U && bx * 4U + x < mip.width; ++x)
+                            check(bx * 4U + x, by * 4U + y, g[y * 4U + x], b[y * 4U + x]);
+                }
+            }
+        } else {
+            for (unsigned y = 0; y < mip.height; ++y) {
+                auto const* row = base + std::size_t(y) * mip.row_bytes;
+                for (unsigned x = 0; x < mip.width; ++x)
+                    check(x, y, row[4U * x + 1U], row[4U * x + 2U]);
+            }
+            if (level == 0)
+                expect(rough_error.maximum == 0. && metal_error.maximum == 0., "Mip-zero source-expression packing changed.");
+        }
+        auto const samples = std::size_t(mip.width) * mip.height;
+        report.push_back({{"level", level++},
+                          {"extent", mip.width},
+                          {"samples", samples},
+                          {"roughness", rough_error.summarize(samples)},
+                          {"metallic", metal_error.summarize(samples)}});
+    }
+    return report;
+}
+
+auto time_ddc_product(auto const& build, bool cold) {
+    using namespace tajs::diagnostics;
+    auto const   cut = recorder().publication_cut();
+    auto const   start = std::chrono::steady_clock::now();
+    auto         product = build();
+    double const elapsed = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+    auto const   snapshot = recorder().snapshot(cut.event_sequence, cut.frame_sequence);
+    double       generated = 0, hits = 0;
+    for (auto const& event : snapshot.events) {
+        if (event.kind != EventKind::Counter || event.status != Status::Valid)
+            continue;
+        auto const label = std::string_view(event.label.data());
+        if (label == "DDC.GeneratedBytes")
+            generated += event.value;
+        else if (label == "DDC.HitBytes")
+            hits += event.value;
+    }
+    expect(cold ? generated > 0 && hits == 0 : generated == 0 && hits > 0, "Texture benchmark did not observe the selected DDC state.");
+    return std::pair(std::move(product), Json{{"wall_ms", elapsed}, {"generated_bytes", generated}, {"hit_bytes", hits}});
+}
+} // namespace
+
+TEST(AssetsTextureProducts, DISABLED_MetallicRoughnessBenchmark) {
+    auto const& runtime = tajs::test::runtime_options();
+    ASSERT_TRUE(runtime.isolated && testing::UnitTest::GetInstance()->test_to_run_count() == 1 && !runtime.artifacts.empty())
+        << "Run this benchmark alone with --test-in-process and --test-artifacts.";
+    auto const     config_path = runtime.artifacts / "texture-product-benchmark.json";
+    auto const     config = std::filesystem::exists(config_path) ? Json::parse(std::ifstream(config_path)) : Json::object();
+    auto const     sizes = config.value("sizes", std::vector<unsigned>{512});
+    unsigned const repeats = config.value("repeats", 1U);
+    ASSERT_TRUE(!sizes.empty() && sizes.size() <= 5 && repeats >= 1 && repeats <= 10);
+    ASSERT_TRUE(std::ranges::all_of(sizes, [](auto size) { return size >= 512 && size <= 8192 && std::has_single_bit(size); }));
+    tajs::test::TestDirectory output;
+    tajs::diagnostics::recorder().configure(
+        {.enabled = true, .cpu_scopes = false, .sparse_events = true, .tracy_cpu = false, .measure_observer_cost = false});
+    Json report = {{"schema", 1},
+                   {"sizes", sizes},
+                   {"repeats", repeats},
+                   {"samples", Json::array()},
+                   {"scope", "CPU wall time of expression packing and complete staged mip products; no GPU or import timing"},
+                   {"fixture", "1-R roughness sawtooth and A metallic threshold stripe; analytical box means in linear UNORM"}};
+#ifdef TAJS_SOURCE_REVISION
+    report["build"] = {{"commit", TAJS_SOURCE_REVISION}, {"dirty", std::string_view(TAJS_SOURCE_DIRTY) == "true"}};
+#endif
+    for (unsigned side : sizes) {
+        auto const gloss = benchmark_texture(side, false);
+        auto const metal = benchmark_texture(side, true);
+        for (unsigned repeat = 0; repeat < repeats; ++repeat) {
+            SCOPED_TRACE(side);
+            SCOPED_TRACE(repeat);
+            DerivedDataOptions const cache{.directory = output.path() / "ddc"};
+            expect(derived_data_usage(cache) == 0, "Texture benchmark cache must start empty.");
+            set_derived_data_options(cache);
+            auto const pack = [&] {
+                return metallic_roughness_image(gloss, metal, {RoughnessChannel::Red, RoughnessChannel::Alpha, true});
+            };
+            auto [cold_image, pack_cold] = time_ddc_product(pack, true);
+            auto const packed_hash = hash_asset_bytes(cold_image->bytes());
+            cold_image.reset(); // Release the weak-product cache's only strong reference before the DDC lookup.
+            auto [packed, pack_warm] = time_ddc_product(pack, false);
+            EXPECT_EQ(hash_asset_bytes(packed->bytes()), packed_hash);
+            Json trial = {{"extent", side},
+                          {"repeat", repeat + 1U},
+                          {"packing",
+                           {{"cold", pack_cold},
+                            {"warm", pack_warm},
+                            {"encoded_bytes", packed->bytes().size()},
+                            {"sha256", packed_hash},
+                            {"cache_bytes", derived_data_usage(cache)}}},
+                          {"mips", Json::object()}};
+            for (bool compressed : {false, true}) {
+                auto const codec = compressed ? TextureCompression::BC5MetallicRoughness : TextureCompression::None;
+                auto const build = [&] { return cached_texture_product(packed->bytes(), {.compression = codec}, cache); };
+                auto const cache_before = derived_data_usage(cache);
+                auto [product, cold] = time_ddc_product(build, true);
+                auto const hash = hash_asset_bytes(product.bytes);
+                auto const bytes = product.bytes.size();
+                auto const errors = benchmark_mip_errors(product, side, compressed);
+                product = {};
+                auto [cached, warm] = time_ddc_product(build, false);
+                EXPECT_EQ(hash_asset_bytes(cached.bytes), hash);
+                trial["mips"][compressed ? "bc5_metallic_roughness" : "rgba8"] = {{"cold", cold},
+                                                                                  {"warm", warm},
+                                                                                  {"payload_bytes", bytes},
+                                                                                  {"sha256", hash},
+                                                                                  {"cache_bytes", derived_data_usage(cache) - cache_before},
+                                                                                  {"levels", errors}};
+            }
+            report["samples"].push_back(std::move(trial));
+            auto file = std::ofstream(output.path() / "texture-products.json");
+            file.exceptions(std::ios::failbit | std::ios::badbit);
+            file << report.dump(2) << '\n';
+            file.close();
+            expect(clear_derived_data(cache) > 0, "Cannot clear the isolated texture benchmark cache after a trial.");
+        }
+    }
 }

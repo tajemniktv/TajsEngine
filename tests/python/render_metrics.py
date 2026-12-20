@@ -153,7 +153,11 @@ class DirectQualificationTests(unittest.TestCase):
                                                     depth_prepass=1, lighting=2, material_resolve=2 if split else 0),
                          cpu_ms=dict(frame=8), memory_bytes=dict(dxgi_local_budget=10, dxgi_local_peak_sampled=7, peak_allocated=8))
             sample = dict(settings=[dict(effective_settings=settings, denied_resources=[], fallback_reasons=[])], frames=[frame])
-            self.cases[name] = dict(raw=[name], images=dict(final=dict(file="endpoint.pfm")))
+            controls = dict(material_resolve="split" if split else "fused", extent=[321, 181], normal_incidence={
+                lobe: dict(actual=[1, 2, 3], expected=[1, 2, 3]) for lobe in (
+                    "directional_diffuse", "directional_specular", "directional_combined", "spot_combined")},
+                hard_shadow=dict(occluded=.05, exposed=1, maximum_ratio=.25))
+            self.cases[name] = dict(raw=[name], images=dict(final=dict(file="endpoint.pfm")), direct_control=controls)
             (self.root / name).write_text(json.dumps(sample))
 
     def change(self, update):
@@ -162,7 +166,7 @@ class DirectQualificationTests(unittest.TestCase):
         update(sample)
         path.write_text(json.dumps(sample))
 
-    @patch("render.compare_linear", return_value={"linear_rgb_relative_rmse": 0.})
+    @patch("render.compare_linear", return_value={"linear_rgb_relative_rmse": 0., "reference_rgb_mean": .1, "candidate_rgb_mean": .1})
     def test_budget_and_peak_transient_failure(self, compare):
         result = qualify_direct(self.root, self.cases)
         self.assertTrue(result["passed"])
@@ -177,6 +181,48 @@ class DirectQualificationTests(unittest.TestCase):
         self.change(lambda d: d["settings"][0]["effective_settings"].update(shadows_enabled=False))
         with self.assertRaisesRegex(ValueError, "shadows_enabled"):
             qualify_direct(self.root, self.cases)
+
+    @patch("render.compare_linear", return_value={"linear_rgb_relative_rmse": 0.})
+    def test_matched_endpoints_cannot_hide_missing_radiance_or_shadow(self, compare):
+        for case in self.cases.values():
+            case["direct_control"]["normal_incidence"]["directional_specular"]["actual"] = [0, 0, 0]
+        with self.assertRaisesRegex(ValueError, "directional_specular"):
+            qualify_direct(self.root, self.cases)
+        for case in self.cases.values():
+            case["direct_control"]["normal_incidence"]["directional_specular"]["actual"] = [1, 2, 3]
+            case["direct_control"]["hard_shadow"]["occluded"] = 1
+        with self.assertRaisesRegex(ValueError, "hard-shadow control failed"):
+            qualify_direct(self.root, self.cases)
+        compare.assert_not_called()
+
+    @patch("render.compare_linear", return_value={"linear_rgb_relative_rmse": 0., "reference_rgb_mean": .1, "candidate_rgb_mean": .1})
+    def test_stationary_budget_keeps_tail_and_cold_map_generation_visible(self, compare):
+        def replay(data):
+            frame = data["frames"][0]
+            steady = dict(frame, gpu_ms={key: value for key, value in frame["gpu_ms"].items()
+                                        if key not in ("shadow", "local_shadows")})
+            stall = dict(steady, gpu_ms=dict(steady["gpu_ms"], frame=100), cpu_ms=dict(frame=100))
+            data["frames"] = [dict(frame, phase="cold")] + [steady] * 114 + [stall] * 6
+
+        self.change(replay)
+        result = qualify_direct(self.root, self.cases)
+        self.assertTrue(result["passed"])
+        split = result["budgets"]["direct-split"]
+        self.assertEqual(split["frame"]["p95"], 7)
+        self.assertEqual(split["frame_tails"]["gpu_ms"]["p99"], 100)
+        repeat = split["repeats"][0]
+        self.assertEqual(repeat["frame_tails"]["cpu_ms"]["unrecovered_tail"], 6)
+        self.assertEqual(repeat["map_refresh_by_phase"]["shadow"].keys(), {"cold"})
+
+    def test_one_white_pixel_in_matching_1080p_endpoints_cannot_qualify(self):
+        width, height = 1920, 1080
+        with (self.root / "endpoint.pfm").open("wb") as image:
+            image.write(f"PF\n{width} {height}\n-1.0\n".encode())
+            image.write(struct.pack("<fff", 1, 1, 1))
+            image.write(bytes((width * height - 1) * 12))
+        result = qualify_direct(self.root, self.cases)
+        self.assertFalse(result["passed"])
+        self.assertEqual(result["failures"], ["insufficient direct workload radiance"])
 
     def test_shadow_filter_change_cannot_qualify(self):
         for value in ("filtered", "contact_hardening", None):
