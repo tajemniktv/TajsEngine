@@ -5,8 +5,12 @@
 #include "engine/platform/window_worker.h"
 #include "engine/platform/message_timer.h"
 
+#include <atomic>
 #include <future>
+#include <memory>
+#include <semaphore>
 #include <thread>
+#include <vector>
 
 namespace {
 using tajs::core::FrameWorker;
@@ -159,6 +163,50 @@ TEST(CoreFrameWorker, SaturationRejectsBackgroundWithoutBlockingSimulationAdmiss
     while (task_stats().outstanding && std::chrono::steady_clock::now() < until)
         std::this_thread::yield();
     EXPECT_EQ(task_stats().outstanding, 0U);
+}
+
+// DESIGN.md, Progress under pressure. Release one interactive job at a
+// time. A scheduler that requires two simultaneous vacancies never serves
+// the background request, even though workers keep finishing real work.
+TEST(CoreFrameWorker, AcceptedBackgroundJobRunsBeforeInteractiveBacklogDrains) {
+    using namespace tajs::core;
+    struct Pressure {
+        std::counting_semaphore<512> started{0}, resume{0};
+        std::atomic_bool             served{false};
+    };
+    auto                           pressure = std::make_shared<Pressure>();
+    auto const                     capacity = worker_count() - 1;
+    auto const                     opportunities = 8 * worker_count();
+    auto const                     jobs = capacity + 2 * opportunities;
+    std::vector<std::future<void>> interactive;
+    struct Release {
+        Pressure& pressure;
+        unsigned  jobs;
+        ~Release() { pressure.resume.release(jobs); }
+    };
+    std::future<void> background;
+    {
+        Release cleanup{*pressure, jobs};
+        for (unsigned i = 0; i < jobs; ++i)
+            interactive.push_back(async(Priority::Interactive, [pressure] {
+                pressure->started.release();
+                pressure->resume.acquire();
+            }));
+        for (unsigned i = 0; i < capacity; ++i)
+            ASSERT_TRUE(pressure->started.try_acquire_for(std::chrono::seconds(5)));
+        background = async(Priority::Background, [pressure] {
+            pressure->served = true;
+            pressure->started.release();
+        });
+        for (unsigned i = 0; i < opportunities && !pressure->served; ++i) {
+            pressure->resume.release();
+            ASSERT_TRUE(pressure->started.try_acquire_for(std::chrono::seconds(5)));
+        }
+        EXPECT_TRUE(pressure->served.load()) << "No background service across " << opportunities << " interactive completions";
+    }
+    for (auto& job : interactive)
+        job.get();
+    background.get();
 }
 
 TEST(CoreFrameWorker, NestedWorkInheritsPriorityAcrossSteals) {

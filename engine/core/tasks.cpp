@@ -55,6 +55,8 @@ class Scheduler {
     std::condition_variable wake_;
     bool                    stopping_{};
     unsigned                permits_{};
+    unsigned                background_roots_{};
+    bool                    background_turn_{};
     std::uint64_t           outstanding_{}, completed_{}, rejected_{};
     std::atomic_uint        active_{};
     std::jthread            dispatcher_;
@@ -63,6 +65,12 @@ class Scheduler {
         return permits_ < limit ? limit - permits_ : 0;
     }
     unsigned next() const {
+        // A steady interactive backlog can return just one shared permit at
+        // a time. Give the first background root a turn on that permit.
+        // Further background work must leave room for interactive arrivals.
+        if (pending_[index(Priority::Simulation)].empty() && background_turn_ && !background_roots_ &&
+            !pending_[index(Priority::Background)].empty() && available(index(Priority::Interactive)))
+            return index(Priority::Background);
         for (unsigned lane = 0; lane < pending_.size(); ++lane)
             if (!pending_[lane].empty() && available(lane))
                 return lane;
@@ -81,7 +89,14 @@ class Scheduler {
             wake_.wait(lock, [this] { return (stopping_ && !outstanding_) || next() < pending_.size(); });
             if (stopping_ && !outstanding_)
                 break;
-            auto& lane = pending_[next()];
+            auto&      lane = pending_[next()];
+            auto const priority = lane.front().priority;
+            if (priority == Priority::Background) {
+                ++background_roots_;
+                background_turn_ = false;
+            } else if (priority == Priority::Interactive) {
+                background_turn_ = true;
+            }
             ++permits_;
             active.splice(active.end(), lane, lane.begin());
             lock.unlock();
@@ -104,13 +119,15 @@ public:
             }
             if (!dispatcher_.joinable())
                 dispatcher_ = std::jthread([this] { run(); });
-            pending_[index(priority)].emplace_back(priority, [this, work = std::move(work)]() mutable noexcept {
+            pending_[index(priority)].emplace_back(priority, [this, priority, work = std::move(work)]() mutable noexcept {
                 ++active_;
                 work();
                 work = nullptr;
                 --active_;
                 {
                     std::scoped_lock guard(mutex_);
+                    if (priority == Priority::Background)
+                        --background_roots_;
                     --permits_;
                     --outstanding_;
                     ++completed_;

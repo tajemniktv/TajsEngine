@@ -50,8 +50,11 @@ clamped to 3–16 workers. On a 5800X the eight-worker budget permits six
 background workers and seven workers shared by background and interactive
 jobs. Simulation can use all eight. Outstanding root limits are 384, 512
 and 4,096 respectively. Work already executing cannot be preempted.
-Reservations protect urgent arrivals from lower classes. Continuous
-simulation load can still delay background work.
+Simulation gets the first available worker. After an interactive dispatch,
+if no background root is running or dispatched, the next shared slot can
+serve a waiting background root ahead of the interactive backlog. Further
+background work leaves a slot for interactive arrivals. Continuous simulation
+load or blocked workers can still delay background work.
 
 Nested ranges inherit the submitting worker's priority and share its class
 budget. When no helper is available the worker runs the range itself.
