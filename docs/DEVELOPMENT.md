@@ -527,8 +527,20 @@ for separate experiments. Run timings without validation or concurrent GPU work.
 | Filter | Workload |
 | --- | --- |
 | `RendererGeometryScaleGpu.DISABLED_LabDetailRoute` | Five alternating pairs of 1,000 queued draws per provider at 1920×1080. Compare exact and pressured camera cuts. Report unmet detail alongside draw and GPU tails. |
+| `RendererGeometryScaleGpu.DISABLED_LabIndexedMaterials` | Run on AlphaBlendModeTest, CompareAlphaCoverage and CarConcept with their native materials. Compare raster memory before enabling rays, entity IDs, linear images, separate ray counters and GPU pass timings for expanded and indexed streams. |
 | `RendererGeometryScaleGpu.DISABLED_LabIndexedReplacement` | Compare expanded and indexed ray payloads, check mapped and ray shadow images, then replace a mesh while holding the prior submission. Uses neutral materials and up to 1.5 million unique triangles. Set `$env:TAJS_GEOMETRY_FULL = "1"` in a fresh shell to request all eligible meshes with a device headroom check. |
 | `RendererGeometryHierarchyCpu.DISABLED_LabHierarchy` | Compare candidate cuts with source samples and modeled storage on the CPU. This does not measure GPU traversal cost. |
+
+For the material comparison, point `TAJS_DEMAND_SCENE` at each imported
+Scene in turn, for example
+`$env:TAJS_DEMAND_SCENE = "$PWD\projects\Lab\Content\glTF\AlphaBlendModeTest\AlphaBlendModeTest.tscene"`.
+The fixed 320×180 view uses a directional light if the Scene has none.
+Each pair reverses execution order. Each timed pass collects 40 frames
+after five warmups. The software primary and shadow passes include hit
+processing. CompareAlphaCoverage tests masking and path transport. Check
+the reflection query count before interpreting a reflection timing.
+The separate descriptor probe records the change in local adapter usage
+while holding eight sets of frame heaps. It is sensitive to driver reuse.
 
 ### Path scaling
 

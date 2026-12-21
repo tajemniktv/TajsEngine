@@ -1,6 +1,11 @@
+#include "tests/support/frame_measurement.h"
 #include "tests/support/graphics.h"
 #include "tests/support/gpu_gate.h"
 #include "tests/support/render_fixture.h"
+#include "engine/graphics/descriptors/descriptor_heap.h"
+#include "engine/graphics/diagnostics/options.h"
+#include "engine/renderer/frame/frame_layout.h"
+#include "engine/renderer/materials/material_textures.h"
 #include "engine/scene/geometry_fixture.h"
 
 #include <chrono>
@@ -272,6 +277,260 @@ TEST(RendererGeometryScaleGpu, DISABLED_LabDetailRoute) {
                 EXPECT_GT(end.gpu_requests, initial.gpu_requests);
                 EXPECT_EQ(end.cpu_requests, initial.cpu_requests);
                 EXPECT_EQ(end.invalid, initial.invalid);
+            }
+        }
+    }
+}
+
+// Resource accounting excludes descriptor heaps. Compare the old and new
+// frame heap capacities separately. DXGI observations include driver activity.
+void measure_descriptor_capacity(graphics::Device& device, bool indexed) {
+    constexpr auto base = frame_layout::material_texture_srv + MaterialTextures::slot_count + frame_layout::geometry_descriptor_count;
+    auto const     slots = base + (indexed ? frame_layout::ray_geometry_descriptor_count : 0U);
+    constexpr auto type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
+    auto const     before = device.video_memory_budget();
+    // Hold a batch together to reduce noise from reusing one driver's heap.
+    std::array<graphics::DescriptorHeap, 8> heaps;
+    for (auto& heap : heaps)
+        heap = graphics::DescriptorHeap(device.native(), type, slots, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, nullptr,
+                                        graphics::CommandQueue::slot_count, device.capabilities().gpu_descriptor_copy);
+    auto const after = device.video_memory_budget();
+    if (before && after)
+        std::cout << std::format("heap slots={} increment={} versions={} eight_heaps_local_delta={}\n", slots,
+                                 device.native().GetDescriptorHandleIncrementSize(type), graphics::CommandQueue::slot_count,
+                                 static_cast<std::int64_t>(after->usage_bytes) - static_cast<std::int64_t>(before->usage_bytes));
+}
+
+void print_times(unsigned pair, bool indexed, char const* stage, std::vector<double>& times) {
+    std::cout << std::format("timing pair={} indexed={} stage={} ms=", pair, indexed, stage);
+    for (double t : times)
+        std::cout << t << ',';
+    std::ranges::sort(times);
+    auto const n = times.size();
+    std::cout << std::format(" median={} p95={} max={}\n", times.at((n - 1) / 2), times.at((95 * n - 1) / 100), times.back()) << std::flush;
+}
+
+TEST(RendererGeometryScaleGpu, DISABLED_LabIndexedMaterials) {
+    wchar_t*    raw = nullptr;
+    std::size_t length = 0;
+    ASSERT_EQ(_wdupenv_s(&raw, &length, L"TAJS_DEMAND_SCENE"), 0);
+    std::unique_ptr<wchar_t, decltype(&std::free)> path(raw, std::free);
+    ASSERT_TRUE(path);
+    auto const         opened = scene::open_scene(path.get());
+    auto               world = scene::extract_render_world(opened.document, opened.assets);
+    constexpr unsigned width = 320, height = 180, samples = 40;
+    ASSERT_FALSE(world.sections.empty());
+    auto const lo = world.bounds.min, hi = world.bounds.max;
+    auto const extent = std::max({hi.x - lo.x, hi.y - lo.y, hi.z - lo.z});
+    ASSERT_GT(extent, 0.F);
+    auto& eye = world.camera;
+    eye = {};
+    eye.vertical_fov_degrees = 60;
+    eye.position = {(lo.x + hi.x) * .5F, (lo.y + hi.y) * .5F, lo.z - extent};
+    eye.far_distance_m = extent * 5;
+    eye.near_distance_m = extent * .001F;
+    if (world.lights.empty()) {
+        world.lights = test::world().lights;
+        world.lights.front().properties.direction = {0.F, .6F, -.8F};
+        world.lights.front().properties.shadows = true;
+    }
+    std::unordered_set<scene::EntityId> masks;
+    unsigned                            textured = 0, normals = 0;
+    for (auto const& row : world.sections) {
+        auto const& m = row.material;
+        textured += !!m.base_color_texture.image;
+        normals += !!m.normal_texture.image;
+        if (m.alpha_cutoff > 0 && m.base_color_texture.image)
+            masks.insert(row.id);
+    }
+    ASSERT_GT(textured, 0U);
+    std::cout << std::format("scene={} sections={} textured={} normal={} masked={}\n", std::filesystem::path(path.get()).stem().string(),
+                             world.sections.size(), textured, normals, masks.size())
+              << std::flush;
+    struct Restore {
+        graphics::GraphicsDiagnosticsOptions prior = graphics::graphics_diagnostics_options();
+        ~Restore() { graphics::configure_graphics_diagnostics(prior); }
+    } restore;
+    auto options = restore.prior;
+    options.gpu_timestamps = true;
+    options.ray_counters = false;
+    graphics::configure_graphics_diagnostics(options);
+
+    // A missing binding must not silently turn a cutout fixture into an opaque comparison.
+    auto const name = std::filesystem::path(path.get()).stem();
+    if (name == "AlphaBlendModeTest" || name == "CompareAlphaCoverage")
+        ASSERT_FALSE(masks.empty());
+    for (bool with_ray_slots : {false, true, true, false, false, true}) {
+        graphics::Device probe(test::validation());
+        measure_descriptor_capacity(probe, with_ray_slots);
+    }
+    // Every arm starts with a fresh device and a raster-only publication.
+    // The control only changes the triangle backing, never the material policy.
+    ASSERT_TRUE(scene::RayBuildSettings{}.share_indexed_triangles);
+    constexpr std::array names{"raster", "primary", "reflections", "path"};
+    constexpr std::array stages_to_time{Stage::Surface, Stage::Surface, Stage::Reflections, Stage::Reference};
+    for (unsigned pair = 0; pair < 3; ++pair) {
+        std::array<platform::LinearImage, 4>                   images;
+        std::array<SurfaceIdImage, 2>                          identities;
+        std::array<std::array<unsigned, ray_counter_count>, 2> counts{};
+        for (unsigned arm = 0; arm < 2; ++arm) {
+            bool const indexed = (pair + arm) % 2;
+            SCOPED_TRACE(std::format("pair={} indexed={}", pair, indexed));
+            graphics::Device device(test::validation());
+            FrameOptions     raster{.technique = Technique::Hard, .ambient_occlusion = false};
+            raster.ray_build.share_indexed_triangles = indexed;
+            auto primary = raster;
+            primary.primary_visibility = scene::PrimaryVisibility::SoftwareRay;
+            primary.technique = Technique::RayTraced;
+            auto reflection = raster;
+            reflection.specular_indirect = scene::SpecularIndirect::RayTraced;
+            reflection.indirect_ray_budget = width * height;
+            auto path_frame = primary;
+            path_frame.path_transport = true;
+            path_frame.reference_bounces = 2;
+            path_frame.reference_samples = samples + 6;
+            path_frame.path_seed = 731U;
+            std::array frames{raster, primary, reflection, path_frame};
+            Renderer   view(device, test::shader_assets(), {}, RendererLifetime::WaitForIdle, raster.ray_geometry_mode, raster.ray_build);
+            view.resize(width, height);
+            auto const before = device.gpu_memory_snapshot().subsystem(Group::RayTracing).allocated_bytes;
+            auto const initial = view.set_capture_world(world, {&raster, 1});
+            EXPECT_EQ(initial.ray_atlas_meshes, 0U);
+            ASSERT_GT(initial.texture_uploads, 0U);
+            for (unsigned mode = 0; mode < frames.size(); ++mode) {
+                SCOPED_TRACE(names[mode]);
+                auto const& f = frames[mode];
+                if (mode == 1) {
+                    auto const published = view.set_capture_world(world, std::span(frames).subspan(1));
+                    ASSERT_GT(published.ray_atlas_meshes, 0U);
+                    ASSERT_EQ(published.ray_atlas_update.indexed_triangles > 0, indexed);
+                    std::cout << std::format("rays indexed={} meshes={} indexed_faces={} payload={}\n", indexed, published.ray_atlas_meshes,
+                                             published.ray_atlas_update.indexed_triangles, published.ray_atlas_triangle_bytes);
+                }
+                std::vector<double> times, shadows;
+                for (unsigned i = 0; i < samples + 5; ++i) {
+                    view.draw(eye, f);
+                    auto const done = view.latest_completed_frame();
+                    ASSERT_TRUE(done && done->frame_id == view.last_recorded_frame_id());
+                    auto const& plan = done->plan;
+                    ASSERT_TRUE(plan.available());
+                    ASSERT_EQ(plan.effective.software_primary(), f.software_primary());
+                    if (mode == 2)
+                        ASSERT_EQ(plan.effective.specular_indirect, scene::SpecularIndirect::RayTraced);
+                    if (mode == 3) {
+                        ASSERT_TRUE(plan.effective.path_transport);
+                        ASSERT_EQ(done->path_samples_generated, 1U);
+                    }
+                    if (mode && i >= 5) {
+                        ASSERT_TRUE(plan.executes(stages_to_time[mode]));
+                        auto const cost = test::frame_cost(*done);
+                        if (mode == 1) {
+                            ASSERT_TRUE(plan.executes(Stage::Visibility));
+                            ASSERT_EQ(plan.visibility.effective, FrameProvider::RayTracedShadows);
+                            auto const shadow = cost.pass_ms[static_cast<unsigned>(Stage::Visibility)];
+                            ASSERT_GT(shadow, 0.);
+                            shadows.push_back(shadow);
+                        }
+                        auto const ms = cost.pass_ms[static_cast<unsigned>(stages_to_time[mode])];
+                        ASSERT_GT(ms, 0.);
+                        times.push_back(ms);
+                    }
+                    if (!mode && i == 4)
+                        break;
+                }
+                if (!mode) {
+                    device.wait_idle();
+                    auto const memory = device.gpu_memory_snapshot();
+                    auto       bytes = [&](Group group) { return memory.subsystem(group).allocated_bytes; };
+                    EXPECT_EQ(before, 0U);
+                    EXPECT_EQ(bytes(Group::RayTracing), before);
+                    EXPECT_EQ(memory.subsystem(Group::RayTracing).peak_allocated_bytes, before);
+                    std::cout << std::format(
+                        "raster indexed={} textures={} geometry={} visibility={} material={} ray={} backing={} peak={}\n", indexed,
+                        initial.texture_uploads, bytes(Group::Geometry), bytes(Group::Visibility), bytes(Group::Materials),
+                        bytes(Group::RayTracing), memory.backing_bytes, memory.residency.peak_backing_bytes);
+                } else {
+                    print_times(pair, indexed, names[mode], times);
+                    if (mode == 1)
+                        print_times(pair, indexed, "shadow", shadows);
+                }
+                auto image = view.capture_linear(mode == 2 ? Output::Reflections : Output::Lighting);
+                ASSERT_EQ(image.pixels.size(), width * height * 4U);
+                double signal = 0;
+                float  delta = 0;
+                for (std::size_t j = 0; j < image.pixels.size(); ++j) {
+                    auto const x = image.pixels[j];
+                    ASSERT_TRUE(std::isfinite(x));
+                    if (j % 4 != 3)
+                        signal += std::abs(x);
+                    if (arm)
+                        delta = std::max(delta, std::abs(x - images[mode].pixels[j]));
+                }
+                // The coverage fixture has no glossy response at this pose.
+                // Require a nonempty reflection workload on the other scenes.
+                if (mode != 2 || name != "CompareAlphaCoverage")
+                    ASSERT_GT(signal, .01);
+                std::cout << std::format("image stage={} rgb_sum={} max_delta={}\n", names[mode], signal, delta);
+                EXPECT_LE(delta, .0002F);
+                if (!arm)
+                    images[mode] = std::move(image);
+                if (mode < 2) {
+                    auto ids = view.capture_surface_ids();
+                    ASSERT_TRUE(std::ranges::any_of(ids.pixels, [](auto id) { return id != 0; }));
+                    if (arm)
+                        EXPECT_TRUE(ids.pixels == identities[mode].pixels);
+                    else
+                        identities[mode] = std::move(ids);
+                }
+            }
+            // Replay separately with atomics. Counters do not enter the timing samples.
+            options.ray_counters = true;
+            graphics::configure_graphics_diagnostics(options);
+            for (unsigned mode : {2U, 3U}) {
+                view.draw(eye, frames[mode]);
+                auto const done = view.latest_completed_frame();
+                ASSERT_TRUE(done && done->frame_id == view.last_recorded_frame_id());
+                auto const& c = done->ray_counters;
+                ASSERT_TRUE(c.instrumented && c.status == diagnostics::Status::Valid && !c.overflow);
+                auto const& v = c.values;
+                std::cout << std::format("trace stage={} nearest={} any={} triangle_tests={} rejected={} glossy={} continuations={}\n",
+                                         names[mode], v[0], v[1], v[3], v[4], v[reflection_query_counter], v[10]);
+                if (mode == 2 && !v[reflection_query_counter]) {
+                    EXPECT_EQ(name, "CompareAlphaCoverage");
+                    std::cout << "No glossy queries. Exclude this reflection timing.\n";
+                } else {
+                    EXPECT_GT(v[3], 0U);
+                    EXPECT_GT(v[mode == 2 ? reflection_query_counter : 10U], 0U);
+                }
+                if ((mode == 3 && !masks.empty()) || (mode == 2 && name == "AlphaBlendModeTest"))
+                    EXPECT_GT(v[4], 0U);
+                if (arm)
+                    EXPECT_EQ(v, counts[mode - 2]);
+                else
+                    counts[mode - 2] = v;
+            }
+            options.ray_counters = false;
+            graphics::configure_graphics_diagnostics(options);
+            if (!masks.empty() && pair == 0) {
+                auto opaque = world;
+                for (auto& row : opaque.sections)
+                    row.material.alpha_cutoff = 0;
+                view.set_capture_world(opaque, {&primary, 1});
+                for (unsigned mode : {0U, 1U}) {
+                    view.draw(eye, frames[mode]);
+                    auto const solid = view.capture_surface_ids();
+                    unsigned   cut = 0, kept = 0;
+                    for (std::size_t i = 0; i < solid.pixels.size(); ++i)
+                        if (masks.contains(solid.pixels[i])) {
+                            if (solid.pixels[i] == identities[mode].pixels[i])
+                                ++kept;
+                            else
+                                ++cut;
+                        }
+                    std::cout << std::format("mask stage={} kept={} holes={}\n", names[mode], kept, cut);
+                    EXPECT_GT(cut, 0U);
+                    EXPECT_GT(kept, 0U);
+                }
             }
         }
     }
