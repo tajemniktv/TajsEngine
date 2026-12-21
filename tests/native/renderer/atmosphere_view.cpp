@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <utility>
 
 namespace {
 using namespace tajs;
@@ -25,6 +26,34 @@ double reference_column(double origin, double direction, double distance, double
 constexpr std::array<double, 3> color{0.8, 0.6, 0.4};
 constexpr std::array            ground{0.14, 0.13, 0.12};
 constexpr std::array            zenith{0.23, 0.28, 0.36};
+
+// For the built-in gradient L(u) = (ground + zenith + u*(zenith-ground))/2,
+// u is the cosine from up. The normalized diffuse sky integral is
+// integral[0,1] 2*u*L(u) du. A single zenith sample overestimates it.
+constexpr double diffuse_sky(unsigned channel) { return (ground[channel] + 5 * zenith[channel]) / 6; }
+
+std::array<float, 3> fogged_target(renderer::Renderer& view, bool path, float distance, float value) {
+    auto world = test::world();
+    world.camera.position = {0, -1, 0};
+    world.camera.projection_kind = scene::CameraProjection::Orthographic;
+    world.camera.orthographic_width_m = world.camera.orthographic_height_m = .02F;
+    world.camera.near_distance_m = 0.F;
+    world.environment.atmosphere = {.fog_density_per_m = .5F, .fog_base_height_m = 0.F, .fog_range_m = 2.F};
+    auto target = test::section(1);
+    target.material.unlit = true;
+    target.material.base_color = {value, value, value};
+    test::set_translation(target, {0, -1, distance - target.mesh->min.z});
+    world.sections.push_back(std::move(target));
+    static_cast<void>(test::publish(view, world, path));
+    renderer::FrameOptions frame{.output = path ? renderer::Output::PathReference : renderer::Output::Lighting};
+    frame.reference_samples = 1;
+    frame.reference_bounces = 1;
+    view.draw(world.camera, frame);
+    test::require(view.frame_plan().available() && view.frame_plan().integrates_paths() == path, "Requested fog path unavailable");
+    auto const image = view.capture_linear(frame.output);
+    auto const pixel = (image.width * (image.height / 2) + image.width / 2) * 4;
+    return {image.pixels.at(pixel), image.pixels.at(pixel + 1), image.pixels.at(pixel + 2)};
+}
 
 void check_segment(renderer::Renderer& view, double distance, float camera_height, bool path) {
     auto world = test::world();
@@ -75,7 +104,7 @@ void check_segment(renderer::Renderer& view, double distance, float camera_heigh
     for (unsigned channel = 0; channel < 3; ++channel) {
         double const aerial = atmosphere.aerial_strength * (rayleigh[channel] * air + mie_extinction * aerosol);
         double const total = aerial + fog;
-        double const source = (aerial * std::lerp(ground[channel], zenith[channel], sky_mix) + fog * zenith[channel]) / total;
+        double const source = (aerial * std::lerp(ground[channel], zenith[channel], sky_mix) + fog * diffuse_sky(channel)) / total;
         double const expected = color[channel] * std::exp(-total) - source * std::expm1(-total);
         EXPECT_NEAR(image.pixels[pixel + channel], expected, 0.001)
             << "channel " << channel << ", camera height " << camera_height << ", distance " << distance << ", path " << path;
@@ -99,7 +128,7 @@ void check_fog_background(renderer::Renderer& view, bool path) {
     double const transmission = std::exp(-1.0);
     for (unsigned channel = 0; channel < 3; ++channel) {
         auto const horizon = 0.5 * (ground[channel] + zenith[channel]);
-        EXPECT_NEAR(image.pixels[pixel + channel], std::lerp(zenith[channel], horizon, transmission), 0.001)
+        EXPECT_NEAR(image.pixels[pixel + channel], std::lerp(diffuse_sky(channel), horizon, transmission), 0.001)
             << "Built-in background with fog, channel " << channel << ", path " << path;
     }
     frame.output = renderer::Output::Lighting;
@@ -196,6 +225,25 @@ void check_primary_provider_parity(renderer::Renderer& view, bool has_silhouette
     }
 }
 } // namespace
+
+TEST(RendererAtmosphereViewGpu, HomogeneousFogAttenuatesOnlyUpToItsRange) {
+    graphics::Device   device(test::validation());
+    renderer::Renderer view(device, test::shader_assets());
+    view.resize(21, 21);
+    // Both horizontal rays stay below the base. Subtract the same in-scattering
+    // from black and white unlit targets to isolate T, independent of sky color.
+    // At 0.5/m the optical depth is 0.5 at one metre and capped at 1 beyond two.
+    for (bool path : {false, true}) {
+        for (auto [distance, depth] : {std::pair{1.F, .5}, {4.F, 1.}}) {
+            SCOPED_TRACE(::testing::Message() << "path " << path << ", metres " << distance);
+            auto const black = fogged_target(view, path, distance, 0);
+            auto const white = fogged_target(view, path, distance, 1);
+            // Allow one FP16 step at unit intensity for the readback difference.
+            for (unsigned c = 0; c < 3; ++c)
+                EXPECT_NEAR(white[c] - black[c], std::exp(-depth), .001) << "channel " << c;
+        }
+    }
+}
 
 TEST(RendererAtmosphereViewGpu, MetricOpticalDepth) {
     graphics::Device   device(test::validation());

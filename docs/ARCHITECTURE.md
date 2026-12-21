@@ -719,7 +719,10 @@ The frame plan publishes one radiance atlas before its first consumer.
   is test-only. Recipe width and height apply only to that reference.
 - Finite camera segments use aerial perspective and a separate height fog
   column. A sky miss already includes atmospheric extinction. Fog still
-  applies up to its authored distance.
+  applies up to its authored distance. Its approximate source is the upward
+  diffuse environment response. For the built-in gradient this is the
+  cosine-weighted upper-sky average. [Fog checks](../tests/native/renderer/atmosphere_view.cpp)
+  isolate transmittance by differencing white and black unlit targets.
 
 ### Registering an authored component
 
