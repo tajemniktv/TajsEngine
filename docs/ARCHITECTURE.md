@@ -1,5 +1,10 @@
 # Architecture
 
+Read [Design](DESIGN.md) for intended behavior, terminology and decisions that
+span systems. This page describes how the engine implements those ideas, its
+current limitations and local design rationale. A stated target can still be
+unimplemented or awaiting qualification.
+
 Taj's Engine has one authoring model and several ways to use it. A Scene opened
 in the editor and the same Scene rendered from the command line go through the
 same scene evaluation and rendering code. A host decides what to open, when to
@@ -1098,7 +1103,7 @@ and automatic selection between split and fused shading remain deferred.
 Legacy additive reflection composition would count the covered environment
 twice and is excluded.
 
-Use the [regression fixtures](../tests/fixtures/rendering/README.md#contribution-and-visibility-checks)
+Use the [regression fixtures](DEVELOPMENT.md#capture-and-compare)
 to check analytic expectations independently of reference agreement. Use the
 [benchmark procedure](DEVELOPMENT.md#rdna1-direct-lighting-qualification)
 to qualify cost on a particular device and workload.

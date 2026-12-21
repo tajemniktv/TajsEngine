@@ -297,10 +297,23 @@ With `$exe` set to the Development executable above, isolate the failing layer.
 
 ## Capture and compare
 
-Use the checked-in [rendering fixtures](../tests/fixtures/rendering/README.md)
-so local Lab edits cannot change the input. The Cornell, material and penumbra
-reference scenes have a native import and replay command in the fixture README.
-To capture the existing native Lab fixture directly, use `$exe` from [Choose a build](#choose-a-build).
+Use the checked-in [rendering fixtures](../tests/fixtures/rendering/)
+so local Lab edits cannot change the input. With `$exe` from
+[Choose a build](#choose-a-build), run the [fixture checks](../tools/validation/rendering_fixtures.py)
+to import and reopen the Cornell, Material and Penumbra sources in fresh projects.
+
+```powershell
+$run = ".codex/temp/fixture-check-$([guid]::NewGuid().ToString('N'))"
+python -B tools/validation/rendering_fixtures.py --exe $exe --output $run --import-only
+```
+
+For GPU capture and replay, omit `--import-only` and use a new output directory.
+Inspect `report.json` in that directory for the source hashes and step results.
+The [contribution tests](../tests/native/renderer/frame_plan.cpp) check ownership.
+The [light visibility tests](../tests/native/renderer/light_visibility.cpp)
+exercise receiver and blocker behavior.
+
+To capture the existing native Lab fixture directly, use the staged Scene.
 
 ```powershell
 $level = '.\cmake-build-clang-development\tests\rendering\Content\Levels\Cornell.tscene'
@@ -637,7 +650,7 @@ The survey does not impose a universal scene time limit.
 ### Publish a matched comparison
 
 Use the [method contracts](ARCHITECTURE.md#supported-rendering-combinations)
-to identify the intended estimator and the [regression fixtures](../tests/fixtures/rendering/README.md#contribution-and-visibility-checks)
+to identify the intended estimator and the [regression fixtures](#capture-and-compare)
 to check correctness. Keep the fixture definitions and benchmark runner
 identical across builds. If a new fixture is needed, apply it to the control
 as well. Record local differences and the executable and shader identities
