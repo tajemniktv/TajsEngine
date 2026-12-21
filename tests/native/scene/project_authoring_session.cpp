@@ -235,14 +235,22 @@ void startup_scene_selection(fs::path const& root) {
 
     session.set_startup_scene(second);
     session.set_startup_scene(second);
+    auto const key = session.settings_document().value();
+    expect(session.dirty(key) && session.unsaved_actions() == pending_actions + 1 &&
+               NativeProject(fixture.project).startup_scene() == first_path,
+           "Selecting startup stages just one project action until saved.");
+    session.restore(HistoryDirection::Undo, key);
+    expect(!session.dirty(key) && session.dirty(level(first)), "Startup Undo preserves the camera draft.");
+    session.restore(HistoryDirection::Redo, key);
+    session.save(key);
     rejects([&] { stale.set_startup_scene(second); }, "A stale descriptor cannot publish a startup Scene selection.");
     rejects([&] { stale.set_startup_scene(first); }, "Even a same-ID selection must reject a stale descriptor.");
     expect(session.project()->startup_scene() == second_path && session.unsaved_actions() == pending_actions &&
                session.dirty(level(first)) && session.can_undo(),
            "Startup selection updates independently of open drafts and undo history.");
-    session.restore(HistoryDirection::Undo);
+    session.restore(HistoryDirection::Undo, level(first));
     expect(!session.dirty(level(first)) && session.project()->startup_scene() == second_path,
-           "Undo still reverts the previous Scene edit rather than the persisted startup choice.");
+           "Scoped Scene Undo preserves the persisted startup choice.");
 
     ProjectAuthoringSession reopened;
     reopened.reset(std::make_unique<NativeProject>(fixture.project));
@@ -252,6 +260,7 @@ void startup_scene_selection(fs::path const& root) {
     expect(bytes(first_path) == first_contents && bytes(second_path) == second_contents,
            "Changing the startup Scene must not change either Scene file, identity, or references.");
     reopened.set_startup_scene({});
+    reopened.save_all();
     NativeProject overview(fixture.project);
     expect(!overview.descriptor().startup_scene && !overview.find_startup_scene() && overview.scenes().size() == 2,
            "Overview mode retains both saved documents without designating a startup Scene.");
@@ -465,6 +474,7 @@ void refresh_external_documents(fs::path const& root) {
     auto const moved = external.project()->startup_scene().parent_path() / L"Renamed.tscene";
     external.relocate_scene(first, moved, "Renamed");
     external.delete_scene(deleted, {});
+    external.save_all();
 
     rename_camera(local, first, "Local unsaved camera");
     rejects([&] { local.refresh(); }, "An external refresh must never replace unsaved drafts.");
@@ -667,6 +677,25 @@ TEST(SceneProjectAuthoringSession, ProjectSettingsLifecycle) {
     project_settings_lifecycle(temp.path());
 }
 
+TEST(SceneProjectAuthoringSession, SettingsOnlySavePreservesUnloadedStartup) {
+    test::TestDirectory     scratch;
+    Fixture                 fixture(scratch.path());
+    ProjectAuthoringSession session;
+    session.reset(std::make_unique<NativeProject>(fixture.project), std::make_shared<assets::AssetDatabase const>());
+    auto const first = session.project()->descriptor().startup_scene;
+    auto const path = session.project()->startup_scene();
+    auto const before = bytes(path);
+    auto       settings = session.settings();
+    edit_render_setting(settings.values, "exposure_ev", "2");
+    session.commit({.settings = settings});
+    session.save(session.settings_document().value());
+    NativeProject disk(fixture.project);
+    EXPECT_EQ(disk.descriptor().startup_scene, first);
+    EXPECT_EQ(disk.descriptor().render_settings, settings);
+    EXPECT_EQ(bytes(path), before);
+    EXPECT_FALSE(session.find_scene(first));
+}
+
 TEST(SceneProjectAuthoringSession, DiagnosticsSettingsLifecycle) {
     tajs::test::TestDirectory temp;
     diagnostics_settings_lifecycle(temp.path());
@@ -680,6 +709,124 @@ TEST(SceneProjectAuthoringSession, SpecificSavesAndIdentity) {
 TEST(SceneProjectAuthoringSession, StartupLevelSelection) {
     tajs::test::TestDirectory temp;
     startup_scene_selection(temp.path());
+}
+
+TEST(SceneProjectAuthoringSession, StartupDeletionAndUndoShareOneSaveBoundary) {
+    test::TestDirectory     scratch;
+    Fixture                 fixture(scratch.path());
+    ProjectAuthoringSession session;
+    session.reset(std::make_unique<NativeProject>(fixture.project));
+    auto const path = session.project()->startup_scene();
+    auto const first = session.open_scene(path);
+    auto const other = session.add_scene(create_default_scene(), "Other");
+    session.save_all();
+    auto const key = session.settings_document().value();
+    rename_camera(session, other, "Leave this dirty");
+    session.delete_scene(first, other);
+    EXPECT_EQ(NativeProject(fixture.project).startup_scene(), path);
+    EXPECT_FALSE(session.find_scene(first));
+    EXPECT_TRUE(session.dirty(key));
+    EXPECT_EQ(session.unsaved_actions(), 2U);
+    auto frozen = session.freeze_save();
+    session.restore(HistoryDirection::Undo, key);
+    ASSERT_TRUE(session.find_scene(first));
+    EXPECT_FALSE(session.dirty(key));
+    auto writer = session.stage_save(std::move(frozen));
+    auto saved = writer.save(key);
+    session.accept_save(std::move(writer), saved);
+    NativeProject disk(fixture.project);
+    EXPECT_EQ(disk.descriptor().startup_scene, other);
+    EXPECT_FALSE(disk.asset_store().find(first));
+    EXPECT_TRUE(session.dirty(level(other)));
+    EXPECT_TRUE(session.dirty(level(first)));
+    EXPECT_TRUE(session.dirty(key));
+    session.save(key);
+    NativeProject restored(fixture.project);
+    EXPECT_EQ(restored.startup_scene(), path);
+    EXPECT_EQ(restored.read_scene(path).id, first);
+    EXPECT_EQ(session.unsaved_actions(), 1U);
+    session.restore(HistoryDirection::Redo, level(first));
+    session.save_all();
+    EXPECT_FALSE(NativeProject(fixture.project).asset_store().find(first));
+    EXPECT_FALSE(session.dirty());
+}
+
+TEST(SceneProjectAuthoringSession, StartupClearAndDeleteRejectStaleDescriptorTogether) {
+    test::TestDirectory     scratch;
+    Fixture                 fixture(scratch.path());
+    ProjectAuthoringSession session;
+    session.reset(std::make_unique<NativeProject>(fixture.project));
+    auto const first = session.project()->descriptor().startup_scene;
+    session.delete_scene(first, {});
+    NativeProject(fixture.project).set_startup_scene({});
+    EXPECT_THROW(session.save_all(), std::runtime_error);
+    EXPECT_TRUE(NativeProject(fixture.project).asset_store().find(first));
+    EXPECT_TRUE(session.dirty(level(first)));
+    session.restore(HistoryDirection::Undo);
+    EXPECT_TRUE(session.find_scene(first));
+    EXPECT_FALSE(session.dirty());
+}
+
+TEST(SceneProjectAuthoringSession, StartupCannotOutliveItsSceneThroughScopedUndo) {
+    test::TestDirectory     scratch;
+    Fixture                 fixture(scratch.path());
+    ProjectAuthoringSession session;
+    session.reset(std::make_unique<NativeProject>(fixture.project));
+    auto const first = session.startup_scene();
+    auto const other = session.add_scene(create_default_scene(), "Other");
+    session.save_all();
+    session.set_startup_scene(other);
+    EXPECT_TRUE(session.restore(HistoryDirection::Undo, level(other)).documents.empty());
+    EXPECT_EQ(session.startup_scene(), other);
+    ASSERT_TRUE(session.find_scene(other));
+    session.delete_scene(other, first);
+    auto const key = session.settings_document().value();
+    EXPECT_TRUE(session.dirty(key));
+    session.save(key);
+    NativeProject disk(fixture.project);
+    EXPECT_EQ(disk.descriptor().startup_scene, first);
+    EXPECT_FALSE(disk.asset_store().find(other));
+    EXPECT_FALSE(session.dirty());
+}
+
+TEST(SceneProjectAuthoringSession, SavedDeletionUndoRestoresTheRegisteredPath) {
+    test::TestDirectory     scratch;
+    Fixture                 fixture(scratch.path());
+    ProjectAuthoringSession session;
+    session.reset(std::make_unique<NativeProject>(fixture.project));
+    auto const path = session.project()->startup_scene().parent_path() / L"CustomPath.tscene";
+    auto const id = session.add_scene(create_default_scene(), "Display Name", path);
+    auto       draft = *session.find_scene(id)->document;
+    set_entity_name(draft, draft.active_camera, "Saved together");
+    auto       catalog = std::make_shared<assets::AssetDatabase>(*session.database());
+    auto const material = catalog->create("Sibling material", assets::MaterialAsset{});
+    session.commit({.scene = id, .document = std::move(draft), .database = std::move(catalog)});
+    session.save_all();
+    ASSERT_EQ(session.project()->read_scene(path).id, id);
+    session.delete_scene(id);
+    auto writer = session.stage_save();
+    auto receipt = writer.save_all();
+    session.accept_save(std::move(writer), receipt);
+    EXPECT_FALSE(NativeProject(fixture.project).asset_store().find(id));
+    session.restore(HistoryDirection::Undo);
+    ASSERT_TRUE(session.find_scene(id));
+    EXPECT_EQ(session.find_scene(id)->path, path);
+    session.save_all();
+    EXPECT_EQ(NativeProject(fixture.project).read_scene(path).id, id);
+    session.delete_scene(id);
+    auto deleting = session.freeze_save();
+    session.restore(HistoryDirection::Undo);
+    auto restoring = session.freeze_save(deleting.ticket());
+    for (auto& request : {deleting, restoring}) {
+        auto queued = session.stage_save(request);
+        auto committed = queued.save_all();
+        session.accept_save(std::move(queued), committed);
+    }
+    EXPECT_EQ(NativeProject(fixture.project).read_scene(path).id, id);
+    ASSERT_TRUE(session.can_restore(HistoryDirection::Undo, asset(material)));
+    session.restore(HistoryDirection::Undo, asset(material));
+    EXPECT_FALSE(session.database()->find(material));
+    EXPECT_NE(session.find_scene(id)->document->record_at(0).name, "Saved together");
 }
 
 TEST(SceneProjectAuthoringSession, SharedSaveHistory) {

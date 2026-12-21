@@ -54,7 +54,8 @@ public:
     [[nodiscard]] std::optional<std::filesystem::path> find_startup_scene() const;
     [[nodiscard]] std::filesystem::path startup_scene() const;
     [[nodiscard]] RenderSettings effective_render_settings() const;
-    [[nodiscard]] project::NativeDocumentWrite settings_write(ProjectRenderSettings const& settings) const;
+    [[nodiscard]] project::NativeDocumentWrite settings_write(ProjectRenderSettings const&   settings,
+                                                              std::optional<assets::AssetId> startup = {}) const;
     [[nodiscard]] assets::AssetRecord read_scene(std::filesystem::path const& path) const;
     [[nodiscard]] bool same_descriptor(NativeProject const& other) const { return descriptor_contents_ == other.descriptor_contents_; }
     [[nodiscard]] std::vector<assets::AssetId> changed_assets(NativeProject const& other) const;

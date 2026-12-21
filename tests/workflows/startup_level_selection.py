@@ -75,6 +75,8 @@ def search(value):
 
 execute("choose-startup", [
     "assert\tdocument.tab.1\tlabel\tMain",
+    f"perform\toutliner.entity.{first['payload']['graph']['entities'][0]['id']}\tactivate",
+    "perform\tdetails.field.0\tset-value\tKeep this draft",
     browse,
     search("Main"),
     f"assert\t{first_tile}\tvalue\tStartup Scene",
@@ -90,10 +92,18 @@ execute("choose-startup", [
     "assert\tbrowser.set_startup\tlabel\tSet as Startup Scene",
     "perform\tbrowser.set_startup\tactivate",
     f"assert\t{second_tile}\tvalue\tStartup Scene",
-    "assert\tdocument.tab.1\tlabel\tMain",
+    "assert\tdocument.tab.1\tlabel\tMain *",
     search("Main"),
     f"assert\t{first_tile}\tvalue\tScene",
     "snapshot\tStartup designation changed without opening a different Level",
+    "perform\tstatus.save\tactivate", "perform\tcommand.669.menu\tactivate",
+    f"assert\t{first_tile}\tvalue\tStartup Scene",
+    "perform\tstatus.save\tactivate", "perform\tcommand.670.menu\tactivate",
+    f"assert\t{first_tile}\tvalue\tScene",
+    "perform\tstatus.save\tactivate", "perform\tcommand.646.menu\tactivate",
+    "perform\tstatus.save\tactivate", "perform\tcommand.101.menu\tactivate",
+    "assert\tdocument.tab.1\tlabel\tMain *",
+    "assert\tstatus.save\tlabel\tUnsaved (1)",
 ])
 assert read(project) == {**initial_descriptor, "startup_scene": second["id"]}
 assert [fixture_io.read(path) for path in (first_path, second_path)] == saved_contents
@@ -219,6 +229,8 @@ execute("recover-with-replacement", [
     f"click\t{replacement_tile}\tright",
     "perform\tbrowser.set_startup\tactivate",
     f"assert\t{replacement_tile}\tvalue\tStartup Scene",
+    "perform\tstatus.save\tactivate", "perform\tcommand.659.menu\tactivate",
+    "assert\tstatus.save\tlabel\tSaved",
 ])
 assert read(project) == {**initial_descriptor, "startup_scene": replacement["id"]}
 execute("reopen-recovered", ["assert\tdocument.tab.1\tlabel\tUntitled"])
@@ -228,6 +240,8 @@ execute("choose-overview", [
     browse, search("Untitled"), f"click\t{replacement_tile}\tright",
     "perform\tbrowser.clear_startup\tactivate",
     f"assert\t{replacement_tile}\tvalue\tScene",
+    "perform\tstatus.save\tactivate", "perform\tcommand.659.menu\tactivate",
+    "assert\tstatus.save\tlabel\tSaved",
 ])
 assert read(project)["startup_scene"] is None
 execute("overview-by-choice", [
@@ -239,3 +253,44 @@ execute("overview-by-choice", [
     "assert\tdocument.tab.2\tlabel\tUntitled",
 ])
 assert read(project)["startup_scene"] is None
+
+fixture_io.seed(first_path, saved_contents[0])
+execute("delete-startup", [
+    browse, search("Untitled"), f"click\t{replacement_tile}\tright",
+    "perform\tbrowser.set_startup\tactivate",
+    "perform\tstatus.save\tactivate", "perform\tcommand.659.menu\tactivate",
+    "assert\tstatus.save\tlabel\tSaved",
+    f"click\t{replacement_tile}\tright",
+    f"assert\tbrowser.replace_startup.{first['id']}\tlabel\tDelete and start in Main",
+    "perform\tbrowser.delete_clear_startup\tactivate", "perform\tmodal.confirm\tactivate",
+    "assert\tstatus.save\tlabel\tUnsaved (1)",
+    f"assert-missing\t{replacement_tile}",
+    "perform\tstatus.save\tactivate", "perform\tcommand.669.menu\tactivate",
+    f"assert\t{replacement_tile}\tvalue\tStartup Scene",
+    "perform\tstatus.save\tactivate", "perform\tcommand.670.menu\tactivate",
+    "perform\tstatus.save\tactivate", "perform\tcommand.659.menu\tactivate",
+    "assert\tstatus.save\tlabel\tSaved",
+])
+assert read(project)["startup_scene"] is None
+execute("after-delete", [
+    "assert\tworkspace.overview\tlabel\tProject overview",
+    f"assert-missing\toverview.level.{replacement['id']}",
+    f"perform\toverview.level.{first['id']}\tactivate",
+    "assert\tdocument.tab.1\tlabel\tMain",
+])
+
+fixture_io.seed(second_path, saved_contents[1])
+execute("delete-with-replacement", [
+    browse, search("Main"), f"click\t{first_tile}\tright",
+    "perform\tbrowser.set_startup\tactivate",
+    "perform\tstatus.save\tactivate", "perform\tcommand.659.menu\tactivate",
+    f"click\t{first_tile}\tright",
+    f"perform\tbrowser.replace_startup.{second['id']}\tactivate", "perform\tmodal.confirm\tactivate",
+    search("Second"), f"assert\t{second_tile}\tvalue\tStartup Scene",
+    "perform\tstatus.save\tactivate", "perform\tcommand.646.menu\tactivate",
+    "perform\tstatus.save\tactivate", "perform\tcommand.101.menu\tactivate",
+    "assert\tstatus.save\tlabel\tSaved",
+])
+assert read(project)["startup_scene"] == second["id"]
+assert first_path not in fixture_io.paths(first_path.parent)
+execute("after-replace", ["assert\tdocument.tab.1\tlabel\tSecond"])

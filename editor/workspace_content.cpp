@@ -557,6 +557,9 @@ void Workspace::State::append_content_removal_actions(std::vector<ui::MenuItem>&
         actions.push_back({.id = "browser.delete", .label = L"Delete…", .choose = [this, entry] { confirm_content_removal(entry); }});
         return;
     }
+    actions.push_back({.id = "browser.delete_clear_startup", .label = L"Delete and start in project overview", .choose = [this, entry] {
+                           confirm_content_removal(entry);
+                       }});
     for (auto const& other : content.scenes()) {
         if (other.metadata.id == entry.id || other.metadata.revision == 0ULL) {
             continue;

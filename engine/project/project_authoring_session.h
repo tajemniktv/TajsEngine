@@ -44,6 +44,10 @@ struct SessionChange {
 // An authoring thread owns one session. Hosts select and present its documents independently.
 class ProjectAuthoringSession {
     struct SavePoint {};
+    struct StartupChoice {
+        assets::AssetId              scene{};
+        std::vector<assets::AssetId> deletions;
+    };
     struct ActionCursor {
         std::size_t current = 0, saved = 0;
     };
@@ -70,6 +74,7 @@ public:
         SaveTicket        predecessor, successor;
         AssetCatalog      database;
         SettingsVersion   settings;
+        StartupChoice     startup;
         SceneIds          scene_ids;
         AssetDestinations destinations;
         ActionCursors     cursors;
@@ -87,7 +92,8 @@ public:
     [[nodiscard]] std::optional<DocumentKey> settings_document() const {
         return project_ ? std::optional<DocumentKey>{{DocumentKind::ProjectSettings, project_->descriptor().id}} : std::nullopt;
     }
-    [[nodiscard]] bool settings_dirty() const { return *settings_ != saved_settings_; }
+    [[nodiscard]] assets::AssetId startup_scene() const { return startup_.scene; }
+    [[nodiscard]] bool settings_dirty() const;
     [[nodiscard]] bool assets_dirty() const;
     [[nodiscard]] bool dirty(DocumentKey key) const;
     [[nodiscard]] bool dirty() const;
@@ -131,12 +137,13 @@ private:
         std::size_t before, after;
     };
     struct Transaction {
-        std::vector<AssetChange>   assets;
-        SettingsVersion            settings_before, settings_after;
-        std::vector<ActionChange>  actions;
-        std::optional<DocumentKey> inline_host{};
-        bool                       discard = false;
-        bool                       reordered = false;
+        std::vector<AssetChange>     assets;
+        SettingsVersion              settings_before, settings_after;
+        std::optional<StartupChoice> startup_before, startup_after;
+        std::vector<ActionChange>    actions;
+        std::optional<DocumentKey>   inline_host{};
+        bool                         discard = false;
+        bool                         reordered = false;
     };
     struct ActionRevision {
         std::uint64_t action;
@@ -147,7 +154,8 @@ private:
     [[nodiscard]] bool asset_dirty(assets::AssetId id) const;
     [[nodiscard]] std::vector<assets::AssetId> dirty_assets() const;
     [[nodiscard]] std::uint64_t allocate_version();
-    void validate_edit(Transaction const& transaction, assets::AssetDatabase const& database) const;
+    void change_startup(Transaction& transaction, assets::AssetId choice, assets::AssetId deleted = {});
+    [[nodiscard]] StartupChoice validate_edit(Transaction const& transaction, assets::AssetDatabase const& database, bool forward) const;
     [[nodiscard]] AssetCatalog apply_assets(Transaction const& transaction, bool forward) const;
     SessionChange perform(Transaction transaction, AssetCatalog database);
     SessionChange apply(Transaction const& transaction, bool forward, AssetCatalog database);
@@ -165,6 +173,7 @@ private:
     AssetCatalog                                                           saved_database_ = database_;
     SettingsVersion                                                        settings_ = std::make_shared<ProjectRenderSettings const>();
     ProjectRenderSettings                                                  saved_settings_;
+    StartupChoice                                                          startup_;
     ProjectAssetRevisions                                                  asset_revisions_;
     SceneIds                                                               scene_entity_ids_;
     mutable std::unordered_map<assets::AssetId, bool, assets::AssetIdHash> asset_dirty_cache_;

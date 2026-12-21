@@ -232,9 +232,12 @@ fs::path NativeProject::startup_scene() const {
 
 RenderSettings NativeProject::effective_render_settings() const { return descriptor_.render_settings.values; }
 
-project::NativeDocumentWrite NativeProject::settings_write(ProjectRenderSettings const& settings) const {
+project::NativeDocumentWrite NativeProject::settings_write(ProjectRenderSettings const&   settings,
+                                                           std::optional<assets::AssetId> startup) const {
     auto json = Json::parse(descriptor_contents_);
     write_render_settings(json, settings);
+    if (startup)
+        json["startup_scene"] = *startup ? Json(assets::asset_id_string(*startup)) : Json(nullptr);
     return {.path = path_, .expected_contents = descriptor_contents_, .contents = json.dump(2) + '\n'};
 }
 

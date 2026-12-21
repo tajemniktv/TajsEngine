@@ -243,6 +243,7 @@ void ProjectAuthoringSession::reset(std::unique_ptr<NativeProject> project, Asse
     save_base_.reset();
     save_successor_.reset();
     project_ = std::move(project);
+    startup_ = {project_ ? project_->descriptor().startup_scene : AssetId{}, {}};
     database_ = saved_database_ = std::move(database);
     settings_ = std::move(settings_version);
     saved_settings_ = std::move(settings);
@@ -336,6 +337,7 @@ ProjectAuthoringSession::SaveDraft ProjectAuthoringSession::freeze_save(SaveTick
     draft.successor = std::make_shared<SavePoint>();
     draft.database = database_;
     draft.settings = settings_;
+    draft.startup = startup_;
     draft.scene_ids = scene_entity_ids_;
     draft.destinations = destinations_;
     draft.cursors = action_cursors_;
@@ -356,7 +358,13 @@ ProjectAuthoringSession ProjectAuthoringSession::stage_save(SaveDraft draft) con
     next.database_ = std::move(draft.database);
     next.scene_entity_ids_ = std::move(draft.scene_ids);
     next.destinations_ = std::move(draft.destinations);
+    // A preceding save may have deleted a Scene after this Undo was frozen.
+    // Its last registered path belongs to the durable baseline.
+    for (auto const& [id, path] : destinations_)
+        if (asset_revisions_.contains(id) && !saved_database_->find(id))
+            next.destinations_.try_emplace(id, path);
     next.settings_ = std::move(draft.settings);
+    next.startup_ = std::move(draft.startup);
     next.action_cursors_ = std::move(draft.cursors);
     return next;
 }
@@ -379,7 +387,12 @@ void ProjectAuthoringSession::accept_save(ProjectAuthoringSession saved, Session
         if (auto current = action_cursors_[index].find(key.id); current != action_cursors_[index].end()) {
             current->second.saved = it == cursors.end() ? 0 : it->second.saved;
         }
-        destinations_.erase(key.id);
+        if (key.kind == DocumentKind::Scene && !saved_database_->find(key.id)) {
+            if (auto path = saved.destinations_.extract(key.id); path)
+                destinations_.insert(std::move(path));
+        } else {
+            destinations_.erase(key.id);
+        }
     }
     asset_dirty_cache_.clear();
     unsaved_actions_.reset();
@@ -410,6 +423,7 @@ AssetId ProjectAuthoringSession::publish_new_project(fs::path const& path, std::
     destinations_.clear();
     asset_dirty_cache_.clear();
     saved_settings_ = settings();
+    startup_ = {startup, {}};
     for (auto& group : action_cursors_) {
         for (auto& [_, cursor] : group)
             cursor.saved = cursor.current;
@@ -571,6 +585,11 @@ bool ProjectAuthoringSession::dirty(DocumentKey key) const {
     return asset_dirty(key.id);
 }
 
+bool ProjectAuthoringSession::settings_dirty() const {
+    return *settings_ != saved_settings_ || (project_ && startup_.scene != project_->descriptor().startup_scene) ||
+           std::ranges::any_of(startup_.deletions, [&](AssetId id) { return saved_database_->find(id) && !database_->find(id); });
+}
+
 bool ProjectAuthoringSession::dirty() const { return settings_dirty() || assets_dirty(); }
 
 std::size_t ProjectAuthoringSession::unsaved_actions() const {
@@ -662,7 +681,18 @@ AssetCatalog ProjectAuthoringSession::apply_assets(Transaction const& transactio
     return replace_records(database_, ids, [&](AssetId id) { return replacements.at(id); });
 }
 
-void ProjectAuthoringSession::validate_edit(Transaction const& transaction, AssetDatabase const& database) const {
+ProjectAuthoringSession::StartupChoice ProjectAuthoringSession::validate_edit(Transaction const& transaction, AssetDatabase const& database,
+                                                                              bool forward) const {
+    auto const& choice = forward ? transaction.startup_after : transaction.startup_before;
+    auto        startup = choice.value_or(startup_);
+    if (forward && transaction.discard && transaction.settings_before)
+        startup = {project_->descriptor().startup_scene, {}};
+    // A settings-only session may never load the catalog. Reject removing
+    // the selected Scene or targeting a deleted one through scoped history.
+    bool const retargeted = startup.scene != startup_.scene;
+    if (startup.scene && !database.find(startup.scene) &&
+        (database_->find(startup.scene) || (retargeted && asset_revisions_.contains(startup.scene))))
+        throw std::invalid_argument("Restore the startup Scene or change Project Settings first.");
     // Follow reverse edges from changed inputs. Unrelated manifests remain deferred.
     std::vector<AssetId> affected;
     AssetIds             seen;
@@ -699,6 +729,7 @@ void ProjectAuthoringSession::validate_edit(Transaction const& transaction, Asse
             throw std::invalid_argument(std::format("Scene '{}': {}", record->name, error.what()));
         }
     }
+    return startup;
 }
 
 SessionChange ProjectAuthoringSession::perform(Transaction transaction, AssetCatalog database) {
@@ -776,7 +807,8 @@ SessionChange ProjectAuthoringSession::apply(Transaction const& transaction, boo
         database = replace_records(database, corrected, [&](AssetId id) { return &replacements.at(id); });
     }
     SessionChange result;
-    validate_edit(transaction, *database);
+    auto          next_startup = validate_edit(transaction, *database, forward);
+    result.catalog_changed = next_startup.scene != startup_.scene;
     for (auto const& edit : transaction.assets) {
         auto const        kind = (edit.before && edit.before->kind() == assets::AssetKind::Scene) ||
                                          (edit.after && edit.after->kind() == assets::AssetKind::Scene)
@@ -797,7 +829,7 @@ SessionChange ProjectAuthoringSession::apply(Transaction const& transaction, boo
         if (forward && transaction.discard) {
             next_settings = std::make_shared<ProjectRenderSettings const>(saved_settings_);
         }
-        if (*next_settings != *settings_) {
+        if (*next_settings != *settings_ || transaction.startup_before) {
             auto const key = settings_document().value();
             result.documents.push_back(key);
             if (next_settings->values != settings_->values) {
@@ -812,6 +844,7 @@ SessionChange ProjectAuthoringSession::apply(Transaction const& transaction, boo
         scene_entity_ids_.swap(*scene_ids);
     }
     settings_ = std::move(next_settings);
+    startup_ = std::move(next_startup);
     for (auto const& action : transaction.actions) {
         auto& cursor = action_cursors_[static_cast<unsigned>(action.key.kind)].at(action.key.id);
         cursor.current = forward ? (transaction.discard ? cursor.saved : action.after) : action.before;
@@ -858,7 +891,7 @@ ProjectAuthoringSession::find_restore(HistoryDirection direction, std::optional<
     // Skipped edits may introduce a dependency without touching any of
     // those documents. Check the prospective catalog without publishing it.
     try {
-        validate_edit(*found, *apply_assets(*found, forward));
+        static_cast<void>(validate_edit(*found, *apply_assets(*found, forward), forward));
     } catch (std::invalid_argument const& error) {
         if (preview) {
             preview->conflict = error.what();
@@ -913,6 +946,7 @@ SessionChange ProjectAuthoringSession::discard(DocumentKey key) {
     transaction.discard = true;
     if (key.kind == DocumentKind::ProjectSettings) {
         transaction.settings_before = settings_;
+        transaction.startup_before = startup_;
     } else {
         transaction.assets.push_back({key.id, copy_record(database_->find(key.id)), std::nullopt});
     }
@@ -944,16 +978,16 @@ SessionChange ProjectAuthoringSession::save_documents(std::span<DocumentKey cons
     auto                                      draft = database_;
     SessionChange                             result;
     std::optional<ProjectRenderSettings>      next_settings;
+    auto const                                previous = project.descriptor().startup_scene;
+    auto const                                deleting_startup = previous && !database_->find(previous) && saved_database_->find(previous);
+    auto const                                settings_key = settings_document().value();
+    bool                                      save_settings = false;
     for (auto const key : requested) {
         if (key.kind == DocumentKind::ProjectSettings) {
-            if (settings_document() != key || !destination.empty()) {
+            if (settings_key != key || !destination.empty()) {
                 throw std::invalid_argument("The project settings document does not match the open project.");
             }
-            if (dirty(key) && !next_settings) {
-                next_settings = settings();
-                documents.push_back(project.settings_write(*next_settings));
-                result.documents.push_back(key);
-            }
+            save_settings = true;
             continue;
         }
         if (!database_->find(key.id) && !saved_database_->find(key.id))
@@ -975,6 +1009,21 @@ SessionChange ProjectAuthoringSession::save_documents(std::span<DocumentKey cons
             }
         }
         plan.include(key.id);
+        save_settings |= deleting_startup && key.id == previous;
+    }
+    if (save_settings && settings_dirty()) {
+        next_settings = settings();
+        documents.push_back(project.settings_write(*next_settings, startup_.scene));
+        result.documents.push_back(settings_key);
+        if (deleting_startup)
+            plan.include(previous);
+        for (auto id : startup_.deletions)
+            if (!database_->find(id))
+                plan.include(id);
+        // Undo after a durable deletion must resurrect the selected Scene.
+        // Other edits to an already durable replacement remain private.
+        if (startup_.scene && !saved_database_->find(startup_.scene))
+            plan.include(startup_.scene);
     }
     auto const selected = plan.finish();
     auto       baseline = replace_records(saved_database_, selected, [&](AssetId id) { return draft->find(id); });
@@ -1012,6 +1061,14 @@ SessionChange ProjectAuthoringSession::save_documents(std::span<DocumentKey cons
     std::ranges::sort(sorted);
     for (auto const id : sorted) {
         result.documents.push_back({is_scene(id) ? DocumentKind::Scene : DocumentKind::Asset, id});
+        // A Scene's filename can differ from its display name. Remember it
+        // before publication removes its catalog entry.
+        if (!baseline->find(id) && is_scene(id)) {
+            auto const* entry = project.asset_store().find(id);
+            if (!entry)
+                throw std::invalid_argument("The deleted Scene is missing from the saved catalog.");
+            destinations.insert_or_assign(id, entry->path);
+        }
     }
     if (result.documents.empty()) {
         return {};
@@ -1035,8 +1092,10 @@ SessionChange ProjectAuthoringSession::save_documents(std::span<DocumentKey cons
     }
     saved_database_ = std::move(baseline);
     asset_dirty_cache_.clear();
+    destinations_.swap(destinations);
     for (auto id : selected)
-        destinations_.erase(id);
+        if (saved_database_->find(id))
+            destinations_.erase(id);
     if (next_settings) {
         saved_settings_ = std::move(*next_settings);
     }
@@ -1118,41 +1177,44 @@ AssetId ProjectAuthoringSession::relocate_scene(AssetId id, fs::path const& dest
     return id;
 }
 
+void ProjectAuthoringSession::change_startup(Transaction& transaction, AssetId choice, AssetId deleted) {
+    auto const& project = require_project();
+    if (choice && (choice == deleted || !database_->find(choice) || !is_scene(choice) || !project.asset_store().find(choice)))
+        throw std::invalid_argument("Choose a saved Scene as startup.");
+    transaction.settings_before = transaction.settings_after = settings_;
+    transaction.startup_before = startup_;
+    auto next = startup_;
+    next.scene = choice;
+    std::erase_if(next.deletions, [&](AssetId id) { return !saved_database_->find(id) || database_->find(id); });
+    if (deleted)
+        next.deletions.push_back(deleted);
+    transaction.startup_after = std::move(next);
+}
+
 void ProjectAuthoringSession::set_startup_scene(AssetId id) {
-    require_project().set_startup_scene(id);
-    save_position_.reset();
+    if (id == startup_.scene)
+        return;
+    Transaction transaction;
+    change_startup(transaction, id);
+    perform(std::move(transaction), {});
 }
 
 void ProjectAuthoringSession::delete_scene(AssetId id, AssetId replacement) {
-    auto& project = require_project();
-    if (dirty({DocumentKind::Scene, id})) {
+    auto const* record = database_->find(id);
+    if (!record || record->kind() != assets::AssetKind::Scene || !require_project().asset_store().find(id))
+        throw std::invalid_argument("Choose a saved Scene to delete.");
+    if (dirty({DocumentKind::Scene, id}))
         throw std::invalid_argument("Save or undo the Scene's changes before deleting it.");
-    }
-    if (is_scene(id) && !database_->references_to(id).empty()) {
+    if (!database_->references_to(id).empty())
         throw std::invalid_argument("A Scene draft still links to this Scene.");
-    }
-    project.delete_scene({id, asset_revisions_.at(id)}, replacement);
-    save_position_.reset();
-    if (is_scene(id)) {
-        auto const remove = [](AssetId) -> AssetRecord const* { return nullptr; };
-        saved_database_ = replace_records(saved_database_, AssetIds{id}, remove);
-        database_ = replace_records(database_, AssetIds{id}, remove);
-        asset_dirty_cache_.erase(id);
-        scene_views_.erase(id);
-        auto const affected = [id](Transaction const& transaction) {
-            return std::ranges::contains(transaction.assets, id, &AssetChange::id);
-        };
-        std::erase_if(undo_, affected);
-        std::erase_if(redo_, affected);
-        for (auto* history : {&undo_, &redo_}) {
-            for (auto& transaction : *history) {
-                transaction.reordered = true;
-            }
-        }
-    }
-    destinations_.erase(id);
-    action_cursors_[static_cast<unsigned>(DocumentKind::Scene)].erase(id);
-    unsaved_actions_.reset();
+    Transaction transaction;
+    if (id == startup_.scene)
+        change_startup(transaction, replacement, id);
+    else if (replacement)
+        throw std::invalid_argument("A startup replacement applies only when deleting the startup Scene.");
+    transaction.assets.push_back({id, copy_record(record), std::nullopt});
+    perform(std::move(transaction), {});
+    scene_views_.erase(id);
 }
 
 void ProjectAuthoringSession::relocate_content_folder(fs::path const& source, fs::path const& destination) {

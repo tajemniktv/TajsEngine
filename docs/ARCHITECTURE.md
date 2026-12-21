@@ -641,7 +641,11 @@ can still delay shutdown.
    reservations can advance independently of source content. The project
    checks the prospective dependency closure, including affected saved
    Scenes, before publishing. Dependent views refresh without becoming dirty.
-   Save All publishes the session's dirty set.
+   Startup selection belongs to Project Settings. Choosing a replacement or
+   clearing startup while deleting a Scene records one project action. Saving
+   Project Settings publishes the selection and linked deletion together.
+   Undo after that save can restore the deleted Scene in the next settings
+   save. Save All publishes the session's dirty set.
 4. The first project save publishes the existing session. Reopening the files
    as a fresh session here would discard undo history and break view identity.
 

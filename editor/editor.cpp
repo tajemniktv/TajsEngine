@@ -1798,15 +1798,15 @@ private:
             }
             return;
         }
-        auto const& descriptor = native_project()->descriptor();
-        auto        roots = native_project()->content_mounts();
-        auto        paths = prepared ? std::move(*prepared) : project_.content_paths();
+        auto const startup = project_.session().startup_scene();
+        auto       roots = native_project()->content_mounts();
+        auto       paths = prepared ? std::move(*prepared) : project_.content_paths();
         for (auto& tool : windows_.secondary()) {
             if (!tool->closing) {
-                tool->workspace.set_project_content(roots, paths, descriptor.startup_scene);
+                tool->workspace.set_project_content(roots, paths, startup);
             }
         }
-        main_window().workspace.set_project_content(std::move(roots), std::move(paths), descriptor.startup_scene);
+        main_window().workspace.set_project_content(std::move(roots), std::move(paths), startup);
     }
 
     void refresh_asset_references(assets::AssetId asset, bool const report = false) {
@@ -3503,7 +3503,9 @@ private:
             bool const clear = event.property == "clear";
             project_.session().set_startup_scene(clear ? assets::AssetId{} : event.asset);
             refresh_content_paths();
-            context_workspace().set_status(clear ? L"Project will open in Overview." : L"Startup Scene updated.");
+            sync_view();
+            context_workspace().set_status(clear ? L"Save Project Settings to start in Overview."
+                                                 : L"Startup Scene changed. Save Project Settings to apply.");
             return;
         }
         if (event.action == AssetAction::DeleteScene) {
