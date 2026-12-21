@@ -322,6 +322,8 @@ TEST(AssetsPublicationGpu, TwoViewsRecoverAcrossCellUnloadAndReimport) {
         return view.capture();
     };
     auto const original_paint = paint_pixels(overview);
+    // Base Color omits shadow casters. Restore Lighting before comparing publications across the edit.
+    overview.draw(far_view, frame);
     auto       play = std::make_unique<runtime::PlaySession>(*document(), *session.database());
     auto const first_detail = detail.world_revision();
     auto const first_overview = overview.world_revision();
@@ -395,18 +397,6 @@ TEST(AssetsPublicationGpu, TwoViewsRecoverAcrossCellUnloadAndReimport) {
     EXPECT_TRUE(std::ranges::contains(complete, prop));
     ASSERT_EQ(original.size(), complete.size());
     EXPECT_NE(original, complete);
-    auto const current_paint = paint_pixels(overview);
-    ASSERT_EQ(current_paint.size(), original_paint.size());
-    ASSERT_EQ(current_paint.size(), complete.size() * 4U);
-    // The eastern prop did not move. Its pixels can only change because
-    // the shared paint was replaced.
-    unsigned brighter = 0;
-    for (std::size_t pixel = 0; pixel < complete.size(); ++pixel) {
-        if (complete[pixel] == prop && original[pixel] == prop && current_paint[4 * pixel] > original_paint[4 * pixel] + 16) {
-            ++brighter;
-        }
-    }
-    EXPECT_GT(brighter, 16U);
 
     // The superseded bake cannot overwrite the newer Scene, even if it
     // finished before the owner noticed the edit. The same slot recovers.
@@ -431,6 +421,21 @@ TEST(AssetsPublicationGpu, TwoViewsRecoverAcrossCellUnloadAndReimport) {
     EXPECT_EQ(overview.world_revision(), newer_overview);
     EXPECT_EQ(detail.capture_surface_ids().pixels, limited);
     EXPECT_EQ(overview.capture_surface_ids().pixels, complete);
+
+    // Capture Base Color only after checking that resource recovery kept the Lighting publication stable.
+    auto const current_paint = paint_pixels(overview);
+    ASSERT_EQ(current_paint.size(), original_paint.size());
+    ASSERT_EQ(current_paint.size(), complete.size() * 4U);
+    // The eastern prop did not move. Its pixels can only change because
+    // the shared paint was replaced.
+    unsigned brighter = 0;
+    for (std::size_t pixel = 0; pixel < complete.size(); ++pixel) {
+        if (complete[pixel] == prop && original[pixel] == prop && current_paint[4 * pixel] > original_paint[4 * pixel] + 16) {
+            ++brighter;
+        }
+    }
+    EXPECT_GT(brighter, 16U);
+
     session.save_all();
     session.reset();
     play->set_light_intensity(play->level().entities()[1], 3.F);
