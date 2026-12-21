@@ -10,6 +10,25 @@ implementation separately. Flag conflicts and open decisions explicitly.
 Only edit `docs/DESIGN.md` when the user directly requests a change to it.
 If the request is unclear, ask the user before editing that file.
 
+## Continuing existing work
+
+For foundation work, start with the relevant open failure and its Design
+guarantee. When available, use `.codex/docs/pass-7/README.md` for the
+implementation sequence and `.codex/docs/pass-5/README.md` for the original
+counterexamples. Check the owning issue, later commits and focused tests for
+what changed. Treat a repeated observation as confirmation. State what is
+still unresolved and advance the next concrete check before proposing a new
+audit. These local notes may be absent from a fresh checkout.
+
+Work from the specification and use test-first fixes. Name a plausible break
+and an observable outcome before writing the test. Exercise the real entry
+point with an independent expectation. See the regression fail for that
+reason, fix the owner, then rerun the same case and neighboring checks.
+For already-working behavior, demonstrate that the test rejects a known bad
+case or temporary fault. Agreement between consumers sharing a helper cannot
+qualify the helper. If the expected behavior is an open design choice, flag
+it instead of copying today's output into the test.
+
 ## Engineering rules
 
 - Keep the engine independent of editor and capture hosts. Route native input and
