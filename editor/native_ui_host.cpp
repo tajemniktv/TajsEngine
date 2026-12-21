@@ -33,6 +33,10 @@ void NativeUiHost::bind_ui(TreeQuery tree, platform::Window::UiHandler input, pl
     });
     window.set_ui_input(
         [this, input = std::move(input)](ui::InputEvent const& event) {
+            // Scripted drags span presented frames. Desktop motion in between
+            // must neither move the captured control nor claim native capture.
+            if (scripted_input && event.type == ui::InputType::PointerMove && tree_().captured())
+                return true;
             bool const handled = input(event);
             auto&      current = tree_();
             window.set_ui_capture(current.captured() != nullptr);

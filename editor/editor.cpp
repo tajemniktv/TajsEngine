@@ -1063,6 +1063,8 @@ private:
         state.resident_render_views += static_cast<std::uint64_t>(
             std::ranges::count_if(document_previews_, [](auto const& entry) { return entry.second->has_render_resources(); }));
         auto* const selected_host = script_window(script.host());
+        if (selected_host)
+            selected_host->scripted_input = true;
         state.window_handle = selected_host ? reinterpret_cast<std::uintptr_t>(selected_host->window.handle()) : 0;
         state.workspace = selected_host ? selected_host->workspace.profile() : main_window().workspace.profile();
         state.text = ui::text_layout_stats();

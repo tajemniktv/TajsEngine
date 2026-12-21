@@ -1,12 +1,15 @@
 """Verify editor shortcut persistence and transactional transform scrubbing."""
 import project_fixture as fixture_io
 import argparse
+import ctypes
 import json
 import math
 import os
 from pathlib import Path
 import subprocess
 import tempfile
+
+from native_editor import user32, wait_for, windows
 
 
 def step(*fields):
@@ -35,19 +38,48 @@ def main():
     scale = "details.field.16"
     row = f"outliner.entity.{entity['id']}"
 
-    def execute(name, steps):
+    motion_sent = run / "motion.sent"
+
+    def interrupt_scrub(process, output):
+        def preview_window():
+            if process.poll() is not None:
+                raise RuntimeError("Editor exited before the scrub preview")
+            for line in output.read_text(encoding="utf-8", errors="replace").splitlines(keepends=True):
+                if line.startswith('{"op":"snapshot"') and line.endswith("\n"):
+                    event = json.loads(line)
+                    if event.get("label") == "preview":
+                        return event["window_handle"]
+
+        host = wait_for(preview_window, "scripted scrub preview")
+        # Send a client mouse move only to the fixture window. Leave the
+        # desktop cursor alone and require delivery before resuming the script.
+        if host not in windows(process.pid, "TajsEngineEditor"):
+            raise RuntimeError("The scrub window no longer belongs to the test editor")
+        result = ctypes.c_size_t()
+        if not user32.SendMessageTimeoutW(host, 0x0200, 0, (200 << 16) | 324, 2, 2000, ctypes.byref(result)):
+            raise RuntimeError("Could not deliver WM_MOUSEMOVE during the scripted drag")
+        motion_sent.touch()
+
+    def execute(name, steps, intervene=None):
         script = run / f"{name}.tsv"
         script.write_text("\n".join(steps) + "\n", encoding="utf-8")
         output = run / f"{name}.jsonl"
         with output.open("wb") as stream:
-            result = subprocess.run(
+            with subprocess.Popen(
                 [args.exe, "--open", project, "--ui-script", script],
-                env=env, stdout=stream, stderr=subprocess.STDOUT, timeout=90,
-            )
+                env=env, stdout=stream, stderr=subprocess.STDOUT,
+            ) as process:
+                try:
+                    if intervene:
+                        intervene(process, output)
+                    process.wait(timeout=90)
+                finally:
+                    if process.poll() is None:
+                        process.kill()
         text = output.read_text(encoding="utf-8", errors="replace")
-        if result.returncode:
+        if process.returncode:
             print(text[-6500:], flush=True)
-            result.check_returncode()
+            raise subprocess.CalledProcessError(process.returncode, process.args)
         return [json.loads(line) for line in text.splitlines() if line.startswith("{")]
 
     def observed(trace, label, widget):
@@ -64,6 +96,8 @@ def main():
         step("pointer", "down", number, ".2", ".5"),
         step("pointer", "move", number, ".9", ".5"),
         step("snapshot", "preview"),
+        step("wait-file", motion_sent),
+        step("snapshot", "after-native-motion"),
         step("key", "Escape"),
         step("assert", number, "value", "-2"),
         step("pointer", "down", number, ".2", ".5"),
@@ -142,7 +176,10 @@ def main():
         step("key", "F6"),
         step("assert", "status.save", "label", "Saved"),
     ]
-    report = execute("capture-and-scrub", steps)
+    report = execute("capture-and-scrub", steps, interrupt_scrub)
+    assert transform(report, "after-native-motion") == transform(report, "preview"), (
+        "Native pointer motion changed a scripted drag", transform(report, "preview"), transform(report, "after-native-motion")
+    )
     assert -2 < transform(report, "preview") < 0, "Scrub preview did not move from the typed negative value"
     assert math.isclose(transform(report, "preview"), transform(report, "committed"), abs_tol=0.00001), (
         "Release changed the previewed value"

@@ -165,6 +165,7 @@ public:
 
 private:
     void step_script(UiScript& script, GalleryWindow& active, std::uint64_t presented) {
+        active.scripted_input = true;
         UiScriptState state{};
         state.presented = presented;
         state.window_handle = reinterpret_cast<std::uintptr_t>(active.window.handle());

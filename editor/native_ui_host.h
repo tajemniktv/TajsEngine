@@ -37,6 +37,7 @@ public:
     platform::Window                     window;
     ui::UiAutomation                     automation;
     std::unique_ptr<graphics::SwapChain> surface;
+    bool                                 scripted_input = false;
 
 private:
     TreeQuery tree_;
