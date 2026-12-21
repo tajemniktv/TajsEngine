@@ -31,13 +31,8 @@ public:
     [[nodiscard]] LiveAssetPreview state() const;
     using Recording = std::function<void(std::vector<ui::ImageBinding>&)>;
     Recording snapshot();
-    void accept_recording() {
-        if (std::exchange(recorded_, false))
-            has_frame_ = true;
-        else if (record_requested_)
-            dirty_ = true;
-        record_requested_ = false;
-    }
+    void recording_submitted();
+    void accept_recording();
 
     void set_diagnostic_context(renderer::RenderDiagnosticContext context) {
         if (publication_.active().request_id && !drag_revision_) {
@@ -48,12 +43,13 @@ public:
         }
     }
     [[nodiscard]] std::uint64_t diagnostics_id() const { return renderer_ ? renderer_->diagnostics_id() : 0; }
-    [[nodiscard]] std::uint64_t scene_image_id() const { return renderer_ ? renderer_->last_recorded_frame_id() : 0; }
+    [[nodiscard]] std::uint64_t scene_image_id() const;
     void release_inactive_resources();
     [[nodiscard]] bool has_render_resources() const { return renderer_ || image_.resource; }
-    [[nodiscard]] bool wants_frame() const { return dirty_ || pending_.valid() || pending_collision_.valid(); }
+    [[nodiscard]] bool wants_frame() const { return (dirty_ && diagnostic_.empty()) || pending_.valid() || pending_collision_.valid(); }
 
 private:
+    enum class FrameRecording { Idle, Requested, Recorded, Submitted };
     void prepare_collision(bool visible, bool regenerate);
     void publish(AssetPreviewSource source);
     void release_image() noexcept;
@@ -69,7 +65,7 @@ private:
     std::shared_ptr<assets::CookedCollision const>                     collision_;
     std::string                                                        collision_status_;
     bool                                                               regenerate_collision_ = false;
-    std::uint64_t                                                      requested_ = 0, running_ = 0;
+    std::uint64_t                                                      requested_ = 0, running_ = 0, displayed_ = 0, displayed_frame_ = 0;
     diagnostics::PublicationTracker                                    publication_;
     std::shared_ptr<renderer::Renderer>                                renderer_;
     scene::RenderWorldSnapshot                                         world_;
@@ -84,9 +80,8 @@ private:
     ui::Point                                                          pan_{};
     bool                                                               interactive_ = false;
     bool                                                               dirty_ = false;
-    bool                                                               has_frame_ = false;
     std::string                                                        diagnostic_;
-    bool                                                               recorded_ = false, record_requested_ = false;
+    FrameRecording                                                     recording_ = FrameRecording::Idle;
     std::optional<scene::RenderWorldSnapshot>                          drag_world_;
     bool                                                               pipelines_ready_ = false;
 };

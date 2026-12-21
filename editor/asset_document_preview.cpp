@@ -59,7 +59,8 @@ void AssetDocumentPreview::release_inactive_resources() {
     dependencies_.clear();
     asset_ = {};
     image_extent_ = {};
-    has_frame_ = interactive_ = dirty_ = false;
+    displayed_ = displayed_frame_ = 0;
+    interactive_ = dirty_ = false;
     diagnostic_.clear();
 }
 
@@ -102,7 +103,8 @@ void AssetDocumentPreview::prepare(assets::AssetId asset, std::shared_ptr<assets
             pending_ = core::async(core::Priority::Interactive,
                                    [database = database_, asset] { return build_asset_preview(*database, asset, 2048U, false); });
         }
-        if (renderer_ && interactive_ && width != 0 && height != 0) {
+        if (renderer_ && interactive_ && diagnostic_.empty() && publication_.active().source_revision == requested_ && width != 0 &&
+            height != 0) {
             if (drag_world_) {
                 renderer_->set_world(std::move(*drag_world_), false);
                 drag_world_.reset();
@@ -112,7 +114,7 @@ void AssetDocumentPreview::prepare(assets::AssetId asset, std::shared_ptr<assets
                 renderer_->resize(width, height);
                 image_extent_ = size;
                 dirty_ = true;
-                has_frame_ = false;
+                displayed_ = displayed_frame_ = 0;
             }
             renderer::FrameOptions const options{.ambient_occlusion = false, .gpu_frustum_culling = false};
             renderer_->prepare(camera(), options);
@@ -192,7 +194,7 @@ void AssetDocumentPreview::publish(AssetPreviewSource source) {
         image_extent_ = {static_cast<float>(pixels->width), static_cast<float>(pixels->height)};
         interactive_ = false;
         dirty_ = false;
-        has_frame_ = true;
+        displayed_ = running_;
         return;
     }
     auto                                world = std::get<scene::RenderWorldSnapshot>(std::move(source));
@@ -208,7 +210,7 @@ void AssetDocumentPreview::publish(AssetPreviewSource source) {
     if (replacement) {
         renderer_ = std::move(replacement);
         image_extent_ = {};
-        has_frame_ = false;
+        displayed_ = displayed_frame_ = 0;
     }
     diagnostic_.clear();
     XMStoreFloat3(&latest_center_, center);
@@ -218,7 +220,7 @@ void AssetDocumentPreview::publish(AssetPreviewSource source) {
         fitted_ = latest_fit_;
         distance_ = XMVectorGetX(XMVector3Length(center - XMLoadFloat3(&fitted_.position)));
         image_extent_ = {};
-        has_frame_ = false;
+        displayed_ = displayed_frame_ = 0;
     }
     interactive_ = true;
     dirty_ = true;
@@ -280,10 +282,12 @@ bool AssetDocumentPreview::input(ui::InputEvent const& event) {
 }
 
 LiveAssetPreview AssetDocumentPreview::state() const {
-    return {.status = {has_frame_             ? AssetPreviewState::Ready
-                       : !diagnostic_.empty() ? AssetPreviewState::Unavailable
-                                              : AssetPreviewState::Loading,
-                       diagnostic_},
+    auto const current = displayed_ == requested_ && diagnostic_.empty();
+    auto const status = displayed_ != 0       ? (current ? AssetPreviewState::Ready : AssetPreviewState::Stale)
+                        : diagnostic_.empty() ? AssetPreviewState::Loading
+                                              : AssetPreviewState::Unavailable;
+    return {.status = {status, diagnostic_},
+            .displayed_revision = displayed_,
             .image_extent = image_extent_,
             .pan = pan_,
             .zoom = interactive_ ? 1.F : zoom_,
@@ -294,11 +298,13 @@ LiveAssetPreview AssetDocumentPreview::state() const {
 
 AssetDocumentPreview::Recording AssetDocumentPreview::snapshot() {
     if (interactive_ && renderer_ && image_extent_.width > 0.F && image_extent_.height > 0.F) {
-        record_requested_ = pipelines_ready_ && dirty_;
-        if (record_requested_)
+        auto const fresh = pipelines_ready_ && dirty_ && diagnostic_.empty() && publication_.active().source_revision == requested_;
+        if (fresh) {
+            recording_ = FrameRecording::Requested;
             dirty_ = false;
+        }
         return [this, gpu = renderer_, pose = camera(), collision = collision_, extent = image_extent_,
-                fresh = record_requested_](std::vector<ui::ImageBinding>& images) {
+                fresh](std::vector<ui::ImageBinding>& images) {
             TAJS_PROFILE_SCOPE_CATEGORY("Asset preview record", diagnostics::Category::Render);
             // A settled preview is still sampled by composition. Retain it until
             // that submission retires so closing a tab never drains the GPU.
@@ -309,7 +315,7 @@ AssetDocumentPreview::Recording AssetDocumentPreview::snapshot() {
                     draw_collision(collision->geometry, pose, {extent.width, extent.height}, overlay);
                 }
                 gpu->record(pose, {.ambient_occlusion = false, .gpu_frustum_culling = false}, nullptr, overlay);
-                recorded_ = true;
+                recording_ = FrameRecording::Recorded;
             }
             if (auto const preview = gpu->preview_texture(); preview.resource) {
                 images.push_back(
@@ -321,5 +327,28 @@ AssetDocumentPreview::Recording AssetDocumentPreview::snapshot() {
         if (image.resource)
             images.push_back({.id = Workspace::asset_document_texture, .resource = image.resource.Get(), .format = image.srv_format});
     };
+}
+
+void AssetDocumentPreview::recording_submitted() {
+    if (recording_ == FrameRecording::Recorded) {
+        recording_ = FrameRecording::Submitted;
+    }
+}
+
+void AssetDocumentPreview::accept_recording() {
+    auto const recording = std::exchange(recording_, FrameRecording::Idle);
+    if (recording == FrameRecording::Submitted) {
+        displayed_ = publication_.active().source_revision;
+        displayed_frame_ = renderer_->last_recorded_frame_id();
+    } else if (recording != FrameRecording::Idle) {
+        dirty_ = true;
+    }
+}
+
+std::uint64_t AssetDocumentPreview::scene_image_id() const {
+    if (recording_ == FrameRecording::Recorded || recording_ == FrameRecording::Submitted) {
+        return renderer_->last_recorded_frame_id();
+    }
+    return displayed_frame_;
 }
 } // namespace tajs::editor

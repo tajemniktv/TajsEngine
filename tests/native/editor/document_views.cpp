@@ -1,9 +1,11 @@
 #include "tests/support/environment.h"
 #include "tests/support/graphics.h"
 #include "engine/assets/engine_content.h"
+#include "engine/project/project_authoring_session.h"
 #include "engine/runtime/play_preview.h"
 #include "engine/scene/authoring.h"
 #include "engine/renderer/geometry/render_resources.h"
+#include "editor/asset_document_preview.h"
 #include "editor/document_views.h"
 #include "editor/level_viewport.h"
 #include "editor/viewport_camera.h"
@@ -14,9 +16,12 @@
 #include "engine/platform/diagnostics/artifact_identity.h"
 #include "engine/scene/document.h"
 
+#include <chrono>
 #include <fstream>
+#include <future>
 #include <iostream>
 #include <stdexcept>
+#include <thread>
 
 namespace {
 using tajs::test::require;
@@ -198,6 +203,158 @@ TEST(EditorViewportGpu, SteadyFramesOverlapButResizeAndPublicationWait) {
     gpu.collect_diagnostics();
     EXPECT_EQ(gpu.diagnostics_history(warm).size(), graphics::CommandQueue::slot_count);
     EXPECT_TRUE(viewport.plan(device, extent, false).render);
+}
+
+TEST(EditorViewportGpu, MaterialPreviewKeepsOldFrameDisclosedUntilReplacementRecords) {
+    using namespace tajs;
+    using namespace std::chrono_literals;
+    using editor::AssetPreviewState;
+
+    graphics::Device             device(test::validation(graphics::ValidationMode::Api));
+    auto                         resources = std::make_shared<renderer::RenderResources>(device);
+    editor::AssetDocumentPreview preview(test::shader_assets(), resources, 1);
+    auto const                   original = std::make_shared<assets::AssetDatabase>();
+    assets::MaterialAsset        paint;
+    paint.surface.roughness = .2F;
+    auto const                     material = original->create("Preview paint", paint);
+    scene::ProjectAuthoringSession session;
+    session.reset({}, original);
+    scene::DocumentKey const document{scene::DocumentKind::Asset, material};
+    auto const               edit = [&](std::string_view value) {
+        auto catalog = std::make_shared<assets::AssetDatabase>(*session.database());
+        ASSERT_TRUE(catalog->set_material_parameter(material, "roughness", value));
+        session.commit({.database = std::move(catalog)});
+    };
+
+    std::promise<void> release_old_edit;
+    edit("0.4");
+    auto old_edit = *session.database()->find(material);
+    paint = *old_edit.get<assets::MaterialAsset>();
+    old_edit.payload.reset();
+    old_edit.deferred_payload = std::make_shared<assets::DeferredAssetPayload>(
+        assets::AssetKind::Material, std::vector<assets::AssetId>{}, [gate = release_old_edit.get_future().share(), paint] {
+            gate.get();
+            return std::make_shared<assets::AssetPayload const>(paint);
+        });
+    auto const delayed = std::make_shared<assets::AssetDatabase>(assets::AssetDatabase::from_records(std::span(&old_edit, 1U)));
+
+    auto const prepare = [&](std::shared_ptr<assets::AssetDatabase const> const& database) { preview.prepare(material, database, 64, 64); };
+    auto const draw = [&](bool submit = true) {
+        auto* const list = device.try_begin_frame();
+        if (!list)
+            return false;
+        std::vector<ui::ImageBinding> images;
+        auto const                    previous_frame = preview.scene_image_id();
+        preview.snapshot()(images);
+        auto const recorded = preview.scene_image_id() != previous_frame;
+        if (submit) {
+            device.submit();
+            preview.recording_submitted();
+        } else {
+            device.cancel_recording();
+        }
+        preview.accept_recording();
+        return !images.empty() && (submit || recorded);
+    };
+    auto const poll = [](auto ready) {
+        auto const deadline = std::chrono::steady_clock::now() + 10s;
+        while (!ready()) {
+            if (std::chrono::steady_clock::now() >= deadline)
+                return false;
+            std::this_thread::sleep_for(1ms);
+        }
+        return true;
+    };
+    ASSERT_TRUE(poll([&] {
+        prepare(original);
+        return draw() && preview.state().status.state == AssetPreviewState::Ready;
+    }));
+    auto const original_frame = preview.scene_image_id();
+    auto const original_revision = preview.state().displayed_revision;
+    ASSERT_NE(original_frame, 0U);
+    ASSERT_NE(original_revision, 0U);
+
+    prepare(delayed);
+    edit("0.8");
+    auto const latest = session.database();
+    prepare(latest);
+    EXPECT_EQ(preview.state().status.state, AssetPreviewState::Stale);
+    EXPECT_EQ(preview.state().displayed_revision, original_revision);
+    EXPECT_EQ(preview.scene_image_id(), original_frame);
+    release_old_edit.set_value();
+    ASSERT_TRUE(poll([&] {
+        prepare(latest);
+        return preview.world().sections.front().material.roughness != .2F;
+    }));
+    EXPECT_FLOAT_EQ(preview.world().sections.front().material.roughness, .8F);
+    EXPECT_EQ(preview.scene_image_id(), original_frame);
+    EXPECT_EQ(preview.state().status.state, AssetPreviewState::Stale);
+    ASSERT_TRUE(poll([&] {
+        prepare(latest);
+        return draw(false);
+    }));
+    EXPECT_EQ(preview.state().status.state, AssetPreviewState::Stale);
+    EXPECT_EQ(preview.state().displayed_revision, original_revision);
+    EXPECT_EQ(preview.scene_image_id(), original_frame);
+    ASSERT_TRUE(poll([&] {
+        prepare(latest);
+        return draw() && preview.state().status.state == AssetPreviewState::Ready;
+    }));
+    auto const first_latest_frame = preview.scene_image_id();
+    EXPECT_NE(first_latest_frame, original_frame);
+
+    // Supersede an edit that has prepared a render World but has not recorded
+    // an image. While the next request builds, the earlier image is still shown.
+    ASSERT_TRUE(poll([&] {
+        prepare(delayed);
+        return preview.world().sections.front().material.roughness != .8F;
+    }));
+    EXPECT_FLOAT_EQ(preview.world().sections.front().material.roughness, .4F);
+    prepare(latest);
+    EXPECT_TRUE(draw());
+    EXPECT_EQ(preview.scene_image_id(), first_latest_frame);
+    EXPECT_EQ(preview.state().status.state, AssetPreviewState::Stale);
+    ASSERT_TRUE(poll([&] {
+        prepare(latest);
+        return draw() && preview.state().status.state == AssetPreviewState::Ready;
+    }));
+    auto const latest_frame = preview.scene_image_id();
+    auto const latest_revision = preview.state().displayed_revision;
+    EXPECT_GT(latest_revision, original_revision);
+
+    // A native catalog can expose valid indexed metadata for a payload that
+    // fails to load. Reuse the previous frame while reporting that failure.
+    auto damaged = *latest->find(material);
+    damaged.payload.reset();
+    damaged.deferred_payload = std::make_shared<assets::DeferredAssetPayload>(
+        assets::AssetKind::Material, std::vector<assets::AssetId>{},
+        []() -> std::shared_ptr<assets::AssetPayload const> { throw std::runtime_error("Material payload could not be read."); });
+    auto const broken = std::make_shared<assets::AssetDatabase>(assets::AssetDatabase::from_records(std::span(&damaged, 1U)));
+    ASSERT_TRUE(poll([&] {
+        prepare(broken);
+        return !preview.wants_frame();
+    }));
+    EXPECT_EQ(preview.state().status.diagnostic, "Material payload could not be read.");
+    EXPECT_EQ(preview.state().status.state, AssetPreviewState::Stale);
+    EXPECT_EQ(preview.state().displayed_revision, latest_revision);
+    preview.input({.type = ui::InputType::PointerMove, .position = {2.F, 1.F}});
+    EXPECT_TRUE(draw());
+    EXPECT_EQ(preview.scene_image_id(), latest_frame);
+    EXPECT_FALSE(preview.wants_frame()) << "A failed replacement cannot service an orbit. Do not schedule redraws indefinitely.";
+    ASSERT_TRUE(poll([&] {
+        prepare(latest);
+        return draw() && preview.state().status.state == AssetPreviewState::Ready;
+    }));
+    EXPECT_GT(preview.scene_image_id(), latest_frame);
+    EXPECT_TRUE(preview.state().status.diagnostic.empty());
+    preview.release_inactive_resources();
+    ASSERT_TRUE(session.dirty(document));
+    auto const roughness = [&] { return session.database()->find(material)->get<assets::MaterialAsset>()->surface.roughness; };
+    EXPECT_FLOAT_EQ(roughness(), .8F);
+    session.restore(scene::HistoryDirection::Undo, document);
+    EXPECT_FLOAT_EQ(roughness(), .4F);
+    session.restore(scene::HistoryDirection::Redo, document);
+    EXPECT_FLOAT_EQ(roughness(), .8F);
 }
 
 TEST(EditorDocumentViews, FreeCameraSurvivesReopeningWithoutChangingProjection) {

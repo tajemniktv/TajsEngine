@@ -150,12 +150,14 @@ Color display_color(DirectX::XMFLOAT3 color) {
     return {.r = channel(color.x), .g = channel(color.y), .b = channel(color.z), .a = 1.0F};
 }
 
-std::wstring preview_value(AssetPreviewStatus const& status) {
+std::wstring preview_value(AssetPreviewStatus const& status, std::uint64_t displayed_revision = 0) {
     switch (status.state) {
         case AssetPreviewState::Loading:
             return L"Loading";
         case AssetPreviewState::Ready:
             return L"Ready";
+        case AssetPreviewState::Stale:
+            return std::format(L"Last preview {} · {}", displayed_revision, status.diagnostic.empty() ? L"Updating" : L"Update failed");
         case AssetPreviewState::Unavailable:
             return status.diagnostic.empty() ? L"Unavailable" : wide(status.diagnostic);
     }
@@ -1025,7 +1027,7 @@ void Workspace::State::build_asset_document(Item& root, Box b, DocumentTab const
     }
 
     auto item = node("asset_document.preview", Role::Image, preview, L"Asset preview");
-    item.value = preview_value(live_asset_preview.status);
+    item.value = preview_value(live_asset_preview.status, live_asset_preview.displayed_revision);
     item.clip_children = true;
     if (!live_asset_preview.status.diagnostic.empty()) {
         tooltips[item.id] = wide(live_asset_preview.status.diagnostic);
@@ -1034,7 +1036,7 @@ void Workspace::State::build_asset_document(Item& root, Box b, DocumentTab const
         auto const bounds = self.bounds;
         surface(out, bounds, canvas, true);
         auto const& preview = live_asset_preview;
-        if (preview.status.state != AssetPreviewState::Ready || preview.image_extent.width <= 0.F || preview.image_extent.height <= 0.F) {
+        if (preview.displayed_revision == 0 || preview.image_extent.width <= 0.F || preview.image_extent.height <= 0.F) {
             auto const icon = material_kind(kind) ? Icon::Material : kind == AssetKind::Texture2D ? Icon::Image : Icon::Box;
             draw_icon(out, bounds, icon, muted, 34.F);
             return;
@@ -1048,6 +1050,15 @@ void Workspace::State::build_asset_document(Item& root, Box b, DocumentTab const
                    .width = w,
                    .height = h},
                   Workspace::asset_document_texture);
+        if (preview.status.state == AssetPreviewState::Stale) {
+            auto const status =
+                Box{.x = bounds.x + 8.F, .y = bounds.y + 8.F, .width = std::min(bounds.width - 16.F, 220.F), .height = 24.F};
+            if (status.width > 12.F) {
+                surface(out, status, panel, true);
+                out.text({.x = status.x + 6.F, .y = status.y, .width = status.width - 12.F, .height = status.height}, self.value, 12.F,
+                         text);
+            }
+        }
         out.pop_clip();
     };
     item.on_input = [this](Item&, InputEvent const& event) {

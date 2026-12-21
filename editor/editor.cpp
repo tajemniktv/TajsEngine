@@ -1480,6 +1480,9 @@ private:
                 thumbnails_.append(graphics_, *commands, *draw, tokens, images);
                 host.present(graphics_, compositor_, *draw, *commands, extent, images, vsync, work.render, start,
                              generation ? &*generation : nullptr);
+                if (preview) {
+                    preview->recording_submitted();
+                }
                 if (sampled)
                     gpa_->submitted(graphics_.last_submission_snapshot());
                 host.retry_present = false;

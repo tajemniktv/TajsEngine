@@ -34,7 +34,7 @@ struct ImportRequest;
 struct DiagnosticsView;
 constexpr int no_selection = -1;
 
-enum class AssetPreviewState { Loading, Ready, Unavailable };
+enum class AssetPreviewState { Loading, Ready, Stale, Unavailable };
 enum class AssetDragPhase { Hover, Drop, Cancel };
 enum class AssetDropResult { None, Rejected, Accepted };
 
@@ -57,6 +57,7 @@ struct AssetPreviewStatus {
 
 struct LiveAssetPreview {
     AssetPreviewStatus status{AssetPreviewState::Loading, {}};
+    std::uint64_t      displayed_revision = 0;
     ui::Size           image_extent{};
     ui::Point          pan{};
     float              zoom = 1.F;
