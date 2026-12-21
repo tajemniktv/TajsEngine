@@ -1,4 +1,5 @@
 #include "application/play_audio.h"
+#include "engine/runtime/play_session.h"
 #include "engine/audio/spatial_audio.h"
 #include "tests/support/environment.h"
 
@@ -178,6 +179,19 @@ TEST(AudioSpatial, SilentWaveStreamBudget) {
               << ", worst combined ns " << std::ranges::max(service).count() << ", simulated missed callbacks (measured costs) "
               << missed_callbacks(std::span(service).subspan(queue_depth)) << ", synthetic 25 ms stall " << missed_callbacks(stalled)
               << ".\n";
+}
+
+TEST(AudioSpatial, PublishedListenerFollowsCameraWithoutASecondSceneExtraction) {
+    runtime::PlaySession play(scene::SceneDocument{}, {});
+    auto const           before = play.publish();
+    auto                 camera = before.camera;
+    camera.position.x = 4;
+    play.set_preview_camera(camera);
+    auto const after = play.publish();
+    ASSERT_EQ(before.version.scene, after.version.scene);
+    auto const source = DirectX::XMFLOAT3{2, 0, 1};
+    EXPECT_FLOAT_EQ(application::audition_source(before, source).relative.x, 2.F);
+    EXPECT_FLOAT_EQ(application::audition_source(after, source).relative.x, -2.F);
 }
 
 TEST(AudioSpatial, CameraOwnsListenerAndOnlyInterveningOpaqueBoundsOcclude) {

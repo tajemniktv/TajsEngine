@@ -866,11 +866,24 @@ reference. Clearing derived data leaves the project's source bulk intact.
 Play uses separate simulation and recording workers. The window owner
 forwards ordered input batches, coalescing adjacent pointer motion and
 resetting held controls on overflow at 512 events. The simulation owner
-applies HUD commands and checkpoints, advances fixed ticks and publishes a
-camera and immutable world. A restore starts a new simulation ID even if
-revision numbers repeat. Rendering takes the latest completed publication
-and may skip intermediate poses. A minimized window can still simulate.
-The UI schedules updates, so an OS modal loop can interrupt dispatch.
+applies HUD commands and checkpoints and advances fixed ticks. A
+[Play publication](../engine/runtime/play_session.h) pairs the ECS World
+epoch, observation sequence and completed tick with the Scene and camera
+revisions. Camera-only changes share the last immutable Scene extraction.
+The audio preview reads the published listener and occluders. The
+[render view](../application/play_view.h) takes the latest compatible
+observation and can skip intermediate poses. Preparing pipelines leaves
+its submission cursor unchanged. Restore waits for an admitted recording to
+finish submission before activating the next epoch. It rejects older work
+and clears surface history even when local revisions repeat.
+
+`Play.Published` identifies the producing update. `Play.Submitted` links
+that observation to a recorded frame and reports age in milliseconds when
+the host submission call returns, including Present, and the number of
+skipped observations. Frame retirement is reported separately.
+A minimized window can still simulate. The UI schedules
+updates, so an OS modal loop can interrupt dispatch. `Play.TimeClamped`
+reports time excluded by the live host's 100 ms catch-up limit.
 
 The shared [Play HUD](../application/play_hud.h) owns its TajsUI tree and
 language selection. Opening it clears held movement and pointer input.

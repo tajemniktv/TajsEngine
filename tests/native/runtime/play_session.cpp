@@ -1,4 +1,6 @@
 #include "engine/runtime/play_session.h"
+#include "engine/assets/primitive_mesh.h"
+#include "engine/scene/world_cells.h"
 #include "engine/renderer/frame/frame_plan.h"
 
 #include "engine/project/project_authoring_session.h"
@@ -37,6 +39,106 @@ std::map<fs::path, std::string> project_files(fs::path const& root) {
         }
     }
     return files;
+}
+
+TEST(RuntimePlaySession, SlowReaderCrossesCellsWithoutAdvancingItsPredecessorDuringPreparation) {
+    assets::AssetDatabase database;
+    scene::SceneDocument  level;
+    auto const            west = scene::create_entity(level, database, scene::EntityTemplate::Terrain, {});
+    auto const            east = scene::add_terrain_region(level, database, west, 1, 0);
+    auto const            width = scene::terrain_data(level, database, west)->terrain->width_m;
+    // Two distinct props each fit, but together exceed the Play streaming budget.
+    for (auto cell : {west, east}) {
+        auto mesh = std::make_shared<assets::MeshAsset>(*assets::primitive_mesh(assets::PrimitiveKind::Box));
+        mesh->vertices.resize((scene::default_world_cell_budget / 2 + 1024) / sizeof(assets::MeshVertex));
+        assets::StaticMeshAsset prop{.primitives = {{mesh, 0}},
+                                     .slots = {{.name = "Surface", .material = {}, .id = "surface", .source_key = {}}}};
+        auto const              id = scene::place_asset(level, database, database.create(cell == west ? "West" : "East", std::move(prop)));
+        scene::reparent(level, id, cell);
+    }
+    auto const  cloth = scene::create_entity(level, database, scene::EntityTemplate::ClothPanel, {0, 5, 0});
+    PlaySession play(level, database);
+    auto        camera = play.world().camera;
+    camera.position = {0, 2, 0};
+    play.set_preview_camera(camera);
+    auto const first = play.publish();
+    auto const epoch = first.version.epoch;
+    ASSERT_EQ(first.version.sequence, 1U);
+    EXPECT_EQ(play.publish().version, first.version);
+    auto const initial = first.snapshot();
+    auto const pose = [cloth](auto const& world) {
+        auto const part = std::ranges::find(world.sections, cloth, &scene::EvaluatedStaticMeshSection::id);
+        return part == world.sections.end() ? nullptr : part->mesh;
+    };
+    ASSERT_TRUE(pose(initial));
+    auto const rest = pose(initial)->vertices.back().position;
+    PlayReader fast, slow;
+    for (auto* reader : {&fast, &slow}) {
+        ASSERT_TRUE(reader->prepare(first.version, epoch));
+        EXPECT_EQ(reader->submit(first.version, epoch), 0U);
+    }
+    camera.position.x = width;
+    play.set_preview_camera(camera);
+    play.advance(20ms);
+    auto const middle = play.publish();
+    ASSERT_TRUE(fast.prepare(middle.version, epoch));
+    EXPECT_EQ(fast.submit(middle.version, epoch), 0U);
+    ASSERT_TRUE(slow.prepare(middle.version, epoch)); // Pipeline still pending.
+    play.advance(40ms);
+    auto const latest = play.publish();
+    EXPECT_EQ(latest.version.tick, 3U);
+    EXPECT_EQ(latest.version.sequence, 3U);
+    auto const current = latest.snapshot();
+    EXPECT_EQ(current.camera.position.x, width);
+    EXPECT_TRUE(std::ranges::contains(current.excluded_cells, west));
+    EXPECT_FALSE(std::ranges::contains(current.excluded_cells, east));
+    ASSERT_TRUE(pose(current));
+    auto const moved = pose(current)->vertices.back().position;
+    EXPECT_TRUE(moved.x != rest.x || moved.y != rest.y || moved.z != rest.z);
+    auto const retained = first.snapshot();
+    EXPECT_EQ(retained.camera.position.x, 0.F);
+    EXPECT_FALSE(std::ranges::contains(retained.excluded_cells, west));
+    EXPECT_TRUE(std::ranges::contains(retained.excluded_cells, east));
+    ASSERT_TRUE(pose(retained));
+    EXPECT_EQ(pose(retained)->vertices.back().position.y, rest.y);
+    ASSERT_TRUE(fast.prepare(latest.version, epoch));
+    ASSERT_TRUE(slow.prepare(latest.version, epoch));
+    EXPECT_FALSE(slow.submit(middle.version, epoch));
+    EXPECT_FALSE(slow.prepare(middle.version, epoch));
+    EXPECT_EQ(fast.submit(latest.version, epoch), 0U);
+    EXPECT_EQ(slow.submit(latest.version, epoch), 1U);
+    EXPECT_EQ(slow.submit(latest.version, epoch), 0U);
+
+    PlaySession restart(level, database);
+    camera.position.x = 0;
+    restart.set_preview_camera(camera);
+    auto const fresh = restart.publish();
+    auto const active = fresh.version.epoch;
+    EXPECT_NE(active, epoch);
+    EXPECT_EQ(fresh.version.scene, first.version.scene);
+    EXPECT_EQ(fresh.version.motion, first.version.motion);
+    EXPECT_FALSE(fast.submit(latest.version, active));
+    EXPECT_TRUE(fast.prepare(fresh.version, active));
+    EXPECT_FALSE(fast.prepare(first.version, active));
+    EXPECT_EQ(fast.submit(fresh.version, active), 0U);
+}
+
+TEST(RuntimePlaySession, CameraOnlyPublicationDetachesFromAuthoredCameraWithoutChangingThePriorView) {
+    auto const  level = scene::create_default_scene();
+    PlaySession play(level, {});
+    auto const  first = play.publish();
+    ASSERT_NE(level.active_camera, 0U);
+    auto camera = first.camera;
+    camera.position.x += 12.F;
+    play.set_preview_camera(camera);
+    auto const second = play.publish();
+    EXPECT_EQ(second.version.scene, first.version.scene);
+    EXPECT_EQ(second.version.tick, first.version.tick);
+    EXPECT_EQ(second.version.sequence, first.version.sequence + 1);
+    EXPECT_EQ(first.snapshot().camera_entity, level.active_camera);
+    EXPECT_EQ(second.snapshot().camera_entity, 0U);
+    EXPECT_EQ(second.snapshot().camera.position.x, camera.position.x);
+    EXPECT_NE(first.snapshot().camera.position.x, camera.position.x);
 }
 
 TEST(RuntimePlaySession, WinterCourtyardRestoresSnowAndLightsButRestartsCloth) {

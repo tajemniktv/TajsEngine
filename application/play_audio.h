@@ -6,14 +6,19 @@
 #include <filesystem>
 #include <memory>
 
+namespace tajs::runtime {
+struct PlayPublication;
+}
+
 namespace tajs::application {
 // A transient sound check for the Play window. Each window owns one listener
 // and an optional independent device. It never writes to the project catalog.
 [[nodiscard]] audio::Source audition_source(scene::RenderWorldSnapshot const& world, DirectX::XMFLOAT3 position);
+[[nodiscard]] audio::Source audition_source(runtime::PlayPublication const& observation, DirectX::XMFLOAT3 position);
 class PlayAudio {
 public:
     void start(scene::RenderWorldSnapshot const& world, std::filesystem::path const& path);
-    void update(scene::RenderWorldSnapshot const& world);
+    void update(runtime::PlayPublication const& observation);
     void stop();
     [[nodiscard]] bool playing() const { return voice_ != 0; }
 

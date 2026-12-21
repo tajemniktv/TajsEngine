@@ -1,4 +1,5 @@
 #include "application/play_audio.h"
+#include "engine/runtime/play_session.h"
 
 #include <DirectXCollision.h>
 
@@ -11,17 +12,18 @@
 namespace tajs::application {
 using namespace DirectX;
 
-audio::Source audition_source(scene::RenderWorldSnapshot const& world, XMFLOAT3 position) {
+namespace {
+audio::Source audition_source(scene::Camera const& camera, std::span<scene::EvaluatedStaticMeshSection const> sections, XMFLOAT3 position) {
     audio::Source result;
     auto const    source = XMLoadFloat3(&position);
-    auto const    eye = XMLoadFloat3(&world.camera.position);
-    XMStoreFloat3(&result.relative, XMVector3TransformCoord(source, world.camera.view()));
+    auto const    eye = XMLoadFloat3(&camera.position);
+    XMStoreFloat3(&result.relative, XMVector3TransformCoord(source, camera.view()));
     auto const distance = XMVectorGetX(XMVector3Length(source - eye));
     if (distance > .02F) {
         auto const direction = (source - eye) / distance;
         // A cheap preview policy. Only opaque, shadow-casting bounds strictly
         // between the endpoints attenuate. A room enclosing both is ignored.
-        result.occluded = std::ranges::any_of(world.sections, [&](auto const& section) {
+        result.occluded = std::ranges::any_of(sections, [&](auto const& section) {
             auto const& material = section.material;
             if (!section.casts_shadows || material.alpha_blend || material.alpha_cutoff > 0 || material.opacity < 1 ||
                 material.transmission > 0 || material.null_interface) {
@@ -35,6 +37,11 @@ audio::Source audition_source(scene::RenderWorldSnapshot const& world, XMFLOAT3 
         });
     }
     return result;
+}
+} // namespace
+
+audio::Source audition_source(scene::RenderWorldSnapshot const& world, XMFLOAT3 position) {
+    return audition_source(world.camera, world.sections, position);
 }
 
 void PlayAudio::start(scene::RenderWorldSnapshot const& world, std::filesystem::path const& path) {
@@ -63,8 +70,12 @@ void PlayAudio::start(scene::RenderWorldSnapshot const& world, std::filesystem::
     voice_ = next;
 }
 
-void PlayAudio::update(scene::RenderWorldSnapshot const& world) {
-    if (voice_ && !mixer_->update(voice_, audition_source(world, position_))) {
+audio::Source audition_source(runtime::PlayPublication const& observation, XMFLOAT3 position) {
+    return audition_source(observation.camera, observation.sections(), position);
+}
+
+void PlayAudio::update(runtime::PlayPublication const& observation) {
+    if (voice_ && !mixer_->update(voice_, audition_source(observation, position_))) {
         stop();
     }
 }

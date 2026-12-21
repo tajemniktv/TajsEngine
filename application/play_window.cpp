@@ -2,6 +2,7 @@
 
 #include "application/play_audio.h"
 #include "application/play_hud.h"
+#include "application/play_view.h"
 #include "engine/core/diagnostics/diagnostics.h"
 #include "engine/graphics/d3d12/device.h"
 #include "engine/platform/window.h"
@@ -34,15 +35,16 @@ std::uint64_t run_play_window(runtime::PlayPreview& play, std::filesystem::path 
     std::bitset<button_count> captured_buttons;
 
     struct Frame {
-        std::shared_ptr<scene::RenderWorldSnapshot const> world;
-        scene::Camera                                     camera;
-        std::uint64_t                                     epoch = 0, scene = 0, motion = 0, update = 0;
-        unsigned                                          width = 0, height = 0;
-        float                                             dpi = 1;
-        ui::DrawList                                      hud;
-        std::wstring                                      heading;
-        std::wstring                                      notice;
-        bool                                              close = false, reset_capture = false;
+        runtime::PlayPublication observation;
+        std::uint64_t            publication_id = 0;
+        diagnostics::Tick        published_at = 0;
+        std::uint64_t            update = 0;
+        unsigned                 width = 0, height = 0;
+        float                    dpi = 1;
+        ui::DrawList             hud;
+        std::wstring             heading;
+        std::wstring             notice;
+        bool                     close = false, reset_capture = false;
     };
     struct Input {
         std::vector<core::InputEvent>        events;
@@ -114,15 +116,16 @@ std::uint64_t run_play_window(runtime::PlayPreview& play, std::filesystem::path 
                                 options.ray_build);
     std::optional<ui::D3D12Compositor> compositor;
 
-    auto const                                        renderer_id = renderer.diagnostics_id();
-    auto                                              simulation_id = diagnostics::next_id();
-    runtime::PlayHud                                  hud(play);
-    std::optional<PlayAudio>                          audio;
-    std::wstring                                      notice;
-    steady_clock::time_point                          notice_end{}, last_tick{};
-    std::shared_ptr<scene::RenderWorldSnapshot const> published;
-    std::uint64_t                                     revision = 0, motion = 0;
-    std::shared_ptr<Frame>                            result;
+    auto const               renderer_id = renderer.diagnostics_id();
+    PlayView                 view;
+    runtime::PlayHud         hud(play);
+    std::optional<PlayAudio> audio;
+    std::wstring             notice;
+    steady_clock::time_point notice_end{}, last_tick{};
+    runtime::PlayVersion     published;
+    std::uint64_t            publication_id = 0, source_update = 0;
+    diagnostics::Tick        published_at = 0;
+    std::shared_ptr<Frame>   result;
     // Only the simulation worker accesses the live session after startup.
     // The owner reads result after poll and moves it before the next dispatch.
     auto simulate = [&](Input input, unsigned width, unsigned height, float dpi, bool started) {
@@ -165,8 +168,6 @@ std::uint64_t run_play_window(runtime::PlayPreview& play, std::filesystem::path 
                 notice_end = now + 2s;
                 if (action == runtime::PlayHud::CheckpointAction::Restore) {
                     next->reset_capture = true;
-                    simulation_id = diagnostics::next_id();
-                    published.reset();
                     last_tick = {};
                 }
             }
@@ -178,35 +179,57 @@ std::uint64_t run_play_window(runtime::PlayPreview& play, std::filesystem::path 
         if (started && last_tick != steady_clock::time_point{}) {
             auto       update = diagnostics::make_event(diagnostics::EventKind::Lifecycle, diagnostics::Category::Scene, "Play.Simulation");
             auto const before = session.completed_fixed_ticks();
-            session.advance(std::min(duration_cast<nanoseconds>(now - last_tick), duration_cast<nanoseconds>(100ms)));
+            auto const elapsed = duration_cast<nanoseconds>(now - last_tick);
+            auto const admitted = std::min(elapsed, duration_cast<nanoseconds>(100ms));
+            if (elapsed > admitted) {
+                auto lost = diagnostics::make_event(diagnostics::EventKind::Instant, diagnostics::Category::Scene, "Play.TimeClamped",
+                                                    "Exceeded the 100 ms live catch-up limit");
+                lost.related_id = update.id;
+                lost.value = duration<double, std::milli>(elapsed - admitted).count();
+                diagnostics::set_unit(lost, "ms");
+                static_cast<void>(diagnostics::record(lost));
+            }
+            session.advance(admitted);
             update.end = diagnostics::now();
             next->update = update.id;
             update.related_id = renderer_id;
-            update.payload = {simulation_id, before, session.completed_fixed_ticks(), session.scene_revision()};
+            update.payload = {session.level().registry().epoch(), before, session.completed_fixed_ticks(), session.scene_revision()};
             update.value = static_cast<double>(session.completed_fixed_ticks() - before);
             diagnostics::set_unit(update, "fixed_ticks");
             static_cast<void>(diagnostics::record(update));
         }
+        next->observation = session.publish();
+        auto const version = next->observation.version;
+        if (published != version) {
+            if (version.epoch != published.epoch) {
+                view.activate(version.epoch);
+            }
+            auto event = diagnostics::make_event(diagnostics::EventKind::Lifecycle, diagnostics::Category::Scene, "Play.Published");
+            event.related_id = next->update;
+            source_update = next->update;
+            event.payload = {version.epoch, version.sequence, version.tick, version.scene};
+            published_at = event.begin;
+            publication_id = event.id;
+            static_cast<void>(diagnostics::record(event));
+        }
+        // Restoration and the old frame's submission belong to the old
+        // lifetime. Start the new clock only after that boundary.
         if (started)
-            last_tick = now;
-        if (audio->playing() && (!published || motion != session.camera_revision() || revision != session.scene_revision())) {
+            last_tick = next->reset_capture ? steady_clock::now() : now;
+        next->publication_id = publication_id;
+        next->update = source_update;
+        next->published_at = published_at;
+        if (audio->playing() &&
+            (published.epoch != version.epoch || published.motion != version.motion || published.scene != version.scene)) {
             try {
-                audio->update(session.world());
+                audio->update(next->observation);
             } catch (std::exception const&) {
                 audio->stop();
                 notice = L"Audio output stopped";
                 notice_end = now + 5s;
             }
         }
-        if (!published || revision != session.scene_revision()) {
-            published = std::make_shared<scene::RenderWorldSnapshot const>(session.world());
-            revision = session.scene_revision();
-        }
-        next->world = published;
-        next->epoch = simulation_id;
-        next->scene = revision;
-        next->motion = motion = session.camera_revision();
-        next->camera = session.world().camera;
+        published = version;
         next->width = width;
         next->height = height;
         next->dpi = dpi;
@@ -222,71 +245,87 @@ std::uint64_t run_play_window(runtime::PlayPreview& play, std::filesystem::path 
 
     // The renderer may skip publications. A checkpoint starts a fresh epoch
     // even when the restored Scene and camera revision numbers match.
-    std::uint64_t epoch = 0, scene_revision = 0, camera_revision = 0;
-    bool          presented = false;
-    std::wstring  preparation_step;
-    auto          render = [&](Frame const& frame) {
+    std::uint64_t    submitted_epoch = 0;
+    std::string_view delay;
+    std::wstring     preparation_step;
+    auto             render = [&](Frame const& frame) {
         TAJS_PROFILE_SCOPE_CATEGORY("Play render", diagnostics::Category::Render);
         auto const width = frame.width, height = frame.height;
         auto const dpi = frame.dpi;
-        if (!device.try_resize_surface(*surface, width, height))
+        auto const version = frame.observation.version;
+        if (view.epoch() != version.epoch)
             return;
+        if (!device.try_resize_surface(*surface, width, height)) {
+            delay = "Surface busy";
+            return;
+        }
         renderer.resize(width, height);
-        renderer.set_diagnostic_context({.view_id = renderer_id, .update_id = frame.update, .publication = {}});
-        if (epoch != frame.epoch || scene_revision != frame.scene) {
-            auto world = *frame.world;
-            world.camera = frame.camera;
-            renderer.set_interactive_world(std::move(world), options);
-            scene_revision = frame.scene;
-        }
-        if (epoch != frame.epoch || camera_revision != frame.motion) {
-            renderer.camera_moved();
-            camera_revision = frame.motion;
-        }
-        epoch = frame.epoch;
-        auto const& camera = frame.camera;
+        renderer.set_diagnostic_context({.view_id = renderer_id,
+                                         .update_id = frame.update,
+                                         .camera_revision = version.motion,
+                                         .publication = {version.epoch, renderer_id, version.sequence, frame.publication_id}});
+        if (!view.apply(renderer, frame.observation, options))
+            return;
+        auto const& camera = frame.observation.camera;
         renderer.prepare(camera, options);
         auto const preparation = renderer.poll_pipelines(camera, options);
         if (preparation.state == renderer::PipelinePreparation::State::Failed)
             throw std::runtime_error(std::string(preparation.detail));
         if (preparation.state == renderer::PipelinePreparation::State::Pending) {
+            delay = "Preparing pipelines";
             if (device.diagnostics_status().gpu_validation)
                 preparation_step.assign(preparation.detail.begin(), preparation.detail.end());
             return;
         }
         preparation_step.clear();
+        if (view.epoch() != version.epoch)
+            return;
         bool const visible = !frame.hud.commands().empty();
         if (visible && !compositor)
             compositor.emplace(device, assets);
-        auto& commands = device.begin();
-        try {
-            renderer.record(camera, options);
-            auto const preview = renderer.preview_texture();
-            if (!preview.resource || preview.width != width || preview.height != height) {
-                throw std::runtime_error("The rendered play frame does not match the presentation surface.");
+        auto const record_and_submit = [&] {
+            auto& commands = device.begin();
+            try {
+                renderer.record(camera, options);
+                auto const preview = renderer.preview_texture();
+                if (!preview.resource || preview.width != width || preview.height != height) {
+                    throw std::runtime_error("The rendered play frame does not match the presentation surface.");
+                }
+                static_assert(renderer::PreviewTexture::format == graphics::Device::color_format);
+                static_assert((renderer::PreviewTexture::state & D3D12_RESOURCE_STATE_COPY_SOURCE) != 0);
+                if (visible) {
+                    static_assert((renderer::PreviewTexture::state & D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE) != 0);
+                    ui::ImageBinding const image{1, preview.resource, renderer::PreviewTexture::format};
+                    auto const             destination = device.begin_back_buffer(*surface);
+                    compositor->record(commands, destination, width, height, dpi, frame.hud, std::span(&image, 1));
+                    device.end_back_buffer();
+                } else {
+                    device.copy_to_back_buffer(*surface, *preview.resource);
+                }
+                // Present with VSync. Queue slots fence reuse of frame and HUD
+                // resources, and try_resize_surface checks this surface's fence.
+                device.submit(*surface, true, false);
+            } catch (...) {
+                if (device.is_recording()) {
+                    device.cancel_recording();
+                }
+                throw;
             }
-            static_assert(renderer::PreviewTexture::format == graphics::Device::color_format);
-            static_assert((renderer::PreviewTexture::state & D3D12_RESOURCE_STATE_COPY_SOURCE) != 0);
-            if (visible) {
-                static_assert((renderer::PreviewTexture::state & D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE) != 0);
-                ui::ImageBinding const image{1, preview.resource, renderer::PreviewTexture::format};
-                auto const             destination = device.begin_back_buffer(*surface);
-                compositor->record(commands, destination, width, height, dpi, frame.hud, std::span(&image, 1));
-                device.end_back_buffer();
-            } else {
-                device.copy_to_back_buffer(*surface, *preview.resource);
-            }
-            // Present with VSync. Queue slots fence reuse of frame and HUD
-            // resources, and try_resize_surface checks this surface's fence.
-            device.submit(*surface, true, false);
-        } catch (...) {
-            if (device.is_recording()) {
-                device.cancel_recording();
-            }
-            throw;
-        }
-
-        presented = true;
+        };
+        auto const skipped = view.submit(version, record_and_submit);
+        if (!skipped)
+            return;
+        submitted_epoch = version.epoch;
+        if (*skipped && delay.empty())
+            delay = "Coalesced pending redraws";
+        auto event = diagnostics::make_event(diagnostics::EventKind::Lifecycle, diagnostics::Category::Render, "Play.Submitted", delay);
+        delay = {};
+        event.related_id = frame.publication_id;
+        event.frame_id = renderer.last_recorded_frame_id();
+        event.payload = {version.epoch, version.sequence, version.tick, *skipped};
+        event.value = diagnostics::milliseconds(frame.published_at, event.begin);
+        diagnostics::set_unit(event, "ms");
+        static_cast<void>(diagnostics::record(event));
     };
 
     platform::WindowWorker       simulation("Play simulation"), recording("Play render");
@@ -304,7 +343,7 @@ std::uint64_t run_play_window(runtime::PlayPreview& play, std::filesystem::path 
             auto const width = static_cast<unsigned>(std::max(0L, size.cx)), height = static_cast<unsigned>(std::max(0L, size.cy));
             auto const dpi = window.dpi_scale();
             bool const ready = recording.poll();
-            if (ready && std::exchange(presented, false)) {
+            if (ready && submitted_epoch && std::exchange(submitted_epoch, 0) == view.epoch()) {
                 ++frames;
                 if (frames == frame_limit)
                     break;
@@ -352,7 +391,7 @@ std::uint64_t run_play_window(runtime::PlayPreview& play, std::filesystem::path 
         recording.poll();
         // Report deferred validation errors before the Play surface is torn down.
         device.wait_idle();
-        if (presented)
+        if (submitted_epoch && submitted_epoch == view.epoch())
             ++frames;
         simulation.drain();
         simulation.poll();

@@ -1,4 +1,6 @@
 #include "tests/support/primary_cases.h"
+#include "application/play_view.h"
+#include "engine/scene/authoring.h"
 #include "engine/renderer/diagnostics/radiance_outputs.h"
 #include <limits>
 #include "tests/support/graphics.h"
@@ -330,6 +332,85 @@ TEST(RendererMotionSurfaceGpu, SkinnedDisocclusion) {
     // red surface. Reprojection must not import its radiance into the blue wall.
     EXPECT_NEAR(sample(color, revealed)[0], 0.F, .001F);
     EXPECT_NEAR(sample(color, revealed)[2], 1.F, .001F);
+}
+
+TEST(RendererMotionSurfaceGpu, RestartedPlayCannotReuseMotionAtMatchingLocalRevisions) {
+    graphics::Device   device(test::validation());
+    renderer::Renderer viewer(device, test::shader_assets());
+    viewer.resize(width, height);
+    assets::AssetDatabase database;
+    scene::SceneDocument  level;
+    auto const            box = scene::create_entity(level, database, scene::EntityTemplate::Box, {0, 0, 6});
+    auto                  frame = runtime::PlaySession(level, database).publish();
+    auto const            old = frame;
+    application::PlayView view;
+    view.activate(frame.version.epoch);
+    renderer::FrameOptions options;
+    options.capture_guides = true;
+    options.output = renderer::Output::MotionVectors;
+    auto const center = width * (height / 2) + width / 2;
+    auto const motion_valid = [&] {
+        EXPECT_TRUE(view.apply(viewer, frame, options));
+        EXPECT_EQ(view.submit(frame.version, [&] { viewer.draw(frame.camera, options); }), 0U);
+        EXPECT_EQ(viewer.capture_surface_ids().pixels[center], box);
+        return sample(viewer.capture_linear(options.output), center)[3];
+    };
+    EXPECT_EQ(motion_valid(), 0.F);
+    EXPECT_EQ(motion_valid(), 1.F);
+    frame = runtime::PlaySession(level, database).publish();
+    ASSERT_NE(old.version.epoch, frame.version.epoch);
+    ASSERT_EQ(old.version.scene, frame.version.scene);
+    ASSERT_EQ(old.version.motion, frame.version.motion);
+    // Restore wins after preparation and before the device call. Reject the
+    // actual submission, not just its bookkeeping after presentation.
+    view.activate(frame.version.epoch);
+    bool presented = false;
+    EXPECT_FALSE(view.submit(old.version, [&] { presented = true; }));
+    EXPECT_FALSE(presented);
+    EXPECT_EQ(motion_valid(), 0.F) << "The restarted World has never supplied a previous frame.";
+    EXPECT_FALSE(view.apply(viewer, old, options));
+    EXPECT_EQ(motion_valid(), 1.F);
+}
+
+TEST(RendererMotionSurfaceGpu, SkippedPlayPoseCannotSupplyThePreviousSurface) {
+    using namespace std::chrono_literals;
+    assets::AssetDatabase database;
+    scene::SceneDocument  level;
+    auto const            cloth = scene::create_entity(level, database, scene::EntityTemplate::ClothPanel, {-1, 0, 6});
+    auto const            box = scene::create_entity(level, database, scene::EntityTemplate::Box, {1, 0, 6});
+    runtime::PlaySession  play(level, database);
+    auto const            first = play.publish();
+    graphics::Device      device(test::validation());
+    renderer::Renderer    viewer(device, test::shader_assets());
+    viewer.resize(width, height);
+    application::PlayView view;
+    view.activate(first.version.epoch);
+    renderer::FrameOptions options;
+    options.capture_guides = true;
+    options.output = renderer::Output::MotionVectors;
+    auto const draw = [&](runtime::PlayPublication const& frame, unsigned skipped, float cloth_history, float box_history) {
+        ASSERT_TRUE(view.apply(viewer, frame, options));
+        ASSERT_EQ(view.submit(frame.version, [&] { viewer.draw(frame.camera, options); }), skipped);
+        auto const ids = viewer.capture_surface_ids();
+        auto const motion = viewer.capture_linear(options.output);
+        auto const check = [&](float x, scene::EntityId id, float valid) {
+            auto const at = pixel(project({x, 0, 6}, frame.camera), width, height);
+            ASSERT_EQ(ids.pixels[at], id);
+            EXPECT_EQ(sample(motion, at)[3], valid) << "entity " << id << " at sequence " << frame.version.sequence;
+        };
+        check(-1, cloth, cloth_history);
+        check(1, box, box_history);
+    };
+    draw(first, 0, 0, 0);
+    play.advance(20ms);
+    auto const middle = play.publish();
+    ASSERT_TRUE(view.apply(viewer, middle, options));
+    play.advance(20ms);
+    // The cloth carries positions from the skipped pose. Only the rigid
+    // surface has a proven correspondence to the first submitted frame.
+    draw(play.publish(), 1, 0, 1);
+    play.advance(20ms);
+    draw(play.publish(), 0, 1, 1);
 }
 
 TEST(RendererMotionSurfaceGpu, IsolatedViewHistories) {

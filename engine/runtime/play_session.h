@@ -11,11 +11,44 @@
 #include <memory>
 #include <optional>
 #include <set>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
 
 namespace tajs::runtime {
+struct PlayVersion {
+    std::uint64_t epoch = 0, sequence = 0, tick = 0, scene = 0, motion = 0;
+    bool operator==(PlayVersion const&) const = default;
+};
+
+struct PlayPublication {
+    PlayVersion   version;
+    scene::Camera camera;
+
+    [[nodiscard]] scene::RenderWorldSnapshot snapshot() const;
+    [[nodiscard]] std::span<scene::EvaluatedStaticMeshSection const> sections() const;
+
+private:
+    friend class PlaySession;
+    // The extraction's original camera may be older than this publication.
+    // Only expose the shared geometry or a fully composed snapshot.
+    std::shared_ptr<scene::RenderWorldSnapshot const> scene_data;
+    scene::EntityId                                   camera_entity = 0;
+};
+
+// One cursor per live reader. Preparing a newer observation supersedes pending
+// work, but only a successful submission advances the history predecessor.
+class PlayReader {
+public:
+    [[nodiscard]] PlayVersion const& prepared() const { return prepared_; }
+    [[nodiscard]] bool prepare(PlayVersion version, std::uint64_t active_epoch);
+    [[nodiscard]] std::optional<std::uint64_t> submit(PlayVersion version, std::uint64_t active_epoch);
+
+private:
+    PlayVersion prepared_, submitted_;
+};
+
 // Owns a disposable live ECS world and presentation state on the calling thread.
 // The starting Scene and catalog may be saved data or the editor's current drafts.
 class PlaySession {
@@ -44,6 +77,7 @@ public:
     [[nodiscard]] scene::SceneDocument const& level() const { return simulation_.level(); }
     [[nodiscard]] std::uint64_t completed_fixed_ticks() const { return simulation_.completed_fixed_ticks(); }
     [[nodiscard]] scene::RenderWorldSnapshot const& world() const { return world_; }
+    [[nodiscard]] PlayPublication publish();
     [[nodiscard]] scene::RenderSettings const& settings() const { return extraction_.settings; }
     [[nodiscard]] scene::RenderExtraction const& extraction() const { return extraction_; }
     // Changes when the host needs to publish the render world again. Camera-only updates use world().camera.
@@ -62,6 +96,7 @@ private:
     LevelSimulation                             simulation_;
     std::shared_ptr<scene::AnimationExtraction> animation_cache_;
     scene::RenderWorldSnapshot                  world_;
+    PlayPublication                             publication_;
     std::optional<scene::SkyClock>              published_clock_;
     std::uint64_t                               scene_revision_ = 1;
     std::uint64_t                               cached_pose_updates_ = 0;

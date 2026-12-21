@@ -59,6 +59,52 @@ PlaySession::PlaySession(scene::SceneDocument const& root, assets::AssetDatabase
     }
 }
 
+scene::RenderWorldSnapshot PlayPublication::snapshot() const {
+    if (!scene_data)
+        throw std::logic_error("No Play World has been published.");
+    auto result = *scene_data;
+    result.camera = camera;
+    result.camera_entity = camera_entity;
+    return result;
+}
+
+std::span<scene::EvaluatedStaticMeshSection const> PlayPublication::sections() const {
+    if (!scene_data)
+        throw std::logic_error("No Play World has been published.");
+    return scene_data->sections;
+}
+
+PlayPublication PlaySession::publish() {
+    auto const prior = publication_.version;
+    auto const epoch = level().registry().epoch();
+    bool const changed_world = prior.epoch != epoch;
+    if (changed_world || prior.scene != scene_revision_)
+        publication_.scene_data = std::make_shared<scene::RenderWorldSnapshot const>(world_);
+    if (changed_world || prior.scene != scene_revision_ || prior.motion != camera_revision_ || prior.tick != completed_fixed_ticks()) {
+        publication_.version = {epoch, changed_world ? 1 : prior.sequence + 1, completed_fixed_ticks(), scene_revision_, camera_revision_};
+        publication_.camera = world_.camera;
+        publication_.camera_entity = world_.camera_entity;
+    }
+    return publication_;
+}
+
+bool PlayReader::prepare(PlayVersion version, std::uint64_t active_epoch) {
+    if (!active_epoch || version.epoch != active_epoch || !version.sequence)
+        return false;
+    if (version.epoch == prepared_.epoch && version.sequence <= prepared_.sequence)
+        return version == prepared_;
+    prepared_ = version;
+    return true;
+}
+
+std::optional<std::uint64_t> PlayReader::submit(PlayVersion version, std::uint64_t active_epoch) {
+    if (!active_epoch || version.epoch != active_epoch || version != prepared_)
+        return std::nullopt;
+    auto const previous = version.epoch == submitted_.epoch ? submitted_.sequence : 0;
+    submitted_ = version;
+    return version.sequence > previous ? version.sequence - previous - 1 : 0;
+}
+
 void PlaySession::transition_animation(scene::EntityId player, std::uint32_t clip, float duration_seconds) {
     animation_.transition(player, clip, duration_seconds);
     simulation_changed_ = true;
