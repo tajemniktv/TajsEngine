@@ -79,7 +79,7 @@ struct MeshLodSelection {
     graphics::ResidencyShortfall             shortfall{};
 };
 
-inline constexpr std::size_t mesh_page_row_limit = 4096;
+inline constexpr std::size_t dense_instance_threshold = 4096;
 inline constexpr std::size_t mesh_page_backing_limit = 128U * 1024U * 1024U;
 
 // Independent VB and IB alignment, including the immutable broadcast layout.

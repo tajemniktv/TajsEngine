@@ -497,7 +497,7 @@ inputs and warmups, with graphics validation disabled.
 ### Interactive geometry demand
 
 Run the controlled motion and pressure checks with
-`python tools/tajs.py test --filter 'MovingCamera(ConsumesBoundedFeedback|RejectsOldRequests)|SharedDemandPreservesOffscreenCaster'`.
+`python tools/tajs.py test --filter 'MovingCamera(ConsumesBoundedFeedback|RejectsOldRequests|TransfersDemandBetweenSurfaces)|SharedDemand|FeedbackRetriesAtRest|RequestCapacityIncludesLastPlacement'`.
 The separate Lab route takes a local native Scene. From the repository root
 with CarConcept imported into Lab, run
 
@@ -507,8 +507,14 @@ $env:TAJS_DEMAND_SCENE = "$PWD\projects\Lab\Content\glTF\CarConcept\CarConcept.t
 ```
 
 This route frames the bounds, warms the view and queues 96 moving frames
-at 1280×720 with a 256 KiB payload budget. It requires visible geometry,
-unmet detail and GPU demand. Exact recovery is off to expose paging.
+at 1280×720 with a 256 KiB payload budget. Each pose advances 1/30 m
+and turns 0.01 radians, simulating 2 m/s and 0.6 rad/s at 60 Hz. Submission
+runs unpaced. The test requires visible geometry, unmet detail, GPU demand
+and zero CPU votes during the walk. Votes repeat across selections. Upload
+counts and staging bytes measure actual transfers. Exact recovery is off.
+A separate replay compares four moving cuts with six frames at rest at the
+same budget and with unpaged source geometry. Depth is view-axis distance
+at matching entity and primitive hits in the primary visibility buffer.
 Draw time includes queue backpressure. Recording and selection are CPU
 subsets. The culling interval includes page requests and other culling work.
 Pinned-only time sums scene GPU intervals with unmet requests and no

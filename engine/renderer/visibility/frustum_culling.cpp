@@ -507,8 +507,8 @@ void FrustumCulling::record_feedback(ID3D12GraphicsCommandList& list, std::share
                                      XMFLOAT4X4 const& projection, DirectX::XMFLOAT4 const& forward, float near_plane,
                                      bool perspective) const {
     auto&      batch = *feedback;
-    auto const count = static_cast<unsigned>(batch.candidates.size());
-    static_assert(sizeof(PageCandidate) == 40 && sizeof(MeshPageRequest) == 16);
+    auto const count = static_cast<unsigned>(batch.ranges.size());
+    static_assert(sizeof(PageRange) == 8 && sizeof(PageCandidate) == 40 && sizeof(MeshPageRequest) == 16);
     if (!count || count > PageFeedback::capacity || batch.pending || !requests_.pipeline)
         return;
     auto const bytes = count * sizeof(MeshPageRequest);
@@ -516,7 +516,13 @@ void FrustumCulling::record_feedback(ID3D12GraphicsCommandList& list, std::share
         try {
             batch.requests.reserve(count);
             batch.missing.reserve(count);
-            auto input = device_.upload(std::as_bytes(std::span(batch.candidates)));
+            auto const             candidates = std::as_bytes(std::span(batch.candidates));
+            auto const             ranges = std::as_bytes(std::span(batch.ranges));
+            std::vector<std::byte> table;
+            table.reserve(candidates.size() + ranges.size());
+            table.insert(table.end(), candidates.begin(), candidates.end());
+            table.insert(table.end(), ranges.begin(), ranges.end());
+            auto input = device_.upload(table);
             auto output = graphics::create_buffer(device_.native(), bytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON,
                                                   L"Geometry page requests", graphics::MemorySubsystem::Visibility,
                                                   D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
@@ -549,8 +555,8 @@ void FrustumCulling::record_feedback(ID3D12GraphicsCommandList& list, std::share
         auto const* records = static_cast<MeshPageRequest const*>(data);
         result.requests.clear();
         result.missing.clear();
-        for (std::size_t i = 0; i < result.candidates.size(); ++i) {
-            auto const& page = result.candidates[i];
+        for (std::size_t i = 0; i < result.ranges.size(); ++i) {
+            auto const& page = result.candidates[result.ranges[i].first];
             auto const& request = records[i];
             if (request.source != page.source || request.group != page.group || request.level > 1 || !std::isfinite(request.priority) ||
                 (request.level == 0 ? request.priority <= 0 : request.priority != 0)) {
@@ -586,9 +592,10 @@ void FrustumCulling::record_feedback(ID3D12GraphicsCommandList& list, std::share
     list.SetPipelineState(requests_.pipeline.Get());
     list.SetComputeRoot32BitConstants(0, 31, &frame, 0);
     list.SetComputeRootShaderResourceView(1, batch.metadata->GetGPUVirtualAddress());
+    list.SetComputeRootShaderResourceView(2, batch.metadata->GetGPUVirtualAddress() + batch.candidates.size() * sizeof(PageCandidate));
     list.SetComputeRootUnorderedAccessView(4, batch.output->GetGPUVirtualAddress());
     Device::transition(list, *batch.output.Get(), D3D12_RESOURCE_STATE_COMMON, compute_output_state);
-    list.Dispatch((count + 63U) / 64U, 1, 1);
+    list.Dispatch(count, 1, 1);
     Device::transition(list, *batch.output.Get(), compute_output_state, D3D12_RESOURCE_STATE_COPY_SOURCE);
     list.CopyBufferRegion(batch.readback.Get(), 0, batch.output.Get(), 0, bytes);
     Device::transition(list, *batch.output.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON);

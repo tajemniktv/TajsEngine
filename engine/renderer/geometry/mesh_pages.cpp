@@ -72,9 +72,11 @@ using namespace DirectX;
 // Pinned pages share one allocation per source. Independently evictable
 // refinements own individual VB + IB allocations. The backing guard
 // accounts for D3D allocation granularity independently of the payload cap.
-constexpr auto row_limit = mesh_page_row_limit;
-constexpr auto backing_limit = mesh_page_backing_limit;
-constexpr auto page_group = graphics::MemorySubsystem::MeshPages;
+// Indirect publication and feedback share a bounded placement arena.
+// Dense instance selection has its own crossover, independent of this cap.
+constexpr std::size_t cpu_row_limit = 4096;
+constexpr auto        backing_limit = mesh_page_backing_limit;
+constexpr auto        page_group = graphics::MemorySubsystem::MeshPages;
 
 std::size_t draw_bytes(MeshPageDraw const& draw) {
     return assets::mesh_geometry_bytes(*draw.mesh) + (draw.clusters ? draw.clusters->clusters.size() * sizeof(assets::MeshCluster) : 0U) +
@@ -285,6 +287,7 @@ void MeshPageCache::publish(Entry& entry, RenderResources& resources, bool clust
         original();
         return;
     }
+    auto const row_limit = entry.gpu_geometry ? PageFeedback::capacity : cpu_row_limit;
     if (count > (row_limit - stats.page_rows) / entry.instances) {
         fail(MeshPageFallback::RowLimit);
         original();
@@ -825,7 +828,7 @@ void MeshPageCache::select(scene::RenderWorldSnapshot const& world, scene::Camer
                 growth += rounded(pinned_bytes);
         }
         auto& device = resources->device();
-        complete = all <= budget && rows <= row_limit && backing <= backing_limit &&
+        complete = all <= budget && rows <= PageFeedback::capacity && backing <= backing_limit &&
                    (!growth || graphics::plan_admission(device.video_memory_budget(), device.optional_growth_limit(), {growth}).growth);
         if (complete) {
             requests.clear();
@@ -1111,34 +1114,30 @@ void MeshPageCache::select(scene::RenderWorldSnapshot const& world, scene::Camer
     // tests the actual camera and needs no child vertices or indirect draw.
     if (deferred && turn_radians > 0 && !stats.pending_sources && stats.pages && !stats.fully_resident) {
         auto batch = std::make_shared<PageFeedback>();
-        // Check the entire logical table before dropping sources which fell
-        // back to exact geometry at the placement limit. Never rank a prefix.
-        std::size_t remaining = PageFeedback::capacity;
+        stats.feedback_overflow = stats.row_denied != 0;
+        std::vector<std::vector<std::size_t>> indices(order.size());
+        for (auto const& [entry, index] : placements)
+            if (entry->published)
+                indices[entry->source_order].push_back(index);
+        batch->candidates.reserve(stats.page_rows);
         for (auto const* entry : order) {
-            auto const pages = static_cast<std::size_t>(
-                std::ranges::count_if(entry->hierarchy.pages, [](auto const& page) { return page.fallback_level() != 0; }));
-            if (pages > remaining / entry->instances) {
-                stats.feedback_overflow = true;
-                break;
-            }
-            remaining -= pages * entry->instances;
-        }
-        for (auto const& [entry, index] : placements) {
-            if (stats.feedback_overflow)
-                break;
             if (!entry->published)
                 continue;
-            auto const transform = XMLoadFloat4x4(&world.sections[index].transform);
+            auto const source = static_cast<unsigned>(entry->source_order);
             for (unsigned i = 0; i < entry->hierarchy.pages.size(); ++i) {
                 auto const& page = entry->hierarchy.pages[i];
                 if (!page.fallback_level())
                     continue;
                 local_box.min = page.bounds.min;
                 local_box.max = page.bounds.max;
-                auto const  box = scene::mesh_bounds(local_box, transform);
                 auto const& draw = *entry->published->at(i);
-                batch->candidates.push_back({box.min, static_cast<unsigned>(entry->source_order), box.max, i,
-                                             page.error(1) * entry->projection_scale, draw.pinned || draw.partial ? 0U : 1U});
+                batch->ranges.push_back({static_cast<unsigned>(batch->candidates.size()), static_cast<unsigned>(indices[source].size())});
+                for (auto const index : indices[source]) {
+                    auto const transform = XMLoadFloat4x4(&world.sections[index].transform);
+                    auto const box = scene::mesh_bounds(local_box, transform);
+                    batch->candidates.push_back(
+                        {box.min, source, box.max, i, page.error(1) * entry->projection_scale, draw.pinned || draw.partial ? 0U : 1U});
+                }
             }
         }
         if (!batch->candidates.empty()) {

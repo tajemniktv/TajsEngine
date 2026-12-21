@@ -908,6 +908,14 @@ SceneUploadStats Renderer::set_interactive_world(scene::RenderWorldSnapshot worl
 namespace {
 PageFeedback::Pose page_pose(Camera const& eye) { return {eye.yaw, eye.pitch, eye.roll, eye.position.x, eye.position.y, eye.position.z}; }
 
+// Delayed requests are hints for optional detail. The current draw still
+// tests the current frustum against a complete resident cut. Permit a
+// bounded sequence of walk/pan steps, never a single larger camera jump.
+bool tracking_step(Camera const& a, Camera const& b) {
+    return std::hypot(a.position.x - b.position.x, a.position.y - b.position.y, a.position.z - b.position.z) <= .05F &&
+           std::abs(a.yaw - b.yaw) + std::abs(a.pitch - b.pitch) + std::abs(a.roll - b.roll) <= .035F;
+}
+
 bool pose_independent(MeshLodStatus const& status) {
     // When every placement routes to source geometry there is no CPU
     // detail decision for a new pose. Terrain and pending cooks still
@@ -1190,6 +1198,12 @@ void Renderer::prepare(Camera const& camera, FrameOptions const& requested) {
         // error. All other view and publication inputs still have to agree.
         auto compatible = *mesh_window_;
         compatible.budget_kib = detail.mesh_page_budget_kib;
+        bool const tracking = feedback && feedback->pose && feedback->continuous &&
+                              page_frame_ - feedback->issued_frame <= PageFeedback::max_age_frames && tracking_step(last_camera_, camera);
+        // The cut anchor can already lag by one batch. During continuous
+        // motion check each recorded step and the age of the new batch.
+        if (tracking)
+            compatible.view_independent = true;
         bool const covered = compatible.covers(camera, targets_.display_width_, targets_.display_height_, detail, readers.shadow_maps);
         bool const moved = page_pose(camera) != page_pose(mesh_window_->camera);
         retain_table = covered && feedback && !mesh_cache_.cooks_ready();
@@ -1208,16 +1222,15 @@ void Renderer::prepare(Camera const& camera, FrameOptions const& requested) {
             compatible.camera.roll = pose[2];
             compatible.camera.position = {pose[3], pose[4], pose[5]};
             compatible.view_independent = false;
-            bool const close = compatible.covers(camera, targets_.display_width_, targets_.display_height_, detail, readers.shadow_maps);
+            bool const close =
+                tracking || compatible.covers(camera, targets_.display_width_, targets_.display_height_, detail, readers.shadow_maps);
             if (age > PageFeedback::max_age_frames || !close) {
                 if (feedback->unresolved) {
                     ++page_demand_.expired;
                     feedback->unresolved = false;
                 }
                 feedback->ready = false;
-                if (moved || pose != page_pose(camera)) {
-                    feedback->pose.reset();
-                }
+                feedback->pose.reset();
             } else if (feedback->unresolved || pose == page_pose(camera)) {
                 readers.feedback = feedback.get();
                 demand_camera = compatible.camera;
@@ -1315,7 +1328,7 @@ void Renderer::prepare(Camera const& camera, FrameOptions const& requested) {
                 feedback->unresolved = false;
             }
         }
-        if (retain_table && meshes.feedback && !changed) {
+        if (retain_table && !feedback->unavailable && meshes.feedback && !changed) {
             meshes.feedback = feedback;
         }
         meshes.status.paging.feedback_refresh = readers.feedback != nullptr;
@@ -1980,13 +1993,17 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
         auto const pose = page_pose(camera);
         // begin() can retire a submission after prepare(). Leave that new
         // result intact for the next prepare instead of overwriting it.
-        if (!batch.pending && !batch.unavailable && batch.pose != pose && !batch.unresolved) {
+        batch.continuous = batch.continuous && tracking_step(last_camera_, camera);
+        if (!batch.pending && (batch.unavailable || batch.pose != pose) && !batch.unresolved) {
             XMFLOAT4X4 stable{};
             XMStoreFloat4x4(&stable,
                             camera_view * camera.projection(static_cast<float>(targets_.display_width_) / targets_.display_height_));
             XMFLOAT4 forward{};
             XMStoreFloat4(&forward, XMMatrixTranspose(camera_view).r[2]);
             batch.pose = pose;
+            batch.continuous = true;
+            batch.unavailable = false;
+            batch.ready = false;
             scene_.record_feedback(list, mesh_selection_.feedback, stable, forward, camera.near_distance_m,
                                    camera.projection_kind == scene::CameraProjection::Perspective);
             if (batch.pending) {

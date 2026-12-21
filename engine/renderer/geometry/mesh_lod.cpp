@@ -131,7 +131,7 @@ std::shared_ptr<std::vector<unsigned> const> position_indices(assets::MeshAsset 
 bool MeshLodCache::select_instances(scene::RenderWorldSnapshot const& world, scene::Camera const& camera, unsigned width, unsigned height,
                                     FrameOptions const& options, MeshLodSelection& result) {
     if (!resources_ || !options.gpu_geometry || !options.mesh_page_budget_kib || !width || !height ||
-        world.sections.size() <= mesh_page_row_limit || !resources_->device().optional_resources_enabled())
+        world.sections.size() <= dense_instance_threshold || !resources_->device().optional_resources_enabled())
         return false;
     struct Placement {
         std::shared_ptr<assets::MeshAsset const> source;
@@ -157,7 +157,7 @@ bool MeshLodCache::select_instances(scene::RenderWorldSnapshot const& world, sce
         ++placement.count;
         ++eligible;
     }
-    if (eligible <= mesh_page_row_limit || eligible < order.size() * 4)
+    if (eligible <= dense_instance_threshold || eligible < order.size() * 4)
         return false;
     auto&       device = resources_->device();
     std::size_t remaining = std::min<std::size_t>(options.mesh_page_budget_kib * 1024ULL, base);

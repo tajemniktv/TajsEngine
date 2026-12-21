@@ -28,7 +28,7 @@ string(JOIN "|" qualification_tests
     "RendererCausticComparisonGpu[.]ClosedSlab"
     "RendererDirectLightHardware[.](AllHitProposalsUseReceiverSpaceAndFreshVisibility|MovingProposalReprojection)"
     "RendererDirectReservoirGpu[.]FreshAndReusedProposalsMatchExhaustiveVisibility"
-    "RendererGeometryComparisonGpu[.](FoliageImpostorQualification|GeometryQualitySweep|MovingCameraConsumesBoundedFeedback|SharedDemandPreservesOffscreenCaster)"
+    "RendererGeometryComparisonGpu[.](FoliageImpostorQualification|GeometryQualitySweep|MovingCameraConsumesBoundedFeedback|MovingCameraTransfersDemandBetweenSurfaces|SharedDemandPreservesOffscreenCaster|SharedDemandFourWayReplacement)"
     "RendererIndirectRouteGpu[.]IndirectProvidersAndCoverage"
     "RendererL[0-3][A-Za-z]+[.].+"
     "RendererL4(Aperture|Direct|Environment|Incident|Layers|Sky)(Gpu)?[.].+"

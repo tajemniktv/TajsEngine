@@ -1565,20 +1565,28 @@ subtree. Level one keeps the pinned root. Resident detail also competes
 for the next cut. A frustum candidate can still be occluded.
 
 Each viewport keeps at most one outstanding request copy for the current
-selection, with a 16-byte slot per candidate (up to 64 KiB). The recording
-retains its own table and buffers. A canceled recording can retry. Replacing
+selection. Each workgroup reduces the projected errors of all placements
+of one source page to a single maximum. The readback uses one 16-byte record
+per distinct page. Up to 65,535 placement rows can be published, bounding
+both the input and the dispatch. The dense instance path has its own
+crossover. A source exceeding the remaining row budget keeps its exact
+representation. Other published sources still contribute GPU requests.
+
+The recording retains its own table and buffers. Cancellation, failed
+allocation and expiry allow another request even at the same pose. Replacing
 the World, page mapping or projection discards the old table, even when
 ordinals repeat. A budget change alone preserves compatible requests.
 
 A completed request can guide admission for up to four recorded frames.
 The direct queue has three slots and a completion can arrive after preparation
-when the renderer acquires the next slot. Camera motion must stay within
-0.125 m and 0.125 radians of both the cut anchor and the requesting pose.
-This bounds delayed demand. It cannot guarantee that the latest camera would
-rank the same pages. The next cut is anchored to the requesting pose, so a
-camera that stops moving can still refine. A valid cut keeps drawing while
-the next answer is pending. The CPU merges repeated placements by maximum
-priority and applies retention and memory policy.
+when the renderer acquires the next slot. A continuous walk or pan can exceed
+the original cut window if every recorded step since issue stays within
+5 cm and 0.035 radians of summed rotation. For larger steps the camera must
+remain within 0.125 m and 0.125 radians of both the cut anchor and the issuing
+pose. A delayed vote ranks optional detail. Each draw culls the complete
+available cut against the current camera. The next cut is anchored to the
+requesting pose so a stopped camera can still refine. These limits bound
+the age of the vote without guaranteeing an identical ranking today.
 
 `Renderer::page_demand()` counts batches per viewport. A batch is outstanding,
 accepted, expired, superseded or invalid. Request age counts recorded frames
@@ -1587,11 +1595,9 @@ sum unique source/group candidates per selection before retention or
 full-forest expansion. An accepted request can still lose admission. Check
 the winning rows to establish what actually drew.
 
-The CPU still predicts initial demand, selects outside the window and
-handles sources without a published page table. Overflow discards the
-whole request table and reports CPU selection. Feedback allocation failure
-also leaves the CPU path available. Shadow and ray source retention follow
-their own reader requirements.
+The CPU predicts initial demand and handles discontinuities, unavailable
+feedback and sources without a published page table. Shadow maps and ray
+queries can retain exact source rows independently of camera requests.
 When all complete subtrees fit the detail budget, row limit, rounded backing
 limit and device admission, the renderer can retain the complete forest.
 Small meshes stay exact in that case. Camera translation and rotation then
@@ -1656,7 +1662,7 @@ Cutouts retain source triangles because a positional error tolerance cannot
 bound coverage at an alpha cutoff. Ordered, transmissive, medium and hair
 surfaces also retain source triangles and stay out of placement regrouping.
 Repeated opaque and cutout placements are grouped in first-seen mesh order before
-publication. When placement counts exceed the page row limit but unique
+publication. When placement counts exceed 4,096 but unique
 geometry fits, the renderer can retain the original index range and one
 coarse forest cut per mesh. Each placement chooses a range at draw time.
 Each shadow projection may choose the resident coarse range when its
