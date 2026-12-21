@@ -1,4 +1,5 @@
 #include "application/commands.h"
+#include "engine/assets/canonical_mesh.h"
 #include "engine/project/native_project.h"
 #include "engine/core/document_json.h"
 
@@ -108,12 +109,19 @@ int run_storage(int argc, wchar_t** argv) {
                 scene::NativeProject project(file);
                 auto const&          store = project.asset_store();
                 std::size_t          meshes = 0, primitives = 0, failures = 0;
+                std::size_t          canonical = 0, faces = 0, corners = 0;
                 for (auto const& entry : store.entries()) {
                     if (entry.metadata.kind != assets::AssetKind::StaticMesh)
                         continue;
                     try {
-                        auto const record = store.load(entry.metadata.id);
-                        primitives += record.get<assets::StaticMeshAsset>()->primitives.size();
+                        auto const  record = store.load(entry.metadata.id);
+                        auto const& mesh = *record.get<assets::StaticMeshAsset>();
+                        primitives += mesh.primitives.size();
+                        if (mesh.canonical) {
+                            ++canonical;
+                            faces += mesh.canonical->faces.size();
+                            corners += mesh.canonical->corners.size();
+                        }
                         ++meshes;
                     } catch (std::exception const& error) {
                         std::cerr << path_text(entry.path) << " - " << error.what() << '\n';
@@ -121,6 +129,8 @@ int run_storage(int argc, wchar_t** argv) {
                     }
                 }
                 std::cout << std::format("Verified {} meshes ({} primitives), {} failed.\n", meshes, primitives, failures);
+                std::cout << std::format("Canonical geometry on {} meshes ({} faces, {} corners). {} indexed only.\n", canonical, faces,
+                                         corners, meshes - canonical);
                 return meshes && !failures ? 0 : 1;
             }
             if (command == L"compact" && argc == 3) {

@@ -1,5 +1,6 @@
 #include "engine/assets/mesh_stream.h"
 #include "engine/assets/asset_database.h"
+#include "engine/assets/canonical_mesh.h"
 #include "engine/assets/engine_content.h"
 #include "engine/assets/collision.h"
 #include "engine/platform/tga_image.h"
@@ -173,6 +174,9 @@ void check_payload(AssetPayload const& payload) {
     std::visit(
         []<class T>(T const& asset) {
             if constexpr (std::is_same_v<T, StaticMeshAsset>) {
+                if (asset.canonical) {
+                    validate_canonical_product(asset);
+                }
                 auto const validate_paint = [&](PaintedMeshSurface const* paint) {
                     if ((paint->slope_enabled && !asset.terrain) || !paint->material || paint->columns < 2U || paint->rows < 2U ||
                         paint->columns > 1025U || paint->rows > 1025U ||

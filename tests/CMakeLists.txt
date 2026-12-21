@@ -31,6 +31,8 @@ add_library(tajs_native_tests OBJECT
     native/assets/material_graph.cpp
     native/assets/mesh_detail.cpp
     native/assets/native_asset_database.cpp
+    native/assets/canonical_mesh.cpp
+    native/assets/canonical_mesh_codec.cpp
     native/assets/native_store.cpp
     native/assets/obj_import.cpp
     native/assets/obj_project.cpp

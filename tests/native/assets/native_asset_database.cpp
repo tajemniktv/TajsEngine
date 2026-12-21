@@ -1,5 +1,6 @@
 #include "tests/support/environment.h"
 #include "engine/project/native_project.h"
+#include "engine/assets/canonical_mesh.h"
 #include "engine/scene/components.h"
 #include "engine/scene/document_validation.h"
 #include "engine/platform/png.h"
@@ -14,6 +15,61 @@
 
 namespace {
 using namespace tajs::assets;
+
+// Three authored faces use the first edge. A fourth face on disconnected
+// points happens to coincide with the first triangle.
+CanonicalMesh incident_faces() {
+    CanonicalMesh mesh;
+    mesh.points = {{{0, 0, 0}, 0},  {{1, 0, 0}, 1}, {{0, 1, 0}, 2}, {{0, 0, 1}, 3},
+                   {{0, -1, 0}, 4}, {{0, 0, 0}, 5}, {{1, 0, 0}, 6}, {{0, 1, 0}, 7}};
+    for (auto const point : {0U, 1U, 2U, 1U, 0U, 3U, 0U, 1U, 4U, 5U, 6U, 7U}) {
+        mesh.corners.push_back({.point = point, .normal = {0, 0, -1}});
+    }
+    for (unsigned i = 0; i < 4; ++i) {
+        mesh.faces.push_back({.first_corner = 3 * i, .corner_count = 3, .source_face = i});
+        mesh.triangles.push_back({i, {3 * i, 3 * i + 2, 3 * i + 1}});
+    }
+    mesh.sections.push_back({.triangle_count = 4});
+    return mesh;
+}
+
+TEST(AssetsCanonicalMesh, EdgeIncidenceRespectsPointIdentityAndDirection) {
+    auto const mesh = incident_faces();
+    auto const edges = build_mesh_edges(mesh);
+    ASSERT_EQ(edges.size(), 10U);
+    auto const shared = std::ranges::find_if(edges, [](auto const& edge) { return edge.first_point == 0 && edge.second_point == 1; });
+    ASSERT_NE(shared, edges.end());
+    ASSERT_EQ(shared->uses.size(), 3U);
+    for (unsigned i = 0; i < 3; ++i) {
+        auto const& use = shared->uses[i];
+        EXPECT_EQ(use.face, i);
+        EXPECT_EQ(use.corner, 3 * i);
+        EXPECT_EQ(mesh.corners.at(use.corner).point, i == 1 ? 1U : 0U);
+    }
+    EXPECT_EQ(std::ranges::count_if(edges, [](auto const& edge) { return edge.uses.size() == 1; }), 9);
+}
+
+TEST(AssetsCanonicalMesh, RejectsBrokenCorrespondenceBeforePublication) {
+    auto            mesh = std::make_shared<CanonicalMesh>(incident_faces());
+    auto            indexed = std::make_shared<MeshAsset>(build_mesh_section(*mesh, 0));
+    StaticMeshAsset asset{.primitives = {{.mesh = indexed}}, .slots = {{"Default", {}, {}, {}}}, .canonical = mesh};
+    AssetDatabase   database;
+    auto const      id = database.create("Sheet", asset);
+    // The other face's point is coincident and all the indices are in range.
+    auto invalid = std::make_shared<CanonicalMesh>(*mesh);
+    invalid->triangles[0].corners[0] = 9;
+    asset.canonical = invalid;
+    EXPECT_THROW(database.replace(id, asset), std::invalid_argument);
+    asset.canonical = mesh;
+    auto wrong_order = std::make_shared<MeshAsset>(*indexed);
+    std::swap(wrong_order->indices[1], wrong_order->indices[2]);
+    asset.primitives[0].mesh = wrong_order;
+    EXPECT_THROW(database.replace(id, asset), std::invalid_argument);
+    auto const* retained = database.find(id)->get<StaticMeshAsset>();
+    ASSERT_TRUE(retained);
+    EXPECT_EQ(retained->canonical, mesh);
+    EXPECT_EQ(retained->primitives[0].mesh, indexed);
+}
 
 TEST(AssetSnapshots, TextureEncodingChecksBindingsWithoutRevalidatingScenes) {
     tajs::test::TestDirectory temp;
@@ -267,8 +323,13 @@ void native_assets(const std::filesystem::path& folder) {
     const auto welded = weld_mesh_vertices(repeated);
     expect(welded->vertices.size() == 3 && welded->indices == triangle->indices,
            "Exact vertex welding must remove duplicates without changing triangle order.");
-    const auto chair =
-        assets.create("Chair", StaticMeshAsset{{{triangle, 0}}, {{"Seat", smooth}}, SharedCollision::Bounds, true, 0.25f}, "Models");
+    const auto                 chair = assets.create("Chair",
+                                                     StaticMeshAsset{.primitives = {{triangle, 0}},
+                                                                     .slots = {{"Seat", smooth, {}, {}}},
+                                                                     .collision = SharedCollision::Bounds,
+                                                                     .weld_vertices = true,
+                                                                     .collision_padding_m = 0.25f},
+                                                     "Models");
     tajs::scene::SceneDocument composition;
     const auto                 root = tajs::scene::place_mesh(composition, chair, "Chair");
     const auto                 composition_asset = assets.create("Chair and lamp", tajs::scene::capture_scene(composition, root), "Scenes");

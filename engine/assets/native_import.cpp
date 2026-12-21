@@ -485,6 +485,7 @@ std::vector<AssetId> import_gltf_meshes(AssetDatabase& staged, GltfAsset const& 
             mesh.collision = run.mesh_import_collision;
         }
         mesh.primitives.clear();
+        mesh.canonical = entry.canonical;
         mesh.variants.clear();
         mesh.primitives.reserve(entry.primitives.size());
         std::unordered_map<std::string, unsigned> slots;
@@ -1069,7 +1070,7 @@ NativeImportResult apply_native_import(AssetDatabase& database, NativeImportSour
     unsigned importer_version = 1U;
     if (gltf && gltf->format == ModelFormat::Blend) {
         importer_version = 3U;
-    } else if (gltf && gltf->format == ModelFormat::Gltf) {
+    } else if (gltf && (gltf->format == ModelFormat::Gltf || gltf->format == ModelFormat::Obj)) {
         importer_version = 2U;
     }
     ImportRun run{.source = effective,

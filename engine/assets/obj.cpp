@@ -1,4 +1,5 @@
 #include "engine/assets/obj.h"
+#include "engine/assets/canonical_mesh.h"
 #include "engine/assets/texture_product.h"
 #include "engine/platform/import_scratch.h"
 #include "engine/platform/image.h"
@@ -31,7 +32,7 @@ using DirectX::XMFLOAT4X4;
 constexpr std::size_t   max_payload_bytes = 1ULL << 30;
 constexpr std::size_t   max_vertices = max_payload_bytes / sizeof(MeshVertex);
 constexpr std::size_t   max_face_vertices = 4096;
-constexpr std::uint32_t missing_index = std::numeric_limits<std::uint32_t>::max();
+constexpr std::uint32_t missing_index = missing_mesh_attribute;
 constexpr XMFLOAT4X4    identity(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1);
 
 std::string utf8(Path const& path) {
@@ -220,20 +221,22 @@ double orient(Vec2 a, Vec2 b, Vec2 c) { return (b.x - a.x) * (c.y - a.y) - (b.y 
 struct Corner {
     std::uint32_t position = 0, uv = missing_index, normal = missing_index;
 };
+using FaceTriangle = std::array<std::uint32_t, 3>;
 struct Face {
-    std::vector<Corner>                       corners;
-    std::vector<std::array<std::uint32_t, 3>> triangles;
-    Vec3                                      normal;
+    std::vector<Corner>       corners;
+    std::vector<FaceTriangle> triangles;
+    Vec3                      normal;
 };
-struct Triangle {
-    std::array<Corner, 3> corners;
-    std::uint32_t         smoothing;
-    std::size_t           identity;
-    Vec3                  normal;
+struct BatchFace {
+    std::size_t   first_corner, corner_count, first_triangle, triangle_count;
+    std::uint32_t source_face, smoothing;
+    Vec3          normal;
 };
 struct Batch {
-    std::string                       name;
-    platform::ScratchVector<Triangle> triangles;
+    std::string                           name;
+    platform::ScratchVector<Corner>       corners{};
+    platform::ScratchVector<BatchFace>    faces{};
+    platform::ScratchVector<FaceTriangle> triangles{};
 };
 struct Part {
     std::string        name;
@@ -522,6 +525,10 @@ public:
         if (collapsed_) {
             diagnostic("Skipped " + std::to_string(collapsed_) + " OBJ triangles that collapse at native float precision.");
         }
+        if (partially_collapsed_) {
+            diagnostic("Preserved the source boundaries of " + std::to_string(partially_collapsed_) +
+                       " OBJ polygons whose rendered triangles partially collapse at native float precision.");
+        }
         if (zero_area_ || collapsed_) {
             if (parts_.empty()) {
                 throw std::invalid_argument("All OBJ faces have zero area.");
@@ -665,6 +672,10 @@ private:
                 target.push_back(command == "vn" ? normalized(vertex) : vertex);
             }
         } else if (command == "f") {
+            if (face_count_ == missing_index) {
+                throw std::length_error("Too many OBJ source faces.");
+            }
+            auto const source_face = face_count_++;
             auto const tokens = words(value);
             if (tokens.size() < 3 || tokens.size() > max_face_vertices) {
                 throw std::invalid_argument("An OBJ polygon requires 3–4096 corners and the model must fit the importer geometry limit.");
@@ -710,13 +721,15 @@ private:
             auto const native = [&](std::uint32_t corner_index) {
                 return unpacked(packed(positions_[face.corners[corner_index].position]));
             };
-            collapsed_ += std::erase_if(face.triangles, [&](auto const& triangle) {
+            auto const discarded = std::erase_if(face.triangles, [&](auto const& triangle) {
                 auto const a = native(triangle[0]);
                 return length(cross(native(triangle[1]) - a, native(triangle[2]) - a)) == 0;
             });
+            collapsed_ += discarded;
             if (face.triangles.empty()) {
                 return;
             }
+            partially_collapsed_ += discarded != 0;
             if (!active_part_) {
                 std::string name = object_name_;
                 if (!group_name_.empty() && group_name_ != name) {
@@ -725,7 +738,7 @@ private:
                 parts_.push_back({.name = name.empty() ? utf8(file_.stem()) : std::move(name), .batches = {}});
                 active_part_ = parts_.size() - 1;
             }
-            // Accumulate smooth normals once per polygon corner before flattening.
+            // Accumulate smooth normals once per polygon corner, across material boundaries.
             if (smoothing_) {
                 for (auto const& item : face.corners) {
                     if (item.normal == missing_index) {
@@ -737,20 +750,21 @@ private:
             auto& batches = parts_[*active_part_].batches;
             auto  batch = std::ranges::find(batches, material_name_, &Batch::name);
             if (batch == batches.end()) {
-                batches.push_back({material_name_, {}});
+                batches.push_back({.name = material_name_});
                 batch = std::prev(batches.end());
             }
             if (face.triangles.size() + batch->triangles.size() > max_payload_bytes / sizeof(std::uint32_t) / 3) {
                 throw std::length_error("OBJ primitive exceeds the native index limit.");
             }
-            for (auto const& triangle : face.triangles) {
-                // Reflect Z and reverse winding as in the glTF staging path.
-                batch->triangles.push_back({{face.corners[triangle[0]], face.corners[triangle[2]], face.corners[triangle[1]]},
-                                            smoothing_,
-                                            face_count_,
-                                            face.normal});
-            }
-            ++face_count_;
+            batch->faces.push_back({.first_corner = batch->corners.size(),
+                                    .corner_count = face.corners.size(),
+                                    .first_triangle = batch->triangles.size(),
+                                    .triangle_count = face.triangles.size(),
+                                    .source_face = source_face,
+                                    .smoothing = smoothing_,
+                                    .normal = face.normal});
+            batch->corners.insert(batch->corners.end(), face.corners.begin(), face.corners.end());
+            batch->triangles.insert(batch->triangles.end(), face.triangles.begin(), face.triangles.end());
         } else if (command == "o" || command == "g") {
             (command == "o" ? object_name_ : group_name_) = value;
             if (command == "o") {
@@ -1114,23 +1128,6 @@ private:
     struct SmoothHash {
         std::size_t operator()(SmoothKey key) const { return std::hash<std::uint64_t>{}((std::uint64_t(key.position) << 32U) | key.group); }
     };
-    struct VertexKey {
-        std::uint32_t position, uv, normal, smoothing;
-        std::size_t   face;
-        bool          negative_uv;
-        bool operator==(VertexKey const&) const = default;
-    };
-    struct VertexHash {
-        std::size_t operator()(VertexKey const& key) const {
-            std::size_t value = key.position;
-            for (auto const item :
-                 {std::size_t(key.uv), std::size_t(key.normal), std::size_t(key.smoothing), key.face, std::size_t(key.negative_uv)}) {
-                value ^= item + 0x9e3779b9U + (value << 6U) + (value >> 2U);
-            }
-            return value;
-        }
-    };
-
     XMFLOAT2 uv(Corner const& item, UvTransform const& transform) const {
         if (item.uv == missing_index) {
             return {};
@@ -1143,6 +1140,59 @@ private:
             throw std::invalid_argument("An MTL texture transform produces unrepresentable UV coordinates.");
         }
         return {static_cast<float>(u), static_cast<float>(v)};
+    }
+
+    void append_section(CanonicalMesh& mesh, std::unordered_map<std::uint32_t, std::uint32_t>& points, Batch const& batch,
+                        Material const& material) const {
+        if (batch.corners.size() > missing_index - mesh.corners.size() || batch.faces.size() > missing_index - mesh.faces.size() ||
+            batch.triangles.size() > missing_index - mesh.triangles.size()) {
+            throw std::length_error("OBJ part exceeds the native topology index limit.");
+        }
+        auto const first_triangle = static_cast<std::uint32_t>(mesh.triangles.size());
+        auto const section = static_cast<std::uint32_t>(mesh.sections.size());
+        auto const uv0_transform = material.transforms.empty() ? UvTransform{} : material.transforms[0];
+        auto const uv1_transform = material.transforms.size() == 2 ? material.transforms[1] : UvTransform{};
+        bool       all_uvs = true;
+        for (auto const& face : batch.faces) {
+            auto const face_index = static_cast<std::uint32_t>(mesh.faces.size());
+            auto const first_corner = static_cast<std::uint32_t>(mesh.corners.size());
+            mesh.faces.push_back({.first_corner = first_corner,
+                                  .corner_count = static_cast<std::uint32_t>(face.corner_count),
+                                  .source_face = face.source_face,
+                                  .smoothing = face.smoothing,
+                                  .section = section});
+            for (auto const& item : std::span(batch.corners).subspan(face.first_corner, face.corner_count)) {
+                auto const [point, inserted] = points.try_emplace(item.position, static_cast<std::uint32_t>(mesh.points.size()));
+                if (inserted) {
+                    mesh.points.push_back({packed(reflected(positions_[item.position])), item.position});
+                }
+                auto const n = item.normal != missing_index ? normals_[item.normal]
+                               : face.smoothing != 0        ? normalized(smooth_.at({item.position, face.smoothing}))
+                                                            : normalized(face.normal);
+                auto const source_uv = item.uv == missing_index ? Vec2{} : uvs_[item.uv];
+                mesh.corners.push_back({.point = point->second,
+                                        .source_uv = item.uv,
+                                        .source_normal = item.normal,
+                                        .normal = packed(reflected(n)),
+                                        .source_uv_value = {static_cast<float>(source_uv.x), static_cast<float>(source_uv.y)},
+                                        .uv = uv(item, uv0_transform),
+                                        .uv1 = uv(item, uv1_transform)});
+            }
+            for (auto const& triangle : std::span(batch.triangles).subspan(face.first_triangle, face.triangle_count)) {
+                // Reflection reverses native triangle winding and leaves the source loop ordered.
+                std::array const corners{first_corner + triangle[0], first_corner + triangle[2], first_corner + triangle[1]};
+                mesh.triangles.push_back({face_index, corners});
+                all_uvs =
+                    all_uvs && std::ranges::all_of(corners, [&](auto index) { return mesh.corners[index].source_uv != missing_index; });
+            }
+        }
+        if (!all_uvs && !material.transforms.empty()) {
+            throw std::invalid_argument("A textured OBJ material is used by a face corner without texture coordinates: " + material.name);
+        }
+        mesh.sections.push_back({.first_triangle = first_triangle,
+                                 .triangle_count = static_cast<std::uint32_t>(batch.triangles.size()),
+                                 .texcoord_mask = all_uvs ? (material.transforms.size() == 2 ? 3U : 1U) : 0U,
+                                 .tangent_texcoord = material.surface.normal_texture.image ? material.surface.normal_texture.texcoord : 0});
     }
 
     void build_geometry() {
@@ -1158,10 +1208,12 @@ private:
             ModelMeshSource source{.name = part.name,
                                    .key = name_counts[part.name] == 1 ? "name:" + part.name : "index:" + std::to_string(part_index),
                                    .primitives = {}};
+            auto            definition = std::make_shared<CanonicalMesh>();
+            std::unordered_map<std::uint32_t, std::uint32_t> points;
             for (std::size_t slot = 0; slot < part.batches.size(); ++slot) {
-                auto        batch = std::move(part.batches[slot]);
-                auto const& name = batch.name;
-                auto        found = material_indices_.find(name);
+                auto       batch = std::move(part.batches[slot]);
+                auto const name = std::move(batch.name);
+                auto       found = material_indices_.find(name);
                 if (!name.empty() && found == material_indices_.end()) {
                     throw std::invalid_argument("OBJ usemtl references an undefined material: " + name);
                 }
@@ -1172,70 +1224,11 @@ private:
                     release_pixels();
                     surface->second = std::make_shared<SurfaceMaterial const>(material.surface);
                 }
-                auto mesh = std::make_shared<MeshAsset>();
+                append_section(*definition, points, batch, material);
+                batch = {};
+                auto mesh = std::make_shared<MeshAsset>(build_mesh_section(*definition, slot));
                 mesh->source_mesh_name = part.name;
-                mesh->source_primitive_index = slot;
                 mesh->source_name_unique = name_counts[part.name] == 1;
-                mesh->tangent_texcoord = material.surface.normal_texture.image ? material.surface.normal_texture.texcoord : 0;
-                bool                                                     all_uvs = true;
-                std::unordered_map<VertexKey, std::uint32_t, VertexHash> vertices;
-                mesh->indices.reserve(batch.triangles.size() * 3);
-                for (auto const& face : batch.triangles) {
-                    auto const&               corners = face.corners;
-                    std::array<MeshVertex, 3> values{};
-                    for (std::size_t i = 0; i < 3; ++i) {
-                        auto const& item = corners[i];
-                        auto const  n = item.normal != missing_index ? normals_[item.normal]
-                                        : face.smoothing != 0        ? normalized(smooth_.at({item.position, face.smoothing}))
-                                                                     : normalized(face.normal);
-                        values[i].position = packed(reflected(positions_[item.position]));
-                        values[i].normal = packed(reflected(n));
-                        values[i].uv = uv(item, material.transforms.empty() ? UvTransform{} : material.transforms[0]);
-                        values[i].uv1 = uv(item, material.transforms.size() == 2 ? material.transforms[1] : UvTransform{});
-                        all_uvs = all_uvs && item.uv != missing_index;
-                    }
-                    auto const a = mesh->tangent_texcoord == 0 ? values[0].uv : values[0].uv1;
-                    auto const b = mesh->tangent_texcoord == 0 ? values[1].uv : values[1].uv1;
-                    auto const c = mesh->tangent_texcoord == 0 ? values[2].uv : values[2].uv1;
-                    auto const du1 = double(b.x) - a.x, dv1 = double(b.y) - a.y, du2 = double(c.x) - a.x, dv2 = double(c.y) - a.y;
-                    auto const determinant = du1 * dv2 - dv1 * du2;
-                    for (std::size_t i = 0; i < 3; ++i) {
-                        auto const&     item = corners[i];
-                        VertexKey const key{item.position,
-                                            item.uv,
-                                            item.normal,
-                                            item.normal == missing_index ? face.smoothing : 0,
-                                            item.normal == missing_index && face.smoothing == 0 ? face.identity : 0,
-                                            determinant < 0};
-                        auto const [entry, inserted] = vertices.try_emplace(key, static_cast<std::uint32_t>(mesh->vertices.size()));
-                        if (inserted) {
-                            if (mesh->vertices.size() >= max_vertices) {
-                                throw std::invalid_argument("OBJ vertex stream exceeds the import limit.");
-                            }
-                            mesh->vertices.push_back(values[i]);
-                        }
-                        auto const vertex = entry->second;
-                        mesh->indices.push_back(vertex);
-                    }
-                }
-                decltype(batch.triangles){}.swap(batch.triangles);
-                if (!all_uvs && !material.transforms.empty()) {
-                    throw std::invalid_argument("A textured OBJ material is used by a face corner without texture coordinates: " +
-                                                material.name);
-                }
-                mesh->texcoord_mask = all_uvs ? static_cast<std::uint8_t>(material.transforms.size() == 2 ? 3 : 1) : 0;
-                decltype(vertices){}.swap(vertices);
-                generate_tangents(*mesh);
-                if (mesh->vertices.size() > max_vertices) {
-                    throw std::invalid_argument("OBJ tangent splitting exceeds the vertex limit.");
-                }
-                mesh->min = mesh->max = mesh->vertices.front().position;
-                for (std::size_t i = 0; i < mesh->vertices.size(); ++i) {
-                    auto&      vertex = mesh->vertices[i];
-                    auto const p = vertex.position;
-                    mesh->min = {std::min(mesh->min.x, p.x), std::min(mesh->min.y, p.y), std::min(mesh->min.z, p.z)};
-                    mesh->max = {std::max(mesh->max.x, p.x), std::max(mesh->max.y, p.y), std::max(mesh->max.z, p.z)};
-                }
                 auto const primitive = result_.meshes.size();
                 source.primitives.push_back(primitive);
                 staging_.stage(*mesh);
@@ -1248,18 +1241,21 @@ private:
                                              .mesh = primitive,
                                              .transform = identity});
             }
+            validate_canonical_mesh(*definition);
+            source.canonical = std::move(definition);
             result_.mesh_sources.push_back(std::move(source));
             result_.nodes.push_back({.name = part.name, .parent = {}, .mesh = part_index, .transform = identity});
         }
     }
 
     std::unordered_map<SmoothKey, Vec3, SmoothHash> smooth_;
-    std::size_t                                     zero_area_ = 0, collapsed_ = 0, projected_polygons_ = 0;
+    std::size_t                                     zero_area_ = 0, collapsed_ = 0, partially_collapsed_ = 0, projected_polygons_ = 0;
     Path                                            file_;
     ModelSourceFile const&                          observer_;
     GeometryStaging                                 staging_;
     ModelSource                                     result_;
-    std::size_t                                     decoded_image_bytes_ = 0, face_count_ = 0;
+    std::size_t                                     decoded_image_bytes_ = 0;
+    std::uint32_t                                   face_count_ = 0;
     platform::ScratchVector<Vec3>                   positions_, normals_;
     platform::ScratchVector<Vec2>                   uvs_;
     std::vector<Part>                               parts_;

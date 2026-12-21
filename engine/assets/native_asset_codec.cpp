@@ -2,6 +2,8 @@
 #include "engine/assets/native_asset_codec.h"
 #include "engine/assets/density_grid.h"
 #include "engine/assets/absorption_spectrum.h"
+#include "engine/assets/canonical_mesh.h"
+#include "engine/assets/canonical_mesh_codec.h"
 
 #include "engine/platform/native_file_transaction.h"
 
@@ -20,6 +22,7 @@
 #include <mutex>
 #include <bit>
 #include <fstream>
+#include <functional>
 #include <limits>
 #include <spanstream>
 #include <sstream>
@@ -110,6 +113,14 @@ std::string path_string(std::filesystem::path const& path) {
     return {reinterpret_cast<char const*>(utf8.data()), utf8.size()};
 }
 
+void check_mesh_definition(std::optional<ImportProvenance> const& source, bool present) {
+    // OBJ v2 is the first importer that publishes authored polygon boundaries.
+    // Never substitute the indexed cache for a missing source definition.
+    if (!present && source && source->importer == "obj" && source->importer_version >= 2U) {
+        throw std::invalid_argument("An imported OBJ mesh is missing its canonical geometry.");
+    }
+}
+
 NativeAssetMetadata read_metadata(Json const& document) {
     if (read_unsigned(document.at("schema_version"), schema_version) == 0U) {
         throw std::runtime_error("Unsupported native asset schema version.");
@@ -154,6 +165,9 @@ NativeAssetMetadata read_metadata(Json const& document) {
             }
             metadata.import_provenance = std::move(provenance);
         }
+    }
+    if (metadata.kind == AssetKind::StaticMesh && document.contains("payload")) {
+        check_mesh_definition(metadata.import_provenance, document.at("payload").contains("canonical"));
     }
     if (auto const payload = document.find("payload"); metadata.kind == AssetKind::Texture2D && payload != document.end()) {
         metadata.texture_compression = read_enum<TextureCompression>(payload->at("compression"), compressions);
@@ -222,8 +236,8 @@ std::string digest(std::span<std::uint8_t const> bytes) {
 std::vector<std::uint8_t> load_bulk(project::ObjectAccess const& project_root, Json const& reference) {
     if (!project_root.read) {
         auto const& encoded = reference.at("inline").get_ref<std::string const&>();
-        if (encoded.size() % 2U != 0U || encoded.find_first_not_of(hex_digits) != std::string::npos) {
-            throw std::invalid_argument("Invalid in-memory terrain data.");
+        if (encoded.size() % 2U != 0U || encoded.size() / 2U > UINT32_MAX || encoded.find_first_not_of(hex_digits) != std::string::npos) {
+            throw std::invalid_argument("Invalid in-memory native asset bulk data.");
         }
         std::vector<std::uint8_t> bytes(encoded.size() / 2U);
         for (std::size_t i = 0; i < bytes.size(); ++i) {
@@ -269,6 +283,30 @@ Json publish_bulk(project::ObjectAccess const& project_root, std::span<std::uint
     auto const hash = digest(bytes);
     project_root.write(hash, bytes);
     return {{"sha256", hash}, {"bytes", bytes.size()}};
+}
+
+Json encode_mesh_bulk(project::ObjectAccess const& project_root, std::uint64_t estimated_size,
+                      std::function<void(std::ostream&)> const& encode) {
+    if (project_root.write && estimated_size >= (4U << 20)) {
+        Json reference;
+        platform::spool_import_product(encode, [&](std::span<std::uint8_t const> bytes) { reference = publish_bulk(project_root, bytes); });
+        return reference;
+    }
+    std::ostringstream output(std::ios::binary);
+    encode(output);
+    auto const bytes = output.view();
+    return publish_bulk(project_root, {reinterpret_cast<std::uint8_t const*>(bytes.data()), bytes.size()});
+}
+
+template <class Decode> auto decode_mesh_bulk(project::ObjectAccess const& project_root, Json const& reference, Decode const& decode) {
+    if (project_root.stream) {
+        auto const size = read_unsigned(reference.at("bytes"), UINT32_MAX);
+        auto       input = project_root.stream(reference.at("sha256").get<std::string>(), size);
+        return decode(*input, size);
+    }
+    auto             bytes = load_bulk(project_root, reference);
+    std::ispanstream input(std::span(reinterpret_cast<char*>(bytes.data()), bytes.size()), std::ios::binary);
+    return decode(input, bytes.size());
 }
 
 Json write_binding(AssetTextureBinding const& binding) {
@@ -584,6 +622,12 @@ TerrainSource read_terrain(Json const& recipe, project::ObjectAccess const& proj
 }
 
 Json write_mesh(StaticMeshAsset const& asset, project::ObjectAccess const& project_root, bool recipe_only = false) {
+    if (asset.canonical) {
+        if (recipe_only || asset.terrain) {
+            throw std::invalid_argument("A native terrain cannot include a canonical mesh.");
+        }
+        validate_canonical_product(asset);
+    }
     auto slots = Json::array();
     for (auto const& slot : asset.slots) {
         Json authored{{"id", slot.identifier()}, {"name", slot.name}, {"material", write_optional_id(slot.material)}};
@@ -593,6 +637,11 @@ Json write_mesh(StaticMeshAsset const& asset, project::ObjectAccess const& proje
         slots.push_back(std::move(authored));
     }
     Json payload{{"material_slots", std::move(slots)}, {"collision", shared_collision_names.at(static_cast<unsigned>(asset.collision))}};
+    if (asset.canonical) {
+        auto const size = canonical_mesh_bulk_size(*asset.canonical);
+        payload["canonical"] =
+            encode_mesh_bulk(project_root, size, [&](std::ostream& output) { write_canonical_mesh_bulk(output, *asset.canonical); });
+    }
     if (!recipe_only) {
         auto sections = Json::array();
         for (auto const& primitive : asset.primitives) {
@@ -613,16 +662,9 @@ Json write_mesh(StaticMeshAsset const& asset, project::ObjectAccess const& proje
                 raw_size += primitive.mesh->vertices.size() * sizeof(MeshVertex) + primitive.mesh->indices.size() * sizeof(std::uint32_t);
             }
         }
-        auto const encode = [&](std::ostream& output) { payload["section_offsets"] = write_indexed_geometry(output, asset, compressed); };
-        auto const publish = [&](std::span<std::uint8_t const> bytes) { payload["geometry"] = publish_bulk(project_root, bytes); };
-        if (project_root.write && raw_size >= (4U << 20)) {
-            platform::spool_import_product(encode, publish);
-        } else {
-            std::ostringstream output(std::ios::binary);
-            encode(output);
-            auto const geometry = output.view();
-            publish({reinterpret_cast<std::uint8_t const*>(geometry.data()), geometry.size()});
-        }
+        payload["geometry"] = encode_mesh_bulk(project_root, raw_size, [&](std::ostream& output) {
+            payload["section_offsets"] = write_indexed_geometry(output, asset, compressed);
+        });
         payload["sections"] = std::move(sections);
         payload["geometry_version"] = compressed ? mesh_bulk_version : 3U;
     }
@@ -711,20 +753,9 @@ StaticMeshAsset read_mesh(Json const& payload, project::ObjectAccess const& proj
         if (asset.slots.empty() || section_data.empty()) {
             throw std::runtime_error("A native mesh needs geometry and material slots.");
         }
-        auto const& ref = payload.at("geometry");
-        auto        decode = [&](std::istream& input, std::uint64_t size) {
+        auto geometry = decode_mesh_bulk(project_root, payload.at("geometry"), [&](std::istream& input, std::uint64_t size) {
             return read_static_mesh_bulk(input, size, static_cast<unsigned>(version), source && !source->cutout_cells.empty());
-        };
-        auto geometry = [&] {
-            if (project_root.stream) {
-                auto const size = read_unsigned(ref.at("bytes"), UINT32_MAX);
-                auto       input = project_root.stream(ref.at("sha256").get<std::string>(), size);
-                return decode(*input, size);
-            }
-            auto             bytes = load_bulk(project_root, ref);
-            std::ispanstream input(std::span(reinterpret_cast<char*>(bytes.data()), bytes.size()), std::ios::binary);
-            return decode(input, bytes.size());
-        }();
+        });
         if (geometry.size() != section_data.size()) {
             throw std::runtime_error("Native mesh geometry and section counts disagree.");
         }
@@ -753,6 +784,14 @@ StaticMeshAsset read_mesh(Json const& payload, project::ObjectAccess const& proj
                 throw std::runtime_error("A native terrain must retain its complete chunk grid and one shared material slot.");
             }
         }
+    }
+    if (auto const canonical = payload.find("canonical"); canonical != payload.end()) {
+        if (recipe_only || source) {
+            throw std::runtime_error("A native terrain cannot include a canonical mesh.");
+        }
+        auto mesh = decode_mesh_bulk(project_root, *canonical, read_canonical_mesh_bulk);
+        asset.canonical = std::make_shared<CanonicalMesh const>(std::move(mesh));
+        validate_canonical_product(asset);
     }
     if (source) {
         rebuild_terrain_geometry(asset, std::move(*source));
@@ -1209,6 +1248,9 @@ AssetRecord decode_native_asset(std::string_view json, project::ObjectAccess con
 std::string encode_native_asset(AssetRecord const& record, project::ObjectAccess const& project_root) {
     if (!record.id || !record.has_payload() || record.revision == 0U) {
         throw std::invalid_argument("Invalid native asset record identity.");
+    }
+    if (record.kind() == AssetKind::StaticMesh) {
+        check_mesh_definition(record.import_provenance, record.get<StaticMeshAsset>()->canonical != nullptr);
     }
     Json document{
         {"schema_version", schema_version},

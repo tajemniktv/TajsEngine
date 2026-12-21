@@ -88,12 +88,14 @@ struct PaintedMeshModifiers {
 };
 void rebuild_painted_mesh_modifiers(PaintedMeshModifiers& modifiers);
 
+struct CanonicalMesh;
 struct StaticMeshAsset {
-    std::vector<StaticMeshPrimitive> primitives;
-    std::vector<MaterialSlot>        slots;
-    SharedCollision                  collision = SharedCollision::None;
-    bool                             weld_vertices = false;
-    float                            collision_padding_m = 0;
+    std::vector<StaticMeshPrimitive>     primitives;
+    std::vector<MaterialSlot>            slots;
+    std::shared_ptr<CanonicalMesh const> canonical{};
+    SharedCollision                      collision = SharedCollision::None;
+    bool                                 weld_vertices = false;
+    float                                collision_padding_m = 0;
     // Authoring source for a generated mesh. Placements keep the ordinary
     // Static Mesh component and share its material and collision contract.
     std::optional<TerrainSource>            terrain{};

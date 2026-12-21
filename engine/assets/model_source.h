@@ -97,10 +97,12 @@ struct ModelMaterialVariant {
     std::vector<ModelVariantBinding> bindings;
 };
 
+struct CanonicalMesh;
 struct ModelMeshSource {
-    std::string                       name, key;
-    std::vector<std::size_t>          primitives;
-    std::vector<ModelMaterialVariant> variants{};
+    std::string                          name, key;
+    std::vector<std::size_t>             primitives;
+    std::vector<ModelMaterialVariant>    variants{};
+    std::shared_ptr<CanonicalMesh const> canonical{};
 };
 
 struct ModelMetallicRoughnessExpression {

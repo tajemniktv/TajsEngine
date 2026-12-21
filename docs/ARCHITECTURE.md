@@ -261,6 +261,24 @@ native precision. Entirely collapsed models fail. Nonplanar polygons require
 authored corner normals. Warped quads use the diagonal that minimizes the
 angle between the two triangles.
 
+The [OBJ importer](../engine/assets/obj.cpp) builds a
+[canonical mesh](../engine/assets/canonical_mesh.h) per imported part.
+Point identity spans material sections within that part. Ordered face loops
+retain source corner indices, raw UVs, effective UVs, normals, smoothing
+groups and the distinction between missing and authored attributes.
+Each rendered triangle records its face and three corners in native winding.
+Section order links those triangles to the mesh's material slot bindings.
+Source indices identify elements within the imported revision only.
+
+The [indexed builder](../engine/assets/canonical_mesh.cpp) splits vertices
+for incompatible corner attributes and tangent charts. Editing tools can
+derive edge incidence from the face loops on demand. The catalog stores
+the flat definition and indexed streams in separate objects. Opening a full
+mesh loads both and checks triangle correspondence. A section range read
+needs only indexed data. Full loads therefore cost additional CPU memory.
+OBJ importer version 2 requires the definition. Earlier OBJ imports need
+reimport to recover it. Other adapters still supply their existing products.
+
 ### Blender interchange
 
 The [Blender bridge](../tools/import/blender_bridge.py) evaluates geometry

@@ -67,6 +67,8 @@ add_library(tajs_engine STATIC
         audio/spatial_audio.cpp
         audio/xaudio2_output.cpp
         assets/asset_database.cpp
+        assets/canonical_mesh.cpp
+        assets/canonical_mesh_codec.cpp
         assets/engine_content.cpp
         assets/animation_asset.cpp
         assets/animation_codec.cpp

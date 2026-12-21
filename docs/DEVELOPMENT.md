@@ -164,9 +164,12 @@ python tools/migrate_project.py $exe $project --switch
 & $exe --storage read 'E:\MyProjects\Study\Content\Scenes\Main.tscene'
 ```
 
-Use `verify-meshes` to decode each native static mesh asset and check indexed geometry
-and bounds, one record at a time. It fails on an empty inventory or any invalid
-mesh. Source correspondence requires a separate check.
+Use `verify-meshes` to decode each native static mesh asset and check indexed
+geometry and bounds, one record at a time. It reports canonical mesh, face
+and corner counts separately from indexed-only meshes. For a canonical mesh
+it also checks the stored triangle mappings against the indexed attributes.
+It fails on an empty inventory or an invalid mesh. Comparing the imported
+definition with the original file still requires an independent check.
 
 For [Blender normal conversion](IMPORTS.md#coordinates-and-normal-direction),
 use a Development build, Blender with Cycles, NumPy, Pillow and a hardware
