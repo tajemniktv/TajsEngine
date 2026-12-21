@@ -28,9 +28,10 @@ struct MeshLodStatus {
 
 // Derived from the frame planner. Ray publication may span several captures.
 struct MeshReaderRequest {
-    bool rays = false;
-    bool shadow_maps = false;
-    bool yield_detail = false;
+    bool                rays = false;
+    bool                shadow_maps = false;
+    bool                yield_detail = false;
+    PageFeedback const* feedback = nullptr;
 };
 
 struct MeshChoice {
@@ -68,10 +69,7 @@ struct GeometryRowLayout {
         return std::span(destinations).subspan(first, offsets.at(source + 1) - first);
     }
 };
-struct PageFeedback;
 struct MeshLodSelection {
-    // Borrowed from immutable page choices until the block map is built.
-    std::vector<assets::MeshAsset const*>    watch;
     std::shared_ptr<PageFeedback>            feedback;
     std::vector<MeshChoice>                  choices;
     std::shared_ptr<GeometryRowLayout const> layout;

@@ -1,0 +1,56 @@
+// PageCandidate and MeshPageRequest in page_feedback.h. Only the hierarchy
+// bounds and error are required, even when the children have no mapping.
+struct Candidate
+{
+    float3 minimum;
+    uint source;
+    float3 maximum;
+    uint group;
+    float refineBelowW;
+    uint resident;
+};
+
+cbuffer Camera : register(b0)
+{
+    float4 planes[6];
+    float4 forward;
+    float nearPlane;
+    uint perspective;
+    uint count;
+};
+StructuredBuffer<Candidate> candidates : register(t0);
+RWStructuredBuffer<uint4> requests : register(u0);
+
+float nearest(Candidate page, float3 axis)
+{
+    float3 corner = float3(axis.x >= 0 ? page.minimum.x : page.maximum.x,
+                           axis.y >= 0 ? page.minimum.y : page.maximum.y,
+                           axis.z >= 0 ? page.minimum.z : page.maximum.z);
+    return dot(axis, corner);
+}
+
+[numthreads(64, 1, 1)]
+void RequestMeshPages(uint3 tid : SV_DispatchThreadID)
+{
+    uint slot = tid.x;
+    if (slot >= count)
+        return;
+    Candidate page = candidates[slot];
+    // Write every slot on every dispatch. No append overflow or stale tail.
+    requests[slot] = uint4(page.source, page.group, 1u, 0u);
+    [unroll]
+    for (uint i = 0; i < 6; ++i)
+    {
+        float4 plane = planes[i];
+        float distance = plane.w - nearest(page, -plane.xyz);
+        float tolerance = 1e-6 * (abs(plane.w) + dot(abs(plane.xyz), max(abs(page.minimum), abs(page.maximum))));
+        if (distance < -tolerance)
+            return;
+    }
+    float z = nearest(page, forward.xyz) + forward.w;
+    float error = z <= nearPlane ? 3.402823e38 : page.refineBelowW / (perspective != 0u ? z : 1.0);
+    // The leaf subtree is level zero. Keep funded detail in the hysteresis
+    // band so admission can compare a new request with its real competitors.
+    if (error > (page.resident != 0u ? 0.85 : 1.0))
+        requests[slot] = uint4(page.source, page.group, 0u, asuint(min(error, 3.402823e38)));
+}

@@ -16,7 +16,7 @@ struct ExposurePipelines {
 // its own pending compiler jobs, descriptors, command buffers and history.
 struct ComputePipelineCache {
     using Pipeline = Microsoft::WRL::ComPtr<ID3D12PipelineState>;
-    std::optional<Pipeline>                scalar_culling, wave_culling;
+    std::optional<Pipeline>                scalar_culling, wave_culling, page_requests;
     std::optional<std::array<Pipeline, 2>> depth_pyramid;
     std::optional<ExposurePipelines>       exposure;
 };

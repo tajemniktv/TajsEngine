@@ -988,6 +988,175 @@ TEST(RendererGeometryComparisonGpu, ResidentHierarchyMatchesCpuCuts) {
 
 static void settle_pages(renderer::Renderer&, scene::Camera const&, renderer::FrameOptions const&);
 
+TEST(RendererGeometryComparisonGpu, StationaryCameraRequestsMissingPages) {
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    auto             world = textured_grid();
+    world.camera.position.z = -24.F;
+    world.camera.vertical_fov_degrees = 60.F;
+    FrameOptions frame;
+    frame.gpu_geometry = frame.mesh_cluster_culling = frame.gpu_frustum_culling = true;
+    frame.technique = Technique::Off;
+    frame.static_mesh_lod_error_pixels = .001F;
+    frame.mesh_page_budget_kib = 1;
+    frame.recover_mesh_detail = false; // Retained source geometry would bypass the missing page entirely.
+    Renderer viewer(device, test::shader_assets());
+    viewer.resize(width, height);
+    viewer.set_interactive_world(world, frame);
+    viewer.draw(world.camera, frame);
+    settle_pages(viewer, world.camera, frame);
+    auto const& status = viewer.mesh_lods().paging;
+    ASSERT_GT(status.pages, 1U);
+    ASSERT_EQ(status.resident, 0U);
+    ASSERT_EQ(status.unmet_pages, status.pages);
+    EXPECT_EQ(viewer.capture_surface_ids().pixels.at(width * (height / 2) + width / 2), 12U);
+    EXPECT_EQ(status.watched_pages, status.pages);
+    auto const source = world.sections.front().mesh;
+    auto const pages =
+        assets::partition_virtual_geometry(source, assets::virtual_geometry_product(source, assets::derived_data_options()), 32);
+    auto const requests = viewer.mesh_page_requests();
+    ASSERT_EQ(requests.size(), pages.pages.size());
+    // All eight bounds are inside the frustum. At this pose nearest
+    // depth is 24 + min Z. The 60 degree lens has focal length h*sqrt(3)/2
+    // and the identity placement has Frobenius bound sqrt(3).
+    double const focal = std::hypot(height * std::sqrt(3.) / 2., std::hypot(width, height) / 2.);
+    for (unsigned i = 0; i < requests.size(); ++i) {
+        auto const& page = pages.pages[i];
+        auto const& request = requests[i];
+        EXPECT_EQ(request.source, 0U);
+        EXPECT_EQ(request.group, i);
+        EXPECT_EQ(request.level, 0U);
+        auto const ratio = page.error(1) * focal * std::sqrt(3.) / ((24. + page.bounds.min.z) * .001);
+        EXPECT_NEAR(request.priority, ratio, ratio * 1e-5);
+    }
+    // Increasing only the payload budget must consume this request, even
+    // without a camera turn. Hold physical admission for one more frame.
+    auto const best = std::ranges::max_element(requests, {}, &MeshPageRequest::priority)->group;
+    frame.mesh_page_budget_kib = static_cast<unsigned>((pages.pages[best].bytes(0) + 1023U) / 1024U);
+    // A zero heap growth limit can still reuse a free pooled range.
+    auto const streaming = device.gpu_memory_snapshot().streaming;
+    ASSERT_GT(streaming.allocated_bytes, 0U);
+    device.set_streaming_allocation_limit(streaming.allocated_bytes);
+    viewer.draw(world.camera, frame);
+    EXPECT_TRUE(viewer.latest_completed_frame()->workload.detail_pages.feedback_refresh);
+    EXPECT_GT(viewer.mesh_lods().paging.device_denied, 0U);
+    EXPECT_EQ(viewer.mesh_lods().paging.resident, 0U);
+    EXPECT_EQ(viewer.capture_surface_ids().pixels.at(width * (height / 2) + width / 2), 12U);
+    device.set_streaming_allocation_limit(streaming.limit_bytes);
+    viewer.draw(world.camera, frame);
+    ASSERT_EQ(viewer.mesh_page_uploads().size(), 1U);
+    EXPECT_EQ(viewer.mesh_page_uploads().front().group, best);
+    EXPECT_EQ(viewer.mesh_lods().paging.resident, 1U);
+    EXPECT_EQ(viewer.capture_surface_ids().pixels.at(width * (height / 2) + width / 2), 12U);
+    // A queued turn must not publish a request before completion. Replacing
+    // the World in the meantime invalidates the old ordinal namespace.
+    auto turned = world.camera;
+    turned.yaw = .05F;
+    device.wait_idle();
+    test::run_with_gpu_held(device, [&] {
+        viewer.draw(turned, frame, FrameExecution::Queued);
+        EXPECT_TRUE(viewer.mesh_page_requests().empty());
+        auto empty = test::world();
+        empty.camera = turned;
+        viewer.set_interactive_world(empty, frame);
+        EXPECT_FALSE(device.submission_complete(device.last_submission()));
+    });
+    device.wait_idle();
+    viewer.draw(turned, frame);
+    EXPECT_TRUE(viewer.mesh_page_requests().empty());
+    EXPECT_TRUE(viewer.mesh_page_uploads().empty());
+    EXPECT_FALSE(viewer.latest_completed_frame()->workload.detail_pages.feedback_refresh);
+}
+
+TEST(RendererGeometryComparisonGpu, CompetingPageRequestsUseCommonErrorUnits) {
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    auto             world = textured_grid();
+    world.camera.position.z = -24.F;
+    world.camera.far_distance_m = 1000.F;
+    auto near_row = world.sections.front();
+    near_row.id = 99;
+    auto distinct = std::make_shared<assets::MeshAsset>(*near_row.mesh);
+    distinct->vertices.front().uv.x = .33F;
+    near_row.mesh = distinct;
+    test::set_translation(world.sections.front(), {0, 0, 300});
+    world.sections.front().bounds = test::bounds(world.sections.front());
+    FrameOptions frame;
+    frame.gpu_geometry = frame.mesh_cluster_culling = frame.gpu_frustum_culling = true;
+    frame.technique = Technique::Off;
+    frame.static_mesh_lod_error_pixels = .00001F;
+    frame.mesh_page_budget_kib = 1;
+    frame.recover_mesh_detail = false;
+    Renderer viewer(device, test::shader_assets());
+    viewer.resize(width, height);
+    viewer.set_interactive_world(world, frame);
+    viewer.draw(world.camera, frame);
+    settle_pages(viewer, world.camera, frame);
+    auto const streaming = device.gpu_memory_snapshot().streaming;
+    ASSERT_GT(streaming.allocated_bytes, 0U);
+    device.set_streaming_allocation_limit(streaming.allocated_bytes);
+    // Only the distant source has a pinned table. The nearer copy is
+    // temporarily exact and must compete via CPU prediction on recovery.
+    world.sections.push_back(near_row);
+    viewer.set_interactive_world(world, frame);
+    viewer.draw(world.camera, frame);
+    settle_pages(viewer, world.camera, frame);
+    ASSERT_EQ(viewer.mesh_lods().paging.routing.paged, 1U);
+    ASSERT_EQ(viewer.mesh_lods().paging.routing.admission, 1U);
+    ASSERT_FALSE(viewer.mesh_page_requests().empty());
+    for (auto const& request : viewer.mesh_page_requests())
+        ASSERT_EQ(request.source, 0U);
+    // Both grids have identical positions and errors. At 24 m versus
+    // 324 m the near grid must win the single funded subtree.
+    auto const& demand = viewer.mesh_lods().paging;
+    ASSERT_GT(demand.requested, 0U);
+    frame.mesh_page_budget_kib = static_cast<unsigned>((demand.requested_bytes / demand.requested + 1023) / 1024);
+    device.set_streaming_allocation_limit(streaming.limit_bytes);
+    viewer.draw(world.camera, frame);
+    ASSERT_TRUE(viewer.latest_completed_frame()->workload.detail_pages.feedback_refresh);
+    ASSERT_EQ(viewer.mesh_lods().paging.resident, 1U);
+    auto const uploads = viewer.mesh_page_uploads();
+    auto const leaf = std::ranges::find(uploads, 0U, &MeshPageUploadRange::level);
+    ASSERT_NE(leaf, uploads.end());
+    EXPECT_EQ(leaf->source, 1U);
+}
+
+TEST(RendererGeometryComparisonGpu, RequestCapacityRejectsPartialPlacementTable) {
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    RenderResources  resources(device);
+    MeshLodCache     cache(&resources);
+    auto             world = textured_grid();
+    FrameOptions     frame;
+    frame.gpu_geometry = frame.mesh_cluster_culling = frame.gpu_frustum_culling = true;
+    frame.static_mesh_lod_error_pixels = .001F;
+    frame.mesh_page_budget_kib = 1;
+    frame.recover_mesh_detail = false;
+    auto const first = cache.select(world, world.camera, width, height, frame);
+    auto const pages = first.status.paging.pages;
+    ASSERT_GT(pages, 1U);
+    auto const row = world.sections.front();
+    auto const limit = PageFeedback::capacity / pages;
+    world.sections.resize(limit + 1, row);
+    for (unsigned i = 0; i < world.sections.size(); ++i)
+        world.sections[i].id = i + 1;
+    auto const overflow = cache.select(world, world.camera, width, height, frame, {}, MeshLodWindow::turn_radians, true);
+    EXPECT_TRUE(overflow.status.paging.feedback_overflow);
+    EXPECT_FALSE(overflow.feedback);
+    EXPECT_EQ(overflow.status.paging.watched_pages, 0U);
+    EXPECT_EQ(overflow.status.paging.routing.admission, limit + 1);
+    for (auto const& choice : overflow.choices) {
+        ASSERT_FALSE(choice.pages);
+        ASSERT_EQ(choice.mesh, row.mesh);
+    }
+    world.sections.pop_back();
+    auto const fits = cache.select(world, world.camera, width, height, frame, {}, MeshLodWindow::turn_radians, true);
+    ASSERT_TRUE(fits.feedback);
+    EXPECT_FALSE(fits.status.paging.feedback_overflow);
+    EXPECT_EQ(fits.feedback->candidates.size(), pages * limit);
+    EXPECT_EQ(fits.status.paging.routing.paged, limit);
+}
+
 TEST(RendererGeometryComparisonGpu, VisiblePagesOutrankTurnPrefetch) {
     using namespace renderer;
     graphics::Device device(test::validation());
@@ -1046,11 +1215,21 @@ TEST(RendererGeometryComparisonGpu, VisiblePagesOutrankTurnPrefetch) {
     });
     device.wait_idle();
     device.collect_diagnostics();
+    auto const gpu_requests = viewer.mesh_page_requests();
+    ASSERT_FALSE(gpu_requests.empty());
+    auto const winner = std::ranges::max_element(gpu_requests, {}, &MeshPageRequest::priority);
+    ASSERT_EQ(winner->source, 0U);
+    ASSERT_EQ(winner->level, 0U);
+    ASSERT_GT(winner->priority, 1.F);
+    auto const requested_group = winner->group;
+    EXPECT_EQ(requested_group, test_cut.uploads.front().group);
+    auto const proxy = viewer.capture_surface_ids();
+    EXPECT_TRUE(std::ranges::any_of(proxy.pixels, [](auto id) { return id == 12U; }));
     viewer.draw(moved, frame);
     ASSERT_TRUE(viewer.latest_completed_frame()->workload.detail_pages.feedback_refresh);
     ASSERT_EQ(viewer.mesh_page_uploads().size(), 1U);
     EXPECT_EQ(viewer.mesh_page_uploads().front().source, 0U);
-    EXPECT_EQ(viewer.mesh_page_uploads().front().group, test_cut.uploads.front().group);
+    EXPECT_EQ(viewer.mesh_page_uploads().front().group, requested_group);
     viewer.draw(moved, frame);
     EXPECT_TRUE(viewer.mesh_page_uploads().empty());
     EXPECT_FALSE(viewer.latest_completed_frame()->workload.detail_pages.feedback_refresh);

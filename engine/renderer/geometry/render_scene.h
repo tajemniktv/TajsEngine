@@ -114,7 +114,9 @@ public:
     [[nodiscard]] bool has_density_fields() const { return transport_.density != 0; }
     [[nodiscard]] bool has_absorption_spectra() const { return transport_.spectra != 0; }
     [[nodiscard]] unsigned prepare_path_data(ID3D12GraphicsCommandList& list, bool sample_emitters, PathMediaTables media);
-    PipelinePreparation poll_culling_pipeline(FramePlan const& plan, bool wait) { return culling_.poll_pipeline(resources_, plan, wait); }
+    PipelinePreparation poll_culling_pipeline(FramePlan const& plan, bool wait, bool feedback) {
+        return culling_.poll_pipeline(resources_, plan, wait, feedback);
+    }
     void retry_culling_pipeline() { culling_.retry_pipeline(); }
     void cull(ID3D12GraphicsCommandList& list, DirectX::XMFLOAT4X4 const& view_projection, FrameOptions const& options,
               DepthPyramid const* depth = nullptr, ID3D12CommandSignature* identity = nullptr,
@@ -143,10 +145,10 @@ public:
         submissions_ = {};
         return result;
     }
-    std::shared_ptr<PageFeedback> watch_pages(std::span<assets::MeshAsset const* const> pages) const;
     void record_feedback(ID3D12GraphicsCommandList& list, std::shared_ptr<PageFeedback> const& feedback,
-                         SubmissionReadback const* counters) const {
-        culling_.record_feedback(list, feedback, counters);
+                         DirectX::XMFLOAT4X4 const& projection, DirectX::XMFLOAT4 const& forward, float near_plane,
+                         bool perspective) const {
+        culling_.record_feedback(list, feedback, projection, forward, near_plane, perspective);
     }
     SubmissionReadback copy_submission_counts(ID3D12GraphicsCommandList& list, bool shadows) const {
         return culling_.copy_counts(list, shadows);

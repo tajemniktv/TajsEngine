@@ -1555,13 +1555,28 @@ materials, lighting and source casters. It replaces the affected row bindings,
 rebuilds the indirect command layout, and retires the old allocations behind
 the queue fence. Shadowless views still publish changed caster footprints for later shadow
 views. Structural changes require full publication.
-Interactive views with unfunded turn requests watch the pinned draws for
-those pages. A completed camera culling count can trigger readmission
-inside the turn window. The CPU rechecks current projected error and
-available memory. Each selection owns at most one outstanding copy of up
-to 64 KiB, shared with submission diagnostics when available. Canceled
-and superseded copies cannot publish pages. Ambiguous packed blocks and
-larger counter spans keep the bounded CPU turn policy.
+For partial interactive GPU cuts, [camera culling](../engine/renderer/visibility/frustum_culling.cpp)
+dispatches [page requests](../engine/renderer/geometry/page_requests.slang)
+from bounds and error for every published page placement. This works at
+rest and before any child draw. The GPU tests the unjittered frustum and
+reports the source and group within this publication, desired level and
+projected error relative to the target. Level zero requests the detailed
+subtree. Level one keeps the pinned root. Resident detail also competes
+for the next cut. A frustum candidate can still be occluded.
+
+Each selection allows one outstanding copy with a 16-byte slot per
+candidate (up to 64 KiB). A canceled recording can retry. A superseded
+publication cannot consume its predecessor's records. Within the camera
+window, a matching completed pose can drive admission on a turn, a budget
+change or a retry. The CPU merges repeated placements by maximum priority,
+applies retention and memory policy, and publishes funded replacements.
+The current draw uses the available cut without waiting.
+
+The CPU still predicts initial demand, selects outside the window and
+handles sources without a published page table. Overflow discards the
+whole request table and reports CPU selection. Feedback allocation failure
+also leaves the CPU path available. Shadow and ray source retention follow
+their own reader requirements.
 When all complete subtrees fit the detail budget, row limit, rounded backing
 limit and device admission, the renderer can retain the complete forest.
 Small meshes stay exact in that case. Camera translation and rotation then

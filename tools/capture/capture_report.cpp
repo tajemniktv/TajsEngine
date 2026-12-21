@@ -471,10 +471,10 @@ void write_frame(std::ostream& out, const FrameReport& report) {
             lod.cluster_instances, std::isfinite(lod.maximum_error_pixels) ? std::format("{}", lod.maximum_error_pixels) : "null",
             lod.maximum_error_m);
         out << std::format(
-            "\"detail_pages\": {{\"watched_pages\": {}, \"feedback_refresh\": {}, \"fully_resident\": {}, \"pending_sources\": {}, \"pages\": {}, \"requested\": {}, \"admitted\": {}, \"resident\": {}, \"degraded\": {}, \"partial_pages\": {}, \"over_budget\": {}, \"unmet_pages\": {}, \"recovery_growth_bytes\": {}, \"recovered_sections\": {}, "
+            "\"detail_pages\": {{\"watched_pages\": {}, \"feedback_refresh\": {}, \"feedback_overflow\": {}, \"fully_resident\": {}, \"pending_sources\": {}, \"pages\": {}, \"requested\": {}, \"admitted\": {}, \"resident\": {}, \"degraded\": {}, \"partial_pages\": {}, \"over_budget\": {}, \"unmet_pages\": {}, \"recovery_growth_bytes\": {}, \"recovered_sections\": {}, "
             "\"resident_bytes\": {}, \"fallback_index_bytes\": {}, \"loads\": {}, \"uploads\": {}, \"retained\": {}, \"requested_bytes\": {}, \"pinned_bytes\": {}, \"committed_bytes\": {}, \"backing_limit_bytes\": {}, \"backing_denied\": {}, \"row_denied\": {}, \"device_denied\": {}}}, ",
-            pages.watched_pages, pages.feedback_refresh, pages.fully_resident, pages.pending_sources, pages.pages, pages.requested,
-            pages.admitted, pages.resident, pages.degraded, pages.partial_pages, pages.over_budget, pages.unmet_pages,
+            pages.watched_pages, pages.feedback_refresh, pages.feedback_overflow, pages.fully_resident, pages.pending_sources, pages.pages,
+            pages.requested, pages.admitted, pages.resident, pages.degraded, pages.partial_pages, pages.over_budget, pages.unmet_pages,
             pages.recovery_growth_bytes, pages.routing.recovered, pages.resident_bytes, pages.fallback_bytes, pages.loads, pages.uploads,
             pages.retained, pages.requested_bytes, pages.pinned_bytes, pages.committed_bytes, mesh_page_backing_limit, pages.backing_denied,
             pages.row_denied, pages.device_denied);

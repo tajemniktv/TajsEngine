@@ -280,7 +280,7 @@ TEST(RendererVisibilityPipelineGpu, MissingChildRecovery) {
         frame.wave_culling = wave;
         auto const plan = make_frame_plan(frame, {.has_instances = true, .wave_operations = device.capabilities().wave_operations});
         ASSERT_EQ(plan.effective.wave_culling, wave);
-        ASSERT_EQ(culling.poll_pipeline(resources, plan, true).state, PipelinePreparation::State::Ready);
+        ASSERT_EQ(culling.poll_pipeline(resources, plan, true, false).state, PipelinePreparation::State::Ready);
         auto check = [&](std::initializer_list<unsigned> missing, std::vector<unsigned> const& expected, float w = .5F) {
             culling.update_missing_groups(std::span(missing.begin(), missing.size()));
             DirectX::XMFLOAT4X4 projection;

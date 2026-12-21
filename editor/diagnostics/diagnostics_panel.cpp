@@ -975,9 +975,11 @@ void gpu_rows(Readouts& rows, DiagnosticsView const& state) {
         else
             row(rows, L"Geometry publication", L"Reused");
     }
-    if (detail.watched_pages || detail.feedback_refresh)
+    if (detail.feedback_overflow)
+        row(rows, L"GPU page feedback", L"Capacity exceeded · CPU selection");
+    else if (detail.watched_pages || detail.feedback_refresh)
         row(rows, L"GPU page feedback",
-            std::format(L"{} watched{}", detail.watched_pages, detail.feedback_refresh ? L" · refreshed" : L""));
+            std::format(L"{} candidates{}", detail.watched_pages, detail.feedback_refresh ? L" · refreshed" : L""));
     if (detail.pending_sources)
         row(rows, L"Geometry cooking", std::format(L"{} pending · using source meshes", detail.pending_sources));
     if (detail.pages) {

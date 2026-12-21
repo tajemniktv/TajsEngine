@@ -1117,7 +1117,7 @@ TEST(RendererVisibilityPipelineGpu, SpatialInstanceHierarchyPreservesLaneOrder) 
             frame.gpu_frustum_culling = true;
             frame.wave_culling = wave;
             auto const plan = make_frame_plan(frame, {.has_instances = true, .wave_operations = device.capabilities().wave_operations});
-            ASSERT_EQ(culling.poll_pipeline(resources, plan, true).state, PipelinePreparation::State::Ready);
+            ASSERT_EQ(culling.poll_pipeline(resources, plan, true, false).state, PipelinePreparation::State::Ready);
             for (float shift : {8.F, 0.F, -8.F, 16.F, 8.F}) {
                 DirectX::XMFLOAT4X4 projection;
                 DirectX::XMStoreFloat4x4(&projection, DirectX::XMMatrixIdentity());
@@ -1181,7 +1181,7 @@ TEST(RendererVisibilityPipelineGpu, CrossPagePackedAndPairSelection) {
         auto const plan = make_frame_plan(frame, {.has_instances = true, .wave_operations = device.capabilities().wave_operations});
         ASSERT_TRUE(plan.pass(Stage::Culling).required);
         ASSERT_EQ(plan.effective.wave_culling, wave);
-        ASSERT_EQ(culling.poll_pipeline(resources, plan, true).state, PipelinePreparation::State::Ready);
+        ASSERT_EQ(culling.poll_pipeline(resources, plan, true, false).state, PipelinePreparation::State::Ready);
         auto check = [&](float w, std::vector<unsigned> const& expected) {
             SCOPED_TRACE(w);
             DirectX::XMFLOAT4X4 projection;

@@ -178,6 +178,12 @@ public:
     TerrainLodStatus const& terrain_lods() const { return terrain_lod_status_; }
     GeometryRowLayout const* geometry_rows() const { return mesh_selection_.layout.get(); }
     MeshLodStatus const& mesh_lods() const { return mesh_selection_.status; }
+    // Missing detail from the last completed request pass for this publication.
+    [[nodiscard]] std::span<MeshPageRequest const> mesh_page_requests() const {
+        if (auto const& feedback = mesh_selection_.feedback; feedback && feedback->ready)
+            return feedback->missing;
+        return {};
+    }
     [[nodiscard]] std::span<MeshPageUploadRange const> mesh_page_uploads() const { return mesh_selection_.uploads; }
     MeshDisplacementStatus const& mesh_displacement() const { return displacement_status_; }
     LocalShadowPageStats const& local_shadow_pages() const { return shadows_.local_page_stats(); }

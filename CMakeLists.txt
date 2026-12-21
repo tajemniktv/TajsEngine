@@ -348,6 +348,7 @@ tajs_shader("${shader_frame_dir}/material_preview.slang" PrimaryMaterial fragmen
 tajs_shader("${shader_frame_dir}/material_preview.slang" VisibilityMaterial fragment)
 tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/visibility/frustum_culling.slang" CullInstances compute)
 tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/visibility/frustum_culling.slang" CullInstances compute WAVE)
+tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/geometry/page_requests.slang" RequestMeshPages compute)
 set(visibility_source "${shader_renderer_dir}/visibility/visibility-buffer.slang")
 tajs_shader("${visibility_source}" VisibilityVertex vertex)
 tajs_shader("${visibility_source}" VisibilityIdentity fragment)

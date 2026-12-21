@@ -3,6 +3,7 @@
 #include "engine/graphics/descriptors/descriptor_heap.h"
 #include "engine/renderer/frame/frame_pipelines.h"
 #include "engine/renderer/visibility/indirect_draws.h"
+#include "engine/renderer/geometry/page_feedback.h"
 #include "engine/renderer/diagnostics/submissions.h"
 
 #include <d3d12.h>
@@ -24,16 +25,6 @@ class Device;
 
 namespace tajs::renderer {
 class DepthPyramid;
-// One camera publication owns the mapping. A completed submission can
-// only wake its own selection. The GPU never writes into a live page table.
-struct PageFeedback {
-    std::optional<std::array<float, 6>>    pose;
-    std::size_t                            pages = 0;
-    std::vector<unsigned>                  blocks;
-    Microsoft::WRL::ComPtr<ID3D12Resource> readback;
-    std::atomic_bool                       pending = false;
-    std::atomic_bool                       visible = false;
-};
 struct SubmissionReadback {
     Microsoft::WRL::ComPtr<ID3D12Resource> buffer;
     unsigned                               blocks = 0;
@@ -82,10 +73,11 @@ public:
     };
 
     FrustumCulling(graphics::Device& device, std::filesystem::path const& assets);
-    PipelinePreparation poll_pipeline(RenderResources& resources, FramePlan const& plan, bool wait);
+    PipelinePreparation poll_pipeline(RenderResources& resources, FramePlan const& plan, bool wait, bool feedback);
     void retry_pipeline() {
         scalar_.job.retry();
         wave_.job.retry();
+        requests_.job.retry();
     }
 
     struct ThresholdUpdate {
@@ -130,7 +122,7 @@ public:
     [[nodiscard]] unsigned shadow_capacity() const { return layout_.shadow_capacity(); }
     [[nodiscard]] unsigned shadow_count() const { return shadow_count_; }
     void record_feedback(ID3D12GraphicsCommandList& list, std::shared_ptr<PageFeedback> const& feedback,
-                         SubmissionReadback const* counters) const;
+                         DirectX::XMFLOAT4X4 const& projection, DirectX::XMFLOAT4 const& forward, float near_plane, bool perspective) const;
     SubmissionReadback copy_counts(ID3D12GraphicsCommandList& list, bool shadows) const;
     void predicate_recovery(ID3D12GraphicsCommandList& list) const;
     void draw(ID3D12GraphicsCommandList& list, CullingBatch const& batch, bool shadow = false, unsigned view = 0) const;
@@ -153,7 +145,7 @@ private:
 
     graphics::Device&        device_;
     std::filesystem::path    assets_;
-    Variant                  scalar_, wave_;
+    Variant                  scalar_, wave_, requests_;
     graphics::DescriptorHeap null_depth_;
     DetailAdmission          admission_;
     void replace_commands(std::span<CullingCommand const> commands, std::span<unsigned const> blocked);

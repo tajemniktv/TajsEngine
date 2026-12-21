@@ -544,7 +544,7 @@ void MeshPageCache::publish(Entry& entry, RenderResources& resources, bool clust
 
 void MeshPageCache::select(scene::RenderWorldSnapshot const& world, scene::Camera const& camera, unsigned width, unsigned height,
                            FrameOptions const& options, MeshLodSelection& result, RenderResources* resources, float turn_radians,
-                           bool interactive, bool yield_detail) {
+                           bool interactive, bool yield_detail, PageFeedback const* feedback) {
     bool const deferred = interactive && resources && options.gpu_geometry && uses_mesh_clusters(options);
     if (!deferred || cooks_ready())
         batch_.clear();
@@ -652,6 +652,8 @@ void MeshPageCache::select(scene::RenderWorldSnapshot const& world, scene::Camer
         auto const transform = XMLoadFloat4x4(&section.transform);
         if (gpu)
             entry.projection_scale = std::max(entry.projection_scale, focal * geometry_transform_scale(transform) / float(threshold));
+        if (feedback && entry.published)
+            continue;
         for (std::size_t i = 0; i < pages.size(); ++i) {
             auto const& page = pages[i];
             if (page.reductions.empty()) {
@@ -706,9 +708,20 @@ void MeshPageCache::select(scene::RenderWorldSnapshot const& world, scene::Camer
         // Even a zero-metric reduction must be exact at a near-plane crossing.
         return std::isfinite(scale) ? scale * entry.hierarchy.pages[i].error(level) : scale;
     };
+    // Completed records already contain the desired level and projected
+    // error. Merge instances of one source by maximum error, then admit in
+    // stable source/group order. No CPU visibility or projection on this path.
+    if (feedback) {
+        for (auto const& request : feedback->requests) {
+            auto& demand = order.at(request.source)->demand.at(request.group);
+            // Unpublished sources can still contribute CPU requests in
+            // pixels. Convert the GPU's target multiples before ranking.
+            demand.current = std::max(demand.current, request.priority * threshold);
+        }
+    }
     std::vector<Request> requests;
     for (auto* entry : order) {
-        if (entry->gpu_geometry) {
+        if (!(feedback && entry->published) && entry->gpu_geometry) {
             for (auto& demand : entry->demand) {
                 demand.window *= entry->projection_scale * threshold;
                 demand.current *= entry->projection_scale * threshold;
@@ -734,6 +747,12 @@ void MeshPageCache::select(scene::RenderWorldSnapshot const& world, scene::Camer
             stats.fallback_bytes += page.reductions.back().indices.size() * sizeof(unsigned);
             for (auto const& reduced : page.reductions) {
                 status.derived_bytes += reduced.indices.size() * sizeof(unsigned);
+            }
+            if (feedback && entry->published) {
+                auto const priority = entry->demand[i].current;
+                if (priority > 0)
+                    requests.push_back({entry, i, 0, priority / (entry->resident[i] < pinned ? .85 : 1.), true});
+                continue;
             }
             // Refinement is immediate. Require 15% headroom to release an
             // existing level, matching the ordinary static mesh LOD policy.
@@ -1023,11 +1042,6 @@ void MeshPageCache::select(scene::RenderWorldSnapshot const& world, scene::Camer
             ++stats.over_budget;
             if (request.current && entry.published)
                 ++stats.unmet_pages;
-            // A missing page outside the current view can enter before the
-            // turn window expires. Watch its pinned draw only if fundable.
-            if (interactive && entry.gpu_geometry && entry.published && !stats.pending_sources && turn_radians > 0 &&
-                !entry.demand[request.page].current && page.bytes(0) <= budget)
-                result.watch.push_back(entry.published->at(request.page)->mesh.get());
             continue;
         }
         bool const partial = resources && entry.published->at(request.page)->partial;
@@ -1084,6 +1098,45 @@ void MeshPageCache::select(scene::RenderWorldSnapshot const& world, scene::Camer
                 assets::mesh_geometry_bytes(*entry->clustered->mesh) + entry->clustered->clusters.size() * sizeof(assets::MeshCluster);
         } else {
             entry->clustered.reset();
+        }
+    }
+    // Include all competitors, even outside the initial frustum. The GPU
+    // tests the actual camera and needs no child vertices or indirect draw.
+    if (deferred && turn_radians > 0 && !stats.pending_sources && stats.pages && !stats.fully_resident) {
+        auto batch = std::make_shared<PageFeedback>();
+        // Check the entire logical table before dropping sources which fell
+        // back to exact geometry at the placement limit. Never rank a prefix.
+        std::size_t remaining = PageFeedback::capacity;
+        for (auto const* entry : order) {
+            auto const pages = static_cast<std::size_t>(
+                std::ranges::count_if(entry->hierarchy.pages, [](auto const& page) { return page.fallback_level() != 0; }));
+            if (pages > remaining / entry->instances) {
+                stats.feedback_overflow = true;
+                break;
+            }
+            remaining -= pages * entry->instances;
+        }
+        for (auto const& [entry, index] : placements) {
+            if (stats.feedback_overflow)
+                break;
+            if (!entry->published)
+                continue;
+            auto const transform = XMLoadFloat4x4(&world.sections[index].transform);
+            for (unsigned i = 0; i < entry->hierarchy.pages.size(); ++i) {
+                auto const& page = entry->hierarchy.pages[i];
+                if (!page.fallback_level())
+                    continue;
+                local_box.min = page.bounds.min;
+                local_box.max = page.bounds.max;
+                auto const  box = scene::mesh_bounds(local_box, transform);
+                auto const& draw = *entry->published->at(i);
+                batch->candidates.push_back({box.min, static_cast<unsigned>(entry->source_order), box.max, i,
+                                             page.error(1) * entry->projection_scale, draw.pinned || draw.partial ? 0U : 1U});
+            }
+        }
+        if (!batch->candidates.empty()) {
+            stats.watched_pages = batch->candidates.size();
+            result.feedback = std::move(batch);
         }
     }
     for (auto const& [source, i] : placements) {

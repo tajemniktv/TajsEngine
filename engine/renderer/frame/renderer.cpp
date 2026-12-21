@@ -906,6 +906,8 @@ SceneUploadStats Renderer::set_interactive_world(scene::RenderWorldSnapshot worl
 }
 
 namespace {
+PageFeedback::Pose page_pose(Camera const& eye) { return {eye.yaw, eye.pitch, eye.roll, eye.position.x, eye.position.y, eye.position.z}; }
+
 bool pose_independent(MeshLodStatus const& status) {
     // When every placement routes to source geometry there is no CPU
     // detail decision for a new pose. Terrain and pending cooks still
@@ -955,7 +957,7 @@ SceneUploadStats Renderer::stage_world(scene::RenderWorldSnapshot world, FrameOp
         mesh_window_->view_independent &&
         mesh_window_->covers(world.camera, targets_.display_width_, targets_.display_height_, options, readers.shadow_maps) &&
         publication.ray_scene == lod_ray_queries_ && !mesh_transfers_pending_ && !mesh_selection_.retry_admission &&
-        !mesh_selection_.status.paging.pending_sources && mesh_selection_.watch.empty() && !mesh_cache_.cooks_ready() &&
+        !mesh_selection_.status.paging.pending_sources && !mesh_selection_.feedback && !mesh_cache_.cooks_ready() &&
 
         std::ranges::all_of(std::views::iota(std::size_t{}, pose_rows.size()), [&](auto n) {
             auto const  i = pose_rows[n];
@@ -1095,8 +1097,7 @@ SceneUploadStats Renderer::stage_world(scene::RenderWorldSnapshot world, FrameOp
     mesh_cache_.retire_unused();
     // An animated pose already selected its resident geometry here. prepare()
     // still checks camera coverage, terrain changes, admission and completed cooks.
-    if (patch_source && interactive && mesh_selection_.watch.empty() && needs_mesh_lods(options) &&
-        pose_independent(mesh_selection_.status)) {
+    if (patch_source && interactive && !mesh_selection_.feedback && needs_mesh_lods(options) && pose_independent(mesh_selection_.status)) {
         mesh_window_ = selection_window(lod_source_->camera, targets_.display_width_, targets_.display_height_, options, mesh_selection_,
                                         readers.shadow_maps);
     }
@@ -1161,9 +1162,9 @@ void Renderer::prepare(Camera const& camera, FrameOptions const& requested) {
     bool const focused = resources_->focused_view_ == this;
     auto const pressure =
         interactive_world_ ? graphics::residency_pressure(graphics_.native(), diagnostics_id_) : graphics::ResidencyPressure{};
-    bool const              yield_pages = pressure.yield(graphics::MemorySubsystem::MeshPages);
-    bool const              yield_mips = pressure.yield(graphics::MemorySubsystem::Materials);
-    MeshReaderRequest const readers{lod_ray_queries_, publication.directional_casters || publication.local_casters, yield_pages};
+    bool const        yield_pages = pressure.yield(graphics::MemorySubsystem::MeshPages);
+    bool const        yield_mips = pressure.yield(graphics::MemorySubsystem::Materials);
+    MeshReaderRequest readers{lod_ray_queries_, publication.directional_casters || publication.local_casters, yield_pages};
     detail.gpu_geometry &= publication.permits_camera_cut();
     auto const mip_budget = interactive_world_ && !lod_ray_queries_ ? publication.mip_upload_kib : 0U;
     if (!lod_source_ && needs_mesh_lods(detail) && scene_.has_instances()) {
@@ -1171,10 +1172,19 @@ void Renderer::prepare(Camera const& camera, FrameOptions const& requested) {
         terrain_layout_ = TerrainLodLayout(*lod_source_);
         terrain_levels_.resize(terrain_layout_.size());
     }
-    bool const refresh = mesh_selection_.feedback && mesh_selection_.feedback->visible.load();
-    if (mesh_window_ &&
-        (refresh || !mesh_window_->covers(camera, targets_.display_width_, targets_.display_height_, detail, readers.shadow_maps))) {
-        mesh_window_.reset();
+    auto const& feedback = mesh_selection_.feedback;
+    if (mesh_window_) {
+        // A payload ceiling changes funding, never the requested screen
+        // error. All other view and publication inputs still have to agree.
+        auto compatible = *mesh_window_;
+        compatible.budget_kib = detail.mesh_page_budget_kib;
+        bool const covered = compatible.covers(camera, targets_.display_width_, targets_.display_height_, detail, readers.shadow_maps);
+        bool const moved = page_pose(camera) != page_pose(mesh_window_->camera);
+        if (covered && feedback && feedback->ready && feedback->pose == page_pose(camera) && !mesh_cache_.cooks_ready())
+            readers.feedback = feedback.get();
+        if (!covered || detail.mesh_page_budget_kib != mesh_window_->budget_kib ||
+            (moved && (readers.feedback || (feedback && feedback->unavailable) || mesh_selection_.status.paging.feedback_overflow)))
+            mesh_window_.reset();
     }
     if (lod_source_ && mesh_window_ && !mesh_transfers_pending_) {
         mesh_selection_.uploads.clear();
@@ -1246,9 +1256,11 @@ void Renderer::prepare(Camera const& camera, FrameOptions const& requested) {
         // An unchanged selection or accepted page patch preserves all slots.
         if (!meshes.layout && !meshes.choices.empty())
             meshes.layout = mesh_selection_.layout;
-        meshes.feedback = scene_.watch_pages(meshes.watch);
-        meshes.status.paging.watched_pages = meshes.feedback ? meshes.feedback->pages : 0;
-        meshes.status.paging.feedback_refresh = refresh;
+        // Retrying denied demand at a fixed pose must not allocate a new
+        // readback and issue the same query every frame.
+        if (readers.feedback && meshes.feedback && meshes.choices == mesh_selection_.choices)
+            meshes.feedback = mesh_selection_.feedback;
+        meshes.status.paging.feedback_refresh = readers.feedback != nullptr;
         mesh_selection_ = std::move(meshes);
         mesh_cache_.retire_unused();
         // Terrain still evaluates its own screen error every frame.
@@ -1408,7 +1420,7 @@ PipelinePreparation Renderer::prepare_pipelines(FramePlan const& plan, bool wait
                            graphics::graphics_diagnostics_options().ray_counters, wait);
     auto const depth = depth_pyramid_.poll_pipelines(*resources_, plan.pass(Stage::DepthPyramid).required, wait);
     auto const exposure = eye_adaptation_.poll_pipelines(*resources_, plan.pass(Stage::EyeAdaptation).required, wait);
-    auto const culling = scene_.poll_culling_pipeline(plan, wait);
+    auto const culling = scene_.poll_culling_pipeline(plan, wait, plan.effective.gpu_geometry && mesh_selection_.feedback != nullptr);
     for (auto const preparation : {graphics, depth, culling, exposure})
         if (preparation.state == PipelinePreparation::State::Failed)
             return preparation;
@@ -1901,6 +1913,22 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
                             pipelines_.sky_radiance_pipeline_.Get(), pipelines_.sky_filter_pipeline_.Get()});
         viewport(list, targets_.width_, targets_.height_);
     }
+    auto const request_pages = [&] {
+        if (!options.gpu_geometry || !mesh_selection_.feedback || !mesh_window_)
+            return;
+        auto&      batch = *mesh_selection_.feedback;
+        auto const pose = page_pose(camera);
+        if (!batch.pending && !batch.unavailable && batch.pose != pose) {
+            XMFLOAT4X4 stable{};
+            XMStoreFloat4x4(&stable,
+                            camera_view * camera.projection(static_cast<float>(targets_.display_width_) / targets_.display_height_));
+            XMFLOAT4 forward{};
+            XMStoreFloat4(&forward, XMMatrixTranspose(camera_view).r[2]);
+            batch.pose = pose;
+            scene_.record_feedback(list, mesh_selection_.feedback, stable, forward, camera.near_distance_m,
+                                   camera.projection_kind == scene::CameraProjection::Perspective);
+        }
+    };
     camera_culling_ = begin_stage(Stage::Culling);
     bool const  predict = options.depth_prediction != DepthPrediction::Off;
     auto* const identity = options.visibility_buffer() ? pipelines_.identity_draws_.Get() : nullptr;
@@ -1910,6 +1938,7 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
         // bounds through the matrix that produced the previous depth.
         scene_.cull(list, frame.view_projection, options, history_prediction ? &depth_pyramid_ : nullptr, identity,
                     history_prediction ? &previous_surface_view_ : nullptr);
+        request_pages();
         if (copies)
             (*copies)[0] = {Stage::Culling, scene_.copy_submission_counts(list, false)};
     }
@@ -1941,6 +1970,8 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
         // anywhere, so its recovery must replay winners in order. A strict
         // prefix already has the right tie order and only needs the suffix.
         scene_.cull(list, frame.view_projection, options, &depth_pyramid_, predict ? identity : nullptr);
+        if (!camera_culling_)
+            request_pages();
         if (copies)
             (*copies)[2] = {Stage::OcclusionCulling, scene_.copy_submission_counts(list, false)};
         camera_culling_ = true;
@@ -1958,19 +1989,6 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
                 list.SetPredication(nullptr, 0, D3D12_PREDICATION_OP_EQUAL_ZERO);
             // The provisional pyramid remains a conservative subset for the
             // next prediction. Only the recovered depth reaches shading.
-        }
-    }
-    if (camera_culling_ && options.gpu_geometry && mesh_selection_.feedback && mesh_window_) {
-        auto const& anchor = mesh_window_->camera;
-        auto const  pose_of = [](Camera const& eye) {
-            return std::array{eye.yaw, eye.pitch, eye.roll, eye.position.x, eye.position.y, eye.position.z};
-        };
-        auto&      feedback = *mesh_selection_.feedback;
-        auto const pose = pose_of(camera);
-        if (pose != pose_of(anchor) && !feedback.pending.load() && feedback.pose != pose) {
-            feedback.pose = pose;
-            unsigned const slot_index = plan.executes(Stage::OcclusionCulling) ? 2U : 0U;
-            scene_.record_feedback(list, mesh_selection_.feedback, copies ? &(*copies)[slot_index].second : nullptr);
         }
     }
     if (begin_stage(Stage::Surface)) {

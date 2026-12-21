@@ -1,6 +1,7 @@
 #pragma once
 
 #include "engine/assets/mesh_pages.h"
+#include "engine/renderer/geometry/page_feedback.h"
 #include "engine/renderer/frame/frame_options.h"
 #include "engine/scene/render_world.h"
 
@@ -90,6 +91,7 @@ struct MeshPageStatus {
     std::size_t      pending_sources = 0;
     std::size_t      watched_pages = 0;
     bool             feedback_refresh = false;
+    bool             feedback_overflow = false;
     bool             fully_resident = false;
     std::size_t      pages = 0;
     std::size_t      requested = 0;
@@ -135,7 +137,7 @@ class MeshPageCache {
 public:
     void select(scene::RenderWorldSnapshot const& world, scene::Camera const& camera, unsigned width, unsigned height,
                 FrameOptions const& options, MeshLodSelection& result, RenderResources* resources, float turn_radians, bool interactive,
-                bool yield_detail = false);
+                bool yield_detail = false, PageFeedback const* feedback = nullptr);
     bool cooks_ready() const;
     void retire_unused(RenderResources& resources);
 

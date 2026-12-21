@@ -142,40 +142,50 @@ FrustumCulling::FrustumCulling(Device& device, std::filesystem::path const& asse
     check(native.CreateCommandSignature(&signature, nullptr, IID_PPV_ARGS(&signature_)), "Create indexed indirect draw signature");
 }
 
-PipelinePreparation FrustumCulling::poll_pipeline(RenderResources& resources, FramePlan const& plan, bool wait) {
+PipelinePreparation FrustumCulling::poll_pipeline(RenderResources& resources, FramePlan const& plan, bool wait, bool feedback) {
     bool const wave = plan.effective.wave_culling;
     auto&      variant = wave ? wave_ : scalar_;
     auto&      unused = wave ? scalar_ : wave_;
     unused.job.cancel();
     if (!plan.pass(Stage::Culling).required && !plan.pass(Stage::OcclusionCulling).required && !plan.pass(Stage::ShadowCulling).required) {
         variant.job.cancel();
+        requests_.job.cancel();
         return {};
     }
-    if (variant.pipeline) {
-        return {};
-    }
+
     auto* const worker = resources.pipeline_worker();
     auto&       cache = resources.compute_pipelines(assets_);
-    return variant.job.poll(
-        worker, wait, wave ? "Create wave culling pipeline" : "Create scalar culling pipeline",
-        [file = assets_ / (wave ? "CullInstances-wave.dxil" : "CullInstances.dxil"), root = root_,
-         device = ComPtr<ID3D12Device>(&device_.native()),
-         warm = worker && device_.diagnostics_status().gpu_validation](std::stop_token cancel) {
-            NativePipeline result;
-            auto const     shader = graphics::load_shader(file);
-            if (!cancel.stop_requested()) {
-                D3D12_COMPUTE_PIPELINE_STATE_DESC pipeline{};
-                pipeline.pRootSignature = root.Get();
-                pipeline.CS = {shader.data(), shader.size()};
-                TAJS_PROFILE_SCOPE_CATEGORY("GPU.Pipeline.CreateCompute", diagnostics::Category::Pipeline);
-                check(device->CreateComputePipelineState(&pipeline, IID_PPV_ARGS(&result)), "Create frustum culling pipeline");
-                if (warm && !cancel.stop_requested())
-                    graphics::warm_validation_pipeline(*device.Get(), *result.Get());
-            }
-            return result;
-        },
-        [&](NativePipeline result) { variant.pipeline = std::move(result); },
-        worker ? &(wave ? cache.wave_culling : cache.scalar_culling) : nullptr);
+    auto        prepare = [&](Variant& target, char const* name, std::optional<NativePipeline>& shared) -> PipelinePreparation {
+        if (target.pipeline)
+            return {};
+        return target.job.poll(
+            worker, wait, name,
+            [file = assets_ / name, root = root_, device = ComPtr<ID3D12Device>(&device_.native()),
+             warm = worker && device_.diagnostics_status().gpu_validation](std::stop_token cancel) {
+                NativePipeline result;
+                auto const     shader = graphics::load_shader(file);
+                if (!cancel.stop_requested()) {
+                    D3D12_COMPUTE_PIPELINE_STATE_DESC pipeline{};
+                    pipeline.pRootSignature = root.Get();
+                    pipeline.CS = {shader.data(), shader.size()};
+                    TAJS_PROFILE_SCOPE_CATEGORY("GPU.Pipeline.CreateCompute", diagnostics::Category::Pipeline);
+                    check(device->CreateComputePipelineState(&pipeline, IID_PPV_ARGS(&result)), "Create frustum culling pipeline");
+                    if (warm && !cancel.stop_requested())
+                        graphics::warm_validation_pipeline(*device.Get(), *result.Get());
+                }
+                return result;
+            },
+            [&](NativePipeline result) { target.pipeline = std::move(result); }, worker ? &shared : nullptr);
+    };
+    auto result =
+        prepare(variant, wave ? "CullInstances-wave.dxil" : "CullInstances.dxil", wave ? cache.wave_culling : cache.scalar_culling);
+    if (!feedback) {
+        requests_.job.cancel();
+        return result;
+    }
+    if (result.state != PipelinePreparation::State::Ready)
+        return result;
+    return prepare(requests_, "RequestMeshPages.dxil", cache.page_requests);
 }
 
 void FrustumCulling::update_thresholds(std::span<ThresholdUpdate const> updates) {
@@ -494,47 +504,94 @@ void FrustumCulling::dispatch(ID3D12GraphicsCommandList& list, XMFLOAT4X4 const&
 }
 
 void FrustumCulling::record_feedback(ID3D12GraphicsCommandList& list, std::shared_ptr<PageFeedback> const& feedback,
-                                     SubmissionReadback const* counters) const {
-    if (!feedback || feedback->pending.load() || feedback->visible.load() || feedback->blocks.empty())
+                                     XMFLOAT4X4 const& projection, DirectX::XMFLOAT4 const& forward, float near_plane,
+                                     bool perspective) const {
+    auto&      batch = *feedback;
+    auto const count = static_cast<unsigned>(batch.candidates.size());
+    static_assert(sizeof(PageCandidate) == 40 && sizeof(MeshPageRequest) == 16);
+    if (!count || count > PageFeedback::capacity || batch.pending || !requests_.pipeline)
         return;
-    auto const first = feedback->blocks.front(), last = feedback->blocks.back();
-    auto const bytes = (last - first + 1U) * sizeof(unsigned);
-    if (last >= layout_.blocks.size() || bytes > 64U * 1024U)
-        return;
-    // The existing indirect count prefix is one visibility result per
-    // block. Reuse an instrumented copy or copy just the watched interval.
-    bool const reuse = counters && counters->buffer && counters->blocks > last;
-    if (!reuse) {
-        if (!feedback->readback)
-            feedback->readback = graphics::create_buffer(device_.native(), bytes, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST,
-                                                         L"Mesh page feedback", graphics::MemorySubsystem::MeshPages);
-        auto const scope = gpu_detail(list, "Page visibility feedback");
-        auto&      source = *draw_arguments_.Get();
-        Device::transition(list, source, indirect_state, D3D12_RESOURCE_STATE_COPY_SOURCE);
-        list.CopyBufferRegion(feedback->readback.Get(), 0, &source, first * sizeof(unsigned), bytes);
-        Device::transition(list, source, D3D12_RESOURCE_STATE_COPY_SOURCE, indirect_state);
-    }
-    auto buffer = reuse ? counters->buffer : feedback->readback;
-    device_.observe_recording([feedback, buffer, first, bytes, reuse](auto const& submission) {
-        if (submission.complete() && submission.error == graphics::SubmissionError::None) {
-            void*             data = nullptr;
-            auto const        start = reuse ? first * sizeof(unsigned) : 0U;
-            D3D12_RANGE const range{start, start + bytes};
-            if (SUCCEEDED(buffer->Map(0, &range, &data))) {
-                auto const* counts = static_cast<unsigned const*>(data);
-                auto const  offset = reuse ? 0U : first;
-                feedback->visible.store(std::ranges::any_of(feedback->blocks, [&](unsigned i) { return counts[i - offset] != 0; }));
-                D3D12_RANGE const no_writes{};
-                buffer->Unmap(0, &no_writes);
-            } else {
-                feedback->pose.reset();
-            }
-        } else {
-            feedback->pose.reset();
+    auto const bytes = count * sizeof(MeshPageRequest);
+    if (!batch.readback) {
+        try {
+            batch.requests.reserve(count);
+            batch.missing.reserve(count);
+            auto input = device_.upload(std::as_bytes(std::span(batch.candidates)));
+            auto output = graphics::create_buffer(device_.native(), bytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON,
+                                                  L"Geometry page requests", graphics::MemorySubsystem::Visibility,
+                                                  D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+            batch.readback = graphics::create_buffer(device_.native(), bytes, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST,
+                                                     L"Geometry request readback", graphics::MemorySubsystem::Visibility);
+            batch.metadata = std::move(input);
+            batch.output = std::move(output);
+        } catch (graphics::GpuResourceOutOfMemory const&) {
+            batch.unavailable = true;
+            return;
         }
-        feedback->pending.store(false);
+    }
+
+    // The completion owns this exact table and its buffers. Replacing the
+    // selection drops the consumer, even if ordinals repeat in the new one.
+    device_.observe_recording([feedback, bytes](auto const& submission) {
+        auto& result = *feedback;
+        result.pending = false;
+        result.ready = false;
+        if (!submission.complete() || submission.error != graphics::SubmissionError::None) {
+            result.pose.reset();
+            return;
+        }
+        D3D12_RANGE const range{0, bytes}, empty{};
+        void*             data = nullptr;
+        if (FAILED(result.readback->Map(0, &range, &data))) {
+            result.unavailable = true;
+            return;
+        }
+        auto const* records = static_cast<MeshPageRequest const*>(data);
+        result.requests.clear();
+        result.missing.clear();
+        for (std::size_t i = 0; i < result.candidates.size(); ++i) {
+            auto const& page = result.candidates[i];
+            auto const& request = records[i];
+            if (request.source != page.source || request.group != page.group || request.level > 1 || !std::isfinite(request.priority) ||
+                (request.level == 0 ? request.priority <= 0 : request.priority != 0)) {
+                result.unavailable = true;
+                break;
+            }
+            if (!request.level) {
+                result.requests.push_back(request);
+                if (!page.resident)
+                    result.missing.push_back(request);
+            }
+        }
+        result.readback->Unmap(0, &empty);
+        result.ready = !result.unavailable;
     });
-    feedback->pending.store(true);
+    batch.pending = true;
+    batch.ready = false;
+    auto const scope = gpu_detail(list, "Geometry page requests");
+    struct Constants {
+        std::array<DirectX::XMFLOAT4, 6> planes;
+        DirectX::XMFLOAT4                forward;
+        float                            near_plane;
+        unsigned                         perspective, count;
+    } const frame{culling_volume(projection).planes, forward, near_plane, perspective ? 1U : 0U, count};
+    static_assert(sizeof(Constants) == 31U * sizeof(unsigned));
+    // The shared culling signature includes a depth table even though
+    // request generation reads only bounds. Bind a valid table before
+    // the frame descriptor heap is restored by the caller.
+    ID3D12DescriptorHeap* heaps[]{null_depth_.native()};
+    list.SetDescriptorHeaps(1U, heaps);
+    list.SetComputeRootSignature(root_.Get());
+    list.SetComputeRootDescriptorTable(6U, null_depth_.gpu(0U));
+    list.SetPipelineState(requests_.pipeline.Get());
+    list.SetComputeRoot32BitConstants(0, 31, &frame, 0);
+    list.SetComputeRootShaderResourceView(1, batch.metadata->GetGPUVirtualAddress());
+    list.SetComputeRootUnorderedAccessView(4, batch.output->GetGPUVirtualAddress());
+    Device::transition(list, *batch.output.Get(), D3D12_RESOURCE_STATE_COMMON, compute_output_state);
+    list.Dispatch((count + 63U) / 64U, 1, 1);
+    Device::transition(list, *batch.output.Get(), compute_output_state, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    list.CopyBufferRegion(batch.readback.Get(), 0, batch.output.Get(), 0, bytes);
+    Device::transition(list, *batch.output.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON);
 }
 
 SubmissionReadback FrustumCulling::copy_counts(ID3D12GraphicsCommandList& list, bool shadows) const {
