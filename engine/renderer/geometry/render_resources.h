@@ -92,6 +92,14 @@ struct RenderEnvironment {
 
 enum class RayAtlasKind { Unified, Static, Deformed };
 
+struct IndexedRayStreams {
+    static constexpr unsigned words_per_header = 7;
+    // Keep exactly the draw resources referenced by a published lookup table.
+    std::unordered_map<assets::MeshAsset const*, std::shared_ptr<RenderMesh const>> meshes;
+    std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>>                             resources;
+    unsigned                                                                        first_header = 0;
+};
+
 struct RenderRayGeometry {
     RayAtlasKind                              kind;
     scene::RayTraversalMethod                 traversal;
@@ -113,6 +121,7 @@ struct RenderRayGeometry {
     std::shared_ptr<PackedRayGeometry const>         atlas;
     Microsoft::WRL::ComPtr<ID3D12Resource>           triangles, nodes;
     Microsoft::WRL::ComPtr<ID3D12Resource>           attributes;
+    std::optional<IndexedRayStreams>                 indexed;
 };
 
 struct RenderVisibilityGeometry {
@@ -130,6 +139,7 @@ struct RayAtlasRequest {
     RenderRayGeometry const*     previous = nullptr;
     bool                         defer = false;
     bool                         range_updates = true; // False forces a fresh publication for comparison.
+    bool                         allow_indexed = false;
 };
 
 struct RayGeometryBinding {

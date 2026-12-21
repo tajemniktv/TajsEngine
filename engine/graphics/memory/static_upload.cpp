@@ -108,9 +108,10 @@ std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>> upload_static_buffers(Device
         D3D12_RANGE const written{.Begin = 0U, .End = bytes};
         staging.Unmap(0U, &written);
     };
-    // Small updates stay on the pooled direct path. Edits and pre-admitted
-    // destinations may depend on prior direct work or sparse mappings.
-    if (bytes >= 64U * 1024U && !device.is_recording() &&
+    // Keep small batches on the pooled path while a direct slot is free.
+    // A final table upload must not drain a queued draw behind a BVH build.
+    // Edits and mapped destinations still require direct-queue ordering.
+    if (!device.is_recording() && (bytes >= 64U * 1024U || device.frame_slot_event()) &&
         std::ranges::none_of(requests, [](auto const& request) { return request.destination || request.predecessor; }) &&
         device.copy_queue().try_upload(device, fill, buffers, lengths, bytes))
         return buffers;

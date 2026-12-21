@@ -224,6 +224,9 @@ struct FrameOptions {
     unsigned                mesh_page_budget_kib = 0;
     // Disable only for controlled measurements of page fallback itself.
     bool recover_mesh_detail = true;
+    // Measurement control for testing multiple readers against an identical
+    // reduced surface. Never inherited from project or editor settings.
+    bool match_camera_geometry = false;
     // Optional camera cut limit in resident leaf commands, shared across
     // placements. Reserves all ancestors. Does not reduce page allocation.
     unsigned                 geometry_detail_commands = ~0U;
@@ -422,6 +425,8 @@ struct SceneUploadStats {
     unsigned            ray_atlas_binary_fallbacks = 0;
     std::size_t         ray_atlas_node_bytes = 0;
     std::size_t         ray_atlas_triangle_bytes = 0;
+    std::size_t         ray_blas_triangle_order_bytes = 0;
+    std::size_t         ray_atlas_triangle_directory_bytes = 0;
     bool                ray_static_atlas_uploaded = false;
     bool                ray_deformed_atlas_uploaded = false;
     std::size_t         ray_deformed_triangles = 0;

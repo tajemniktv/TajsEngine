@@ -159,7 +159,10 @@ void selected_frame_rows(Readouts& rows, renderer::CompletedRenderFrame const& f
                                 uploads.ray_gpu_topology_bytes, uploads.ray_node_upload_bytes, uploads.ray_gpu_scratch_bytes));
             }
         }
-        row(rows, L"Triangle attributes", build.split_triangles ? L"Separate buffers" : L"Interleaved",
+        row(rows, L"Primary ray geometry",
+            uploads.ray_atlas_update.indexed_triangles ? L"Shared indexed draw streams"
+            : build.split_triangles                    ? L"Separate triangle buffers"
+                                                       : L"Interleaved triangles",
             build.split_triangles != frame.plan.requested.ray_build.split_triangles);
         auto const requested = frame.plan.requested.ray_geometry_mode;
         auto const effective = options.ray_geometry_mode;
@@ -188,6 +191,9 @@ void selected_frame_rows(Readouts& rows, renderer::CompletedRenderFrame const& f
                             uploads.ray_atlas_single_leaves, uploads.ray_atlas_binary_fallbacks));
             row(rows, L"Atlas data",
                 std::format(L"{} nodes · {} triangles", bytes(uploads.ray_atlas_node_bytes), bytes(uploads.ray_atlas_triangle_bytes)));
+            row(rows, L"CPU triangle metadata",
+                std::format(L"{} BLAS order · {} atlas offsets", bytes(uploads.ray_blas_triangle_order_bytes),
+                            bytes(uploads.ray_atlas_triangle_directory_bytes)));
         }
     }
 }

@@ -3,11 +3,13 @@
 #include "engine/assets/mesh_asset.h"
 #include "engine/scene/ray_settings.h"
 
+#include <array>
 #include <cstddef>
 #include <functional>
 #include <limits>
 #include <memory>
 #include <optional>
+#include <ranges>
 #include <span>
 #include <unordered_map>
 #include <utility>
@@ -70,23 +72,37 @@ static_assert(offsetof(RayGpuInstance, deformed) == 76);
 class RayBlas {
 public:
     [[nodiscard]] std::span<RayBvhNode const> nodes() const { return nodes_; }
-    [[nodiscard]] std::span<RayGeometryTriangle const> triangles() const { return triangles_; }
+    [[nodiscard]] auto triangles() const {
+        return std::views::iota(std::size_t{}, triangle_count()) | std::views::transform([this](auto index) { return triangle(index); });
+    }
+    [[nodiscard]] std::size_t triangle_count() const { return leaf_order_.size(); }
+    [[nodiscard]] std::span<std::uint32_t const> source_triangles() const { return leaf_order_; }
+    [[nodiscard]] std::size_t triangle_order_bytes() const { return source_triangles().size_bytes(); }
+    [[nodiscard]] assets::MeshAsset const& source() const { return *source_; }
+    [[nodiscard]] RayGeometryTriangle triangle(std::size_t index) const;
+    [[nodiscard]] std::array<DirectX::XMFLOAT3, 3> positions(std::size_t index) const;
     [[nodiscard]] scene::RayBuildMethod build_method() const { return build_method_; }
     // Called on the immutable BLAS of the previous pose. A null result requests a rebuild.
     [[nodiscard]] std::shared_ptr<RayBlas const> try_refit(assets::MeshAsset const& pose) const;
+    [[nodiscard]] std::shared_ptr<RayBlas const> try_refit(std::shared_ptr<assets::MeshAsset const> pose) const;
     [[nodiscard]] unsigned refit_count() const { return refits_; }
     static constexpr unsigned max_refits = 16;
 
 private:
-    friend std::shared_ptr<RayBlas const> build_ray_blas(std::span<assets::MeshVertex const>, std::span<std::uint32_t const>,
-                                                         std::span<DirectX::XMFLOAT3 const>, scene::RayBuildMethod);
-    std::vector<RayBvhNode>               nodes_;
-    std::vector<RayGeometryTriangle>      triangles_;
-    double                                original_cost_ = 0.0;
-    scene::RayBuildMethod                 build_method_ = scene::RayBuildMethod::Median;
-    unsigned                              refits_ = 0;
+    friend std::shared_ptr<RayBlas const>    build_ray_blas(std::shared_ptr<assets::MeshAsset const>, scene::RayBuildMethod);
+    std::shared_ptr<assets::MeshAsset const> source_;
+    std::vector<RayBvhNode>                  nodes_;
+    std::vector<std::uint32_t>               leaf_order_;
+    bool                                     has_previous_pose_ = false;
+    double                                   original_cost_ = 0.0;
+    scene::RayBuildMethod                    build_method_ = scene::RayBuildMethod::Median;
+    unsigned                                 refits_ = 0;
 };
 
+// Scene readers share the indexed immutable source. The span overload takes a
+// snapshot for callers that do not already own a MeshAsset.
+std::shared_ptr<RayBlas const> build_ray_blas(std::shared_ptr<assets::MeshAsset const> source,
+                                              scene::RayBuildMethod                    method = scene::RayBuildMethod::Median);
 std::shared_ptr<RayBlas const> build_ray_blas(std::span<assets::MeshVertex const> vertices, std::span<std::uint32_t const> indices,
                                               std::span<DirectX::XMFLOAT3 const> previous_positions = {},
                                               scene::RayBuildMethod              method = scene::RayBuildMethod::Median);
@@ -113,18 +129,30 @@ public:
     };
     PackedRayGeometry(PackedRayGeometry const& source, std::span<Replacement const> replacements);
     [[nodiscard]] unsigned first_triangle(unsigned slot) const;
+    [[nodiscard]] unsigned first_triangle(RayBlas const& mesh) const { return first_triangle(roots_.at(&mesh).slot); }
 
     [[nodiscard]] bool contains(RayBlas const& mesh) const { return roots_.contains(&mesh); }
-    [[nodiscard]] std::uint32_t root(RayBlas const& mesh) const { return roots_.at(&mesh); }
+    [[nodiscard]] std::uint32_t root(RayBlas const& mesh) const { return roots_.at(&mesh).node; }
+    [[nodiscard]] std::uint32_t mesh_slot(RayBlas const& mesh) const { return roots_.at(&mesh).slot; }
     [[nodiscard]] std::span<std::shared_ptr<RayBlas const> const> meshes() const { return meshes_; }
     [[nodiscard]] std::span<RayBvhNode const> nodes() const { return nodes_; }
-    [[nodiscard]] std::span<RayGeometryTriangle const> triangles() const { return triangles_; }
+    [[nodiscard]] std::size_t triangle_count() const { return triangle_count_; }
+    [[nodiscard]] std::size_t triangle_bytes() const { return triangle_count_ * sizeof(RayGeometryTriangle); }
+    [[nodiscard]] std::size_t triangle_directory_bytes() const { return first_triangles_.size() * sizeof(std::uint32_t); }
+    [[nodiscard]] RayGeometryTriangle triangle(std::size_t index) const;
+    [[nodiscard]] auto triangles() const {
+        return std::views::iota(std::size_t{}, triangle_count()) | std::views::transform([this](auto index) { return triangle(index); });
+    }
 
 private:
-    std::vector<std::shared_ptr<RayBlas const>>       meshes_;
-    std::unordered_map<RayBlas const*, std::uint32_t> roots_;
-    std::vector<RayBvhNode>                           nodes_;
-    std::vector<RayGeometryTriangle>                  triangles_;
+    std::vector<std::shared_ptr<RayBlas const>> meshes_;
+    struct MeshRoot {
+        std::uint32_t node, slot;
+    };
+    std::unordered_map<RayBlas const*, MeshRoot> roots_;
+    std::vector<RayBvhNode>                      nodes_;
+    std::vector<std::uint32_t>                   first_triangles_;
+    std::size_t                                  triangle_count_{};
 };
 
 struct RayAccelerationUpdate {
@@ -169,12 +197,16 @@ public:
         return atlas ? atlas->nodes() : std::span<RayBvhNode const>{};
     }
     [[nodiscard]] std::span<RayBvhNode const> tlas_nodes() const { return tlas_nodes_; }
-    [[nodiscard]] std::span<RayGeometryTriangle const> triangles(bool deformed = false) const {
-        auto const& atlas = deformed ? poses_ : geometry_;
-        return atlas ? atlas->triangles() : std::span<RayGeometryTriangle const>{};
+    [[nodiscard]] PackedRayGeometry const* atlas(bool deformed = false) const { return (deformed ? poses_ : geometry_).get(); }
+    [[nodiscard]] auto triangles(bool deformed = false) const {
+        auto const* packed = atlas(deformed);
+        return std::views::iota(std::size_t{}, packed ? packed->triangle_count() : 0U) |
+               std::views::transform([packed](auto index) { return packed->triangle(index); });
     }
-    [[nodiscard]] RayGeometryTriangle const& triangle(RayHit const& hit) const {
-        return triangles(sources_[hit.instance].deformed)[hit.triangle];
+    [[nodiscard]] RayGeometryTriangle triangle(RayHit const& hit) const {
+        auto const& instance = sources_[hit.instance];
+        auto const& blas = *instance.blas;
+        return blas.triangle(hit.triangle - atlas(instance.deformed)->first_triangle(blas));
     }
     [[nodiscard]] std::span<RayGpuInstance const> instances() const { return instances_; }
     [[nodiscard]] bool has_blas(std::size_t row) const { return sources_[row].blas != nullptr; }

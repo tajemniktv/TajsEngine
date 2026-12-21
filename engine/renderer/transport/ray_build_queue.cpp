@@ -43,9 +43,9 @@ RayAtlasReason replace_mesh(RayAtlasInput const& input, PreparedRayAtlas& result
             return RayAtlasReason::Membership;
         auto const& replacement = **incoming;
         animated |= old_mesh.refit_count() || replacement.refit_count();
-        if (old_mesh.nodes().size() != replacement.nodes().size() || old_mesh.triangles().size() != replacement.triangles().size())
+        if (old_mesh.nodes().size() != replacement.nodes().size() || old_mesh.triangle_count() != replacement.triangle_count())
             return RayAtlasReason::Capacity;
-        changed_triangles += old_mesh.triangles().size();
+        changed_triangles += old_mesh.triangle_count();
         if (compressed && (!input.previous_compressed || !input.previous_compressed->accepts_replacement(slot, old_mesh, replacement)))
             return RayAtlasReason::Topology;
         replacements.push_back({slot, *incoming++});
@@ -55,7 +55,7 @@ RayAtlasReason replace_mesh(RayAtlasInput const& input, PreparedRayAtlas& result
     // A large moving mesh may dominate the triangle count while many
     // unchanged BLASes remain. Preserve their nodes on compatible pose
     // updates. Retain the staging cutoff for rigid swaps and whole atlases.
-    if (changed_triangles > previous.triangles().size() / 2U && (!animated || replacements.size() == previous.meshes().size()))
+    if (changed_triangles > previous.triangle_count() / 2U && (!animated || replacements.size() == previous.meshes().size()))
         return RayAtlasReason::Payload;
     auto next = std::make_shared<PackedRayGeometry const>(previous, replacements);
     // A changed pose may inherit only its own validated topology. A reset
@@ -104,43 +104,54 @@ PreparedRayAtlas RayAtlasInput::pack() const {
         }
     }
 
-    // Stage only edited mesh intervals for a patch.
-    if (separate || !result.changed.empty()) {
-        auto const stride = separate ? ray_vertex_stride : sizeof(RayGeometryTriangle);
-        auto       count = result.changed.empty() ? atlas->triangles().size() : std::size_t{0};
-        for (auto slot : result.changed)
-            count += atlas->meshes()[slot]->triangles().size();
-        result.positions.resize(count * stride);
-        // The attribute stream includes previous positions. Even a translation
-        // can change it, so compare every edited record against the immutable
-        // predecessor before omitting the entire stream.
-        bool const share_attributes =
-            separate && !result.changed.empty() && std::ranges::all_of(result.changed, [&](unsigned slot) {
-                auto const old = std::as_bytes(previous->meshes()[slot]->triangles());
-                auto const next = std::as_bytes(atlas->meshes()[slot]->triangles());
-                for (std::size_t offset = ray_vertex_stride; offset < next.size(); offset += sizeof(RayGeometryTriangle))
-                    if (std::memcmp(old.data() + offset, next.data() + offset, ray_attribute_stride) != 0)
-                        return false;
-                return true;
-            });
-        if (separate && !share_attributes)
-            result.attributes.resize(count * ray_attribute_stride);
-        auto const  triangles = std::as_bytes(atlas->triangles());
-        std::size_t dest = 0;
-        auto        append = [&](std::size_t first, std::size_t length) {
-            for (auto index = first; index < first + length; ++index, ++dest) {
-                auto const* record = triangles.data() + index * sizeof(RayGeometryTriangle);
-                std::memcpy(result.positions.data() + dest * stride, record, stride);
-                if (!result.attributes.empty())
-                    std::memcpy(result.attributes.data() + dest * ray_attribute_stride, record + ray_vertex_stride, ray_attribute_stride);
+    // Expanded records exist only in the pending GPU upload. A patch stages
+    // just the edited mesh intervals, reading their immutable indexed sources.
+    if (positions_only && ((!partitioned && !morton) || !gpu_bvh_supported(*atlas)))
+        return result;
+    auto const stride = separate ? ray_vertex_stride : sizeof(RayGeometryTriangle);
+    auto       count = result.changed.empty() ? atlas->triangle_count() : std::size_t{};
+    for (auto slot : result.changed)
+        count += atlas->meshes()[slot]->triangle_count();
+    result.positions.resize(count * stride);
+    // Previous positions are part of the attribute stream. Check the packed
+    // representation before carrying forward the predecessor's GPU buffer.
+    bool const share_attributes =
+        separate && !positions_only && !result.changed.empty() && std::ranges::all_of(result.changed, [&](unsigned slot) {
+            return std::ranges::equal(previous->meshes()[slot]->triangles(), atlas->meshes()[slot]->triangles(),
+                                      [](auto const& old, auto const& next) {
+                                          auto const a = std::as_bytes(std::span(&old, 1)).subspan(ray_vertex_stride);
+                                          auto const b = std::as_bytes(std::span(&next, 1)).subspan(ray_vertex_stride);
+                                          return std::memcmp(a.data(), b.data(), ray_attribute_stride) == 0;
+                                      });
+        });
+    if (separate && !positions_only && !share_attributes)
+        result.attributes.resize(count * ray_attribute_stride);
+    std::size_t dest = 0;
+    auto const  append = [&](RayBlas const& mesh) {
+        for (std::size_t index = 0; index < mesh.triangle_count(); ++index) {
+            RayGeometryTriangle triangle{};
+            if (positions_only) {
+                auto const [a, b, c] = mesh.positions(index);
+                triangle.a = a;
+                triangle.b = b;
+                triangle.c = c;
+            } else {
+                triangle = mesh.triangle(index);
             }
-        };
-        if (result.changed.empty())
-            append(0, count);
-        else
-            for (auto slot : result.changed)
-                append(atlas->first_triangle(slot), atlas->meshes()[slot]->triangles().size());
-    }
+            auto const record = std::as_bytes(std::span(&triangle, 1));
+            std::memcpy(result.positions.data() + dest * stride, record.data(), stride);
+            if (!result.attributes.empty())
+                std::memcpy(result.attributes.data() + dest * ray_attribute_stride, record.data() + ray_vertex_stride,
+                            ray_attribute_stride);
+            ++dest;
+        }
+    };
+    if (result.changed.empty())
+        for (auto const& mesh : atlas->meshes())
+            append(*mesh);
+    else
+        for (auto slot : result.changed)
+            append(*atlas->meshes()[slot]);
     return result;
 }
 
@@ -161,16 +172,15 @@ std::shared_ptr<RayBuildQueue::Ticket> RayBuildQueue::submit(std::shared_ptr<ass
         throw std::invalid_argument("Background ray builds require a rigid triangle mesh.");
     }
     auto const bytes = std::span(source->vertices).size_bytes() + std::span(source->indices).size_bytes();
-    return enqueue(bytes, Ticket{std::move(source), method, {}}, [](Ticket const& active) {
-        auto const& mesh = *active.source;
-        return build_ray_blas(mesh.vertices, mesh.indices, {}, active.method);
-    });
+    return enqueue(bytes, Ticket{std::move(source), method, {}},
+                   [](Ticket const& active) { return build_ray_blas(active.source, active.method); });
 }
 
 std::shared_ptr<RayBuildQueue::AtlasTicket> RayBuildQueue::submit_atlas(RayAtlasInput input) {
     std::size_t bytes = 0;
     for (auto const& mesh : input.meshes) {
-        bytes += mesh->nodes().size_bytes() + mesh->triangles().size_bytes();
+        // Budget expanded staging even though the retained BLAS is indexed.
+        bytes += mesh->nodes().size_bytes() + mesh->triangle_count() * sizeof(RayGeometryTriangle);
     }
     return enqueue(bytes, AtlasTicket{std::move(input), {}}, [](AtlasTicket const& active) { return active.input.pack(); });
 }

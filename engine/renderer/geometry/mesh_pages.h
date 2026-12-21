@@ -12,6 +12,7 @@
 namespace tajs::renderer {
 struct MeshLodSelection;
 struct PendingMeshPage;
+struct MeshPageCook;
 class RenderResources;
 struct RenderMesh;
 
@@ -144,21 +145,21 @@ public:
     void retire_unused(RenderResources& resources);
 
 private:
-    struct Cook;
-    std::vector<std::weak_ptr<Cook>> batch_;
-    bool                             retry_queue_ = false;
+    std::vector<std::weak_ptr<MeshPageCook>> batch_;
+    bool                                     retry_queue_ = false;
     struct Entry {
         // Staging is per group. Retain the immutable packed byte cost
         // separately so an insufficient budget does not repeatedly cook it.
         MeshPageSet              staged_partial;
         std::vector<std::size_t> partial_cost;
         bool mixed(std::size_t i) const { return !staged_partial.empty() && staged_partial[i] != nullptr; }
-        std::shared_ptr<Cook>                    cook;
-        std::shared_ptr<assets::MeshAsset const> original;
-        assets::MeshPageHierarchy                hierarchy;
-        bool                                     gpu_geometry = false;
-        float                                    projection_scale = 0;
-        float                                    published_scale = 0;
+        std::shared_ptr<MeshPageCook>                    cook;
+        std::shared_ptr<MeshPageDirectory>               directory;
+        std::shared_ptr<assets::MeshAsset const>         original;
+        std::shared_ptr<assets::MeshPageHierarchy const> hierarchy;
+        bool                                             gpu_geometry = false;
+        float                                            projection_scale = 0;
+        float                                            published_scale = 0;
         struct Demand {
             double window = 0;
             double current = 0;
@@ -178,7 +179,7 @@ private:
         std::shared_ptr<MeshPageSet const>           published;
     };
     void publish(Entry& entry, RenderResources& resources, bool clusters, MeshLodSelection& result, std::size_t& alive, std::size_t& growth,
-                 std::vector<PendingMeshPage>& uploads, bool yield_detail);
+                 std::size_t& feedback_remaining, std::vector<PendingMeshPage>& uploads, bool yield_detail);
     std::unordered_map<assets::MeshAsset const*, Entry> entries_;
     // Recent immutable GPU hierarchy cuts only. Never retain a device resource
     // or a source mesh through this cache. Most recently used first.

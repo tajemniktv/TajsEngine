@@ -52,14 +52,12 @@ auto build_mesh(assets::MeshAsset const& mesh) { return build_ray_blas(mesh.vert
 GpuBvhResult build(graphics::Device& device, GpuBvhBuilder const& builder, PackedRayGeometry const& atlas, bool split,
                    ID3D12Resource* previous = nullptr, RayPartitions const* partitions = nullptr) {
     std::vector<std::byte> positions;
-    if (split) {
-        for (auto const& triangle : atlas.triangles()) {
-            auto const bytes = std::as_bytes(std::span(&triangle, 1U)).first(ray_vertex_stride);
-            positions.insert(positions.end(), bytes.begin(), bytes.end());
-        }
+    positions.reserve(atlas.triangle_count() * (split ? ray_vertex_stride : sizeof(RayGeometryTriangle)));
+    for (auto const& triangle : atlas.triangles()) {
+        auto const bytes = std::as_bytes(std::span(&triangle, 1U)).first(split ? ray_vertex_stride : sizeof(RayGeometryTriangle));
+        positions.insert(positions.end(), bytes.begin(), bytes.end());
     }
-    graphics::StaticBufferUpload const upload{.bytes = split ? std::span<std::byte const>(positions) : std::as_bytes(atlas.triangles()),
-                                              .final_state = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE};
+    graphics::StaticBufferUpload const upload{.bytes = positions, .final_state = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE};
     auto const                         inputs = graphics::upload_static_buffers(device, std::span(&upload, 1U));
     return builder.build(atlas, *inputs.front().Get(), split, previous, partitions);
 }
@@ -107,7 +105,8 @@ auto trace(graphics::Device& device, PackedRayGeometry const& atlas, GpuBvhResul
         device.native().CreateRootSignature(0U, serialized->GetBufferPointer(), serialized->GetBufferSize(), IID_PPV_ARGS(&root)),
         "Create GPU BVH test root");
     auto const pipeline = test::compute_pipeline(device, *root.Get(), test::shader_assets() / "ValidateGpuBvh.dxil");
-    auto const triangles = device.upload(std::as_bytes(atlas.triangles()));
+    auto const payload = atlas.triangles() | std::ranges::to<std::vector>();
+    auto const triangles = device.upload(std::as_bytes(std::span(payload)));
     auto const input = device.upload(std::as_bytes(queries));
     auto const output =
         graphics::create_buffer(device.native(), queries.size() * sizeof(Hit), D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON,
@@ -591,7 +590,8 @@ TEST(RendererGpuBvhGpu, CompressedLayoutReportsEachBoundMesh) {
 void check_atlas_payload(graphics::Device& device, RenderRayGeometry const& bound) {
     constexpr auto state = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
     auto const     positions = read_buffer<std::byte>(device, *bound.triangles.Get(), state);
-    auto const     triangles = bound.atlas->triangles();
+    auto const     payload = bound.atlas->triangles() | std::ranges::to<std::vector>();
+    auto const     triangles = std::span(payload);
     if (bound.attributes) {
         auto const attributes = read_buffer<std::byte>(device, *bound.attributes.Get(), state);
         ASSERT_EQ(positions.size(), triangles.size() * ray_vertex_stride);
@@ -671,7 +671,8 @@ TEST(RendererGpuBvhGpu, RigidDetailRevisitsReuseAtlas) {
 TEST(RendererGpuBvhGpu, RejectedRayPublicationRestoresQueries) {
     graphics::Device         device(test::validation());
     RenderResources          resources(device);
-    graphics::DescriptorHeap descriptors(device.native(), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, frame_layout::split_attributes_srv + 1U);
+    graphics::DescriptorHeap descriptors(device.native(), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
+                                         frame_layout::indexed_ray_geometry_srv + 1U);
     RayScene                 rays(resources, descriptors, test::shader_assets());
     auto const               mesh = build_mesh(*make_mesh(4U));
     auto const               placement = [&](std::uint64_t key, float x) {
@@ -855,7 +856,7 @@ TEST(RendererGpuBvhGpu, AnimatedAtlasSlotRefits) {
                 ASSERT_TRUE(blas);
                 EXPECT_EQ(blas->refit_count(), slot == 1 ? step + 1U : 1U);
                 source = std::move(pose);
-                changed_bytes += blas->triangles().size_bytes();
+                changed_bytes += blas->triangle_count() * sizeof(RayGeometryTriangle);
                 if (current.buffers->compressed)
                     for (auto range : current.buffers->compressed->partitions->intervals(slot))
                         jobs += range.end - range.first;

@@ -1315,10 +1315,14 @@ attribute seams and reuses original vertices. The display-pixel estimate
 accounts for placement, projection and depth variation. It is an error
 metric, not a guaranteed distance bound. Coarsening uses hysteresis.
 Whole-mesh selection retains full detail at near-plane crossings.
-Conventional whole-mesh LOD shares the selected mesh across rasterization,
-shadows and software rays. TajsGeometry can retain separate source rows
-for offscreen consumers. A scene with no eligible static detail and no
-pending page cooks reuses its mesh selection across camera poses. Terrain
+TajsGeometry resolves every view through [GeometryDemand](../engine/renderer/geometry/geometry_demand.h).
+The ordinary default is exact indexed geometry. A single unchanged source is
+implicit, avoiding a per-placement choice table. CPU whole-mesh and fixed-page
+comparisons, indexed clusters and the virtualized provider obey the same
+reader rules. Camera simplification preserves a separate exact source for
+active shadow and ray readers. A level-zero cluster reorder with complete
+face correspondence can serve all three readers in one row. A scene with
+no eligible static detail and no pending page cooks reuses its mesh selection across camera poses. Terrain
 selection and GPU visibility still evaluate the current view.
 
 Every selected section retains its evaluated surface key (entity, foliage
@@ -1427,8 +1431,13 @@ triangle without exact correspondence has the value `~0U`. A background
 hit has entity zero. The same face mapping serves shadow segment queries.
 
 **TajsGeometry GPU detail** is an opt-in indexed visibility-buffer path.
-It requires paging, cluster and frustum culling and a compatible raster view.
-[GeometryDemand](../engine/renderer/geometry/geometry_demand.h) translates
+The project option enables clustered paging and uses the selected error
+and page budget. It requires frustum culling and a compatible raster view.
+An incompatible GPU request clears the camera simplification and paging
+limits, so a CPU comparison cannot start as a side effect. No workload
+selects GPU detail automatically. Capture reports record the provider and
+reader requests under `geometry_demand`. Check actual routed sections,
+feedback, page coverage and wins separately. The authority translates
 the planner's active readers into a camera request with a projected error
 target and separate exact source requests for mapped shadows and rays.
 The device policies are MeshPages, Shadows and RayTracing respectively.
@@ -1444,14 +1453,19 @@ row with independent membership. Only camera rows enter camera selection.
 The fixed readers need neither a page table nor a hierarchy traversal.
 A camera-only alternative carries no BLAS or emissive sampling weight.
 Terrain supplies its own projected cut and the full-resolution chunk for
-fixed readers. The separate CPU LOD experiments still use a shared cut.
+fixed readers. Only explicit same-cut tests set `match_camera_geometry`
+to let all readers exercise the same camera approximation. Path Reference
+always requests the evaluated source.
 
 A capture batch reserves rays across its requested outputs and
 selects map inputs per output. A change to active map demand invalidates
 camera selection reuse even when the authored shadow method is unchanged.
 After the final source reader leaves, camera pages may remain resident.
 The renderer retires dropped source buffers behind submitted commands.
-Ray acceleration storage has its own cache lifetime.
+When the last ray reader leaves a view, publish an empty ray scene and
+retire the view's exclusive atlas and instance tree. A later reader can
+reuse mesh streams or a compatible atlas still held by another view.
+Restoring a released instance tree requires a build.
 One-to-one camera page replacements and threshold edits preserve live ray
 placements and emitter slots when the source stays pinned. Changes to row
 count or consumer roles require a new publication.
@@ -1520,7 +1534,7 @@ The view owns a small stream table and fence-versioned raw descriptors.
 Meshes in one pool share descriptors. Replacing a physical binding or
 introducing a new receiver invalidates the table. Ordered layers use their
 own vertex streams except where raster path transport includes them in
-primary visibility. Small static sets prefer a packed atlas and switch
+primary visibility. Small static sets without shared ray readers prefer a packed atlas and switch
 to resident streams if local growth is denied. Descriptor-limited views
 still need the atlas. If the required representation exceeds the 32-bit
 address range or available local memory, the planner reports
@@ -1533,6 +1547,11 @@ broadcasts that record. The visibility atlas stores it after the vertex
 prefixes and decodes it using the stream stride. Original vertex indices,
 triangle order and previous positions are preserved. Deformation and
 nonuniform attributes retain the complete vertex records.
+
+Views sharing RenderResources can join the same pending GPU page cook
+and reuse its immutable partitioned hierarchy. The directory holds weak
+references. Each view retains its own demand and cut. Cold preparation
+still partitions the complete source.
 
 The CPU admits complete subtrees with pinned roots.
 Outside the dense instance path, paged views keep sources below 1,024
@@ -1549,11 +1568,13 @@ that can disappear even when geometric distance to the reduced surface is
 small. The pixel target estimates geometry error and does not bound radiance.
 The derived-data cache keys grouping and simplification by vertex attributes,
 triangle order, layout and builder version. Source vertices and asset names
-remain owned by the current asset. Interactive page hierarchies cook on the background queue. Selection
-polls batches of up to 32 sources and 32 MiB of input per viewport.
-A larger source runs alone. The viewport draws original meshes until a
-batch completes. Removing a source drops its ticket. Workers never publish
-GPU resources. Captures cook synchronously for deterministic output.
+remain owned by the current asset. Interactive page hierarchies cook on the
+background queue. Views sharing render resources reuse the immutable hierarchy
+and can join its outstanding cook. Each viewport polls batches of up to 32
+sources and queues up to 32 MiB of new input per batch. A larger source runs
+alone. The viewport draws original meshes until a batch completes. Removing
+a source drops that reader's ticket. Workers never publish GPU resources.
+Captures prepare any missing hierarchies synchronously for deterministic output.
 Dense repeated-instance views prepare unique cuts and coverage indices
 during initial publication. Deferring these cuts until the first draw
 would rebuild the entire placement table a second time.
@@ -1581,10 +1602,13 @@ for the next cut. A frustum candidate can still be occluded.
 
 Each viewport keeps at most one outstanding request copy for the current
 selection. Each workgroup reduces the projected errors of all placements
-of one source page to a single maximum. The readback uses one 16-byte record
-per distinct page. Up to 65,535 placement rows can be published, bounding
-both the input and the dispatch. The dense instance path has its own
-crossover. A source exceeding the remaining row budget keeps its exact
+of one source page to a single maximum. The request input stores only bounds
+per placement, with page identity, error and residency shared across its
+placements. The GPU output and readback each use one 16-byte record per
+distinct page. The input, output and readback share a 5 MiB payload limit
+with at most 65,536 distinct groups.
+The dispatch can span two dimensions. The dense instance path has its own
+crossover. A source exceeding the remaining byte budget keeps its exact
 representation. Other published sources still contribute GPU requests.
 
 The recording retains its own table and buffers. Cancellation, failed
@@ -1613,7 +1637,7 @@ the winning rows to establish what actually drew.
 The CPU predicts initial demand and handles discontinuities, unavailable
 feedback and sources without a published page table. Shadow maps and ray
 queries can retain exact source rows independently of camera requests.
-When all complete subtrees fit the detail budget, row limit, rounded backing
+When all complete subtrees fit the detail budget, feedback limit, rounded backing
 limit and device admission, the renderer can retain the complete forest.
 Small meshes stay exact in that case. Camera translation and rotation then
 change GPU selection without CPU republication. A change to the lens,
@@ -1713,7 +1737,7 @@ level. A close approach can reveal the chosen approximation. Terrain and
 animated geometry retain their own update rules. Path Reference ignores
 the setting and uses the original source.
 
-Interactive unpaged ray views select static mesh levels using distance to
+In same-cut comparisons, interactive unpaged ray views select levels using distance to
 the world bounds and the projection's diagonal field of view. This covers
 any rotation at the current eye position plus the translation allowance.
 Offscreen placements stay available for secondary rays. Distance changes
@@ -1873,6 +1897,31 @@ interactive accumulation.
 
 ### Software ray geometry
 
+A CPU BLAS retains an immutable indexed source and leaf-to-face order.
+The CPU atlas indexes those BLAS ranges. CPU traversal fetches the three
+corners on demand. Upload preparation can still allocate temporary packed
+records. Capture reports separate leaf order, atlas directory and accepted
+upload scratch from GPU payload and heap backing.
+
+For an eligible rigid primary atlas, rasterization, mapped shadows and
+software rays read the same indexed draw streams. Each BLAS contributes a
+28-byte header and one 32-bit face index per triangle. An additional eight
+bytes per vertex preserve the expanded layout's packed normal and tangent.
+The ray descriptor range is separate from the visibility table. GPU node
+builds reserve temporary position storage at 48 bytes per triangle. A
+compatible patch stages only changed position ranges and copies predecessor
+nodes before updating affected slots. The indexed table is still repacked
+and uploaded in full. CPU builds need only the table and nodes on the device.
+Old streams, descriptors and acceleration remain protected through their
+final submissions.
+
+Sharing requires compatible resident vertex and index streams across the
+atlas and enough descriptor and address space. Absent draw streams, mixed
+animated inputs, explicit split layouts and the expanded comparison can
+require expanded storage. A separate deformation atlas can coexist with
+an indexed primary atlas. Sharing geometry does not eliminate acceleration
+nodes, page payloads, material data or shadow targets.
+
 The ray cache indexes rigid geometry by immutable source and builder
 using weak references. A compatible atlas can keep previously used
 detail up to half the active triangle bytes, capped at 16 MiB and
@@ -1940,7 +1989,7 @@ identity and closest-hit ties remain independent of visit order. Capture
 reports identify the actual layout and build path of each bound mesh,
 including binary fallbacks.
 
-Binary Morton, partitioned binary and Compressed8 builds can replace multiple compatible
+For expanded atlases, binary Morton, partitioned binary and Compressed8 builds can replace multiple compatible
 slots when the existing leaf ranges, internal links and partition encoding
 remain valid. Morton updates reserve unchanged mesh intervals at every merge
 level and compact only the dispatched jobs. Switching builders invalidates
@@ -1954,7 +2003,8 @@ payload is capped at half the atlas for rigid edits. Compatible pose updates
 may exceed this limit when at least one mesh stays unchanged. CPU query arrays still need
 a new generation. Growth, changed membership or incompatible topology
 can require a full pack. A retained subset reports its unused bytes.
-Page-backed ray publications require exactly the selected mesh set.
+Page-backed ray publications can reuse a compatible rigid superset within
+the spare capacity limits. Only selected placements enter traversal.
 
 Background builds are opt-in. Shared background tasks build
 immutable rigid meshes and pack static atlases. Their shared queue admits

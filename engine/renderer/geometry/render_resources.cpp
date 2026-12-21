@@ -8,8 +8,12 @@
 #include "engine/graphics/memory/static_upload.h"
 #include "engine/platform/hdr_image.h"
 #include "engine/renderer/emitters/environment_filter.h"
+#include "engine/renderer/frame/frame_layout.h"
 #include "engine/renderer/materials/environment_ggx.h"
+#include "engine/renderer/materials/material_textures.h"
 #include "engine/renderer/transport/gpu_bvh.h"
+#include "engine/renderer/transport/packed_normal.h"
+#include "engine/renderer/transport/packed_tangent.h"
 #include "engine/renderer/transport/ray_acceleration.h"
 #include "engine/renderer/transport/ray_layout.h"
 #include "engine/renderer/visibility/visibility_geometry.h"
@@ -22,6 +26,101 @@
 #include <utility>
 
 namespace tajs::renderer {
+namespace {
+using IndexedRayHeader = std::array<std::uint32_t, IndexedRayStreams::words_per_header>;
+
+constexpr std::size_t indexed_ray_shading_words = 2U;
+
+std::size_t indexed_ray_words(RayBlas const& mesh) {
+    return mesh.triangle_count() + IndexedRayHeader{}.size() + mesh.source().vertices.size() * indexed_ray_shading_words;
+}
+
+std::optional<IndexedRayHeader> indexed_ray_header(RenderMesh const& mesh) {
+    if (!mesh.vertices || !mesh.indices || mesh.source->deformation_active || mesh.base_vertex < 0 ||
+        mesh.index_view.Format != DXGI_FORMAT_R32_UINT)
+        return {};
+    auto const stride = mesh.vertex_view.StrideInBytes;
+    if (stride != sizeof(assets::MeshVertex) && stride != vertex_prefix)
+        return {};
+    auto const vertex = mesh.vertex_view.BufferLocation - mesh.vertices->GetGPUVirtualAddress() + std::uint64_t(mesh.base_vertex) * stride;
+    auto const index =
+        mesh.index_view.BufferLocation - mesh.indices->GetGPUVirtualAddress() + std::uint64_t(mesh.first_index) * sizeof(unsigned);
+    auto const tail = vertex + mesh.source->vertices.size() * stride;
+    auto const vertex_end = tail + (stride == vertex_prefix ? vertex_tail : 0U);
+    auto const index_end = index + mesh.source->indices.size() * sizeof(unsigned);
+    auto const vertex_width = mesh.vertices->GetDesc().Width;
+    auto const index_width = mesh.indices->GetDesc().Width;
+    if (vertex_width > UINT32_MAX || index_width > UINT32_MAX || vertex_end > vertex_width || index_end > index_width)
+        return {};
+    return IndexedRayHeader{0U, 0U, static_cast<unsigned>(vertex), static_cast<unsigned>(index), stride, static_cast<unsigned>(tail), 0U};
+}
+
+std::vector<std::uint32_t> indexed_ray_data(PackedRayGeometry const& atlas, IndexedRayStreams& indexed) {
+    using namespace frame_layout;
+    auto const                                    base = material_texture_srv + MaterialTextures::slot_count + geometry_descriptor_count;
+    std::unordered_map<ID3D12Resource*, unsigned> descriptors;
+    for (unsigned slot = 0; slot < indexed.resources.size(); ++slot)
+        descriptors.emplace(indexed.resources[slot].Get(), base + slot);
+    std::vector<std::uint32_t> data;
+    indexed.first_header = static_cast<unsigned>(atlas.triangle_count() * sizeof(std::uint32_t));
+    std::size_t total_words = 0;
+    for (auto const& blas : atlas.meshes())
+        total_words += indexed_ray_words(*blas);
+    data.reserve(total_words);
+    for (auto const& blas : atlas.meshes()) {
+        auto const order = blas->source_triangles();
+        data.insert(data.end(), order.begin(), order.end());
+    }
+    auto header_offset = data.size();
+    data.resize(header_offset + atlas.meshes().size() * IndexedRayHeader{}.size());
+    for (auto const& blas : atlas.meshes()) {
+        auto const& mesh = *indexed.meshes.at(&blas->source());
+        auto        header = *indexed_ray_header(mesh);
+        header[0] = descriptors.at(mesh.vertices.Get());
+        header[1] = descriptors.at(mesh.indices.Get());
+        header[6] = static_cast<unsigned>(data.size() * sizeof(std::uint32_t));
+        std::ranges::copy(header, data.data() + header_offset);
+        header_offset += header.size();
+        // Encode once on the CPU so both ray layouts choose the same
+        // quantizer bins even at boundaries between two representable codes.
+        for (auto const& vertex : mesh.source->vertices) {
+            data.push_back(pack_ray_normal(vertex.normal));
+            data.push_back(pack_ray_tangent(vertex.tangent));
+        }
+    }
+    return data;
+}
+
+Microsoft::WRL::ComPtr<ID3D12Resource> stage_ray_position_ranges(graphics::Device& device, PackedRayGeometry const& atlas,
+                                                                 std::span<unsigned const> slots, std::span<std::byte const> bytes) {
+    auto       scratch = graphics::create_buffer(device.native(), atlas.triangle_count() * ray_vertex_stride, D3D12_HEAP_TYPE_DEFAULT,
+                                                 D3D12_RESOURCE_STATE_COMMON, L"Transient indexed ray build positions",
+                                                 graphics::MemorySubsystem::RayTracing);
+    auto const staging = device.stage_upload(bytes.size());
+    constexpr D3D12_RANGE no_read{};
+    void*                 mapped = nullptr;
+    graphics::check(staging->Map(0U, &no_read, &mapped), "Map indexed ray position ranges");
+    std::memcpy(mapped, bytes.data(), bytes.size());
+    D3D12_RANGE const written{0U, bytes.size()};
+    staging->Unmap(0U, &written);
+    ID3D12Resource* const retained[]{scratch.Get(), staging.Get()};
+    device.retain_upload_targets(retained);
+
+    // Patched build jobs read only their own absolute triangle intervals.
+    // There is no predecessor position buffer to retain or copy.
+    auto&       list = device.begin();
+    std::size_t offset = 0;
+    for (auto slot : slots) {
+        auto const size = atlas.meshes()[slot]->triangle_count() * ray_vertex_stride;
+        list.CopyBufferRegion(scratch.Get(), atlas.first_triangle(slot) * ray_vertex_stride, staging.Get(), offset, size);
+        offset += size;
+    }
+    graphics::Device::transition(list, *scratch.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    device.submit(false);
+    return scratch;
+}
+} // namespace
+
 graphics::SampledTexture const& RenderResources::environment_ggx() {
     if (!environment_ggx_.resource) {
         static const auto table = integrate_environment_ggx();
@@ -148,7 +247,7 @@ void RenderResources::retain_rigid_detail(RayAtlasInput& input, PackedRayGeometr
         return;
     size_t active = 0, shared = 0;
     for (auto const& mesh : input.meshes) {
-        active += mesh->triangles().size_bytes();
+        active += mesh->triangle_count() * sizeof(RayGeometryTriangle);
         if (prior.contains(*mesh))
             ++shared;
     }
@@ -158,7 +257,7 @@ void RenderResources::retain_rigid_detail(RayAtlasInput& input, PackedRayGeometr
     if (prior.meshes().size() == input.meshes.size() && shared + 1 == input.meshes.size()) {
         auto const& old = *std::ranges::find_if(prior.meshes(), [&](auto const& m) { return !input.included.contains(m.get()); });
         auto const& incoming = *std::ranges::find_if(input.meshes, [&](auto const& m) { return !prior.contains(*m); });
-        if (old->triangles().size() == incoming->triangles().size())
+        if (old->triangle_count() == incoming->triangle_count())
             return;
     }
     // Budget the incoming payload plus node and transient build headroom.
@@ -191,7 +290,7 @@ void RenderResources::retain_rigid_detail(RayAtlasInput& input, PackedRayGeometr
     for (auto const& mesh : prior.meshes()) {
         if (!live.contains(mesh.get()) || input.included.contains(mesh.get()))
             continue;
-        auto const bytes = mesh->triangles().size_bytes();
+        auto const bytes = mesh->triangle_count() * sizeof(RayGeometryTriangle);
         if (bytes > spare)
             continue;
         input.include(mesh);
@@ -201,7 +300,7 @@ void RenderResources::retain_rigid_detail(RayAtlasInput& input, PackedRayGeometr
 
 RayGeometryBinding RenderResources::ray_geometry(std::span<RayInstanceInput const> const      placements,
                                                  std::shared_ptr<RayBuildQueue::AtlasTicket>& ticket, RayAtlasRequest const& request) {
-    auto const& [kind, settings, shaders, previous, defer, range_updates] = request;
+    auto const& [kind, settings, shaders, previous, defer, range_updates, allow_indexed] = request;
     auto const gpu_requested = settings.gpu_binary && scene::supports_gpu_build(settings.traversal);
     auto const compressed = settings.traversal == scene::RayTraversalMethod::Compressed8;
     auto const partitioned = gpu_requested && (compressed || settings.build != scene::RayBuildMethod::Morton);
@@ -215,43 +314,86 @@ RayGeometryBinding RenderResources::ray_geometry(std::span<RayInstanceInput cons
     }
     bool const paged = std::ranges::any_of(placements, [&](auto const& row) { return needed(row) && row.detail_page; });
     bool const rigid = !deformed && std::ranges::none_of(placements, [&](auto const& input) { return needed(input) && input.animated; });
-    bool const compatible = previous && previous->kind == kind && previous->gpu_built && previous->traversal == settings.traversal &&
+    std::optional<IndexedRayStreams> indexed;
+    if (allow_indexed && settings.share_indexed_triangles && rigid && !separate) {
+        indexed.emplace();
+        std::unordered_set<ID3D12Resource*> resources;
+        std::unordered_set<RayBlas const*>  blases;
+        std::size_t                         words = 0;
+        for (auto const& row : placements) {
+            if (!needed(row) || !blases.insert(row.blas.get()).second)
+                continue;
+            auto mesh = find_mesh(row.blas->source());
+            if (!mesh || !indexed_ray_header(*mesh)) {
+                indexed.reset();
+                break;
+            }
+            for (auto const& resource : {mesh->vertices, mesh->indices}) {
+                if (resources.insert(resource.Get()).second)
+                    indexed->resources.push_back(resource);
+            }
+            words += indexed_ray_words(*row.blas);
+            indexed->meshes.emplace(&row.blas->source(), std::move(mesh));
+        }
+        if (indexed &&
+            (indexed->resources.size() > frame_layout::ray_geometry_descriptor_count || words > UINT32_MAX / sizeof(std::uint32_t)))
+            indexed.reset();
+    }
+    bool const compatible = previous && indexed.has_value() == previous->indexed.has_value() && previous->kind == kind &&
+                            previous->gpu_built && previous->traversal == settings.traversal &&
                             (previous->attributes != nullptr) == separate && gpu_requested && previous->morton == morton;
     auto       reason = !previous                                     ? RayAtlasReason::Initial
                         : !range_updates                              ? RayAtlasReason::Forced
                         : (!rigid || !previous->rigid) && !compatible ? RayAtlasReason::Animated
                         : !compatible                                 ? RayAtlasReason::Builder
                                                                       : RayAtlasReason::None;
-    auto       capacity = [](RenderRayGeometry const& bound) {
-        return bound.atlas->triangles().size_bytes() + bound.node_count * sizeof(RayBvhNode);
+    auto const triangle_payload = [](RenderRayGeometry const& bound) -> std::size_t {
+        return bound.indexed ? bound.triangles->GetDesc().Width : bound.atlas->triangle_bytes();
     };
+    auto const capacity = [&](RenderRayGeometry const& bound) { return triangle_payload(bound) + bound.node_count * sizeof(RayBvhNode); };
     constexpr size_t spare_limit = 16U * 1024U * 1024U;
-    auto             slack = [&](PackedRayGeometry const& atlas) {
-        if (atlas.meshes().size() == 1U)
+    auto             slack = [&](RenderRayGeometry const& bound) {
+        if (bound.atlas->meshes().size() == 1U)
             return std::size_t{};
         std::unordered_set<RayBlas const*> used;
-        std::size_t                        remaining = atlas.triangles().size_bytes();
+        auto                               remaining = triangle_payload(bound);
         for (auto const& row : placements)
             if (needed(row) && used.insert(row.blas.get()).second)
-                remaining -= row.blas->triangles().size_bytes();
+                remaining -= bound.indexed ? indexed_ray_words(*row.blas) * sizeof(std::uint32_t)
+                                           : row.blas->triangle_count() * sizeof(RayGeometryTriangle);
         return remaining;
+    };
+    // An unchanged subset can reuse the atlas, including its descriptor order.
+    // The same source with a replacement draw allocation needs fresh bindings.
+    auto const contains_streams = [&](RenderRayGeometry const& resident) {
+        if (resident.indexed.has_value() != indexed.has_value())
+            return false;
+        return !indexed || std::ranges::all_of(indexed->meshes, [&](auto const& entry) {
+            auto const found = resident.indexed->meshes.find(entry.first);
+            return found != resident.indexed->meshes.end() && found->second == entry.second;
+        });
     };
     for (auto candidate = ray_geometry_.rbegin(); range_updates && candidate != ray_geometry_.rend(); ++candidate) {
         if (auto resident = candidate->lock();
             resident && resident->morton == morton && resident->kind == kind && resident->traversal == settings.traversal &&
-            (resident->attributes != nullptr) == separate &&
+            contains_streams(*resident) && (resident->attributes != nullptr) == separate &&
             (resident->gpu_built || resident->compressed) == (gpu_requested && gpu_bvh_supported(*resident->atlas)) &&
             std::ranges::all_of(placements, [&](auto const& input) { return !needed(input) || resident->atlas->contains(*input.blas); })) {
-            auto const unused = slack(*resident->atlas);
-            if ((paged && unused && (!rigid || unused > spare_limit || unused > resident->atlas->triangles().size_bytes() / 3U)) ||
-                (partitioned && rigid && resident->rigid && unused > resident->atlas->triangles().size_bytes() / 2U)) {
+            auto const unused = slack(*resident);
+            if ((paged && unused && (!rigid || unused > spare_limit || unused > triangle_payload(*resident) / 3U)) ||
+                (partitioned && rigid && resident->rigid && unused > triangle_payload(*resident) / 2U)) {
                 reason = RayAtlasReason::Fragmentation;
                 continue;
             }
             auto const bytes = capacity(*resident);
+            auto const indexed_triangles = indexed ? resident->atlas->triangle_count() : 0U;
             ticket.reset();
             return {.buffers = std::move(resident),
-                    .update = {.action = RayAtlasAction::Reuse, .capacity_bytes = bytes, .overlap_bytes = bytes, .retained_bytes = unused}};
+                    .update = {.action = RayAtlasAction::Reuse,
+                               .capacity_bytes = bytes,
+                               .overlap_bytes = bytes,
+                               .retained_bytes = unused,
+                               .indexed_triangles = indexed_triangles}};
         }
     }
 
@@ -266,7 +408,7 @@ RayGeometryBinding RenderResources::ray_geometry(std::span<RayInstanceInput cons
         if (input.repack == RayAtlasReason::None && (reason != RayAtlasReason::None || input.previous != previous->atlas)) {
             return false;
         }
-        if (input.repack == RayAtlasReason::None || paged) {
+        if (input.repack == RayAtlasReason::None || paged || indexed) {
             std::unordered_set<RayBlas const*> requested;
             for (auto const& row : placements) {
                 if (needed(row)) {
@@ -277,8 +419,8 @@ RayGeometryBinding RenderResources::ray_geometry(std::span<RayInstanceInput cons
                 return false;
             }
         }
-        return candidate.result.valid() && input.traversal == settings.traversal && input.separate == separate &&
-               input.partitioned == partitioned && input.morton == morton &&
+        return candidate.result.valid() && input.traversal == settings.traversal && input.separate == (separate || indexed.has_value()) &&
+               input.positions_only == indexed.has_value() && input.partitioned == partitioned && input.morton == morton &&
                std::ranges::all_of(placements, [&](auto const& row) { return !needed(row) || input.included.contains(row.blas.get()); });
     };
     if (ticket && !matches(*ticket)) {
@@ -302,7 +444,11 @@ RayGeometryBinding RenderResources::ray_geometry(std::span<RayInstanceInput cons
         auto completed = std::move(ticket);
         packed = completed->result.get();
     } else {
-        RayAtlasInput input{.traversal = settings.traversal, .separate = separate, .partitioned = partitioned, .morton = morton};
+        RayAtlasInput input{.traversal = settings.traversal,
+                            .separate = separate || indexed.has_value(),
+                            .partitioned = partitioned,
+                            .morton = morton,
+                            .positions_only = indexed.has_value()};
         input.repack = reason;
         if (reason == RayAtlasReason::None)
             input.previous = previous->atlas;
@@ -316,11 +462,11 @@ RayGeometryBinding RenderResources::ray_geometry(std::span<RayInstanceInput cons
                 input.include(row.blas);
             }
         }
-        if (!defer && reason == RayAtlasReason::None && compatible && rigid)
+        if (!indexed && !defer && reason == RayAtlasReason::None && compatible && rigid)
             retain_rigid_detail(input, *previous->atlas, settings.build, paged);
         // Unpaged CPU atlases can serve overlapping views. A page cache
         // pins coarse meshes independently of the current ray representation.
-        if (!deformed && !gpu_requested && !paged) {
+        if (!indexed && !deformed && !gpu_requested && !paged) {
             for (auto const& entry : meshes_) {
                 if (auto const mesh = entry.second.lock();
                     mesh && !mesh->detail_page && (kind == RayAtlasKind::Unified || !mesh->source->deformation_active)) {
@@ -339,39 +485,62 @@ RayGeometryBinding RenderResources::ray_geometry(std::span<RayInstanceInput cons
         packed = input.pack();
     }
 
-    auto&                        atlas = packed.atlas;
-    auto&                        alternate = packed.alternate;
-    auto const                   nodes = packed.nodes();
-    auto const                   triangles = packed.triangle_bytes();
-    auto const&                  attributes = packed.attributes;
-    constexpr auto               sampled = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
-    graphics::StaticBufferUpload uploads[] = {{.bytes = triangles,
-                                               .final_state = sampled,
-                                               .name = deformed ? L"Ray pose vertices" : L"Shared ray geometry",
-                                               .subsystem = graphics::MemorySubsystem::RayTracing},
-                                              {.bytes = std::as_bytes(nodes),
-                                               .final_state = sampled,
-                                               .name = deformed ? L"Ray pose BLAS nodes" : L"Shared ray mesh BLAS nodes",
-                                               .subsystem = graphics::MemorySubsystem::RayTracing},
-                                              {.bytes = attributes,
-                                               .final_state = sampled,
-                                               .name = deformed ? L"Ray pose attributes" : L"Shared ray attributes",
-                                               .subsystem = graphics::MemorySubsystem::RayTracing}};
+    auto&                              atlas = packed.atlas;
+    auto&                              alternate = packed.alternate;
+    auto const                         nodes = packed.nodes();
+    auto const                         triangles = packed.triangle_bytes();
+    auto const&                        attributes = packed.attributes;
+    bool const                         gpu = gpu_requested && gpu_bvh_supported(*atlas);
+    auto const                         index_data = indexed ? indexed_ray_data(*atlas, *indexed) : std::vector<std::uint32_t>{};
+    auto const                         index_bytes = std::as_bytes(std::span(index_data));
+    constexpr auto                     sampled = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+    graphics::StaticBufferUpload const index_upload{.bytes = index_bytes,
+                                                    .final_state = sampled,
+                                                    .name = L"Indexed ray primitive remap and stream table",
+                                                    .subsystem = graphics::MemorySubsystem::RayTracing};
+    graphics::StaticBufferUpload       uploads[] = {{.bytes = triangles,
+                                                     .final_state = sampled,
+                                                     .name = deformed ? L"Ray pose vertices" : L"Shared ray geometry",
+                                                     .subsystem = graphics::MemorySubsystem::RayTracing},
+                                                    {.bytes = std::as_bytes(nodes),
+                                                     .final_state = sampled,
+                                                     .name = deformed ? L"Ray pose BLAS nodes" : L"Shared ray mesh BLAS nodes",
+                                                     .subsystem = graphics::MemorySubsystem::RayTracing},
+                                                    {.bytes = attributes,
+                                                     .final_state = sampled,
+                                                     .name = deformed ? L"Ray pose attributes" : L"Shared ray attributes",
+                                                     .subsystem = graphics::MemorySubsystem::RayTracing}};
     // GPU builds use the packed triangle order for stable primitive identities.
     // Upload only the triangle payload in this case, retaining the CPU tree for queries.
-    bool const gpu = gpu_requested && gpu_bvh_supported(*atlas);
+    bool const indexed_patch = indexed && !packed.changed.empty();
+    if (indexed && (!gpu || indexed_patch))
+        uploads[0] = index_upload;
+    else if (indexed)
+        uploads[0].name = L"Transient indexed ray build positions";
     bool const refit = range_updates && packed.changed.empty() && gpu && previous && previous->morton == morton && previous->gpu_built &&
                        previous->kind == kind && previous->traversal == settings.traversal &&
                        (compressed ? previous->compressed && previous->compressed->partitions == packed.compressed
                                    : gpu_bvh_can_refit(*previous->atlas, *atlas));
+    // A payload layout change can require a full triangle upload while
+    // retaining the same node topology. Only refit the BLASes that moved.
+    auto node_slots = packed.changed;
+    if (refit && !compatible) {
+        for (unsigned slot = 0; slot < atlas->meshes().size(); ++slot)
+            if (atlas->meshes()[slot] != previous->atlas->meshes()[slot])
+                node_slots.push_back(slot);
+        if (node_slots.size() == atlas->meshes().size())
+            node_slots.clear();
+        if (!node_slots.empty() && partitioned && !compressed)
+            packed.partitions = ray_partitions(*atlas, node_slots);
+    }
     std::vector<graphics::StaticBufferEdit> positions_edits, attributes_edits;
-    if (!packed.changed.empty()) {
-        if (!gpu || !compatible)
-            throw std::logic_error("A ray range update lost its predecessor.");
+    if (!packed.changed.empty() && (!gpu || !compatible))
+        throw std::logic_error("A ray range update lost its predecessor.");
+    if (!packed.changed.empty() && !indexed) {
         auto patch_stream = [&](auto& upload, auto& edits, ID3D12Resource* predecessor, std::size_t stride) {
             for (auto slot : packed.changed) {
                 auto const offset = atlas->first_triangle(slot) * stride;
-                auto const length = atlas->meshes()[slot]->triangles().size() * stride;
+                auto const length = atlas->meshes()[slot]->triangle_count() * stride;
                 if (!edits.empty() && edits.back().offset + edits.back().size == offset)
                     edits.back().size += length;
                 else
@@ -395,21 +564,31 @@ RayGeometryBinding RenderResources::ray_geometry(std::span<RayInstanceInput cons
         buffers.push_back(previous->attributes);
     GpuBvhResult built;
     if (gpu) {
-        auto& builder = gpu_bvh_builders_[shaders];
+        auto const patch_positions = indexed_patch ? stage_ray_position_ranges(device_, *atlas, packed.changed, triangles)
+                                                   : Microsoft::WRL::ComPtr<ID3D12Resource>{};
+        auto&      build_positions = *(indexed_patch ? patch_positions.Get() : buffers[0].Get());
+        auto&      builder = gpu_bvh_builders_[shaders];
         if (!builder) {
             builder = std::make_shared<GpuBvhBuilder>(device_, shaders);
         }
         if (compressed) {
             std::optional<CompressedPatch> patch;
-            if (!packed.changed.empty())
-                patch = CompressedPatch{previous->nodes.Get(), packed.changed};
-            built = builder->build_compressed(*atlas, *buffers.front().Get(), separate, packed.compressed,
+            if (!node_slots.empty())
+                patch = CompressedPatch{previous->nodes.Get(), node_slots};
+            built = builder->build_compressed(*atlas, build_positions, separate || indexed.has_value(), packed.compressed,
                                               refit || patch ? previous->compressed : nullptr, false, patch);
         } else {
-            built =
-                builder->build(*atlas, *buffers.front().Get(), separate, refit || !packed.changed.empty() ? previous->nodes.Get() : nullptr,
-                               partitioned ? &packed.partitions : nullptr,
-                               morton ? std::span<unsigned const>(packed.changed) : std::span<unsigned const>{});
+            built = builder->build(*atlas, build_positions, separate || indexed.has_value(),
+                                   refit || !packed.changed.empty() ? previous->nodes.Get() : nullptr,
+                                   partitioned ? &packed.partitions : nullptr,
+                                   morton ? std::span<unsigned const>(node_slots) : std::span<unsigned const>{});
+        }
+        if (indexed) {
+            // The builder retains its temporary position stream until execution
+            // retires. Traversal keeps only the source primitive remap and raw views.
+            built.work.scratch_bytes += build_positions.GetDesc().Width;
+            if (!indexed_patch)
+                buffers[0] = std::move(graphics::upload_static_buffers(device_, std::span(&index_upload, 1)).front());
         }
     } else {
         built.node_count = static_cast<unsigned>(nodes.size());
@@ -435,7 +614,7 @@ RayGeometryBinding RenderResources::ray_geometry(std::span<RayInstanceInput cons
                           .gpu_built = built.work.dispatches != 0,
                           .morton = morton,
                           .gpu_refitted = refit || (!packed.changed.empty() && atlas->meshes()[packed.changed.front()]->refit_count() != 0),
-                          .updated_slots = packed.changed,
+                          .updated_slots = std::move(node_slots),
                           .gpu_unavailable = gpu_requested && !gpu,
                           .rigid = rigid,
                           .cpu_layouts = std::move(cpu_layouts),
@@ -445,17 +624,25 @@ RayGeometryBinding RenderResources::ray_geometry(std::span<RayInstanceInput cons
                           .atlas = std::move(atlas),
                           .triangles = std::move(buffers[0]),
                           .nodes = std::move(built.nodes),
-                          .attributes = separate ? std::move(buffers.back()) : Microsoft::WRL::ComPtr<ID3D12Resource>{}});
+                          .attributes = separate ? std::move(buffers.back()) : Microsoft::WRL::ComPtr<ID3D12Resource>{},
+                          .indexed = std::move(indexed)});
     ray_geometry_.push_back(resident);
     RayAtlasUpdateStats update;
     update.action = !packed.changed.empty() ? RayAtlasAction::Range : RayAtlasAction::Repack;
     update.reason = packed.reason;
     update.jobs = built.work.jobs;
-    update.upload_bytes = triangles.size_bytes() + attributes.size() + built.work.topology_bytes + built.work.node_upload_bytes;
+    update.upload_bytes =
+        triangles.size_bytes() + attributes.size() + index_bytes.size_bytes() + built.work.topology_bytes + built.work.node_upload_bytes;
+    update.cpu_triangle_upload_bytes =
+        packed.positions.capacity() + packed.attributes.capacity() + index_data.capacity() * sizeof(std::uint32_t);
+    update.indexed_triangles = resident->indexed ? resident->atlas->triangle_count() : 0U;
     update.capacity_bytes = capacity(*resident);
-    update.overlap_bytes = update.capacity_bytes + (previous ? capacity(*previous) : 0U) - shared_bytes;
-    update.retained_bytes = slack(*resident->atlas);
-    if (!packed.changed.empty())
+    update.overlap_bytes = update.capacity_bytes + (previous ? capacity(*previous) : 0U) - shared_bytes +
+                           (resident->indexed && gpu ? resident->atlas->triangle_count() * ray_vertex_stride : 0U);
+    update.retained_bytes = slack(*resident);
+    if (indexed_patch || (packed.changed.empty() && !resident->updated_slots.empty()))
+        update.gpu_copy_bytes = resident->node_count * sizeof(RayBvhNode);
+    else if (!packed.changed.empty())
         update.gpu_copy_bytes = update.capacity_bytes - triangles.size_bytes() - attributes.size() - shared_bytes;
     return {.buffers = std::move(resident), .uploaded = true, .background = background, .update = update};
 }

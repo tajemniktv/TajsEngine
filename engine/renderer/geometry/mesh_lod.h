@@ -11,7 +11,7 @@
 
 namespace tajs::renderer {
 struct MeshLodStatus {
-    // The CPU comparison paths deliberately use a single shared LOD.
+    // Empty only before the first geometry publication.
     std::optional<GeometryDemand> demand;
     bool                          pose_reused = false;
     bool                          resident_instances = false;
@@ -35,9 +35,7 @@ struct MeshReaderRequest {
     graphics::ResidencyPressure pressure{};
     PageFeedback const*         feedback = nullptr;
     std::span<unsigned const>   terrain_levels{};
-    [[nodiscard]] GeometryDemand demand(FrameOptions const& options) const {
-        return geometry_demand(options.static_mesh_lod_error_pixels, shadow_maps, rays);
-    }
+    [[nodiscard]] GeometryDemand demand(FrameOptions const& options) const { return geometry_demand(options, shadow_maps, rays); }
 };
 
 struct MeshChoice {
@@ -110,6 +108,7 @@ struct MeshLodWindow {
     bool                   view_independent = false;
     float                  path_mesh_error_m = 0;
     bool                   recover_mesh_detail = true;
+    bool                   match_camera_geometry = false;
 
     bool covers(scene::Camera const& next, unsigned w, unsigned h, FrameOptions const& options, bool shadow_maps = false) const;
 };

@@ -521,6 +521,15 @@ Pinned-only time sums scene GPU intervals with unmet requests and no
 resident detail. Memory peaks cover the device lifetime including warmup.
 Compare the same Scene revision, build and adapter.
 
+Use the same environment variable and command with these GoogleTest filters
+for separate experiments. Run timings without validation or concurrent GPU work.
+
+| Filter | Workload |
+| --- | --- |
+| `RendererGeometryScaleGpu.DISABLED_LabDetailRoute` | Five alternating pairs of 1,000 queued draws per provider at 1920×1080. Compare exact and pressured camera cuts. Report unmet detail alongside draw and GPU tails. |
+| `RendererGeometryScaleGpu.DISABLED_LabIndexedReplacement` | Compare expanded and indexed ray payloads, check mapped and ray shadow images, then replace a mesh while holding the prior submission. Uses neutral materials and up to 1.5 million unique triangles. Set `$env:TAJS_GEOMETRY_FULL = "1"` in a fresh shell to request all eligible meshes with a device headroom check. |
+| `RendererGeometryHierarchyCpu.DISABLED_LabHierarchy` | Compare candidate cuts with source samples and modeled storage on the CPU. This does not measure GPU traversal cost. |
+
 ### Path scaling
 
 Use `python tools/tajs.py benchmark motion --route cornell --path-sweep 128 --size 160x90 --frames 24 --warmups 6 --instrumentation timing`.

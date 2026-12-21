@@ -234,8 +234,8 @@ bool write_compressed(std::span<RayBvhNode const> binary, std::span<RayBvhNode> 
 bool gpu_bvh_supported(PackedRayGeometry const& atlas) {
     // ByteAddressBuffer offsets are uints. This also keeps every absolute
     // triangle and node index below the high bit used to tag alternate roots.
-    return !atlas.meshes().empty() && atlas.triangles().size_bytes() <= std::numeric_limits<std::uint32_t>::max() &&
-           std::ranges::all_of(atlas.meshes(), [](auto const& mesh) { return !mesh->triangles().empty(); });
+    return !atlas.meshes().empty() && atlas.triangle_bytes() <= std::numeric_limits<std::uint32_t>::max() &&
+           std::ranges::all_of(atlas.meshes(), [](auto const& mesh) { return !mesh->source_triangles().empty(); });
 }
 
 bool gpu_bvh_can_refit(PackedRayGeometry const& previous, PackedRayGeometry const& current) {
@@ -248,8 +248,7 @@ bool gpu_bvh_can_refit(PackedRayGeometry const& previous, PackedRayGeometry cons
                                           [](auto const& a, auto const& b) {
                                               return a.left_or_first == b.left_or_first && a.right_or_count == b.right_or_count;
                                           }) &&
-                       std::ranges::equal(before->triangles(), after->triangles(), {}, &RayGeometryTriangle::source_triangle,
-                                          &RayGeometryTriangle::source_triangle));
+                       std::ranges::equal(before->source_triangles(), after->source_triangles()));
            });
 }
 
@@ -453,7 +452,7 @@ RayPartitions ray_partitions(PackedRayGeometry const& atlas, std::span<unsigned 
         current.push_back({root, root, static_cast<unsigned>(cursors.size())});
         cursors.push_back(root + 1U);
     }
-    if (atlas.triangles().size() > (1U << 26U)) {
+    if (atlas.triangle_count() > (1U << 26U)) {
         throw std::length_error("Binary GPU partitions exceed the triangle address range.");
     }
     result.words.reserve((selected_nodes + current.size()) / 2U);

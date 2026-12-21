@@ -1,4 +1,5 @@
 #include "engine/assets/mesh_detail.h"
+#include "engine/assets/mesh_hierarchy_trial.h"
 #include "engine/assets/mesh_pages.h"
 #include "engine/assets/virtual_geometry_product.h"
 #include <cstring>
@@ -13,6 +14,7 @@
 #include <cmath>
 #include <limits>
 #include <stdexcept>
+#include <tuple>
 #include <unordered_map>
 #include <utility>
 
@@ -113,6 +115,98 @@ std::size_t simplify(MeshAsset const& mesh, std::span<unsigned char const> locks
     return meshopt_simplifyWithAttributes(indices.data(), mesh.indices.data(), mesh.indices.size(), &first.position.x, mesh.vertices.size(),
                                           sizeof(MeshVertex), &first.normal.x, sizeof(MeshVertex), weights.data(), weights.size(),
                                           locks.data(), target, std::numeric_limits<float>::max(), flags, &error);
+}
+
+bool preserves_indexed_boundary(std::span<unsigned const> fine, std::span<unsigned const> coarse) {
+    std::unordered_map<std::uint64_t, std::int64_t> balance;
+    balance.reserve(fine.size());
+    auto add = [&](std::span<unsigned const> indices, int sign) {
+        for (std::size_t i = 0; i < indices.size(); i += 3) {
+            for (unsigned j = 0; j < 3; ++j) {
+                auto const a = indices[i + j], b = indices[i + (j + 1) % 3];
+                if (a == b)
+                    continue;
+                auto const [lo, hi] = std::minmax(a, b);
+                auto const key = std::uint64_t(lo) << 32 | hi;
+                balance[key] += a < b ? sign : -sign;
+            }
+        }
+    };
+    add(fine, 1);
+    add(coarse, -1);
+    return std::ranges::all_of(balance, [](auto const& edge) { return edge.second == 0; });
+}
+
+bool reduce_patch(MeshAsset const& mesh, std::span<unsigned char const> locks, std::vector<unsigned>& coarse, float& error_m) {
+    coarse.resize(mesh.indices.size());
+    float      error = 0;
+    auto const count = simplify(mesh, locks, mesh.indices.size() / 6 * 3, coarse, error);
+    // A positive floor distinguishes exact leaves from zero-cost planar reductions.
+    error_m += std::max(error, std::numeric_limits<float>::epsilon());
+    if (count < 3 || count > mesh.indices.size() * 9 / 10 || !std::isfinite(error_m) || error < 0.F)
+        return false;
+    coarse.resize(count);
+    // The simplifier classifies wedges by position. In a complex split
+    // vertex it can preserve the shape and change the indexed boundary.
+    // Keep the finer cut when the exact boundary connection cannot survive.
+    if (!preserves_indexed_boundary(mesh.indices, coarse))
+        return false;
+    error_m = std::max(error_m, folded_surface_error(mesh));
+    meshopt_optimizeVertexCache(coarse.data(), coarse.data(), count, mesh.vertices.size());
+    return true;
+}
+
+template <class Corners> std::vector<std::vector<unsigned>> adjacency_groups(std::span<unsigned const> level, Corners const& corners) {
+    std::vector<std::tuple<unsigned, unsigned, unsigned>> edges;
+    for (unsigned i = 0; i < level.size(); ++i) {
+        auto const indices = corners(level[i]);
+        for (std::size_t first = 0; first < indices.size(); first += 3) {
+            for (unsigned j = 0; j < 3; ++j) {
+                auto const [a, b] = std::minmax(indices[first + j], indices[first + (j + 1) % 3]);
+                edges.emplace_back(a, b, i);
+            }
+        }
+    }
+    std::ranges::sort(edges);
+    auto const tail = std::ranges::unique(edges);
+    edges.erase(tail.begin(), tail.end());
+    std::vector<std::unordered_map<unsigned, unsigned>> adjacency(level.size());
+    for (std::size_t first = 0; first < edges.size();) {
+        auto end = first + 1;
+        while (end < edges.size() && std::get<0>(edges[end]) == std::get<0>(edges[first]) &&
+               std::get<1>(edges[end]) == std::get<1>(edges[first]))
+            ++end;
+        for (auto i = first; i < end; ++i) {
+            for (auto j = i + 1; j < end; ++j) {
+                auto const a = std::get<2>(edges[i]), b = std::get<2>(edges[j]);
+                ++adjacency[a][b];
+                ++adjacency[b][a];
+            }
+        }
+        first = end;
+    }
+    std::vector<std::vector<unsigned>> groups;
+    std::vector<bool>                  used(level.size());
+    for (unsigned seed = 0; seed < level.size(); ++seed) {
+        if (used[seed])
+            continue;
+        auto&                                  group = groups.emplace_back();
+        std::unordered_map<unsigned, unsigned> adjacent;
+        auto                                   id = seed;
+        while (group.size() < 4) {
+            used[id] = true;
+            group.push_back(level[id]);
+            adjacent.erase(id);
+            for (auto const& [neighbor, shared_edges] : adjacency[id]) {
+                if (!used[neighbor])
+                    adjacent[neighbor] += shared_edges;
+            }
+            if (adjacent.empty())
+                break;
+            id = std::ranges::max_element(adjacent, {}, [](auto const& entry) { return std::pair{entry.second, ~entry.first}; })->first;
+        }
+    }
+    return groups;
 }
 } // namespace
 
@@ -350,24 +444,18 @@ VirtualGeometry cook_virtual_geometry(std::shared_ptr<MeshAsset const> source) {
                 remap[vertex] = ~0U;
                 locks.push_back(uses[vertex] ? meshopt_SimplifyVertex_Lock : seams[vertex]);
             }
-            std::vector<unsigned> coarse(local.indices.size());
-            float                 error = 0;
-            auto const            count = simplify(local, locks, local.indices.size() / 6 * 3, coarse, error);
-            // A positive floor distinguishes exact leaves from zero-cost planar reductions.
-            parent.error_m += std::max(error, std::numeric_limits<float>::epsilon());
-            if (count < 3 || count > local.indices.size() * 9 / 10 || !std::isfinite(parent.error_m) || error < 0.F) {
+            std::vector<unsigned> coarse;
+            if (!reduce_patch(local, locks, coarse, parent.error_m)) {
                 for (auto vertex : local.indices)
                     ++uses[global[vertex]];
                 begin = stop;
                 continue;
             }
-            parent.error_m = std::max(parent.error_m, folded_surface_error(local));
-            if (mesh->indices.size() + count > std::numeric_limits<unsigned>::max())
+            if (mesh->indices.size() + coarse.size() > std::numeric_limits<unsigned>::max())
                 throw std::overflow_error("Virtual geometry exceeds indexed draw addressing.");
             parent.first_index = static_cast<unsigned>(mesh->indices.size());
-            parent.index_count = static_cast<unsigned>(count);
-            meshopt_optimizeVertexCache(coarse.data(), coarse.data(), count, local.vertices.size());
-            for (auto index : std::span(coarse).first(count)) {
+            parent.index_count = static_cast<unsigned>(coarse.size());
+            for (auto index : coarse) {
                 mesh->indices.push_back(global[index]);
                 ++uses[global[index]];
             }
@@ -381,6 +469,119 @@ VirtualGeometry cook_virtual_geometry(std::shared_ptr<MeshAsset const> source) {
     return result;
 }
 
+DetailHierarchyCandidate cook_detail_hierarchy_trial(VirtualGeometry const& baseline, DetailHierarchyTrial topology) {
+    DetailHierarchyCandidate trial;
+    if (!baseline.mesh)
+        return trial;
+    auto& geometry = trial.geometry;
+    auto  mesh = derived_mesh(*baseline.mesh);
+    mesh->vertices = baseline.mesh->vertices;
+    std::vector<unsigned> level;
+    for (auto group : baseline.groups) {
+        if (group.error_m != 0.F)
+            break;
+        group.parent = ~0U;
+        level.push_back(static_cast<unsigned>(geometry.groups.size()));
+        geometry.groups.push_back(group);
+    }
+    if (level.empty())
+        return trial;
+    auto const exact_corners = geometry.groups.back().first_index + geometry.groups.back().index_count;
+    mesh->indices.assign(baseline.mesh->indices.begin(), baseline.mesh->indices.begin() + exact_corners);
+    geometry.source_triangles.assign(baseline.source_triangles.begin(), baseline.source_triangles.begin() + exact_corners / 3);
+
+    auto const            seams = lock_seams(*mesh);
+    std::vector<unsigned> uses(mesh->vertices.size()), remap(mesh->vertices.size(), ~0U);
+    for (auto vertex : mesh->indices)
+        ++uses[vertex];
+    auto indices_of = [&](unsigned id) {
+        auto const& group = geometry.groups[id];
+        return std::span(std::as_const(mesh->indices)).subspan(group.first_index, group.index_count);
+    };
+    while (level.size() > 1) {
+        auto groups = adjacency_groups(level, indices_of);
+        level.clear();
+        for (auto& finer : groups) {
+            auto bounds = geometry.groups[finer.front()];
+            bounds.parent = ~0U;
+            MeshAsset             local;
+            std::vector<unsigned> global;
+            for (auto id : finer) {
+                auto const& child = geometry.groups[id];
+                bounds.min = {std::min(bounds.min.x, child.min.x), std::min(bounds.min.y, child.min.y),
+                              std::min(bounds.min.z, child.min.z)};
+                bounds.max = {std::max(bounds.max.x, child.max.x), std::max(bounds.max.y, child.max.y),
+                              std::max(bounds.max.z, child.max.z)};
+                bounds.error_m = std::max(bounds.error_m, child.error_m);
+                for (auto vertex : indices_of(id)) {
+                    --uses[vertex];
+                    if (remap[vertex] == ~0U) {
+                        remap[vertex] = static_cast<unsigned>(global.size());
+                        global.push_back(vertex);
+                        local.vertices.push_back(mesh->vertices[vertex]);
+                    }
+                    local.indices.push_back(remap[vertex]);
+                }
+            }
+            std::vector<unsigned char> locks;
+            locks.reserve(global.size());
+            for (auto vertex : global) {
+                remap[vertex] = ~0U;
+                locks.push_back(uses[vertex] ? meshopt_SimplifyVertex_Lock : seams[vertex]);
+            }
+            std::vector<unsigned> coarse;
+            if (!reduce_patch(local, locks, coarse, bounds.error_m)) {
+                for (auto vertex : local.indices)
+                    ++uses[global[vertex]];
+                continue;
+            }
+            if (mesh->indices.size() + coarse.size() > std::numeric_limits<unsigned>::max())
+                throw std::overflow_error("Virtual geometry trial exceeds indexed draw addressing.");
+
+            DetailReplacement replacement{.finer = std::move(finer), .error_m = bounds.error_m};
+            auto              append = [&](std::span<unsigned const> corners) {
+                bounds.first_index = static_cast<unsigned>(mesh->indices.size());
+                bounds.index_count = static_cast<unsigned>(corners.size());
+                auto const id = static_cast<unsigned>(geometry.groups.size());
+                replacement.coarser.push_back(id);
+                level.push_back(id);
+                geometry.groups.push_back(bounds);
+                for (auto index : corners) {
+                    ++uses[global[index]];
+                    mesh->indices.push_back(global[index]);
+                }
+            };
+            if (topology == DetailHierarchyTrial::AdjacencyForest) {
+                append(coarse);
+                for (auto id : replacement.finer)
+                    geometry.groups[id].parent = replacement.coarser.front();
+            } else {
+                constexpr unsigned           max_vertices = 64, max_triangles = 124;
+                auto const                   capacity = meshopt_buildMeshletsBound(coarse.size(), max_vertices, max_triangles);
+                std::vector<meshopt_Meshlet> meshlets(capacity);
+                std::vector<unsigned>        vertices(capacity * max_vertices);
+                std::vector<unsigned char>   triangles(capacity * max_triangles * 3);
+                auto const count = meshopt_buildMeshlets(meshlets.data(), vertices.data(), triangles.data(), coarse.data(), coarse.size(),
+                                                         &local.vertices.front().position.x, local.vertices.size(), sizeof(MeshVertex),
+                                                         max_vertices, max_triangles, 0.F);
+                for (auto const& meshlet : std::span(meshlets).first(count)) {
+                    std::vector<unsigned> corners;
+                    corners.reserve(meshlet.triangle_count * 3);
+                    for (auto corner : std::span(triangles).subspan(meshlet.triangle_offset, meshlet.triangle_count * 3))
+                        corners.push_back(vertices[meshlet.vertex_offset + corner]);
+                    // Store the full group bounds on every replacement output.
+                    // They remain conservative even if the next level regroups.
+                    append(corners);
+                }
+            }
+            trial.replacements.push_back(std::move(replacement));
+        }
+    }
+    geometry.source_triangles.resize(mesh->indices.size() / 3, ~0U);
+    geometry.mesh = std::move(mesh);
+    return trial;
+}
+
 VirtualGeometry virtual_geometry_product(std::shared_ptr<MeshAsset const> source, DerivedDataOptions const& options) {
     if (!source || !options.enabled || !static_mesh_candidate(*source))
         return cook_virtual_geometry(std::move(source));
@@ -391,7 +592,7 @@ VirtualGeometry virtual_geometry_product(std::shared_ptr<MeshAsset const> source
     auto bytes = [](auto const& values) {
         return std::span(reinterpret_cast<std::uint8_t const*>(values.data()), values.size() * sizeof(values.front()));
     };
-    constexpr std::array<std::string_view, 1> layout{"MeshVertex72/GeometryGroup40/64v124t/fanout4/folded2"};
+    constexpr std::array<std::string_view, 1> layout{"MeshVertex72/GeometryGroup40/64v124t/fanout4/folded2/border1"};
     DerivedDataKey                            key{.product = "TajsGeometry",
                                                   .product_version = 1,
                                                   .builder_version = MESHOPTIMIZER_VERSION,

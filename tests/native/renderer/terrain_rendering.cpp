@@ -95,6 +95,7 @@ void run(graphics::Device& device, std::filesystem::path const& shaders) {
             static_cast<void>(test::publish(control, std::move(explicit_world), true));
             for (auto const& provider : test::primary_cases) {
                 renderer::FrameOptions frame{.output = renderer::Output::Normals, .ambient_occlusion = false, .gpu_frustum_culling = false};
+                frame.match_camera_geometry = true; // Ray-primary parity with the explicitly reduced chunk.
                 provider.apply(frame);
                 actual.draw(camera, frame);
                 control.draw(camera, frame);
@@ -207,31 +208,33 @@ TEST(RendererTerrainGpu, CoarseCameraKeepsExactChunkForFixedReaders) {
     frame.technique = Technique::Hard;
     frame.ambient_occlusion = false;
     frame.diffuse_indirect = scene::DiffuseIndirect::Probes;
-    frame.gpu_geometry = frame.mesh_cluster_culling = frame.gpu_frustum_culling = true;
-    frame.mesh_page_budget_kib = 1024;
-    view.set_capture_world(world, {&frame, 1});
-    auto const& mesh = *world.sections.front().mesh;
-    // Probe the interior of a known source triangle, away from grid edges.
-    constexpr unsigned triangle = 18;
-    DirectX::XMFLOAT3  center{};
-    for (unsigned i = 0; i < 3; ++i) {
-        auto const& point = mesh.vertices.at(mesh.indices.at(3 * triangle + i)).position;
-        center.x += point.x / 3.F;
-        center.y += point.y / 3.F;
-        center.z += point.z / 3.F;
-    }
-    for (float height : {25.F, 80.F}) {
-        auto camera = world.camera;
-        camera.position.y = height;
-        view.draw(camera, frame);
-        ASSERT_TRUE(view.frame_plan().effective.gpu_geometry);
-        ASSERT_EQ(view.terrain_lods().coarsened_chunks, world.sections.size());
-        auto hit = view.trace_shadow_segment({center.x, center.y + .001F, center.z}, {center.x, center.y - .001F, center.z});
-        EXPECT_EQ(hit.status, ShadowSegmentStatus::Blocked);
-        EXPECT_EQ(hit.entity, first_id);
-        EXPECT_EQ(hit.source_triangle, triangle);
-        ASSERT_TRUE(view.geometry_rows());
-        EXPECT_EQ(view.geometry_rows()->rows(0).size(), 2U);
+    for (bool gpu : {false, true}) {
+        frame.gpu_geometry = frame.mesh_cluster_culling = frame.gpu_frustum_culling = gpu;
+        frame.mesh_page_budget_kib = gpu ? 1024 : 0;
+        view.set_capture_world(world, {&frame, 1});
+        auto const& mesh = *world.sections.front().mesh;
+        // Probe the interior of a known source triangle, away from grid edges.
+        constexpr unsigned triangle = 18;
+        DirectX::XMFLOAT3  center{};
+        for (unsigned i = 0; i < 3; ++i) {
+            auto const& point = mesh.vertices.at(mesh.indices.at(3 * triangle + i)).position;
+            center.x += point.x / 3.F;
+            center.y += point.y / 3.F;
+            center.z += point.z / 3.F;
+        }
+        for (float height : {25.F, 80.F}) {
+            auto camera = world.camera;
+            camera.position.y = height;
+            view.draw(camera, frame);
+            ASSERT_EQ(view.frame_plan().effective.gpu_geometry, gpu);
+            ASSERT_EQ(view.terrain_lods().coarsened_chunks, world.sections.size());
+            auto hit = view.trace_shadow_segment({center.x, center.y + .001F, center.z}, {center.x, center.y - .001F, center.z});
+            EXPECT_EQ(hit.status, ShadowSegmentStatus::Blocked);
+            EXPECT_EQ(hit.entity, first_id);
+            EXPECT_EQ(hit.source_triangle, triangle);
+            ASSERT_TRUE(view.geometry_rows());
+            EXPECT_EQ(view.geometry_rows()->rows(0).size(), 2U);
+        }
     }
     device.wait_idle();
 }

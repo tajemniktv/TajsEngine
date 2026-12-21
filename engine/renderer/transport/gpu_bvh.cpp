@@ -82,7 +82,7 @@ struct BuildPlan {
             bool const selected = slots.empty() || std::ranges::binary_search(slots, slot);
             ++slot;
             auto const& bounds = mesh->nodes().front();
-            auto const  count = static_cast<unsigned>(mesh->triangles().size());
+            auto const  count = static_cast<unsigned>(mesh->triangle_count());
             auto const  start = static_cast<unsigned>(jobs.size());
             auto const  base = output.node_count;
             auto const  groups = (count + block_size - 1U) / block_size;
@@ -169,7 +169,7 @@ GpuBvhResult GpuBvhBuilder::build(PackedRayGeometry const& atlas, ID3D12Resource
         throw std::invalid_argument("Morton patches require the preceding Morton atlas.");
     unsigned const stride = split ? ray_vertex_stride : sizeof(RayGeometryTriangle);
     if (!gpu_bvh_supported(atlas) || triangles.GetDesc().Dimension != D3D12_RESOURCE_DIMENSION_BUFFER ||
-        triangles.GetDesc().Width < atlas.triangles().size() * stride) {
+        triangles.GetDesc().Width < atlas.triangle_count() * stride) {
         throw std::invalid_argument("GPU BVH build requires a supported atlas and matching triangle buffer.");
     }
 
@@ -270,7 +270,7 @@ GpuBvhResult GpuBvhBuilder::build_compressed(PackedRayGeometry const& atlas, ID3
     constexpr auto group = graphics::MemorySubsystem::RayTracing;
     unsigned const stride = split ? ray_vertex_stride : sizeof(RayGeometryTriangle);
     if (!plan || plan->meshes.size() != atlas.meshes().size() || !gpu_bvh_supported(atlas) ||
-        triangles.GetDesc().Dimension != D3D12_RESOURCE_DIMENSION_BUFFER || triangles.GetDesc().Width < atlas.triangles().size() * stride ||
+        triangles.GetDesc().Dimension != D3D12_RESOURCE_DIMENSION_BUFFER || triangles.GetDesc().Width < atlas.triangle_count() * stride ||
         (previous && previous->partitions != plan) ||
         (patch && (patch->slots.empty() || !previous || !patch->predecessor || patch->predecessor == &triangles ||
                    patch->predecessor->GetDesc().Dimension != D3D12_RESOURCE_DIMENSION_BUFFER ||

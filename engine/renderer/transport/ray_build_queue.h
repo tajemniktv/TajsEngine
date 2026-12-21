@@ -26,9 +26,7 @@ struct PreparedRayAtlas {
     [[nodiscard]] std::span<RayBvhNode const> nodes() const {
         return alternate.nodes.empty() ? atlas->nodes() : std::span<RayBvhNode const>(alternate.nodes);
     }
-    [[nodiscard]] std::span<std::byte const> triangle_bytes() const {
-        return positions.empty() ? std::as_bytes(atlas->triangles()) : std::span<std::byte const>(positions);
-    }
+    [[nodiscard]] std::span<std::byte const> triangle_bytes() const { return positions; }
 };
 
 struct RayAtlasInput {
@@ -38,6 +36,7 @@ struct RayAtlasInput {
     bool                                        separate = false;
     bool                                        partitioned = false;
     bool                                        morton = false;
+    bool                                        positions_only = false;
     // Immutable CPU data only. The publication owner resolves GPU storage
     // after accepting the completed ticket for its current generation.
     std::shared_ptr<PackedRayGeometry const>    previous{};

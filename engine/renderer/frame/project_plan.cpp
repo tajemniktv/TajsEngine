@@ -29,7 +29,8 @@ std::string ProjectRenderPlan::inactive_reason(std::string_view key) const {
     bool const            reflection_rays = traces_specular(final.effective.specular_indirect);
     bool const            rays = publication.ray_scene;
     constexpr char const* composable = "Requires composable lighting.";
-    if (!entry->enable_key.empty()) {
+    bool const            gpu_limit = s.gpu_geometry && (key == "static_mesh_lod_error_pixels" || key == "mesh_page_budget_kib");
+    if (!entry->enable_key.empty() && !gpu_limit) {
         auto const gate = std::ranges::find(schema, entry->enable_key, &RenderSettingDefinition::key);
         if (gate == schema.end() || gate->enable_key == key)
             throw std::logic_error("Invalid render setting dependency.");
@@ -57,8 +58,8 @@ std::string ProjectRenderPlan::inactive_reason(std::string_view key) const {
         return path ? composable : uses_screen_diffuse(s.requested_diffuse()) ? "" : "Select screen-space diffuse lighting.";
     switch (entry->group) {
         case Group::Quality:
-            if (key == "geometry_detail" && !s.static_mesh_lod_enabled && !s.mesh_paging_enabled)
-                return "Enable static mesh LOD or mesh paging.";
+            if (key == "geometry_detail" && !s.gpu_geometry && !s.static_mesh_lod_enabled && !s.mesh_paging_enabled)
+                return "Enable GPU detail or a CPU geometry comparison.";
             if (path && key != "geometry_detail") {
                 return composable;
             }
@@ -77,11 +78,13 @@ std::string ProjectRenderPlan::inactive_reason(std::string_view key) const {
                 (key == "static_mesh_lod_enabled" || key == "static_mesh_lod_error_pixels" || key == "mesh_paging_enabled" ||
                  key == "mesh_page_budget_kib"))
                 return "World-space path LOD replaces camera-dependent selection.";
-            if (key == "gpu_geometry") {
+            if (s.gpu_geometry && (key == "mesh_cluster_culling" || key == "static_mesh_lod_enabled" || key == "mesh_paging_enabled"))
+                return "GPU detail selects clustered pages and replaces CPU comparisons.";
+            if (key == "gpu_geometry" || gpu_limit) {
                 if (publication.requires_rays(Stage::Reference) || path)
                     return "Path transport requires stable geometry for secondary rays.";
-                if (!s.mesh_paging_enabled || !s.mesh_cluster_culling || !s.gpu_frustum_culling || !final.effective.visibility_buffer())
-                    return "Enable mesh paging, cluster and frustum culling, and visibility-buffer shading.";
+                if (!s.gpu_frustum_culling || !final.effective.visibility_buffer())
+                    return "Enable frustum culling and visibility-buffer shading.";
             }
             if (key == "mip_streaming_enabled" && rays) {
                 return "Final uses software rays and requires full geometry and textures.";

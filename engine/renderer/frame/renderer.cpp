@@ -327,6 +327,7 @@ std::uint64_t settings_identity(FramePlan const& plan, bool instrumented, bool d
         mix(o.path_mesh_error_m);
         mix(o.mesh_cluster_culling);
         mix(o.gpu_geometry);
+        mix(o.match_camera_geometry);
         mix(o.mesh_page_budget_kib);
         mix(o.recover_mesh_detail);
         mix(o.geometry_detail_commands);
@@ -365,6 +366,7 @@ std::uint64_t settings_identity(FramePlan const& plan, bool instrumented, bool d
         mix(o.ray_build.instance_rebuild_percent);
         mix(o.ray_build.split_triangles);
         mix(o.ray_build.gpu_binary);
+        mix(o.ray_build.share_indexed_triangles);
     }
     for (auto const* choice :
          {&plan.output_producer, &plan.visibility, &plan.occlusion, &plan.specular, &plan.diffuse, &plan.primary, &plan.reconstruction}) {
@@ -728,8 +730,9 @@ Renderer::Renderer(Device& graphics, std::filesystem::path const& assets, std::s
       rtvs_(graphics.native(), D3D12_DESCRIPTOR_HEAP_TYPE_RTV, frame_rtv_count),
       dsvs_(graphics.native(), D3D12_DESCRIPTOR_HEAP_TYPE_DSV, frame_dsv_count),
       srvs_(graphics.native(), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
-            material_texture_srv + MaterialTextures::slot_count + geometry_descriptor_count, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
-            nullptr, graphics::CommandQueue::slot_count, graphics.capabilities().gpu_descriptor_copy),
+            material_texture_srv + MaterialTextures::slot_count + geometry_descriptor_count + ray_geometry_descriptor_count,
+            D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, nullptr, graphics::CommandQueue::slot_count,
+            graphics.capabilities().gpu_descriptor_copy),
       material_samplers_(graphics.native(), D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER, material_sampler_count,
                          D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE),
       scene_(*resources_, assets, srvs_, ray_geometry_mode, ray_build), shadows_(graphics, dsvs_, srvs_),
@@ -821,7 +824,7 @@ std::vector<std::shared_ptr<CompletedRenderFrame const>> Renderer::diagnostics_h
 SceneUploadStats Renderer::set_world(scene::RenderWorldSnapshot world, bool const ray_queries) {
     // Low-level world updates carry no new view request. Keep the last
     // requested LOD until prepare can select pages for the next camera.
-    auto publication = last_plan_.requested.gpu_geometry ? world_requirements(world, last_plan_.requested) : FramePublication{};
+    auto publication = world_requirements(world, last_plan_.requested);
     publication.ray_scene = ray_queries;
     return stage_world(std::move(world), last_plan_.requested, publication, false);
 }
@@ -935,7 +938,8 @@ MeshLodWindow selection_window(Camera const& camera, unsigned width, unsigned he
             shadow_maps,
             pose_independent(selection.status),
             detail.path_mesh_error_m,
-            detail.recover_mesh_detail};
+            detail.recover_mesh_detail,
+            detail.match_camera_geometry};
 }
 } // namespace
 
@@ -1019,7 +1023,8 @@ SceneUploadStats Renderer::stage_world(scene::RenderWorldSnapshot world, FrameOp
         MeshLodSelection recycled;
         recycled.layout = layout;
         recycled.status.pose_reused = true;
-        auto const stats = publish_world(std::move(world), publication.ray_scene, publication.defer_rays,
+        recycled.status.demand = readers.demand(options);
+        auto const stats = publish_world(std::move(world), recycled.status.demand->rays.active(), publication.defer_rays,
                                          publication.mip_upload_kib ? request.material_cpu_budget_mib : 0U, &recycled);
         source.sections = std::move(lod_source_->sections);
         for (std::size_t n = 0; n < pose_rows.size(); ++n)
@@ -1088,7 +1093,7 @@ SceneUploadStats Renderer::stage_world(scene::RenderWorldSnapshot world, FrameOp
         terrain_layout.apply(world, selection.levels);
         publish_mesh_choices(world, meshes, options.gpu_geometry);
     }
-    auto const stats = publish_world(std::move(world), publication.ray_scene, publication.defer_rays,
+    auto const stats = publish_world(std::move(world), meshes.status.demand->rays.active(), publication.defer_rays,
                                      interactive && publication.mip_upload_kib ? request.material_cpu_budget_mib : 0U,
                                      meshes.layout && meshes.layout == mesh_selection_.layout ? &meshes : nullptr);
     geometry_sources_ = std::move(inventory);
@@ -1184,9 +1189,14 @@ void Renderer::prepare(Camera const& camera, FrameOptions const& requested) {
     bool const yield_mips = pressure.yield(graphics::MemorySubsystem::Materials);
     detail.gpu_geometry &= publication.permits_camera_cut();
     MeshReaderRequest readers{lod_ray_queries_, publication.directional_casters || publication.local_casters, pressure};
-    auto const        camera_request = readers.demand(detail).camera;
-    bool const        yield_pages = camera_request.yield_detail(pressure);
-    auto const        mip_budget = interactive_world_ && !lod_ray_queries_ ? publication.mip_upload_kib : 0U;
+    auto const        demand_for_view = readers.demand(detail);
+    auto const        camera_request = demand_for_view.camera;
+    // Source-only views retain one immutable row set. The active readers
+    // can change without rewriting that set or losing authored eligibility.
+    if (!lod_source_ && !needs_mesh_lods(detail))
+        mesh_selection_.status.demand = demand_for_view;
+    bool const yield_pages = camera_request.yield_detail(pressure);
+    auto const mip_budget = interactive_world_ && !lod_ray_queries_ ? publication.mip_upload_kib : 0U;
     if (!lod_source_ && needs_mesh_lods(detail) && scene_.has_instances()) {
         lod_source_ = scene_.snapshot_for_lods(camera);
         terrain_layout_ = TerrainLodLayout(*lod_source_);
@@ -1299,7 +1309,8 @@ void Renderer::prepare(Camera const& camera, FrameOptions const& requested) {
                 publish_mesh_choices(world, meshes, detail.gpu_geometry);
                 auto const assembled = diagnostics::now();
                 timings.assemble_ms = diagnostics::milliseconds(selection_end, assembled);
-                static_cast<void>(publish_world(std::move(world), lod_ray_queries_, defer_rays_ && publication.defer_rays,
+                static_cast<void>(publish_world(std::move(world), meshes.status.demand->rays.active(),
+                                                defer_rays_ && publication.defer_rays,
                                                 mip_budget ? requested.material_cpu_budget_mib : 0U));
                 timings.publish_ms = diagnostics::milliseconds(assembled, diagnostics::now());
             }

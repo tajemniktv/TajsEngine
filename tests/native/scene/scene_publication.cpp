@@ -68,6 +68,8 @@ void run(const std::filesystem::path& assets, graphics::ValidationMode validate)
     graphics::Device   device(validate);
     renderer::Renderer renderer(device, assets);
     renderer.resize(width, height);
+    auto       ray_bytes = [&] { return device.gpu_memory_snapshot().subsystem(graphics::MemorySubsystem::RayTracing).allocated_bytes; };
+    auto const baseline = ray_bytes();
     const auto initial = renderer.set_world(scene::extract_render_world(document, library), true);
     require(initial.meshes_in_use == 1 && initial.instance_bytes == 2 * sizeof(renderer::InstanceData) && initial.ray_tlas_rebuilt &&
                 initial.ray_blas_uploaded,
@@ -98,17 +100,30 @@ void run(const std::filesystem::path& assets, graphics::ValidationMode validate)
     require(moved.meshes_in_use == 1 && moved.instance_bytes == sizeof(renderer::InstanceData) && moved.ray_tlas_refitted &&
                 !moved.ray_blas_uploaded,
             "A transform edit with ray shadows should refit instances and preserve the mesh BLAS.");
-    require(half_changed(rougher, capture(), width, false), "Moving the box should change the viewport.");
+    auto const translated = capture();
+    require(half_changed(rougher, translated, width, false), "Moving the box should change the viewport.");
 
     scene::apply_property_edit(document, {left, "transform.scale.y", "1.2"});
     const auto raster = renderer.set_world(scene::extract_render_world(document, library), false);
-    require(raster.instance_bytes == sizeof(renderer::InstanceData) && !raster.ray_tlas_rebuilt,
-            "A transform edit under raster shadows should defer ray BVH work.");
+    EXPECT_EQ(raster.instance_bytes, sizeof(renderer::InstanceData));
+    EXPECT_FALSE(raster.ray_tlas_rebuilt);
+    EXPECT_FALSE(raster.ray_tlas_refitted);
+    EXPECT_FALSE(raster.ray_blas_uploaded);
+    device.wait_idle();
+    EXPECT_EQ(ray_bytes(), baseline);
+    // The raster reader retains the mesh. No reader kept the ray atlas.
     const auto enable_ray = renderer.set_world(scene::extract_render_world(document, library), true);
-    require(enable_ray.instance_bytes == 0 && enable_ray.ray_tlas_refitted && !enable_ray.ray_blas_uploaded,
-            "Enabling ray shadows should refit the stale TLAS without re-uploading meshes or instances.");
-    require(!renderer.set_world(scene::extract_render_world(document, library), true).ray_tlas_rebuilt,
-            "Republishing an unchanged scene should reuse the BVH.");
+    EXPECT_EQ(enable_ray.instance_bytes, 0U);
+    EXPECT_EQ(enable_ray.mesh_uploads, 0U);
+    EXPECT_TRUE(enable_ray.ray_tlas_rebuilt);
+    EXPECT_TRUE(enable_ray.ray_blas_uploaded);
+    EXPECT_GT(ray_bytes(), baseline);
+    auto const scaled = capture();
+    EXPECT_TRUE(half_changed(translated, scaled, width, false));
+    auto const unchanged = renderer.set_world(scene::extract_render_world(document, library), true);
+    EXPECT_FALSE(unchanged.ray_tlas_rebuilt);
+    EXPECT_FALSE(unchanged.ray_blas_uploaded);
+    EXPECT_EQ(capture(), scaled);
 }
 } // namespace
 

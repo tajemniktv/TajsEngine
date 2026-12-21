@@ -759,7 +759,7 @@ TEST(RendererGeometryComparisonCpu, RebuildsUndersizedCachedLeaf) {
     auto                             bytes = [](auto const& values) {
         return std::span(reinterpret_cast<std::uint8_t const*>(values.data()), values.size() * sizeof(values.front()));
     };
-    constexpr std::array<std::string_view, 1> layout{"MeshVertex72/GeometryGroup40/64v124t/fanout4/folded2"};
+    constexpr std::array<std::string_view, 1> layout{"MeshVertex72/GeometryGroup40/64v124t/fanout4/folded2/border1"};
     assets::DerivedDataKey                    key{.product = "TajsGeometry",
                                                   .product_version = 1,
                                                   .builder_version = MESHOPTIMIZER_VERSION,
@@ -1927,23 +1927,35 @@ TEST(RendererGeometryComparisonGpu, RequestCapacityIncludesLastPlacement) {
     frame.static_mesh_lod_error_pixels = .001F;
     frame.mesh_page_budget_kib = 1;
     frame.recover_mesh_detail = false;
-    // Only the last placement contributes. A truncated 4096-row prefix
-    // cannot request any of the eight groups.
-    auto const row = world.sections.front();
-    world.sections.resize(514, row);
+    // Only the last placement contributes. The eight distinct groups fit in
+    // one dispatch dimension even though the row count exceeds 65,535.
+    constexpr unsigned placement_count = 8193;
+    auto const         row = world.sections.front();
+    world.sections.resize(placement_count, row);
     for (unsigned i = 0; i < world.sections.size(); ++i) {
         auto& section = world.sections[i];
         section.id = i + 1;
-        test::set_translation(section, {i == 513 ? 0.F : 100.F, 0, 0});
+        test::set_translation(section, {i + 1 == placement_count ? 0.F : 100.F, 0, 0});
         section.bounds = test::bounds(section);
     }
     world.bounds.max.x = 108;
+    {
+        RenderResources resources(device);
+        MeshLodCache    dense(&resources);
+        auto const      control = dense.select(world, world.camera, width, height, frame, {}, 0.F, true);
+        ASSERT_TRUE(control.status.resident_instances);
+        EXPECT_EQ(control.status.paging.watched_pages, 0U);
+    }
+    // Fit the compact page ranges while denying the dense instance path's
+    // larger reservation. The fixture needs to exercise page feedback.
+    device.set_optional_growth_limit(assets::mesh_geometry_bytes(*row.mesh));
     viewer.set_interactive_world(world, frame);
     viewer.draw(world.camera, frame);
     settle_pages(viewer, world.camera, frame);
     auto const& pages = viewer.mesh_lods().paging;
-    ASSERT_EQ(pages.watched_pages, 514 * 8U);
-    ASSERT_EQ(pages.routing.paged, 514U);
+    ASSERT_FALSE(viewer.mesh_lods().resident_instances);
+    ASSERT_EQ(pages.watched_pages, placement_count * 8U) << mesh_page_fallback_name(pages.fallback);
+    ASSERT_EQ(pages.routing.paged, placement_count);
     ASSERT_FALSE(pages.feedback_overflow);
     auto const requests = viewer.mesh_page_requests();
     ASSERT_EQ(requests.size(), 8U);
@@ -1951,12 +1963,54 @@ TEST(RendererGeometryComparisonGpu, RequestCapacityIncludesLastPlacement) {
         EXPECT_EQ(requests[i].group, i);
         EXPECT_EQ(requests[i].source, 0U);
     }
-    EXPECT_EQ(viewer.capture_surface_ids().pixels.at(width * (height / 2) + width / 2), 514U);
+    EXPECT_EQ(viewer.capture_surface_ids().pixels.at(width * (height / 2) + width / 2), placement_count);
     frame.mesh_page_budget_kib = 256;
     viewer.draw(world.camera, frame);
     EXPECT_EQ(viewer.mesh_lods().paging.gpu_requests, 8U);
     EXPECT_EQ(viewer.mesh_lods().paging.cpu_requests, 0U);
     EXPECT_GT(viewer.mesh_lods().paging.resident, 0U);
+}
+
+TEST(RendererGeometryComparisonGpu, PageRequestDispatchCrossesDimensionLimit) {
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    RenderResources  resources(device);
+    FrustumCulling   culling(device, test::shader_assets());
+    auto             frame = geometry_fixture_options(Output::SurfaceId);
+    frame.gpu_frustum_culling = true;
+    auto const plan = make_frame_plan(frame, {.has_instances = true, .wave_operations = device.capabilities().wave_operations});
+    ASSERT_EQ(culling.poll_pipeline(resources, plan, true, true).state, PipelinePreparation::State::Ready);
+
+    constexpr unsigned page_count = D3D12_CS_DISPATCH_MAX_THREAD_GROUPS_PER_DIMENSION + 1U;
+    auto               feedback = std::make_shared<PageFeedback>();
+    feedback->candidates.resize(page_count, {{7.F, -.1F, .1F}, {8.F, .1F, .2F}});
+    feedback->candidates.back() = {{-.1F, -.1F, .1F}, {.1F, .1F, .2F}};
+    for (unsigned i = 0; i < page_count; ++i)
+        feedback->ranges.push_back({i, 1, i / 16, i % 16, 2.F, 0});
+
+    DirectX::XMFLOAT4X4 projection;
+    DirectX::XMStoreFloat4x4(&projection, DirectX::XMMatrixIdentity());
+    culling.record_feedback(device.begin(), feedback, projection, {0, 0, 1, 0}, .01F, false);
+    device.submit(true);
+    ASSERT_TRUE(feedback->ready);
+    ASSERT_EQ(feedback->requests.size(), 1U);
+    ASSERT_EQ(feedback->missing.size(), 1U);
+    auto const& request = feedback->requests.front();
+    EXPECT_EQ(request.source, 4095U);
+    EXPECT_EQ(request.group, 15U);
+    EXPECT_EQ(request.level, 0U);
+    EXPECT_FLOAT_EQ(request.priority, 2.F);
+
+    auto overflow = std::make_shared<PageFeedback>();
+    overflow->candidates = feedback->candidates;
+    overflow->ranges = feedback->ranges;
+    overflow->candidates.push_back(feedback->candidates.back());
+    overflow->ranges.push_back({page_count, 1, 4096U, 0, 2.F, 0});
+    culling.record_feedback(device.begin(), overflow, projection, {0, 0, 1, 0}, .01F, false);
+    device.submit(true);
+    EXPECT_TRUE(overflow->unavailable);
+    EXPECT_FALSE(overflow->pending);
+    EXPECT_FALSE(overflow->readback);
 }
 
 TEST(RendererGeometryComparisonGpu, VisiblePagesOutrankTurnPrefetch) {
@@ -2397,6 +2451,39 @@ TEST(RendererGeometryComparisonGpu, BackgroundCookDropsObsoleteSources) {
         EXPECT_EQ(next.choices[i].source, world.sections[i].mesh.get());
     }
     EXPECT_FALSE(cache.cooks_ready());
+}
+
+TEST(RendererGeometryComparisonGpu, SecondReaderUsesPreparedPageHierarchy) {
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    RenderResources  resources(device);
+    MeshLodCache     first(&resources), second(&resources);
+    auto             world = textured_grid();
+    FrameOptions     frame;
+    frame.gpu_geometry = frame.mesh_cluster_culling = frame.gpu_frustum_culling = true;
+    frame.technique = Technique::Off;
+    frame.static_mesh_lod_error_pixels = .001F;
+    frame.mesh_page_budget_kib = 1;
+    frame.recover_mesh_detail = false;
+    auto const select = [&](MeshLodCache& cache) { return cache.select(world, world.camera, width, height, frame, {}, 0.F, true); };
+    auto       warm = select(first);
+    auto const deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (warm.status.paging.pending_sources && std::chrono::steady_clock::now() < deadline) {
+        if (first.cooks_ready())
+            warm = select(first);
+        else
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    ASSERT_EQ(warm.status.paging.pending_sources, 0U);
+    ASSERT_EQ(warm.status.paging.routing.paged, 1U);
+    ASSERT_TRUE(warm.choices.front().pages);
+
+    auto const reused = select(second);
+    ASSERT_EQ(reused.status.paging.pending_sources, 0U);
+    ASSERT_EQ(reused.status.paging.routing.paged, 1U);
+    ASSERT_TRUE(reused.choices.front().pages);
+    EXPECT_EQ(*reused.choices.front().pages, *warm.choices.front().pages);
+    EXPECT_EQ(reused.status.paging.uploads, 0U);
 }
 
 static void settle_pages(renderer::Renderer& viewer, scene::Camera const& camera, renderer::FrameOptions const& frame) {
@@ -4171,7 +4258,20 @@ TEST(RendererGeometryComparisonGpu, SphereShadowCutIsolation) {
     light.properties.direction = {.6F, 0, -.8F};
     light.properties.shadows = true;
     light.properties.intensity = 4;
-    auto       sphere = test::section(1, assets::PrimitiveKind::Sphere);
+    auto sphere = test::section(1, assets::PrimitiveKind::Sphere);
+    // Both readers use a solid material. Share the vertices on the unused
+    // UV seam and at the poles so this fixture can exercise two valid cuts
+    // of the same sphere while the cooker preserves indexed boundaries.
+    auto untextured = *sphere.mesh;
+    untextured.texcoord_mask = 0;
+    auto const canonical_zero = [](float value) { return value == 0.F ? 0.F : value; };
+    for (auto& vertex : untextured.vertices) {
+        auto const& p = vertex.position;
+        auto const  position = DirectX::XMFLOAT3{canonical_zero(p.x), canonical_zero(p.y), canonical_zero(p.z)};
+        vertex = {.position = position, .normal = {2.F * position.x, 2.F * position.y, 2.F * position.z}};
+    }
+    sphere.mesh = assets::weld_mesh_vertices(untextured);
+    ASSERT_LT(sphere.mesh->vertices.size(), untextured.vertices.size());
     auto const geometry = assets::cook_virtual_geometry(sphere.mesh);
     ASSERT_TRUE(geometry.mesh);
     // Freeze a complete coarse cut so the receiver and caster can be

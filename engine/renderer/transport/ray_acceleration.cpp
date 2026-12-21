@@ -1,5 +1,6 @@
 #include "engine/renderer/transport/ray_acceleration.h"
 #include "engine/core/triangle_intersection.h"
+#include "engine/renderer/transport/packed_normal.h"
 #include "engine/renderer/transport/packed_tangent.h"
 
 #include <algorithm>
@@ -26,22 +27,6 @@ void validate_build_method(scene::RayBuildMethod method) {
     }
 }
 
-std::uint32_t pack_normal(XMFLOAT3 const normal) {
-    float const scale = std::abs(normal.x) + std::abs(normal.y) + std::abs(normal.z);
-    if (!(scale > 0.0F) || !std::isfinite(scale)) {
-        return 0x80008000U; // Reserved value outside the signed normalized range.
-    }
-    float x = normal.x / scale;
-    float y = normal.y / scale;
-    if (normal.z < 0.0F) {
-        auto const folded_x = std::copysign(1.0F - std::abs(y), x < 0.0F ? -1.0F : 1.0F);
-        y = std::copysign(1.0F - std::abs(x), y < 0.0F ? -1.0F : 1.0F);
-        x = folded_x;
-    }
-    auto const encode = [](float const value) { return static_cast<std::uint16_t>(std::lround(value * 32'767.0F)); };
-    return static_cast<std::uint32_t>(encode(x)) | (static_cast<std::uint32_t>(encode(y)) << 16);
-}
-
 RayGeometryTriangle pack_triangle(std::span<assets::MeshVertex const> vertices, std::span<std::uint32_t const> indices,
                                   std::span<XMFLOAT3 const> previous_positions, std::uint32_t index) {
     auto const  triangle = indices.subspan(static_cast<std::size_t>(index) * 3U, 3U);
@@ -51,16 +36,16 @@ RayGeometryTriangle pack_triangle(std::span<assets::MeshVertex const> vertices, 
     return {.a = a.position,
             .source_triangle = index,
             .b = b.position,
-            .normal_a = pack_normal(a.normal),
+            .normal_a = pack_ray_normal(a.normal),
             .c = c.position,
-            .normal_b = pack_normal(b.normal),
+            .normal_b = pack_ray_normal(b.normal),
             .uv0_a = a.uv,
             .uv0_b = b.uv,
             .uv0_c = c.uv,
             .uv1_a = a.uv1,
             .uv1_b = b.uv1,
             .uv1_c = c.uv1,
-            .normal_c = pack_normal(c.normal),
+            .normal_c = pack_ray_normal(c.normal),
             .color_a = a.color,
             .color_b = b.color,
             .color_c = c.color,
@@ -353,24 +338,14 @@ PreparedInstance prepare_instance(RayInstanceInput const& input, std::uint32_t c
     return result;
 }
 
-void append_blas(RayBlas const& blas, std::vector<RayBvhNode>& nodes, std::vector<RayGeometryTriangle>& triangles) {
-    auto const mesh_nodes = blas.nodes();
-    auto const mesh_triangles = blas.triangles();
-    if (mesh_nodes.size() >= ray_bvh_leaf_flag - nodes.size() || mesh_triangles.size() >= ray_bvh_leaf_flag - triangles.size()) {
-        throw std::length_error("The packed mesh BLAS streams exceed the ray acceleration index range.");
+RayBvhNode offset_blas_node(RayBvhNode node, std::uint32_t node_base, std::uint32_t triangle_base) {
+    if (leaf(node)) {
+        node.left_or_first += triangle_base;
+    } else {
+        node.left_or_first += node_base;
+        node.right_or_count += node_base;
     }
-    auto const node_base = static_cast<std::uint32_t>(nodes.size());
-    auto const triangle_base = static_cast<std::uint32_t>(triangles.size());
-    for (auto node : mesh_nodes) {
-        if (leaf(node)) {
-            node.left_or_first += triangle_base;
-        } else {
-            node.left_or_first += node_base;
-            node.right_or_count += node_base;
-        }
-        nodes.push_back(node);
-    }
-    static_cast<void>(triangles.insert(triangles.end(), mesh_triangles.begin(), mesh_triangles.end()));
+    return node;
 }
 
 void set_bounds(RayBvhNode& node, Bounds const& bounds) {
@@ -507,10 +482,24 @@ bool walk(std::span<RayBvhNode const> const nodes, std::uint32_t root, RayQuery 
 std::shared_ptr<RayBlas const> build_ray_blas(std::span<assets::MeshVertex const> const vertices,
                                               std::span<std::uint32_t const> const      indices,
                                               std::span<XMFLOAT3 const> const previous_positions, scene::RayBuildMethod const method) {
+    auto source = std::make_shared<assets::MeshAsset>();
+    source->vertices.assign(vertices.begin(), vertices.end());
+    source->indices.assign(indices.begin(), indices.end());
+    source->previous_positions.assign(previous_positions.begin(), previous_positions.end());
+    source->deformation_active = !previous_positions.empty();
+    source->previous_pose_valid = !previous_positions.empty();
+    return build_ray_blas(std::move(source), method);
+}
+
+std::shared_ptr<RayBlas const> build_ray_blas(std::shared_ptr<assets::MeshAsset const> source, scene::RayBuildMethod const method) {
     validate_build_method(method);
-    if (indices.empty() || indices.size() % 3U != 0U) {
+    if (!source || source->topology != assets::MeshTopology::Triangles || source->indices.empty() || source->indices.size() % 3U != 0U) {
         throw std::invalid_argument("A ray mesh requires a nonempty triangle index stream.");
     }
+    auto const& vertices = source->vertices;
+    auto const& indices = source->indices;
+    auto const  previous_positions =
+        source->deformation_active && source->previous_pose_valid ? std::span(source->previous_positions) : std::span<XMFLOAT3 const>{};
     if (!previous_positions.empty() && (previous_positions.size() != vertices.size() ||
                                         !std::ranges::all_of(previous_positions, [](auto const& value) { return finite(value); }))) {
         throw std::invalid_argument("Ray motion requires one finite previous position per mesh vertex.");
@@ -538,19 +527,37 @@ std::shared_ptr<RayBlas const> build_ray_blas(std::span<assets::MeshVertex const
     auto result = std::make_shared<RayBlas>();
     result->build_method_ = method;
     result->nodes_ = std::move(tree.nodes);
-    result->triangles_.reserve(triangle_count);
-    for (auto const index : tree.leaf_order) {
-        result->triangles_.push_back(pack_triangle(vertices, indices, previous_positions, index));
-    }
+    result->leaf_order_ = std::move(tree.leaf_order);
+    result->has_previous_pose_ = !previous_positions.empty();
+    result->source_ = std::move(source);
     return result;
 }
 
+RayGeometryTriangle RayBlas::triangle(std::size_t index) const {
+    auto const previous = has_previous_pose_ ? std::span(source_->previous_positions) : std::span<XMFLOAT3 const>{};
+    return pack_triangle(source_->vertices, source_->indices, previous, leaf_order_[index]);
+}
+
+std::array<XMFLOAT3, 3> RayBlas::positions(std::size_t index) const {
+    auto const first = static_cast<std::size_t>(leaf_order_[index]) * 3U;
+    return {source_->vertices[source_->indices[first]].position, source_->vertices[source_->indices[first + 1U]].position,
+            source_->vertices[source_->indices[first + 2U]].position};
+}
+
 std::shared_ptr<RayBlas const> RayBlas::try_refit(assets::MeshAsset const& pose) const {
-    auto const previous = pose.previous_pose_source.lock();
+    return try_refit(std::make_shared<assets::MeshAsset const>(pose));
+}
+
+std::shared_ptr<RayBlas const> RayBlas::try_refit(std::shared_ptr<assets::MeshAsset const> source) const {
+    if (!source) {
+        return {};
+    }
+    auto const& pose = *source;
+    auto const  previous = pose.previous_pose_source.lock();
     if (!previous || !pose.deformation_active || !pose.previous_pose_valid || refits_ >= max_refits || nodes_.empty() ||
         pose.topology != assets::MeshTopology::Triangles || previous->topology != pose.topology ||
         pose.vertices.size() != previous->vertices.size() || pose.previous_positions.size() != pose.vertices.size() ||
-        pose.indices.size() != triangles_.size() * 3U || previous->indices != pose.indices) {
+        pose.indices.size() != triangle_count() * 3U || previous->indices != pose.indices) {
         return {};
     }
     if (!std::ranges::all_of(pose.previous_positions, [](auto point) { return finite(point); }) ||
@@ -559,16 +566,14 @@ std::shared_ptr<RayBlas const> RayBlas::try_refit(assets::MeshAsset const& pose)
         throw std::invalid_argument("Invalid vertices for a ray mesh refit.");
     }
 
-    // Keep leaf ownership and source triangle IDs. Repack all attributes, including
-    // previous positions and tangents, without modifying an older view's atlas.
+    // Keep leaf ownership and source triangle IDs with the immutable posed source.
     auto result = std::make_shared<RayBlas>();
     result->build_method_ = build_method_;
     result->refits_ = refits_ + 1U;
     result->nodes_ = nodes_;
-    result->triangles_.reserve(triangles_.size());
-    for (auto const& triangle : triangles_) {
-        result->triangles_.push_back(pack_triangle(pose.vertices, pose.indices, pose.previous_positions, triangle.source_triangle));
-    }
+    result->source_ = std::move(source);
+    result->leaf_order_ = leaf_order_;
+    result->has_previous_pose_ = true;
     // Measure against the last full build, even after several small deformations.
     // Delay the baseline calculation until the first refit so static meshes skip it.
     double original_total = 0.0;
@@ -581,10 +586,10 @@ std::shared_ptr<RayBlas const> RayBlas::try_refit(assets::MeshAsset const& pose)
         Bounds bounds;
         if (leaf(node)) {
             auto const count = node.right_or_count & ~ray_bvh_leaf_flag;
-            for (auto const& triangle : result->triangles().subspan(node.left_or_first, count)) {
-                bounds.extend(triangle.a, triangle.a);
-                bounds.extend(triangle.b, triangle.b);
-                bounds.extend(triangle.c, triangle.c);
+            for (auto index = node.left_or_first; index < node.left_or_first + count; ++index) {
+                for (auto const& position : result->positions(index)) {
+                    bounds.extend(position, position);
+                }
             }
         } else {
             auto const& left = result->nodes_[node.left_or_first];
@@ -604,11 +609,12 @@ std::shared_ptr<RayBlas const> RayBlas::try_refit(assets::MeshAsset const& pose)
     return result;
 }
 
-unsigned PackedRayGeometry::first_triangle(unsigned slot) const {
-    auto index = root(*meshes_.at(slot));
-    while (!leaf(nodes_[index]))
-        index = nodes_[index].left_or_first;
-    return nodes_[index].left_or_first;
+unsigned PackedRayGeometry::first_triangle(unsigned slot) const { return first_triangles_.at(slot); }
+
+RayGeometryTriangle PackedRayGeometry::triangle(std::size_t index) const {
+    auto const end = std::ranges::upper_bound(first_triangles_, index);
+    auto const slot = static_cast<std::size_t>(end - first_triangles_.begin() - 1);
+    return meshes_[slot]->triangle(index - first_triangles_[slot]);
 }
 
 PackedRayGeometry::PackedRayGeometry(PackedRayGeometry const& source, std::span<Replacement const> replacements)
@@ -616,23 +622,16 @@ PackedRayGeometry::PackedRayGeometry(PackedRayGeometry const& source, std::span<
     for (auto const& [slot, replacement] : replacements) {
         auto& old = meshes_.at(slot);
         if (!replacement || contains(*replacement) || old->nodes().size() != replacement->nodes().size() ||
-            old->triangles().size() != replacement->triangles().size())
+            old->triangle_count() != replacement->triangle_count())
             throw std::invalid_argument("A rigid atlas edit requires a unique, same-capacity replacement.");
         auto const node_base = root(*old);
         auto const triangle_base = first_triangle(slot);
         roots_.erase(old.get());
-        roots_.emplace(replacement.get(), node_base);
+        roots_.emplace(replacement.get(), MeshRoot{node_base, slot});
         old = replacement;
-        std::ranges::copy(old->triangles(), triangles_.begin() + triangle_base);
         auto index = node_base;
         for (auto node : old->nodes()) {
-            if (leaf(node))
-                node.left_or_first += triangle_base;
-            else {
-                node.left_or_first += node_base;
-                node.right_or_count += node_base;
-            }
-            nodes_[index++] = node;
+            nodes_[index++] = offset_blas_node(node, node_base, triangle_base);
         }
     }
 }
@@ -642,9 +641,19 @@ PackedRayGeometry::PackedRayGeometry(std::span<std::shared_ptr<RayBlas const> co
         if (!mesh || mesh->nodes().empty()) {
             throw std::invalid_argument("Packed ray geometry requires a mesh BLAS.");
         }
-        if (roots_.try_emplace(mesh.get(), static_cast<std::uint32_t>(nodes_.size())).second) {
+        auto const node_base = static_cast<std::uint32_t>(nodes_.size());
+        auto const triangle_base = static_cast<std::uint32_t>(triangle_count_);
+        if (roots_.try_emplace(mesh.get(), MeshRoot{node_base, static_cast<std::uint32_t>(meshes_.size())}).second) {
+            if (mesh->nodes().size() >= ray_bvh_leaf_flag - nodes_.size() ||
+                mesh->triangle_count() >= ray_bvh_leaf_flag - triangle_count_) {
+                throw std::length_error("The packed mesh BLAS streams exceed the ray acceleration index range.");
+            }
             meshes_.push_back(mesh);
-            append_blas(*mesh, nodes_, triangles_);
+            first_triangles_.push_back(triangle_base);
+            for (auto node : mesh->nodes()) {
+                nodes_.push_back(offset_blas_node(node, node_base, triangle_base));
+            }
+            triangle_count_ += mesh->triangle_count();
         }
     }
 }
@@ -687,6 +696,16 @@ RayAccelerationUpdate RayAcceleration::set_instances(std::span<RayInstanceInput 
     }
     if (inputs.size() >= ray_bvh_leaf_flag / 2U) {
         throw std::length_error("The instance stream exceeds the ray acceleration index range.");
+    }
+    if (inputs.empty() && !geometry && !poses && !sources_.empty()) {
+        // Releasing the last reader clears the tree without building a new
+        // one. The transaction still owns the old state until commit.
+        bool const had_geometry = geometry_ || poses_;
+        if (transaction)
+            transaction->replaced_.emplace(std::move(*this));
+        *this = RayAcceleration{};
+        tlas_method_ = tlas_method;
+        return {.blas_changed = had_geometry, .instances_changed = true};
     }
     bool const topology_changed = !std::ranges::equal(
         inputs, sources_, [](auto const& a, auto const& b) { return a.blas == b.blas && a.key == b.key && a.deformed == b.deformed; });
@@ -904,27 +923,32 @@ std::optional<RayHit> RayAcceleration::trace(RayQuery const& ray, bool const fir
     }
     auto                  maximum = ray.maximum;
     std::optional<RayHit> hit;
+    std::uint32_t         hit_source_triangle = 0;
     static_cast<void>(walk(tlas_nodes_, 0U, ray, maximum, [&](std::uint32_t const instance_index, std::uint32_t) {
         auto const& instance = instances_[instance_index];
         auto const  local = local_ray(ray, instance.world_to_local);
-        auto const& atlas = instance.deformed ? poses_ : geometry_;
-        return walk(atlas->nodes(), instance.blas_root, local, maximum, [&](std::uint32_t const first, std::uint32_t const count) {
+        auto const& blas = *sources_[instance_index].blas;
+        auto const  triangle_base = atlas(instance.deformed != 0U)->first_triangle(blas);
+        return walk(blas.nodes(), 0U, local, maximum, [&](std::uint32_t const first, std::uint32_t const count) {
             for (std::uint32_t index = first; index < first + count; ++index) {
-                auto const& face = atlas->triangles()[index];
-                auto const intersection = geometry::intersect_triangle(local.origin, local.direction, face.a, face.b, face.c, local.minimum,
-                                                                       maximum, barycentric_tolerance);
+                auto const [a, b, c] = blas.positions(index);
+                auto const intersection =
+                    geometry::intersect_triangle(local.origin, local.direction, a, b, c, local.minimum, maximum, barycentric_tolerance);
                 if (!intersection) {
                     continue;
                 }
-                RayHit const candidate{instance_index, index, intersection->distance, intersection->barycentrics, intersection->front_face};
+                RayHit const candidate{instance_index, triangle_base + index, intersection->distance, intersection->barycentrics,
+                                       intersection->front_face};
                 if (!accept || (*accept)(candidate)) {
                     // Packed order changes with the builder and atlas. Match the
                     // shader's exact-distance tie rule using stable source IDs.
+                    auto const source_triangle = blas.source_triangles()[index];
                     if (hit && candidate.distance == hit->distance &&
-                        std::pair{instance_index, face.source_triangle} >= std::pair{hit->instance, triangle(*hit).source_triangle}) {
+                        std::pair{instance_index, source_triangle} >= std::pair{hit->instance, hit_source_triangle}) {
                         continue;
                     }
                     hit = candidate;
+                    hit_source_triangle = source_triangle;
                     maximum = candidate.distance;
                     if (first_hit) {
                         return true;

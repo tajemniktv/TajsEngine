@@ -333,13 +333,78 @@ TEST(RendererRayTraversal, BackgroundAtlasPreservesTraversalAndSplitTriangleByte
     ASSERT_EQ(packed.triangle_bytes().size(), triangles.size() * ray_vertex_stride);
     ASSERT_EQ(packed.attributes.size(), triangles.size() * ray_attribute_stride);
     for (std::size_t i = 0; i < triangles.size(); ++i) {
-        auto const record = std::as_bytes(triangles.subspan(i, 1));
+        auto const triangle = triangles[static_cast<std::ptrdiff_t>(i)];
+        auto const record = std::as_bytes(std::span(&triangle, 1));
         ASSERT_TRUE(
             std::ranges::equal(packed.triangle_bytes().subspan(i * ray_vertex_stride, ray_vertex_stride), record.first(ray_vertex_stride)))
             << i;
         ASSERT_TRUE(std::ranges::equal(std::span(packed.attributes).subspan(i * ray_attribute_stride, ray_attribute_stride),
                                        record.subspan(ray_vertex_stride)))
             << i;
+    }
+}
+
+TEST(RendererRayTraversalGpu, IndexedDrawStreamsPreserveRaySurfacesAndShadows) {
+    graphics::Device device(test::validation());
+    auto             resources = std::make_shared<RenderResources>(device);
+    auto             world = test::world();
+    world.camera.position = {0, 0, -5};
+    world.lights.front().properties.direction = {.6F, .2F, -1.F};
+    world.lights.front().properties.shadows = true;
+    auto wall = test::section(1);
+    test::set_scale(wall, {11.F, 8.F, .3F});
+    test::set_translation(wall, {0, 0, 2.F});
+    auto sphere = test::section(2, assets::PrimitiveKind::Sphere);
+    auto mesh = std::make_shared<assets::MeshAsset>(*sphere.mesh);
+    for (auto& vertex : mesh->vertices) {
+        vertex.color = {vertex.uv.x, .2F, .8F, 1.F};
+        vertex.uv1 = {vertex.uv.y, vertex.uv.x};
+    }
+    sphere.mesh = mesh;
+    test::set_scale(sphere, {-1.65F, 2.5F, 1.4F});
+    world.sections = {wall, sphere};
+    auto const                           triangles = (wall.mesh->indices.size() + sphere.mesh->indices.size()) / 3U;
+    std::array<platform::LinearImage, 3> baseline;
+    bool                                 captured = false;
+    for (auto const [shared, gpu] : {std::pair{false, true}, std::pair{true, true}, std::pair{true, false}}) {
+        SCOPED_TRACE(std::format("shared={} gpu={}", shared, gpu));
+        scene::RayBuildSettings const build{.gpu_binary = gpu, .share_indexed_triangles = shared};
+        Renderer view(device, test::shader_assets(), resources, RendererLifetime::WaitForIdle, scene::RayGeometryMode::Rebuild, build);
+        view.resize(47, 35);
+        auto const stats = test::publish(view, world, true);
+        ASSERT_TRUE(stats.ray_blas_uploaded);
+        EXPECT_EQ(stats.ray_atlas_update.indexed_triangles, shared ? triangles : 0U);
+        auto const vertices = wall.mesh->vertices.size() + sphere.mesh->vertices.size();
+        auto const metadata = (triangles + 2U * 7U + vertices * 2U) * sizeof(std::uint32_t);
+        EXPECT_EQ(stats.ray_atlas_triangle_bytes, shared ? metadata : triangles * sizeof(RayGeometryTriangle));
+        EXPECT_EQ(stats.ray_gpu_dispatches > 0U, gpu);
+
+        FrameOptions frame;
+        frame.ray_build = build;
+        frame.ray_geometry_mode = scene::RayGeometryMode::Rebuild;
+        frame.ambient_occlusion = false;
+        for (unsigned image = 0; image != baseline.size(); ++image) {
+            frame.primary_visibility = image == 0 ? scene::PrimaryVisibility::Raster : scene::PrimaryVisibility::SoftwareRay;
+            frame.technique = image == 0 ? Technique::Hard : Technique::RayTraced;
+            frame.output = image == 1 ? Output::Normals : Output::Lighting;
+            view.draw(world.camera, frame);
+            ASSERT_TRUE(view.frame_plan().available());
+            if (shared && image == 0) {
+                auto const& visibility = view.mesh_lods().paging.visibility;
+                EXPECT_GT(visibility.resident_views, 0U);
+                EXPECT_EQ(visibility.payload_bytes, 0U);
+            }
+            auto rendered = view.capture_linear(frame.output);
+            if (!captured) {
+                ASSERT_TRUE(std::ranges::any_of(rendered.pixels, [](auto sample) { return std::abs(sample) > .01F; }));
+                baseline[image] = std::move(rendered);
+            } else {
+                EXPECT_NO_THROW(test::require_close_images(
+                    rendered, baseline[image], 3, [](float, float) { return .0002F; },
+                    "Indexed ray reads preserve mapped shadows, ray normals and lighting"));
+            }
+        }
+        captured = true;
     }
 }
 
@@ -525,11 +590,12 @@ auto dispatch(graphics::Device& device, ID3D12RootSignature& root, RayBlas const
             parents[nodes[i].right_or_count] = i;
         }
     }
+    auto const                                        triangles = mesh.triangles() | std::ranges::to<std::vector>();
     constexpr auto                                    state = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
     std::array<graphics::StaticBufferUpload, 4> const uploads{{
         {std::as_bytes(queries), state, L"Traversal queries"},
         {std::as_bytes(std::span(parents)), state, L"Traversal parents"},
-        {std::as_bytes(mesh.triangles()), state, L"Traversal triangles"},
+        {std::as_bytes(std::span(triangles)), state, L"Traversal triangles"},
         {std::as_bytes(nodes), state, L"Traversal nodes"},
     }};
     auto const                                        inputs = graphics::upload_static_buffers(device, uploads);
@@ -794,7 +860,7 @@ TEST(RendererRayTraversalGpu, MatchedQueryCost) {
     cpu.set_instances(instances);
     std::cout << std::format("traversal opaque_median_layers={} node_bytes={} triangle_bytes={} parent_table_bytes={} rays={} "
                              "input_bytes={} result_bytes_per_mode={} warmups={} samples={} api_validation={}\n",
-                             mesh->triangles().size(), mesh->nodes().size_bytes(), mesh->triangles().size_bytes(),
+                             mesh->triangle_count(), mesh->nodes().size_bytes(), mesh->triangle_count() * sizeof(RayGeometryTriangle),
                              mesh->nodes().size() * sizeof(unsigned), batch_size, batch_size * sizeof(Query), batch_size * 16U, warmups,
                              repetitions, device.diagnostics_status().api_validation);
     for (bool mixed : {false, true}) {

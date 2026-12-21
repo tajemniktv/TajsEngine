@@ -98,6 +98,9 @@ add_library(tajs_native_tests OBJECT
     native/renderer/frame_plan.cpp
     native/renderer/fsr_upscaling.cpp
     native/renderer/geometry_comparison.cpp
+    native/renderer/geometry_hierarchy.cpp
+    native/renderer/geometry_scale.cpp
+    native/renderer/shared_geometry.cpp
     native/renderer/particle_instances.cpp
     native/renderer/gpu_bvh.cpp
     native/renderer/indirect_route.cpp
@@ -219,7 +222,7 @@ include(GoogleTest)
 gtest_discover_tests(TajsEngine
     DISCOVERY_MODE PRE_TEST
     # Opt-in workloads require separate artifacts or a local Lab Scene.
-    TEST_FILTER "-AssetsTextureProducts.DISABLED_MetallicRoughnessBenchmark:RendererGeometryComparisonGpu.DISABLED_LabDemandRoute"
+    TEST_FILTER "-AssetsTextureProducts.DISABLED_MetallicRoughnessBenchmark:RendererGeometryComparisonGpu.DISABLED_LabDemandRoute:RendererGeometryHierarchyCpu.DISABLED_LabHierarchy:RendererGeometryScaleGpu.DISABLED_Lab*"
     DISCOVERY_EXTRA_ARGS --test --test-in-process
     EXTRA_ARGS --test --test-in-process --gtest_repeat=1 --gtest_output=
     TEST_LIST tajs_discovered_tests

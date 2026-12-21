@@ -81,6 +81,33 @@ StructuredBuffer<RayTriangleAttributes> deformed_attributes : register(t148);
 StructuredBuffer<RayBvhNode> deformed_nodes : register(t149);
 StructuredBuffer<RayTriangleVertices> primary_vertices : register(t150);
 StructuredBuffer<RayTriangleAttributes> primary_attributes : register(t151);
+// Source primitive IDs in BLAS order, followed by draw stream headers and
+// the same packed vertex normals and tangents used by the expanded atlas.
+ByteAddressBuffer indexed_ray_geometry : register(t156);
+static const uint ray_indexed_header_bias = 3u;
+
+struct RayIndexedTriangle
+{
+    uint source_triangle;
+    uint vertex_descriptor;
+    uint3 addresses;
+    uint3 tails;
+    uint3 shading;
+};
+
+RayIndexedTriangle ray_indexed_triangle(uint index, uint geometry_layout)
+{
+    const uint header = geometry_layout - ray_indexed_header_bias;
+    const uint4 stream = indexed_ray_geometry.Load4(header);
+    const uint3 stride_tail_shading = indexed_ray_geometry.Load3(header + 16u);
+    const uint source = indexed_ray_geometry.Load(index * 4u);
+    ByteAddressBuffer indices = ResourceDescriptorHeap[NonUniformResourceIndex(stream.y)];
+    const uint3 corners = indices.Load3(stream.w + source * 12u);
+    const uint3 addresses = stream.z + corners * stride_tail_shading.x;
+    const uint3 tails = stride_tail_shading.x == 48u ? uint3(stride_tail_shading.y) : addresses + 48u;
+    const uint3 shading = stride_tail_shading.z + corners * 8u;
+    return {source, stream.x, addresses, tails, shading};
+}
 
 RayGeometryTriangle ray_join_triangle(RayTriangleVertices v, RayTriangleAttributes a)
 {
@@ -101,6 +128,13 @@ public RayBvhNode ray_blas_node(uint index, uint geometry_layout)
 
 public RayTriangleVertices ray_vertices(uint index, uint geometry_layout)
 {
+    if (geometry_layout >= ray_indexed_header_bias)
+    {
+        const RayIndexedTriangle indexed = ray_indexed_triangle(index, geometry_layout);
+        ByteAddressBuffer vertices = ResourceDescriptorHeap[NonUniformResourceIndex(indexed.vertex_descriptor)];
+        return {asfloat(vertices.Load3(indexed.addresses.x)), indexed.source_triangle,
+                asfloat(vertices.Load3(indexed.addresses.y)), 0u, asfloat(vertices.Load3(indexed.addresses.z)), 0u};
+    }
     if (geometry_layout == ray_split_pose)
     {
         return deformed_vertices[index];
@@ -115,6 +149,28 @@ public RayTriangleVertices ray_vertices(uint index, uint geometry_layout)
 
 RayGeometryTriangle ray_triangle(uint index, uint geometry_layout)
 {
+    if (geometry_layout >= ray_indexed_header_bias)
+    {
+        const RayIndexedTriangle indexed = ray_indexed_triangle(index, geometry_layout);
+        ByteAddressBuffer vertices = ResourceDescriptorHeap[NonUniformResourceIndex(indexed.vertex_descriptor)];
+        const uint3 a = indexed.addresses;
+        const uint3 tail = indexed.tails;
+        const uint2 shading_a = indexed_ray_geometry.Load2(indexed.shading.x);
+        const uint2 shading_b = indexed_ray_geometry.Load2(indexed.shading.y);
+        const uint2 shading_c = indexed_ray_geometry.Load2(indexed.shading.z);
+        const float3 pa = asfloat(vertices.Load3(a.x));
+        const float3 pb = asfloat(vertices.Load3(a.y));
+        const float3 pc = asfloat(vertices.Load3(a.z));
+        return {pa, indexed.source_triangle,
+                pb, shading_a.x,
+                pc, shading_b.x,
+                asfloat(vertices.Load2(a.x + 24u)), asfloat(vertices.Load2(a.y + 24u)), asfloat(vertices.Load2(a.z + 24u)),
+                asfloat(vertices.Load2(tail.x)), asfloat(vertices.Load2(tail.y)), asfloat(vertices.Load2(tail.z)),
+                shading_c.x,
+                asfloat(vertices.Load4(tail.x + 8u)), asfloat(vertices.Load4(tail.y + 8u)), asfloat(vertices.Load4(tail.z + 8u)),
+                pa, pb, pc,
+                shading_a.y, shading_b.y, shading_c.y};
+    }
     if (geometry_layout == ray_split_pose)
     {
         return ray_join_triangle(deformed_vertices[index], deformed_attributes[index]);

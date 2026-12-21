@@ -644,10 +644,11 @@ std::uint64_t RenderScene::visibility_bytes(bool layers) const {
             bytes +=
                 PackedVisibilityGeometry::required_bytes(*source, meshes_.at(source.get())->vertex_view.StrideInBytes == vertex_prefix);
         }
-        // Preserve the small static atlas fast path. Keep a lossless alternative
-        // for admission retries if the local budget changes after sizing.
+        // Small raster-only sets may keep their packed fast path. When rays
+        // join, use the same resident streams for all three readers.
+        bool const shared = ray_build_.share_indexed_triangles && (rays_.has_geometry() || ray_build_pending_);
         resident_table_bytes_[layers] = direct ? sources.size() * sizeof(PackedVisibilityGeometry::Stream) : 0;
-        direct_streams_[layers] = direct && (animated || bytes >= 1024U * 1024U);
+        direct_streams_[layers] = direct && (shared || animated || bytes >= 1024U * 1024U);
         cached = direct_streams_[layers] ? sources.size() * sizeof(PackedVisibilityGeometry::Stream) : bytes;
     }
     return *cached;
@@ -1227,7 +1228,7 @@ std::vector<RayInstanceInput> RenderScene::ray_placements(std::span<SceneInstanc
                     if (auto const prior = resources_.find_mesh(*previous)) {
                         auto const& cache = prior->ray_build(ray_build_.build);
                         if (auto const& base = cache.refitted ? cache.refitted : cache.blas) {
-                            blas = base->try_refit(source);
+                            blas = base->try_refit(instance.mesh);
                         }
                     }
                 }
@@ -1235,11 +1236,7 @@ std::vector<RayInstanceInput> RenderScene::ray_placements(std::span<SceneInstanc
             if (blas) {
                 ++stats.ray_blas_refits;
             } else {
-                blas = build_ray_blas(source.vertices, source.indices,
-                                      source.deformation_active && source.previous_pose_valid
-                                          ? std::span<XMFLOAT3 const>(source.previous_positions)
-                                          : std::span<XMFLOAT3 const>{},
-                                      ray_build_.build);
+                blas = build_ray_blas(instance.mesh, ray_build_.build);
                 ++stats.ray_blas_builds;
             }
         }
@@ -1836,8 +1833,11 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
         [](auto const& a, auto const& b) { return a.readers.camera == b.readers.camera && a.readers.rays == b.readers.rays; });
     // Compare the sources actually used for reconstruction. Reordering
     // placements or replacing a layer-only mesh cannot invalidate opaque data.
+    bool const joining_rays = ray_queries && ray_build_.share_indexed_triangles && !rays_.has_geometry() && !ray_build_pending_;
     bool const visibility_sources_changed = visibility_geometry_ && [&] {
         auto const& atlas = *visibility_geometry_->atlas;
+        if (joining_rays && !atlas.direct() && resident_table_bytes_[visibility_layers_])
+            return true;
         if (bindings_changed && std::ranges::any_of(atlas.sources(), [&](auto const& source) {
                 auto const it = new_meshes.find(source.get());
                 return it == new_meshes.end() || (atlas.direct() && it->second != meshes_.at(source.get()));
@@ -2131,6 +2131,12 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
         pending = !ray_publication;
     } else {
         rays_.cancel_atlas();
+        if (!ray_queries && (rays_.has_geometry() || ray_build_pending_)) {
+            // An indexed atlas can own the final reference to draw streams.
+            // Stage an empty publication so the ordinary rollback and fence
+            // paths also cover the last reader leaving the World.
+            ray_publication = rays_.prepare({}, {}, uploads, stats, split_ray_geometry_, effective_ray_build(), false);
+        }
     }
     auto                                       buffers = graphics::upload_static_buffers(graphics_, uploads);
     std::optional<FrustumCulling::Publication> culling_publication;
@@ -2335,12 +2341,6 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     environment_ = std::move(pending_environment);
     bool const radiance_changed = coverage_changed || geometry_changed || selection_changed || materials_changed ||
                                   stats.instance_bytes != 0U || lights_changed || environment_changed || caster_flags_changed;
-    // A view that excluded rays cannot borrow a previous publication,
-    // even if its geometry is identical. Invalidation retains the backing
-    // storage and lets a later admitted publication reuse compatible data.
-    if (pending || !ray_queries) {
-        rays_.invalidate();
-    }
     world_bounds_ = world.bounds;
     source_lights_ = std::move(world.lights);
 
@@ -2361,7 +2361,7 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
         meshes_ = std::move(staged_meshes);
     // A pose cannot change stream sizes or pool identity. Camera roles
     // affect both source sets. Ordered layers are included in path views.
-    if (!retain_meshes || roles_changed)
+    if (!retain_meshes || roles_changed || joining_rays)
         visibility_bytes_ = {};
     else if (layer_flags_changed)
         visibility_bytes_[0].reset();
@@ -2442,6 +2442,8 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     if (ray_publication) {
         rays_.publish(std::move(*ray_publication), std::span(buffers).subspan(ray_buffer_start));
     }
+    if (pending || !ray_queries)
+        rays_.invalidate();
     excluded_cells_ = std::move(world.excluded_cells);
     ray_build_pending_ = pending;
     cell_source_ = !excluded_cells_.empty() && (pending || rays_.prepared_acceleration()) ? std::move(world.cell_source) : nullptr;

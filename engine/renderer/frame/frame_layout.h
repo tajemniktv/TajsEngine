@@ -91,7 +91,8 @@ constexpr unsigned receiver_lights_srv = lights_srv + (152U - 116U);
 constexpr unsigned local_shadow_mask_srv = lights_srv + (153U - 116U);
 constexpr unsigned environment_ggx_srv = lights_srv + (154U - 116U);
 constexpr unsigned environment_filter_srv = lights_srv + (155U - 116U);
-constexpr unsigned scene_table_size = 156U - 116U;
+constexpr unsigned indexed_ray_geometry_srv = lights_srv + (156U - 116U);
+constexpr unsigned scene_table_size = 157U - 116U;
 constexpr unsigned surface_instances_root = 7;
 constexpr unsigned primitive_base_root = surface_instances_root + 1;
 constexpr unsigned ray_diagnostics_root = primitive_base_root + 1;
@@ -112,6 +113,7 @@ constexpr unsigned material_texture_srv = cluster_preview_srv + 1;
 // Two raw views per independently addressed static stream. Material
 // descriptors retain their existing indices in every frame-slot heap.
 constexpr unsigned geometry_descriptor_count = 16384;
+constexpr unsigned ray_geometry_descriptor_count = 16384;
 constexpr unsigned pass_constant_count = 16;
 
 constexpr bool diffuse_inputs(FrameOptions const& frame) { return frame.uses_screen_diffuse() || frame.diffuse_view(); }

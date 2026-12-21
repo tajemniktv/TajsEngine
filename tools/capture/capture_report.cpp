@@ -171,10 +171,11 @@ void write_residency(std::ostream& out, FrameReport const& report) {
         mips.pending_bytes);
     auto write_atlas = [&](std::string_view key, RayAtlasUpdateStats const& atlas) {
         out << std::format("         \"{}\": {{\"action\": {}, \"reason\": {}, \"upload_bytes\": {}, \"gpu_copy_bytes\": {}, "
-                           "\"capacity_bytes\": {}, \"overlap_bytes\": {}, \"retained_bytes\": {}, \"jobs\": {}}},\n",
+                           "\"capacity_bytes\": {}, \"overlap_bytes\": {}, \"retained_bytes\": {}, \"cpu_triangle_upload_bytes\": {}, "
+                           "\"indexed_triangles\": {}, \"jobs\": {}}},\n",
                            key, json_string(ray_atlas_action_name(atlas.action)), json_string(ray_atlas_reason_name(atlas.reason)),
                            atlas.upload_bytes, atlas.gpu_copy_bytes, atlas.capacity_bytes, atlas.overlap_bytes, atlas.retained_bytes,
-                           atlas.jobs);
+                           atlas.cpu_triangle_upload_bytes, atlas.indexed_triangles, atlas.jobs);
     };
     write_atlas("ray_atlas_update", report.ray_atlas_update);
     write_atlas("ray_pose_atlas_update", report.ray_pose_atlas_update);
@@ -413,8 +414,9 @@ void write_frame(std::ostream& out, const FrameReport& report) {
                            sample->ray_instrumented, sample->ray_queries ? std::to_string(*sample->ray_queries) : "null");
         auto const& updates = sample->geometry_updates;
         out << std::format(
-            R"("geometry_updates": {{"publications": {}, "repacks": {}, "upload_bytes": {}, "gpu_copy_bytes": {}, "peak_overlap_bytes": {}}}, )",
-            updates.publications, updates.repacks, updates.upload_bytes, updates.gpu_copy_bytes, updates.peak_overlap_bytes);
+            R"("geometry_updates": {{"publications": {}, "repacks": {}, "upload_bytes": {}, "gpu_copy_bytes": {}, "peak_overlap_bytes": {}, "peak_cpu_triangle_upload_bytes": {}}}, )",
+            updates.publications, updates.repacks, updates.upload_bytes, updates.gpu_copy_bytes, updates.peak_overlap_bytes,
+            updates.peak_cpu_triangle_upload_bytes);
         out << std::format("\"detailed_gpu\": {}, \"details_truncated\": {}, \"gpu_details\": [", sample->detailed_gpu,
                            sample->details_truncated);
         for (unsigned i = 0; i < sample->gpu_details.size(); ++i) {
@@ -449,6 +451,15 @@ void write_frame(std::ostream& out, const FrameReport& report) {
         auto const& lod = sample->mesh_lod;
         auto const& pages = lod.paging;
         auto const& displacement = sample->displacement;
+        if (lod.demand) {
+            auto const&          demand = *lod.demand;
+            constexpr std::array providers{"exact_indexed", "indexed_clusters", "whole_mesh", "fixed_pages", "virtualized", "fixed_world"};
+            constexpr std::array quality{"inactive", "exact_source", "projected_error", "world_error", "matched_camera"};
+            auto const           describe = [&](GeometryRequest request) { return quality.at(static_cast<std::size_t>(request.quality)); };
+            out << std::format(R"("geometry_demand": {{"provider": "{}", "camera": "{}", "shadows": "{}", "rays": "{}"}}, )",
+                               providers.at(static_cast<std::size_t>(demand.provider)), describe(demand.camera), describe(demand.shadows),
+                               describe(demand.rays));
+        }
         out << std::format(R"("resident_instances": {}, "replacement_index_bytes": {}, "coverage_index_bytes": {}, )",
                            lod.resident_instances, lod.replacement_bytes, lod.coverage_index_bytes);
         auto const& r = pages.routing;
@@ -664,6 +675,7 @@ void write_scene(std::ostream& out, const SceneReport& report) {
         "                 \"ray_gpu_meshes\": {}, \"ray_gpu_refit_meshes\": {}, \"ray_gpu_fallback_meshes\": {},\n"
         "                 \"ray_atlas_single_leaves\": {}, \"ray_atlas_binary_fallbacks\": {},\n"
         "                 \"ray_atlas_node_bytes\": {}, \"ray_atlas_triangle_bytes\": {},\n"
+        "                 \"ray_blas_triangle_order_bytes\": {}, \"ray_atlas_triangle_directory_bytes\": {},\n"
         "                 \"ray_static_atlas_uploaded\": {}, \"ray_deformed_atlas_uploaded\": {}}},\n",
         uploads.mesh_uploads, uploads.texture_uploads, uploads.instance_bytes, uploads.ray_tlas_rebuilt, uploads.ray_blas_uploaded,
         uploads.ray_tlas_refitted, uploads.ray_tlas_quality_rebuilt, uploads.ray_blas_builds, uploads.ray_blas_refits,
@@ -671,7 +683,8 @@ void write_scene(std::ostream& out, const SceneReport& report) {
         uploads.ray_atlas_pending, uploads.ray_atlas_background, uploads.ray_gpu_dispatches, uploads.ray_gpu_topology_bytes,
         uploads.ray_gpu_scratch_bytes, uploads.ray_node_upload_bytes, uploads.ray_gpu_meshes, uploads.ray_gpu_refit_meshes,
         uploads.ray_gpu_fallback_meshes, uploads.ray_atlas_single_leaves, uploads.ray_atlas_binary_fallbacks, uploads.ray_atlas_node_bytes,
-        uploads.ray_atlas_triangle_bytes, uploads.ray_static_atlas_uploaded, uploads.ray_deformed_atlas_uploaded);
+        uploads.ray_atlas_triangle_bytes, uploads.ray_blas_triangle_order_bytes, uploads.ray_atlas_triangle_directory_bytes,
+        uploads.ray_static_atlas_uploaded, uploads.ray_deformed_atlas_uploaded);
     const auto& staging = report.staging;
     out << std::format(
         "     \"upload_staging\": {{\"staged_bytes\": {}, \"reusable_capacity_bytes\": {},\n"

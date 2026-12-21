@@ -55,21 +55,18 @@ float geometry_focal_pixels(scene::Camera const& camera, unsigned width, unsigne
     return std::hypot(focal, .5F * std::hypot(float(width), float(height)));
 }
 
-bool needs_mesh_lods(FrameOptions const& options) {
-    return options.output != Output::PathReference && (options.path_mesh_error_m > 0 || options.static_mesh_lod_error_pixels > 0 ||
-                                                       uses_mesh_clusters(options) || options.mesh_page_budget_kib > 0);
-}
+bool needs_mesh_lods(FrameOptions const& options) { return geometry_provider(options) != GeometryProvider::ExactIndexed; }
 
 bool MeshLodWindow::covers(scene::Camera const& next, unsigned w, unsigned h, FrameOptions const& options, bool shadow_maps) const {
-    if (path_mesh_error_m != options.path_mesh_error_m)
+    if (path_mesh_error_m != options.path_mesh_error_m || mapped_shadows != shadow_maps ||
+        match_camera_geometry != options.match_camera_geometry)
         return false;
     if (path_mesh_error_m > 0)
         return needs_mesh_lods(options) && uses_mesh_clusters(options) == clusters;
     float const distance = translation_m;
     // The sum of Euler deltas bounds the total rotation angle.
-    return recover_mesh_detail == options.recover_mesh_detail && gpu_geometry == options.gpu_geometry &&
-           (!gpu_geometry || mapped_shadows == shadow_maps) && width == w && height == h && needs_mesh_lods(options) &&
-           options.static_mesh_lod_error_pixels == error_pixels && options.mesh_page_budget_kib == budget_kib &&
+    return recover_mesh_detail == options.recover_mesh_detail && gpu_geometry == options.gpu_geometry && width == w && height == h &&
+           needs_mesh_lods(options) && options.static_mesh_lod_error_pixels == error_pixels && options.mesh_page_budget_kib == budget_kib &&
            uses_mesh_clusters(options) == clusters &&
            (view_independent || std::hypot(camera.position.x - next.position.x, camera.position.y - next.position.y,
                                            camera.position.z - next.position.z) <= distance) &&
@@ -357,19 +354,21 @@ MeshLodSelection MeshLodCache::select(scene::RenderWorldSnapshot const& world, s
                                       bool interactive, MeshReaderRequest readers) {
     TAJS_PROFILE_SCOPE_CATEGORY("Renderer.SelectGeometry", diagnostics::Category::Scene);
     MeshLodSelection result;
-    if (!needs_mesh_lods(options)) {
+    auto&            status = result.status;
+    auto const       demand = readers.demand(options);
+    status.demand = demand;
+    bool const indexed = demand.provider == GeometryProvider::ExactIndexed;
+    if (indexed) {
         instance_sources_.clear();
         entries_.clear();
         pages_ = {};
-        return result;
+        // A single immutable source cut is implicit. Avoid an O(placements)
+        // parallel choice table and a second World copy for this common case.
+        if (readers.terrain_levels.empty() || options.output == Output::PathReference)
+            return result;
     }
-    for (auto& pair : entries_) {
+    for (auto& pair : entries_)
         pair.second.seen = false;
-    }
-    auto&      status = result.status;
-    auto const demand = readers.demand(options);
-    if (options.gpu_geometry)
-        status.demand = demand;
     result.choices.reserve(world.sections.size());
     for (auto const& section : world.sections) {
         auto& choice = result.choices.emplace_back();
@@ -378,8 +377,6 @@ MeshLodSelection MeshLodCache::select(scene::RenderWorldSnapshot const& world, s
         choice.terrain = section.terrain_lods.get();
     }
     auto const resolve_cuts = [&] {
-        if (!status.demand)
-            return;
         auto terrain = readers.terrain_levels;
         for (std::size_t i = 0; i < result.choices.size(); ++i) {
             auto&       choice = result.choices[i];
@@ -392,7 +389,16 @@ MeshLodSelection MeshLodCache::select(scene::RenderWorldSnapshot const& world, s
             }
             bool const alternative =
                 choice.terrain ? choice.level != 0 : choice.pages || (choice.mesh && choice.mesh.get() != choice.source);
-            choice.cuts = demand.resolve(section.membership(), alternative);
+            // Clustering alone permutes triangles. Share that exact indexed
+            // stream when a complete remap exists. Mixed LOD and dense
+            // alternatives can contain proxy suffixes and stay separate.
+            bool const reordered = choice.clusters && !choice.pages && !choice.level && choice.source_triangles && choice.source &&
+                                   choice.source_triangles->size() == choice.source->indices.size() / 3;
+            auto       placement = demand;
+            if (choice.terrain && options.output != Output::PathReference && section.terrain_lod_error_pixels > 0.F)
+                placement.camera = {GeometryQuality::ProjectedError, graphics::MemorySubsystem::MeshPages,
+                                    section.terrain_lod_error_pixels};
+            choice.cuts = placement.resolve(section.membership(), alternative, reordered);
             // Terrain owns its own evaluated chunk selection. A reduced static
             // mesh cannot stand in for the missing source of a fixed reader.
             if (!choice.terrain && (choice.cuts->shadows == GeometryCut::Source || choice.cuts->rays == GeometryCut::Source) &&
@@ -402,9 +408,13 @@ MeshLodSelection MeshLodCache::select(scene::RenderWorldSnapshot const& world, s
         if (!terrain.empty())
             throw std::invalid_argument("Unexpected terrain cut for geometry demand.");
     };
-    bool const fixed = options.path_mesh_error_m > 0;
+    if (indexed) {
+        resolve_cuts();
+        return result;
+    }
+    bool const fixed = demand.provider == GeometryProvider::FixedWorld;
     bool const yield_detail = demand.camera.yield_detail(readers.pressure);
-    if (!fixed && options.gpu_geometry && options.mesh_page_budget_kib &&
+    if (demand.provider == GeometryProvider::Virtualized &&
         select_instances(world, camera, width, height, yield_detail ? 0U : options.mesh_page_budget_kib, result)) {
         resolve_cuts();
         entries_.clear();
@@ -414,7 +424,7 @@ MeshLodSelection MeshLodCache::select(scene::RenderWorldSnapshot const& world, s
     instance_sources_.clear();
     if (fixed) {
         pages_ = {};
-    } else if (interactive && resources_ && !options.gpu_geometry && options.mesh_page_budget_kib && width && height &&
+    } else if (interactive && resources_ && demand.provider == GeometryProvider::FixedPages && width && height &&
                exact_sources_fit(world, options, *resources_)) {
         pages_ = {};
         status.paging.fully_resident = true;
@@ -480,7 +490,7 @@ MeshLodSelection MeshLodCache::select(scene::RenderWorldSnapshot const& world, s
             double const scale = geometry_transform_scale(DirectX::XMLoadFloat4x4(&section.transform));
             for (unsigned level = 1; level < levels.size(); ++level) {
                 double const error = scale * levels[level].error_m;
-                if (!std::isfinite(error) || error > options.path_mesh_error_m)
+                if (!std::isfinite(error) || error > demand.camera.error_m)
                     break;
                 choice.level = level;
             }
@@ -491,7 +501,7 @@ MeshLodSelection MeshLodCache::select(scene::RenderWorldSnapshot const& world, s
         } else if (levels.size() > 1 && !status.paging.fully_resident && options.static_mesh_lod_error_pixels > 0) {
             proxy.transform = section.transform;
             proxy.bounds = turn_bounds(section.bounds, camera, turn_radians, turn_radians > 0 ? MeshLodWindow::translation_m : 0.F);
-            bool const   radial = interactive && !status.demand && readers.rays && !options.mesh_page_budget_kib;
+            bool const   radial = interactive && demand.rays.quality == GeometryQuality::MatchedCamera && !options.mesh_page_budget_kib;
             double const scale = radial ? 1. : mesh_projected_error(proxy, camera, width, height, 1.F, turn_radians);
             auto const   projected = [&](float e) { return radial ? radial_error(section, camera, width, height, e) : scale * e; };
             bool const   known = index < previous.size() && previous[index].source == choice.source && previous[index].key == choice.key;
@@ -499,7 +509,7 @@ MeshLodSelection MeshLodCache::select(scene::RenderWorldSnapshot const& world, s
                 // Require room to spare before coarsening. Refinement is
                 // immediate when the requested budget would be exceeded.
                 double const fraction = known && previous[index].level < level ? .85 : 1.;
-                if (projected(levels[level].error_m) > options.static_mesh_lod_error_pixels * fraction) {
+                if (projected(levels[level].error_m) > demand.camera.error_pixels * fraction) {
                     break;
                 }
                 choice.level = level;

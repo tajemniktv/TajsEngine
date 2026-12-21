@@ -122,16 +122,16 @@ void compare_builds(std::span<Mesh const> poses) {
             updates[f - warmup] = update_ms;
             refits += refitted ? 1U : 0U;
         }
-        std::vector<RayGeometryTriangle const*> by_source(rebuilt->triangles().size());
+        std::vector<std::optional<RayGeometryTriangle>> by_source(rebuilt->triangle_count());
         for (auto const& triangle : rebuilt->triangles()) {
-            by_source.at(triangle.source_triangle) = &triangle;
+            by_source.at(triangle.source_triangle) = triangle;
         }
         ASSERT_EQ(next->triangles().size(), by_source.size());
         for (auto const& triangle : next->triangles()) {
             auto& original = by_source.at(triangle.source_triangle);
-            ASSERT_NE(original, nullptr);
-            ASSERT_TRUE(std::ranges::equal(std::as_bytes(std::span(original, 1)), std::as_bytes(std::span(&triangle, 1))));
-            original = nullptr;
+            ASSERT_TRUE(original);
+            ASSERT_TRUE(std::ranges::equal(std::as_bytes(std::span(&*original, 1)), std::as_bytes(std::span(&triangle, 1))));
+            original.reset();
         }
         prior = std::move(next);
     }

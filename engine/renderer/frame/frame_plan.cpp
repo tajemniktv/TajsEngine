@@ -554,12 +554,13 @@ FrameOptions frame_options(scene::RenderSettings const& settings) {
                                                : DepthPrediction::Off,
                        .gpu_shadow_culling = settings.gpu_shadow_culling,
                        .wave_culling = settings.wave_culling,
-                       .static_mesh_lod_error_pixels = settings.static_mesh_lod_enabled ? settings.static_mesh_lod_error_pixels : 0,
+                       .static_mesh_lod_error_pixels =
+                           (settings.gpu_geometry || settings.static_mesh_lod_enabled) ? settings.static_mesh_lod_error_pixels : 0,
                        .path_mesh_error_m = settings.path_fixed_lod ? settings.path_mesh_error_m : 0.F,
                        .terrain_cell_proxies = settings.terrain_cell_proxies,
-                       .mesh_cluster_culling = settings.mesh_cluster_culling,
+                       .mesh_cluster_culling = settings.gpu_geometry || settings.mesh_cluster_culling,
                        .gpu_geometry = settings.gpu_geometry,
-                       .mesh_page_budget_kib = settings.mesh_paging_enabled ? settings.mesh_page_budget_kib : 0,
+                       .mesh_page_budget_kib = (settings.gpu_geometry || settings.mesh_paging_enabled) ? settings.mesh_page_budget_kib : 0,
                        .material_mip_upload_kib = settings.mip_streaming_enabled ? settings.material_mip_upload_kib : 0,
                        .material_gpu_budget_mib = settings.material_gpu_budget_mib,
                        .material_cpu_budget_mib = settings.material_cpu_budget_mib,
@@ -692,8 +693,13 @@ FrameOptions resolve_work_limits(FrameOptions requested) {
         requested.static_mesh_lod_error_pixels = 0;
         requested.mesh_page_budget_kib = 0;
     }
-    requested.gpu_geometry &= requested.mesh_page_budget_kib && uses_mesh_clusters(requested) && requested.gpu_frustum_culling &&
-                              requested.visibility_buffer() && !requested.path_transport;
+    if (requested.gpu_geometry && !(requested.mesh_page_budget_kib && uses_mesh_clusters(requested) && requested.gpu_frustum_culling &&
+                                    requested.visibility_buffer() && !requested.path_transport)) {
+        // A rejected GPU request cannot silently activate the CPU comparison cuts.
+        requested.gpu_geometry = false;
+        requested.mesh_page_budget_kib = 0;
+        requested.static_mesh_lod_error_pixels = 0;
+    }
     requested.shadow_update_budget = std::min(requested.shadow_update_budget, scene::RenderSettings::max_shadow_updates_per_frame);
     requested.probe_updates_per_frame =
         std::clamp(requested.probe_updates_per_frame, 1U, scene::RenderSettings::max_probe_updates_per_frame);
@@ -1163,8 +1169,12 @@ FramePlan make_frame_plan(FrameOptions request, FrameAvailability const& availab
     auto const publication = complete ? publication_for(plan)
                                       : frame_publication(request, availability.has_back_transmission,
                                                           availability.has_shadow_casting_sun || availability.has_local_shadow_lights);
-    plan.effective.gpu_geometry &=
-        publication.permits_camera_cut() && plan.effective.mesh_cluster_culling && plan.effective.visibility_buffer();
+    if (plan.effective.gpu_geometry &&
+        !(publication.permits_camera_cut() && plan.effective.mesh_cluster_culling && plan.effective.visibility_buffer())) {
+        plan.effective.gpu_geometry = false;
+        plan.effective.mesh_page_budget_kib = 0;
+        plan.effective.static_mesh_lod_error_pixels = 0;
+    }
     plan.effective.ray_build.asynchronous &= publication.defer_rays;
     if (availability.interactive_materials) {
         plan.effective.material_gpu_budget_mib = publication.mip_upload_kib ? request.material_gpu_budget_mib : 0U;

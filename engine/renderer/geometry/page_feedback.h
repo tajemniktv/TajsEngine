@@ -5,24 +5,24 @@
 #include <wrl/client.h>
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <vector>
 
 namespace tajs::renderer {
-// Source and group are local to one immutable camera publication. Each
-// range reduces all placements of one source/group to a single GPU vote.
 struct PageCandidate {
     DirectX::XMFLOAT3 minimum;
-    unsigned          source;
     DirectX::XMFLOAT3 maximum;
-    unsigned          group;
-    float             refine_below_w;
-    unsigned          resident;
 };
 
+// Source and group are local to one immutable camera publication. Each
+// range reduces all placements of one source/group to a single GPU vote.
 struct PageRange {
     unsigned first, count;
+    unsigned source, group;
+    float    refine_below_w;
+    unsigned resident;
 };
 
 struct MeshPageRequest {
@@ -46,7 +46,19 @@ struct PageFeedback {
     static constexpr unsigned max_age_frames = 4;
     std::uint64_t             issued_frame = 0;
     bool                      unresolved = false;
-    static constexpr unsigned capacity = 65535; // One dispatch group per distinct page.
+    // Keep the input table, GPU votes and readback within the prior worst-case
+    // per-publication footprint. The number of placements and distinct pages
+    // can now trade space without depending on the dispatch dimensions.
+    static constexpr std::size_t bytes = 5U * 1024U * 1024U;
+    static constexpr std::size_t range_bytes = sizeof(PageRange) + 2 * sizeof(MeshPageRequest);
+    static std::optional<std::size_t> remaining_after_source(std::size_t remaining, std::size_t groups, std::size_t placements) {
+        if (groups > remaining / range_bytes)
+            return std::nullopt;
+        remaining -= groups * range_bytes;
+        if (groups && placements > remaining / sizeof(PageCandidate) / groups)
+            return std::nullopt;
+        return remaining - groups * placements * sizeof(PageCandidate);
+    }
     using Pose = std::array<float, 6>;
     std::optional<Pose>                    pose;
     std::vector<PageCandidate>             candidates;

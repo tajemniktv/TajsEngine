@@ -1290,6 +1290,30 @@ TEST(RendererFramePlan, VisibilityAdmissionFollowsResolvedPrimary) {
     }
 }
 
+TEST(RendererFramePlan, GpuDetailDoesNotActivateCpuExperiments) {
+    tajs::scene::RenderSettings settings;
+    FrameAvailability           world{.has_instances = true};
+    auto const                  ordinary = make_frame_plan(frame_options(settings), world);
+    EXPECT_FALSE(ordinary.effective.gpu_geometry);
+    EXPECT_EQ(ordinary.effective.mesh_page_budget_kib, 0U);
+    EXPECT_EQ(ordinary.effective.static_mesh_lod_error_pixels, 0.F);
+    settings.gpu_geometry = true;
+    settings.gpu_frustum_culling = true;
+    auto       requested = frame_options(settings);
+    auto const selected = make_frame_plan(requested, world);
+    EXPECT_TRUE(selected.effective.gpu_geometry);
+    EXPECT_TRUE(selected.effective.mesh_cluster_culling);
+    EXPECT_GT(selected.effective.mesh_page_budget_kib, 0U);
+    requested.gpu_frustum_culling = false;
+    requested.static_mesh_lod_error_pixels = 20.F;
+    requested.mesh_page_budget_kib = 1024;
+    auto const unavailable = make_frame_plan(requested, world);
+    EXPECT_TRUE(unavailable.requested.gpu_geometry);
+    EXPECT_FALSE(unavailable.effective.gpu_geometry);
+    EXPECT_EQ(unavailable.effective.mesh_page_budget_kib, 0U);
+    EXPECT_EQ(unavailable.effective.static_mesh_lod_error_pixels, 0.F);
+}
+
 TEST(RendererFramePlan, GeometryHierarchyRequiresPagedRasterVisibility) {
     FrameOptions options;
     options.gpu_geometry = options.mesh_cluster_culling = options.gpu_frustum_culling = true;

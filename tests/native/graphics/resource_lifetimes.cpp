@@ -900,49 +900,52 @@ TEST(GraphicsResourceLifetimesGpu, SceneMemoryCycles) {
 
 TEST(GraphicsResourceLifetimesGpu, FreshCopiesBypassBusyDirectSlots) {
     using namespace tajs::graphics;
-    Device                 device(tajs::test::validation());
-    std::vector<std::byte> first(65536, std::byte{0x42});
-    std::vector<std::byte> second(16384, std::byte{0x75});
-    std::array const       tail{std::span<std::byte const>(second)};
-    std::array const       requests{
-        StaticBufferUpload{.bytes = first, .final_state = D3D12_RESOURCE_STATE_COPY_SOURCE, .additional = tail, .reserve_tail = true},
-        StaticBufferUpload{.bytes = second, .final_state = D3D12_RESOURCE_STATE_COPY_SOURCE, .reserve_tail = true}};
-    std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>> buffers;
-    tajs::test::run_with_gpu_held(device, [&] {
-        for (unsigned i = 0; i < CommandQueue::slot_count; ++i) {
-            static_cast<void>(device.begin());
-            device.submit(false);
-        }
-        auto const sequence = device.last_submission();
-        buffers = upload_fresh_buffers(device, requests);
-        EXPECT_EQ(device.last_submission(), sequence);
+    for (unsigned bytes_per_stream : {65536U, 4096U}) {
+        SCOPED_TRACE(bytes_per_stream);
+        Device                 device(tajs::test::validation());
+        std::vector<std::byte> first(bytes_per_stream, std::byte{0x42});
+        std::vector<std::byte> second(bytes_per_stream / 4, std::byte{0x75});
+        std::array const       tail{std::span<std::byte const>(second)};
+        std::array const       requests{
+            StaticBufferUpload{.bytes = first, .final_state = D3D12_RESOURCE_STATE_COPY_SOURCE, .additional = tail, .reserve_tail = true},
+            StaticBufferUpload{.bytes = second, .final_state = D3D12_RESOURCE_STATE_COPY_SOURCE, .reserve_tail = true}};
+        std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>> buffers;
+        tajs::test::run_with_gpu_held(device, [&] {
+            for (unsigned i = 0; i < CommandQueue::slot_count; ++i) {
+                static_cast<void>(device.begin());
+                device.submit(false);
+            }
+            auto const sequence = device.last_submission();
+            buffers = upload_fresh_buffers(device, requests);
+            EXPECT_EQ(device.last_submission(), sequence);
+            EXPECT_EQ(device.upload_staging_stats().copy_submissions, 1U);
+        });
+        ASSERT_EQ(buffers.size(), 2U);
+        EXPECT_GT(buffers[0]->GetDesc().Width, first.size() + second.size());
+        EXPECT_GT(buffers[1]->GetDesc().Width, second.size());
+        auto const size = first.size() + second.size() * 2;
+        EXPECT_EQ(device.upload_staging_stats().copy_bytes, size);
+        auto  readback = create_buffer(device.native(), size, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST);
+        auto& list = device.begin();
+        list.CopyBufferRegion(readback.Get(), 0, buffers[0].Get(), 0, first.size() + second.size());
+        list.CopyBufferRegion(readback.Get(), first.size() + second.size(), buffers[1].Get(), 0, second.size());
+        device.submit();
+        void*             data = nullptr;
+        D3D12_RANGE const range{0, size}, empty{0, 0};
+        ASSERT_TRUE(SUCCEEDED(readback->Map(0, &range, &data)));
+        auto const* bytes = static_cast<std::byte const*>(data);
+        EXPECT_TRUE(std::equal(first.begin(), first.end(), bytes));
+        EXPECT_TRUE(std::equal(second.begin(), second.end(), bytes + first.size()));
+        EXPECT_TRUE(std::equal(second.begin(), second.end(), bytes + first.size() + second.size()));
+        readback->Unmap(0, &empty);
+        // A predecessor may still be read by graphics. This edit must preserve
+        // ordering on the original direct queue even at the async threshold.
+        StaticBufferUpload edit{.bytes = first, .final_state = D3D12_RESOURCE_STATE_COPY_SOURCE, .predecessor = buffers[0].Get()};
+        auto               replacement = upload_static_buffers(device, std::span(&edit, 1));
+        device.wait_idle();
+        EXPECT_EQ(replacement.size(), 1U);
         EXPECT_EQ(device.upload_staging_stats().copy_submissions, 1U);
-    });
-    ASSERT_EQ(buffers.size(), 2U);
-    EXPECT_GT(buffers[0]->GetDesc().Width, first.size() + second.size());
-    EXPECT_GT(buffers[1]->GetDesc().Width, second.size());
-    auto const size = first.size() + second.size() * 2;
-    EXPECT_EQ(device.upload_staging_stats().copy_bytes, size);
-    auto  readback = create_buffer(device.native(), size, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST);
-    auto& list = device.begin();
-    list.CopyBufferRegion(readback.Get(), 0, buffers[0].Get(), 0, first.size() + second.size());
-    list.CopyBufferRegion(readback.Get(), first.size() + second.size(), buffers[1].Get(), 0, second.size());
-    device.submit();
-    void*             data = nullptr;
-    D3D12_RANGE const range{0, size}, empty{0, 0};
-    ASSERT_TRUE(SUCCEEDED(readback->Map(0, &range, &data)));
-    auto const* bytes = static_cast<std::byte const*>(data);
-    EXPECT_TRUE(std::equal(first.begin(), first.end(), bytes));
-    EXPECT_TRUE(std::equal(second.begin(), second.end(), bytes + first.size()));
-    EXPECT_TRUE(std::equal(second.begin(), second.end(), bytes + first.size() + second.size()));
-    readback->Unmap(0, &empty);
-    // A predecessor may still be read by graphics. This edit must preserve
-    // ordering on the original direct queue even at the async threshold.
-    StaticBufferUpload edit{.bytes = first, .final_state = D3D12_RESOURCE_STATE_COPY_SOURCE, .predecessor = buffers[0].Get()};
-    auto               replacement = upload_static_buffers(device, std::span(&edit, 1));
-    device.wait_idle();
-    EXPECT_EQ(replacement.size(), 1U);
-    EXPECT_EQ(device.upload_staging_stats().copy_submissions, 1U);
+    }
 }
 
 TEST(GraphicsResourceLifetimesGpu, SparseTexturePrefix) {

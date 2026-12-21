@@ -79,7 +79,7 @@ void check_tree(RayBlas const& blas, std::size_t triangle_count) {
         auto const count = node.right_or_count & ~ray_bvh_leaf_flag;
         require(node.left_or_first == next_triangle && count > 0U && count <= 4U && next_triangle + count <= triangles.size(),
                 "invalid BLAS leaf range");
-        for (auto const& triangle : triangles.subspan(next_triangle, count)) {
+        for (auto const& triangle : triangles | std::views::drop(next_triangle) | std::views::take(count)) {
             require(triangle.source_triangle < seen.size() && !seen[triangle.source_triangle], "invalid or repeated source triangle");
             seen[triangle.source_triangle] = true;
             require(contains(triangle.a) && contains(triangle.b) && contains(triangle.c), "leaf misses a triangle vertex");
@@ -217,13 +217,13 @@ void run(RayBuildMethod method) {
     check_geometry(acceleration, worlds);
 
     const auto* const             blas_address = acceleration.blas_nodes().data();
-    const auto* const             triangles_address = acceleration.triangles().data();
+    const auto* const             atlas_address = acceleration.atlas();
     const std::vector<RayBvhNode> previous_tlas(acceleration.tlas_nodes().begin(), acceleration.tlas_nodes().end());
     inputs[0].local_to_world = worlds[0].transform = store(XMMatrixScaling(0.55f, 1.7f, 2.2f) * XMMatrixTranslation(-7, -5, 5));
     inputs[2].local_to_world = worlds[2].transform = store(XMMatrixRotationY(-0.37f) * XMMatrixTranslation(1, -6, 0));
     const auto edited = acceleration.set_instances(inputs);
     require(!edited.blas_changed && !edited.tlas_rebuilt && edited.tlas_refitted && edited.instances_changed &&
-                acceleration.blas_nodes().data() == blas_address && acceleration.triangles().data() == triangles_address,
+                acceleration.blas_nodes().data() == blas_address && acceleration.atlas() == atlas_address,
             "transform-only edits replaced packed BLAS backing or rebuilt the TLAS");
     require(std::ranges::equal(previous_tlas, acceleration.tlas_nodes(),
                                [](const RayBvhNode& a, const RayBvhNode& b) {
@@ -259,7 +259,10 @@ void run(RayBuildMethod method) {
     require(removed.blas_changed && removed.tlas_rebuilt && acceleration.triangles().size() == 8,
             "unused BLAS was not removed from the packed stream");
     check_geometry(acceleration, std::span(worlds).subspan(1));
-    acceleration.set_instances({});
+    auto const cleared = acceleration.set_instances({});
+    EXPECT_TRUE(cleared.instances_changed);
+    EXPECT_FALSE(cleared.tlas_rebuilt);
+    EXPECT_FALSE(cleared.tlas_refitted);
     require(acceleration.instances().empty() && acceleration.tlas_nodes().empty() && acceleration.blas_nodes().empty(),
             "empty publication retained stale GPU data");
 }
@@ -477,10 +480,12 @@ void check_refit(RayBuildMethod method) {
     EXPECT_LT(original->nodes().front().maximum.z, refitted->nodes().front().minimum.z);
     auto const rebuilt = build_ray_blas(pose.vertices, pose.indices, pose.previous_positions, method);
     ASSERT_EQ(refitted->triangles().size(), rebuilt->triangles().size());
+    auto const rebuilt_triangles = rebuilt->triangles();
     for (auto const& triangle : refitted->triangles()) {
-        auto const counterpart = std::ranges::find(rebuilt->triangles(), triangle.source_triangle, &RayGeometryTriangle::source_triangle);
-        ASSERT_NE(counterpart, rebuilt->triangles().end());
-        EXPECT_EQ(std::memcmp(&triangle, &*counterpart, sizeof(triangle)), 0);
+        auto const counterpart = std::ranges::find(rebuilt_triangles, triangle.source_triangle, &RayGeometryTriangle::source_triangle);
+        ASSERT_NE(counterpart, rebuilt_triangles.end());
+        auto const expected = *counterpart;
+        EXPECT_EQ(std::memcmp(&triangle, &expected, sizeof(triangle)), 0);
     }
     auto const bind = fixture;
     fixture.vertices.assign(pose.vertices.begin(), pose.vertices.end());
@@ -500,7 +505,7 @@ void check_refit(RayBuildMethod method) {
         auto const atlas = std::make_shared<PackedRayGeometry const>(std::array{stationary, blas});
         // Simulate cancellation after the CPU update, before GPU publication.
         // Rollback must restore the unchanged row's remapped root as well.
-        auto const* old_triangles = acceleration.triangles(true).data();
+        auto const* old_atlas = acceleration.atlas(true);
         {
             RayAcceleration::Transaction pending(owner);
             auto const                   staged = acceleration.set_instances(instances, {}, atlas, RayBuildMethod::Median, 0.F, &pending);
@@ -508,7 +513,7 @@ void check_refit(RayBuildMethod method) {
             EXPECT_EQ(staged.tlas_rebuilt, blas == rebuilt);
             check_geometry(acceleration, worlds);
         }
-        EXPECT_EQ(acceleration.triangles(true).data(), old_triangles);
+        EXPECT_EQ(acceleration.atlas(true), old_atlas);
         EXPECT_EQ(acceleration.instances()[0].blas_root, 0U);
         EXPECT_EQ(acceleration.instances()[1].blas_root, original->nodes().size());
         std::array const prior{WorldFixture{&bind, transform}, worlds[1]};

@@ -4,6 +4,7 @@
 #include "engine/graphics/descriptors/descriptor_heap.h"
 #include "engine/renderer/frame/frame_layout.h"
 #include "engine/renderer/geometry/render_resources.h"
+#include "engine/renderer/materials/material_textures.h"
 
 #include <algorithm>
 #include <stdexcept>
@@ -19,6 +20,20 @@ static_assert(material_stride == 72U + sizeof(GpuMaterialLayers));
 constexpr unsigned slots[] = {ray_nodes_srv, ray_instances_srv, ray_materials_srv};
 constexpr unsigned strides[] = {graphics::d3d_uint<sizeof(RayBvhNode)>(), graphics::d3d_uint<sizeof(RayGpuInstance)>(), material_stride};
 constexpr wchar_t const* names[] = {L"Ray TLAS", L"Ray mesh instances", L"Ray instance materials"};
+constexpr unsigned       indexed_header_bias = 3U;
+constexpr unsigned       ray_stream_descriptor_base = material_texture_srv + MaterialTextures::slot_count + geometry_descriptor_count;
+
+void bind_ray_raw(ID3D12Device& device, ID3D12Resource* resource, D3D12_CPU_DESCRIPTOR_HANDLE descriptor) {
+    D3D12_SHADER_RESOURCE_VIEW_DESC const view{
+        .Format = DXGI_FORMAT_R32_TYPELESS,
+        .ViewDimension = D3D12_SRV_DIMENSION_BUFFER,
+        .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+        .Buffer = {.FirstElement = 0U,
+                   .NumElements = resource ? static_cast<unsigned>(resource->GetDesc().Width / 4U) : 1U,
+                   .StructureByteStride = 0U,
+                   .Flags = D3D12_BUFFER_SRV_FLAG_RAW}};
+    device.CreateShaderResourceView(resource, &view, descriptor);
+}
 } // namespace
 
 RayScene::RayScene(RenderResources& resources, graphics::DescriptorHeap const& srvs, std::filesystem::path const& shaders)
@@ -65,7 +80,7 @@ std::vector<RayMeshLayout> RayScene::mesh_layouts(std::span<SceneInstance const>
             auto& row = result.emplace_back();
             row.cpu_root = root;
             row.gpu_root = bound->gpu_roots.empty() ? root : bound->gpu_roots.at(root);
-            row.triangles = static_cast<unsigned>(mesh->triangles().size());
+            row.triangles = static_cast<unsigned>(mesh->triangle_count());
             row.pose_atlas = pose;
             row.gpu_built = bound->gpu_built;
             if (bound->compressed) {
@@ -126,7 +141,8 @@ std::optional<RayScene::Publication> RayScene::prepare(std::span<RayInstanceInpu
                                                     .settings = settings,
                                                     .shaders = shaders_,
                                                     .previous = geometry_.get(),
-                                                    .defer = defer});
+                                                    .defer = defer,
+                                                    .allow_indexed = true});
     stats.ray_atlas_pending = geometry.pending;
     stats.ray_atlas_update = geometry.update;
     if (geometry.pending) {
@@ -181,7 +197,10 @@ std::optional<RayScene::Publication> RayScene::prepare(std::span<RayInstanceInpu
             stats.ray_atlas_single_leaves += bound->single_leaves;
             stats.ray_atlas_binary_fallbacks += bound->binary_fallbacks;
             stats.ray_atlas_node_bytes += bound->node_count * sizeof(RayBvhNode);
-            stats.ray_atlas_triangle_bytes += bound->atlas->triangles().size_bytes();
+            stats.ray_atlas_triangle_bytes += bound->indexed ? bound->triangles->GetDesc().Width : bound->atlas->triangle_bytes();
+            stats.ray_atlas_triangle_directory_bytes += bound->atlas->triangle_directory_bytes();
+            for (auto const& mesh : bound->atlas->meshes())
+                stats.ray_blas_triangle_order_bytes += mesh->triangle_order_bytes();
         }
     }
     stats.ray_static_atlas_uploaded = geometry.uploaded;
@@ -191,10 +210,12 @@ std::optional<RayScene::Publication> RayScene::prepare(std::span<RayInstanceInpu
     stats.ray_tlas_quality_rebuilt = update.quality_rebuilt;
     // Alternate layouts can move GPU roots even when packed CPU roots stay fixed.
     bool const remap = publication.geometry != geometry_ || publication.poses != poses_;
-    bool const changed[] = {update.tlas_rebuilt || update.tlas_refitted || restore, update.instances_changed || restore || remap,
+    bool const cleared = update.instances_changed && acceleration_->tlas_nodes().empty();
+    bool const changed[] = {update.tlas_rebuilt || update.tlas_refitted || cleared || restore, update.instances_changed || restore || remap,
                             publication.materials != material_bytes_ || restore};
     auto       gpu_instances = acceleration_->instances();
-    if (changed[1] && ((publication.geometry && (publication.geometry->attributes || !publication.geometry->gpu_roots.empty())) ||
+    if (changed[1] && ((publication.geometry &&
+                        (publication.geometry->indexed || publication.geometry->attributes || !publication.geometry->gpu_roots.empty())) ||
                        (publication.poses && !publication.poses->gpu_roots.empty()))) {
         // Keep the CPU acceleration in its original binary order. Only the
         // upload copy needs the compact atlas's absolute GPU offsets.
@@ -209,7 +230,13 @@ std::optional<RayScene::Publication> RayScene::prepare(std::span<RayInstanceInpu
             if (!placements[row].deformed && publication.geometry->attributes) {
                 record.deformed = 2U;
             }
-            auto const& roots = (placements[row].deformed ? publication.poses : publication.geometry)->gpu_roots;
+            auto const& bound = *(placements[row].deformed ? publication.poses : publication.geometry);
+            if (bound.indexed) {
+                auto const slot = bound.atlas->mesh_slot(*placements[row].blas);
+                record.deformed = indexed_header_bias + bound.indexed->first_header +
+                                  graphics::d3d_uint<IndexedRayStreams::words_per_header * sizeof(std::uint32_t)>() * slot;
+            }
+            auto const& roots = bound.gpu_roots;
             if (!roots.empty()) {
                 record.blas_root = roots.at(record.blas_root);
             }
@@ -239,6 +266,10 @@ void RayScene::retiring_resources(Publication const& publication, std::vector<ID
             resources.push_back(geometry_->attributes.Get());
         }
         resources.push_back(geometry_->nodes.Get());
+        if (geometry_->indexed) {
+            for (auto const& stream : geometry_->indexed->resources)
+                resources.push_back(stream.Get());
+        }
     }
     if (poses_ && poses_ != publication.poses) {
         resources.push_back(poses_->triangles.Get());
@@ -281,22 +312,30 @@ void RayScene::publish(Publication publication, std::span<Microsoft::WRL::ComPtr
 }
 
 void RayScene::bind_geometry() {
-    bool const separate = geometry_ && geometry_->attributes;
-    auto const primary_count = geometry_ ? static_cast<unsigned>(geometry_->atlas->triangles().size()) : 1U;
-    structured_view(graphics_.native(), geometry_ && !separate ? geometry_->triangles.Get() : nullptr, separate ? 1U : primary_count,
-                    graphics::d3d_uint<sizeof(RayGeometryTriangle)>(), srvs_.cpu(ray_triangles_srv));
+    auto const* indexed = geometry_ && geometry_->indexed ? &*geometry_->indexed : nullptr;
+    bool const  separate = geometry_ && geometry_->attributes;
+    auto const  primary_count = geometry_ ? static_cast<unsigned>(geometry_->atlas->triangle_count()) : 1U;
+    structured_view(graphics_.native(), geometry_ && !separate && !indexed ? geometry_->triangles.Get() : nullptr,
+                    separate || indexed ? 1U : primary_count, graphics::d3d_uint<sizeof(RayGeometryTriangle)>(),
+                    srvs_.cpu(ray_triangles_srv));
     structured_view(graphics_.native(), separate ? geometry_->triangles.Get() : nullptr, separate ? primary_count : 1U,
                     graphics::d3d_uint<ray_vertex_stride>(), srvs_.cpu(split_vertices_srv));
     structured_view(graphics_.native(), separate ? geometry_->attributes.Get() : nullptr, separate ? primary_count : 1U,
                     graphics::d3d_uint<ray_attribute_stride>(), srvs_.cpu(split_attributes_srv));
     structured_view(graphics_.native(), geometry_ ? geometry_->nodes.Get() : nullptr, geometry_ ? geometry_->node_count : 1U,
                     graphics::d3d_uint<sizeof(RayBvhNode)>(), srvs_.cpu(ray_blas_srv));
-    auto const triangles = poses_ ? static_cast<unsigned>(poses_->atlas->triangles().size()) : 1U;
+    auto const triangles = poses_ ? static_cast<unsigned>(poses_->atlas->triangle_count()) : 1U;
     structured_view(graphics_.native(), poses_ ? poses_->triangles.Get() : nullptr, triangles, graphics::d3d_uint<ray_vertex_stride>(),
                     srvs_.cpu(deformed_vertices_srv));
     structured_view(graphics_.native(), poses_ ? poses_->attributes.Get() : nullptr, triangles, graphics::d3d_uint<ray_attribute_stride>(),
                     srvs_.cpu(deformed_attributes_srv));
     structured_view(graphics_.native(), poses_ ? poses_->nodes.Get() : nullptr, poses_ ? poses_->node_count : 1U,
                     graphics::d3d_uint<sizeof(RayBvhNode)>(), srvs_.cpu(deformed_nodes_srv));
+    bind_ray_raw(graphics_.native(), indexed ? geometry_->triangles.Get() : nullptr, srvs_.cpu(indexed_ray_geometry_srv));
+    if (indexed) {
+        for (unsigned stream = 0; stream < indexed->resources.size(); ++stream) {
+            bind_ray_raw(graphics_.native(), indexed->resources[stream].Get(), srvs_.cpu(ray_stream_descriptor_base + stream));
+        }
+    }
 }
 } // namespace tajs::renderer

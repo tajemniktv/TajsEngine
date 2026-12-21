@@ -17,6 +17,7 @@
 #include <array>
 #include <bit>
 #include <cmath>
+#include <cstring>
 #include <iostream>
 #include <map>
 #include <set>
@@ -141,16 +142,36 @@ TEST(RendererMeshLod, WholeMeshFallbackKeepsOneCasterAcrossLodChanges) {
     };
     auto const near_view = publish(.001F);
     auto const far_view = publish(100.F);
-    for (auto const* view : {&near_view, &far_view}) {
-        ASSERT_EQ(view->sections.size(), 2U);
-        auto const& caster = view->sections.front();
-        auto const& camera = view->sections.back();
-        EXPECT_TRUE(!caster.readers.camera && caster.map_caster());
-        EXPECT_EQ(caster.mesh, section.mesh);
-        EXPECT_TRUE(camera.readers.camera && camera.casts_shadows);
-        EXPECT_FALSE(camera.map_caster() || camera.readers.rays);
-        EXPECT_NE(camera.surface_key(), caster.surface_key());
+    ASSERT_EQ(near_view.sections.size(), 1U);
+    auto const& shared = near_view.sections.front();
+    EXPECT_TRUE(shared.readers.camera && shared.map_caster());
+    EXPECT_FALSE(shared.readers.rays);
+    ASSERT_TRUE(shared.mesh_clusters && shared.source_triangles);
+    auto const& original = section.mesh->indices;
+    ASSERT_EQ(shared.mesh->indices.size(), original.size());
+    ASSERT_EQ(shared.source_triangles->size(), original.size() / 3);
+    std::vector<bool> visited(original.size() / 3);
+    for (std::size_t face = 0; face < visited.size(); ++face) {
+        auto const index = shared.source_triangles->at(face);
+        ASSERT_LT(index, visited.size());
+        ASSERT_FALSE(visited[index]);
+        visited[index] = true;
+        // Compaction renumbers vertices. Check the ordered corner values,
+        // including both UV charts, tangent sign and color.
+        for (unsigned corner = 0; corner < 3; ++corner) {
+            auto const& actual = shared.mesh->vertices.at(shared.mesh->indices[3 * face + corner]);
+            auto const& expected = section.mesh->vertices.at(original[3 * index + corner]);
+            ASSERT_EQ(std::memcmp(&actual, &expected, sizeof(assets::MeshVertex)), 0) << face << " corner " << corner;
+        }
     }
+    ASSERT_EQ(far_view.sections.size(), 2U);
+    auto const& caster = far_view.sections.front();
+    auto const& reduced = far_view.sections.back();
+    EXPECT_TRUE(!caster.readers.camera && caster.map_caster());
+    EXPECT_EQ(caster.mesh, section.mesh);
+    EXPECT_TRUE(reduced.readers.camera && reduced.casts_shadows);
+    EXPECT_FALSE(reduced.map_caster() || reduced.readers.rays);
+    EXPECT_NE(reduced.surface_key(), caster.surface_key());
     EXPECT_LT(near_view.sections.back().static_mesh_lod, far_view.sections.back().static_mesh_lod);
     for (bool maps : {false, true}) {
         for (bool rays : {false, true}) {
@@ -186,6 +207,48 @@ TEST(RendererMeshLod, WholeMeshFallbackKeepsOneCasterAcrossLodChanges) {
     frame.technique = renderer::Technique::Hard;
     section.casts_shadows = false;
     EXPECT_EQ(publish(100.F).sections.size(), 1U);
+}
+
+TEST(RendererMeshLod, EveryRouteDeclaresGeometryDemand) {
+    using namespace renderer;
+    MeshLodCache cache;
+    auto         world = test::world();
+    auto&        row = world.sections.emplace_back(test::section(42));
+    row.mesh = grid(16);
+    row.bounds = test::bounds(row);
+    world.camera.position.z = -24.F;
+    FrameOptions frame;
+    for (auto output : {Output::Lighting, Output::PathReference}) {
+        frame.output = output;
+        auto exact = cache.select(world, world.camera, 640, 480, frame, {}, 0.F, false, {.rays = true});
+        ASSERT_TRUE(exact.status.demand);
+        auto const& request = *exact.status.demand;
+        EXPECT_EQ(request.camera.quality, GeometryQuality::ExactSource);
+        EXPECT_EQ(request.rays.quality, GeometryQuality::ExactSource);
+        EXPECT_FALSE(request.shadows.active());
+        EXPECT_TRUE(exact.choices.empty());
+    }
+}
+
+TEST(RendererMeshLod, CpuSelectionPreservesIndependentSourceReaders) {
+    using namespace renderer;
+    MeshLodCache cache;
+    auto         world = test::world();
+    auto&        row = world.sections.emplace_back(test::section(42));
+    row.mesh = grid(16);
+    row.bounds = test::bounds(row);
+    world.camera.position.z = -24.F;
+    FrameOptions frame;
+    frame.static_mesh_lod_error_pixels = 100.F;
+    auto selected = cache.select(world, world.camera, 640, 480, frame, {}, 0.F, true, {.rays = true, .shadow_maps = true});
+    ASSERT_GT(selected.choices.at(0).level, 0U);
+    auto view = world;
+    apply_mesh_lods(view, selected.choices);
+    ASSERT_EQ(view.sections.size(), 2U);
+    EXPECT_EQ(view.sections.front().mesh, row.mesh);
+    EXPECT_EQ(view.sections.front().readers, (scene::GeometryReaders{false, true, true}));
+    EXPECT_NE(view.sections.back().mesh, row.mesh);
+    EXPECT_EQ(view.sections.back().readers, (scene::GeometryReaders{true, false, false}));
 }
 
 TEST(RendererMeshLod, FixedReadersNeverSpendCameraDetail) {
@@ -1584,6 +1647,7 @@ TEST(RendererMeshLod, OrthographicNearPlaneKeepsSourceDetail) {
     camera.orthographic_width_m = camera.orthographic_height_m = 32.F;
     camera.near_distance_m = .125F;
     renderer::FrameOptions frame;
+    frame.match_camera_geometry = true; // Exercise the same-cut comparison explicitly.
     frame.static_mesh_lod_error_pixels = 64.F;
     auto select = [&](bool rays) {
         return cache.select(world, camera, 640, 480, frame, {}, rays ? renderer::MeshLodWindow::turn_radians : 0.F, rays, {.rays = rays});
@@ -1610,6 +1674,7 @@ TEST(RendererMeshLod, InteractiveRayDetailIsRotationInvariant) {
     row.bounds = test::bounds(row);
     world.sections = {row};
     renderer::FrameOptions frame;
+    frame.match_camera_geometry = true; // Exercise the same-cut comparison explicitly.
     frame.static_mesh_lod_error_pixels = 8.F;
     world.camera.position = {0, 0, -200};
     auto select = [&] {
@@ -1887,7 +1952,9 @@ TEST(RendererMeshLodGpu, FinalReaderReleasesSourceBehindQueuedFrame) {
         view.draw(world.camera, frame);
         ASSERT_EQ(view.frame_plan().pass(Stage::LocalShadows).required, maps_last);
         ASSERT_EQ(view.frame_plan().pass(Stage::Probes).required, !maps_last);
-        EXPECT_EQ(retained.expired(), !maps_last);
+        // The last ray reader can now reuse the map's indexed streams.
+        // Both orders must keep them until the final reader leaves.
+        EXPECT_FALSE(retained.expired());
         auto memory = [&] { return device.gpu_memory_snapshot().subsystem(graphics::MemorySubsystem::Geometry); };
         device.wait_idle();
         auto const baseline = memory();
@@ -1899,16 +1966,13 @@ TEST(RendererMeshLodGpu, FinalReaderReleasesSourceBehindQueuedFrame) {
             publish();
             EXPECT_FALSE(device.submission_complete(queued));
             EXPECT_TRUE(retained.expired());
-            if (maps_last)
-                EXPECT_GT(memory().pending_retirement_bytes, baseline.pending_retirement_bytes);
-            else
-                EXPECT_EQ(baseline.allocated_bytes, 0U);
+            EXPECT_GT(baseline.allocated_bytes, 0U);
+            EXPECT_GT(memory().pending_retirement_bytes, baseline.pending_retirement_bytes);
         });
         device.wait_idle();
         EXPECT_EQ(memory().pending_retirement_bytes, baseline.pending_retirement_bytes);
         EXPECT_EQ(memory().allocated_bytes, 0U);
-        if (maps_last)
-            EXPECT_LT(memory().allocated_bytes, baseline.allocated_bytes);
+        EXPECT_LT(memory().allocated_bytes, baseline.allocated_bytes);
         std::cout << "last_reader=" << (maps_last ? "maps" : "rays") << " geometry_before=" << baseline.allocated_bytes
                   << " geometry_after=" << memory().allocated_bytes << " retiring_after=" << memory().pending_retirement_bytes << '\n';
         view.draw(world.camera, frame);
@@ -2616,6 +2680,14 @@ TEST(RendererMeshLodGpu, CpuRayAtlasKeepsOnlySelectedDetailPages) {
     Renderer viewer(device, test::shader_assets(), {}, RendererLifetime::WaitForIdle, frame.ray_geometry_mode, frame.ray_build);
     viewer.resize(128, 128);
     test::publish(viewer, world, true);
+    frame.mesh_page_budget_kib = 1;
+    viewer.draw(world.camera, frame);
+    ASSERT_EQ(viewer.mesh_lods().paging.resident, 0U);
+    ASSERT_EQ(viewer.ray_mesh_layouts().size(), 1U);
+    auto const hit = viewer.trace_shadow_segment({.1F, .05F, -3.F}, {.1F, .05F, 3.F});
+    EXPECT_EQ(hit.status, ShadowSegmentStatus::Blocked);
+    EXPECT_EQ(hit.entity, 7U);
+    frame.match_camera_geometry = true;
     for (unsigned budget : {1U, 1024U, 1U}) {
         frame.mesh_page_budget_kib = budget;
         viewer.draw(world.camera, frame);
@@ -2659,6 +2731,7 @@ TEST(RendererMeshLodGpu, PageSwapPreservesMotionMaterialAndOffscreenCoverage) {
     world.sections = {grid_row, wall};
     test::publish(viewer, world, true);
     FrameOptions frame{.technique = Technique::Hard, .ambient_occlusion = false};
+    frame.match_camera_geometry = true; // Exercise the same-cut comparison explicitly.
     frame.capture_guides = true;
     frame.mesh_page_budget_kib = 1;
     frame.static_mesh_lod_error_pixels = .000001F;

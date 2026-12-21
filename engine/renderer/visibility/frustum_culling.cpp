@@ -506,11 +506,16 @@ void FrustumCulling::dispatch(ID3D12GraphicsCommandList& list, XMFLOAT4X4 const&
 void FrustumCulling::record_feedback(ID3D12GraphicsCommandList& list, std::shared_ptr<PageFeedback> const& feedback,
                                      XMFLOAT4X4 const& projection, DirectX::XMFLOAT4 const& forward, float near_plane,
                                      bool perspective) const {
-    auto&      batch = *feedback;
-    auto const count = static_cast<unsigned>(batch.ranges.size());
-    static_assert(sizeof(PageRange) == 8 && sizeof(PageCandidate) == 40 && sizeof(MeshPageRequest) == 16);
-    if (!count || count > PageFeedback::capacity || batch.pending || !requests_.pipeline)
+    auto& batch = *feedback;
+    static_assert(sizeof(PageRange) == 24 && sizeof(PageCandidate) == 24 && sizeof(MeshPageRequest) == 16);
+    if (batch.ranges.empty() || batch.pending || !requests_.pipeline)
         return;
+    auto const remaining = PageFeedback::remaining_after_source(PageFeedback::bytes, batch.ranges.size(), 0);
+    if (!remaining || batch.candidates.size() > *remaining / sizeof(PageCandidate)) {
+        batch.unavailable = true;
+        return;
+    }
+    auto const count = static_cast<unsigned>(batch.ranges.size());
     auto const bytes = count * sizeof(MeshPageRequest);
     if (!batch.readback) {
         try {
@@ -556,7 +561,7 @@ void FrustumCulling::record_feedback(ID3D12GraphicsCommandList& list, std::share
         result.requests.clear();
         result.missing.clear();
         for (std::size_t i = 0; i < result.ranges.size(); ++i) {
-            auto const& page = result.candidates[result.ranges[i].first];
+            auto const& page = result.ranges[i];
             auto const& request = records[i];
             if (request.source != page.source || request.group != page.group || request.level > 1 || !std::isfinite(request.priority) ||
                 (request.level == 0 ? request.priority <= 0 : request.priority != 0)) {
@@ -574,14 +579,17 @@ void FrustumCulling::record_feedback(ID3D12GraphicsCommandList& list, std::share
     });
     batch.pending = true;
     batch.ready = false;
-    auto const scope = gpu_detail(list, "Geometry page requests");
+    auto const     scope = gpu_detail(list, "Geometry page requests");
+    constexpr auto dispatch_limit = graphics::d3d_uint<D3D12_CS_DISPATCH_MAX_THREAD_GROUPS_PER_DIMENSION>();
+    auto const     dispatch_rows = (count + dispatch_limit - 1U) / dispatch_limit;
+    auto const     dispatch_columns = (count + dispatch_rows - 1U) / dispatch_rows;
     struct Constants {
         std::array<DirectX::XMFLOAT4, 6> planes;
         DirectX::XMFLOAT4                forward;
         float                            near_plane;
-        unsigned                         perspective, count;
-    } const frame{culling_volume(projection).planes, forward, near_plane, perspective ? 1U : 0U, count};
-    static_assert(sizeof(Constants) == 31U * sizeof(unsigned));
+        unsigned                         perspective, count, dispatch_columns;
+    } const frame{culling_volume(projection).planes, forward, near_plane, perspective ? 1U : 0U, count, dispatch_columns};
+    static_assert(sizeof(Constants) == 32U * sizeof(unsigned));
     // The shared culling signature includes a depth table even though
     // request generation reads only bounds. Bind a valid table before
     // the frame descriptor heap is restored by the caller.
@@ -590,12 +598,12 @@ void FrustumCulling::record_feedback(ID3D12GraphicsCommandList& list, std::share
     list.SetComputeRootSignature(root_.Get());
     list.SetComputeRootDescriptorTable(6U, null_depth_.gpu(0U));
     list.SetPipelineState(requests_.pipeline.Get());
-    list.SetComputeRoot32BitConstants(0, 31, &frame, 0);
+    list.SetComputeRoot32BitConstants(0, sizeof(Constants) / sizeof(unsigned), &frame, 0);
     list.SetComputeRootShaderResourceView(1, batch.metadata->GetGPUVirtualAddress());
     list.SetComputeRootShaderResourceView(2, batch.metadata->GetGPUVirtualAddress() + batch.candidates.size() * sizeof(PageCandidate));
     list.SetComputeRootUnorderedAccessView(4, batch.output->GetGPUVirtualAddress());
     Device::transition(list, *batch.output.Get(), D3D12_RESOURCE_STATE_COMMON, compute_output_state);
-    list.Dispatch(count, 1, 1);
+    list.Dispatch(dispatch_columns, dispatch_rows, 1);
     Device::transition(list, *batch.output.Get(), compute_output_state, D3D12_RESOURCE_STATE_COPY_SOURCE);
     list.CopyBufferRegion(batch.readback.Get(), 0, batch.output.Get(), 0, bytes);
     Device::transition(list, *batch.output.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON);

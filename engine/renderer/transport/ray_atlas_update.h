@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <cstddef>
 #include <string_view>
 
@@ -53,6 +54,8 @@ struct RayAtlasUpdateStats {
     RayAtlasAction action = RayAtlasAction::None;
     RayAtlasReason reason = RayAtlasReason::None;
     std::size_t    upload_bytes = 0, gpu_copy_bytes = 0, capacity_bytes = 0, overlap_bytes = 0, retained_bytes = 0;
+    std::size_t    cpu_triangle_upload_bytes = 0;
+    std::size_t    indexed_triangles = 0;
     unsigned       jobs = 0;
 };
 // Accumulate accepted publications between recorded frames, including
@@ -60,6 +63,7 @@ struct RayAtlasUpdateStats {
 struct FrameGeometryUpdates {
     unsigned    publications = 0, repacks = 0;
     std::size_t upload_bytes = 0, gpu_copy_bytes = 0, peak_overlap_bytes = 0;
+    std::size_t peak_cpu_triangle_upload_bytes = 0;
     // One publication can replace both atlases. Count their work separately
     // and report the peak combined logical overlap per accepted publication.
     void accept(RayAtlasUpdateStats const& primary, RayAtlasUpdateStats const& pose = {}) {
@@ -67,6 +71,10 @@ struct FrameGeometryUpdates {
         repacks += unsigned(primary.action == RayAtlasAction::Repack) + unsigned(pose.action == RayAtlasAction::Repack);
         upload_bytes += primary.upload_bytes + pose.upload_bytes;
         gpu_copy_bytes += primary.gpu_copy_bytes + pose.gpu_copy_bytes;
+        // Each atlas releases its preparation buffers before preparing the
+        // next. This tracks accepted work, not the global worker backlog.
+        peak_cpu_triangle_upload_bytes =
+            std::max({peak_cpu_triangle_upload_bytes, primary.cpu_triangle_upload_bytes, pose.cpu_triangle_upload_bytes});
         auto const overlap = primary.overlap_bytes + pose.overlap_bytes;
         if (overlap > peak_overlap_bytes)
             peak_overlap_bytes = overlap;
