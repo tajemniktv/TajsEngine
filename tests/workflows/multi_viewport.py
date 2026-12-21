@@ -118,7 +118,9 @@ def workflow(args, root):
                 click(host, f"details.animation.{action}")
 
             settle(main)
-            automation_act(main, process.pid, "status.save", "invoke")
+            # A console launch can start behind another app. Acquire focus
+            # with a verified click before invoking the menu via UI Automation.
+            click(main, "status.save")
             command = wait_for(lambda: next((row["id"] for row in rows(main, "[.]menu$").values()
                                              if row["name"].split("\t", 1)[0] == "Open another viewport"), None),
                                "the project menu's Open another viewport action")
