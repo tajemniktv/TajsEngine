@@ -1870,7 +1870,6 @@ private:
         writer_ = {};
         preparing_.reset();
         save_queue_.clear();
-        save_all_queued_ = false;
         progress_.reset();
         asset_import_.retire(retired_reads_);
         for (auto& slot : batch_reads_)
@@ -1953,8 +1952,7 @@ private:
             return save_project(key.kind == DocumentKind::Scene ? key.id : assets::AssetId{});
         }
         if (saving_.valid() || writer_.valid()) {
-            save_queue_.push_back(key);
-            context_workspace().set_status(L"Save queued");
+            queue_save(key);
             return false;
         }
         static_cast<void>(project_.session().save(key));
@@ -1993,8 +1991,7 @@ private:
         finish_open_gestures();
         if (native_project()) {
             if (saving_.valid() || writer_.valid()) {
-                save_all_queued_ = true;
-                context_workspace().set_status(L"Save All queued");
+                queue_save(std::nullopt);
                 return false;
             }
             static_cast<void>(project_.session().save_all());
@@ -2251,9 +2248,8 @@ private:
         finish_native_import();
         if (!saving_.valid() && !writer_.valid()) {
             progress_.reset();
-            if (!save_queue_.empty() || save_all_queued_) {
+            if (!save_queue_.empty()) {
                 save_queue_.clear();
-                save_all_queued_ = false;
                 context_workspace().set_status(L"Import interrupted. Queued documents remain unsaved.");
             }
             if (after_save_) {
@@ -2263,11 +2259,34 @@ private:
         }
     }
 
-    void begin_import_save(std::vector<DocumentKey> keys, bool all = false) {
-        auto save = std::make_shared<scene::ProjectAuthoringSession>(project_.session().stage_save());
-        saving_ = core::async(core::Priority::Interactive, [save, keys = std::move(keys), all] {
+    struct PendingSave {
+        scene::ProjectAuthoringSession::SaveDraft draft;
+        std::optional<std::vector<DocumentKey>>   keys;
+    };
+
+    void append_save(std::optional<std::vector<DocumentKey>> keys) {
+        auto predecessor = !save_queue_.empty() ? save_queue_.back().draft.ticket() : active_save_ticket_;
+        save_queue_.push_back({project_.session().freeze_save(std::move(predecessor)), std::move(keys)});
+    }
+
+    void queue_save(std::optional<DocumentKey> key) {
+        // Each command pins a catalog generation until the writer catches up.
+        if (save_queue_.size() >= 16) {
+            context_workspace().set_status(L"Save queue full. Retry after the pending saves finish.");
+            return;
+        }
+        append_save(key ? std::optional{std::vector{*key}} : std::nullopt);
+        context_workspace().set_status(key ? L"Save queued" : L"Save All queued");
+    }
+
+    void begin_next_save() {
+        auto request = std::move(save_queue_.front());
+        save_queue_.pop_front();
+        auto ticket = request.draft.ticket();
+        auto save = std::make_shared<scene::ProjectAuthoringSession>(project_.session().stage_save(std::move(request.draft)));
+        saving_ = core::async(core::Priority::Interactive, [save, keys = std::move(request.keys)] {
             TAJS_PROFILE_SCOPE_CATEGORY("Import save", diagnostics::Category::Asset);
-            auto          receipt = all ? save->save_all() : save->save(keys);
+            auto          receipt = keys ? save->save(*keys) : save->save_all();
             PreparedPaths paths;
             try {
                 TAJS_PROFILE_SCOPE_CATEGORY("Import content paths", diagnostics::Category::Asset);
@@ -2279,6 +2298,7 @@ private:
             return std::pair{std::move(receipt), std::move(paths)};
         });
         save_snapshot_ = std::move(save);
+        active_save_ticket_ = std::move(ticket);
     }
 
     void publish_batch(ImportPublication const& result) {
@@ -2359,9 +2379,14 @@ private:
                     if (result.placed && active_level_id() == result.placement->level)
                         level_view().selected_entity = result.placed;
                     publish_asset_changes(result.edited, result.selected);
-                    if (native_project() && !result.save.empty()) {
+                    if (native_project() && (!result.save.empty() || !save_queue_.empty())) {
                         try {
-                            begin_import_save(std::move(result.save));
+                            // Commands issued during preparation predate publication.
+                            // Persist them first so Save All cannot remove a new import.
+                            if (!result.save.empty()) {
+                                append_save(std::move(result.save));
+                            }
+                            begin_next_save();
                             pending_publication_ = std::move(result);
                             set_import_busy(true);
                             return;
@@ -2373,14 +2398,15 @@ private:
             } else {
                 result = std::move(pending_publication_);
                 auto snapshot = std::move(save_snapshot_);
+                active_save_ticket_.reset();
                 try {
                     auto [receipt, paths] = saving_.get();
                     if (snapshot->database() != project_.session().database()) {
                         paths.reset();
                     }
                     project_.session().accept_save(std::move(*snapshot), receipt);
-                    if (!save_queue_.empty() || save_all_queued_) {
-                        begin_import_save(std::exchange(save_queue_, {}), std::exchange(save_all_queued_, false));
+                    if (!save_queue_.empty()) {
+                        begin_next_save();
                         pending_publication_ = std::move(result);
                         set_import_busy(true);
                         return;
@@ -2391,7 +2417,6 @@ private:
                     sync_view();
                 } catch (std::exception const& error) {
                     save_queue_.clear();
-                    save_all_queued_ = false;
                     result.save_error = wide(error.what());
                     core::log(core::LogLevel::Warning, "editor", error.what());
                 }
@@ -5689,8 +5714,8 @@ private:
     std::shared_ptr<scene::ProjectAuthoringSession>             save_snapshot_;
     std::future<std::pair<scene::SessionChange, PreparedPaths>> saving_;
     ImportPublication                                           pending_publication_;
-    std::vector<DocumentKey>                                    save_queue_;
-    bool                                                        save_all_queued_ = false;
+    scene::ProjectAuthoringSession::SaveTicket                  active_save_ticket_;
+    std::deque<PendingSave>                                     save_queue_;
     Continuation                                                after_save_;
     EditorPreferences                                           preferences_;
     std::filesystem::path                                       preferences_path_;

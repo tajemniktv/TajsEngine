@@ -43,6 +43,14 @@ struct SessionChange {
 
 // An authoring thread owns one session. Hosts select and present its documents independently.
 class ProjectAuthoringSession {
+    struct SavePoint {};
+    struct ActionCursor {
+        std::size_t current = 0, saved = 0;
+    };
+    using ActionCursors = std::array<std::unordered_map<assets::AssetId, ActionCursor, assets::AssetIdHash>, 3>;
+    using SceneIds = std::unordered_map<assets::AssetId, EntityId, assets::AssetIdHash>;
+    using SettingsVersion = std::shared_ptr<ProjectRenderSettings const>;
+
 public:
     using SceneViews = std::unordered_map<assets::AssetId, SessionScene, assets::AssetIdHash>;
 
@@ -50,7 +58,25 @@ public:
     // Worker snapshots never own live views or history. Publish on the editor thread.
     [[nodiscard]] ProjectAuthoringSession stage_import() const;
     void accept_import(ProjectAuthoringSession staged);
-    [[nodiscard]] ProjectAuthoringSession stage_save() const;
+    // Freeze authored inputs when the command arrives. The single writer
+    // binds the durable baseline after accepting the preceding receipt.
+    using SaveTicket = std::shared_ptr<SavePoint const>;
+    class SaveDraft {
+    public:
+        [[nodiscard]] SaveTicket ticket() const { return successor; }
+
+    private:
+        friend class ProjectAuthoringSession;
+        SaveTicket        predecessor, successor;
+        AssetCatalog      database;
+        SettingsVersion   settings;
+        SceneIds          scene_ids;
+        AssetDestinations destinations;
+        ActionCursors     cursors;
+    };
+    [[nodiscard]] SaveDraft freeze_save(SaveTicket predecessor = {}) const;
+    [[nodiscard]] ProjectAuthoringSession stage_save(SaveDraft draft) const;
+    [[nodiscard]] ProjectAuthoringSession stage_save() const { return stage_save(freeze_save()); }
     void accept_save(ProjectAuthoringSession saved, SessionChange const& receipt);
     assets::AssetId publish_new_project(std::filesystem::path const& path, std::string name, assets::AssetId startup);
     [[nodiscard]] NativeProject* project() { return project_.get(); }
@@ -96,7 +122,6 @@ public:
     void relocate_content_folder(std::filesystem::path const& source, std::filesystem::path const& destination);
 
 private:
-    using SettingsVersion = std::shared_ptr<ProjectRenderSettings const>;
     struct AssetChange {
         assets::AssetId                    id;
         std::optional<assets::AssetRecord> before, after;
@@ -117,9 +142,6 @@ private:
         std::uint64_t action;
         std::size_t   parent;
     };
-    struct ActionCursor {
-        std::size_t current = 0, saved = 0;
-    };
 
     [[nodiscard]] NativeProject& require_project();
     [[nodiscard]] bool asset_dirty(assets::AssetId id) const;
@@ -134,20 +156,24 @@ private:
     SessionChange save_documents(std::span<DocumentKey const> requested, std::filesystem::path const& destination = {});
     void track_action(Transaction& transaction, DocumentKey key, std::uint64_t action);
 
-    std::unique_ptr<NativeProject>                                         project_;
+    std::unique_ptr<NativeProject> project_;
+    // The live owner advances only after accepting the exact expected write.
+    // A worker carries the two ends of that transition across disk I/O.
+    mutable SaveTicket                                                     save_position_;
+    SaveTicket                                                             save_base_, save_successor_;
     AssetCatalog                                                           database_ = std::make_shared<assets::AssetDatabase const>();
     AssetCatalog                                                           saved_database_ = database_;
     SettingsVersion                                                        settings_ = std::make_shared<ProjectRenderSettings const>();
     ProjectRenderSettings                                                  saved_settings_;
     ProjectAssetRevisions                                                  asset_revisions_;
-    std::unordered_map<assets::AssetId, EntityId, assets::AssetIdHash>     scene_entity_ids_;
+    SceneIds                                                               scene_entity_ids_;
     mutable std::unordered_map<assets::AssetId, bool, assets::AssetIdHash> asset_dirty_cache_;
     AssetDestinations                                                      destinations_;
     mutable SceneViews                                                     scene_views_;
     std::deque<Transaction>                                                undo_, redo_;
-    std::array<std::unordered_map<assets::AssetId, ActionCursor, assets::AssetIdHash>, 3> action_cursors_;
-    std::vector<ActionRevision>                                                           action_revisions_;
-    mutable std::optional<std::size_t>                                                    unsaved_actions_;
-    std::uint64_t                                                                         next_version_ = 1;
+    ActionCursors                                                          action_cursors_;
+    std::vector<ActionRevision>                                            action_revisions_;
+    mutable std::optional<std::size_t>                                     unsaved_actions_;
+    std::uint64_t                                                          next_version_ = 1;
 };
 } // namespace tajs::scene

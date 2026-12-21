@@ -1085,6 +1085,85 @@ TEST(SceneProjectAuthoringSession, RefreshExternalDocuments) {
     refresh_external_documents(temp.path());
 }
 
+TEST(SceneProjectAuthoringSession, QueuedSaveAllAfterUndoUsesTheBaselineThatReachedDisk) {
+    test::TestDirectory     scratch;
+    Fixture                 fixture(scratch.path());
+    ProjectAuthoringSession session;
+    session.reset(std::make_unique<NativeProject>(fixture.project));
+    auto const key = asset(fixture.first_material);
+    auto const original = saved_roughness(fixture, fixture.first_material);
+    auto const untouched = saved_roughness(fixture, fixture.second_material);
+    roughness(session, fixture.first_material, "0.31");
+    auto first = session.freeze_save();
+    session.restore(HistoryDirection::Undo, key);
+    ASSERT_FALSE(session.dirty());
+    // At request time there are no dirty documents. The preceding save
+    // will make the Undo a real change relative to the durable state.
+    auto second = session.freeze_save(first.ticket());
+    auto out_of_order = second;
+    EXPECT_THROW(static_cast<void>(session.stage_save(std::move(out_of_order))), std::logic_error);
+    roughness(session, fixture.second_material, "0.72");
+    auto writer = session.stage_save(std::move(first));
+    auto receipt = writer.save(key);
+    session.accept_save(std::move(writer), receipt);
+    EXPECT_FLOAT_EQ(saved_roughness(fixture, fixture.first_material), .31F);
+    EXPECT_TRUE(session.dirty(key));
+    auto next = session.stage_save(std::move(second));
+    auto saved = next.save_all();
+    session.accept_save(std::move(next), saved);
+    EXPECT_FLOAT_EQ(saved_roughness(fixture, fixture.first_material), original);
+    EXPECT_FALSE(session.dirty(key));
+    EXPECT_TRUE(session.dirty(asset(fixture.second_material)));
+    EXPECT_FLOAT_EQ(saved_roughness(fixture, fixture.second_material), untouched);
+    EXPECT_FLOAT_EQ(session.database()->find(fixture.second_material)->get<assets::MaterialAsset>()->surface.roughness, .72F);
+    EXPECT_EQ(session.unsaved_actions(), 1U);
+}
+
+TEST(SceneProjectAuthoringSession, FrozenSaveCannotOverwriteANewerCommit) {
+    test::TestDirectory     scratch;
+    Fixture                 fixture(scratch.path());
+    ProjectAuthoringSession session;
+    session.reset(std::make_unique<NativeProject>(fixture.project));
+    auto const key = asset(fixture.first_material);
+    roughness(session, fixture.first_material, "0.31");
+    auto delayed = session.freeze_save();
+    roughness(session, fixture.first_material, "0.72");
+    session.save(key);
+    EXPECT_THROW(session.stage_save(std::move(delayed)).save(key), std::logic_error);
+    EXPECT_FLOAT_EQ(saved_roughness(fixture, fixture.first_material), .72F);
+}
+
+TEST(SceneProjectAuthoringSession, LateSaveReceiptCannotRewindAnotherDocument) {
+    test::TestDirectory     scratch;
+    Fixture                 fixture(scratch.path());
+    ProjectAuthoringSession session;
+    session.reset(std::make_unique<NativeProject>(fixture.project));
+    roughness(session, fixture.first_material, "0.31");
+    auto old = session.stage_save();
+    auto receipt = old.save(asset(fixture.first_material));
+    roughness(session, fixture.second_material, "0.72");
+    session.save(asset(fixture.second_material));
+    EXPECT_THROW(session.accept_save(std::move(old), receipt), std::logic_error);
+    EXPECT_FALSE(session.dirty(asset(fixture.second_material)));
+    EXPECT_FLOAT_EQ(saved_roughness(fixture, fixture.second_material), .72F);
+}
+
+TEST(SceneProjectAuthoringSession, ReopeningSameProjectInvalidatesInFlightSave) {
+    test::TestDirectory     scratch;
+    Fixture                 fixture(scratch.path());
+    ProjectAuthoringSession session;
+    session.reset(std::make_unique<NativeProject>(fixture.project));
+    roughness(session, fixture.first_material, "0.31");
+    auto old = session.stage_save();
+    auto receipt = old.save(asset(fixture.first_material));
+    session.reset(std::make_unique<NativeProject>(fixture.project));
+    roughness(session, fixture.first_material, "0.72");
+    session.save(asset(fixture.first_material));
+    EXPECT_THROW(session.accept_save(std::move(old), receipt), std::logic_error);
+    EXPECT_FALSE(session.dirty(asset(fixture.first_material)));
+    EXPECT_FLOAT_EQ(saved_roughness(fixture, fixture.first_material), .72F);
+}
+
 TEST(SceneProjectAuthoringSession, ConcurrentSave) {
     tajs::test::TestDirectory temp;
     concurrent_save(temp.path());

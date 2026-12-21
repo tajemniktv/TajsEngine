@@ -563,8 +563,15 @@ specific to the editor.
 3. Persistence runs on a frozen snapshot excluding placement edits to the
    target Scene. The project lock covers disk conflict checks, staging and
    publication. SQLite commits the references together. The owner advances
-   the saved baseline without clearing later edits. Save and Save All queue
-   behind the transaction. Save As and conflicting file operations wait for
+   the saved baseline without clearing later edits. Each Save and Save All
+   freezes its own draft when requested. The editor processes requests in
+   order, including commands issued before the import publishes. Each write
+   uses the saved baseline left by its predecessor. For example, an Undo
+   followed by Save All can need a write even if the draft appeared clean
+   while an earlier save was in flight. The session rejects a stale request
+   or receipt after a different commit or a project reopen.
+   The editor rejects additional user requests at 16 waiting snapshots
+   and reports that the author should retry. Save As and conflicting file operations wait for
    exclusive access. An error leaves committed drafts dirty. Cancellation
    cannot interrupt catalog publication or remove an already copied source.
 

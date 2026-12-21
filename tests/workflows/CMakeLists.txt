@@ -51,6 +51,7 @@ if(TAJS_INTERACTIVE_EDITOR_TESTS)
     tajs_desktop_workflow(navigation_authoring 240)
     tajs_desktop_workflow(terrain_regions_editor 240)
     tajs_desktop_workflow(model_import_workflow 480)
+    tajs_desktop_workflow(queued_import_save 180)
     add_test(NAME ui.gallery
         COMMAND TajsEngine --ui-gallery --validate --ui-script "${CMAKE_CURRENT_SOURCE_DIR}/ui_gallery.tsv")
     set_tests_properties(ui.gallery PROPERTIES LABELS "workflow;ui;gpu;hardware;desktop;interactive"

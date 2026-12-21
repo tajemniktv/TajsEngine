@@ -239,6 +239,9 @@ void ProjectAuthoringSession::reset(std::unique_ptr<NativeProject> project, Asse
     auto settings = project ? project->descriptor().render_settings : ProjectRenderSettings{};
     auto settings_version = std::make_shared<ProjectRenderSettings const>(settings);
     auto revisions = project ? project_asset_revisions(*project) : ProjectAssetRevisions{};
+    save_position_.reset();
+    save_base_.reset();
+    save_successor_.reset();
     project_ = std::move(project);
     database_ = saved_database_ = std::move(database);
     settings_ = std::move(settings_version);
@@ -321,25 +324,48 @@ void ProjectAuthoringSession::accept_import(ProjectAuthoringSession staged) {
     scene_entity_ids_ = std::move(staged.scene_entity_ids_);
 }
 
-ProjectAuthoringSession ProjectAuthoringSession::stage_save() const {
+ProjectAuthoringSession::SaveDraft ProjectAuthoringSession::freeze_save(SaveTicket predecessor) const {
     if (!project_) {
         throw std::logic_error("A background save requires an open project.");
     }
-    auto next = stage_import();
+    SaveDraft draft;
+    if (!save_position_) {
+        save_position_ = std::make_shared<SavePoint>();
+    }
+    draft.predecessor = predecessor ? std::move(predecessor) : save_position_;
+    draft.successor = std::make_shared<SavePoint>();
+    draft.database = database_;
+    draft.settings = settings_;
+    draft.scene_ids = scene_entity_ids_;
+    draft.destinations = destinations_;
+    draft.cursors = action_cursors_;
+    return draft;
+}
+
+ProjectAuthoringSession ProjectAuthoringSession::stage_save(SaveDraft draft) const {
+    if (!project_ || !draft.predecessor || draft.predecessor != save_position_) {
+        throw std::logic_error("The queued save no longer follows the expected commit. Review the draft and save again.");
+    }
+    ProjectAuthoringSession next;
+    next.save_base_ = std::move(draft.predecessor);
+    next.save_successor_ = std::move(draft.successor);
     next.project_ = std::make_unique<NativeProject>(*project_);
     next.saved_database_ = saved_database_;
     next.asset_revisions_ = asset_revisions_;
-    next.destinations_ = destinations_;
-    next.settings_ = settings_;
     next.saved_settings_ = saved_settings_;
-    next.action_cursors_ = action_cursors_;
+    next.database_ = std::move(draft.database);
+    next.scene_entity_ids_ = std::move(draft.scene_ids);
+    next.destinations_ = std::move(draft.destinations);
+    next.settings_ = std::move(draft.settings);
+    next.action_cursors_ = std::move(draft.cursors);
     return next;
 }
 
 void ProjectAuthoringSession::accept_save(ProjectAuthoringSession saved, SessionChange const& receipt) {
-    if (!project_ || !saved.project_ || project_->descriptor().id != saved.project_->descriptor().id) {
-        throw std::logic_error("The saved project is no longer open.");
+    if (!project_ || !saved.project_ || !saved.save_base_ || saved.save_base_ != save_position_) {
+        throw std::logic_error("The save no longer matches the open session and its saved revisions.");
     }
+    save_position_ = std::move(saved.save_successor_);
     // Only the saved baseline advances. Current records and cursors can have
     // moved through edits, undo or redo while the journal was being written.
     *project_ = std::move(*saved.project_);
@@ -992,6 +1018,7 @@ SessionChange ProjectAuthoringSession::save_documents(std::span<DocumentKey cons
     }
 
     write_project_changes(project, *saved_database_, *baseline, asset_revisions_, documents, destinations);
+    save_position_.reset();
     if (draft != database_) {
         auto const  id = requested.front().id;
         auto const& folder = draft->find(id)->folder;
@@ -1082,6 +1109,7 @@ AssetId ProjectAuthoringSession::relocate_scene(AssetId id, fs::path const& dest
                     update(*change.after);
             }
     write_project_changes(project, *saved_database_, *saved, asset_revisions_, {}, {{id, path}});
+    save_position_.reset();
     saved_database_ = std::move(saved);
     database_ = std::move(draft);
     undo_ = std::move(undo);
@@ -1090,7 +1118,10 @@ AssetId ProjectAuthoringSession::relocate_scene(AssetId id, fs::path const& dest
     return id;
 }
 
-void ProjectAuthoringSession::set_startup_scene(AssetId id) { require_project().set_startup_scene(id); }
+void ProjectAuthoringSession::set_startup_scene(AssetId id) {
+    require_project().set_startup_scene(id);
+    save_position_.reset();
+}
 
 void ProjectAuthoringSession::delete_scene(AssetId id, AssetId replacement) {
     auto& project = require_project();
@@ -1101,6 +1132,7 @@ void ProjectAuthoringSession::delete_scene(AssetId id, AssetId replacement) {
         throw std::invalid_argument("A Scene draft still links to this Scene.");
     }
     project.delete_scene({id, asset_revisions_.at(id)}, replacement);
+    save_position_.reset();
     if (is_scene(id)) {
         auto const remove = [](AssetId) -> AssetRecord const* { return nullptr; };
         saved_database_ = replace_records(saved_database_, AssetIds{id}, remove);
@@ -1175,6 +1207,7 @@ void ProjectAuthoringSession::relocate_content_folder(fs::path const& source, fs
         }
     }
     project.relocate_content_folder(from, to);
+    save_position_.reset();
     database_ = std::move(draft);
     saved_database_ = std::move(baseline);
     asset_dirty_cache_.clear();
