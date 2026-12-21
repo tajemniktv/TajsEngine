@@ -121,6 +121,13 @@ perform	review.split	increment
 assert	review.properties.material	value	Painted steel
 assert	review.local.before	value	Blue
 assert	review.incoming.after	value	Black
+assert	review.images.before	role	image
+assert	review.images.after	value	2 × 2
+perform	review.targets.search	set-value	COPPER
+assert	review.choice.copper	label	Weathered copper
+assert-missing	review.choice.steel
+perform	review.dependency.0	activate
+assert	review.title	label	Window
 perform	review.row.east	collapse
 assert-missing	review.row.roof
 perform	review.search	set-value	coordinates

@@ -179,6 +179,14 @@ struct Examples {
 
     void review(Gallery& g, Widget& body) {
         if (!populated) {
+            auto const swatch = [](std::uint8_t red, std::uint8_t green, std::uint8_t blue) {
+                return std::make_shared<core::RgbaImage const>(
+                    core::RgbaImage{2, 2, {red, green, blue, 255, 90, 90, 90, 255, 90, 90, 90, 255, red, green, blue, 255}});
+            };
+            auto targets = std::make_shared<std::vector<ReviewOption>>();
+            targets->push_back({"steel", L"Brushed steel"});
+            targets->push_back({"copper", L"Weathered copper"});
+            targets->push_back({"slate", L"Slate"});
             browser.reset({{.key = "roof",
                             .parent = "east",
                             .title = L"Roof",
@@ -189,7 +197,11 @@ struct Examples {
                             .local = L"Green",
                             .incoming = L"Black",
                             .options = {{"local", L"Keep green"}, {"incoming", L"Use black"}},
-                            .selected = chosen},
+                            .selected = chosen,
+                            .shared_options = targets,
+                            .dependencies = {"window"},
+                            .before_image = swatch(62, 107, 187),
+                            .after_image = swatch(14, 22, 32)},
                            {.key = "east", .title = L"East wing", .detail = L"The roof and windows share one material."},
                            {.key = "window",
                             .parent = "east",

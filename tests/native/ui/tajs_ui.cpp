@@ -528,6 +528,56 @@ void dock_tab_drag() {
 
 TEST(UiRetainedCore, DrawList) { draw_list(); }
 
+TEST(UiRetainedCore, ReviewSearchesTargetsAndOpensDependencyAcrossBranches) {
+    Tree          tree;
+    Controls      controls(tree, {}, [](bool) {});
+    ReviewBrowser browser;
+    auto          options = std::make_shared<std::vector<ReviewOption>>();
+    for (unsigned i = 0; i < 100; ++i) {
+        options->push_back({std::to_string(i), L"Target " + std::to_wstring(i)});
+    }
+    auto image = [](std::uint8_t red) {
+        return std::make_shared<tajs::core::RgbaImage const>(tajs::core::RgbaImage{1, 1, {red, 17, 51, 255}});
+    };
+    browser.reset({{.key = "a",
+                    .title = L"Source",
+                    .shared_options = options,
+                    .dependencies = {"b"},
+                    .before_image = image(128),
+                    .after_image = image(255)},
+                   {.key = "b", .parent = "c", .title = L"Dependency"},
+                   {.key = "c", .title = L"Branch"}});
+    std::string choice;
+    auto        build = [&] {
+        auto root = node("root", {0, 0, 800, 400});
+        browser.build(
+            root, "review", root.placement, controls, [](std::string) {},
+            [&](std::string key, std::string value) { choice = key + "/" + value; });
+        tree.replace(std::move(root));
+        tree.arrange({0, 0, 800, 400});
+    };
+    build();
+    DrawList draw;
+    tree.draw(draw);
+    auto painted = [&](Color color) { return std::ranges::find(draw.commands(), color, &DrawCommand::color) != draw.commands().end(); };
+    EXPECT_TRUE(painted(rgb(0x801133)));
+    EXPECT_TRUE(painted(rgb(0xff1133)));
+    ASSERT_TRUE(tree.perform("review.targets.search", Action::SetValue, L"TARGET 99"));
+    build();
+    EXPECT_FALSE(tree.find("review.choice.0"));
+    ASSERT_TRUE(tree.perform("review.choice.99", Action::Activate));
+    EXPECT_EQ(choice, "a/99");
+    ASSERT_TRUE(tree.perform("review.row.c", Action::Collapse));
+    build();
+    ASSERT_TRUE(tree.perform("review.row.a", Action::Activate));
+    build();
+    ASSERT_FALSE(tree.find("review.row.b"));
+    ASSERT_TRUE(tree.perform("review.dependency.0", Action::Activate));
+    build();
+    ASSERT_TRUE(tree.find("review.row.b"));
+    EXPECT_EQ(browser.selected_key(), "b");
+}
+
 TEST(UiRetainedCore, ReviewUsesParentIdentityAndFindsHiddenDiagnostics) {
     Tree          tree;
     Controls      controls(tree, {}, [](bool) {});

@@ -34,7 +34,67 @@ bool contains(std::wstring_view value, std::wstring_view query) {
     return std::ranges::search(value, query, [](wchar_t a, wchar_t b) { return std::towlower(a) == std::towlower(b); }).begin() !=
            value.end();
 }
+
+bool matches_id(std::string_view value, std::wstring_view query) {
+    return std::ranges::search(value, query, [](unsigned char a, wchar_t b) { return std::towlower(a) == std::towlower(b); }).begin() !=
+           value.end();
+}
+
+// Bound paint work even when supplied a full resolution image. Emit horizontal
+// runs in painter order so both software and graphics hosts can render them.
+void paint_thumbnail(DrawList& out, Rect b, core::RgbaImage const& image) {
+    auto const w = image.width, h = image.height;
+    if (!w || !h || image.pixels.size() / 4ULL != static_cast<std::uint64_t>(w) * h || image.pixels.size() % 4U) {
+        return;
+    }
+    float const scale = std::min(b.width / static_cast<float>(w), b.height / static_cast<float>(h));
+    float const width = scale * static_cast<float>(w), height = scale * static_cast<float>(h);
+    float const x0 = b.x + (b.width - width) * .5F, y0 = b.y + (b.height - height) * .5F;
+    auto const  cols = std::min(48U, w), rows = std::min(48U, h);
+    float const dx = width / static_cast<float>(cols), dy = height / static_cast<float>(rows);
+    for (unsigned y = 0; y < rows; ++y) {
+        auto const row = static_cast<std::size_t>((2 * y + 1ULL) * h / (2 * rows)) * w;
+        auto       sample = [&](unsigned x) {
+            auto const* px = image.pixels.data() + (row + (2 * x + 1ULL) * w / (2 * cols)) * 4;
+            return rgb((static_cast<unsigned>(px[0]) << 16U) | (static_cast<unsigned>(px[1]) << 8U) | px[2],
+                       static_cast<float>(px[3]) / 255.F);
+        };
+        for (unsigned x = 0; x < cols;) {
+            auto const start = x;
+            auto const tint = sample(x++);
+            while (x < cols && sample(x) == tint) {
+                ++x;
+            }
+            out.rectangle({x0 + dx * static_cast<float>(start), y0 + dy * static_cast<float>(y), dx * static_cast<float>(x - start), dy},
+                          tint);
+        }
+    }
+}
 } // namespace
+
+Widget& image_comparison(Widget& parent, std::string id, Rect bounds, Theme const& theme, ReviewImage before, ReviewImage after) {
+    auto& group = parent.add(control_widget(std::move(id), Role::Group, bounds, L"Image comparison"));
+    group.clip_children = true;
+    float const width = std::max(0.F, (bounds.width - 6.F) * .5F);
+    auto        side = [&](std::string suffix, float x, std::wstring name, ReviewImage image) {
+        auto& item = group.add(control_widget(group.id + suffix, Role::Image, {x, 0.F, width, bounds.height}, std::move(name)));
+        item.value = image ? std::to_wstring(image->width) + L" × " + std::to_wstring(image->height) : L"Unavailable";
+        item.on_paint = [theme, image = std::move(image)](Widget const& self, DrawList& out) {
+            auto const b = self.bounds;
+            out.text({b.x, b.y, b.width, 22.F}, self.label, theme.control_font_size, theme.muted);
+            Rect const area{b.x, b.y + 22.F, b.width, std::max(0.F, b.height - 22.F)};
+            out.rectangle(area, theme.canvas);
+            if (image) {
+                paint_thumbnail(out, area, *image);
+            } else {
+                out.text(area, self.value, theme.control_font_size, theme.muted);
+            }
+        };
+    };
+    side(".before", 0.F, L"Before", std::move(before));
+    side(".after", width + 6.F, L"After", std::move(after));
+    return group;
+}
 
 std::string ReviewBrowser::selected_key() const { return visible_.empty() ? std::string{} : entries_[visible_[selected_]].key; }
 
@@ -48,13 +108,13 @@ void ReviewBrowser::reset(std::vector<ReviewEntry> entries, std::string_view foc
     problems_only_ = false;
     resize_ = {};
     top_ = 0.F;
-    std::unordered_map<std::string_view, std::size_t> index;
+    index_.clear();
     for (std::size_t i = 0; i < entries_.size(); ++i) {
-        index.emplace(entries_[i].key, i);
+        index_.emplace(entries_[i].key, i);
     }
     for (std::size_t i = 0; i < entries_.size(); ++i) {
-        auto const parent = index.find(entries_[i].parent);
-        if (entries_[i].parent.empty() || parent == index.end()) {
+        auto const parent = index_.find(entries_[i].parent);
+        if (entries_[i].parent.empty() || parent == index_.end()) {
             roots_.push_back(i);
         } else {
             nodes_[parent->second].children.push_back(i);
@@ -73,9 +133,29 @@ void ReviewBrowser::reset(std::vector<ReviewEntry> entries, std::string_view foc
 }
 
 void ReviewBrowser::select(std::size_t index) {
+    target_query_.clear();
+    matches_.clear();
     selected_ = index;
     reveal_ = true;
     detail_top_ = 0.F;
+}
+
+void ReviewBrowser::follow(std::size_t index) {
+    query_.clear();
+    problems_only_ = false;
+    auto child = index;
+    for (std::size_t depth = 0; depth < nodes_.size(); ++depth) {
+        auto const parent = index_.find(entries_[child].parent);
+        if (parent == index_.end()) {
+            break;
+        }
+        child = parent->second;
+        nodes_[child].collapsed = false;
+    }
+    filter();
+    if (auto match = std::ranges::find(visible_, index); match != visible_.end()) {
+        select(static_cast<std::size_t>(match - visible_.begin()));
+    }
 }
 
 void ReviewBrowser::filter() {
@@ -91,7 +171,7 @@ void ReviewBrowser::filter() {
                 continue;
             }
             if (query_.empty() || contains(row.title, query_) || contains(row.detail, query_) || contains(row.identity, query_) ||
-                contains(std::wstring(row.key.begin(), row.key.end()), query_)) {
+                matches_id(row.key, query_)) {
                 visible_.push_back(i);
             }
         }
@@ -271,18 +351,23 @@ void ReviewBrowser::details(Widget& parent, std::string const& id, Rect bounds, 
     float const fields = 26.F * static_cast<float>(row.fields.size());
     bool const  compare = !row.previous.empty() || !row.local.empty() || !row.incoming.empty();
     float const lines = std::ceil(measure_text(row.detail, width, theme.control_font_size).height) + 12.F;
-    float const start = fields + (compare ? 60.F : 0.F) + lines;
-    auto const  count = row.options.size() + (row.shared_options ? row.shared_options->size() : 0U);
-    auto        option_at = [&](std::size_t index) -> ReviewOption const& {
-        return index < row.options.size() ? row.options[index] : row.shared_options->at(index - row.options.size());
+    float const images = row.before_image || row.after_image ? 90.F : 0.F;
+    float const dependency_top = fields + (compare ? 60.F : 0.F) + lines + images;
+    float const search_top = dependency_top + (row.dependencies.empty() ? 0.F : 26.F + pitch * static_cast<float>(row.dependencies.size()));
+    auto const  total = row.options.size() + (row.shared_options ? row.shared_options->size() : 0U);
+    bool const  searchable = row.shared_options || total > 5;
+    float const start = search_top + (searchable ? 34.F : 0.F);
+    auto const  count = target_query_.empty() ? total : matches_.size();
+    auto const  option_at = [](ReviewEntry const& entry, std::size_t index) -> ReviewOption const& {
+        return index < entry.options.size() ? entry.options[index] : entry.shared_options->at(index - entry.options.size());
     };
-    float const content = start + pitch * static_cast<float>(count);
-    bool const  jump = count && start + pitch > height;
+    float const content = start + pitch * static_cast<float>(searchable ? std::max(std::size_t{1}, count) : count);
+    bool const  jump = total && start + pitch > height;
     label(parent, id + ".title", {bounds.x, 0.F, width - (jump ? 86.F : 0.F), 27.F}, row.title, theme, true);
     if (jump) {
         button(parent, id + ".choices", {bounds.x + width - 80.F, 0.F, 80.F, 27.F}, L"Choices", theme,
-               [this, refresh, start, focus = id + ".choice." + option_at(0).value] {
-                   detail_top_ = start;
+               [this, refresh, search_top, focus = searchable ? id + ".targets.search" : id + ".choice." + option_at(row, 0).value] {
+                   detail_top_ = search_top;
                    refresh(focus);
                });
     }
@@ -299,13 +384,68 @@ void ReviewBrowser::details(Widget& parent, std::string const& id, Rect bounds, 
         y += 60.F;
     }
     label(pane, id + ".detail", {0.F, y, width, lines}, row.detail, theme);
+    y += lines;
+    if (images > 0.F) {
+        image_comparison(pane, id + ".images", {0.F, y, width, images - 6.F}, theme, row.before_image, row.after_image);
+        y += images;
+    }
+    if (!row.dependencies.empty()) {
+        label(pane, id + ".dependencies", {0.F, y, width, 26.F}, L"Dependencies", theme, true);
+        y += 26.F;
+        auto const first_link = static_cast<std::size_t>(std::max(0.F, -y) / pitch);
+        for (auto i = first_link; i < row.dependencies.size(); ++i) {
+            float const pos = y + pitch * static_cast<float>(i);
+            if (pos >= height) {
+                break;
+            }
+            auto const& key = row.dependencies[i];
+            auto const  found = index_.find(key);
+            auto const  link = id + ".dependency." + std::to_string(i);
+            if (found == index_.end()) {
+                label(pane, link, {0.F, pos, width, 27.F}, L"Unavailable · " + std::wstring(key.begin(), key.end()), theme);
+            } else {
+                button(pane, link, {0.F, pos, width, 27.F}, entries_[found->second].title, theme,
+                       [this, id, refresh, target = found->second] {
+                           follow(target);
+                           refresh(id + ".row." + selected_key());
+                       });
+            }
+        }
+    }
+    if (searchable) {
+        auto& search = pane.add(
+            control_widget(id + ".targets.search", Role::TextField, {0.F, search_top - detail_top_, width, 27.F}, L"Search choices"));
+        controls.bind_text(
+            search, target_query_,
+            [this, refresh, option_at, search_top, total, index = visible_[selected_]](std::wstring query) {
+                if (visible_.empty() || visible_[selected_] != index || query == target_query_) {
+                    return;
+                }
+                target_query_ = std::move(query);
+                matches_.clear();
+                if (!target_query_.empty()) {
+                    for (std::size_t i = 0; i < total; ++i) {
+                        auto const& option = option_at(entries_[index], i);
+                        if (contains(option.label, target_query_) || matches_id(option.value, target_query_)) {
+                            matches_.push_back(i);
+                        }
+                    }
+                }
+                detail_top_ = search_top;
+                refresh({});
+            },
+            true);
+        if (!count) {
+            label(pane, id + ".targets.empty", {0.F, start - detail_top_, width, 27.F}, L"No matching choices", theme);
+        }
+    }
     auto const first = static_cast<std::size_t>(std::max(0.F, detail_top_ - start) / pitch);
     for (auto i = first; i < count; ++i) {
         float const pos = start + pitch * static_cast<float>(i) - detail_top_;
         if (pos >= height) {
             break;
         }
-        auto const& option = option_at(i);
+        auto const& option = option_at(row, target_query_.empty() ? i : matches_[i]);
         button(
             pane, id + ".choice." + option.value, {0.F, pos, width, 27.F}, option.label, theme,
             [choose, key = row.key, value = option.value] { choose(key, value); }, row.selected == option.value);
