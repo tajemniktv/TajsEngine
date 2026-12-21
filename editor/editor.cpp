@@ -1,5 +1,8 @@
 #include "engine/core/tasks.h"
 #include "editor/editor.h"
+#ifdef TAJS_WITH_NATIVE_TESTS
+#include "tests/support/editor_recovery.h"
+#endif
 #include "editor/geometry_lab.h"
 #include "engine/scene/world_cells.h"
 
@@ -34,10 +37,13 @@
 #include "engine/platform/system_utilization.h"
 #include "engine/platform/operation_progress.h"
 #include "engine/platform/window.h"
+#include "engine/platform/native_prompt.h"
+#include "engine/platform/subprocess.h"
 #include "engine/platform/window_worker.h"
 #include "engine/graphics/diagnostics/device_removed.h"
 #include "engine/renderer/frame/capture_refinement.h"
 #include "engine/renderer/frame/renderer.h"
+#include "engine/renderer/materials/material_textures.h"
 #include "engine/runtime/play_preview.h"
 #include "engine/scene/authoring.h"
 #include "engine/scene/document_validation.h"
@@ -133,14 +139,39 @@ graphics::Device& compositor_device(graphics::Device& device, StartupProgress co
     return device;
 }
 
+// One device lifetime. No authoring state or HWND belongs to this group.
+struct EditorGraphics {
+    EditorGraphics(std::filesystem::path const& assets, bool validation, bool scripted, StartupProgress const& startup)
+        : device(validation), utilization(device.native().GetAdapterLuid()),
+          resources(std::make_shared<RenderResources>(device, scripted ? nullptr : std::make_shared<FramePipelineWorker>())),
+          compositor(compositor_device(device, startup), assets), thumbnails(assets, resources),
+          diagnostics(device, diagnostics_capture_root(), assets) {
+        diagnostics.view()->gpa = gpa;
+    }
+    ~EditorGraphics() { gpa->close(); }
+
+    // GPA initializes before the queues and closes after the recording drain.
+    std::shared_ptr<ViewportGpa>     gpa = std::make_shared<ViewportGpa>();
+    graphics::Device                 device;
+    platform::SystemUtilization      utilization;
+    std::shared_ptr<RenderResources> resources;
+    ui::D3D12Compositor              compositor;
+    AssetThumbnails                  thumbnails;
+    EditorDiagnostics                diagnostics;
+};
+
+enum class EditorMode { Interactive, Scripted, Transient };
+
 class Editor {
 public:
+#ifdef TAJS_WITH_NATIVE_TESTS
+    test::RecoveryProbe* recovery_probe_ = nullptr;
+#endif
     Editor(std::filesystem::path const& assets, std::filesystem::path const& scene, bool const validation, bool const ambient_occlusion,
-           bool scripted, std::function<void()> launch_gallery, PlayWindow play_window, StartupProgress const& startup)
-        : shader_assets_(assets), graphics_(validation), windows_(graphics_), utilization_(graphics_.native().GetAdapterLuid()),
-          render_resources_(std::make_shared<RenderResources>(graphics_, scripted ? nullptr : std::make_shared<FramePipelineWorker>())),
-          compositor_(compositor_device(graphics_, startup), assets), thumbnails_(assets, render_resources_),
-          diagnostics_(graphics_, diagnostics_capture_root(), assets), no_ao_override_(!ambient_occlusion), remember_projects_(!scripted),
+           EditorMode mode, std::function<void()> launch_gallery, PlayWindow play_window, StartupProgress const& startup)
+        : shader_assets_(assets), validation_(validation), mode_(mode),
+          gpu_(std::make_unique<EditorGraphics>(assets, validation, mode == EditorMode::Scripted, startup)), windows_(gpu_->device),
+          no_ao_override_(!ambient_occlusion), remember_projects_(mode == EditorMode::Interactive),
           launch_gallery_(std::move(launch_gallery)), play_window_(std::move(play_window)) {
         TAJS_PROFILE_SCOPE_CATEGORY("Editor initialization", diagnostics::Category::Startup);
         if (startup) {
@@ -149,8 +180,10 @@ public:
         bind_host(main_window());
         std::wstring preference_issue;
         try {
-            preferences_path_ = editor_preferences_path();
-            preferences_ = load_or_migrate_editor_preferences();
+            if (mode_ != EditorMode::Transient) {
+                preferences_path_ = editor_preferences_path();
+                preferences_ = load_or_migrate_editor_preferences();
+            }
         } catch (std::exception const& error) {
             core::log_format(core::LogLevel::Warning, "editor", "Could not read editor preferences: {}", error.what());
             preference_issue = L"Using default editor settings. " + wide(error.what());
@@ -167,7 +200,6 @@ public:
         if (!preference_issue.empty()) {
             main_window().workspace.set_status(std::move(preference_issue));
         }
-        diagnostics_.view()->gpa = gpa_;
         configure_diagnostics();
         diagnostics::instant("Editor initialized", diagnostics::Category::Startup);
     }
@@ -181,22 +213,22 @@ public:
         closed_ = true;
         try {
             recording_.drain();
-            graphics_.wait_idle();
+            if (gpu_)
+                gpu_->device.wait_idle();
         } catch (...) {
             // Device removal can leave the graphics queue unavailable during shutdown.
         }
-        gpa_->close();
     }
 
     void run(std::filesystem::path const& script_path, StartupProgress const& startup) {
         std::optional<UiScript> script;
         if (!script_path.empty()) {
             script.emplace(script_path);
-            compositor_.enable_profiling();
+            gpu_->compositor.enable_profiling();
         }
         UiScriptState script_state;
-        activate_tool_windows_ = !script;
-        main_window().window.show(!script);
+        activate_tool_windows_ = remember_projects_;
+        main_window().window.show(remember_projects_);
         for (std::size_t index = 0; index < preferences_.floating_panels.size(); ++index) {
             if (auto const bounds = preferences_.floating_panels[index]) {
                 detach_panel(static_cast<DockPanel>(index), main_document_host, std::nullopt, bounds);
@@ -206,6 +238,21 @@ public:
             startup(StartupStage::Ready);
         }
         diagnostics::instant("Editor window shown", diagnostics::Category::Startup);
+        for (;;) {
+            try {
+                run_frames(script, script_state);
+                return;
+            } catch (graphics::DeviceRemovedError const& error) {
+                if (closed_ || script)
+                    throw;
+                if (!recover_graphics(error))
+                    return;
+            }
+        }
+    }
+
+private:
+    void run_frames(std::optional<UiScript>& script, UiScriptState& script_state) {
         platform::MessageTimer timer;
         auto                   previous_tick = Clock::now();
         auto                   previous_animation = previous_tick;
@@ -243,6 +290,15 @@ public:
             for (auto& [id, preview] : document_previews_)
                 preview->accept_recording();
             if (main_presented_) {
+#ifdef TAJS_WITH_NATIVE_TESTS
+                if (recovery_probe_ && main_rendered_) {
+                    if (!recovery_probe_->presented(project_.session(), gpu_->device.diagnostics_queue_id(),
+                                                    level_runtime().viewport.diagnostics_id()))
+                        break;
+                    main_window().dirty = true;
+                    refresh_level_render();
+                }
+#endif
                 ++script_state.presented;
                 if (main_rendered_)
                     ++script_state.scene_frames;
@@ -259,9 +315,9 @@ public:
                 main_window().dirty = true;
             }
             thumbnail_status_.clear();
-            thumbnails_.publish_status([this](auto id, auto status) { thumbnail_status_.emplace(id, std::move(status)); });
+            gpu_->thumbnails.publish_status([this](auto id, auto status) { thumbnail_status_.emplace(id, std::move(status)); });
             if (tick >= next_load_update) {
-                auto const load = utilization_.latest();
+                auto const load = gpu_->utilization.latest();
                 main_window().workspace.set_system_load(load);
                 for (auto const& tool : windows_.secondary()) {
                     if (!tool->closing) {
@@ -277,7 +333,7 @@ public:
             finish_navigation_job();
             update_asset_drag_preview();
             configure_diagnostics();
-            thumbnails_.set_database(project_.session().database());
+            gpu_->thumbnails.set_database(project_.session().database());
             if (closed_ || (script && script->done())) {
                 break;
             }
@@ -302,7 +358,7 @@ public:
             FrameWake wake;
             record_secondary_frames(elapsed, animation_elapsed, wake);
             auto work = input.extent.client.cx > 0 && input.extent.client.cy > 0
-                            ? level_runtime().viewport.plan(graphics_, input.extent.viewport, input.moving_camera)
+                            ? level_runtime().viewport.plan(gpu_->device, input.extent.viewport, input.moving_camera)
                             : ViewportWork{};
             update_pipeline_status(main_window(), work);
             update_measurement.finish();
@@ -319,11 +375,86 @@ public:
             for (auto& tool : windows_.secondary())
                 tool->window.hide();
         }
-        graphics_.wait_idle();
+        gpu_->device.wait_idle();
         collect_diagnostics();
     }
 
-private:
+    platform::MessageTimer::Clock::time_point last_recovery_{};
+
+    void release_graphics() {
+        recording_.drain();
+        // A worker error can coincide with loss observed by the UI thread.
+        // Consume its exception before reusing the worker for another device.
+        try {
+            recording_.poll();
+        } catch (std::exception const& error) {
+            core::log(core::LogLevel::Warning, "editor", error.what());
+        }
+        batch_.clear();
+        retained_views_.clear();
+        retained_previews_.clear();
+        viewport_capture_.reset();
+        document_previews_.clear();
+        thumbnail_status_.clear();
+        thumbnails_changed_ = main_presented_ = main_rendered_ = false;
+        last_scene_availability_.reset();
+        for (auto& [id, runtime] : level_runtimes_) {
+            runtime.completed_frame.reset();
+            runtime.viewport.release_graphics();
+        }
+        empty_level_runtime_.viewport.release_graphics();
+        main_window().release_graphics();
+        for (auto& host : windows_.secondary())
+            host->release_graphics();
+        gpu_.reset();
+        // Consume the old queue's final diagnostics without handing them to
+        // the next generation's view models.
+        for (auto const& completed : renderer::completed_diagnostics_history(completion_cursor_))
+            completion_cursor_ = std::max(completion_cursor_, completed->completion_sequence);
+    }
+
+    bool recover_graphics(graphics::DeviceRemovedError const& error) {
+        core::log(core::LogLevel::Error, "editor", error.what());
+        bool const interrupted = static_cast<bool>(viewport_capture_);
+        auto const started = Clock::now();
+        auto const deadline = started + std::chrono::seconds(10);
+        release_graphics();
+        try {
+            // One automatic attempt per incident. A replacement that immediately
+            // fails again must not trap the author in an endless restart loop.
+            if (last_recovery_ != Clock::time_point{} && started - last_recovery_ < std::chrono::seconds(30))
+                throw std::runtime_error("The replacement graphics device also stopped working.");
+            last_recovery_ = started;
+            auto check_deadline = [&] {
+                if (Clock::now() >= deadline)
+                    throw std::runtime_error("The graphics recovery deadline expired.");
+            };
+            check_deadline();
+#ifdef TAJS_WITH_NATIVE_TESTS
+            if (recovery_probe_)
+                recovery_probe_->before_recreate();
+#endif
+            gpu_ = std::make_unique<EditorGraphics>(shader_assets_, validation_, mode_ == EditorMode::Scripted, StartupProgress{});
+            check_deadline();
+            main_window().surface = gpu_->device.create_presentation_surface(main_window().window.handle());
+            configure_diagnostics();
+            main_window().workspace.bind_diagnostics(gpu_->diagnostics.view());
+            for (auto& host : windows_.secondary())
+                host->workspace.bind_diagnostics(gpu_->diagnostics.view());
+            gpu_->thumbnails.set_database(project_.session().database());
+            sync_view();
+            check_deadline();
+            main_window().workspace.set_status(interrupted ? L"Graphics restored. PNG export interrupted." : L"Graphics restored.");
+            return true;
+        } catch (std::exception const& failure) {
+            core::log(core::LogLevel::Error, "editor", failure.what());
+            if (gpu_)
+                release_graphics();
+            save_without_graphics(wide(failure.what()));
+            return false;
+        }
+    }
+
     void retain_recording_views() {
         // A close, replacement or project edit may detach a view while
         // recording. Retire its resources only at the next idle boundary.
@@ -335,7 +466,7 @@ private:
     }
 
     void submit_frame_batch() {
-        if (batch_.empty() && !thumbnails_.pending())
+        if (batch_.empty() && !gpu_->thumbnails.pending())
             return;
         retain_recording_views();
         // Hosts check readiness before recording starts. The first one can
@@ -347,7 +478,11 @@ private:
         recording_.submit([this, frames = std::exchange(batch_, {})] {
             if (closed_)
                 return;
-            thumbnails_changed_ = thumbnails_.prepare(graphics_);
+#ifdef TAJS_WITH_NATIVE_TESTS
+            if (recovery_probe_ && main_rendered_ && recovery_probe_->inject)
+                std::exchange(recovery_probe_->inject, {})(gpu_->device);
+#endif
+            thumbnails_changed_ = gpu_->thumbnails.prepare(gpu_->device);
             for (auto const& frame : frames) {
                 if (closed_)
                     break;
@@ -631,11 +766,11 @@ private:
 
     void configure_diagnostics() {
         auto const path = native_project() ? native_project()->path() : std::filesystem::path{};
-        diagnostics_.configure(project_.session().settings(), path, project_.generation(), project_.session().dirty());
+        gpu_->diagnostics.configure(project_.session().settings(), path, project_.generation(), project_.session().dirty());
     }
 
     void collect_diagnostics() {
-        auto&       state = *diagnostics_.view();
+        auto&       state = *gpu_->diagnostics.view();
         auto const* current = views_.find(state.viewport_id);
         if (!current || current->document.kind != DocumentKind::Scene || views_.active(current->host) != current->id) {
             ViewId active = 0;
@@ -649,11 +784,11 @@ private:
             state.follow_scene(active);
         } else
             state.follow_scene(current->id);
-        graphics_.collect_diagnostics();
+        gpu_->device.collect_diagnostics();
         bool availability_changed = false;
         for (auto const& completed : renderer::completed_diagnostics_history(completion_cursor_)) {
             completion_cursor_ = std::max(completion_cursor_, completed->completion_sequence);
-            diagnostics_.consume(completed);
+            gpu_->diagnostics.consume(completed);
             auto const* view = views_.find(completed->context.view_id);
             if (view && view->document.kind == DocumentKind::Scene) {
                 auto& runtime = level_runtimes_.at(view->id);
@@ -681,7 +816,7 @@ private:
             main_window().workspace.diagnostics_visible() || std::ranges::any_of(windows_.secondary(), [](auto const& host) {
                 return !host->closing && host->workspace.diagnostics_visible();
             });
-        if (diagnostics_.poll(utilization_.latest(), diagnostics_open)) {
+        if (gpu_->diagnostics.poll(gpu_->utilization.latest(), diagnostics_open)) {
             main_window().workspace.refresh_diagnostics();
             for (auto& host : windows_.secondary()) {
                 host->workspace.refresh_diagnostics();
@@ -745,7 +880,7 @@ private:
         }
         auto& preview = document_previews_[view->id];
         if (!preview) {
-            preview = std::make_shared<AssetDocumentPreview>(shader_assets_, render_resources_, view->id);
+            preview = std::make_shared<AssetDocumentPreview>(shader_assets_, gpu_->resources, view->id);
         }
         auto const extent = [scale](float dip) { return static_cast<unsigned>(std::clamp(std::lround(dip * scale), 1L, 2048L)); };
         preview->prepare(view->document.id, project_.session().database(), extent(bounds.width), extent(bounds.height),
@@ -827,6 +962,8 @@ private:
                     }
                     std::get<Continuation>(entry->action)();
                 }
+            } catch (graphics::DeviceRemovedError const&) {
+                throw;
             } catch (std::exception const& error) {
                 core::log_format(core::LogLevel::Warning, "editor", "Editor action failed: {}", error.what());
                 host_workspace(host).set_status(wide(error.what()));
@@ -1014,13 +1151,13 @@ private:
             handle_keys();
             if (active_level_id()) {
                 for (auto const& event : host.window.take_pointer_events()) {
-                    diagnostics_.view()->follow_scene(views_.active(host.host));
+                    gpu_->diagnostics.view()->follow_scene(views_.active(host.host));
                     handle_pointer(event, extent.viewport);
                 }
                 update_terrain_preview();
                 moving = update_camera(elapsed);
                 if (moving)
-                    diagnostics_.view()->follow_scene(views_.active(host.host));
+                    gpu_->diagnostics.view()->follow_scene(views_.active(host.host));
                 auto& viewport = level_runtime().viewport;
                 if (moving && viewport.available() && viewport.world().cell_source) {
                     viewport.set_camera(level_view(), level_view().camera, false);
@@ -1078,8 +1215,8 @@ private:
         state.window_handle = selected_host ? reinterpret_cast<std::uintptr_t>(selected_host->window.handle()) : 0;
         state.workspace = selected_host ? selected_host->workspace.profile() : main_window().workspace.profile();
         state.text = ui::text_layout_stats();
-        state.composition = compositor_.stats();
-        auto const& diagnostic = *diagnostics_.view();
+        state.composition = gpu_->compositor.stats();
+        auto const& diagnostic = *gpu_->diagnostics.view();
         auto const  selected_render = diagnostic.selected_frame();
         auto const* selected_snapshot = diagnostic.snapshot();
         auto const  clock_seconds = [](std::optional<scene::CelestialSky> const& sky) {
@@ -1236,7 +1373,7 @@ private:
         // Reusing the previous image here would consume its refresh slot.
         if (work.waiting_for_submission) {
             auto const& view = level_runtime().viewport.render_view();
-            if (auto event = graphics_.submission_event(view->submission))
+            if (auto event = gpu_->device.submission_event(view->submission))
                 wake.arm(event);
             else
                 wake.deadline = now;
@@ -1244,7 +1381,8 @@ private:
         }
         // RGP captures the next Present in this process. Briefly defer a
         // detached diagnostics repaint so the selected scene presents first.
-        if (!work.render && !work.refresh_overlay && diagnostics_.view()->profile.triggering() && host.workspace.diagnostics_visible()) {
+        if (!work.render && !work.refresh_overlay && gpu_->diagnostics.view()->profile.triggering() &&
+            host.workspace.diagnostics_visible()) {
             wake.deadline = std::min(wake.deadline, now + std::chrono::milliseconds(16));
             return false;
         }
@@ -1257,12 +1395,12 @@ private:
         bool const resizing =
             host.surface && host.surface->needs_resize(static_cast<unsigned>(client.cx), static_cast<unsigned>(client.cy));
         if (resizing || (host.role != WindowRole::Main && !work.render)) {
-            if (auto event = graphics_.submission_event(host.submission)) {
+            if (auto event = gpu_->device.submission_event(host.submission)) {
                 wake.arm(event);
                 return false;
             }
         }
-        if (auto event = graphics_.frame_slot_event()) {
+        if (auto event = gpu_->device.frame_slot_event()) {
             wake.arm(event);
             return false;
         }
@@ -1291,7 +1429,7 @@ private:
             return false;
         if (!work.pending && !host.dirty)
             host.last_present = {};
-        bool const background = import_pending() || navigation_job_ || thumbnails_.pending() ||
+        bool const background = import_pending() || navigation_job_ || gpu_->thumbnails.pending() ||
                                 work.pipelines.state == PipelinePreparation::State::Pending ||
                                 std::ranges::any_of(windows_.secondary(), [](auto const& window) { return window->closing.load(); });
         bool const animate = input.moving_camera || work.live_updates || std::ranges::any_of(windows_.secondary(), [](auto const& w) {
@@ -1309,13 +1447,13 @@ private:
 
     bool resize_surface(EditorWindow& host, SIZE client) {
         if (!host.surface)
-            host.surface = graphics_.create_presentation_surface(host.window.handle());
+            host.surface = gpu_->device.create_presentation_surface(host.window.handle());
         auto const width = static_cast<unsigned>(client.cx);
         auto const height = static_cast<unsigned>(client.cy);
         if (!host.surface->needs_resize(width, height)) {
             return true;
         }
-        if (!graphics_.try_resize_surface(*host.surface, width, height)) {
+        if (!gpu_->device.try_resize_surface(*host.surface, width, height)) {
             return false;
         }
         host.ready_event = nullptr;
@@ -1328,7 +1466,7 @@ private:
         }
         host.workspace.set_simulating(level_runtime().viewport.simulating());
         host.workspace.set_pipeline_status(wide(work.pipelines.detail), work.pipelines.state == PipelinePreparation::State::Failed,
-                                           graphics_.diagnostics_status().gpu_validation);
+                                           gpu_->device.diagnostics_status().gpu_validation);
         host.dirty |= host.workspace.consume_present_dirty();
     }
 
@@ -1379,11 +1517,11 @@ private:
 
     void queue_host_frame(EditorWindow& host, WindowExtent extent, ViewportWork work, AssetDocumentPreview* preview,
                           Clock::time_point start) {
-        host.diagnostic_context = diagnostics_.context(host.host, views_.active(host.host), update_id_);
+        host.diagnostic_context = gpu_->diagnostics.context(host.host, views_.active(host.host), update_id_);
         if (auto const* view = views_.find(views_.active(host.host))) {
-            diagnostics_.register_view(view->id,
-                                       std::format("{}#{}:{}", native_project() ? utf8(native_project()->path().wstring()) : "unsaved",
-                                                   static_cast<unsigned>(view->document.kind), assets::asset_id_string(view->document.id)));
+            gpu_->diagnostics.register_view(
+                view->id, std::format("{}#{}:{}", native_project() ? utf8(native_project()->path().wstring()) : "unsaved",
+                                      static_cast<unsigned>(view->document.kind), assets::asset_id_string(view->document.id)));
         }
         auto& runtime = level_runtime();
         host.diagnostic_context.cadence_epoch = runtime.cadence_epoch;
@@ -1427,7 +1565,10 @@ private:
                 level.target->detail = error.what();
                 core::log_format(core::LogLevel::Warning, "editor", "Viewport preparation failed: {}", error.what());
                 work.render = work.refresh_overlay = false;
-                level.target.reset();
+                // A failed material replacement leaves the prior publication
+                // usable. Show that image alongside the failure and Retry.
+                if (!dynamic_cast<MaterialTextureAllocationError const*>(&error))
+                    level.target.reset();
             }
             if (level.target && work.refresh_overlay)
                 level.target->retry_overlay = true;
@@ -1438,7 +1579,7 @@ private:
                     return;
                 host.ready_event = event;
             }
-            auto* commands = graphics_.try_begin_frame();
+            auto* commands = gpu_->device.try_begin_frame();
             if (!commands)
                 return;
             bool sampled = false;
@@ -1448,13 +1589,13 @@ private:
                 // Composition can still sample a settled image after its last
                 // scene fence. Pin the view for every use, including reuse.
                 if (level.target)
-                    graphics_.observe_recording([keep = level.target](auto const&) mutable { keep.reset(); });
+                    gpu_->device.retain_recording_owner(level.target);
                 auto const view = host.diagnostic_context.view_id;
-                if (work.render && gpa_->requested(view))
-                    sampled = gpa_->begin(view, graphics_.recording_snapshot().recording_id, graphics_.native(), *commands);
+                if (work.render && gpu_->gpa->requested(view))
+                    sampled = gpu_->gpa->begin(view, gpu_->device.recording_snapshot().recording_id, gpu_->device.native(), *commands);
                 level.record(work);
                 if (sampled)
-                    gpa_->end_sample();
+                    gpu_->gpa->end_sample();
                 std::optional<FrameGenerationPresentation> generation;
                 if (level.target && level.target->renderer) {
                     auto& gpu = *level.target->renderer;
@@ -1476,15 +1617,15 @@ private:
                 }
                 auto context = host.diagnostic_context;
                 context.view_id = 0;
-                thumbnails_.set_diagnostic_context(context);
-                thumbnails_.append(graphics_, *commands, *draw, tokens, images);
-                host.present(graphics_, compositor_, *draw, *commands, extent, images, vsync, work.render, start,
+                gpu_->thumbnails.set_diagnostic_context(context);
+                gpu_->thumbnails.append(gpu_->device, *commands, *draw, tokens, images);
+                host.present(gpu_->device, gpu_->compositor, *draw, *commands, extent, images, vsync, work.render, start,
                              generation ? &*generation : nullptr);
                 if (preview) {
                     preview->recording_submitted();
                 }
                 if (sampled)
-                    gpa_->submitted(graphics_.last_submission_snapshot());
+                    gpu_->gpa->submitted(gpu_->device.last_submission_snapshot());
                 host.retry_present = false;
                 if (work.render || work.refresh_overlay)
                     level.target->submission = host.submission;
@@ -1494,9 +1635,9 @@ private:
                 }
             } catch (...) {
                 if (sampled)
-                    gpa_->cancel();
-                if (graphics_.is_recording())
-                    graphics_.cancel_recording();
+                    gpu_->gpa->cancel();
+                if (gpu_->device.is_recording())
+                    gpu_->device.cancel_recording();
                 throw;
             }
         });
@@ -1513,7 +1654,7 @@ private:
         if (host.panel) {
             host.window.set_bounds_completed([this, &host] { update_floating_panel_bounds(host); });
         }
-        host.workspace.bind_diagnostics(diagnostics_.view());
+        host.workspace.bind_diagnostics(gpu_->diagnostics.view());
         host.workspace.set_asset_drag_router([this, &host](ContentEntry const& entry, ui::Point point, AssetDragPhase phase) {
             windows_.route_asset_drag(host, entry, point, phase);
         });
@@ -1541,7 +1682,7 @@ private:
     }
 
     std::unique_ptr<EditorWindow> create_window(WindowRole role) {
-        auto window = windows_.create(role);
+        auto window = windows_.create(gpu_->device, role);
         bind_host(*window);
         return window;
     }
@@ -1583,7 +1724,7 @@ private:
         finish_move(false);
         views_.activate(id);
         if (view->level_state)
-            diagnostics_.view()->follow_scene(id);
+            gpu_->diagnostics.view()->follow_scene(id);
         if (auto* tool = windows_.secondary(host)) {
             tool->window.show(activate_tool_windows_);
         } else if (context_host_) {
@@ -1622,7 +1763,7 @@ private:
         views_.move(id, host);
         views_.activate(id);
         if (view->level_state)
-            diagnostics_.view()->follow_scene(id);
+            gpu_->diagnostics.view()->follow_scene(id);
         detached.workspace.set_project_scenes(project_.scenes());
         sync_floating_panels();
         refresh_content_paths();
@@ -1644,7 +1785,7 @@ private:
         views_.move(id, HostId{});
         views_.activate(id);
         if (view->level_state)
-            diagnostics_.view()->follow_scene(id);
+            gpu_->diagnostics.view()->follow_scene(id);
         if (auto* tool = windows_.secondary(host)) {
             windows_.retire(*tool);
         }
@@ -1728,7 +1869,7 @@ private:
     }
 
     void record_secondary_frames(float elapsed, float animation_elapsed, FrameWake& wake) {
-        windows_.collect();
+        windows_.collect(gpu_->device);
         for (auto& host : windows_.secondary()) {
             if (host->closing || !host->window.presentable()) {
                 continue;
@@ -1746,7 +1887,7 @@ private:
 
             host->dirty |= preview && preview->wants_frame();
             auto& level = level_runtime().viewport;
-            auto  work = level.plan(graphics_, viewport, input.moving_camera);
+            auto  work = level.plan(gpu_->device, viewport, input.moving_camera);
             update_pipeline_status(*host, work);
             host->viewport_pending = work.pending;
             auto const start = Clock::now();
@@ -1895,7 +2036,7 @@ private:
         inactive_views_.clear();
         retire_imports();
         recording_.drain();
-        thumbnails_.clear();
+        gpu_->thumbnails.clear();
         thumbnail_status_.clear();
         list_project_scenes();
         set_asset_catalog({}, true);
@@ -2302,6 +2443,79 @@ private:
         });
         save_snapshot_ = std::move(save);
         active_save_ticket_ = std::move(ticket);
+    }
+
+    // Older accepted saves still own their frozen revisions. Advance the
+    // baseline in order without calling any UI or render publication code.
+    bool save_recovery_drafts() {
+        after_save_ = {};
+        while (saving_.valid() || !save_queue_.empty()) {
+            try {
+                if (!saving_.valid())
+                    begin_next_save();
+                auto receipt = saving_.get();
+                active_save_ticket_.reset();
+                project_.session().accept_save(std::move(*save_snapshot_), receipt.first);
+                save_snapshot_.reset();
+            } catch (...) {
+                active_save_ticket_.reset();
+                save_snapshot_.reset();
+                save_queue_.clear();
+                throw;
+            }
+        }
+        if (native_project()) {
+            if (project_.session().dirty())
+                project_.session().save_all();
+        } else {
+            auto const path = main_window().window.select_project_destination(L"Project.tproject");
+            if (path.empty())
+                return false;
+            project_.save_as_project(path, active_level_id());
+        }
+        if (project_.session().dirty())
+            throw std::runtime_error("Some documents still have unsaved changes.");
+        if (preferences_view_ && Workspace::preferences_dirty(*preferences_view_) && !persist_preferences())
+            throw std::runtime_error("Project saved, but editor preferences could not be saved.");
+        return true;
+    }
+
+    void save_without_graphics(std::wstring reason) {
+        progress_.reset();
+        auto const owner = main_window().window.handle();
+        main_window().window.set_enabled(true);
+        for (;;) {
+#ifdef TAJS_WITH_NATIVE_TESTS
+            if (recovery_probe_) {
+                recovery_probe_->prompt(project_.session(), reason);
+            } else
+#endif
+            {
+                auto message = reason + L"\n\nSave all document drafts and restart TajsEngine?\n"
+                                        L"Uncommitted input and unfinished imports cannot be recovered.";
+                if (!platform::confirm_native(owner, L"Graphics unavailable", message)) {
+                    if (platform::confirm_native(owner, L"Exit TajsEngine", L"Exit without saving remaining changes?"))
+                        return;
+                    continue;
+                }
+            }
+            try {
+                if (!save_recovery_drafts())
+                    continue;
+#ifdef TAJS_WITH_NATIVE_TESTS
+                if (recovery_probe_) {
+                    recovery_probe_->saved = true;
+                    return;
+                }
+#endif
+                std::array<std::wstring, 2> args{L"--open", native_project()->path().wstring()};
+                platform::launch_instance(args);
+                return;
+            } catch (std::exception const& error) {
+                core::log(core::LogLevel::Error, "editor", error.what());
+                reason = L"Save or restart failed. " + wide(error.what());
+            }
+        }
     }
 
     void publish_batch(ImportPublication const& result) {
@@ -3983,7 +4197,7 @@ private:
             level_view().camera_clipping = project_.session().settings().values.camera_clipping();
             bool const first_frame = !level_view().framed;
             viewport.refresh(level_document(), *project_.session().database(), level_view(),
-                             effective_frame(&project_.session().settings()), shader_assets_, render_resources_);
+                             effective_frame(&project_.session().settings()), shader_assets_, gpu_->resources);
             if (first_frame) {
                 auto camera = level_view().camera;
                 if (camera_store().restore(active_level_id(), camera)) {
@@ -4010,8 +4224,8 @@ private:
         return frame;
     }
 
-    bool apply_pending_preferences() {
-        bool const applied = Workspace::apply_preferences_draft(*preferences_view_, [this](EditorPreferences const& draft) {
+    bool persist_preferences() {
+        return Workspace::apply_preferences_draft(*preferences_view_, [this](EditorPreferences const& draft) {
             auto next = draft;
             next.workspace = preferences_.workspace;
             next.floating_panels = preferences_.floating_panels;
@@ -4021,6 +4235,10 @@ private:
             save_editor_preferences(preferences_path_, next);
             preferences_ = std::move(next);
         });
+    }
+
+    bool apply_pending_preferences() {
+        bool const applied = persist_preferences();
         sync_view();
         sync_inspector();
         main_window().workspace.set_status(applied ? L"" : L"Could not apply preferences. Open Settings for details.");
@@ -4477,7 +4695,7 @@ private:
         try {
             if (job.error)
                 std::rethrow_exception(job.error);
-            if (job.readback && graphics_.submission_complete(job.submission)) {
+            if (job.readback && gpu_->device.submission_complete(job.submission)) {
                 platform::write_png(job.path, static_cast<unsigned>(job.extent.cx), static_cast<unsigned>(job.extent.cy),
                                     job.readback->pixels());
                 auto status = L"Saved " + job.path.filename().wstring();
@@ -4492,10 +4710,14 @@ private:
             batch_.emplace_back([this, capture = viewport_capture_, now] {
                 try {
                     record_capture(*capture, now);
+                } catch (graphics::DeviceRemovedError const&) {
+                    throw;
                 } catch (...) {
                     capture->error = std::current_exception();
                 }
             });
+        } catch (graphics::DeviceRemovedError const&) {
+            throw;
         } catch (std::exception const& error) {
             finish_capture(origin, L"PNG export failed. " + wide(error.what()));
             core::log_format(core::LogLevel::Warning, "editor", "PNG export failed: {}", error.what());
@@ -4505,7 +4727,7 @@ private:
     void record_capture(ViewportCapture& job, Clock::time_point now) {
         if (!job.renderer) {
             auto const& frame = job.refinement.options();
-            job.renderer = std::make_shared<Renderer>(graphics_, shader_assets_, render_resources_, RendererLifetime::SubmissionOwned,
+            job.renderer = std::make_shared<Renderer>(gpu_->device, shader_assets_, gpu_->resources, RendererLifetime::SubmissionOwned,
                                                       frame.ray_geometry_mode, frame.ray_build);
             job.renderer->set_capture_world(std::move(*job.world), {&frame, 1});
             job.world.reset();
@@ -4513,7 +4735,7 @@ private:
         }
         auto& renderer = *job.renderer;
         if (job.submission) {
-            if (!graphics_.submission_complete(job.submission)) {
+            if (!gpu_->device.submission_complete(job.submission)) {
                 if (now - job.last_progress >= std::chrono::seconds(30)) {
                     throw std::runtime_error(job.readback ? "The PNG readback did not finish within 30 seconds."
                                                           : "The converged PNG frame did not finish within 30 seconds.");
@@ -4541,28 +4763,28 @@ private:
                 return;
             }
         }
-        if (!graphics_.try_begin_frame()) {
+        if (!gpu_->device.try_begin_frame()) {
             return;
         }
         try {
-            graphics_.retain_recording_owner(job.renderer);
+            gpu_->device.retain_recording_owner(job.renderer);
             if (job.refined) {
                 auto const preview = renderer.preview_texture();
                 if (!preview.resource) {
                     throw std::logic_error("The converged PNG frame has no preview to read back.");
                 }
-                job.readback.emplace(graphics_.record_texture_readback(*preview.resource, PreviewTexture::state));
+                job.readback.emplace(gpu_->device.record_texture_readback(*preview.resource, PreviewTexture::state));
             } else {
                 renderer.record(job.camera, frame);
             }
-            graphics_.submit(false);
+            gpu_->device.submit(false);
         } catch (...) {
-            if (graphics_.is_recording()) {
-                graphics_.cancel_recording();
+            if (gpu_->device.is_recording()) {
+                gpu_->device.cancel_recording();
             }
             throw;
         }
-        job.submission = graphics_.last_submission();
+        job.submission = gpu_->device.last_submission();
         job.last_progress = Clock::now();
     }
 
@@ -4672,7 +4894,7 @@ private:
     }
 
     void detach_panel(DockPanel panel, HostId source, std::optional<core::Point> screen, std::optional<core::Rect> bounds = {}) {
-        auto tool = windows_.create(WindowRole::Panel);
+        auto tool = windows_.create(gpu_->device, WindowRole::Panel);
         tool->panel = panel;
         tool->panel_source = source;
         tool->workspace.bind_panel(panel);
@@ -4683,7 +4905,7 @@ private:
         tool->workspace.transfer_panel_state(panel, host_workspace(source));
         auto& detached = windows_.adopt(std::move(tool));
         if (panel == DockPanel::Diagnostics) {
-            diagnostics_.action(DiagnosticsAction::RefreshCaptures);
+            gpu_->diagnostics.action(DiagnosticsAction::RefreshCaptures);
         }
         sync_floating_panels();
         refresh_content_paths();
@@ -4774,7 +4996,7 @@ private:
         begin_transition(context_host_);
         owner.set_enabled(false);
         try {
-            play_window_(preview, render_resources_, owner);
+            play_window_(preview, gpu_->resources, owner);
         } catch (...) {
             end_transition();
             owner.show();
@@ -4818,7 +5040,7 @@ private:
                 begin_transition(context_host_);
                 owner.set_enabled(false);
                 try {
-                    inspect_geometry_fixtures(owner, shader_assets_, render_resources_);
+                    inspect_geometry_fixtures(owner, shader_assets_, gpu_->resources);
                 } catch (...) {
                     end_transition();
                     owner.show();
@@ -5663,18 +5885,12 @@ private:
         }
     }
 
-    std::filesystem::path shader_assets_;
-    // GPA global initialization precedes queue creation. The owner outlives
-    // the device, with its native context closed after the recording drain.
-    std::shared_ptr<ViewportGpa>     gpa_ = std::make_shared<ViewportGpa>();
-    graphics::Device                 graphics_;
+    std::filesystem::path            shader_assets_;
+    bool                             validation_;
+    EditorMode                       mode_;
+    std::unique_ptr<EditorGraphics>  gpu_;
     EditorWindows                    windows_;
-    platform::SystemUtilization      utilization_;
-    std::shared_ptr<RenderResources> render_resources_;
     std::shared_ptr<ViewportCapture> viewport_capture_;
-    ui::D3D12Compositor              compositor_;
-    AssetThumbnails                  thumbnails_;
-    EditorDiagnostics                diagnostics_;
     // Keep only the last Scene's capabilities after inactive view resources retire.
     std::optional<renderer::FrameAvailability>                        last_scene_availability_;
     std::uint64_t                                                     completion_cursor_ = 0;
@@ -5753,7 +5969,16 @@ void run(std::filesystem::path const& assets, std::filesystem::path const& scene
     if (startup) {
         startup(StartupStage::GraphicsDevice);
     }
-    Editor(assets, scene, validation, ambient_occlusion, !ui_script.empty(), std::move(launch_gallery), std::move(play_window), startup)
+    Editor(assets, scene, validation, ambient_occlusion, ui_script.empty() ? EditorMode::Interactive : EditorMode::Scripted,
+           std::move(launch_gallery), std::move(play_window), startup)
         .run(ui_script, startup);
 }
 } // namespace tajs::editor
+
+#ifdef TAJS_WITH_NATIVE_TESTS
+void tajs::test::run_recovery_editor(std::filesystem::path const& shaders, std::filesystem::path const& project, RecoveryProbe& probe) {
+    editor::Editor host(shaders, project, false, true, editor::EditorMode::Transient, {}, {}, {});
+    host.recovery_probe_ = &probe;
+    host.run({}, {});
+}
+#endif

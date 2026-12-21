@@ -8,6 +8,7 @@
 #include "engine/graphics/d3d12/device.h"
 #include "engine/graphics/descriptors/descriptor_heap.h"
 #include "engine/graphics/memory/static_upload.h"
+#include "engine/graphics/resources/resource.h"
 #include "engine/platform/hdr_image.h"
 #include "engine/renderer/frame/frame_layout.h"
 
@@ -167,6 +168,11 @@ RenderMaterialBindingKey binding_key(assets::TextureBinding const& binding, Text
             .sampling = binding.sampling};
 }
 } // namespace
+
+MaterialTextureAllocationError::MaterialTextureAllocationError(MaterialTextureAllocationStage stage, char const* detail)
+    : std::runtime_error(std::format("Material texture {} allocation failed. {}",
+                                     stage == MaterialTextureAllocationStage::Destination ? "destination" : "upload staging", detail)),
+      stage_(stage) {}
 
 std::size_t RenderMaterialBindingKeyHash::operator()(RenderMaterialBindingKey const& key) const noexcept {
     auto       result = RenderTextureKeyHash{}(key.texture);
@@ -416,7 +422,14 @@ MaterialTextures::Publication MaterialTextures::prepare(std::span<SceneInstance 
         publication.traffic.uploaded_bytes += transfer.bytes.size();
         uploads.push_back(transfer);
     }
-    auto textures = graphics::upload_sampled_textures(device_, uploads);
+    std::vector<graphics::SampledTexture> textures;
+    try {
+        textures = graphics::upload_sampled_textures(device_, uploads);
+    } catch (graphics::GpuResourceOutOfMemory const& error) {
+        auto const stage =
+            error.heap() == D3D12_HEAP_TYPE_UPLOAD ? MaterialTextureAllocationStage::Staging : MaterialTextureAllocationStage::Destination;
+        throw MaterialTextureAllocationError(stage, error.what());
+    }
     for (std::size_t index = 0U; index < pending.size(); ++index) {
         auto const& [slot, request, stream] = pending[index];
         RenderTexture entry{.source = request.image,

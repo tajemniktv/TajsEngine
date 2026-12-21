@@ -251,6 +251,8 @@ GpuMemorySnapshot Device::gpu_memory_snapshot() const {
 ID3D12GraphicsCommandList& Device::begin() try {
     copy_queue_.collect();
     return commands_->begin();
+} catch (DeviceRemovedError const&) {
+    throw;
 } catch (...) {
     check_device_removed(native(), "Begin graphics commands");
     throw;
@@ -265,13 +267,15 @@ void Device::submit(bool const wait) { submit_to(nullptr, false, wait); }
 
 void Device::submit(SwapChain& surface, bool const vsync, bool const wait) { submit_to(&surface, vsync, wait); }
 
-void Device::submit_to(SwapChain* surface, bool const vsync, bool const wait) {
+void Device::submit_to(SwapChain* surface, bool const vsync, bool const wait) try {
     TAJS_PROFILE_SCOPE_CATEGORY("GPU.Device.Submit", diagnostics::Category::Submit);
     if (back_buffer_recording_) {
         throw std::logic_error("End back-buffer composition before submitting graphics commands.");
     }
     try {
         commands_->execute();
+    } catch (DeviceRemovedError const&) {
+        throw;
     } catch (...) {
         check_device_removed(native(), "Submit graphics commands");
         validate(true);
@@ -282,6 +286,7 @@ void Device::submit_to(SwapChain* surface, bool const vsync, bool const wait) {
         if (surface)
             present_result = surface->present(vsync, commands_->last_submission_snapshot());
     } catch (...) {
+        check_device_removed(native(), "Present window frame");
         commands_->note_submission_error(SubmissionError::Presentation);
         // Execute already happened. Publish a fence if possible, but never turn
         // a thrown Present into cancellation or discard its in-flight resources.
@@ -293,10 +298,14 @@ void Device::submit_to(SwapChain* surface, bool const vsync, bool const wait) {
         }
         throw;
     }
-    if (FAILED(present_result))
+    if (FAILED(present_result)) {
+        check_device_removed(native(), "Present window frame");
         commands_->note_submission_error(SubmissionError::Presentation, present_result);
+    }
     try {
         commands_->retire(wait);
+    } catch (DeviceRemovedError const&) {
+        throw;
     } catch (...) {
         check_device_removed(native(), "Retire graphics commands");
         throw;
@@ -318,6 +327,10 @@ void Device::submit_to(SwapChain* surface, bool const vsync, bool const wait) {
         throw;
     }
     commands_->collect_diagnostics();
+} catch (DeviceRemovedError const& failure) {
+    commands_->quarantine_device(failure.reason());
+    copy_queue_.quarantine_device(failure.reason());
+    throw;
 }
 
 void Device::wait_idle() {

@@ -1,10 +1,13 @@
 #include "tests/support/environment.h"
 #include "tests/support/graphics.h"
+#include "tests/support/required_allocation_fault.h"
 #include "engine/assets/engine_content.h"
 #include "engine/project/project_authoring_session.h"
 #include "engine/runtime/play_preview.h"
 #include "engine/scene/authoring.h"
 #include "engine/renderer/geometry/render_resources.h"
+#include "engine/renderer/materials/material_textures.h"
+#include "engine/platform/image.h"
 #include "editor/asset_document_preview.h"
 #include "editor/document_views.h"
 #include "editor/level_viewport.h"
@@ -203,6 +206,88 @@ TEST(EditorViewportGpu, SteadyFramesOverlapButResizeAndPublicationWait) {
     gpu.collect_diagnostics();
     EXPECT_EQ(gpu.diagnostics_history(warm).size(), graphics::CommandQueue::slot_count);
     EXPECT_TRUE(viewport.plan(device, extent, false).render);
+}
+
+TEST(EditorViewportGpu, MaterialAllocationRetryPublishesTheLatestScene) {
+    using namespace tajs;
+    graphics::Device      device(test::validation(graphics::ValidationMode::Api));
+    auto const            resources = std::make_shared<renderer::RenderResources>(device);
+    auto const            shaders = test::shader_assets();
+    auto                  document = scene::create_default_scene();
+    assets::AssetDatabase assets;
+    auto const            box = assets::engine_primitive_id(assets::PrimitiveKind::Box);
+    auto const            entity = scene::place_mesh(document, box, "Painted box", {0, 0, 3});
+    auto const&           mesh = *assets::engine_asset(box)->get<assets::StaticMeshAsset>();
+    auto const            slot = mesh.slots.at(mesh.primitives.front().slot).identifier();
+    assets::MaterialAsset paint;
+    paint.surface.base_color = {1.F, 1.F, 1.F};
+    auto const material = assets.create("Paint", paint);
+    scene::set_material_slot(document, entity, slot, material);
+
+    editor::LevelViewport          viewport;
+    editor::SceneDocumentViewState view;
+    view.framed = true;
+    view.output = renderer::Output::BaseColor;
+    renderer::FrameOptions options{.ambient_occlusion = false};
+    SIZE const             extent{65, 65};
+    auto const             refresh = [&] { viewport.refresh(document, assets, view, options, shaders, resources); };
+    auto const             edit = [&](std::string name, std::uint8_t red, std::uint8_t green, std::uint8_t blue) {
+        auto image =
+            std::make_shared<assets::ImageAsset const>(assets::ImageAsset{platform::encode_texture_png({1, 1, {red, green, blue, 255}})});
+        auto const texture = assets.create(
+            std::move(name), assets::Texture2DAsset{.image = std::move(image), .color_space = assets::TextureColorSpace::Linear});
+        assets.set_material_texture(material, "base_color_texture", assets::AssetTextureBinding{texture});
+        refresh();
+    };
+    auto const prepare = [&] {
+        auto work = viewport.plan(device, extent, false);
+        EXPECT_TRUE(work.render);
+        auto request = viewport.request(extent, work, viewport.display_camera(view), {}, {});
+        request.prepare(extent, work, {});
+        return request;
+    };
+    auto const draw = [&](editor::LevelViewport::Request const& request) {
+        auto& renderer = *request.target->renderer;
+        renderer.draw(request.camera, request.frame);
+        auto const image = renderer.capture_linear(renderer::Output::BaseColor);
+        auto const center = 4U * (image.height / 2U * image.width + image.width / 2U);
+        return std::array{image.pixels.at(center), image.pixels.at(center + 1U), image.pixels.at(center + 2U)};
+    };
+    auto const expect_color = [](std::array<float, 3> color, std::array<float, 3> expected) {
+        for (std::size_t channel = 0; channel < color.size(); ++channel) {
+            EXPECT_NEAR(color[channel], expected[channel], .02F);
+        }
+    };
+    auto const fail_allocation = [&] {
+        graphics::test_hooks::fail_required_allocation(device.native(), graphics::MemorySubsystem::Materials, 0);
+        EXPECT_THROW(prepare(), renderer::MaterialTextureAllocationError);
+        EXPECT_FALSE(graphics::test_hooks::clear_required_allocation_fault());
+        // The editor host reports a failed prepare and keeps the previous view.
+        viewport.render_view()->pipelines = renderer::PipelinePreparation::State::Failed;
+    };
+
+    refresh();
+    auto const baseline = prepare();
+    auto&      gpu = *baseline.target->renderer;
+    expect_color(draw(baseline), {1.F, 1.F, 1.F});
+    auto const baseline_revision = gpu.world_revision();
+
+    edit("Red paint", 255, 0, 0);
+    fail_allocation();
+    EXPECT_EQ(gpu.world_revision(), baseline_revision);
+    expect_color(draw(baseline), {1.F, 1.F, 1.F});
+    EXPECT_FALSE(viewport.plan(device, extent, true).render);
+    EXPECT_FALSE(viewport.plan(device, extent, false).render);
+    viewport.retry_pipelines();
+    expect_color(draw(prepare()), {1.F, 0.F, 0.F});
+    auto const red_revision = gpu.world_revision();
+    EXPECT_NE(red_revision, baseline_revision);
+
+    edit("Green paint", 0, 255, 0);
+    fail_allocation();
+    EXPECT_EQ(gpu.world_revision(), red_revision);
+    edit("Blue paint", 0, 0, 255);
+    expect_color(draw(prepare()), {0.F, 0.F, 1.F});
 }
 
 TEST(EditorViewportGpu, MaterialPreviewKeepsOldFrameDisclosedUntilReplacementRecords) {

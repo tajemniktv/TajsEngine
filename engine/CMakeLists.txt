@@ -258,6 +258,8 @@ add_library(Tajs::Engine ALIAS tajs_engine)
 if(BUILD_TESTING)
     # The detached record layout must be identical across all consumers of the engine.
     target_compile_definitions(tajs_engine PUBLIC TAJS_SCENE_TEST_COMPONENT)
+    set_property(SOURCE graphics/commands/command_queue.cpp APPEND PROPERTY COMPILE_DEFINITIONS TAJS_WITH_NATIVE_TESTS)
+    set_property(SOURCE graphics/resources/resource.cpp APPEND PROPERTY COMPILE_DEFINITIONS TAJS_WITH_NATIVE_TESTS)
 endif()
 
 target_compile_features(tajs_engine PUBLIC cxx_std_23)

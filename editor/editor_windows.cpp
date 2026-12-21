@@ -251,15 +251,33 @@ void EditorWindow::present(graphics::Device& device, ui::D3D12Compositor& compos
     ready_event = nullptr;
 }
 
-EditorWindows::EditorWindows(graphics::Device& device) : device_(device), main_(device, WindowRole::Main, main_document_host) {}
+void EditorWindow::release_graphics() {
+    surface.reset();
+    ready_event = nullptr;
+    submission = scene_renderer_id = scene_image_id = last_presented_image_id = 0;
+    diagnostic_context = {};
+    frame_generation_diagnostic_.clear();
+    next_frame = last_present = {};
+    ui_snapshot.reset();
+    ui_revision = 0;
+    viewport_pending = retry_present = false;
+    dirty = true;
+    workspace.set_capture_pending(false);
+    workspace.set_completed_frame({});
+    workspace.set_quality_preview({});
+    workspace.set_live_asset_preview({});
+    workspace.bind_diagnostics({});
+}
+
+EditorWindows::EditorWindows(graphics::Device& device) : main_(device, WindowRole::Main, main_document_host) {}
 
 EditorWindow* EditorWindows::secondary(HostId host) const {
     auto const found = std::ranges::find_if(secondary_, [host](auto const& window) { return window->host == host && !window->closing; });
     return found == secondary_.end() ? nullptr : found->get();
 }
 
-std::unique_ptr<EditorWindow> EditorWindows::create(WindowRole role) {
-    return std::make_unique<EditorWindow>(device_, role, next_host_++, main_.window.handle());
+std::unique_ptr<EditorWindow> EditorWindows::create(graphics::Device& device, WindowRole role) {
+    return std::make_unique<EditorWindow>(device, role, next_host_++, main_.window.handle());
 }
 
 EditorWindow& EditorWindows::adopt(std::unique_ptr<EditorWindow> window) {
@@ -377,8 +395,8 @@ void EditorWindows::retire(EditorWindow& window) {
     window.window.hide();
 }
 
-void EditorWindows::collect() {
+void EditorWindows::collect(graphics::Device& device) {
     static_cast<void>(
-        std::erase_if(secondary_, [&](auto const& window) { return window->closing && device_.submission_complete(window->submission); }));
+        std::erase_if(secondary_, [&](auto const& window) { return window->closing && device.submission_complete(window->submission); }));
 }
 } // namespace tajs::editor

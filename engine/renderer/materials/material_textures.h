@@ -6,6 +6,7 @@
 #include "engine/scene/render_settings.h"
 
 #include <map>
+#include <stdexcept>
 #include <unordered_map>
 
 namespace tajs::graphics {
@@ -14,6 +15,17 @@ class DescriptorHeap;
 
 namespace tajs::renderer {
 struct MaterialMipReader;
+
+enum class MaterialTextureAllocationStage { Destination, Staging };
+
+class MaterialTextureAllocationError final : public std::runtime_error {
+public:
+    MaterialTextureAllocationError(MaterialTextureAllocationStage stage, char const* detail);
+    [[nodiscard]] MaterialTextureAllocationStage stage() const noexcept { return stage_; }
+
+private:
+    MaterialTextureAllocationStage stage_;
+};
 
 struct RenderMaterialBindingKey {
     RenderTextureKey         texture;

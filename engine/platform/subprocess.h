@@ -6,6 +6,10 @@
 #include <string>
 
 namespace tajs::platform {
+// Start an independent instance of the current executable. The caller owns
+// the decision to exit only after Windows accepts the launch.
+void launch_instance(std::span<std::wstring const> arguments);
+
 struct ProcessResult {
     unsigned    exit_code = 0;
     bool        timed_out = false;

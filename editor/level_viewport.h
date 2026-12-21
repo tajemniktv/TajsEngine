@@ -66,6 +66,8 @@ public:
         translating_ = 0;
         publication_pending_ = true;
     }
+    // At an idle recording boundary, drop the device view and request republication.
+    void release_graphics();
     [[nodiscard]] bool publication_pending() const { return publication_pending_; }
     void publication_failed() { failed_ = true; }
     [[nodiscard]] bool failed() const { return failed_; }
@@ -88,6 +90,7 @@ public:
         std::shared_ptr<renderer::RenderResources> resources;
         std::filesystem::path                      shaders;
         std::unique_ptr<renderer::Renderer>        renderer;
+        std::optional<renderer::InteractiveWorld>  pending_world;
         std::atomic<std::uint64_t>                 id{0};
         std::uint64_t                              submission = 0;
         renderer::PipelinePreparation::State       pipelines{};
@@ -122,7 +125,7 @@ public:
 private:
     [[nodiscard]] bool needs_new_view(renderer::FrameOptions const& frame) const;
     void publish(ViewportScene staged, scene::RenderWorldSnapshot world, renderer::FrameOptions const& frame,
-                 std::shared_ptr<RenderView> replacement = {});
+                 std::shared_ptr<RenderView> replacement = {}, bool retain_simulation = false);
     void sync_sky_clock(scene::SceneDocument const& document, assets::AssetDatabase const& database);
     [[nodiscard]] bool sky_clock_playing() const;
     scene::RenderWorldSnapshot extract_base_world(scene::SceneDocument const& document, assets::AssetDatabase const& database,

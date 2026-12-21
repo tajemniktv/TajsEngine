@@ -31,6 +31,7 @@ public:
                                 Record const& record);
     void collect();
     void wait_idle();
+    void quarantine_device(HRESULT reason) noexcept;
     void append_stats(UploadStagingStats& stats) const;
 
 private:

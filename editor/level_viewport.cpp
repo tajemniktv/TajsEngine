@@ -100,7 +100,9 @@ void LevelViewport::refresh(scene::SceneDocument const& document, assets::AssetD
     std::shared_ptr<RenderView> replacement;
     if (needs_new_view(frame))
         replacement = std::make_shared<RenderView>(frame, resources, shaders);
-    publish(std::move(staged), std::move(world), frame, std::move(replacement));
+    // After losing a render view, an existing CPU simulation is still valid.
+    bool const retain_simulation = !renderer_ && simulation_;
+    publish(std::move(staged), std::move(world), frame, std::move(replacement), retain_simulation);
     configuration_changed_ = true;
     frame_ = frame;
     if (failed_ || camera_cut) {
@@ -109,19 +111,31 @@ void LevelViewport::refresh(scene::SceneDocument const& document, assets::AssetD
     failed_ = false;
 }
 
+void LevelViewport::release_graphics() {
+    renderer_.reset();
+    publication_.reset();
+    extent_ = {};
+    failed_ = false;
+    publication_pending_ = true;
+    reset_ = true;
+    overlay_dirty_ = true;
+}
+
 void LevelViewport::publish(ViewportScene staged, scene::RenderWorldSnapshot world, renderer::FrameOptions const& frame,
-                            std::shared_ptr<RenderView> replacement) {
+                            std::shared_ptr<RenderView> replacement, bool retain_simulation) {
     TAJS_PROFILE_SCOPE_CATEGORY("Publish render world", diagnostics::Category::Scene);
     world.terrain_cell_proxies = renderer::frame_publication(frame).terrain_cell_proxies;
     scene::stream_render_cells(world, world.camera.position);
     translating_ = 0;
     pose_publisher_ = {};
-    publication_ = scene::RenderWorldSnapshot(world);
+    publication_ = retain_simulation ? simulation_->world() : world;
     if (replacement) {
         renderer_ = std::move(replacement);
         extent_ = {};
     }
-    simulation_.reset();
+    if (!retain_simulation) {
+        simulation_.reset();
+    }
     world_ = std::move(world);
     drag_revision_ = 0;
     visibility_ = std::move(staged);
@@ -467,7 +481,8 @@ ViewportWork LevelViewport::plan(graphics::Device const& device, SIZE viewport, 
     if (!renderer_ || failed_ || viewport.cx <= 0 || viewport.cy <= 0) {
         return {};
     }
-    if (moving || viewport.cx != extent_.cx || viewport.cy != extent_.cy) {
+    bool const resized = viewport.cx != extent_.cx || viewport.cy != extent_.cy;
+    if (moving || resized) {
         dirty_ = true;
     }
     auto const* gpu = renderer_->renderer.get();
@@ -483,11 +498,12 @@ ViewportWork LevelViewport::plan(graphics::Device const& device, SIZE viewport, 
     // Stable scene work is ordered on the direct queue. Frame-local uploads,
     // descriptors and queries are owned by the command slot. Drain only the
     // old view before changing its resources or publishing a pending pose.
-    bool const replacing = publication_ || animation_pending_ || sky_pending_ || reset_ || retry_ || viewport.cx != extent_.cx ||
-                           viewport.cy != extent_.cy || configuration_changed_;
-    bool const can_record = !replacing || device.submission_complete(renderer_->submission);
+    bool const                    changed_inputs = publication_ || retry_ || resized || configuration_changed_;
+    bool const                    replacing = changed_inputs || renderer_->pending_world || animation_pending_ || sky_pending_ || reset_;
+    bool const                    can_record = !replacing || device.submission_complete(renderer_->submission);
     renderer::PipelinePreparation pipelines{renderer_->pipelines, renderer_->detail};
-    if (pipelines.state == renderer::PipelinePreparation::State::Failed && !dirty_) {
+    // View interaction can dirty the image without changing a rejected publication.
+    if (pipelines.state == renderer::PipelinePreparation::State::Failed && (!dirty_ || (renderer_->pending_world && !changed_inputs))) {
         return {.pipelines = pipelines, .pending = live_updates, .live_updates = live_updates};
     }
     return {.render = can_record && scene_pending,
@@ -524,6 +540,11 @@ LevelViewport::Request LevelViewport::request(SIZE size, ViewportWork const& wor
 void LevelViewport::Request::prepare(SIZE size, ViewportWork& work, renderer::RenderDiagnosticContext context) {
     if (!target || (!work.render && !work.refresh_overlay))
         return;
+    // Keep the latest request until publication succeeds, including when
+    // allocation fails before the renderer can accept any of its inputs.
+    if (world) {
+        target->pending_world = std::exchange(world, {});
+    }
     if (!target->renderer) {
         target->renderer =
             std::make_unique<renderer::Renderer>(target->resources->device(), target->shaders, target->resources,
@@ -540,9 +561,11 @@ void LevelViewport::Request::prepare(SIZE size, ViewportWork& work, renderer::Re
     // Select pages for the real viewport on the first publication. A zero
     // extent disables streaming and cooks a temporary full set of CPU LODs.
     gpu.resize(static_cast<unsigned>(size.cx), static_cast<unsigned>(size.cy));
-    if (world) {
-        world->set_camera(camera);
-        gpu.publish_interactive(std::move(*world), frame);
+    if (target->pending_world) {
+        auto candidate = *target->pending_world;
+        candidate.set_camera(camera);
+        gpu.publish_interactive(std::move(candidate), frame);
+        target->pending_world.reset();
     }
     if (reset)
         gpu.reset_surface_history();

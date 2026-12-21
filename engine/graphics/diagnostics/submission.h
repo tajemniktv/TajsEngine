@@ -89,11 +89,11 @@ public:
             state_.error_code = code;
         }
     }
-    void lost(std::uint64_t now_ns) noexcept {
+    void lost(std::uint64_t now_ns, std::int64_t code = 0) noexcept {
         if (!state_.terminal()) {
             state_.phase = SubmissionPhase::Lost;
             state_.completed_ns = now_ns;
-            fail(SubmissionError::DeviceLost, 0);
+            fail(SubmissionError::DeviceLost, code);
         }
     }
     void calibration(GpuClockCalibration value) noexcept { state_.calibration = value; }

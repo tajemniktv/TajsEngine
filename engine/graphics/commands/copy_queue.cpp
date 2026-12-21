@@ -36,6 +36,12 @@ void CopyQueue::wait_idle() {
         state_->queue.wait_idle();
 }
 
+void CopyQueue::quarantine_device(HRESULT const reason) noexcept {
+    if (state_) {
+        state_->queue.quarantine_device(reason);
+    }
+}
+
 void CopyQueue::append_stats(UploadStagingStats& stats) const {
     if (state_) {
         stats.copy_bytes = state_->bytes;

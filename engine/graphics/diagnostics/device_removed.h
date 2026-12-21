@@ -25,4 +25,10 @@ private:
 void enable_device_removed_diagnostics();
 void enable_device_removed_diagnostics(DeviceDiagnosticsStatus& status);
 void check_device_removed(ID3D12Device& device, char const* operation);
+
+#ifdef TAJS_WITH_NATIVE_TESTS
+enum class DeviceLossPoint { BeforeExecute, AfterExecute };
+// Arm the next direct-queue execution at this boundary on the calling thread.
+void inject_device_loss_for_test(ID3D12Device& device, DeviceLossPoint point);
+#endif
 } // namespace tajs::graphics

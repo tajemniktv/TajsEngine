@@ -2,6 +2,7 @@
 
 #include "engine/graphics/d3d12/device.h"
 #include "engine/core/diagnostics/diagnostics.h"
+#include "engine/graphics/diagnostics/device_removed.h"
 #include "engine/graphics/diagnostics/gpu_markers.h"
 #include "engine/graphics/diagnostics/gpu_timestamps.h"
 #include "engine/graphics/diagnostics/options.h"
@@ -10,6 +11,27 @@
 #include <stdexcept>
 
 namespace tajs::graphics {
+#ifdef TAJS_WITH_NATIVE_TESTS
+namespace {
+thread_local ID3D12Device*   device_to_remove = nullptr;
+thread_local DeviceLossPoint removal_point = DeviceLossPoint::BeforeExecute;
+
+void remove_device_at_boundary(ID3D12Device& device, D3D12_COMMAND_LIST_TYPE type, DeviceLossPoint point) {
+    if (device_to_remove == &device && type == D3D12_COMMAND_LIST_TYPE_DIRECT && removal_point == point) {
+        device_to_remove = nullptr;
+        Microsoft::WRL::ComPtr<ID3D12Device5> removable;
+        check(device.QueryInterface(IID_PPV_ARGS(&removable)), "Query the test device for forced removal");
+        removable->RemoveDevice();
+    }
+}
+} // namespace
+
+void inject_device_loss_for_test(ID3D12Device& device, DeviceLossPoint point) {
+    device_to_remove = &device;
+    removal_point = point;
+}
+#endif
+
 CommandQueue::QueuedResource::QueuedResource(ID3D12Resource* target) : resource(target) { track_retirement_hold(*target, true); }
 
 CommandQueue::QueuedResource::~QueuedResource() {
@@ -45,6 +67,11 @@ CommandQueue::CommandQueue(ID3D12Device& device, D3D12_COMMAND_LIST_TYPE type, b
 CommandQueue::~CommandQueue() {
     // Device destruction is the final ownership boundary. Never map queries whose
     // completion is unknown, even when a failure occurred after ExecuteCommandLists.
+    if (!pending_.empty() && SUCCEEDED(device_loss_reason_))
+        quarantine_device(device_.GetDeviceRemovedReason());
+    if (FAILED(device_loss_reason_)) {
+        return;
+    }
     for (auto const& batch : pending_) {
         if (batch->lifecycle.snapshot().phase == SubmissionPhase::Recording)
             batch->lifecycle.cancel(0, diagnostics_nanoseconds());
@@ -54,14 +81,43 @@ CommandQueue::~CommandQueue() {
     }
 }
 
+void CommandQueue::quarantine_device(HRESULT const reason) noexcept {
+    if (FAILED(device_loss_reason_) || SUCCEEDED(reason)) {
+        return;
+    }
+    device_loss_reason_ = reason;
+    state_ = State::Failed;
+    // Keep this generation's outstanding claims until queue teardown. Loss
+    // terminates the diagnostic result without supplying a completion fence.
+    for (auto const& batch : pending_) {
+        batch->lifecycle.lost(diagnostics_nanoseconds(), reason);
+        publish_batch(batch);
+    }
+}
+
+void CommandQueue::reject_lost_device(char const* operation) const {
+    if (FAILED(device_loss_reason_)) {
+        throw DeviceRemovedError(device_loss_reason_, operation);
+    }
+}
+
+void CommandQueue::check_for_device_removal(char const* operation) {
+    reject_lost_device(operation);
+    if (HRESULT const reason = device_.GetDeviceRemovedReason(); FAILED(reason)) {
+        quarantine_device(reason);
+        check_device_removed(device_, operation);
+    }
+}
+
 std::uint64_t CommandQueue::timestamp_frequency() const {
     UINT64 frequency = 0U;
     check(queue_->GetTimestampFrequency(&frequency), "Get graphics timestamp frequency");
     return frequency;
 }
 
-void CommandQueue::prepare_slot() {
+void CommandQueue::prepare_slot() try {
     TAJS_PROFILE_SCOPE_CATEGORY("GPU.Queue.PrepareSlot", diagnostics::Category::Submit);
+    reject_lost_device("Prepare graphics commands");
     if (state_ != State::Idle) {
         throw std::logic_error("The graphics queue cannot start a new command list.");
     }
@@ -76,6 +132,9 @@ void CommandQueue::prepare_slot() {
     slot.retirements.clear();
     collect_retired();
     prepared_ = true;
+} catch (DeviceRemovedError const& failure) {
+    quarantine_device(failure.reason());
+    throw;
 }
 
 void CommandQueue::keep_alive(std::span<ID3D12Resource* const> const resources) {
@@ -98,6 +157,7 @@ ID3D12CommandQueue& CommandQueue::retain_mapping_target(ID3D12Resource& resource
 }
 
 void CommandQueue::defer_release(std::span<ID3D12Resource* const> const resources) {
+    reject_lost_device("Retire graphics resources");
     if (state_ == State::Recording) {
         // The direct queue executes in order. This slot's fence also covers earlier uses.
         auto& kept = slots_[slot_].retirements;
@@ -186,6 +246,7 @@ ID3D12GraphicsCommandList7* CommandQueue::try_begin() {
 }
 
 ID3D12GraphicsCommandList7& CommandQueue::recording_list() const {
+    reject_lost_device("Record graphics commands");
     if (state_ != State::Recording) {
         throw std::logic_error("The graphics command list is not recording.");
     }
@@ -205,6 +266,7 @@ void CommandQueue::execute() {
     active_->marker = false;
     HRESULT const closed = list.Close();
     if (FAILED(closed)) {
+        check_for_device_removal("Close command list");
         active_->lifecycle.cancel(closed, diagnostics_nanoseconds());
         collect_diagnostics();
         check(closed, "Close command list");
@@ -232,6 +294,10 @@ void CommandQueue::execute() {
     }
     active_->lifecycle.calibration(calibration);
     ID3D12CommandList* const command_list = &list;
+#ifdef TAJS_WITH_NATIVE_TESTS
+    remove_device_at_boundary(device_, type_, DeviceLossPoint::BeforeExecute);
+#endif
+    check_for_device_removal("Before executing graphics commands");
     queue_->ExecuteCommandLists(1U, &command_list);
     active_->lifecycle.executed(diagnostics::next_id(), diagnostics_nanoseconds());
     last_batch_ = active_;
@@ -245,10 +311,15 @@ void CommandQueue::execute() {
                                    : type_ == D3D12_COMMAND_LIST_TYPE_COPY  ? "queue=copy"
                                                                             : "queue=direct");
     static_cast<void>(diagnostics::record(event));
+#ifdef TAJS_WITH_NATIVE_TESTS
+    remove_device_at_boundary(device_, type_, DeviceLossPoint::AfterExecute);
+#endif
+    check_for_device_removal("After executing graphics commands");
 }
 
-void CommandQueue::retire(bool const wait) {
+void CommandQueue::retire(bool const wait) try {
     TAJS_PROFILE_SCOPE_CATEGORY("GPU.Queue.Retire", diagnostics::Category::Submit);
+    reject_lost_device("Retire graphics commands");
     if (state_ != State::Submitted) {
         throw std::logic_error("There is no submitted graphics command list to retire.");
     }
@@ -264,6 +335,8 @@ void CommandQueue::retire(bool const wait) {
         mapping.related_id = submitted.submission_id;
         mapping.payload = {queue_id_, fence_.diagnostics_id(), submitted.fence_value, submitted.recording_id};
         static_cast<void>(diagnostics::record(mapping));
+    } catch (DeviceRemovedError const&) {
+        throw;
     } catch (...) {
         active_->lifecycle.fail(SubmissionError::FenceSignal, 0);
         throw;
@@ -277,10 +350,14 @@ void CommandQueue::retire(bool const wait) {
         // happens after that, even if the fence is already complete here.
         fence_.wait(fence_.latest());
     }
+} catch (DeviceRemovedError const& failure) {
+    quarantine_device(failure.reason());
+    throw;
 }
 
-void CommandQueue::wait_idle() {
+void CommandQueue::wait_idle() try {
     TAJS_PROFILE_SCOPE_CATEGORY("GPU.Queue.WaitIdle", diagnostics::Category::Wait);
+    check_for_device_removal("Wait for graphics queue");
     if (active_ && active_->lifecycle.snapshot().phase == SubmissionPhase::Executed) {
         // Recover an executed-but-unfenced batch. A later successful signal on
         // this queue covers its commands; an unrelated old fence does not.
@@ -302,6 +379,9 @@ void CommandQueue::wait_idle() {
         }
     }
     collect_retired();
+} catch (DeviceRemovedError const& failure) {
+    quarantine_device(failure.reason());
+    throw;
 }
 
 void CommandQueue::observe_recording(CompletionObserver observer) {
@@ -326,6 +406,7 @@ void CommandQueue::note_submission_error(SubmissionError error, std::int64_t cod
 }
 
 void CommandQueue::cancel_recording() {
+    check_for_device_removal("Cancel graphics recording");
     if (state_ != State::Recording)
         throw std::logic_error("Only unsubmitted graphics recording can be canceled.");
     if (active_->marker)
@@ -360,17 +441,12 @@ void CommandQueue::cancel_recording() {
 
 void CommandQueue::collect_diagnostics() {
     TAJS_PROFILE_SCOPE_CATEGORY("GPU.Diagnostics.Collect", diagnostics::Category::Capture);
+    reject_lost_device("Collect graphics diagnostics");
     auto completed = std::uint64_t{0};
     try {
         completed = fence_.completed();
-    } catch (...) {
-        for (auto const& batch : pending_)
-            batch->lifecycle.lost(diagnostics_nanoseconds());
-        while (!pending_.empty()) {
-            auto batch = std::move(pending_.front());
-            pending_.pop_front();
-            publish_batch(batch);
-        }
+    } catch (DeviceRemovedError const& failure) {
+        quarantine_device(failure.reason());
         throw;
     }
     // The copy queue collects completions even when it does not reuse a
@@ -435,6 +511,8 @@ void CommandQueue::publish_batch(std::shared_ptr<DiagnosticBatch> const& batch) 
             static_cast<void>(diagnostics::record(error));
         }
     }
-    batch->owners.clear();
+    if (SUCCEEDED(device_loss_reason_)) {
+        batch->owners.clear();
+    }
 }
 } // namespace tajs::graphics

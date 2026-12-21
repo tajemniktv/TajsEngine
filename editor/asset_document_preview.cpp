@@ -308,7 +308,7 @@ AssetDocumentPreview::Recording AssetDocumentPreview::snapshot() {
             TAJS_PROFILE_SCOPE_CATEGORY("Asset preview record", diagnostics::Category::Render);
             // A settled preview is still sampled by composition. Retain it until
             // that submission retires so closing a tab never drains the GPU.
-            resources_->device().observe_recording([keep = gpu](auto const&) mutable { keep.reset(); });
+            resources_->device().retain_recording_owner(gpu);
             if (fresh) {
                 std::vector<renderer::OverlayTriangle> overlay;
                 if (collision) {

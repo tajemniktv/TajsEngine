@@ -65,6 +65,7 @@ std::uint64_t Fence::completed() const {
     auto const value = fence_->GetCompletedValue();
     if (value == UINT64_MAX) {
         check_device_removed(device_, "Check graphics fence");
+        check(E_UNEXPECTED, "Read graphics fence removal sentinel");
     }
     return value;
 }

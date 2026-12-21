@@ -54,6 +54,23 @@ std::wstring quote(std::wstring const& argument) {
 }
 } // namespace
 
+void launch_instance(std::span<std::wstring const> arguments) {
+    std::wstring executable(32768, L'\0');
+    auto const   length = GetModuleFileNameW(nullptr, executable.data(), static_cast<DWORD>(executable.size()));
+    if (!length || length >= executable.size())
+        failed("Locate executable for restart");
+    executable.resize(length);
+    auto command = quote(executable);
+    for (auto const& argument : arguments)
+        command += L" " + quote(argument);
+    STARTUPINFOW startup{};
+    startup.cb = sizeof(startup);
+    PROCESS_INFORMATION process{};
+    if (!CreateProcessW(executable.c_str(), command.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &startup, &process))
+        failed("Restart application");
+    Handle const thread(process.hThread), application(process.hProcess);
+}
+
 ProcessResult run_process(std::filesystem::path const& executable, std::span<std::wstring const> arguments,
                           std::filesystem::path const& working_directory, std::chrono::milliseconds timeout,
                           std::chrono::milliseconds idle_timeout) {

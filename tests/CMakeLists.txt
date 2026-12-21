@@ -186,6 +186,7 @@ add_library(tajs_native_tests OBJECT
 if(TAJS_INTERACTIVE_EDITOR_TESTS)
     target_sources(tajs_native_tests PRIVATE
         native/editor/workspace_input.cpp
+        native/editor/device_recovery.cpp
         native/editor/viewport_timeline.cpp
         native/editor/viewport_profile.cpp
         native/graphics/frame_generation.cpp
@@ -194,6 +195,8 @@ if(TAJS_INTERACTIVE_EDITOR_TESTS)
 endif()
 set_source_files_properties(native/renderer/benchmark.cpp PROPERTIES COMPILE_DEFINITIONS
     "TAJS_BENCH_CONFIG=\"$<CONFIG>\";TAJS_BENCH_COMPILER=\"${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION}\"")
+set_property(SOURCE native/graphics/recording_lifetime.cpp APPEND PROPERTY COMPILE_DEFINITIONS TAJS_WITH_NATIVE_TESTS)
+set_property(SOURCE native/editor/device_recovery.cpp APPEND PROPERTY COMPILE_DEFINITIONS TAJS_WITH_NATIVE_TESTS)
 tajs_configure_build_identity(tajs_native_tests)
 target_link_libraries(tajs_native_tests PRIVATE Tajs::Capture GTest::gtest tajs_exr_decoder)
 target_include_directories(tajs_native_tests SYSTEM PRIVATE "${PROJECT_SOURCE_DIR}/thirdparty")

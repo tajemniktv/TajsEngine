@@ -1,4 +1,5 @@
 #include "engine/platform/window.h"
+#include "engine/platform/native_prompt.h"
 #include <shellapi.h>
 #include "engine/core/log.h"
 #include "engine/platform/message_timer.h"
@@ -24,6 +25,13 @@
 #include <utility>
 
 namespace tajs::platform {
+bool confirm_native(HWND owner, std::wstring const& title, std::wstring const& message) {
+    auto const result = MessageBoxW(owner, message.c_str(), title.c_str(), MB_YESNO | MB_ICONWARNING | MB_TASKMODAL | MB_DEFBUTTON2);
+    if (!result)
+        throw std::system_error(static_cast<int>(GetLastError()), std::system_category(), "Open native confirmation");
+    return result == IDYES;
+}
+
 namespace {
 std::filesystem::path pick_file(HWND owner, bool save, wchar_t const* filter, wchar_t const* extension, std::wstring const& filename);
 constexpr auto class_name = L"TajsEngineEditor";

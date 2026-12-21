@@ -10,6 +10,7 @@
 #include "engine/renderer/materials/texture_product_upload.h"
 #include "tests/support/render_fixture.h"
 #include "tests/support/primary_cases.h"
+#include "tests/support/required_allocation_fault.h"
 #include <numbers>
 #include "tools/capture/source_model.h"
 #include "engine/renderer/materials/material_textures.h"
@@ -1202,6 +1203,148 @@ static void check_roughness_replacement(bool constrain_backing) {
 TEST(RendererTexturedSceneGpu, ReplacedRoughnessRejectsPendingMipPublication) { check_roughness_replacement(false); }
 
 TEST(RendererTexturedSceneGpu, ReplacedRoughnessRetriesAfterBackingRetires) { check_roughness_replacement(true); }
+
+enum class RequiredMaterialAllocation { Destination, CopyStaging, DirectStaging };
+
+static void check_required_material_allocation(RequiredMaterialAllocation failure) {
+    using namespace tajs;
+    using namespace assets;
+    using namespace renderer;
+    constexpr unsigned size = 97, center = size * size / 2, extent = 512;
+    auto const         texture = [](std::uint8_t roughness) {
+        std::vector<std::uint8_t> pixels(extent * extent * 4U, 255);
+        for (std::size_t channel = 1; channel < pixels.size(); channel += 4) {
+            pixels[channel] = roughness;
+        }
+        auto image = std::make_shared<ImageAsset const>(ImageAsset{platform::encode_texture_png({extent, extent, std::move(pixels)})});
+        return Texture2DAsset{.image = std::move(image), .color_space = TextureColorSpace::Linear};
+    };
+
+    AssetDatabase assets;
+    auto const    original = texture(32), superseded = texture(96), newest = texture(160);
+    auto const    texture_id = assets.create("Roughness", original);
+    auto const    emission_id = assets.create("Emission", texture(224));
+    MaterialAsset paint{};
+    paint.surface.roughness = 1.F;
+    auto const material_id = assets.create("Paint", paint);
+    assets.set_material_texture(material_id, "metallic_roughness_texture", AssetTextureBinding{.texture = texture_id});
+
+    graphics::Device device(test::validation());
+    auto             resources = std::make_shared<RenderResources>(device);
+    Renderer         view(device, test::shader_assets(), resources);
+    Renderer         pinned(device, test::shader_assets(), resources);
+    auto             closing = std::make_unique<Renderer>(device, test::shader_assets(), resources, RendererLifetime::SubmissionOwned);
+    view.resize(size, size);
+    pinned.resize(size, size);
+    closing->resize(size, size);
+    auto world = test::world();
+    world.lights.front().properties.shadows = false;
+    world.lights.front().properties.direction = {0, 0, -1};
+    auto& box = world.sections.emplace_back(test::section(1));
+    box.bounds = test::bounds(box);
+    world.bounds = box.bounds;
+    world.camera.position = {0, 0, -6};
+    world.camera.projection_kind = scene::CameraProjection::Orthographic;
+    world.camera.orthographic_width_m = world.camera.orthographic_height_m = size / 60.F;
+    auto close = world.camera;
+    close.orthographic_width_m = close.orthographic_height_m = size / 200.F;
+    FrameOptions frame{.technique = Technique::Off, .ambient_occlusion = false, .material_mip_upload_kib = 512U, .capture_guides = true};
+    auto const   publish_edit = [&](Texture2DAsset const& replacement) {
+        assets.replace(texture_id, replacement);
+        box.material = assets.resolve_material(material_id);
+        return view.set_interactive_world(world, frame);
+    };
+    auto const read = [&](Renderer& renderer, std::uint8_t roughness) {
+        renderer.draw(world.camera, frame);
+        ASSERT_TRUE(test::visibility_buffer.matches(renderer.frame_plan()));
+        ASSERT_EQ(renderer.capture_source_hits().at(center).entity, 1U);
+        EXPECT_NEAR(renderer.capture_linear(Output::Normals).pixels.at(4 * center + 3), roughness / 255., .001);
+    };
+
+    box.material = assets.resolve_material(material_id);
+    ASSERT_EQ(view.set_interactive_world(world, frame).texture_uploads, 1U);
+    ASSERT_EQ(pinned.set_interactive_world(world, frame).texture_uploads, 0U);
+    ASSERT_EQ(publish_edit(superseded).texture_uploads, 1U);
+    ASSERT_EQ(closing->set_interactive_world(world, frame).texture_uploads, 0U);
+    read(view, 96);
+    read(pinned, 32);
+    device.wait_idle();
+    test::run_with_gpu_held(device, [&] {
+        view.prepare(close, frame);
+        ASSERT_EQ(view.material_mips().pending, 1U);
+        auto const promotion = device.last_submission();
+        auto const revision = view.world_revision();
+        bool const direct = failure == RequiredMaterialAllocation::DirectStaging;
+        struct CopyGate {
+            Microsoft::WRL::ComPtr<ID3D12Fence> fence;
+            ~CopyGate() {
+                if (fence) {
+                    EXPECT_EQ(fence->Signal(1), S_OK);
+                }
+            }
+        } copy_gate;
+        if (direct) {
+            // Occupy every copy slot to route the large required upload to direct staging.
+            device.copy_queue().wait_idle();
+            graphics::check(device.native().CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&copy_gate.fence)),
+                            "Create copy slot test gate");
+            auto const record = [&](graphics::CommandQueue& queue, ID3D12GraphicsCommandList&, ID3D12Resource&) {
+                graphics::check(queue.native().Wait(copy_gate.fence.Get(), 1), "Hold copy slot");
+            };
+            for (unsigned slot = 0; slot < graphics::CommandQueue::slot_count; ++slot) {
+                ASSERT_TRUE(device.copy_queue().try_copy(device, [](ID3D12Resource&) {}, {}, 1, record));
+            }
+        }
+        auto const fallbacks = device.upload_staging_stats().copy_fallbacks;
+        auto const materials = [&] { return device.gpu_memory_snapshot().subsystem(graphics::MemorySubsystem::Materials).allocated_bytes; };
+        auto const before = materials();
+        // A pinned emission map forces the mandatory batch beyond inline staging.
+        assets.set_material_texture(material_id, "emissive_texture", AssetTextureBinding{.texture = emission_id});
+        bool const destination = failure == RequiredMaterialAllocation::Destination;
+        auto const stage = destination ? MaterialTextureAllocationStage::Destination : MaterialTextureAllocationStage::Staging;
+        graphics::test_hooks::fail_required_allocation(
+            device.native(), destination ? graphics::MemorySubsystem::Materials : graphics::MemorySubsystem::Upload, destination ? 1U : 0U);
+        try {
+            static_cast<void>(publish_edit(newest));
+            ADD_FAILURE() << "Published despite a required allocation failure.";
+        } catch (MaterialTextureAllocationError const& error) {
+            EXPECT_EQ(error.stage(), stage);
+            EXPECT_NE(std::string_view(error.what()).find("0x8007000E"), std::string_view::npos);
+        } catch (std::runtime_error const& error) {
+            ADD_FAILURE() << "Required material allocation failure lost its stage: " << error.what();
+        }
+        EXPECT_FALSE(graphics::test_hooks::clear_required_allocation_fault());
+        EXPECT_EQ(device.upload_staging_stats().copy_fallbacks, fallbacks + (direct ? 1U : 0U));
+        EXPECT_EQ(view.world_revision(), revision);
+        EXPECT_EQ(device.last_submission(), promotion);
+        EXPECT_FALSE(device.submission_complete(promotion));
+        EXPECT_EQ(materials(), before);
+        EXPECT_FALSE(resources->find_stream({newest.image.get(), TextureColorSpace::Linear, TextureCompression::None, true}));
+        closing.reset();
+    });
+    device.wait_idle();
+    read(view, 96);
+    read(pinned, 32);
+    auto const prior = view.world_revision();
+    auto const staging = device.upload_staging_stats();
+    ASSERT_EQ(view.set_interactive_world(world, frame).texture_uploads, 2U);
+    EXPECT_NE(view.world_revision(), prior);
+    EXPECT_GT(device.upload_staging_stats().copy_submissions, staging.copy_submissions);
+    read(view, 160);
+    read(pinned, 32);
+}
+
+TEST(RendererTexturedSceneGpu, MaterialReplacementRetainsReadersWhenDestinationAllocationFails) {
+    check_required_material_allocation(RequiredMaterialAllocation::Destination);
+}
+
+TEST(RendererTexturedSceneGpu, MaterialReplacementRetainsReadersWhenStagingAllocationFails) {
+    check_required_material_allocation(RequiredMaterialAllocation::CopyStaging);
+}
+
+TEST(RendererTexturedSceneGpu, MaterialReplacementRetainsReadersWhenDirectStagingAllocationFails) {
+    check_required_material_allocation(RequiredMaterialAllocation::DirectStaging);
+}
 
 TEST(RendererTexturedSceneGpu, SharedMaterialMipRanges) {
     using namespace tajs;

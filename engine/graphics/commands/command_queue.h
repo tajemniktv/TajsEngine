@@ -35,6 +35,7 @@ public:
     }
     [[nodiscard]] bool is_recording() const { return state_ == State::Recording; }
     void collect_diagnostics();
+    void quarantine_device(HRESULT reason) noexcept;
     void note_submission_error(SubmissionError error, std::int64_t code = 0) noexcept;
     void cancel_recording();
     [[nodiscard]] std::uint64_t diagnostics_id() const { return queue_id_; }
@@ -57,6 +58,8 @@ private:
     struct DiagnosticBatch;
 
     void collect_retired();
+    void reject_lost_device(char const* operation) const;
+    void check_for_device_removal(char const* operation);
     void publish_batch(std::shared_ptr<DiagnosticBatch> const& batch) noexcept;
 
     Microsoft::WRL::ComPtr<ID3D12CommandQueue> queue_;
@@ -106,5 +109,6 @@ private:
     bool                                         prepared_ = false;
     Fence                                        fence_;
     State                                        state_ = State::Idle;
+    HRESULT                                      device_loss_reason_ = S_OK;
 };
 } // namespace tajs::graphics

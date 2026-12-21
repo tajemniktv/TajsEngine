@@ -361,6 +361,10 @@ they share an input with the discarded work. The queue keeps superseded
 resources through earlier uses. Tile mappings enter a native queue directly,
 so even a discarded command list can leave mapping work in flight. Its
 queue retains the target and attached backing through a covering fence.
+On confirmed device removal the queue rejects further work. Outstanding
+recordings report loss with the removal reason and retain their owners
+through teardown. A submission ID distinguishes work sent to the GPU from
+work lost before execution. Neither outcome proves GPU completion.
 Direct GPU timestamps do not include independent work before a queue wait.
 Keep capability checks for wave operations,
 native 16-bit arithmetic and direct heap indexing.
@@ -619,6 +623,22 @@ A fresh scene can reuse an immutable UI draw list until the workspace
 repaints. Diagnostics updates join the next eligible viewport presentation
 when rendering is continuous. A settled view can still present UI changes
 over its last image. Composition and Present share the submission path.
+
+The [editor](../editor/editor.cpp) keeps the authoring session, history and
+native windows alive across graphics device removal. It drains the recording
+worker, discards pending GPU captures and replaces the device, surfaces and
+view resources. It allows one automatic attempt per 30 seconds and checks a
+10-second deadline between recovery steps. A blocking driver call can exceed
+that deadline. After failed recovery a native dialog offers Save All and
+restart. A failed save keeps the session open for retry. This route covers
+committed document edits. It cannot recover unfinished imports or uncommitted
+input. Scripted runs propagate device loss to the caller.
+
+If a [material replacement](../engine/renderer/materials/material_textures.cpp)
+runs out of required texture or upload memory, the Scene viewport reports
+the failed allocation stage and retains the prior image when available.
+Retry uses the pending World unless a newer publication supersedes it.
+Camera movement alone does not retry the rejected allocation.
 
 An interactive [asset preview](../editor/asset_document_preview.cpp) keeps
 the last submitted image while a replacement loads. The workspace marks it

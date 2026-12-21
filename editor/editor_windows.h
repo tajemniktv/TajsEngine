@@ -44,6 +44,7 @@ public:
     [[nodiscard]] WindowExtent measure();
     void set_file_import_handler(std::function<void(core::Point, std::vector<std::filesystem::path>)> handler);
     void update_dirty();
+    void release_graphics();
     void set_frame_limit(unsigned limit);
     void present(graphics::Device& device, ui::D3D12Compositor& compositor, ui::DrawList const& draw, ID3D12GraphicsCommandList& commands,
                  WindowExtent const& extent, std::vector<ui::ImageBinding>& images, bool vsync, bool rendered_scene,
@@ -83,7 +84,7 @@ public:
     [[nodiscard]] EditorWindow const& main() const { return main_; }
     [[nodiscard]] EditorWindow* secondary(HostId host) const;
     [[nodiscard]] std::span<std::unique_ptr<EditorWindow> const> secondary() const { return secondary_; }
-    [[nodiscard]] std::unique_ptr<EditorWindow> create(WindowRole role);
+    [[nodiscard]] std::unique_ptr<EditorWindow> create(graphics::Device& device, WindowRole role);
     EditorWindow& adopt(std::unique_ptr<EditorWindow> window);
     void route_asset_drag(EditorWindow& source, ContentEntry const& entry, ui::Point point, AssetDragPhase phase);
     bool preview_tab_drag(EditorWindow const& source, std::optional<core::Point> screen, std::wstring_view title, std::wstring_view action,
@@ -91,13 +92,12 @@ public:
     [[nodiscard]] bool document_dock_target(core::Point screen);
     [[nodiscard]] bool panel_dock_target(DockPanel panel, core::Point screen);
     void retire(EditorWindow& window);
-    void collect();
+    void collect(graphics::Device& device);
 
 private:
     void clear_asset_drag();
     [[nodiscard]] EditorWindow* window_at(core::Point screen);
 
-    graphics::Device&                          device_;
     EditorWindow                               main_;
     std::vector<std::unique_ptr<EditorWindow>> secondary_;
     HostId                                     next_host_ = 1;

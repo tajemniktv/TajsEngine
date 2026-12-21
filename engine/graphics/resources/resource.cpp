@@ -2,6 +2,7 @@
 
 #include "engine/graphics/d3d12/device.h"
 #include "engine/core/diagnostics/diagnostics.h"
+#include "engine/core/log.h"
 #include "engine/graphics/diagnostics/resource_events.h"
 #include "engine/graphics/memory/admission.h"
 #include "engine/graphics/diagnostics/options.h"
@@ -11,6 +12,41 @@
 #include <stdexcept>
 
 namespace tajs::graphics {
+#ifdef TAJS_WITH_NATIVE_TESTS
+namespace test_hooks {
+namespace {
+struct RequiredAllocationFault {
+    ID3D12Device*   device = nullptr;
+    MemorySubsystem subsystem = MemorySubsystem::General;
+    unsigned        matches_before_failure = 0;
+};
+thread_local RequiredAllocationFault required_allocation_fault;
+}
+
+void fail_required_allocation(ID3D12Device& device, MemorySubsystem subsystem, unsigned matches_before_failure) noexcept {
+    required_allocation_fault = {&device, subsystem, matches_before_failure};
+}
+
+bool clear_required_allocation_fault() noexcept {
+    bool const pending = required_allocation_fault.device != nullptr;
+    required_allocation_fault = {};
+    return pending;
+}
+
+static bool consume_required_allocation_fault(ID3D12Device& device, MemorySubsystem subsystem) noexcept {
+    auto& fault = required_allocation_fault;
+    if (fault.device != &device || fault.subsystem != subsystem) {
+        return false;
+    }
+    if (fault.matches_before_failure) {
+        --fault.matches_before_failure;
+        return false;
+    }
+    return clear_required_allocation_fault();
+}
+}
+#endif
+
 namespace {
 Microsoft::WRL::ComPtr<ID3D12Resource> allocate_native(ID3D12Device& device, D3D12_RESOURCE_DESC const& desc, D3D12_HEAP_TYPE const heap,
                                                        D3D12_RESOURCE_STATES const state, D3D12_CLEAR_VALUE const* clear,
@@ -18,14 +54,24 @@ Microsoft::WRL::ComPtr<ID3D12Resource> allocate_native(ID3D12Device& device, D3D
                                                        AllocationMode mode) {
     TAJS_PROFILE_SCOPE_CATEGORY("GPU.Resource.Create", diagnostics::Category::Memory);
     Microsoft::WRL::ComPtr<ID3D12Resource> resource;
-    auto const                             hr = allocate_resource(device, desc, heap, state, clear, name, subsystem, mode, resource);
+    auto                                   hr = E_OUTOFMEMORY;
+#ifdef TAJS_WITH_NATIVE_TESTS
+    if (mode != AllocationMode::Required || !test_hooks::consume_required_allocation_fault(device, subsystem))
+#endif
+    {
+        hr = allocate_resource(device, desc, heap, state, clear, name, subsystem, mode, resource);
+    }
     if (mode != AllocationMode::Required && hr == E_OUTOFMEMORY) {
         return {};
     }
     if (FAILED(hr)) {
-        auto const context = std::format("{} (width {}, height {}, heap {}, HRESULT 0x{:08X})", operation, desc.Width, desc.Height,
+        auto const context = std::format("{} (width {}, height {}, heap {}, HRESULT 0x{:08X}).", operation, desc.Width, desc.Height,
                                          static_cast<unsigned>(heap), static_cast<unsigned>(hr));
         check_device_removed(device, context.c_str());
+        if (hr == E_OUTOFMEMORY) {
+            core::log(core::LogLevel::Error, "d3d12", context);
+            throw GpuResourceOutOfMemory(heap, context);
+        }
     }
     check(hr, operation);
     if (name != nullptr) {
