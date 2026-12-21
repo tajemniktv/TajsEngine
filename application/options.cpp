@@ -198,8 +198,12 @@ Options parse_options(int argc, wchar_t** argv) {
                 }
                 options.import_asset = path;
             }
-        } else if (flag == L"--managed-source") {
-            options.managed_source = true;
+        } else if (flag == L"--track-original") {
+            options.track_original = true;
+        } else if (flag == L"--replay-snapshot") {
+            options.replay_snapshot = true;
+        } else if (flag == L"--project-source") {
+            options.project_source = true;
         } else if (flag == L"--allow-missing-textures") {
             options.allow_missing_textures = true;
         } else if (flag == L"--allow-index-matches") {
@@ -463,12 +467,12 @@ void write_usage() {
     std::cout << "TajsEngine --project FILE.tproject --init-project NAME [--content-root DIRECTORY]...\n";
     std::cout << "TajsEngine --project FILE.tproject [--list-assets] [--import-asset FILE] [--set-asset-property ID PROPERTY VALUE]\n";
     std::cout
-        << "TajsEngine --project FILE.tproject --import-asset FILE [--import-destination PROJECT_RELATIVE_FOLDER] [--managed-source] [--allow-missing-textures]\n";
+        << "TajsEngine --project FILE.tproject --import-asset FILE [--import-destination PROJECT_RELATIVE_FOLDER] [--project-source] [--allow-missing-textures]\n";
     std::cout
         << "TajsEngine --project FILE.tproject --reimport-textures  (apply automatic policy to embedded imported images)\n"
-        << "TajsEngine --project FILE.tproject --reimport-asset ASSET_ID [--replace-imported-hierarchy] [--allow-index-matches] [--allow-missing-textures]\n";
+        << "TajsEngine --project FILE.tproject --reimport-asset ASSET_ID [--replay-snapshot] [--project-source | --track-original] [--replace-imported-hierarchy] [--allow-index-matches] [--allow-missing-textures]\n";
     std::cout
-        << "TajsEngine --project FILE.tproject --relink-source ASSET_ID FILE [--managed-source] [--replace-imported-hierarchy] [--allow-index-matches] [--allow-missing-textures]\n";
+        << "TajsEngine --project FILE.tproject --relink-source ASSET_ID FILE [--project-source] [--replace-imported-hierarchy] [--allow-index-matches] [--allow-missing-textures]\n";
     std::cout
         << "Use --inspect-import with a model or image import, reimport or relink for a dry run. Repeat --import-choice KEY VALUE to resolve review rows.\n";
     std::cout << "TajsEngine --project FILE.tproject --set-material-texture MATERIAL_ID PROPERTY TEXTURE_ID\n";

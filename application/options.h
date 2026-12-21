@@ -43,7 +43,9 @@ struct Options {
     bool                                                                   reimport_textures = false;
     std::optional<assets::AssetId>                                         import_target;
     bool                                                                   relink_source = false;
-    bool                                                                   managed_source = false;
+    bool                                                                   project_source = false;
+    bool                                                                   track_original = false;
+    bool                                                                   replay_snapshot = false;
     bool                                                                   allow_index_matches = false;
     bool                                                                   allow_missing_textures = false;
     bool                                                                   replace_imported_hierarchy = false;

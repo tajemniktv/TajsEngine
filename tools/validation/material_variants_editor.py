@@ -51,7 +51,7 @@ def main():
         return log.read_text(encoding="utf-8", errors="replace")
 
     run("initialize", "--project", project, "--init-project", "Material variants")
-    imported = run("import", "--project", project, "--import-asset", args.source, "--managed-source")
+    imported = run("import", "--project", project, "--import-asset", args.source, "--project-source")
     identities = re.findall(r"^imported\t([0-9a-f-]+)\r?$", imported, re.MULTILINE)
     if len(identities) != 1:
         raise ValueError("Expected one imported Scene")

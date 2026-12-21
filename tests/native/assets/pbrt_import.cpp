@@ -1,4 +1,7 @@
 #include "tests/support/environment.h"
+#include "engine/assets/canonical_mesh.h"
+#include "engine/assets/canonical_mesh_codec.h"
+#include <sstream>
 #include "engine/assets/pbrt.h"
 #include "engine/assets/density_grid.h"
 #include "engine/assets/absorption_spectrum.h"
@@ -279,7 +282,7 @@ void camera_frames(Path const& root) {
         }
         auto const result =
             assets::apply_native_import(database, assets::read_native_import(path, assets::AssetKind::Scene, true),
-                                        {.project_root = project_file.parent_path(), .mode = assets::ImportSourceMode::Managed});
+                                        {.project_root = project_file.parent_path(), .mode = assets::ImportSourceMode::ProjectSource});
         imported.push_back({result.asset, database.find(result.asset)->source});
     }
     auto const verify = [&] {
@@ -333,9 +336,9 @@ void camera_frames(Path const& root) {
     database = reopened.asset_store().load_catalog();
     verify();
     for (auto const& value : imported) {
-        auto const result =
-            assets::apply_native_import(database, assets::read_native_import(value.snapshot, assets::AssetKind::Scene, true),
-                                        {.project_root = project_file.parent_path(), .existing = value.id, .allow_index_matches = true});
+        auto const result = assets::apply_native_import(
+            database, assets::read_project_import(database, value.snapshot, assets::AssetKind::Scene, {.existing = value.id}),
+            {.project_root = project_file.parent_path(), .existing = value.id, .allow_index_matches = true});
         require(result.asset == value.id && !result.replace_hierarchy,
                 "Unchanged managed camera reimport must retain the native identity and reflected transform.");
     }
@@ -603,7 +606,7 @@ Shape "sphere" "texture alpha" "mask"
     auto const                 baseline = database;
     auto const                 imported =
         assets::apply_native_import(database, assets::read_native_import(original / "alpha.pbrt", assets::AssetKind::Scene, true),
-                                    {.project_root = project_file.parent_path(), .mode = assets::ImportSourceMode::Managed});
+                                    {.project_root = project_file.parent_path(), .mode = assets::ImportSourceMode::ProjectSource});
     auto const                   snapshot = database.find(imported.asset)->source;
     std::vector<assets::AssetId> ids;
     for (auto const& material : source.material_sources) {
@@ -629,9 +632,9 @@ Shape "sphere" "texture alpha" "mask"
         }
     };
     check_native();
-    auto const reimported =
-        assets::apply_native_import(database, assets::read_native_import(snapshot, assets::AssetKind::Scene, true),
-                                    {.project_root = project_file.parent_path(), .existing = imported.asset, .allow_index_matches = true});
+    auto const reimported = assets::apply_native_import(
+        database, assets::read_project_import(database, snapshot, assets::AssetKind::Scene, {.existing = imported.asset}),
+        {.project_root = project_file.parent_path(), .existing = imported.asset, .allow_index_matches = true});
     require(reimported.asset == imported.asset && !reimported.replace_hierarchy,
             "An unchanged managed alpha import must preserve its native composition identity and hierarchy.");
     check_native();
@@ -728,7 +731,7 @@ Shape "curve" "string type" "cylinder" "integer degree" 2 "point3 P" [3 0 0 4 1 
     auto const           baseline = database;
     auto const           imported =
         assets::apply_native_import(database, assets::read_native_import(original / "curves.pbrt", assets::AssetKind::Scene, true),
-                                    {.project_root = project_file.parent_path(), .mode = assets::ImportSourceMode::Managed});
+                                    {.project_root = project_file.parent_path(), .mode = assets::ImportSourceMode::ProjectSource});
     auto const  snapshot = database.find(imported.asset)->source;
     auto const* fiber = database.find(snapshot, "material:" + source.material_sources.front().key);
     ASSERT_NE(fiber, nullptr);
@@ -765,9 +768,9 @@ Shape "curve" "string type" "cylinder" "integer degree" 2 "point3 P" [3 0 0 4 1 
         }
     };
     check_native();
-    auto const reimported =
-        assets::apply_native_import(database, assets::read_native_import(snapshot, assets::AssetKind::Scene, true),
-                                    {.project_root = project_file.parent_path(), .existing = imported.asset, .allow_index_matches = true});
+    auto const reimported = assets::apply_native_import(
+        database, assets::read_project_import(database, snapshot, assets::AssetKind::Scene, {.existing = imported.asset}),
+        {.project_root = project_file.parent_path(), .existing = imported.asset, .allow_index_matches = true});
     require(reimported.asset == imported.asset && !reimported.replace_hierarchy,
             "The unchanged managed curve source must preserve its native scene hierarchy and identity.");
     check_native();
@@ -984,7 +987,7 @@ Shape "sphere"
     auto const                 baseline = database;
     auto const                 imported =
         assets::apply_native_import(database, assets::read_native_import(original / "media.pbrt", assets::AssetKind::Scene, true),
-                                    {.project_root = project_file.parent_path(), .mode = assets::ImportSourceMode::Managed});
+                                    {.project_root = project_file.parent_path(), .mode = assets::ImportSourceMode::ProjectSource});
     auto const                   snapshot = database.find(imported.asset)->source;
     std::vector<assets::AssetId> ids;
     for (auto const& material : source.material_sources) {
@@ -1015,9 +1018,9 @@ Shape "sphere"
         }
     };
     verify();
-    auto const reimported =
-        assets::apply_native_import(database, assets::read_native_import(snapshot, assets::AssetKind::Scene, true),
-                                    {.project_root = project_file.parent_path(), .existing = imported.asset, .allow_index_matches = true});
+    auto const reimported = assets::apply_native_import(
+        database, assets::read_project_import(database, snapshot, assets::AssetKind::Scene, {.existing = imported.asset}),
+        {.project_root = project_file.parent_path(), .existing = imported.asset, .allow_index_matches = true});
     require(reimported.asset == imported.asset && !reimported.replace_hierarchy,
             "Unchanged managed medium reimport must preserve the composition identity and hierarchy.");
     verify();
@@ -1181,7 +1184,7 @@ Shape "sphere"
     auto const                 baseline = database;
     auto const                 result =
         assets::apply_native_import(database, assets::read_native_import(file, assets::AssetKind::Scene, true),
-                                    {.project_root = project_file.parent_path(), .mode = assets::ImportSourceMode::Managed});
+                                    {.project_root = project_file.parent_path(), .mode = assets::ImportSourceMode::ProjectSource});
     auto const* record = database.find(database.find(result.asset)->source, "material:" + front.key);
     ASSERT_NE(record, nullptr);
     auto const id = record->id;
@@ -1208,3 +1211,35 @@ TEST(AssetsPbrtImport, Media) {
 TEST(AssetsPbrtImport, Ply) { ply(); }
 
 TEST(AssetsPbrtImport, Pfm) { pfm(); }
+
+TEST(AssetsPbrtImport, RebuildReflectedBilinearPatchFromFourCorners) {
+    tajs::test::TestDirectory temp;
+    auto const                path = Path(temp.path()) / "quad.pbrt";
+    std::filesystem::create_directories(path.parent_path());
+    write(path, R"(WorldBegin
+ReverseOrientation
+Shape "bilinearmesh" "point3 P" [0 0 0 1 0 0 0 1 0 1 1 0] "point2 uv" [0 0 1 0 0 1 1 1]
+)");
+    auto const  model = assets::load_pbrt(path);
+    auto const& definition = model.mesh_sources.at(0).canonical;
+    ASSERT_TRUE(definition);
+    std::ostringstream bytes(std::ios::binary);
+    assets::write_canonical_mesh_bulk(bytes, *definition);
+    std::istringstream input(bytes.str(), std::ios::binary);
+    auto               restored = std::make_shared<assets::CanonicalMesh>(assets::read_canonical_mesh_bulk(input, bytes.str().size()));
+    auto const         counts = assets::mesh_element_counts(*restored);
+    EXPECT_EQ(counts.points, 4U);
+    EXPECT_EQ(counts.faces, 1U);
+    EXPECT_EQ(counts.corners, 4U);
+    EXPECT_EQ(assets::build_mesh_edges(*restored).size(), 4U);
+    EXPECT_EQ(assets::canonical_triangle(*restored, 0, 0).corners, (std::array{0U, 2U, 1U}));
+    EXPECT_EQ(assets::canonical_triangle(*restored, 0, 1).corners, (std::array{0U, 3U, 2U}));
+    auto rebuilt = assets::build_mesh_section(*restored, 0);
+    ASSERT_EQ(rebuilt.vertices.size(), 6U);
+    EXPECT_FLOAT_EQ(rebuilt.vertices[0].normal.z, -1.F);
+    EXPECT_FLOAT_EQ(rebuilt.vertices[0].uv.y, 1.F);
+    assets::StaticMeshAsset asset;
+    asset.canonical = restored;
+    asset.primitives.push_back({.mesh = model.meshes[0]});
+    assets::verify_mesh_derivation(asset);
+}

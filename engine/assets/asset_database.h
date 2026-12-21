@@ -199,7 +199,23 @@ struct SceneAsset {
 using AssetPayload = std::variant<StaticMeshAsset, MaterialAsset, MaterialInstanceAsset, Texture2DAsset, EnvironmentTextureAsset,
                                   SceneAsset, AnimationSetAsset>;
 
-enum class ImportSourceMode { Standalone, Managed };
+enum class ImportSourceMode { TrackOriginal, ProjectSource };
+
+struct SnapshotFile {
+    std::filesystem::path path;
+    std::string           fingerprint;
+    std::uint64_t         size{};
+    bool operator==(SnapshotFile const&) const = default;
+};
+
+// Only the imported Scene or standalone image owns the closure. A staged
+// revision owns immutable scratch bytes, a reopened revision pins its reader.
+struct ImportSnapshot {
+    using Consumer = std::function<void(std::span<std::uint8_t const>)>;
+    std::vector<SnapshotFile>                                 files;
+    std::function<void(SnapshotFile const&, Consumer const&)> visit;
+    bool operator==(ImportSnapshot const& other) const { return files == other.files; }
+};
 
 struct ImportProvenance {
     AssetId               group;
@@ -208,11 +224,12 @@ struct ImportProvenance {
     std::string           fingerprint;
     std::string           imported_graph{};
     std::filesystem::path original_source;
-    ImportSourceMode      mode = ImportSourceMode::Standalone;
+    ImportSourceMode      mode = ImportSourceMode::TrackOriginal;
     bool                  allow_index_matches = false;
     bool                  allow_missing_textures = false;
 
-    std::string import_state{};
+    std::string    import_state{};
+    ImportSnapshot snapshot{};
 
     bool operator==(ImportProvenance const&) const = default;
 };

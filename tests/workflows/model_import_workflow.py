@@ -215,7 +215,7 @@ events = execute("recover-and-save", [
     f"click\tcontent.path.{source.as_posix()}\tdouble",
     wait_for("modal.title", "label", "Import assets"),
     "assert\timport.format\tlabel\tOBJ",
-    "assert\timport.mode.reference\tselected\ttrue",
+    "assert\timport.mode.track\tselected\ttrue",
     perform("import.destination", "set-value", str(project.parent)),
     perform("modal.save"),
     "assert\tmodal.title\tlabel\tImport assets",
@@ -256,6 +256,10 @@ assert texture_binding(missing) is None, missing
 assert all(value["source"]["options"]["allow_missing_textures"] for value in members.values()), members
 assert all(value["source"]["options"]["source_mode"] == "standalone" for value in members.values()), members
 assert all(value["source"]["group"] == composition["source"]["group"] for value in members.values()), members
+snapshot = composition["source"]["snapshot"]
+assert {item["path"] for item in snapshot} == {"Recovery.obj", "Recovery.mtl", "textures/Present.tga"}
+for item in snapshot:
+    assert fixture_io.object_bytes(project, item["sha256"]) == (source.parent / item["path"]).read_bytes()
 assert all(len(value["source"]["fingerprint"]) == 64 for value in members.values()), members
 model_folder = destination / source.stem
 assert read(model_folder / "Recovery.tscene")["id"] == composition["id"]
@@ -331,7 +335,7 @@ write_dds(direct_dds, (210, 130, 40, 192))
 execute("direct-texture-drops", [
     perform("command.126"),
     perform("content.add"), perform("content.import"), wait_for("modal.title", "label", "Import assets"),
-    perform("import.source", "set-value", str(direct_tga)), perform("import.mode.managed"), "assert\timport.mode.managed\tselected\ttrue", "assert\timport.mode.reference\tselected\tfalse", perform("modal.save"),
+    perform("import.source", "set-value", str(direct_tga)), perform("import.mode.project"), "assert\timport.mode.project\tselected\ttrue", "assert\timport.mode.track\tselected\tfalse", perform("modal.save"),
     *accept_review(),
     wait_for("status.message", "label-prefix", "Imported " + direct_tga.name),
     *drop_import(direct_dds),
@@ -351,14 +355,17 @@ for path in (direct_tga, direct_dds):
     assert texture["payload"]["image"] == {"sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
                                           "bytes": path.stat().st_size}, texture
     assert not texture["source"]["options"]["allow_missing_textures"], texture
+    assert texture["source"]["snapshot"] == [{"path": path.name, **texture["payload"]["image"]}]
     assert texture["source"]["options"]["source_mode"] == ("managed" if path == direct_tga else "standalone"), texture
 
 steps = [perform("command.126")]
 for path in (direct_tga, direct_dds):
     steps += [*drop_import(path), *accept_review(), wait_for("status.message", "label-prefix", "Imported " + path.name)]
-for texture in textures.values():
+for path, texture in textures.items():
+    policy = "Project source" if path == direct_tga else "Track original"
     steps += [perform("content.asset_search", "set-value", texture["name"]),
               perform(f"content.asset.{texture['id']}"),
+              f"assert\tasset_inspector.source_policy\tlabel\t{policy}",
               "assert\tasset_inspector.image_dimensions\tlabel\t2 × 2"]
 steps += ["snapshot\tSaved texture identities reused after reopen and repeated drops"]
 execute("reopen-direct-textures", steps)

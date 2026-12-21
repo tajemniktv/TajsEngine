@@ -29,6 +29,7 @@ constexpr auto          indexed_header_size = 4U * sizeof(std::uint32_t);
 constexpr auto          geometry_count_size = sizeof(std::uint32_t);
 constexpr auto          attribute_flags_size = sizeof(std::uint32_t);
 constexpr std::uint32_t normal_flag = 1U, tangent_flag = 2U, color_flag = 4U, reverse_winding_flag = 8U;
+constexpr std::uint32_t fallback_flag = 32U, accumulated_flag = 64U, boundaries_flag = 128U;
 constexpr std::uint32_t geometry_raw_version = 3U, geometry_chunked_version = 5U;
 // Name length, source ordinal, three attribute bytes, bounds, five stream
 // counts, deform-normal flag, topology and shading from static mesh bulk.
@@ -61,11 +62,19 @@ void add_payload_bytes(std::uint64_t& size, std::uint64_t bytes) {
     size += bytes;
 }
 
+std::uint64_t boundary_size(std::size_t corners, std::size_t faces, std::size_t triangles) {
+    return 16ULL + 4ULL * checked_count(corners) + 20ULL * checked_count(faces) + 16ULL * checked_count(triangles);
+}
+
 std::uint64_t indexed_bulk_size(CanonicalMesh const& mesh) {
     if (!mesh.points.empty() || !mesh.corners.empty() || !mesh.faces.empty() || !mesh.triangles.empty() || !mesh.sections.empty()) {
         throw std::invalid_argument("A canonical mesh cannot combine indexed and polygon sections.");
     }
     std::uint64_t size = indexed_header_size + geometry_count_size;
+    auto const&   boundary = mesh.boundaries;
+    if (boundary.point_count) {
+        add_payload_bytes(size, boundary_size(boundary.corner_points.size(), boundary.faces.size(), boundary.triangles.size()));
+    }
     add_payload_bytes(size, attribute_flags_size * std::uint64_t{checked_count(mesh.indexed.size())});
     for (auto const& section : mesh.indexed) {
         if (!section.source) {
@@ -123,8 +132,26 @@ void write_indexed_bulk(std::ostream& output, CanonicalMesh const& mesh) {
                                    compressed ? geometry_chunked_version : geometry_raw_version});
     for (auto const& section : mesh.indexed) {
         auto const flags = (section.has_normals ? normal_flag : 0U) | (section.has_tangents ? tangent_flag : 0U) |
-                           (section.has_colors ? color_flag : 0U) | (section.reverse_winding ? reverse_winding_flag : 0U);
+                           (section.has_colors ? color_flag : 0U) | (section.reverse_winding ? reverse_winding_flag : 0U) |
+                           (section.frames == FrameGeneration::MikkWithFallback ? fallback_flag : 0U) |
+                           (section.frames == FrameGeneration::Accumulated ? accumulated_flag : 0U) |
+                           (mesh.boundaries.point_count && &section == &mesh.indexed.front() ? boundaries_flag : 0U);
         write_words(output, std::array{flags});
+    }
+    auto const& boundary = mesh.boundaries;
+    if (boundary.point_count) {
+        write_words(output, std::array{boundary.point_count, checked_count(boundary.corner_points.size()),
+                                       checked_count(boundary.faces.size()), checked_count(boundary.triangles.size())});
+        if (!output.write(reinterpret_cast<char const*>(boundary.corner_points.data()),
+                          static_cast<std::streamsize>(boundary.corner_points.size() * 4ULL))) {
+            throw std::runtime_error("Could not write native boundary points.");
+        }
+        for (auto const& face : boundary.faces) {
+            write_words(output, std::array{face.first_corner, face.corner_count, face.source_face, face.smoothing, face.section});
+        }
+        for (auto const& tri : boundary.triangles) {
+            write_words(output, std::array{tri.face, tri.corners[0], tri.corners[1], tri.corners[2]});
+        }
     }
     if (compressed) {
         auto const offsets = write_indexed_geometry(output, geometry, true);
@@ -148,18 +175,51 @@ CanonicalMesh read_indexed_bulk(std::istream& input, std::uint64_t size) {
     }
     CanonicalMesh result;
     result.indexed.resize(count);
+    bool has_boundaries = false;
     for (auto& section : result.indexed) {
         auto const [flags] = read_words<1U>(input);
-        if (flags & ~(normal_flag | tangent_flag | color_flag | reverse_winding_flag)) {
+        if ((flags &
+             ~(normal_flag | tangent_flag | color_flag | reverse_winding_flag | accumulated_flag | fallback_flag | boundaries_flag)) ||
+            ((flags & accumulated_flag) && (flags & fallback_flag)) || ((flags & boundaries_flag) && &section != &result.indexed.front())) {
             throw std::runtime_error("Invalid canonical indexed mesh attribute flags.");
         }
+        has_boundaries |= (flags & boundaries_flag) != 0;
+        section.frames = flags & accumulated_flag ? FrameGeneration::Accumulated
+                         : flags & fallback_flag  ? FrameGeneration::MikkWithFallback
+                                                  : FrameGeneration::Mikk;
         section.has_normals = (flags & normal_flag) != 0U;
         section.has_tangents = (flags & tangent_flag) != 0U;
         section.has_colors = (flags & color_flag) != 0U;
         section.reverse_winding = (flags & reverse_winding_flag) != 0U;
     }
+    auto geometry_size = remaining - attribute_flags_size * std::uint64_t{count};
+    if (has_boundaries) {
+        auto const [points, corners, faces, triangles] = read_words<4>(input);
+        auto const bytes = boundary_size(corners, faces, triangles);
+        if (!points || !faces || !triangles || faces * 3ULL > corners ||
+            bytes + geometry_count_size + geometry_record_size * count > geometry_size) {
+            throw std::runtime_error("Invalid indexed boundary counts.");
+        }
+        geometry_size -= bytes;
+        auto& boundary = result.boundaries;
+        boundary.point_count = points;
+        boundary.corner_points.resize(corners);
+        if (!input.read(reinterpret_cast<char*>(boundary.corner_points.data()), static_cast<std::streamsize>(corners * 4ULL))) {
+            throw std::runtime_error("Truncated native boundary points.");
+        }
+        boundary.faces.resize(faces);
+        for (auto& face : boundary.faces) {
+            auto const [first, n, index, smoothing, section] = read_words<5>(input);
+            face = {first, n, index, smoothing, section};
+        }
+        boundary.triangles.resize(triangles);
+        for (auto& tri : boundary.triangles) {
+            auto const [face, a, b, c] = read_words<4>(input);
+            tri = {face, {a, b, c}};
+        }
+    }
     try {
-        auto sections = read_static_mesh_bulk(input, remaining - attribute_flags_size * std::uint64_t{count}, geometry_version);
+        auto sections = read_static_mesh_bulk(input, geometry_size, geometry_version);
         if (sections.size() != count) {
             throw std::runtime_error("Canonical indexed mesh geometry and attribute counts disagree.");
         }

@@ -202,6 +202,9 @@ AssetRecord NativeAssetStore::load(AssetId const id) const { return decode_entry
 
 AssetRecord NativeAssetStore::defer_entry(NativeAssetEntry const& entry) const {
     auto const& metadata = entry.metadata;
+    auto        provenance = metadata.import_provenance;
+    if (provenance && !provenance->snapshot.files.empty())
+        bind_import_snapshot(provenance->snapshot, reader_->access());
     // Capture the descriptor revision so undo snapshots survive later saves and moves.
     auto load_payload = [manifest = entry.manifest, reader = *reader_, path = entry.path] {
         try {
@@ -220,7 +223,7 @@ AssetRecord NativeAssetStore::defer_entry(NativeAssetEntry const& entry) const {
         .payload = {},
         .deferred_payload = std::make_shared<DeferredAssetPayload>(metadata.kind, metadata.dependencies, std::move(load_payload),
                                                                    metadata.texture_compression),
-        .import_provenance = metadata.import_provenance,
+        .import_provenance = std::move(provenance),
     };
 }
 
@@ -565,6 +568,12 @@ void NativeAssetStore::encode(StagedAssets& staged, project::CatalogWrite& write
         access.write = [&](auto const& hash, auto data) {
             writer.put(hash, data);
             staged.objects[i].push_back(hash);
+        };
+        access.retain = [&](auto const& hash, auto size) {
+            if (!writer.contains(hash, size))
+                return false;
+            staged.objects[i].push_back(hash);
+            return true;
         };
         staged.files[i].contents = encode_native_asset(staged.records[i], access);
     };

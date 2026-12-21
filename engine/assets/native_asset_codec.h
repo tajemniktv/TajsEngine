@@ -23,6 +23,7 @@ struct NativeAssetMetadata {
 std::string hash_asset_bytes(std::span<std::uint8_t const> bytes);
 constexpr std::wstring_view native_asset_extension(AssetKind kind) { return kind == AssetKind::Scene ? L".tscene" : L".tasset"; }
 std::filesystem::path native_asset_filename(std::string_view name, AssetKind kind);
+void bind_import_snapshot(ImportSnapshot&, project::ObjectAccess const&);
 NativeAssetMetadata inspect_native_asset(std::string_view json, std::string* summary = nullptr);
 NativeAssetMetadata read_asset_summary(std::string_view text);
 AssetRecord decode_native_asset(std::string_view json, project::ObjectAccess const& project_root);

@@ -1,3 +1,4 @@
+#include "engine/assets/canonical_mesh.h"
 #include "engine/core/diagnostics/diagnostics.h"
 #include "engine/assets/fbx.h"
 #include "engine/assets/texture_product.h"
@@ -847,7 +848,7 @@ private:
     };
 
     std::shared_ptr<MeshAsset const> primitive(ufbx_node const& node, ufbx_mesh const& mesh, ufbx_mesh_part const& part, Material& material,
-                                               std::string const& name, std::size_t slot, bool unique_name) {
+                                               std::string const& name, std::size_t slot, bool unique_name, CanonicalMesh& definition) {
         if (part.num_triangles > (max_indices) / 3 || mesh.max_face_triangles > max_face_vertices - 2) {
             throw std::invalid_argument("FBX geometry exceeds the importer index or polygon size limit.");
         }
@@ -893,6 +894,7 @@ private:
         std::vector<std::uint32_t> indices(mesh.max_face_triangles * 3);
         std::vector<std::uint32_t> control_points;
         bool const                 deformed = mesh.skin_deformers.count || mesh.blend_deformers.count;
+        auto&                      boundary = definition.boundaries;
         for (auto const face_index : part.face_indices) {
             if (mesh.face_hole.count > face_index && mesh.face_hole.data[face_index]) {
                 throw std::invalid_argument("FBX polygon holes must be triangulated by the source authoring tool.");
@@ -902,6 +904,8 @@ private:
             if (triangles != face.num_indices - 2) {
                 throw std::invalid_argument("Could not triangulate an FBX polygon completely.");
             }
+            auto const face_id = static_cast<std::uint32_t>(boundary.faces.size());
+            auto const first_corner = static_cast<std::uint32_t>(boundary.corner_points.size());
             for (std::size_t triangle = 0; triangle < triangles; ++triangle) {
                 std::array<std::uint32_t, 3> corners{{indices[triangle * 3], indices[triangle * 3 + 2], indices[triangle * 3 + 1]}};
                 std::array<MeshVertex, 3>    vertices{};
@@ -928,6 +932,21 @@ private:
                     ++skipped_triangles_;
                     continue;
                 }
+                if (boundary.faces.size() == face_id) {
+                    if (face.num_indices > UINT32_MAX - boundary.corner_points.size()) {
+                        throw std::length_error("Too many FBX polygon corners.");
+                    }
+                    boundary.faces.push_back(
+                        {first_corner, face.num_indices, face_index, 0, static_cast<std::uint32_t>(definition.indexed.size())});
+                    for (std::uint32_t j = 0; j < face.num_indices; ++j) {
+                        boundary.corner_points.push_back(mesh.vertex_indices.data[face.index_begin + j]);
+                    }
+                }
+                CanonicalTriangle mapping{.face = face_id};
+                for (std::size_t j = 0; j < 3; ++j) {
+                    mapping.corners[j] = first_corner + (corners[j] - face.index_begin);
+                }
+                boundary.triangles.push_back(mapping);
                 for (std::size_t corner = 0; corner < vertices.size(); ++corner) {
                     auto const normal = ufbx_get_vertex_vec3(&mesh.vertex_normal, corners[corner]);
                     auto const magnitude = length(normal);
@@ -976,17 +995,14 @@ private:
             result->max = {std::max(result->max.x, p.x), std::max(result->max.y, p.y), std::max(result->max.z, p.z)};
         }
         animation_->deformers(*result, node, control_points);
+        staging_.stage(*result);
+        definition.indexed.push_back({.source = result,
+                                      .has_normals = true,
+                                      .has_colors = bool(mesh.vertex_color.exists),
+                                      .frames = FrameGeneration::MikkWithFallback});
+        result = std::make_shared<MeshAsset>(*result);
         generate_tangents(*result);
-        // MikkTSpace can leave an unassigned frame for a collapsed UV island.
-        for (auto& vertex : result->vertices) {
-            if (vertex.tangent.w == 0) {
-                auto const n = unpack(vertex.normal);
-                auto const axis = std::abs(n.x) < 0.9 ? ufbx_vec3{{{1, 0, 0}}} : ufbx_vec3{{{0, 1, 0}}};
-                auto const t = normalize(cross(axis, n));
-                vertex.tangent = {finite(t.x), finite(t.y), finite(t.z), 1};
-                ++repaired_tangents_;
-            }
-        }
+        repaired_tangents_ += repair_unassigned_tangents(*result);
         staging_.stage(*result);
         if (result->vertices.size() > max_vertices) {
             throw std::invalid_argument("FBX tangent splitting exceeds the vertex limit.");
@@ -1017,14 +1033,19 @@ private:
             diagnostic("FBX subdivision settings are not applied; the imported mesh contains the source control polygons.");
         }
         ModelMeshSource source{.name = name, .key = key, .primitives = {}};
-        std::size_t     slot = 0;
+        auto            definition = std::make_shared<CanonicalMesh>();
+        if (geometry.num_vertices > UINT32_MAX) {
+            throw std::length_error("Too many FBX control points.");
+        }
+        definition->boundaries.point_count = static_cast<std::uint32_t>(geometry.num_vertices);
+        std::size_t slot = 0;
         for (auto part_index : geometry.material_part_usage_order) {
             auto const& part = geometry.material_parts.data[part_index];
             if (part.num_triangles == 0) {
                 continue;
             }
             auto item = *materials[slot];
-            auto shape = primitive(node, geometry, part, item, name, slot, key.starts_with("name:"));
+            auto shape = primitive(node, geometry, part, item, name, slot, key.starts_with("name:"), *definition);
             ++slot;
             if (!shape) {
                 continue;
@@ -1041,6 +1062,8 @@ private:
             meshes_.emplace(std::move(key), std::nullopt);
             return std::nullopt;
         }
+        validate_canonical_mesh(*definition);
+        source.canonical = std::move(definition);
         auto const index = result_.mesh_sources.size();
         result_.mesh_sources.push_back(std::move(source));
         meshes_.emplace(std::move(key), index);

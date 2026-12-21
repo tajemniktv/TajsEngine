@@ -530,6 +530,14 @@ void ObjectReader::verify() const {
             return read(key, size);
         };
         auto const record = assets::decode_native_asset(document, io);
+        // Object bytes and pack hashes were checked above. Account for lazy
+        // source references without decoding their interchange format.
+        if (record.import_provenance) {
+            for (auto const& file : record.import_provenance->snapshot.files) {
+                if (file.size != 0)
+                    static_cast<void>(io.stream(file.fingerprint, file.size));
+            }
+        }
         if (referenced != indexed || record.dependencies() != metadata.dependencies)
             throw std::runtime_error("Payload index mismatch: " + id);
     }
@@ -596,6 +604,13 @@ void CatalogWrite::move(std::string const& id, fs::path const& path) {
     if (sqlite3_changes(state_->db.db) != 1)
         throw std::runtime_error("Missing asset " + id);
 }
+bool CatalogWrite::contains(std::string const& hash, std::uint64_t size) const {
+    std::lock_guard lock(state_->mutex);
+    Query           lookup(state_->db, "SELECT bytes FROM objects WHERE hash=?");
+    lookup.bind(1, hash);
+    return lookup.next() && lookup.number(0) == size;
+}
+
 void CatalogWrite::put(std::string const& hash, View data) {
     if (data.empty() || data.size() > UINT32_MAX || !digest(hash) || hash_asset_bytes(data) != hash)
         throw std::runtime_error("Invalid object.");

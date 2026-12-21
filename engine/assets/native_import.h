@@ -24,14 +24,17 @@ struct NativeImportSource {
     std::vector<ImportSourceFile>           files;
     std::string                             fingerprint;
     std::vector<ImportGeneratedFile>        generated_files{};
+    bool                                    replayed = false;
+    ImportSnapshot                          snapshot{};
 };
 
 struct NativeImportOptions {
-    std::filesystem::path           project_root;
+    std::filesystem::path           project_root{};
     AssetId                         existing{};
     std::optional<ImportSourceMode> mode{};
     bool                            refresh = false;
     bool                            relink = false;
+    bool                            replay_snapshot = false;
     bool                            allow_index_matches = false;
     std::optional<bool>             allow_missing_textures{};
     // Catalog parent of the source folder. Defaults to the primary content root.
@@ -53,30 +56,30 @@ struct NativeImportResult {
     std::optional<ImportHierarchyReplacement> replace_hierarchy;
 };
 
-// The exact staged graph is accepted without decoding again. Source copies are deferred until acceptance.
+// The exact staged graph is accepted without decoding again. Source objects are published with the native records.
 struct NativeImportProposal {
-    NativeImportSource    source;
-    NativeImportOptions   options;
-    ImportDecisions       decisions;
-    ImportReview          review;
-    NativeImportResult    result;
-    std::filesystem::path snapshot_root, snapshot_parent;
-    std::string           focus;
+    NativeImportSource  source;
+    NativeImportOptions options;
+    ImportDecisions     decisions;
+    ImportReview        review;
+    NativeImportResult  result;
+    std::string         focus;
 };
 
 bool reviewable_import(std::filesystem::path const& path);
 void prepare_native_import(AssetDatabase& isolated_catalog, NativeImportProposal& proposal);
 void accept_native_import(AssetDatabase& isolated_catalog, NativeImportProposal& proposal);
 
-NativeImportSource read_native_import(std::filesystem::path const& input, AssetKind kind, bool managed = false,
+NativeImportSource read_native_import(std::filesystem::path const& input, AssetKind kind, bool include_dependencies = false,
                                       ModelImportOptions options = {});
 bool is_model_source(std::filesystem::path const& path);
 std::optional<AssetKind> native_import_source_kind(std::filesystem::path const& path);
 ModelSource load_model_source(std::filesystem::path const& path, ModelSourceFile const& observe = {}, bool include_unused_images = false,
                               ModelImportOptions options = {});
-// Managed groups retain their source-file closure when imported again by path or by asset ID.
-bool native_import_reads_managed_source(AssetDatabase const& database, std::filesystem::path const& source,
-                                        NativeImportOptions const& options);
+bool has_import_snapshot(AssetDatabase const&, AssetId);
+NativeImportSource read_project_import(AssetDatabase const&, std::filesystem::path const&, AssetKind, NativeImportOptions const&);
+bool native_import_uses_project_source(AssetDatabase const& database, std::filesystem::path const& source,
+                                       NativeImportOptions const& options);
 ModelImportOptions native_import_model_options(AssetDatabase const& database, std::filesystem::path const& source,
                                                NativeImportOptions const& options);
 // Stages and validates a source group. Edited or legacy hierarchies require an explicit second operation.

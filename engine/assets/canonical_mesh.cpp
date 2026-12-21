@@ -105,6 +105,12 @@ void validate_indexed_section(CanonicalIndexedSection const& section) {
         (section.reverse_winding && source.topology != MeshTopology::Triangles)) {
         throw std::invalid_argument("Invalid bind geometry in the native mesh.");
     }
+    if (section.frames > FrameGeneration::Accumulated ||
+        (section.frames != FrameGeneration::Mikk &&
+         (source.topology != MeshTopology::Triangles || section.has_tangents ||
+          (section.frames == FrameGeneration::Accumulated && (!source.skin_vertices.empty() || !source.morph_targets.empty()))))) {
+        throw std::invalid_argument("Invalid native mesh frame generation policy.");
+    }
     validate_mesh_streams(source);
     for (auto const& vertex : source.vertices) {
         if ((section.has_tangents && std::abs(vertex.tangent.w) != 1.F) ||
@@ -116,9 +122,90 @@ void validate_indexed_section(CanonicalIndexedSection const& section) {
     }
 }
 
+using Point = DirectX::XMFLOAT3;
+constexpr auto maximum_vertices = max_stream_bytes / sizeof(MeshVertex);
+Point add(Point a, Point b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
+Point subtract(Point a, Point b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
+Point scale(Point a, float s) { return {a.x * s, a.y * s, a.z * s}; }
+float dot(Point a, Point b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+Point cross(Point a, Point b) { return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x}; }
+Point normalized(Point v) {
+    auto const extent = std::max({std::abs(v.x), std::abs(v.y), std::abs(v.z)});
+    if (!(extent > 0) || !std::isfinite(extent))
+        throw std::invalid_argument("Invalid accumulated frame direction.");
+    v = scale(v, 1 / extent);
+    return scale(v, 1 / std::sqrt(dot(v, v)));
+}
+void accumulate_frames(MeshAsset& mesh, bool reversed) {
+    if (mesh.vertices.empty() || mesh.indices.empty() || mesh.indices.size() % 3 != 0) {
+        throw std::invalid_argument("PBRT: a shape needs complete nonempty triangles.");
+    }
+    if (mesh.vertices.size() > maximum_vertices)
+        throw std::invalid_argument("PBRT geometry exceeds the native import budget.");
+    bool const flat = std::ranges::any_of(mesh.vertices, [](auto const& v) { return dot(v.normal, v.normal) == 0; });
+    if (flat) {
+        if (mesh.indices.size() > maximum_vertices)
+            throw std::invalid_argument("PBRT flat geometry exceeds the import budget.");
+        MeshStream<MeshVertex> expanded;
+        expanded.reserve(mesh.indices.size());
+        for (std::size_t i = 0; i < mesh.indices.size(); i += 3) {
+            auto const a = mesh.vertices.at(mesh.indices[i]), b = mesh.vertices.at(mesh.indices[i + 1]),
+                       c = mesh.vertices.at(mesh.indices[i + 2]);
+            auto const area = cross(subtract(b.position, a.position), subtract(c.position, a.position));
+            // A collapsed triangle has no coverage, but source meshes may retain
+            // it alongside ordinary faces. Only its unused shading frame needs
+            // a deterministic finite direction; camera/light directions remain strict.
+            auto const normal = area.x == 0 && area.y == 0 && area.z == 0 ? Point{0, 1, 0} : normalized(area);
+            for (auto value : {a, b, c}) {
+                if (dot(value.normal, value.normal) == 0)
+                    value.normal = normal;
+                mesh.indices[expanded.size()] = static_cast<std::uint32_t>(expanded.size());
+                expanded.push_back(value);
+            }
+        }
+        mesh.vertices = std::move(expanded);
+    }
+    std::vector<Point> tangents(mesh.vertices.size()), bitangents(mesh.vertices.size());
+    for (std::size_t i = 0; i < mesh.indices.size(); i += 3) {
+        if (reversed)
+            std::swap(mesh.indices[i + 1], mesh.indices[i + 2]);
+        auto const  a = mesh.vertices.at(mesh.indices[i]), b = mesh.vertices.at(mesh.indices[i + 1]),
+                    c = mesh.vertices.at(mesh.indices[i + 2]);
+        auto const  e1 = subtract(b.position, a.position), e2 = subtract(c.position, a.position);
+        float const u1 = b.uv.x - a.uv.x, v1 = b.uv.y - a.uv.y, u2 = c.uv.x - a.uv.x, v2 = c.uv.y - a.uv.y;
+        float const determinant = u1 * v2 - u2 * v1;
+        if (std::abs(determinant) > 1e-20F) {
+            auto const t = scale(subtract(scale(e1, v2), scale(e2, v1)), 1 / determinant);
+            auto const bitangent = scale(subtract(scale(e2, u1), scale(e1, u2)), 1 / determinant);
+            for (unsigned j = 0; j < 3; ++j) {
+                auto const index = mesh.indices[i + j];
+                tangents[index] = add(tangents[index], t);
+                bitangents[index] = add(bitangents[index], bitangent);
+            }
+        }
+    }
+    mesh.min = mesh.max = mesh.vertices.front().position;
+    for (std::size_t i = 0; i < mesh.vertices.size(); ++i) {
+        auto& vertex = mesh.vertices[i];
+        vertex.normal = normalized(reversed ? scale(vertex.normal, -1) : vertex.normal);
+        auto tangent = subtract(tangents[i], scale(vertex.normal, dot(tangents[i], vertex.normal)));
+        if (dot(tangent, tangent) < 1e-20F)
+            tangent = cross(std::abs(vertex.normal.y) < .9F ? Point{0, 1, 0} : Point{1, 0, 0}, vertex.normal);
+        tangent = normalized(tangent);
+        vertex.tangent = {tangent.x, tangent.y, tangent.z, dot(cross(vertex.normal, tangent), bitangents[i]) < 0 ? -1.F : 1.F};
+        auto const p = vertex.position;
+        mesh.min = {std::min(mesh.min.x, p.x), std::min(mesh.min.y, p.y), std::min(mesh.min.z, p.z)};
+        mesh.max = {std::max(mesh.max.x, p.x), std::max(mesh.max.y, p.y), std::max(mesh.max.z, p.z)};
+    }
+}
+
 MeshAsset build_indexed_section(CanonicalIndexedSection const& section) {
     validate_indexed_section(section);
     MeshAsset product = *section.source;
+    if (section.frames == FrameGeneration::Accumulated) {
+        accumulate_frames(product, section.reverse_winding);
+        return product;
+    }
     if (section.reverse_winding) {
         for (std::size_t i = 0; i < product.indices.size(); i += 3) {
             std::swap(product.indices[i + 1], product.indices[i + 2]);
@@ -133,6 +220,9 @@ MeshAsset build_indexed_section(CanonicalIndexedSection const& section) {
     }
     if (!section.has_normals || !section.has_tangents) {
         generate_tangents(product);
+        if (section.frames == FrameGeneration::MikkWithFallback) {
+            repair_unassigned_tangents(product);
+        }
     }
     if (product.vertices.size() > max_stream_bytes / sizeof(MeshVertex)) {
         throw std::length_error("Tangent splitting exceeds the mesh section vertex limit.");
@@ -189,7 +279,8 @@ void validate_indexed_product(CanonicalIndexedSection const& section, MeshAsset 
         if (!XMVector3Equal(XMLoadFloat3(&a.position), XMLoadFloat3(&b.position)) ||
             !XMVector2Equal(XMLoadFloat2(&a.uv), XMLoadFloat2(&b.uv)) || !XMVector2Equal(XMLoadFloat2(&a.uv1), XMLoadFloat2(&b.uv1)) ||
             !XMVector4Equal(XMLoadFloat4(&a.color), XMLoadFloat4(&b.color)) ||
-            (section.has_normals && !XMVector3Equal(XMLoadFloat3(&a.normal), XMLoadFloat3(&b.normal))) ||
+            (section.has_normals && section.frames != FrameGeneration::Accumulated &&
+             !XMVector3Equal(XMLoadFloat3(&a.normal), XMLoadFloat3(&b.normal))) ||
             (section.has_normals && section.has_tangents && !XMVector4Equal(XMLoadFloat4(&a.tangent), XMLoadFloat4(&b.tangent))) ||
             !same_deformation(source, point, product, vertex)) {
             throw std::invalid_argument("Derived mesh attributes disagree with their source.");
@@ -212,9 +303,88 @@ MeshElementCounts indexed_counts(std::span<CanonicalIndexedSection const> sectio
     }
     return counts;
 }
+void validate_boundaries(CanonicalMesh const& mesh) {
+    auto const& b = mesh.boundaries;
+    if (!b.point_count && b.corner_points.empty() && b.faces.empty() && b.triangles.empty()) {
+        return;
+    }
+    if (mesh.indexed.empty() || !b.point_count || b.faces.empty() || b.corner_points.size() > UINT32_MAX ||
+        std::ranges::any_of(b.corner_points, [&](auto point) { return point >= b.point_count; })) {
+        throw std::invalid_argument("Invalid indexed boundary points.");
+    }
+    std::size_t next = 0;
+    for (auto const& face : b.faces) {
+        if (face.first_corner != next || face.corner_count < 3 || face.corner_count > b.corner_points.size() - next ||
+            face.section >= mesh.indexed.size()) {
+            throw std::invalid_argument("Invalid indexed polygon boundary.");
+        }
+        next += face.corner_count;
+    }
+    if (next != b.corner_points.size()) {
+        throw std::invalid_argument("Unassigned indexed polygon corners.");
+    }
+    std::vector<std::uint32_t>                  uses(b.faces.size());
+    std::unordered_map<std::uint32_t, XMFLOAT3> positions;
+    std::size_t                                 triangle = 0;
+    for (std::size_t i = 0; i < mesh.indexed.size(); ++i) {
+        auto const& section = mesh.indexed[i];
+        auto const& source = *section.source;
+        if (source.topology != MeshTopology::Triangles || source.indices.size() / 3 > b.triangles.size() - triangle) {
+            throw std::invalid_argument("Invalid indexed polygon triangle count.");
+        }
+        for (std::size_t j = 0; j < source.indices.size(); j += 3) {
+            auto const& tri = b.triangles[triangle++];
+            if (tri.face >= b.faces.size()) {
+                throw std::invalid_argument("Unknown indexed polygon.");
+            }
+            auto const& face = b.faces[tri.face];
+            if (face.section != i || ++uses[tri.face] > face.corner_count - 2U) {
+                throw std::invalid_argument("Invalid indexed face assignment.");
+            }
+            for (std::size_t k = 0; k < 3; ++k) {
+                auto const corner = tri.corners[k];
+                if (corner < face.first_corner || corner - face.first_corner >= face.corner_count || corner == tri.corners[(k + 1) % 3]) {
+                    throw std::invalid_argument("Triangle outside its indexed polygon.");
+                }
+                auto const  use = section.reverse_winding && k != 0 ? 3 - k : k;
+                auto const& position = source.vertices[source.indices[j + use]].position;
+                auto const [entry, inserted] = positions.try_emplace(b.corner_points[corner], position);
+                if (!inserted && !XMVector3Equal(XMLoadFloat3(&entry->second), XMLoadFloat3(&position))) {
+                    throw std::invalid_argument("Inconsistent control point positions across indexed polygon uses.");
+                }
+            }
+        }
+    }
+    if (triangle != b.triangles.size() || std::ranges::contains(uses, 0U)) {
+        throw std::invalid_argument("Unassigned indexed polygon or triangle.");
+    }
+}
 } // namespace
 
+std::size_t repair_unassigned_tangents(MeshAsset& mesh) {
+    std::size_t repaired = 0;
+    for (auto& v : mesh.vertices) {
+        if (v.tangent.w != 0) {
+            continue;
+        }
+        double const x = v.normal.x, y = v.normal.y, z = v.normal.z;
+        bool const   use_x = std::abs(x) < .9;
+        double const a = use_x ? 0 : z, b = use_x ? -z : 0, c = use_x ? y : -x;
+        double const magnitude = std::sqrt(a * a + b * b + c * c);
+        if (!(magnitude > 0)) {
+            throw std::invalid_argument("Cannot build a tangent for a zero normal.");
+        }
+        double const inverse = 1 / magnitude;
+        v.tangent = {float(a * inverse), float(b * inverse), float(c * inverse), 1};
+        ++repaired;
+    }
+    return repaired;
+}
+
 MeshElementCounts mesh_element_counts(CanonicalMesh const& mesh) {
+    if (mesh.boundaries.point_count) {
+        return {mesh.boundaries.point_count, mesh.boundaries.faces.size(), mesh.boundaries.corner_points.size()};
+    }
     if (!mesh.indexed.empty()) {
         return indexed_counts(mesh.indexed);
     }
@@ -233,8 +403,11 @@ CanonicalTriangle canonical_triangle(CanonicalMesh const& mesh, std::size_t sect
     if (source.topology != MeshTopology::Triangles || triangle >= source.indices.size() / 3) {
         throw std::out_of_range("No such triangle in the indexed section.");
     }
-    auto const        end = indexed_counts(std::span(mesh.indexed).first(section + 1));
-    auto const        face = static_cast<std::uint32_t>(end.faces - source.indices.size() / 3 + triangle);
+    auto const end = indexed_counts(std::span(mesh.indexed).first(section + 1));
+    auto const face = static_cast<std::uint32_t>(end.faces - source.indices.size() / 3 + triangle);
+    if (mesh.boundaries.point_count) {
+        return mesh.boundaries.triangles.at(face);
+    }
     auto const        first = face * 3U;
     CanonicalTriangle result{face, {first, first + 1U, first + 2U}};
     if (mesh.indexed[section].reverse_winding) {
@@ -248,12 +421,14 @@ void validate_canonical_mesh(CanonicalMesh const& mesh) {
         if (!mesh.points.empty() || !mesh.corners.empty() || !mesh.faces.empty() || !mesh.triangles.empty() || !mesh.sections.empty()) {
             throw std::invalid_argument("A native mesh cannot have competing definitions.");
         }
-        mesh_element_counts(mesh);
+        indexed_counts(mesh.indexed);
         for (auto const& section : mesh.indexed) {
             validate_indexed_section(section);
         }
+        validate_boundaries(mesh);
         return;
     }
+    validate_boundaries(mesh);
     if (mesh.points.empty() || mesh.faces.empty() || mesh.sections.empty() ||
         mesh.points.size() * sizeof(CanonicalPoint) + mesh.corners.size() * sizeof(CanonicalCorner) +
                 mesh.faces.size() * sizeof(CanonicalFace) + mesh.triangles.size() * sizeof(CanonicalTriangle) +
@@ -439,6 +614,18 @@ std::vector<MeshEdge> build_mesh_edges(CanonicalMesh const& mesh) {
         }
         edges[where->second].uses.push_back(use);
     };
+    if (mesh.boundaries.point_count) {
+        auto const& b = mesh.boundaries;
+        for (std::uint32_t i = 0; i < b.faces.size(); ++i) {
+            auto const& face = b.faces[i];
+            for (std::uint32_t j = 0; j < face.corner_count; ++j) {
+                auto const start = face.first_corner + j;
+                auto const end = face.first_corner + (j + 1) % face.corner_count;
+                add_use(b.corner_points[start], b.corner_points[end], {i, start});
+            }
+        }
+        return edges;
+    }
     std::uint32_t point_base = 0, face_index = 0;
     for (auto const& section : mesh.indexed) {
         auto const& source = *section.source;

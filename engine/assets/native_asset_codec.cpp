@@ -20,6 +20,7 @@
 
 #include <algorithm>
 #include <array>
+#include <set>
 #include <mutex>
 #include <bit>
 #include <fstream>
@@ -118,7 +119,8 @@ void check_mesh_definition(std::optional<ImportProvenance> const& source, bool p
     // OBJ v2 is the first importer that publishes authored polygon boundaries.
     // Never substitute the indexed cache for a missing source definition.
     if (!present && source &&
-        ((source->importer == "obj" && source->importer_version >= 2U) || (source->importer == "gltf" && source->importer_version >= 3U))) {
+        (((source->importer == "obj" || source->importer == "fbx" || source->importer == "pbrt") && source->importer_version >= 2U) ||
+         (source->importer == "gltf" && source->importer_version >= 3U))) {
         throw std::invalid_argument("An imported mesh is missing its canonical geometry.");
     }
 }
@@ -165,6 +167,23 @@ NativeAssetMetadata read_metadata(Json const& document) {
                 (!provenance.fingerprint.empty() && !is_hash(provenance.fingerprint)) ||
                 (!provenance.imported_graph.empty() && !is_hash(provenance.imported_graph))) {
                 throw std::runtime_error("Invalid native asset import provenance.");
+            }
+            if (auto const snapshot = source->find("snapshot"); snapshot != source->end()) {
+                if (!snapshot->is_array() || snapshot->empty())
+                    throw std::runtime_error("Invalid import snapshot.");
+                std::set<std::filesystem::path, project::native_files::PathLess> paths;
+                for (auto const& value : *snapshot) {
+                    auto path = read_path(value.at("path"));
+                    auto hash = value.at("sha256").get<std::string>();
+                    auto size = read_unsigned(value.at("bytes"), UINT32_MAX);
+                    if (path.has_root_path() || !path.has_filename() || path == L"." || path == L".." || path != path.lexically_normal() ||
+                        path.native().find(L':') != std::wstring::npos || !paths.emplace(path).second || !is_hash(hash) ||
+                        (!size && hash != hash_asset_bytes({})))
+                        throw std::runtime_error("Invalid source snapshot entry.");
+                    provenance.snapshot.files.push_back({std::move(path), std::move(hash), size});
+                }
+                if (!paths.contains(metadata.source.filename()))
+                    throw std::runtime_error("Missing primary file in source snapshot.");
             }
             metadata.import_provenance = std::move(provenance);
         }
@@ -1258,10 +1277,25 @@ NativeAssetMetadata read_asset_summary(std::string_view text) {
     return metadata;
 }
 
+void bind_import_snapshot(ImportSnapshot& snapshot, project::ObjectAccess const& access) {
+    snapshot.visit = [read = access.read](SnapshotFile const& file, ImportSnapshot::Consumer const& consume) {
+        if (!file.size) {
+            consume({});
+            return;
+        }
+        if (!read)
+            throw std::runtime_error("Source snapshot needs its project catalog.");
+        auto bytes = read(file.fingerprint, file.size);
+        consume(bytes);
+    };
+}
+
 AssetRecord decode_native_asset(std::string_view json, project::ObjectAccess const& project_root) {
     auto const document = Json::parse(json);
     auto       metadata = read_metadata(document);
-    auto       payload = read_payload(document.at("payload"), metadata, project_root);
+    if (metadata.import_provenance && !metadata.import_provenance->snapshot.files.empty())
+        bind_import_snapshot(metadata.import_provenance->snapshot, project_root);
+    auto payload = read_payload(document.at("payload"), metadata, project_root);
     return make_record(std::move(metadata), std::move(payload), project_root);
 }
 
@@ -1293,6 +1327,16 @@ std::string encode_native_asset(AssetRecord const& record, project::ObjectAccess
             source["options"] = {{"source_mode", import_source_modes.at(static_cast<std::size_t>(provenance->mode))},
                                  {"allow_index_matches", provenance->allow_index_matches},
                                  {"allow_missing_textures", provenance->allow_missing_textures}};
+            for (auto const& file : provenance->snapshot.files) {
+                if (file.size && project_root.write && !(project_root.retain && project_root.retain(file.fingerprint, file.size))) {
+                    provenance->snapshot.visit(file, [&](auto bytes) {
+                        if (bytes.size() != file.size)
+                            throw std::runtime_error("Source snapshot size changed.");
+                        project_root.write(file.fingerprint, bytes);
+                    });
+                }
+                source["snapshot"].push_back({{"path", path_string(file.path)}, {"sha256", file.fingerprint}, {"bytes", file.size}});
+            }
             if (!provenance->import_state.empty()) {
                 source["import_state"] = provenance->import_state;
             }

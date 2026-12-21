@@ -27,7 +27,7 @@ def run(phase, *options):
 
 
 run("create", "--init-project", "Nodes")
-run("import", "--import-asset", args.node.resolve(), "--managed-source")
+run("import", "--import-asset", args.node.resolve(), "--project-source")
 for _ in range(3):
     rows = run("list", "--list-assets")
     assert len(rows) > 1000

@@ -57,7 +57,7 @@ def run_scene(source, index, args):
 
     if not run("initialize", "--init-project", source.parent.name):
         return record
-    if not run("import", "--import-asset", source, "--managed-source"):
+    if not run("import", "--import-asset", source, "--project-source"):
         return record
     text = Path(record["import"]["log"]).read_text(encoding="utf-8", errors="replace")
     ids = re.findall(r"^imported\t([0-9a-f-]+)\r?$", text, re.MULTILINE)

@@ -11,7 +11,6 @@ import csv
 import ctypes
 from ctypes import wintypes
 from dataclasses import dataclass, field
-import filecmp
 import hashlib
 import json
 import os
@@ -20,7 +19,6 @@ from pathlib import Path
 import struct
 import subprocess
 import time
-import uuid
 
 from native_editor import user32, window_pid
 
@@ -87,19 +85,17 @@ def bulk_model(root):
     return model
 
 
-def verify_source(project_dir, source, path, mode):
-    assert source["original_path"] == path.as_posix() and source["options"]["source_mode"] == mode, path
-    if mode == "standalone":
-        assert source["path"] == path.as_posix(), path
-        return
-    group = str(uuid.UUID(source["group"]))
-    fingerprint = bytes.fromhex(source["fingerprint"]).hex()
-    relative = Path("Sources", "Imports", group, fingerprint, path.name)
-    assert len(fingerprint) == 64 and source["path"] == relative.as_posix(), path
-    stored = (project_dir / relative).resolve(strict=True)
-    if not stored.is_relative_to(project_dir / "Sources" / "Imports"):
-        raise ValueError(f"Managed source outside project: {stored}")
-    assert filecmp.cmp(stored, path, shallow=False), stored
+def verify_source(exe, project, source, path, mode):
+    assert source["path"] == path.as_posix() and source["options"]["source_mode"] == mode, path
+    assert len(bytes.fromhex(source["fingerprint"])) == 32
+    files = {item["path"]: item for item in source["snapshot"]}
+    expected = [path, path.with_suffix(".mtl")] if path.name == "Bulk.obj" else [path]
+    for original in expected:
+        entry = files[original.name]
+        assert entry["bytes"] == original.stat().st_size
+        with original.open("rb") as stream:
+            assert entry["sha256"] == hashlib.file_digest(stream, "sha256").hexdigest()
+        assert fixture_io.object_bytes(project, entry["sha256"], exe) == original.read_bytes()
 
 
 def verify_reopen(exe, project, paths, env, mode):
@@ -121,7 +117,7 @@ def verify_reopen(exe, project, paths, env, mode):
         file = folder / (path.stem + ".tscene") if scene else folder / "Textures" / (path.stem + ".tasset")
         record = json.loads(fixture_io.read(file, exe))
         source = record["source"]
-        verify_source(project.parent, source, path, mode)
+        verify_source(exe, project, source, path, mode)
         assert catalog[record["id"]] == (record["name"], str(record["revision"])), file
         if path.name == "Bulk.obj":
             assert len(list(fixture_io.paths(folder / "Materials", "*.tasset"))) == 512
@@ -159,7 +155,6 @@ def prepare_workload(args, root, project, env):
     elif args.batch == 2:
         summary = "Imported 2 of 2 files"
     else:
-        steps += ["wait-for\timport.progress.cancel\tenabled\ttrue", "perform\timport.progress.cancel\tactivate"]
         summary = "Imported " + paths[0].name
     return paths, summary
 
@@ -354,7 +349,7 @@ def main():
     parser.add_argument("--batch", type=int, default=1)
     parser.add_argument("--cancel", action="store_true", help="Cancel a heavy batch after the current group")
     parser.add_argument("--edit", action="store_true", help="Edit, undo, redo and save during the bulk import")
-    parser.add_argument("--reference", action="store_true")
+    parser.add_argument("--project-source", action="store_true", help="Reimport from the saved snapshot")
     parser.add_argument("--interval-ms", type=int, default=5, choices=range(1, 101), metavar="MS",
                         help="Delay between WM_NULL probes (default 5 ms, up to 100 ms)")
     parser.add_argument("--frame-limit", type=int, default=0, choices=range(1001), metavar="FPS",
@@ -377,7 +372,7 @@ def main():
         settings.write_text(f"frame_limit={args.frame_limit}\n", encoding="utf-8")
     project = root / "Project" / "Heartbeat.tproject"
     paths, summary = prepare_workload(args, root, project, env)
-    mode = "reference" if args.reference else "managed"
+    mode = "project" if args.project_source else "track"
     probe = measure(args, root, project, env, paths, summary, mode)
     report = write_report(root, args, mode, probe)
     status = probe.status
@@ -388,7 +383,7 @@ def main():
         for path in paths[processed:]:
             assert not any(fixture_io.paths(project.parent / "Content" / path.stem)), path
         paths = paths[:processed]
-    verify_reopen(args.exe, project, paths, env, "standalone" if args.reference else "managed")
+    verify_reopen(args.exe, project, paths, env, "managed" if args.project_source else "standalone")
     if args.edit:
         assert probe.edit_ms is not None
         scene = project.parent / "Content" / "Scenes" / "Main.tscene"

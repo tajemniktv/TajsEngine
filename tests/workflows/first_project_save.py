@@ -34,6 +34,7 @@ def workflow(exe, run):
     profile = dict(os.environ, LOCALAPPDATA=str(run / "profile"))
     source = run / "FirstSaveTriangle.obj"
     source.write_text("o FirstSaveTriangle\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n", encoding="utf-8")
+    original = source.read_bytes()
     project = run / "Project" / "FirstSave.tproject"
     project.parent.mkdir()
     level = project.parent / "Content" / "Scenes" / "Untitled.tscene"
@@ -48,6 +49,7 @@ def workflow(exe, run):
         perform("command.126"),
         f"drop-file\tcontent.native_assets\t{source}",
         "wait-for\tmodal.title\tlabel\tImport assets",
+        "assert\timport.mode.track\tselected\ttrue", "assert\timport.mode.project\tenabled\tfalse",
         perform("modal.save"),
         "wait-for\tstatus.message\tlabel-prefix\tImported FirstSaveTriangle.obj",
         "assert\tcontent.actions\tenabled\ttrue",
@@ -101,6 +103,8 @@ def workflow(exe, run):
                 return wait_for(check, label, timeout=40)
 
             placement = observed("Placement before first save")
+            # First Save must publish the accepted bytes even when the original has moved.
+            source.rename(run / "Moved.obj")
             submit_fixture_path(process.pid, placement["window_handle"], project, saving=True)
             observed("First project save kept the selected placement")
             first_descriptor = fixture_io.read(project)
@@ -108,6 +112,9 @@ def workflow(exe, run):
             assert read(project)["startup_scene"] == level_id
             first_assets = assets()
             composition, = [asset for manifest in first_assets.values() if (asset := json.loads(manifest))["kind"] == "scene"]
+            retained, = composition["source"]["snapshot"]
+            assert retained["path"] == source.name and retained["bytes"] == len(original)
+            assert fixture_io.object_bytes(project, retained["sha256"], exe) == original
             placed, = saved_placements(composition["id"])
             initial_ack.touch()
 

@@ -595,17 +595,18 @@ TEST(EditorInputDesktop, ImportSourceIsOneRequiredChoice) {
     ASSERT_TRUE(modes->semantics.selection);
     EXPECT_TRUE(modes->semantics.selection->required);
     EXPECT_FALSE(modes->semantics.selection->multiple);
-    EXPECT_EQ(modes->semantics.selection->selected, std::vector<std::string>{"import.mode.reference"});
-    auto const* copy = tree.find("import.mode.managed");
-    ASSERT_NE(copy, nullptr);
-    EXPECT_FALSE(copy->enabled);
-    EXPECT_FALSE(tree.perform("import.mode.managed", ui::Action::Select));
+    EXPECT_EQ(modes->semantics.selection->selected, std::vector<std::string>{"import.mode.track"});
+    auto const* project_source = tree.find("import.mode.project");
+    ASSERT_NE(project_source, nullptr);
+    EXPECT_FALSE(project_source->enabled);
+    EXPECT_EQ(tree.find("import.replay"), nullptr);
+    EXPECT_FALSE(tree.perform("import.mode.project", ui::Action::Select));
     workspace.set_view(L"Scene", L"Project", false, editor::TransformTool::Select, false, false, {}, {}, true);
-    ASSERT_TRUE(workspace.semantic_tree().perform("import.mode.managed", ui::Action::Select));
+    ASSERT_TRUE(workspace.semantic_tree().perform("import.mode.project", ui::Action::Select));
     auto const* changed = workspace.semantic_tree().find("import.mode");
     ASSERT_NE(changed, nullptr);
     ASSERT_TRUE(changed->semantics.selection);
-    EXPECT_EQ(changed->semantics.selection->selected, std::vector<std::string>{"import.mode.managed"});
+    EXPECT_EQ(changed->semantics.selection->selected, std::vector<std::string>{"import.mode.project"});
 }
 
 TEST(EditorInputDesktop, NarrowDetachedSettingsSearchBothScopes) {

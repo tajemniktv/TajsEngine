@@ -70,7 +70,7 @@ def main(exe):
             return {p for p in fixture_io.paths(project.parent, "*.tasset") if load_json(p)["kind"] == "animation_set"}
 
         cli("--project", project, "--init-project", "Keys")
-        imported = cli("--project", project, "--import-asset", model, "--managed-source")
+        imported = cli("--project", project, "--import-asset", model, "--project-source")
         (asset,) = re.findall(r"^imported\t([0-9a-f-]+)\r?$", imported, re.MULTILINE)
         cli("--project", project, "--place-asset", asset, "--save-scene", scene)
         listing = cli("--open", scene, "--list-entities")

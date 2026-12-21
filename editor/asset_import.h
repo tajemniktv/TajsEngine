@@ -25,6 +25,7 @@ struct ImportRequest {
     std::optional<bool>                     allow_missing_textures{};
     std::optional<ImportPlacement>          placement{};
     bool                                    relink = false;
+    bool                                    replay_snapshot = false;
     bool                                    place = false;
 
     void select_sources(std::vector<std::filesystem::path> paths);

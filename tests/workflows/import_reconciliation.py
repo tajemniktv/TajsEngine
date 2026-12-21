@@ -2,6 +2,9 @@
 import base64
 import copy
 import json
+import hashlib
+import sqlite3
+from contextlib import closing
 import os
 import shutil
 import struct
@@ -46,6 +49,79 @@ class ImportReconciliation(unittest.TestCase):
         self.primitives[0]["extensions"] = {ext: {"mappings": [{"material": 1, "variants": [0]}]}}
         self.model["materials"].append({"name": "Finish A", "pbrMetallicRoughness": {
             "baseColorTexture": {"index": 0, "texCoord": chart}}})
+
+    def test_tracking_retains_the_accepted_revision_and_replays_without_upstream(self):
+        folder = self.root / "Upstream"
+        folder.mkdir()
+        source = folder / "Facade.obj"
+        material = folder / "Paint.mtl"
+        source.write_text("mtllib Paint.mtl\no Panel\nv 0 0 0\nv 1 0 0\nv 0 1 0\nusemtl Blue\nf 1 2 3\n")
+        material.write_text("newmtl Blue\nKd 0.25 0.5 0.75\n")
+        self.cli("--import-asset", source)
+        initial = self.records()
+        scene = initial["Facade"]["id"]
+        snapshot = initial["Facade"]["source"]["snapshot"]
+        self.assertEqual({e["path"] for e in snapshot}, {"Facade.obj", "Paint.mtl"})
+        self.assertFalse((self.root / "Sources").exists())
+        self.cli("--set-asset-property", initial["Blue"]["id"], "roughness", "0.375")
+        material.write_text("newmtl Blue\nKd 1 0 0\n")
+        refresh = ["--reimport-asset", scene]
+        self.cli(*refresh, "--replay-snapshot")
+        self.assertEqual(self.records()["Blue"]["payload"]["parameters"]["color"], [0.25, 0.5, 0.75])
+        self.cli(*refresh)
+        updated = self.records()
+        self.assertEqual(updated["Blue"]["payload"]["parameters"]["color"], [1, 0, 0])
+        self.assertEqual(updated["Blue"]["payload"]["parameters"]["roughness"], 0.375)
+        with closing(sqlite3.connect(self.project)) as db:
+            for path in (source, material):
+                digest = hashlib.sha256(path.read_bytes()).hexdigest()
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM objects WHERE hash=?", (digest,)).fetchone()[0], 1)
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM payloads WHERE owner=? AND object=?", (scene, digest)).fetchone()[0], 1)
+        folder.rename(self.root / "Offline")
+        self.cli(*refresh, success=False)
+        self.assertEqual(self.records(), updated)
+        for operation in ("compact", "verify"):
+            subprocess.run([ENGINE, "--storage", operation, self.project], check=True, capture_output=True)
+        self.cli("--reimport-asset", initial["Blue"]["id"], "--replay-snapshot")
+        self.assertEqual(self.records()["Facade"]["id"], scene)
+        self.assertEqual(self.records()["Blue"]["payload"], updated["Blue"]["payload"])
+
+        # Damage only the retained MTL. Native definitions must still open,
+        # while storage verification and replay must reject the damaged input.
+        current = self.records()
+        mtl = next(e for e in current["Facade"]["source"]["snapshot"] if e["path"] == "Paint.mtl")
+        with closing(sqlite3.connect(self.project)) as db:
+            db.execute("UPDATE objects SET data=zeroblob(bytes) WHERE hash=?", (mtl["sha256"],))
+            db.commit()
+        self.assertNotEqual(subprocess.run([ENGINE, "--storage", "verify", self.project], capture_output=True).returncode, 0)
+        self.cli(*refresh, "--replay-snapshot", success=False)
+        self.assertEqual(self.records(), current)
+
+    def test_shared_source_object_is_retained_and_damage_blocks_replay(self):
+        image = base64.b64decode(self.model["images"][0]["uri"].split(",")[1])
+        digest = hashlib.sha256(image).hexdigest()
+        ids = []
+        for name in ("Copper", "Tin"):
+            path = self.root / (name + ".png")
+            path.write_bytes(image)
+            self.cli("--import-asset", path, "--project-source")
+            record = self.records()[name]
+            self.assertEqual(record["source"]["snapshot"][0]["sha256"], digest)
+            self.assertEqual(record["payload"]["image"]["sha256"], digest)
+            ids.append(record["id"])
+        self.assertNotEqual(*ids)
+        with closing(sqlite3.connect(self.project)) as db:
+            self.assertEqual(set(db.execute("SELECT owner FROM payloads WHERE object=?", (digest,))), {(i,) for i in ids})
+            db.execute("DELETE FROM payloads WHERE object=? AND owner=?", (digest, ids[0]))
+            db.commit()
+        verify = [ENGINE, "--storage", "verify", self.project]
+        self.assertNotEqual(subprocess.run(verify, capture_output=True).returncode, 0)
+        with closing(sqlite3.connect(self.project)) as db:
+            db.execute("INSERT INTO payloads VALUES(?,?)", (ids[0], digest))
+            db.execute("UPDATE objects SET data=zeroblob(bytes) WHERE hash=?", (digest,))
+            db.commit()
+        self.assertNotEqual(subprocess.run(verify, capture_output=True).returncode, 0)
+        self.cli("--reimport-asset", ids[0], success=False)
 
     def test_obj_sidecar_refresh_keeps_authored_factor(self):
         obj = self.root / "House.obj"
@@ -113,14 +189,16 @@ class ImportReconciliation(unittest.TestCase):
                             (png, "Compression"), (sky, "Environment")]:
             with self.subTest(path=path):
                 before = self.records()
-                preview = self.cli("--import-asset", path, "--inspect-import", "--managed-source")
+                preview = self.cli("--import-asset", path, "--inspect-import", "--project-source")
                 self.assertIn(label, preview)
                 self.assertNotIn("Blocked", preview)
                 self.assertEqual(self.records(), before)
-                self.cli("--import-asset", path, "--managed-source")
+                self.cli("--import-asset", path, "--project-source")
                 record = self.records()[path.stem]
                 self.cli("--reimport-asset", record["id"])
                 self.assertEqual(self.records()[path.stem]["id"], record["id"])
+        subprocess.run([ENGINE, "--storage", "verify-meshes", self.project], check=True, capture_output=True)
+        subprocess.run([ENGINE, "--storage", "verify", self.project], check=True, capture_output=True)
 
     def test_update_untouched_field_on_edited_material(self):
         self.pbr.update(roughnessFactor=0.25, metallicFactor=0.5)
@@ -176,7 +254,7 @@ class ImportReconciliation(unittest.TestCase):
         self.model["images"][0]["name"] = "Borrowed mask"
         material = library["Painted metal"]
         mask = library["Base color and cutout"]
-        args = ["--import-asset", self.source, "--managed-source",
+        args = ["--import-asset", self.source, "--project-source",
                 "--import-choice", "map:material:name:Borrowed finish", material["id"],
                 "--import-choice", "map:texture:name:Borrowed mask", mask["id"]]
         self.assertIn("Reference only", self.cli(*args, "--inspect-import"))

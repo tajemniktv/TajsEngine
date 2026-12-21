@@ -1,6 +1,9 @@
 #include "tests/support/environment.h"
 #include "engine/assets/canonical_mesh.h"
+#include "engine/assets/collision.h"
+#include "engine/assets/mesh_pages.h"
 #include "engine/assets/native_import.h"
+#include "engine/assets/virtual_geometry_product.h"
 #include "engine/core/document_json.h"
 #include "engine/project/project_authoring.h"
 
@@ -9,6 +12,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <format>
 #include <initializer_list>
 #include <map>
 #include <string>
@@ -354,4 +358,162 @@ TEST(AssetsCanonicalMesh, ObjCornerAttributesAndMaterialSectionsSurviveOfflineRe
         EXPECT_EQ(mesh.sections[i].texcoord_mask, 0U);
         expect_rebuilt_section(asset, i);
     }
+}
+
+TEST(AssetsCanonicalMesh, ColdNativeRebuildRecoversPageAncestryMaterialAssignmentsAndCollision) {
+    test::TestDirectory temp;
+    struct RestoreOptions {
+        DerivedDataOptions previous = derived_data_options();
+        ~RestoreOptions() { set_derived_data_options(previous); }
+    } restore;
+    DerivedDataOptions const cache{.directory = temp.path() / "products"};
+    set_derived_data_options(cache);
+    auto const             source = temp.path() / "Panels.obj";
+    auto const             project_file = temp.path() / "Project/Panels.tproject";
+    constexpr unsigned     columns = 16, rows = 8, stride = columns + 1, points = stride * (rows + 1), faces = 2 * columns * rows;
+    constexpr std::array   names{"Red", "Blue"};
+    std::array<AssetId, 2> materials{};
+    AssetId                id;
+    {
+        // Spatial order deliberately differs from face order. A page-local
+        // triangle number is not an authored triangle number.
+        std::string obj = "mtllib Panels.mtl\nvn 0 0 1\n";
+        for (unsigned section = 0; section < 2; ++section) {
+            for (unsigned y = 0; y <= rows; ++y) {
+                for (unsigned x = 0; x <= columns; ++x) {
+                    obj += std::format("v {} {} {}\n", x + 20 * section, y, 2 + 2 * section);
+                }
+            }
+            obj += std::format("usemtl {}\n", names[section]);
+            for (unsigned i = 0; i < columns * rows; ++i) {
+                unsigned const cell = (i * 67) % (columns * rows);
+                unsigned const a = 1 + points * section + cell % columns + stride * (cell / columns);
+                obj += std::format("f {0}//1 {1}//1 {2}//1\nf {0}//1 {2}//1 {3}//1\n", a, a + 1, a + stride + 1, a + stride);
+            }
+        }
+        write_source(source, obj);
+        write_source(temp.path() / "Panels.mtl", "newmtl Red\nKd 1 0 0\nnewmtl Blue\nKd 0 0 1\n");
+        create_native_project(project_file, "Panels");
+        NativeProject project(project_file);
+        auto          revisions = project_asset_revisions(project);
+        auto          database = project.asset_store().load_catalog();
+        auto const    baseline = database;
+        apply_native_import(database, read_native_import(source, AssetKind::Scene),
+                            {.project_root = project_file.parent_path(),
+                             .mode = ImportSourceMode::TrackOriginal,
+                             .mesh_import_collision = SharedCollision::MeshTriangles});
+        auto const* record = database.find(source, "mesh:name:Panels");
+        ASSERT_TRUE(record);
+        id = record->id;
+        auto mesh = *record->get<StaticMeshAsset>();
+        ASSERT_EQ(mesh.primitives.size(), 2U);
+        ASSERT_EQ(mesh.slots.size(), 2U);
+        // Keep assignments stable while moving both slots away from their section numbers.
+        std::swap(mesh.slots[0], mesh.slots[1]);
+        for (unsigned i = 0; i < 2; ++i) {
+            auto const* material = database.find(source, std::string("material:name:") + names[i]);
+            ASSERT_TRUE(material);
+            materials[i] = material->id;
+            mesh.primitives[i].slot = 1 - i;
+            ASSERT_TRUE(virtual_geometry_product(mesh.primitives[i].mesh, cache).mesh);
+        }
+        ASSERT_TRUE(require_collision(mesh));
+        database.replace(id, std::move(mesh));
+        write_project_changes(project, baseline, database, revisions);
+    }
+    ASSERT_TRUE(std::filesystem::remove(source));
+    ASSERT_TRUE(std::filesystem::remove(temp.path() / "Panels.mtl"));
+    ASSERT_GT(clear_derived_data(cache), 0U);
+    ASSERT_EQ(derived_data_usage(cache), 0U);
+
+    StaticMeshAsset mesh;
+    {
+        NativeProject reopened(project_file);
+        auto const    record = reopened.asset_store().load(id);
+        ASSERT_TRUE(record.get<StaticMeshAsset>());
+        mesh = *record.get<StaticMeshAsset>();
+    }
+    ASSERT_TRUE(mesh.canonical);
+    auto const& definition = *mesh.canonical;
+    ASSERT_EQ(definition.points.size(), 2 * points);
+    ASSERT_EQ(definition.faces.size(), 2 * faces);
+    ASSERT_EQ(definition.corners.size(), 6 * faces);
+    ASSERT_EQ(mesh.primitives.size(), 2U);
+    ASSERT_EQ(mesh.collision, SharedCollision::MeshTriangles);
+    // Negative control for the same verifier used by --storage verify-meshes.
+    mesh.primitives[0].mesh = mesh.primitives[1].mesh;
+    EXPECT_THROW(verify_mesh_derivation(mesh), std::invalid_argument);
+    for (auto& primitive : mesh.primitives) {
+        primitive.mesh.reset();
+    }
+    for (unsigned section = 0; section < 2; ++section) {
+        SCOPED_TRACE(section);
+        auto& primitive = mesh.primitives[section];
+        EXPECT_EQ(primitive.slot, 1 - section);
+        EXPECT_EQ(mesh.slots.at(primitive.slot).material, materials[section]);
+        primitive.mesh = std::make_shared<MeshAsset>(build_mesh_section(definition, section));
+        auto const before = derived_data_usage(cache);
+        auto const product = virtual_geometry_product(primitive.mesh, cache);
+        ASSERT_GT(derived_data_usage(cache), before);
+        auto const pages = partition_virtual_geometry(primitive.mesh, product, 32);
+        ASSERT_FALSE(pages.pages.empty());
+        ASSERT_EQ(pages.fine_indices.size(), 3 * pages.source_triangles.size());
+        // A simplified triangle must not claim to identify a unique source face.
+        bool reduced = false;
+        for (auto const& page : pages.pages) {
+            for (auto const& group : page.groups) {
+                reduced |= group.error_m > 0.F;
+                auto const start = (page.bounds.first_index + group.first_index) / 3;
+                for (unsigned i = 0; i < group.index_count / 3; ++i) {
+                    EXPECT_EQ(pages.source_triangles.at(start + i) == ~0U, group.error_m > 0.F);
+                }
+            }
+        }
+        EXPECT_TRUE(reduced);
+        std::array<bool, faces> seen{};
+        unsigned                exact = 0;
+        bool                    reordered = false;
+        for (std::size_t t = 0; t < pages.source_triangles.size(); ++t) {
+            auto const local = pages.source_triangles[t];
+            if (local == ~0U) {
+                continue;
+            }
+            ASSERT_LT(local, faces);
+            ASSERT_FALSE(seen[local]);
+            seen[local] = true;
+            reordered |= local != exact++;
+            auto const triangle = canonical_triangle(definition, section, local);
+            auto const face = section * faces + local;
+            ASSERT_EQ(triangle.face, face);
+            EXPECT_EQ(definition.faces.at(face).source_face, face);
+            EXPECT_EQ(definition.faces.at(face).section, section);
+            EXPECT_EQ(triangle.corners, (std::array{3 * face, 3 * face + 2, 3 * face + 1}));
+            auto const cell = (local / 2 * 67) % (columns * rows);
+            auto const a = cell % columns + stride * (cell / columns);
+            // OBJ's native Z reflection reverses each loop's triangle winding.
+            auto const point = local % 2 ? std::array{a, a + stride, a + stride + 1} : std::array{a, a + stride + 1, a + 1};
+            for (unsigned j = 0; j < 3; ++j) {
+                EXPECT_EQ(source_point(definition, triangle.corners[j]), section * points + point[j]);
+                auto const vertex = pages.fine_indices.at(3 * t + j);
+                ASSERT_LT(vertex, primitive.mesh->vertices.size());
+                EXPECT_EQ(xyz(primitive.mesh->vertices[vertex].position),
+                          (std::array{static_cast<float>(point[j] % stride + 20 * section), static_cast<float>(point[j] / stride),
+                                      section ? -4.F : -2.F}));
+            }
+        }
+        EXPECT_EQ(exact, faces);
+        EXPECT_TRUE(reordered);
+    }
+    EXPECT_NO_THROW(verify_mesh_derivation(mesh));
+    auto const before_collision = derived_data_usage(cache);
+    auto const collision = require_collision(mesh);
+    ASSERT_TRUE(collision);
+    EXPECT_GT(derived_data_usage(cache), before_collision);
+    auto const left = collision->cast({2.25F, 1.5F, -8.F}, {0, 0, 8});
+    auto const right = collision->cast({22.25F, 1.5F, -8.F}, {0, 0, 8});
+    ASSERT_TRUE(left);
+    ASSERT_TRUE(right);
+    EXPECT_NEAR(*left, .75F, 1e-5F);
+    EXPECT_NEAR(*right, .5F, 1e-5F);
+    EXPECT_FALSE(collision->cast({18.F, 1.5F, -8.F}, {0, 0, 8}));
 }

@@ -214,16 +214,15 @@ def main():
     source = root / "Source"
     run([args.blender, "--background", "--factory-startup", "--disable-autoexec", "--python-exit-code", "13",
          "--python", script, "--", source], environment=environment, name="fixture", root=root)
-    # Managed UUID/fingerprint/dependency paths must remain usable even when the
-    # external Blender executable has not opted into Windows long-path support.
-    project = root / ("Project-" + "Nested-" * 12) / "Workshop.tproject"
+    # Snapshot packs can exceed MAX_PATH. Blender should only see the replay tree.
+    project = root / ("Project-" + "Nested-" * 22) / "Workshop.tproject"
     run([args.exe, "--project", project, "--init-project", "Blender import"], environment=environment, name="init", root=root)
     before = catalog(project)
-    preview = run([args.exe, "--project", project, "--import-asset", source / "Workshop.blend", "--managed-source", "--inspect-import"],
+    preview = run([args.exe, "--project", project, "--import-asset", source / "Workshop.blend", "--project-source", "--inspect-import"],
                   environment=environment, name="inspect", root=root)
     assert "Generated manifest" in preview and "LeafPaint" in preview and "Blocked" not in preview
     assert catalog(project) == before and not (project.parent / "Sources" / "Imports").exists()
-    run([args.exe, "--project", project, "--import-asset", source / "Workshop.blend", "--managed-source"],
+    run([args.exe, "--project", project, "--import-asset", source / "Workshop.blend", "--project-source"],
         environment=environment, name="import", root=root)
     initial = catalog(project)
     animation = animation_set(initial)
@@ -244,15 +243,17 @@ def main():
     assert panel["kind"] == "area" and panel["ellipse"] and not panel["shadows"], panel
     assert (panel["width_m"], panel["height_m"]) == (3, 1.5), panel
     assert abs(panel["outer_degrees"] - 45) < .001, panel
-    manifest_files = list(project.parent.rglob("Workshop.blend.tajs-source.json"))
-    assert len(manifest_files) == 1, manifest_files
-    manifest = json.loads(manifest_files[0].read_bytes())
+    files = {f["path"]: f for f in composition["source"]["snapshot"]}
+    assert not (project.parent / "Sources").exists()
+    manifest = json.loads(fixture_io.object_bytes(project, files["Workshop.blend.tajs-source.json"]["sha256"], args.exe))
     assert {item["kind"] for item in manifest["dependencies"]} >= {"image", "library", "evaluation"}, manifest
     assert any(Path(item["original"]) == source / "textures" / "AbsolutePaint.png"
                for item in manifest["dependencies"] if item["kind"] == "image"), manifest
     for item in manifest["dependencies"]:
-        assert (manifest_files[0].parent / item["snapshot"]).is_file(), item
-    assert any(len(str(manifest_files[0].parent / item["snapshot"])) > 260 for item in manifest["dependencies"])
+        key = Path(item["snapshot"]).as_posix()
+        assert key in files, item
+        assert len(fixture_io.object_bytes(project, files[key]["sha256"], args.exe)) == files[key]["bytes"]
+    assert any(len(str(pack)) > 260 for pack in (project.parent / "Packs").glob("*.pack"))
     # All original .blend, library and image locators become unavailable together.
     source.rename(root / "SourceOffline")
     run([args.exe, "--project", project, "--reimport-asset", composition["id"]], environment=environment,

@@ -52,6 +52,7 @@ public:
     void descriptor(std::string const& contents);
     void erase(std::string const& id);
     void move(std::string const& id, std::filesystem::path const& path);
+    bool contains(std::string const& hash, std::uint64_t size) const;
     void put(std::string const& hash, std::span<std::uint8_t const> bytes);
     std::string asset(std::filesystem::path const& path, std::string const& manifest, std::string const& summary,
                       std::span<std::string const> objects);

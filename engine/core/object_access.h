@@ -16,6 +16,8 @@ struct ObjectAccess {
     std::function<Bytes(std::string const&, std::uint64_t)>                         read;
     std::function<void(std::string const&, std::span<std::uint8_t const>)>          write;
     std::function<std::unique_ptr<std::istream>(std::string const&, std::uint64_t)> stream;
+    // Retain an immutable object already present in the destination catalog.
+    std::function<bool(std::string const&, std::uint64_t)> retain;
     ObjectAccess() = default;
     ObjectAccess(std::filesystem::path const& path) : root(path) {}
 };

@@ -75,7 +75,7 @@ void windows_path_spellings() {
     require(rejected, "A transaction must reject duplicate destinations written with different Windows path spellings.");
 }
 
-void standalone_locator_workflow(Path const& directory, Path const& fixture) {
+void tracked_locator_workflow(Path const& directory, Path const& fixture) {
     auto const root = directory / "source-locators";
     std::filesystem::remove_all(root);
     std::filesystem::create_directories(root);
@@ -99,6 +99,9 @@ void standalone_locator_workflow(Path const& directory, Path const& fixture) {
     auto const saved = database;
     auto const saved_source = database.find(composition)->source;
     auto const original_source = database.find(composition)->import_provenance->original_source;
+    require(!assets::native_import_uses_project_source(database, saved_source, {.existing = composition}) &&
+                database.find(composition)->import_provenance->mode == assets::ImportSourceMode::TrackOriginal,
+            "The tracked group must normally refresh from its upstream document.");
     require(saved_source.native().contains(L'/') && original_source.native().contains(L'/'),
             "The regression must reopen external source locators using the generic separators serialized in native assets.");
     auto spelling = saved_source.native();
@@ -129,6 +132,21 @@ void standalone_locator_workflow(Path const& directory, Path const& fixture) {
                                                       {.project_root = project_file.parent_path()});
     require(repeated.asset == composition && same_identities(dropped),
             "Repeated path import after reopening must find the existing source group without a selected asset.");
+
+    auto const offline = root / "Offline";
+    std::filesystem::rename(original, offline);
+    bool unavailable = false;
+    try {
+        static_cast<void>(assets::read_project_import(saved, saved_source, assets::AssetKind::Scene, {.existing = composition}));
+    } catch (std::exception const&) {
+        unavailable = true;
+    }
+    require(unavailable, "Track Original must report an offline upstream instead of silently replaying old files.");
+    auto const replay =
+        assets::read_project_import(saved, saved_source, assets::AssetKind::Scene, {.existing = composition, .replay_snapshot = true});
+    require(replay.fingerprint == saved.find(composition)->import_provenance->fingerprint,
+            "Explicit snapshot replay must recover the saved OBJ dependency closure for a tracked original.");
+    std::filesystem::rename(offline, original);
 
     auto const relocated = root / "Relocated";
     std::filesystem::copy(fixture, relocated, std::filesystem::copy_options::recursive);
@@ -183,20 +201,31 @@ void project_workflow(Path const& directory, Path const& fixture) {
     auto const folder = project.asset_store().asset_folder(project_file.parent_path() / "Content/Models");
     auto const imported = assets::apply_native_import(
         database, assets::read_native_import(source, assets::AssetKind::Scene, true),
-        {.project_root = project_file.parent_path(), .mode = assets::ImportSourceMode::Managed, .destination_folder = folder});
+        {.project_root = project_file.parent_path(), .mode = assets::ImportSourceMode::ProjectSource, .destination_folder = folder});
     auto const  composition = imported.asset;
     auto const& record = *database.find(composition);
-    auto const  snapshot = record.source;
+    auto const  upstream = record.source;
     auto const  group = record.import_provenance->group;
-    auto const  material_id = database.find(snapshot, "material:name:Painted")->id;
-    auto const  mesh_id = database.find(snapshot, "mesh:name:Panel")->id;
-    auto const  corner_id = database.find(snapshot, "mesh:name:Corner")->id;
+    auto const  material_id = database.find(upstream, "material:name:Painted")->id;
+    auto const  mesh_id = database.find(upstream, "mesh:name:Panel")->id;
+    auto const  corner_id = database.find(upstream, "mesh:name:Corner")->id;
     auto const  original_corner = *database.find(corner_id)->get<assets::StaticMeshAsset>();
     auto const  composition_graph = encode_native_graph(record.get<assets::SceneAsset>()->graph);
     require(record.import_provenance->importer == "obj" && record.import_provenance->fingerprint.size() == 64 && group &&
-                std::filesystem::is_regular_file(snapshot.parent_path() / "Materials/Workshop.mtl") &&
-                std::filesystem::is_regular_file(snapshot.parent_path() / "Textures/Height.tga") && !imported.diagnostics.empty(),
-            "Managed OBJ import must retain its importer identity, complete material/image closure, and conversion diagnostics.");
+                upstream == source && database.find(material_id)->import_provenance->snapshot.files.empty() &&
+                !imported.diagnostics.empty(),
+            "Project-owned OBJ import must retain its importer identity, complete material/image closure, and conversion diagnostics.");
+    auto const& files = record.import_provenance->snapshot.files;
+    require(files.size() == 6, "An OBJ snapshot must contain exactly the document, MTL and four distinct image dependencies.");
+    for (auto const* name : {"Workshop.obj", "Materials/Workshop.mtl", "Textures/Height.tga", "Textures/Colors.tga", "Textures/Opacity.tga",
+                             "Textures/RoughMetal.tga"}) {
+        require(std::ranges::any_of(files,
+                                    [&](auto const& file) {
+                                        return file.path == name && file.size == std::filesystem::file_size(original / name) &&
+                                               file.fingerprint.size() == 64;
+                                    }),
+                "Missing or incomplete OBJ snapshot member.");
+    }
     auto       material = *database.find(material_id)->get<assets::MaterialAsset>();
     auto const texture_id = material.textures[0].texture;
     require(texture_id && material.surface.alpha_blend && material.surface.opacity == 0.8F,
@@ -222,7 +251,7 @@ void project_workflow(Path const& directory, Path const& fixture) {
     auto const imported_scene = open_scene(source_path);
     require(source_path == project_file.parent_path() / "Content/Models/Workshop/Workshop.tscene" &&
                 reopened.read_scene(source_path).id == composition && encode_native_graph(imported_scene.document) == composition_graph,
-            "A managed model import must reopen directly as a Scene with its original authored entity IDs.");
+            "A project-owned model import must reopen directly as a Scene with its original authored entity IDs.");
     require(database.find(material_id)->get<assets::MaterialAsset>()->textures[0].texture == texture_id &&
                 database.find(composition)->import_provenance->group == group &&
                 std::ranges::all_of(database.records(),
@@ -235,8 +264,9 @@ void project_workflow(Path const& directory, Path const& fixture) {
                                                (member.id == composition && member.folder == folder / "Workshop");
                                     }),
             "Reopening must retain every native ID, group provenance, and requested content folder.");
-    auto repeat = assets::apply_native_import(database, assets::read_native_import(snapshot, assets::AssetKind::Scene, true),
-                                              {.project_root = project_file.parent_path(), .existing = composition});
+    auto repeat = assets::apply_native_import(
+        database, assets::read_project_import(database, upstream, assets::AssetKind::Scene, {.existing = composition}),
+        {.project_root = project_file.parent_path(), .existing = composition});
     require(repeat.asset == composition && !repeat.replace_hierarchy &&
                 encode_native_graph(database.find(composition)->get<assets::SceneAsset>()->graph) == composition_graph,
             "Reimport from the owned source closure must preserve unchanged ECS hierarchy identities.");
@@ -287,9 +317,7 @@ void project_workflow(Path const& directory, Path const& fixture) {
 
     auto const drift = root / "Drift";
     std::filesystem::copy(root / "Replacement offline", drift, std::filesystem::copy_options::recursive);
-    // A previously owned snapshot can safely satisfy an identical fingerprint
-    // without rereading its old external locator. Force a new snapshot here.
-    write(drift / "Workshop.obj", test::read_text_fixture(drift / "Workshop.obj") + "\n# fresh managed snapshot\n");
+    write(drift / "Workshop.obj", test::read_text_fixture(drift / "Workshop.obj") + "\n# fresh project snapshot\n");
     auto pending = assets::read_native_import(drift / "Workshop.obj", assets::AssetKind::Scene, true);
     write(drift / "Materials/Workshop.mtl",
           test::read_text_fixture(drift / "Materials/Workshop.mtl") + "\n# changed after source preparation\n");
@@ -301,9 +329,9 @@ void project_workflow(Path const& directory, Path const& fixture) {
         failed = std::string_view(error.what()).find("changed") != std::string_view::npos;
     }
     require(failed && same_database(database, before_failure),
-            "A source dependency changing during managed copy must reject the entire staged native asset transaction.");
+            "A source dependency changing during snapshot capture must reject the entire staged native asset transaction.");
 
-    auto other_format = assets::read_native_import(database.find(composition)->source, assets::AssetKind::Scene, true);
+    auto other_format = assets::read_native_import(drift / "Workshop.obj", assets::AssetKind::Scene, true);
     std::get<assets::ModelSource>(other_format.payload).format = assets::ModelFormat::Gltf;
     failed = false;
     try {
@@ -320,8 +348,8 @@ void project_workflow(Path const& directory, Path const& fixture) {
 TEST(AssetsObjProject, Contracts) {
     tajs::test::TestDirectory temp;
     windows_path_spellings();
-    standalone_locator_workflow(std::filesystem::absolute(temp.path()).lexically_normal(),
-                                std::filesystem::absolute(tajs::test::fixtures() / "obj").lexically_normal());
+    tracked_locator_workflow(std::filesystem::absolute(temp.path()).lexically_normal(),
+                             std::filesystem::absolute(tajs::test::fixtures() / "obj").lexically_normal());
     project_workflow(std::filesystem::absolute(temp.path()).lexically_normal(),
                      std::filesystem::absolute(tajs::test::fixtures() / "obj").lexically_normal());
 }

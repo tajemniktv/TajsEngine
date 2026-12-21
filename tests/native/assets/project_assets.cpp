@@ -1,6 +1,8 @@
 #include "tests/support/environment.h"
 #include "engine/entity_graph/native_graph.h"
 #include "engine/assets/native_import.h"
+#include "engine/assets/native_asset_codec.h"
+#include "engine/platform/mapped_file.h"
 #include "engine/assets/canonical_mesh.h"
 #include "engine/scene/authoring.h"
 #include "engine/scene/scene_instances.h"
@@ -295,14 +297,14 @@ void write_external_model(const std::filesystem::path& source, bool changed) {
         platform::write_png(sidecars / "parent.png", 1, 1, {240, 240, 240, 255});
 }
 
-void check_managed_import_and_relink(const std::filesystem::path& directory) {
+void check_project_source_and_relink(const std::filesystem::path& directory) {
     const auto fixture = directory / assets::asset_id_string(assets::new_asset_id());
     const auto project_path = fixture / "Project/Study.tproject";
     const auto original = fixture / "Original/Model/sample.gltf";
     const auto replacement = fixture / "Relinked/Model/sample.gltf";
     write_external_model(original, false);
     write_external_model(replacement, true);
-    create_native_project(project_path, "Managed source test", {.content_roots = {L"Content", L"Shared"}});
+    create_native_project(project_path, "Project-owned source test", {.content_roots = {L"Content", L"Shared"}});
     auto const header = tajs::project::ObjectReader(project_path).snapshot(true);
     auto       descriptor = nlohmann::json::parse(header.descriptor);
     require(descriptor.at("mesh_import_collision") == "bounds", "New projects must expose the default collision mode.");
@@ -320,28 +322,41 @@ void check_managed_import_and_relink(const std::filesystem::path& directory) {
     database.create("Existing", assets::MaterialAsset{}, destination / "SAMPLE/Materials");
     const auto  initial = assets::apply_native_import(database, assets::read_native_import(original, assets::AssetKind::Scene, true),
                                                       {.project_root = project_path.parent_path(),
-                                                       .mode = assets::ImportSourceMode::Managed,
+                                                       .mode = assets::ImportSourceMode::ProjectSource,
                                                        .destination_folder = destination,
                                                        .mesh_import_collision = project.descriptor().mesh_import_collision});
     const auto  composition = initial.asset;
     const auto& record = *database.find(composition);
     const auto  group = record.import_provenance->group;
-    const auto  snapshot = record.source;
+    const auto  upstream = record.source;
     const auto  fingerprint = record.import_provenance->fingerprint;
-    const auto  texture = database.find(snapshot, "texture:index:0")->id;
-    const auto  removed_mesh = database.find(snapshot, "mesh:name:Bracket")->id;
+    const auto  texture = database.find(upstream, "texture:index:0")->id;
+    const auto  removed_mesh = database.find(upstream, "mesh:name:Bracket")->id;
     require(group && fingerprint.size() == 64 && record.import_provenance->importer == "gltf" &&
-                record.import_provenance->importer_version == 3 && std::filesystem::is_regular_file(snapshot) &&
-                std::filesystem::is_regular_file(snapshot.parent_path().parent_path() / "mesh.bin") &&
-                std::filesystem::is_regular_file(snapshot.parent_path().parent_path() / "parent.png"),
-            "Managed glTF must record group provenance and copy the root and both external sidecars.");
+                record.import_provenance->importer_version == 3 && upstream == original &&
+                record.import_provenance->mode == assets::ImportSourceMode::ProjectSource,
+            "Project-source glTF must keep its upstream locator and group provenance.");
+    auto check_snapshot = [&](std::filesystem::path const& location) {
+        auto const& files = database.find(composition)->import_provenance->snapshot.files;
+        require(files.size() == 3, "A glTF snapshot must have exactly the root and two sidecars.");
+        for (auto const* name : {"sample.gltf", "../mesh.bin", "../parent.png"}) {
+            platform::MappedFile const file(location.parent_path() / name);
+            require(std::ranges::any_of(files,
+                                        [&](auto const& entry) {
+                                            return entry.path == name && entry.size == file.bytes().size() &&
+                                                   entry.fingerprint == assets::hash_asset_bytes(file.bytes());
+                                        }),
+                    "Packed glTF member must preserve its document-relative path, size and content fingerprint.");
+        }
+    };
+    check_snapshot(original);
     auto const group_folder = destination / "sample 2";
     require(record.name == "sample" && record.folder == group_folder && database.find(texture)->name == "parent",
             "Import folders must avoid case-insensitive collisions while preserving source names.");
-    require(assets::native_import_reads_managed_source(database, original, {}) &&
-                assets::native_import_reads_managed_source(
+    require(assets::native_import_uses_project_source(database, original, {}) &&
+                assets::native_import_uses_project_source(
                     database, replacement, {.project_root = project_path.parent_path(), .existing = composition, .relink = true}),
-            "Repeating a managed import by original path or relinking by asset ID must read the full source closure.");
+            "Repeating a project-source import by original path or relinking by asset ID must read the full source closure.");
     write_project_changes(project, baseline, database, revisions);
 
     std::filesystem::rename(fixture / "Original", fixture / "Original offline");
@@ -362,12 +377,23 @@ void check_managed_import_and_relink(const std::filesystem::path& directory) {
     require(database.find(composition)->import_provenance->fingerprint == fingerprint &&
                 database.find(texture)->get<assets::Texture2DAsset>()->extent == assets::TextureExtent{1, 1},
             "Saved source provenance and native image dimensions must round-trip.");
-    const auto repeat = assets::apply_native_import(database, assets::read_native_import(snapshot, assets::AssetKind::Scene, true),
-                                                    {.project_root = project_path.parent_path(), .existing = composition});
+    check_snapshot(fixture / "Original offline/Model/sample.gltf");
+    for (auto const& member : database.records()) {
+        if (member.import_provenance && member.import_provenance->group == group && member.id != composition) {
+            require(member.import_provenance->snapshot.files.empty(), "Only the root may own the source snapshot.");
+        }
+    }
+    for (auto const& entry : std::filesystem::recursive_directory_iterator(project_path.parent_path())) {
+        auto const name = entry.path().filename();
+        require(name != "sample.gltf" && name != "mesh.bin" && name != "parent.png", "The project must not install loose source copies.");
+    }
+    const auto repeat = assets::apply_native_import(
+        database, assets::read_project_import(database, upstream, assets::AssetKind::Scene, {.existing = composition}),
+        {.project_root = project_path.parent_path(), .existing = composition});
     require(database.find(removed_mesh)->get<assets::StaticMeshAsset>()->collision == assets::SharedCollision::Sphere,
-            "Managed meshes must keep the original collision setting on reopen and reimport with different defaults.");
+            "Project-owned meshes must keep the original collision setting on reopen and reimport with different defaults.");
     require(repeat.asset == composition && !repeat.replace_hierarchy,
-            "Managed reimport must load its owned sidecars and preserve an unchanged hierarchy after reopen.");
+            "Project-owned reimport must load its owned sidecars and preserve an unchanged hierarchy after reopen.");
 
     auto edited = *database.find(composition)->get<assets::SceneAsset>();
     edited.graph.patch<NameComponent>(edited.graph.entities().front(), [](auto& name) { name.value = "Designer root"; });
@@ -380,7 +406,7 @@ void check_managed_import_and_relink(const std::filesystem::path& directory) {
     require(new_mesh->get<assets::StaticMeshAsset>()->collision == assets::SharedCollision::Bounds,
             "New source members must use the current collision defaults.");
     require(relink.asset == composition && relink.replace_hierarchy && database.find(composition)->import_provenance->group == group &&
-                database.find(composition)->source != snapshot &&
+                database.find(composition)->source != upstream &&
                 database.find(texture)->get<assets::Texture2DAsset>()->extent == assets::TextureExtent{1, 1} &&
                 database.find(composition)->get<assets::SceneAsset>()->graph.record_at(0).name == edited.graph.record_at(0).name &&
                 database.find(removed_mesh) &&
@@ -392,8 +418,12 @@ void check_managed_import_and_relink(const std::filesystem::path& directory) {
     assets::replace_imported_hierarchy(database, std::move(*relink.replace_hierarchy));
     require(database.find(composition)->get<assets::SceneAsset>()->graph.record_at(0).name != edited.graph.record_at(0).name,
             "Explicit hierarchy replacement must publish the staged Composition.");
-    const auto updated_snapshot = database.find(composition)->source;
-    assets::apply_native_import(database, assets::read_native_import(updated_snapshot, assets::AssetKind::Scene, true),
+    check_snapshot(replacement);
+    const auto updated_source = database.find(composition)->source;
+    require(updated_source == replacement, "Relink must publish the new upstream locator.");
+    std::filesystem::rename(fixture / "Relinked", fixture / "Relinked offline");
+    assets::apply_native_import(database,
+                                assets::read_project_import(database, updated_source, assets::AssetKind::Scene, {.existing = composition}),
                                 {.project_root = project_path.parent_path(), .existing = composition, .allow_index_matches = true});
     require(database.find(texture)->get<assets::Texture2DAsset>()->extent == assets::TextureExtent{2, 1},
             "Opting into index-only matches must refresh the image and derive its new dimensions.");
@@ -521,5 +551,5 @@ TEST(AssetsReimportMaterialAuthoring, Contracts) {
     write_mesh(source, Fixture::Original);
     check_reimport_and_material_authoring(directory, source);
     check_imported_hierarchy_identity(directory);
-    check_managed_import_and_relink(directory);
+    check_project_source_and_relink(directory);
 }

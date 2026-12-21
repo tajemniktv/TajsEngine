@@ -1300,6 +1300,10 @@ void Workspace::State::build_asset_inspector(Item& root, Box b, DocumentTab cons
     if (!record->source.empty()) {
         readout("asset_inspector.source", L"Import source", record->source.filename().wstring());
         tooltips["asset_inspector.source"] = record->source.wstring();
+        if (project_open && record->import_provenance) {
+            readout("asset_inspector.source_policy", L"Reimport",
+                    record->import_provenance->mode == assets::ImportSourceMode::ProjectSource ? L"Project source" : L"Track original");
+        }
     }
     style_button(button(list, "asset_inspector.references", {.x = 0.0F, .y = y, .width = w, .height = 25.0F}, L"Find references",
                         [this, id] { send_asset({.action = AssetAction::FindReferences, .asset = id}); }),

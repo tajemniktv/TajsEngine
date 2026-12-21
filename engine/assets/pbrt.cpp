@@ -1,3 +1,4 @@
+#include "engine/assets/canonical_mesh.h"
 #include "engine/core/diagnostics/diagnostics.h"
 #include "engine/assets/pbrt.h"
 #include "engine/assets/density_grid.h"
@@ -433,7 +434,6 @@ private:
     CurveProfile sample_curve(Parameters const& p);
     void append_curve(MeshAsset& mesh, CurveProfile const& profile);
     void finish_curve_batch();
-    void finish_mesh(MeshAsset& mesh, std::optional<Mapping> const& mapping, bool reversed);
     void instance(Shape shape);
 
     Path                                                               path_;
@@ -1227,71 +1227,6 @@ std::shared_ptr<Material const> Reader::material(std::string const& name, std::s
     return result;
 }
 
-void Reader::finish_mesh(MeshAsset& mesh, std::optional<Mapping> const&, bool reversed) {
-    if (mesh.vertices.empty() || mesh.indices.empty() || mesh.indices.size() % 3 != 0) {
-        throw std::invalid_argument("PBRT: a shape needs complete nonempty triangles.");
-    }
-    if (mesh.vertices.size() > maximum_vertices)
-        throw std::invalid_argument("PBRT geometry exceeds the native import budget.");
-    bool const flat = std::ranges::any_of(mesh.vertices, [](auto const& v) { return dot(v.normal, v.normal) == 0; });
-    if (flat) {
-        if (mesh.indices.size() > maximum_vertices)
-            throw std::invalid_argument("PBRT flat geometry exceeds the import budget.");
-        MeshStream<MeshVertex> expanded;
-        expanded.reserve(mesh.indices.size());
-        for (std::size_t i = 0; i < mesh.indices.size(); i += 3) {
-            auto const a = mesh.vertices.at(mesh.indices[i]), b = mesh.vertices.at(mesh.indices[i + 1]),
-                       c = mesh.vertices.at(mesh.indices[i + 2]);
-            auto const area = cross(subtract(b.position, a.position), subtract(c.position, a.position));
-            // A collapsed triangle has no coverage, but source meshes may retain
-            // it alongside ordinary faces. Only its unused shading frame needs
-            // a deterministic finite direction; camera/light directions remain strict.
-            auto const normal = area.x == 0 && area.y == 0 && area.z == 0 ? Point{0, 1, 0} : normalized(area);
-            for (auto value : {a, b, c}) {
-                if (dot(value.normal, value.normal) == 0)
-                    value.normal = normal;
-                mesh.indices[expanded.size()] = static_cast<std::uint32_t>(expanded.size());
-                expanded.push_back(value);
-            }
-        }
-        mesh.vertices = std::move(expanded);
-    }
-    std::vector<Point> tangents(mesh.vertices.size()), bitangents(mesh.vertices.size());
-    for (auto& vertex : mesh.vertices)
-        vertex.uv.y = 1 - vertex.uv.y;
-    for (std::size_t i = 0; i < mesh.indices.size(); i += 3) {
-        if (reversed)
-            std::swap(mesh.indices[i + 1], mesh.indices[i + 2]);
-        auto const  a = mesh.vertices.at(mesh.indices[i]), b = mesh.vertices.at(mesh.indices[i + 1]),
-                    c = mesh.vertices.at(mesh.indices[i + 2]);
-        auto const  e1 = subtract(b.position, a.position), e2 = subtract(c.position, a.position);
-        float const u1 = b.uv.x - a.uv.x, v1 = b.uv.y - a.uv.y, u2 = c.uv.x - a.uv.x, v2 = c.uv.y - a.uv.y;
-        float const determinant = u1 * v2 - u2 * v1;
-        if (std::abs(determinant) > 1e-20F) {
-            auto const t = scale(subtract(scale(e1, v2), scale(e2, v1)), 1 / determinant);
-            auto const bitangent = scale(subtract(scale(e2, u1), scale(e1, u2)), 1 / determinant);
-            for (unsigned j = 0; j < 3; ++j) {
-                auto const index = mesh.indices[i + j];
-                tangents[index] = add(tangents[index], t);
-                bitangents[index] = add(bitangents[index], bitangent);
-            }
-        }
-    }
-    mesh.min = mesh.max = mesh.vertices.front().position;
-    for (std::size_t i = 0; i < mesh.vertices.size(); ++i) {
-        auto& vertex = mesh.vertices[i];
-        vertex.normal = normalized(reversed ? scale(vertex.normal, -1) : vertex.normal);
-        auto tangent = subtract(tangents[i], scale(vertex.normal, dot(tangents[i], vertex.normal)));
-        if (dot(tangent, tangent) < 1e-20F)
-            tangent = cross(std::abs(vertex.normal.y) < .9F ? Point{0, 1, 0} : Point{1, 0, 0}, vertex.normal);
-        tangent = normalized(tangent);
-        vertex.tangent = {tangent.x, tangent.y, tangent.z, dot(cross(vertex.normal, tangent), bitangents[i]) < 0 ? -1.F : 1.F};
-        auto const p = vertex.position;
-        mesh.min = {std::min(mesh.min.x, p.x), std::min(mesh.min.y, p.y), std::min(mesh.min.z, p.z)};
-        mesh.max = {std::max(mesh.max.x, p.x), std::max(mesh.max.y, p.y), std::max(mesh.max.z, p.z)};
-    }
-}
-
 Point interpolate(Point a, Point b, float t) { return {std::lerp(a.x, b.x, t), std::lerp(a.y, b.y, t), std::lerp(a.z, b.z, t)}; }
 
 bool zero(Point v) { return v.x == 0 && v.y == 0 && v.z == 0; }
@@ -1679,7 +1614,6 @@ void Reader::shape(std::string const& type, Parameters const& p, std::string con
     } else {
         finish_curve_batch();
         geometry = std::make_shared<MeshAsset>(mesh(type, p));
-        finish_mesh(*geometry, material->mapping, state_.reversed);
     }
     auto surface = std::make_shared<SurfaceMaterial>(material->surface);
     auto missing = material->missing_bindings;
@@ -1759,6 +1693,51 @@ void Reader::shape(std::string const& type, Parameters const& p, std::string con
     geometry->source_mesh_name = name;
     geometry->source_name_unique = false;
     std::size_t const primitive = result_.meshes.size(), source = result_.mesh_sources.size();
+    auto              definition = std::make_shared<CanonicalMesh>();
+    if (type == "curve") {
+        // Tubes are authored at the evaluated surface boundary, including their strand frames.
+        definition->indexed.push_back({.source = geometry, .has_normals = true, .has_tangents = true});
+    } else {
+        if (geometry->vertices.empty()) {
+            throw std::invalid_argument("PBRT: missing mesh vertices.");
+        }
+        geometry->min = geometry->max = geometry->vertices.front().position;
+        bool normals = false, colors = false;
+        for (auto& vertex : geometry->vertices) {
+            auto const pos = vertex.position;
+            geometry->min = {std::min(pos.x, geometry->min.x), std::min(pos.y, geometry->min.y), std::min(pos.z, geometry->min.z)};
+            geometry->max = {std::max(pos.x, geometry->max.x), std::max(pos.y, geometry->max.y), std::max(pos.z, geometry->max.z)};
+            vertex.uv.y = 1 - vertex.uv.y;
+            vertex.tangent = {};
+            normals |= !zero(vertex.normal);
+            colors |= vertex.color.x != 1 || vertex.color.y != 1 || vertex.color.z != 1 || vertex.color.w != 1;
+        }
+        if (type == "bilinearmesh") {
+            auto& boundary = definition->boundaries;
+            boundary.point_count = static_cast<std::uint32_t>(geometry->vertices.size());
+            for (std::size_t i = 0; i < geometry->indices.size(); i += 6) {
+                auto const start = static_cast<std::uint32_t>(boundary.corner_points.size());
+                auto const face = static_cast<std::uint32_t>(boundary.faces.size());
+                for (auto const j : {0U, 1U, 2U, 5U}) {
+                    boundary.corner_points.push_back(geometry->indices[i + j]);
+                }
+                boundary.faces.push_back({start, 4, face, 0, 0});
+                for (auto corners : {std::array{start, start + 1U, start + 2U}, std::array{start, start + 2U, start + 3U}}) {
+                    if (state_.reversed) {
+                        std::swap(corners[1], corners[2]);
+                    }
+                    boundary.triangles.push_back({face, corners});
+                }
+            }
+        }
+        staging_.stage(*geometry);
+        definition->indexed.push_back({.source = geometry,
+                                       .has_normals = normals,
+                                       .has_colors = colors,
+                                       .reverse_winding = state_.reversed,
+                                       .frames = FrameGeneration::Accumulated});
+        geometry = std::make_shared<MeshAsset>(build_mesh_section(*definition, 0));
+    }
     if (!curve_batch_) {
         staging_.stage(*geometry);
     }
@@ -1768,7 +1747,7 @@ void Reader::shape(std::string const& type, Parameters const& p, std::string con
     }
     result_.material_sources.push_back(
         {.name = material->name, .key = std::move(material_key), .surface = std::move(surface), .missing_bindings = std::move(missing)});
-    result_.mesh_sources.push_back({name, key, {primitive}});
+    result_.mesh_sources.push_back({.name = name, .key = key, .primitives = {primitive}, .canonical = std::move(definition)});
     instance({source, state_.transform, name});
 }
 

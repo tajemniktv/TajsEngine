@@ -213,11 +213,11 @@ def run_fixture(name, args):
 
     try:
         run("initialize", "--project", project, "--init-project", name)
-        imported = run("import", "--project", project, "--import-asset", source, "--managed-source")
+        imported = run("import", "--project", project, "--import-asset", source, "--project-source")
         scene_path, scene = imported_scene(project, imported)
         native_source = scene["source"]
         if (scene["kind"] != "scene" or native_source["importer"] != "pbrt"
-                or digest(project.parent / native_source["path"]) != source_hash):
+                or not any(f["path"] == source.name and f["sha256"] == source_hash for f in native_source["snapshot"])):
             raise ValueError("Import did not produce the native Scene and a matching managed source")
         loaded = entities(run("reopen", "--open", scene_path, "--list-entities"))
         camera, = (row for row in loaded if "camera" in row["components"].split(","))

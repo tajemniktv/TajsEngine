@@ -44,10 +44,22 @@ struct CanonicalSection {
 // In an indexed section a vertex index identifies a point. Each occurrence
 // in a triangle names a corner. Preserve the source boundary order and the
 // permutation needed to draw it in native space.
+enum class FrameGeneration { Mikk, MikkWithFallback, Accumulated };
+
 struct CanonicalIndexedSection {
     std::shared_ptr<MeshAsset const> source;
     bool                             has_normals = false, has_tangents = false, has_colors = false;
     bool                             reverse_winding = false;
+    FrameGeneration                  frames = FrameGeneration::Mikk;
+};
+
+// Optional topology for indexed attributes split at charts or material seams.
+// Point IDs are shared across sections. Triangles follow the section draw order.
+struct IndexedBoundaries {
+    std::uint32_t                  point_count = 0;
+    std::vector<std::uint32_t>     corner_points;
+    std::vector<CanonicalFace>     faces;
+    std::vector<CanonicalTriangle> triangles;
 };
 
 struct CanonicalMesh {
@@ -58,10 +70,12 @@ struct CanonicalMesh {
     std::vector<CanonicalSection>  sections;
     // Alternative compact representation for disjoint indexed sections.
     std::vector<CanonicalIndexedSection> indexed;
+    IndexedBoundaries                    boundaries{};
 };
 
 struct StaticMeshAsset;
 void validate_mesh_streams(MeshAsset const& mesh, bool allow_terrain_cutouts = false);
+std::size_t repair_unassigned_tangents(MeshAsset& mesh);
 void validate_canonical_mesh(CanonicalMesh const& mesh);
 void validate_canonical_product(StaticMeshAsset const& asset);
 // Offline verification, including attributes generated during the build.

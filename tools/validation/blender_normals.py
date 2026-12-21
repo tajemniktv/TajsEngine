@@ -150,13 +150,13 @@ def main():
     project = folder / "Project" / "Normals.tproject"
     initial = args.previous_exe or args.exe
     run("initialize", "--project", project, "--init-project", "Normals", exe=initial)
-    imported = run("import", "--project", project, "--import-asset", folder / "subject.blend", "--managed-source",
+    imported = run("import", "--project", project, "--import-asset", folder / "subject.blend", "--project-source",
                    exe=initial)
     scene_path, scene = imported_scene(project, imported)
     for source in folder.glob("*.png"):
-        managed, = (project.parent / "Sources").rglob(source.name)
-        if digest(managed) != digest(source):
-            raise ValueError(f"Managed original changed for {source.name}")
+        if not any(f["sha256"] == digest(source) and project_catalog.object_bytes(project, f["sha256"], args.exe) == source.read_bytes()
+                   for f in scene["source"]["snapshot"]):
+            raise ValueError(f"Missing original bytes for {source.name}")
     original = stored_maps(project, args.exe)
     run("edit", "--project", project, "--set-asset-property", original["positive"]["id"], "roughness", "0.375")
     if args.previous_exe:

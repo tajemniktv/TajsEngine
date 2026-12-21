@@ -3953,8 +3953,16 @@ private:
                 if (draft.additional_sources.empty() && (draft.source.empty() || !assets::native_import_source_kind(draft.source))) {
                     throw std::invalid_argument("Choose a supported model or image source file.");
                 }
-                if (draft.additional_sources.empty() && !std::filesystem::is_regular_file(draft.source)) {
-                    throw std::invalid_argument("The source file does not exist.");
+                auto const& catalog = *project_.session().database();
+                bool const  snapshot =
+                    native_project() && draft.existing && !draft.relink && assets::has_import_snapshot(catalog, draft.existing);
+                bool const replay =
+                    snapshot && (draft.replay_snapshot || assets::native_import_uses_project_source(
+                                                              catalog, draft.source, {.existing = draft.existing, .mode = draft.mode}));
+                if (!replay && draft.additional_sources.empty() && !std::filesystem::is_regular_file(draft.source)) {
+                    throw std::invalid_argument(snapshot ? "Original unavailable. Replay the saved snapshot or relink."
+                                                : draft.existing && !draft.relink ? "Original unavailable. Relink the source file."
+                                                                                  : "The source file does not exist.");
                 }
                 if (!draft.existing && native_project()) {
                     auto const& store = native_project()->asset_store();

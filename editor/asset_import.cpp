@@ -23,18 +23,6 @@ std::optional<std::filesystem::path> catalog_destination(scene::NativeProject co
     return project->asset_store().asset_folder(request.destination);
 }
 
-std::optional<std::filesystem::path> original_managed_source(assets::AssetDatabase const& database, ImportRequest const& request) {
-    // Managed reimports can use the saved snapshot while the original is offline.
-    // Switching to a reference explicitly requires the original source.
-    if (!request.existing || request.relink || request.mode != assets::ImportSourceMode::Standalone) {
-        return std::nullopt;
-    }
-    auto const* record = database.find(request.existing);
-    if (record && record->import_provenance && record->import_provenance->mode == assets::ImportSourceMode::Managed) {
-        return record->import_provenance->original_source;
-    }
-    return std::nullopt;
-}
 } // namespace
 
 void ImportRequest::select_sources(std::vector<std::filesystem::path> paths) {
@@ -75,16 +63,16 @@ std::optional<std::filesystem::path> AssetImport::begin(scene::ProjectAuthoringS
     if (request.source.empty() || pending()) {
         return std::nullopt;
     }
-    auto        path = std::filesystem::absolute(request.source);
-    auto const* project = session.project();
-    auto        destination_folder = catalog_destination(project, request);
-    path = original_managed_source(*session.database(), request).value_or(std::move(path));
+    auto                        path = std::filesystem::absolute(request.source);
+    auto const*                 project = session.project();
+    auto                        destination_folder = catalog_destination(project, request);
     assets::NativeImportOptions options{
         .project_root = project ? project->path().parent_path() : std::filesystem::path{},
         .existing = request.existing,
         .mode = request.mode,
         .refresh = static_cast<bool>(request.existing),
         .relink = request.relink,
+        .replay_snapshot = request.replay_snapshot,
         .allow_missing_textures = assets::is_model_source(path) ? request.allow_missing_textures : std::nullopt,
         .destination_folder = std::move(destination_folder),
         .mesh_import_collision = project ? project->descriptor().mesh_import_collision : assets::SharedCollision::Bounds,
@@ -105,11 +93,9 @@ void AssetImport::start(scene::ProjectAuthoringSession const& session, Context c
     auto result = core::async(core::Priority::Interactive, [context, baseline, stop = stop_.get_token()] {
         TAJS_PROFILE_SCOPE_CATEGORY("Import read", diagnostics::Category::Asset);
         // Metadata-only lookups. Do not query shared ECS payloads on readers.
-        auto const managed = assets::native_import_reads_managed_source(*baseline, context.source, context.options);
-        auto const model = assets::native_import_model_options(*baseline, context.source, context.options);
         if (stop.stop_requested())
             return assets::NativeImportSource{};
-        auto source = assets::read_native_import(context.source, context.kind, managed, model);
+        auto source = assets::read_project_import(*baseline, context.source, context.kind, context.options);
         // An in-flight decoder can finish after project replacement. Release
         // its decoded buffers here instead of retaining them in the future.
         if (stop.stop_requested())
@@ -157,9 +143,7 @@ void inspect(ImportDraft& draft) {
         if (draft.reload) {
             draft.reload = false;
             proposal.decisions.clear();
-            auto managed = assets::native_import_reads_managed_source(draft.catalog, draft.source, proposal.options);
-            auto settings = assets::native_import_model_options(draft.catalog, draft.source, proposal.options);
-            proposal.source = assets::read_native_import(draft.source, draft.kind, managed, settings);
+            proposal.source = assets::read_project_import(draft.catalog, draft.source, draft.kind, proposal.options);
         }
         assets::prepare_native_import(draft.catalog, proposal);
         // Keep the read set as well as the write set. Borrowed definitions
@@ -254,8 +238,8 @@ std::optional<ImportDraft> AssetImport::take(scene::ProjectAuthoringSession cons
             auto const* target = catalog.find(options.existing);
             if ((options.existing && (!old || !target || target->revision != old->revision || target->source != old->source ||
                                       target->import_provenance != old->import_provenance || !target->shares_payload(*old))) ||
-                assets::native_import_reads_managed_source(before, source.path, options) !=
-                    assets::native_import_reads_managed_source(catalog, source.path, options) ||
+                assets::native_import_uses_project_source(before, source.path, options) !=
+                    assets::native_import_uses_project_source(catalog, source.path, options) ||
                 assets::native_import_model_options(before, source.path, options) !=
                     assets::native_import_model_options(catalog, source.path, options))
                 throw std::runtime_error("Import target or source options changed. Retry the import.");

@@ -477,17 +477,19 @@ void author_native_assets(Options const& options) {
         assets::NativeImportOptions const import_options{
             .project_root = project.path().parent_path(),
             .existing = options.import_target.value_or(assets::AssetId{}),
-            .mode = options.managed_source ? std::optional(assets::ImportSourceMode::Managed) : std::nullopt,
+            .mode = options.project_source   ? std::optional(assets::ImportSourceMode::ProjectSource)
+                    : options.track_original ? std::optional(assets::ImportSourceMode::TrackOriginal)
+                                             : std::nullopt,
             .refresh = true,
             .relink = options.relink_source,
+            .replay_snapshot = options.replay_snapshot,
             .allow_index_matches = options.allow_index_matches,
             .allow_missing_textures = options.allow_missing_textures ? std::optional(true) : std::nullopt,
             .destination_folder = std::move(destination_folder),
             .mesh_import_collision = project.descriptor().mesh_import_collision,
         };
-        auto const managed = assets::native_import_reads_managed_source(database, *source, import_options);
-        auto const model_options = assets::native_import_model_options(database, *source, import_options);
-        auto decoded = assets::read_native_import(*source, target ? target->kind() : assets::AssetKind::StaticMesh, managed, model_options);
+        auto decoded =
+            assets::read_project_import(database, *source, target ? target->kind() : assets::AssetKind::StaticMesh, import_options);
         assets::NativeImportProposal proposal{};
         proposal.options = import_options;
         proposal.source = std::move(decoded);
@@ -637,16 +639,20 @@ bool run_project_command(Options const& options) {
                             !capture.ambient_occlusion || capture.screen_reflections || capture.timings || capture.validation;
     bool const  scripted = !options.ui_script.empty();
     bool const  importing = !options.import_asset.empty() || options.import_target.has_value() || options.reimport_textures;
+    if ((options.track_original && options.project_source) ||
+        (options.replay_snapshot && (!options.import_target || options.relink_source))) {
+        throw std::invalid_argument("Choose one source policy. Replay requires --reimport-asset.");
+    }
     if ((options.inspect_import || !options.import_decisions.empty()) && (!importing || options.reimport_textures)) {
         throw std::invalid_argument("Review options require an import, reimport or relink.");
     }
     if (options.reimport_textures &&
-        (!options.import_asset.empty() || options.import_target || options.managed_source || options.allow_index_matches ||
-         options.allow_missing_textures || options.replace_imported_hierarchy || options.list_assets || options.find_references ||
-         options.place_asset || !options.asset_edits.empty()))
+        (!options.import_asset.empty() || options.import_target || options.project_source || options.track_original ||
+         options.allow_index_matches || options.allow_missing_textures || options.replace_imported_hierarchy || options.list_assets ||
+         options.find_references || options.place_asset || !options.asset_edits.empty()))
         throw std::invalid_argument("Use --reimport-textures by itself with --project.");
-    if ((!importing &&
-         (options.managed_source || options.allow_index_matches || options.allow_missing_textures || options.replace_imported_hierarchy)) ||
+    if ((!importing && (options.project_source || options.track_original || options.allow_index_matches || options.allow_missing_textures ||
+                        options.replace_imported_hierarchy)) ||
         (options.import_target && !options.relink_source && !options.import_asset.empty())) {
         throw std::runtime_error("Source options require one import, reimport, or relink operation.");
     }

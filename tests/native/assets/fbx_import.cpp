@@ -1,4 +1,7 @@
 #include "tests/support/environment.h"
+#include "engine/assets/canonical_mesh.h"
+#include "engine/assets/canonical_mesh_codec.h"
+#include <sstream>
 #include "tests/support/fixture_text.h"
 #include "engine/assets/fbx.h"
 #include "engine/assets/native_import.h"
@@ -126,6 +129,26 @@ void fixture(Path const& directory) {
     require(source.mesh_sources[0].key == "name:Panel" && source.mesh_sources[0].primitives == std::vector<std::size_t>{0, 1} &&
                 source.material_sources[0].key == "name:Painted" && source.material_sources[1].key == "name:Clay",
             "Unique FBX source names must provide stable native mesh/material identities.");
+    auto const& definition = source.mesh_sources.front().canonical;
+    require(definition && definition->indexed.size() == 2, "FBX needs independent rebuild inputs per material section.");
+    std::ostringstream bytes(std::ios::binary);
+    assets::write_canonical_mesh_bulk(bytes, *definition);
+    std::istringstream input(bytes.str(), std::ios::binary);
+    auto               restored = std::make_shared<assets::CanonicalMesh>(assets::read_canonical_mesh_bulk(input, bytes.str().size()));
+    require(assets::mesh_element_counts(*restored).points == 4 && assets::build_mesh_edges(*restored).size() == 5,
+            "The two FBX sections share the diagonal between control points 0 and 2.");
+    require(assets::canonical_triangle(*restored, 1, 0).corners == std::array{3U, 5U, 4U},
+            "FBX reflection reverses triangle order while keeping polygon corner identity.");
+    assets::StaticMeshAsset asset;
+    asset.canonical = restored;
+    for (auto const& shape : source.meshes) {
+        asset.primitives.push_back({.mesh = shape});
+    }
+    assets::verify_mesh_derivation(asset);
+    auto changed = std::make_shared<assets::MeshAsset>(*source.meshes[0]);
+    changed->vertices[0].tangent.w *= -1;
+    asset.primitives[0].mesh = changed;
+    EXPECT_THROW(assets::verify_mesh_derivation(asset), std::invalid_argument);
     auto const& painted = material(source, "Painted");
     auto const& clay = material(source, "Clay");
     require(painted.opacity == 0.75F && painted.alpha_blend && painted.transmission == 0 && painted.roughness == 0.25F &&

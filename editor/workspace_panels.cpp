@@ -2958,16 +2958,17 @@ void Workspace::State::build_preferences(Item& root, Box bounds) {
 
 void Workspace::State::refresh_import_defaults() {
     auto& form = *modal;
-    form.import_managed = false;
+    form.import_project_source = false;
     form.import_allow_missing_textures = false;
     auto const& request = *form.import_request;
+    form.import_has_snapshot = request.existing && !request.relink && assets::has_import_snapshot(native_assets(), request.existing);
     if (request.source.empty() && !request.existing) {
         return;
     }
     assets::NativeImportOptions options;
     options.existing = request.existing;
     try {
-        form.import_managed = assets::native_import_reads_managed_source(native_assets(), request.source, options);
+        form.import_project_source = assets::native_import_uses_project_source(native_assets(), request.source, options);
         form.import_allow_missing_textures =
             assets::native_import_model_options(native_assets(), request.source, options).allow_missing_textures;
     } catch (std::filesystem::filesystem_error const&) {
@@ -3024,7 +3025,7 @@ void Workspace::State::build_import_options(Item& dialog, float const w) {
     auto const  field_label = [&](std::string id, float y, std::wstring name) {
         label(dialog, std::move(id), {17.F, y, field_x - 23.F, 27.F}, std::move(name), muted);
     };
-    field_label("import.source.label", 48.F, L"Source");
+    field_label("import.source.label", 48.F, form.existing && !form.relink ? L"Original" : L"Source");
     if (editing_source) {
         if (batch) {
             label(dialog, "import.source", {field_x, 48.F, field_width - 81.F, 27.F},
@@ -3061,14 +3062,16 @@ void Workspace::State::build_import_options(Item& dialog, float const w) {
 
     field_label("import.mode.label", 144.F, L"Source handling");
     using enum assets::ImportSourceMode;
-    auto const managed = form.mode ? *form.mode == Managed : modal->import_managed;
+    auto const project_source = form.mode ? *form.mode == ProjectSource : modal->import_project_source;
     auto&      modes = region(dialog, "import.mode", Role::List, {field_x, 144.F, field_width, 27.F}, L"Source handling");
     modes.semantics.selection =
-        ui::SelectionSemantics{.selected = {managed ? "import.mode.managed" : "import.mode.reference"}, .required = true};
+        ui::SelectionSemantics{.selected = {project_source ? "import.mode.project" : "import.mode.track"}, .required = true};
     auto const half = (field_width - 6.F) * .5F;
     auto const option = [&](std::string id, std::wstring title, assets::ImportSourceMode mode, float x, bool selected, bool enabled) {
         auto const choose = [this, mode] {
             modal->import_request->mode = mode;
+            modal->import_request->replay_snapshot = false;
+            modal->error.clear();
             request();
         };
         auto& control = button(modes, id, {x, 0.F, half, 27.F}, title, choose, enabled, selected, Role::ListItem);
@@ -3081,13 +3084,27 @@ void Workspace::State::build_import_options(Item& dialog, float const w) {
             },
             false);
     };
-    option("import.mode.reference", L"Reference original", Standalone, 0.F, !managed, true);
-    option("import.mode.managed", L"Store project copy", Managed, half + 6.F, managed, project_open);
-    label(dialog, "import.mode.help", {17.F, 173.F, w - 34.F, 23.F},
-          !project_open ? L"Reimport uses the original. Open a project to store a copy."
-          : managed     ? L"Copies source files into the project. Reimport uses the copy."
-                        : L"Reimport uses the original files. Keep them in place.",
-          muted);
+    option("import.mode.track", L"Track original", TrackOriginal, 0.F, !project_source, true);
+    option("import.mode.project", L"Project source", ProjectSource, half + 6.F, project_source, project_open);
+    bool const refresh = form.existing && !form.relink && project_open;
+    auto const help = !project_open                            ? L"Reimport reads the original while the project is unsaved."
+                      : form.relink                            ? L"Read this file and update the project snapshot on acceptance."
+                      : refresh && !modal->import_has_snapshot ? L"Read the original to create the first saved snapshot."
+                      : form.replay_snapshot                   ? L"Use the saved snapshot this time. Keep tracking the original."
+                      : project_source                         ? L"Reimport uses the saved snapshot. Relink to read a new file."
+                                                               : L"Reimport reads the original. The project keeps a snapshot.";
+    label(dialog, "import.mode.help", {17.F, 173.F, w - 34.F, 23.F}, help, muted);
+    if (refresh && modal->import_has_snapshot && !project_source) {
+        button(
+            dialog, "import.replay", {17.F, 259.F, w - 34.F, 26.F}, L"Replay saved snapshot",
+            [this] {
+                auto& replay = modal->import_request->replay_snapshot;
+                replay = !replay;
+                modal->error.clear();
+                request();
+            },
+            true, form.replay_snapshot, Role::Toggle, form.replay_snapshot ? L"On" : L"Off");
+    }
 
     if (editing_destination) {
         label(dialog, "import.layout", {17.F, 259.F, w - 34.F, 22.F}, L"Creates missing folders and a subfolder per new source.", muted);
