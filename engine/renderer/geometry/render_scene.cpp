@@ -2006,7 +2006,16 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     bool const materials_changed = medium_changed || advanced_changed ||
                                    !staged_equal(instance_data_, new_data, compact_data, same_gpu_material) ||
                                    (!reuse && material_textures_.changed(textures));
-    bool const temporal_changed = surfaces_changed || materials_changed || lights_changed || environment_changed || caster_flags_changed;
+    // An identical resident surface table can lose or regain off-screen
+    // coverage. No row diff can bound the influence of a missing caster.
+    bool const coverage_changed = excluded_cells_ != world.excluded_cells;
+    if (coverage_changed) {
+        changes.casters = changes.unknown_bounds = true;
+        changes.count = 0;
+        overflow_casters.clear();
+    }
+    bool const temporal_changed =
+        coverage_changed || surfaces_changed || materials_changed || lights_changed || environment_changed || caster_flags_changed;
 
     changes.materials = materials_changed;
     changes.lights = lights_changed;
@@ -2320,8 +2329,8 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
         }
     }
     environment_ = std::move(pending_environment);
-    bool const radiance_changed = geometry_changed || selection_changed || materials_changed || stats.instance_bytes != 0U ||
-                                  lights_changed || environment_changed || caster_flags_changed;
+    bool const radiance_changed = coverage_changed || geometry_changed || selection_changed || materials_changed ||
+                                  stats.instance_bytes != 0U || lights_changed || environment_changed || caster_flags_changed;
     // A view that excluded rays cannot borrow a previous publication,
     // even if its geometry is identical. Invalidation retains the backing
     // storage and lets a later admitted publication reuse compatible data.

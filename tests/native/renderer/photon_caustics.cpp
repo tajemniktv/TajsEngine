@@ -1,5 +1,6 @@
 #include "tests/support/environment.h"
 #include "engine/renderer/transport/photon_caustics.h"
+#include "engine/scene/world_cells.h"
 
 namespace {
 using namespace tajs;
@@ -43,6 +44,30 @@ scene::RenderWorldSnapshot mirror_world() {
     world.sections.push_back(quad({2, -2, -2}, {2, -2, 2}, {2, 2, 2}, {2, 2, -2}));
     world.sections.push_back(quad({-1, -1, -1}, {1, -1, 1}, {1, 1, 1}, {-1, 1, -1}, true));
     return world;
+}
+
+TEST(RendererPhotonCaustics, InactiveLayerAllowsCaptureButAnEvictedRegionDoesNot) {
+    using namespace scene;
+    assets::AssetDatabase database;
+    SceneDocument         level;
+    auto const            sun = create_entity(level, database, EntityTemplate::DirectionalLight, {});
+    auto const            west = create_entity(level, database, EntityTemplate::Terrain, {});
+    add_terrain_region(level, database, west, 1, 0);
+    auto const box = create_entity(level, database, EntityTemplate::Box, {});
+    edit_entity_component(level, box, ComponentOperation::Attach, "data-layer");
+    ASSERT_TRUE(set_layer_active(level, box, false));
+    auto world = extract_render_world(level, database);
+    ASSERT_EQ(world.resident_cell_count, 2U);
+    constexpr renderer::CausticSettings tiny{.width = 2, .height = 2, .photons_per_axis = 2};
+    auto const                          inactive = renderer::capture_photon_caustics(world, tiny);
+    EXPECT_EQ(inactive.light, sun);
+    remove_entity(level, box);
+    auto const absent = renderer::capture_photon_caustics(extract_render_world(level, database), tiny);
+    EXPECT_EQ(inactive.receiver_sections + inactive.unsupported_sections + inactive.specular_sections, world.sections.size());
+    EXPECT_EQ(inactive.receiver_sections, absent.receiver_sections);
+    ASSERT_TRUE(stream_render_cells(world, {}, world.resident_cell_bytes / 2));
+    ASSERT_EQ(world.resident_cell_count, 1U);
+    EXPECT_THROW(static_cast<void>(renderer::capture_photon_caustics(world, tiny)), std::invalid_argument);
 }
 
 TEST(RendererPhotonCaustics, MirrorConservesProjectedFluxAndDoesNotLeakAcrossTheReceiver) {

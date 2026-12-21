@@ -204,6 +204,34 @@ TEST(SceneWorldLayers, CellTransitionsRetainCrossCellIdentityAndChargeSharedGeom
     EXPECT_EQ(extract_render_world(level, database).resident_cell_bytes, both);
 }
 
+TEST(SceneWorldLayers, InactiveMembersDoNotMakeResidentCasterCoverageIncomplete) {
+    assets::AssetDatabase database;
+    SceneDocument         level;
+    auto const            west = create_entity(level, database, EntityTemplate::Terrain, {});
+    auto const            east = add_terrain_region(level, database, west, 1, 0);
+    auto const            box = create_entity(level, database, EntityTemplate::Box, {});
+    edit_entity_component(level, box, ComponentOperation::Attach, "data-layer");
+    ASSERT_TRUE(set_layer_active(level, box, false));
+    auto world = extract_render_world(level, database);
+    ASSERT_EQ(world.resident_cell_count, 2U);
+    ASSERT_FALSE(std::ranges::contains(world.sections, box, &EvaluatedStaticMeshSection::id));
+    EXPECT_TRUE(world.excluded_cells.empty());
+    auto const frozen = world;
+    ASSERT_TRUE(stream_render_cells(world, {}, 0U));
+    EXPECT_TRUE(world.sections.empty());
+    EXPECT_EQ(world.excluded_cells.size(), 2U);
+    EXPECT_TRUE(std::ranges::contains(world.excluded_cells, west));
+    EXPECT_TRUE(std::ranges::contains(world.excluded_cells, east));
+    EXPECT_FALSE(std::ranges::contains(world.excluded_cells, box));
+    EXPECT_TRUE(frozen.excluded_cells.empty());
+    EXPECT_EQ(frozen.resident_cell_count, 2U);
+    ASSERT_TRUE(stream_render_cells(world, {}, frozen.resident_cell_bytes));
+    EXPECT_TRUE(world.excluded_cells.empty());
+    EXPECT_FALSE(std::ranges::contains(world.sections, box, &EvaluatedStaticMeshSection::id));
+    ASSERT_TRUE(set_layer_active(level, box, true));
+    EXPECT_TRUE(std::ranges::contains(extract_render_world(level, database).sections, box, &EvaluatedStaticMeshSection::id));
+}
+
 TEST(SceneWorldLayers, DistantTerrainProxiesUseSpareBudgetAndRestoreOriginalChunks) {
     assets::AssetDatabase database;
     SceneDocument         level;

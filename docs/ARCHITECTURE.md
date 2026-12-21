@@ -835,6 +835,10 @@ layer. A viewport's eye control remains local to that view.
 regions nearest the focus in XZ, breaking ties by persistent ID. Local lights
 and geometry follow their terrain parent. Directional lighting stays global.
 Cell eviction leaves the source graph and cross-cell references intact.
+The render snapshot lists only active members missing from full residency
+in `excluded_cells`. Inactive layer members still fail the participation
+filter. Changes to this list advance the render journal and invalidate shadow
+and probe readers conservatively, even when every resident row stayed put.
 The default 32 MiB budget counts vertex and index bytes of full terrain meshes
 plus shared prop and foliage meshes once per backing mesh across admitted cells.
 An edit that leaves an active region too large to load on its own is rejected.

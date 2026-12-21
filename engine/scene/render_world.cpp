@@ -40,8 +40,13 @@ bool stream_render_cells(RenderWorldSnapshot& world, DirectX::XMFLOAT3 focus, st
     if (!world.cell_source) {
         return false;
     }
-    auto const            selection = world.cell_source->index.select(focus, budget_bytes);
-    std::vector<EntityId> excluded(selection.excluded.begin(), selection.excluded.end());
+    auto const selection = world.cell_source->index.select(focus, budget_bytes);
+    // Physics and extraction filter both inactive and nonresident members.
+    // Only active, nonresident members leave gaps in caster and ray coverage.
+    std::vector<EntityId> excluded;
+    for (auto id : selection.excluded)
+        if (!world.cell_source->index.inactive.contains(id))
+            excluded.push_back(id);
     std::ranges::sort(excluded);
     std::vector<EntityId> proxies;
     std::size_t           proxy_bytes = 0;
