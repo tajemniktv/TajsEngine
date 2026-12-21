@@ -95,8 +95,20 @@ struct AdmissionStats {
     std::uint64_t   denials = 0;
 };
 
+struct StreamingMemoryStats {
+    // Live optional material and mesh-page ranges, including submitted readers.
+    std::uint64_t limit_bytes = UINT64_MAX;
+    std::uint64_t allocated_bytes = 0;
+    std::uint64_t peak_allocated_bytes = 0;
+    std::uint64_t pending_retirement_bytes = 0;
+    std::uint64_t denials = 0;
+    // Subset of denials that can fit after other streaming ranges retire.
+    std::uint64_t deferred = 0;
+};
+
 struct GpuMemorySnapshot {
-    AdmissionStats admission;
+    AdmissionStats       admission;
+    StreamingMemoryStats streaming;
     // Dedicated allocations plus pooled heap capacity, including unused space.
     std::uint64_t backing_bytes = 0;
     std::uint64_t block_count = 0;

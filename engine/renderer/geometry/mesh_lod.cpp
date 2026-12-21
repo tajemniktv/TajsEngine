@@ -377,7 +377,7 @@ MeshLodSelection MeshLodCache::select(scene::RenderWorldSnapshot const& world, s
         pages_ = {};
         status.paging.fully_resident = true;
     } else {
-        pages_.select(world, camera, width, height, options, result, resources_, turn_radians, interactive);
+        pages_.select(world, camera, width, height, options, result, resources_, turn_radians, interactive, readers.yield_detail);
     }
     bool const fixed_casters = options.gpu_geometry && readers.shadow_maps;
     if (fixed_casters) {

@@ -2607,6 +2607,36 @@ Explicit sparse texture heaps count toward backing alongside allocator blocks.
 The virtual texture's outstanding holds charge all its mapped heaps once,
 including tiles added before the last hold clears.
 
+**Streaming allocation limit** in Editor Settings adds a ceiling in MiB to
+these device checks. Zero leaves admission device-driven. The ceiling applies
+across wrappers of the same native device. It counts live optional mesh page
+ranges (including pinned roots) and material mip promotions, including mapped
+heaps. A placement in an existing pool consumes range capacity even when heap
+growth is zero. Views sharing a range pay once. Replacements must fit alongside
+old generations until their final release. Lowering the ceiling restricts new
+allocations and leaves existing readers intact. Diagnostics show live, peak,
+pending retirement and denials. Required texture inputs, exact mesh streams,
+ray and shadow products, staging and unused pool space remain outside this
+ceiling. Check the full allocation ledger and DXGI for overall pressure.
+
+[Ray atlas uploads](../engine/renderer/geometry/render_resources.cpp) and
+[GPU BVH builds](../engine/renderer/transport/gpu_bvh.cpp) use required
+buffers. [Local shadow maps](../engine/renderer/shadows/local_shadow_maps.cpp)
+and the base [directional cascades](../engine/renderer/shadows/directional_cascades.cpp)
+use required depth arrays. The extra directional detail layer uses optional
+device admission. Their replacement lifetimes contribute to the device ledger,
+but there is no joint reservation for a ray build, shadow resize, page and mip.
+
+Interactive readers sharing RenderResources reuse compatible pages and mips.
+The active Scene viewport in the foreground window has priority when it
+needs more space. On subsequent preparation other views yield exclusive
+refinements, keep pinned coverage and retain demand for retry. A queued draw
+can delay the handoff. The focused view retries without waiting for that
+draw on the CPU. Whichever reader sees an upload complete checks whether
+at least one reader still funds the incoming level before publication.
+This policy depends on views continuing to prepare frames.
+It does not order work across independent RenderResources instances.
+
 When budget data is missing, attempt allocation within the caller's growth
 limit. A denied depth pyramid disables occlusion for that frame. Shadow
 culling can use a smaller indirect buffer and draw the remaining views

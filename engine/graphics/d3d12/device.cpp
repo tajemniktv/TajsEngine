@@ -248,6 +248,8 @@ GpuMemorySnapshot Device::gpu_memory_snapshot() const {
     return sample_gpu_memory(native(), video_memory_budget(), video_memory_budget(DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL));
 }
 
+void Device::set_streaming_allocation_limit(std::uint64_t bytes) { graphics::set_streaming_allocation_limit(native(), bytes); }
+
 ID3D12GraphicsCommandList& Device::begin() try {
     copy_queue_.collect();
     return commands_->begin();

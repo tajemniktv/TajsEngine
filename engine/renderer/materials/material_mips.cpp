@@ -212,13 +212,14 @@ bool promote(graphics::Device& device, MaterialMipStream& stream, unsigned merge
     prefix.bytes = prefix.bytes.subspan(offset, end - offset);
     auto const previous = stream.partial_bytes;
     if (!previous && prefix.bytes.size() <= budget) {
-        stream.partial = graphics::promote_sampled_texture(device, prefix, stream.resident->texture);
+        stream.partial = graphics::promote_sampled_texture(device, prefix, stream.resident->texture, &stats.capacity_deferred);
         if (!stream.partial.resource) {
             ++stats.gpu_admission_blocked;
             return false;
         }
         stream.partial_bytes = prefix.bytes.size();
-    } else if (!graphics::upload_mip_strip(device, prefix, stream.resident->texture, stream.partial, stream.partial_bytes, budget)) {
+    } else if (!graphics::upload_mip_strip(device, prefix, stream.resident->texture, stream.partial, stream.partial_bytes, budget,
+                                           &stats.capacity_deferred)) {
         ++stats.gpu_admission_blocked;
         return false;
     }
@@ -262,7 +263,7 @@ std::shared_ptr<MaterialMipReader> MaterialMipStream::attach() {
 }
 
 bool MaterialTextures::update_mips(std::span<SceneInstance const> instances, scene::Camera const& camera, unsigned width, unsigned height,
-                                   unsigned budget_kib, unsigned gpu_mib, unsigned cpu_mib) {
+                                   unsigned budget_kib, unsigned gpu_mib, unsigned cpu_mib, bool yield_detail) {
     bool changed = false;
     if (current_.streaming != (budget_kib > 0U)) {
         // Changing policy cannot change shader indices. Pin full products
@@ -282,6 +283,7 @@ bool MaterialTextures::update_mips(std::span<SceneInstance const> instances, sce
     auto const blocked = stats.gpu_budget_blocked != 0;
     stats.gpu_budget_blocked = 0;
     stats.gpu_admission_blocked = 0;
+    stats.capacity_deferred = false;
     stats.requested_bytes = stats.pinned_bytes;
     stats.cpu_over_budget_bytes = 0;
     // Another view can have changed shared backing since our last prepare.
@@ -322,7 +324,8 @@ bool MaterialTextures::update_mips(std::span<SceneInstance const> instances, sce
     }
     for (auto const& [slot, view] : current_.streams) {
         auto const& stream = *view.stream;
-        view.demand->admitted = gpu_trimming_ ? stream.mip(*stream.coarse) : std::max(view.demand->requested, scheduled_mip(stream));
+        view.demand->admitted =
+            yield_detail || gpu_trimming_ ? stream.mip(*stream.coarse) : std::max(view.demand->requested, scheduled_mip(stream));
     }
 
     auto       candidate = current_.streams.end();
@@ -334,7 +337,7 @@ bool MaterialTextures::update_mips(std::span<SceneInstance const> instances, sce
     // Prefer a small projected footprint across all sharing views. Retire
     // at most one promoted chain per update while the device is short.
     MaterialMipStream* release = nullptr;
-    if (pressure == MipPressure::Release || gpu_trimming_ || blocked) {
+    if (!yield_detail && (pressure == MipPressure::Release || gpu_trimming_ || blocked)) {
         unsigned smallest = UINT_MAX;
         for (auto const& [slot, view] : streams) {
             auto& stream = *view.stream;
@@ -367,18 +370,25 @@ bool MaterialTextures::update_mips(std::span<SceneInstance const> instances, sce
         auto& stream = *view.stream;
         auto const [merged, peer_admitted] = merge_demand(stream, *view.demand);
         auto const coarse = stream.mip(*stream.coarse);
+        auto const peer_funds_detail = peer_admitted < coarse;
+        auto const yielding_exclusive_detail = yield_detail && !peer_funds_detail;
         if (stream.reload.valid()) {
             auto const owns_reload = stream.reload_reader.lock() == view.demand;
-            if (merged >= stream.mip(*stream.resident) || stats.memory_pressure || (gpu_trimming_ && owns_reload))
+            if (((yield_detail || gpu_trimming_) && owns_reload) ||
+                (!yield_detail && (merged >= stream.mip(*stream.resident) || stats.memory_pressure)))
                 stream.reload = {};
-            else if (view.demand->requested < stream.mip(*stream.resident) && !gpu_trimming_)
+            else if (!yield_detail && !gpu_trimming_ && view.demand->requested < stream.mip(*stream.resident))
                 busy = true;
         }
-        // The funding view can close between scheduling and publication.
-        // A remaining request alone cannot pay for the incoming level.
-        auto const unfunded = gpu_trimming_ && peer_admitted > scheduled_mip(stream);
-        if (stream.partial_bytes && (merged >= stream.mip(*stream.resident) || stats.memory_pressure || unfunded)) {
-            if (stream.partial.resource == stream.resident->texture.resource)
+        // Any reader can observe completion first. A view that closed or
+        // yielded since scheduling no longer funds the incoming level.
+        auto const unfunded = std::min(view.demand->admitted, peer_admitted) > scheduled_mip(stream);
+        // A peer can still use the old SRV on a sparse resource whose finer
+        // transfer was abandoned. Its attached tiles drain with that resource.
+        auto const preserve_peer_backing = yield_detail && peer_funds_detail;
+        auto const cancel_partial = unfunded || (!yield_detail && (merged >= stream.mip(*stream.resident) || stats.memory_pressure));
+        if (stream.partial_bytes && cancel_partial) {
+            if (!preserve_peer_backing && stream.partial.resource == stream.resident->texture.resource)
                 stream.resident = stream.coarse;
             stream.partial = {};
             stream.partial_bytes = 0;
@@ -393,9 +403,8 @@ bool MaterialTextures::update_mips(std::span<SceneInstance const> instances, sce
             if (stream.mip(*stream.pending) < merged || unfunded) {
                 ++stats.stale;
                 // In-place growth attached new heaps to the resident resource.
-                // The old SRV cannot release those tiles or extend that mapping
-                // again. Retire it through the normal descriptor swap below.
-                if (stream.pending->texture.resource == stream.resident->texture.resource &&
+                // Retire it through the descriptor swap when no peer needs its SRV.
+                if (!preserve_peer_backing && stream.pending->texture.resource == stream.resident->texture.resource &&
                     stream.pending->texture.mapped_tiles > stream.resident->texture.mapped_tiles)
                     stream.resident = stream.coarse;
                 stream.pending.reset();
@@ -403,7 +412,7 @@ bool MaterialTextures::update_mips(std::span<SceneInstance const> instances, sce
                 stream.resident = std::move(stream.pending);
             }
         }
-        if (&stream == release || merged == coarse)
+        if (&stream == release || merged == coarse || yielding_exclusive_detail)
             stream.resident = stream.coarse;
         auto& current = current_.entries[slot];
         if (current != stream.resident) {
@@ -414,13 +423,14 @@ bool MaterialTextures::update_mips(std::span<SceneInstance const> instances, sce
                 stats.resident_bytes -= current->payload_bytes;
             if (stream.resident != stream.coarse)
                 stats.resident_bytes += stream.resident->payload_bytes;
+            stats.gpu_evictions += yield_detail && stream.mip(*current) < stream.mip(*stream.resident);
             current = stream.resident;
             changed = true;
         }
         stats.mapped_tiles += current->texture.mapped_tiles;
         auto const resident = stream.mip(*current);
         stats.resident_mip = std::min(stats.resident_mip, resident);
-        stats.pressure_reduced += stats.memory_pressure && merged < resident;
+        stats.pressure_reduced += yield_detail ? view.demand->requested < resident : stats.memory_pressure && merged < resident;
         if (stream.pending || stream.partial_bytes) {
             ++stats.pending;
             stats.pending_bytes += pending_payload(stream);
@@ -442,6 +452,8 @@ bool MaterialTextures::update_mips(std::span<SceneInstance const> instances, sce
         if (stream.pending || requested >= resident)
             continue;
         ++stats.deferred;
+        if (yield_detail)
+            continue;
         auto const& levels = stream.product.mips;
         auto const  cost = levels[resident].offset - levels[resident - 1].offset + stream.resident->payload_bytes;
         if (!stream.partial_bytes && cost > remaining) {

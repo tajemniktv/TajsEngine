@@ -1017,6 +1017,8 @@ void gpu_rows(Readouts& rows, DiagnosticsView const& state) {
                 mips.pressure_reduced ? std::format(L"Texture detail reduced on {} textures", mips.pressure_reduced)
                                       : L"Finer mip uploads paused",
                 true);
+        else if (mips.pressure_reduced)
+            row(rows, L"Viewport priority", std::format(L"Texture detail reduced on {} textures", mips.pressure_reduced), true);
         row(rows, L"Sparse texture residency",
             std::format(L"{} mapped tiles · {} suffix data reused", mips.mapped_tiles, bytes(mips.reused_bytes)));
         row(rows, L"Material mips",
@@ -1204,6 +1206,13 @@ void memory(Readouts& rows, DiagnosticsView const& state) {
         row(rows, L"Heap backing", std::format(L"{} in {} blocks", bytes(memory->backing_bytes), memory->block_count));
         row(rows, L"Total", allocation(memory->total));
         row(rows, L"Of which awaiting release", bytes(memory->total.pending_retirement_bytes));
+        auto const& streaming = memory->streaming;
+        row(rows, L"Shared mesh pages and mips",
+            std::format(L"{} live · {} peak · {} retiring", bytes(streaming.allocated_bytes), bytes(streaming.peak_allocated_bytes),
+                        bytes(streaming.pending_retirement_bytes)));
+        row(rows, L"Streaming allocation limit",
+            std::format(L"{} · {} denied", streaming.limit_bytes == UINT64_MAX ? L"Device budget" : bytes(streaming.limit_bytes),
+                        streaming.denials));
         auto const& admission = memory->admission;
         if (admission.last != graphics::AdmissionResult::None) {
             row(rows, L"Last optional allocation",

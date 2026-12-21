@@ -767,7 +767,17 @@ Renderer::Renderer(Device& graphics, std::filesystem::path const& assets, std::s
     structured_view(device, nullptr, 1U, 80U, srvs_.cpu(primary_instances_srv));
 }
 
+void Renderer::set_viewport_focused(bool focused) {
+    if ((resources_->focused_view_ == this) == focused) {
+        return;
+    }
+    resources_->focused_view_ = focused ? this : nullptr;
+    resources_->focused_waiting_ = false;
+    resources_->focused_pages_.clear();
+}
+
 Renderer::~Renderer() {
+    set_viewport_focused(false);
     TAJS_PROFILE_SCOPE_CATEGORY("Renderer.Destroy", diagnostics::Category::Render);
     if (lifetime_ == RendererLifetime::SubmissionOwned) {
         return;
@@ -926,7 +936,8 @@ SceneUploadStats Renderer::stage_world(scene::RenderWorldSnapshot world, FrameOp
     auto options = resolve_work_limits(request);
     options.gpu_geometry &= publication.permits_camera_cut();
     auto const&             layout = mesh_selection_.layout;
-    MeshReaderRequest const readers{publication.ray_scene, publication.directional_casters || publication.local_casters};
+    MeshReaderRequest const readers{publication.ray_scene, publication.directional_casters || publication.local_casters,
+                                    interactive && resources_->focused_waiting_ && resources_->focused_view_ != this};
     auto const              source_count = base ? base->sections.size() : world.sections.size();
     auto const              pose_rows =
         world.animation_layout ? std::span<std::size_t const>(world.animation_layout->dynamic_sections) : std::span<std::size_t const>{};
@@ -1138,7 +1149,9 @@ void Renderer::prepare(Camera const& camera, FrameOptions const& requested) {
     if (scene_.has_gpu_particles() && publication.ray_scene) {
         static_cast<void>(stage_world(scene_.snapshot_for_lods(camera), requested, publication, false));
     }
-    MeshReaderRequest const readers{lod_ray_queries_, publication.directional_casters || publication.local_casters};
+    bool const              focused = resources_->focused_view_ == this;
+    bool const              yield_detail = interactive_world_ && !focused && resources_->focused_waiting_;
+    MeshReaderRequest const readers{lod_ray_queries_, publication.directional_casters || publication.local_casters, yield_detail};
     detail.gpu_geometry &= publication.permits_camera_cut();
     auto const mip_budget = interactive_world_ && !lod_ray_queries_ ? publication.mip_upload_kib : 0U;
     if (!lod_source_ && needs_mesh_lods(detail) && scene_.has_instances()) {
@@ -1165,7 +1178,7 @@ void Renderer::prepare(Camera const& camera, FrameOptions const& requested) {
         terrain_lod_status_ = terrain->status;
     }
     if (lod_source_ && (!mesh_window_ || mesh_selection_.retry_admission || mesh_cache_.cooks_ready() ||
-                        (terrain && terrain->levels != terrain_levels_))) {
+                        (yield_detail && mesh_selection_.status.paging.resident) || (terrain && terrain->levels != terrain_levels_))) {
         auto const selection_begin = diagnostics::now();
         // Independent reference renders retain the authored geometry. Other
         // providers share one selected publication, including rays and shadows.
@@ -1258,11 +1271,35 @@ void Renderer::prepare(Camera const& camera, FrameOptions const& requested) {
         last_plan_ = {};
     }
     if (scene_.update_material_mips(camera, targets_.width_, targets_.height_, mip_budget, requested.material_gpu_budget_mib,
-                                    requested.material_cpu_budget_mib)) {
+                                    requested.material_cpu_budget_mib, yield_detail)) {
         secondary_.reset();
         history_.scene_changed(true);
         fsr_.invalidate(true);
         probes_.invalidate();
+    }
+    if (focused) {
+        // Use only this reader's failed requests. A local quality limit,
+        // an impossible allocation or a concurrent denial cannot free space.
+        auto const& mips = material_mips();
+        bool const  waiting = interactive_world_ && graphics_.optional_resources_enabled() &&
+                              (mesh_selection_.capacity_deferred || mips.capacity_deferred || (mips.memory_pressure && mips.deferred));
+        resources_->focused_waiting_ = waiting;
+        auto& protected_pages = resources_->focused_pages_;
+        protected_pages.clear();
+        if (waiting) {
+            resources_->retired_page_.reset();
+            MeshPageSet const* previous = nullptr;
+            for (auto const& choice : mesh_selection_.choices) {
+                if (choice.pages && choice.pages.get() != previous) {
+                    previous = choice.pages.get();
+                    for (auto const& page : *choice.pages) {
+                        if (!page->pinned) {
+                            protected_pages.insert(page->generation);
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 

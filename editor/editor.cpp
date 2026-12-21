@@ -188,6 +188,7 @@ public:
             core::log_format(core::LogLevel::Warning, "editor", "Could not read editor preferences: {}", error.what());
             preference_issue = L"Using default editor settings. " + wide(error.what());
         }
+        gpu_->device.set_streaming_allocation_limit(preferences_.streaming_allocation_limit_bytes());
         main_window().workspace.restore_layout(preferences_.workspace);
         if (scene.empty() || assets::is_model_source(scene)) {
             auto       document = scene.empty() ? SceneDocument{} : tajs::scene::create_default_scene();
@@ -357,16 +358,17 @@ private:
             tick_capture(tick);
             FrameWake wake;
             record_secondary_frames(elapsed, animation_elapsed, wake);
+            auto focus = foreground_viewport();
             auto work = input.extent.client.cx > 0 && input.extent.client.cy > 0
                             ? level_runtime().viewport.plan(gpu_->device, input.extent.viewport, input.moving_camera)
                             : ViewportWork{};
             update_pipeline_status(main_window(), work);
             update_measurement.finish();
             auto const frame_start = Clock::now();
-            if (main_frame_due(input, work, timer, tick, frame_start, script_delay, wake)) {
+            if (main_frame_due(input, work, timer, tick, frame_start, script_delay, focus.view != focused_view_.lock(), wake)) {
                 queue_host_frame(main_window(), input.extent, work, preview, frame_start);
             }
-            submit_frame_batch();
+            submit_frame_batch(std::move(focus));
         }
         recording_.drain();
         recording_.poll();
@@ -393,6 +395,7 @@ private:
         batch_.clear();
         retained_views_.clear();
         retained_previews_.clear();
+        focused_view_.reset();
         viewport_capture_.reset();
         document_previews_.clear();
         thumbnail_status_.clear();
@@ -435,6 +438,7 @@ private:
                 recovery_probe_->before_recreate();
 #endif
             gpu_ = std::make_unique<EditorGraphics>(shader_assets_, validation_, mode_ == EditorMode::Scripted, StartupProgress{});
+            gpu_->device.set_streaming_allocation_limit(preferences_.streaming_allocation_limit_bytes());
             check_deadline();
             main_window().surface = gpu_->device.create_presentation_surface(main_window().window.handle());
             configure_diagnostics();
@@ -465,8 +469,54 @@ private:
             retained_previews_.push_back(asset);
     }
 
-    void submit_frame_batch() {
-        if (batch_.empty() && !gpu_->thumbnails.pending())
+    struct ViewportFocus {
+        HWND                                       window = nullptr;
+        std::shared_ptr<LevelViewport::RenderView> view;
+    };
+
+    ViewportFocus foreground_viewport() {
+        auto const foreground = platform::Window::presentable_foreground();
+        if (!foreground || actions_.transition())
+            return {};
+        auto viewport = [&](EditorWindow& host) -> ViewportFocus {
+            if (host.window.handle() != foreground || host.closing || !host.window.presentable() || host.workspace.viewport_rect().empty())
+                return {};
+            auto const level = level_runtimes_.find(views_.active(host.host));
+            if (level == level_runtimes_.end())
+                return {};
+            return {foreground, level->second.viewport.render_view()};
+        };
+        if (main_window().window.handle() == foreground)
+            return viewport(main_window());
+        for (auto& host : windows_.secondary()) {
+            if (host->window.handle() == foreground)
+                return viewport(*host);
+        }
+        return {};
+    }
+
+    void apply_viewport_focus(ViewportFocus focus) {
+        // Native focus can move after the UI thread has queued a batch.
+        if (focus.view && platform::Window::presentable_foreground() != focus.window)
+            focus.view.reset();
+        auto const previous = focused_view_.lock();
+        if (previous == focus.view)
+            return;
+        auto set_focused = [](LevelViewport::RenderView& view, bool focused) {
+            view.focused = focused;
+            view.retry_frame = true;
+            if (view.renderer)
+                view.renderer->set_viewport_focused(focused);
+        };
+        if (previous)
+            set_focused(*previous, false);
+        if (focus.view)
+            set_focused(*focus.view, true);
+        focused_view_ = focus.view;
+    }
+
+    void submit_frame_batch(ViewportFocus focus) {
+        if (batch_.empty() && !gpu_->thumbnails.pending() && focus.view == focused_view_.lock())
             return;
         retain_recording_views();
         // Hosts check readiness before recording starts. The first one can
@@ -475,9 +525,10 @@ private:
             auto const first = batch_cursor_++ % batch_.size();
             std::rotate(batch_.begin(), batch_.begin() + static_cast<std::ptrdiff_t>(first), batch_.end());
         }
-        recording_.submit([this, frames = std::exchange(batch_, {})] {
+        recording_.submit([this, focus = std::move(focus), frames = std::exchange(batch_, {})] {
             if (closed_)
                 return;
+            apply_viewport_focus(focus);
 #ifdef TAJS_WITH_NATIVE_TESTS
             if (recovery_probe_ && main_rendered_ && recovery_probe_->inject)
                 std::exchange(recovery_probe_->inject, {})(gpu_->device);
@@ -1420,12 +1471,12 @@ private:
     }
 
     bool main_frame_due(FrameInput const& input, ViewportWork const& work, platform::MessageTimer& timer, Clock::time_point tick,
-                        Clock::time_point start, std::chrono::milliseconds script_delay, FrameWake& wake) {
+                        Clock::time_point start, std::chrono::milliseconds script_delay, bool focus_changed, FrameWake& wake) {
         using namespace std::chrono_literals;
         auto& host = main_window();
         if (host_ready(host, input.extent.client, work, start, wake))
             return true;
-        if (!batch_.empty())
+        if (!batch_.empty() || focus_changed)
             return false;
         if (!work.pending && !host.dirty)
             host.last_present = {};
@@ -4233,6 +4284,8 @@ private:
                 preferences_path_ = editor_preferences_path();
             }
             save_editor_preferences(preferences_path_, next);
+            if (gpu_ && next.streaming_allocation_limit_mib != preferences_.streaming_allocation_limit_mib)
+                gpu_->device.set_streaming_allocation_limit(next.streaming_allocation_limit_bytes());
             preferences_ = std::move(next);
         });
     }
@@ -4649,7 +4702,10 @@ private:
             auto snapshot = viewport.request(size, {.render = true, .pipelines = {}}, camera, {}, {});
             viewport.invalidate_overlay();
             std::vector<std::uint8_t> pixels;
-            recording_.submit([&pixels, size, snapshot = std::move(snapshot)]() mutable { pixels = snapshot.capture(size); });
+            recording_.submit([this, &pixels, size, focus = foreground_viewport(), snapshot = std::move(snapshot)]() mutable {
+                apply_viewport_focus(std::move(focus));
+                pixels = snapshot.capture(size);
+            });
             recording_.drain();
             recording_.poll();
             platform::write_png(path, static_cast<unsigned>(size.cx), static_cast<unsigned>(size.cy), pixels);
@@ -4990,6 +5046,11 @@ private:
                                      tajs::renderer::render_extraction(authoring.settings().values));
         if (walking) {
             preview.session().enable_collision_walk();
+        }
+        if (!focused_view_.expired()) {
+            recording_.submit([this] { apply_viewport_focus({}); });
+            recording_.drain();
+            recording_.poll();
         }
         auto& owner = context_window();
         owner.suspend_scene_input();
@@ -5957,6 +6018,7 @@ private:
     std::unordered_map<assets::AssetId, AssetPreviewStatus, assets::AssetIdHash> thumbnail_status_;
     std::vector<std::shared_ptr<LevelViewport::RenderView>>                      retained_views_;
     std::vector<std::shared_ptr<AssetDocumentPreview>>                           retained_previews_;
+    std::weak_ptr<LevelViewport::RenderView>                                     focused_view_;
     std::vector<std::function<void()>>                                           batch_;
     std::size_t                                                                  batch_cursor_ = 0;
     bool                                                                         main_presented_ = false, main_rendered_ = false;

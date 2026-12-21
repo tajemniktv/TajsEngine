@@ -549,6 +549,7 @@ void LevelViewport::Request::prepare(SIZE size, ViewportWork& work, renderer::Re
         target->renderer =
             std::make_unique<renderer::Renderer>(target->resources->device(), target->shaders, target->resources,
                                                  renderer::RendererLifetime::SubmissionOwned, target->ray_geometry_mode, target->ray_build);
+        target->renderer->set_viewport_focused(target->focused);
     }
     auto& gpu = *target->renderer;
     target->id = gpu.diagnostics_id();

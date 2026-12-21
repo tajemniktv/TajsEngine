@@ -75,6 +75,7 @@ public:
     [[nodiscard]] SIZE viewport_size() const;
     [[nodiscard]] SIZE client_size() const;
     [[nodiscard]] bool presentable() const;
+    [[nodiscard]] static HWND presentable_foreground();
     [[nodiscard]] float dpi_scale() const;
     void title(std::wstring const& text) const;
     [[nodiscard]] std::filesystem::path select_document_file() const;

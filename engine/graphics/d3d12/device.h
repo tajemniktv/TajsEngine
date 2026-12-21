@@ -104,6 +104,8 @@ public:
     [[nodiscard]] bool optional_resources_enabled() const { return optional_resources_enabled_; }
     void set_optional_growth_limit(std::uint64_t bytes) { optional_growth_limit_ = bytes; }
     [[nodiscard]] std::uint64_t optional_growth_limit() const { return optional_growth_limit_; }
+    // Shared with all wrappers of this native device. Applies to new ranges.
+    void set_streaming_allocation_limit(std::uint64_t bytes);
     ID3D12GraphicsCommandList& begin();
     // Checks the direct queue slot fence without waiting. The host owns DXGI presentation pacing.
     ID3D12GraphicsCommandList* try_begin_frame();

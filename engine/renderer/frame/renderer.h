@@ -76,6 +76,7 @@ public:
              RendererLifetime       lifetime = RendererLifetime::WaitForIdle,
              scene::RayGeometryMode ray_geometry_mode = scene::RayGeometryMode::Rebuild, scene::RayBuildSettings ray_build = {});
     ~Renderer();
+    void set_viewport_focused(bool focused);
 
     // Independent views can reuse immutable resources published on the same device.
     // Explicit publication is reserved for low-level fixtures and fixed previews.

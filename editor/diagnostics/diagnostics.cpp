@@ -412,6 +412,11 @@ void EditorDiagnostics::sample_telemetry() {
         diagnostics::counter("GPU backing blocks", static_cast<double>(memory->block_count), "blocks", diagnostics::Category::Memory);
         memory_counter("GPU allocation bytes", memory->total.allocated_bytes);
         memory_counter("GPU pending retirement bytes", memory->total.pending_retirement_bytes);
+        memory_counter("GPU shared streaming allocations", memory->streaming.allocated_bytes);
+        memory_counter("GPU peak shared streaming allocations", memory->streaming.peak_allocated_bytes);
+        memory_counter("GPU shared streaming pending retirement", memory->streaming.pending_retirement_bytes);
+        diagnostics::counter("GPU shared streaming denials", static_cast<double>(memory->streaming.denials), "allocations",
+                             diagnostics::Category::Memory);
         diagnostics::counter("GPU optional range reuses", static_cast<double>(memory->admission.reuses), "allocations",
                              diagnostics::Category::Memory);
         memory_counter("GPU optional growth reserved", memory->admission.reserved_growth_bytes);

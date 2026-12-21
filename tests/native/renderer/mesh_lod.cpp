@@ -2000,6 +2000,201 @@ TEST(RendererMeshLodGpu, SharedReadersInFlightLocal) { shared_readers_in_flight(
 
 TEST(RendererMeshLodGpu, SharedReadersInFlightCrossPage) { shared_readers_in_flight(true); }
 
+TEST(RendererMeshLodGpu, StreamingFocusTransfersBetweenPagesAndMips) {
+    using namespace renderer;
+    using graphics::MemorySubsystem;
+    graphics::Device device(test::validation());
+    auto const       initial = device.gpu_memory_snapshot();
+    if (initial.local && initial.local->headroom_bytes() < (128ULL << 20)) {
+        GTEST_SKIP() << "Requires headroom to isolate the streaming allocation ceiling";
+    }
+    struct Restore {
+        graphics::Device& device;
+        std::uint64_t     limit;
+        ~Restore() { device.set_streaming_allocation_limit(limit); }
+    } restore{device, initial.streaming.limit_bytes};
+    auto     resources = std::make_shared<RenderResources>(device);
+    Renderer geometry(device, test::shader_assets(), resources);
+    Renderer texture(device, test::shader_assets(), resources);
+    auto     world = test::world();
+    auto&    row = world.sections.emplace_back(test::section(7));
+    row.mesh = grid();
+    row.material.double_sided = true;
+    row.material.normal_texture.image = std::make_shared<assets::ImageAsset const>(
+        assets::ImageAsset{platform::encode_texture_png({512, 512, std::vector<std::uint8_t>(512 * 512 * 4, 128)})});
+    row.material.normal_texture.transform.scale = {3.F, 3.F};
+    row.bounds = world.bounds = test::bounds(row);
+    auto& far_view = world.camera;
+    far_view.position = {0, 0, -25};
+    far_view.projection_kind = scene::CameraProjection::Orthographic;
+    far_view.orthographic_width_m = far_view.orthographic_height_m = 14;
+    auto near_view = far_view;
+    near_view.orthographic_width_m = near_view.orthographic_height_m = 1;
+    FrameOptions coarse{.technique = Technique::Off, .output = Output::Lighting, .ambient_occlusion = false};
+    coarse.static_mesh_lod_error_pixels = .000001F;
+    coarse.mesh_page_budget_kib = 1;
+    coarse.material_mip_upload_kib = 4096;
+    coarse.material_gpu_budget_mib = coarse.material_cpu_budget_mib = 8;
+    auto detail = coarse;
+    detail.mesh_page_budget_kib = 14;
+    auto const check_coverage = [&](Renderer& view) {
+        auto const ids = view.capture_surface_ids().pixels;
+        ASSERT_EQ(ids.size(), 129U * 129U);
+        EXPECT_TRUE(std::ranges::all_of(ids, [](auto id) { return id == 7; }));
+    };
+    auto const allocated = [&](MemorySubsystem group) { return device.gpu_memory_snapshot().subsystem(group).allocated_bytes; };
+    for (auto* view : {&geometry, &texture}) {
+        view->resize(129, 129);
+        view->set_interactive_world(world, coarse);
+        view->draw(far_view, coarse);
+        ASSERT_NO_FATAL_FAILURE(check_coverage(*view));
+        ASSERT_EQ(view->mesh_lods().paging.resident, 0U);
+        ASSERT_EQ(view->material_mips().resident_mip, 3U);
+    }
+    device.wait_idle();
+    auto const pinned = allocated(MemorySubsystem::MeshPages);
+    ASSERT_GT(pinned, 0U);
+    ASSERT_EQ(pinned, geometry.mesh_lods().paging.committed_bytes);
+    auto const baseline = allocated(MemorySubsystem::Materials);
+    // Measure the actual native suffix or mapped heap. D3D12 alignment
+    // and the packed tail can differ from the 512² RGBA8 prefix payload.
+    texture.prepare(near_view, coarse);
+    ASSERT_EQ(texture.material_mips().requested_mip, 0U);
+    ASSERT_EQ(texture.material_mips().pending, 1U);
+    device.wait_idle();
+    texture.prepare(near_view, coarse);
+    ASSERT_EQ(texture.material_mips().resident_mip, 0U);
+    auto const promotion = allocated(MemorySubsystem::Materials) - baseline;
+    ASSERT_GE(promotion, 512U * 512U * 4U);
+    texture.prepare(far_view, coarse);
+    device.wait_idle();
+    ASSERT_EQ(allocated(MemorySubsystem::Materials), baseline);
+    auto const limit = pinned + promotion;
+    device.set_streaming_allocation_limit(limit);
+    auto const memory = [&] { return device.gpu_memory_snapshot().streaming; };
+    EXPECT_EQ(memory().allocated_bytes, pinned);
+    geometry.set_viewport_focused(true);
+    geometry.draw(far_view, detail);
+    ASSERT_EQ(geometry.mesh_lods().paging.resident, 1U);
+    auto const full = allocated(MemorySubsystem::MeshPages);
+    ASSERT_GT(full, pinned);
+    ASSERT_LE(full, limit);
+    auto const fine_depth = geometry.capture_visibility().depth;
+    texture.draw(far_view, detail);
+    EXPECT_EQ(texture.capture_visibility().depth, fine_depth);
+    EXPECT_EQ(allocated(MemorySubsystem::MeshPages), full);
+    device.wait_idle();
+
+    // A focused view that wants both refinements must retain the shared
+    // page. Releasing the other reader could not free that allocation.
+    texture.set_viewport_focused(true);
+    texture.prepare(near_view, detail);
+    EXPECT_EQ(texture.material_mips().gpu_admission_blocked, 1U);
+    geometry.draw(far_view, detail);
+    EXPECT_EQ(geometry.mesh_lods().paging.resident, 1U);
+    EXPECT_EQ(geometry.capture_visibility().depth, fine_depth);
+    EXPECT_EQ(memory().allocated_bytes, full);
+
+    // Transfer focus. The focused reader drops its own geometry lease
+    // first. The other reader's queued draw still owns the detail page.
+    test::run_with_gpu_held(device, [&] {
+        geometry.draw(far_view, detail, FrameExecution::Queued);
+        auto const fence = device.last_submission();
+        texture.prepare(near_view, coarse);
+        EXPECT_EQ(texture.material_mips().gpu_admission_blocked, 1U);
+        EXPECT_EQ(texture.material_mips().pending, 0U);
+        geometry.prepare(far_view, detail);
+        EXPECT_EQ(geometry.mesh_lods().paging.resident, 0U);
+        EXPECT_GT(memory().pending_retirement_bytes, 0U);
+        EXPECT_EQ(memory().allocated_bytes, full);
+        texture.prepare(near_view, coarse);
+        EXPECT_EQ(texture.material_mips().resident_mip, 3U);
+        EXPECT_EQ(texture.material_mips().gpu_admission_blocked, 1U);
+        EXPECT_FALSE(device.submission_complete(fence));
+    });
+    device.wait_idle();
+    EXPECT_EQ(memory().allocated_bytes, pinned);
+    EXPECT_EQ(memory().pending_retirement_bytes, 0U);
+    texture.prepare(near_view, coarse);
+    EXPECT_EQ(texture.material_mips().pending, 1U);
+    device.wait_idle();
+    texture.draw(near_view, coarse);
+    ASSERT_NO_FATAL_FAILURE(check_coverage(texture));
+    EXPECT_EQ(texture.material_mips().resident_mip, 0U);
+    EXPECT_EQ(memory().allocated_bytes, limit);
+    auto const uploaded = geometry.material_mips().uploaded_bytes;
+    geometry.prepare(near_view, coarse);
+    EXPECT_EQ(geometry.material_mips().resident_mip, 0U);
+    EXPECT_EQ(geometry.material_mips().uploaded_bytes, uploaded);
+    EXPECT_EQ(memory().allocated_bytes, limit);
+    geometry.draw(far_view, detail);
+    ASSERT_NO_FATAL_FAILURE(check_coverage(geometry));
+    EXPECT_NE(geometry.capture_visibility().depth, fine_depth);
+    EXPECT_EQ(geometry.mesh_lods().paging.resident, 0U);
+    EXPECT_GT(geometry.mesh_lods().paging.device_denied, 0U);
+    EXPECT_EQ(texture.material_mips().resident_mip, 0U);
+    // Reverse the competition. Both share the promoted texture, and
+    // the focused geometry request needs the old mip range retired.
+    geometry.set_viewport_focused(true);
+    texture.set_viewport_focused(false);
+    geometry.prepare(far_view, detail);
+    texture.prepare(near_view, coarse);
+    EXPECT_EQ(texture.material_mips().requested_mip, 0U);
+    EXPECT_EQ(texture.material_mips().resident_mip, 3U);
+    geometry.prepare(far_view, detail);
+    device.wait_idle();
+    geometry.draw(far_view, detail);
+    EXPECT_EQ(geometry.mesh_lods().paging.resident, 1U);
+    EXPECT_EQ(geometry.capture_visibility().depth, fine_depth);
+    EXPECT_EQ(memory().allocated_bytes, full);
+    EXPECT_LE(memory().peak_allocated_bytes, limit);
+    EXPECT_GT(memory().denials, 0U);
+
+    // Reversing preparation order with room for both must recover detail
+    // without transferring focus or re-uploading the existing page.
+    device.set_streaming_allocation_limit(full + promotion);
+    texture.prepare(near_view, detail);
+    ASSERT_EQ(texture.material_mips().pending, 1U);
+    device.wait_idle();
+    texture.draw(near_view, detail);
+    EXPECT_EQ(texture.material_mips().resident_mip, 0U);
+    EXPECT_EQ(texture.mesh_lods().paging.resident, 1U);
+    geometry.draw(far_view, detail);
+    EXPECT_EQ(geometry.capture_visibility().depth, fine_depth);
+    EXPECT_EQ(memory().allocated_bytes, full + promotion);
+    EXPECT_EQ(memory().peak_allocated_bytes, full + promotion);
+
+    // A background upload can lose its funding before its fence signals.
+    // If the focused reader prepares first after completion it must not
+    // publish that abandoned promotion based on the other view's request.
+    texture.prepare(far_view, coarse);
+    geometry.prepare(far_view, coarse);
+    device.wait_idle();
+    ASSERT_EQ(memory().allocated_bytes, pinned);
+    device.set_streaming_allocation_limit(limit);
+    auto const stale = geometry.material_mips().stale;
+    test::run_with_gpu_held(device, [&] {
+        texture.prepare(near_view, coarse);
+        EXPECT_EQ(texture.material_mips().pending, 1U);
+        auto const upload = device.last_submission();
+        geometry.prepare(far_view, detail);
+        EXPECT_GT(geometry.mesh_lods().paging.device_denied, 0U);
+        texture.prepare(near_view, coarse);
+        EXPECT_EQ(texture.material_mips().pressure_reduced, 1U);
+        EXPECT_FALSE(device.submission_complete(upload));
+        EXPECT_EQ(memory().allocated_bytes, limit);
+    });
+    device.wait_idle();
+    geometry.prepare(far_view, detail);
+    EXPECT_EQ(geometry.material_mips().resident_mip, 3U);
+    EXPECT_EQ(geometry.material_mips().pending, 0U);
+    EXPECT_EQ(geometry.material_mips().stale, stale + 1);
+    device.wait_idle();
+    geometry.draw(far_view, detail);
+    EXPECT_EQ(geometry.capture_visibility().depth, fine_depth);
+    EXPECT_EQ(memory().allocated_bytes, full);
+}
+
 TEST(RendererMeshLodGpu, IndexedPagesRetireBehindTheQueuedFrame) {
     using namespace renderer;
     graphics::Device device(test::validation());

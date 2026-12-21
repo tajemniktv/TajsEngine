@@ -51,7 +51,7 @@ namespace {
 Microsoft::WRL::ComPtr<ID3D12Resource> allocate_native(ID3D12Device& device, D3D12_RESOURCE_DESC const& desc, D3D12_HEAP_TYPE const heap,
                                                        D3D12_RESOURCE_STATES const state, D3D12_CLEAR_VALUE const* clear,
                                                        wchar_t const* name, MemorySubsystem const subsystem, char const* operation,
-                                                       AllocationMode mode) {
+                                                       AllocationMode mode, AdmissionResult* streaming_denial = nullptr) {
     TAJS_PROFILE_SCOPE_CATEGORY("GPU.Resource.Create", diagnostics::Category::Memory);
     Microsoft::WRL::ComPtr<ID3D12Resource> resource;
     auto                                   hr = E_OUTOFMEMORY;
@@ -59,7 +59,7 @@ Microsoft::WRL::ComPtr<ID3D12Resource> allocate_native(ID3D12Device& device, D3D
     if (mode != AllocationMode::Required || !test_hooks::consume_required_allocation_fault(device, subsystem))
 #endif
     {
-        hr = allocate_resource(device, desc, heap, state, clear, name, subsystem, mode, resource);
+        hr = allocate_resource(device, desc, heap, state, clear, name, subsystem, mode, resource, streaming_denial);
     }
     if (mode != AllocationMode::Required && hr == E_OUTOFMEMORY) {
         return {};
@@ -91,7 +91,8 @@ Microsoft::WRL::ComPtr<ID3D12Resource> create_gpu_resource(ID3D12Device& device,
 Microsoft::WRL::ComPtr<ID3D12Resource> create_optional_resource(Device& owner, D3D12_RESOURCE_DESC const& preferred,
                                                                 D3D12_RESOURCE_STATES state, wchar_t const* name, MemorySubsystem subsystem,
                                                                 D3D12_RESOURCE_DESC const* reduced, D3D12_CLEAR_VALUE const* clear,
-                                                                std::uint64_t* group_remaining, bool tiled_mesh_page) {
+                                                                std::uint64_t* group_remaining, bool tiled_mesh_page,
+                                                                AdmissionResult* outcome) {
     auto&      device = owner.native();
     auto const demand = [&](D3D12_RESOURCE_DESC const& desc) {
         auto const size = device.GetResourceAllocationInfo(0, 1, &desc).SizeInBytes;
@@ -108,6 +109,8 @@ Microsoft::WRL::ComPtr<ID3D12Resource> create_optional_resource(Device& owner, D
     auto const       budget = owner.video_memory_budget();
     auto const       cap = group_remaining ? std::min(*group_remaining, owner.optional_growth_limit()) : owner.optional_growth_limit();
     auto const       finish = [&](AdmissionResult result, std::uint64_t charged) {
+        if (outcome)
+            *outcome = result;
         record_admission(device, result, request.backing, charged, true);
         if (graphics_diagnostics_options().resource_events) {
             auto const reason = admission_name(result);
@@ -132,6 +135,7 @@ Microsoft::WRL::ComPtr<ID3D12Resource> create_optional_resource(Device& owner, D
         finish(AdmissionResult::Deferred, 0);
         return {};
     }
+    auto streaming_denial = AdmissionResult::None;
     // A real allocation is the only reliable fit test for an aligned range.
     // Hold that range through publication. Never infer reuse from free bytes.
     auto attempt = [&](D3D12_RESOURCE_DESC const& desc, MemoryDemand cost, bool smaller) {
@@ -140,7 +144,7 @@ Microsoft::WRL::ComPtr<ID3D12Resource> create_optional_resource(Device& owner, D
                                       : (budget && budget->budget_bytes ? AdmissionResult::Preferred : AdmissionResult::Unmeasured);
         auto       allocate = [&](AllocationMode mode) {
             return allocate_native(device, desc, D3D12_HEAP_TYPE_DEFAULT, state, clear, name, subsystem, "Create optional GPU resource",
-                                   mode);
+                                   mode, &streaming_denial);
         };
         auto resource = allocate(AllocationMode::ExistingBlock);
         if (!resource && tiled_mesh_page && subsystem == MemorySubsystem::MeshPages)
@@ -168,8 +172,13 @@ Microsoft::WRL::ComPtr<ID3D12Resource> create_optional_resource(Device& owner, D
         if (reduced)
             if (auto smaller = attempt(*reduced, *fallback, true))
                 return smaller;
-        auto const choice = plan_admission(budget, cap, request, fallback);
-        finish(choice.growth ? AdmissionResult::AllocationFailed : choice.result, 0);
+        if (streaming_denial != AdmissionResult::None) {
+            record_streaming_denial(device, streaming_denial);
+            finish(streaming_denial, 0);
+        } else {
+            auto const choice = plan_admission(budget, cap, request, fallback);
+            finish(choice.growth ? AdmissionResult::AllocationFailed : choice.result, 0);
+        }
         return {};
     } catch (...) {
         finish(AdmissionResult::AllocationFailed, 0);

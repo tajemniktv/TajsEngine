@@ -95,6 +95,7 @@ public:
         std::uint64_t                              submission = 0;
         renderer::PipelinePreparation::State       pipelines{};
         std::string                                detail;
+        bool                                       focused = false;
         bool                                       retry_frame = false;
         bool                                       retry_overlay = false;
     };

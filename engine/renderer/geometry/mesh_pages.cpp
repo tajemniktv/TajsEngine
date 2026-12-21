@@ -246,7 +246,7 @@ bool MeshPageCache::cooks_ready() const {
 }
 
 void MeshPageCache::publish(Entry& entry, RenderResources& resources, bool clusters, MeshLodSelection& result, std::size_t& alive,
-                            std::size_t& growth_remaining, std::vector<PendingMeshPage>& uploads) {
+                            std::size_t& growth_remaining, std::vector<PendingMeshPage>& uploads, bool yield_detail) {
     auto&       stats = result.status.paging;
     auto&       device = resources.device();
     auto const& hierarchy = entry.hierarchy;
@@ -319,6 +319,13 @@ void MeshPageCache::publish(Entry& entry, RenderResources& resources, bool clust
                 if (spare_ && spare_->buffer == current->resource->vertices)
                     spare_.reset();
             }
+        }
+        // Retain the focused reader's compatible page, including a shared
+        // generation with view-specific thresholds. Keep every pinned range.
+        if (yield_detail && !pinned_range && (!current || !resources.focused_pages_.contains(current->generation))) {
+            fail(MeshPageFallback::ViewportPriority);
+            result.retry_admission = true;
+            return {};
         }
         if (pinned_range && group && !current) {
             auto page = cook_page(hierarchy, group, level, clusters, entry.projection_scale);
@@ -401,10 +408,12 @@ void MeshPageCache::publish(Entry& entry, RenderResources& resources, bool clust
             fail(MeshPageFallback::BackingLimit);
             return {};
         }
+        graphics::AdmissionResult outcome{};
         auto buffer = recycle ? spare_->buffer
                               : graphics::create_optional_resource(device, desc, D3D12_RESOURCE_STATE_COMMON, L"Indexed mesh page",
-                                                                   page_group, nullptr, nullptr, &remaining, entry.gpu_geometry);
+                                                                   page_group, nullptr, nullptr, &remaining, entry.gpu_geometry, &outcome);
         if (!buffer) {
+            result.capacity_deferred |= outcome == graphics::AdmissionResult::Deferred;
             fail(MeshPageFallback::Admission);
             return {};
         }
@@ -535,7 +544,7 @@ void MeshPageCache::publish(Entry& entry, RenderResources& resources, bool clust
 
 void MeshPageCache::select(scene::RenderWorldSnapshot const& world, scene::Camera const& camera, unsigned width, unsigned height,
                            FrameOptions const& options, MeshLodSelection& result, RenderResources* resources, float turn_radians,
-                           bool interactive) {
+                           bool interactive, bool yield_detail) {
     bool const deferred = interactive && resources && options.gpu_geometry && uses_mesh_clusters(options);
     if (!deferred || cooks_ready())
         batch_.clear();
@@ -985,7 +994,7 @@ void MeshPageCache::select(scene::RenderWorldSnapshot const& world, scene::Camer
         std::vector<PendingMeshPage> uploads;
         try {
             for (auto* entry : order)
-                publish(*entry, *resources, uses_mesh_clusters(options), result, alive, growth_remaining, uploads);
+                publish(*entry, *resources, uses_mesh_clusters(options), result, alive, growth_remaining, uploads, yield_detail);
             if (!uploads.empty())
                 upload_pages(*resources, uploads, result);
             // Publish only after the entire upload batch is queued. A failed

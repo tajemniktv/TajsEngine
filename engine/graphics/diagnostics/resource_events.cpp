@@ -33,6 +33,10 @@ using Microsoft::WRL::ComPtr;
 using Microsoft::WRL::Make;
 using ComObject = Microsoft::WRL::RuntimeClass<Microsoft::WRL::RuntimeClassFlags<Microsoft::WRL::ClassicCom>, IUnknown>;
 
+constexpr bool streaming_subsystem(MemorySubsystem group) {
+    return group == MemorySubsystem::MeshPages || group == MemorySubsystem::Materials;
+}
+
 class DeviceMemory final : public ComObject {
 public:
     std::atomic<std::weak_ptr<ResourceAllocator>> allocator;
@@ -57,7 +61,32 @@ public:
         }
     }
 
-    void retirement(MemorySubsystem group, std::uint64_t size, std::uint64_t const& mapped_bytes, unsigned& holds, bool acquire) {
+    void set_streaming_limit(std::uint64_t bytes) {
+        std::scoped_lock admission_lock(admission);
+        std::scoped_lock lock(mutex_);
+        stats_.streaming.limit_bytes = bytes;
+    }
+
+    AdmissionResult admit_streaming(std::uint64_t bytes) {
+        std::scoped_lock lock(mutex_);
+        auto const&      stream = stats_.streaming;
+        if (bytes > stream.limit_bytes) {
+            return AdmissionResult::Impossible;
+        }
+        if (bytes > stream.limit_bytes - std::min(stream.limit_bytes, stream.allocated_bytes)) {
+            return AdmissionResult::Deferred;
+        }
+        return AdmissionResult::Preferred;
+    }
+
+    void record_streaming_denial(AdmissionResult result) {
+        std::scoped_lock lock(mutex_);
+        ++stats_.streaming.denials;
+        stats_.streaming.deferred += result == AdmissionResult::Deferred;
+    }
+
+    void retirement(MemorySubsystem group, std::uint64_t size, std::uint64_t const& mapped_bytes, unsigned& holds, bool acquire,
+                    bool streaming) {
         std::scoped_lock lock(mutex_);
         // The same backing may appear in several views or submission slots.
         auto const previously_held = holds != 0;
@@ -67,21 +96,27 @@ public:
             --holds;
         }
         if (previously_held != (holds != 0))
-            adjust_pending(group, size + mapped_bytes, acquire);
+            adjust_pending(group, size + mapped_bytes, acquire, streaming);
     }
 
-    void extend_mapped_backing(MemorySubsystem group, std::uint64_t size, std::uint64_t& mapped_bytes, unsigned const& holds) {
+    void extend_mapped_backing(MemorySubsystem group, std::uint64_t size, std::uint64_t& mapped_bytes, unsigned const& holds,
+                               bool streaming) {
         std::scoped_lock lock(mutex_);
         mapped_bytes += size;
         if (holds)
-            adjust_pending(group, size, true);
+            adjust_pending(group, size, true, streaming);
     }
 
-    void allocated(MemorySubsystem const group, std::uint64_t const size, bool const retained, bool const dedicated_heap = false) {
+    void allocated(MemorySubsystem const group, std::uint64_t const size, bool const retained, bool const dedicated_heap, bool streaming) {
         std::scoped_lock lock(mutex_);
         if (dedicated_heap) {
             stats_.backing_bytes += size;
             ++stats_.block_count;
+        }
+        if (streaming) {
+            auto& stream = stats_.streaming;
+            stream.allocated_bytes += size;
+            stream.peak_allocated_bytes = std::max(stream.peak_allocated_bytes, stream.allocated_bytes);
         }
         for (auto* stats : {&stats_.total, &stats_.subsystems[static_cast<std::size_t>(group)]}) {
             ++stats->allocation_count;
@@ -96,11 +131,14 @@ public:
         }
     }
 
-    void released(MemorySubsystem const group, std::uint64_t const size, bool const dedicated_heap) {
+    void released(MemorySubsystem const group, std::uint64_t const size, bool const dedicated_heap, bool streaming) {
         std::scoped_lock lock(mutex_);
         if (dedicated_heap) {
             stats_.backing_bytes -= size;
             --stats_.block_count;
+        }
+        if (streaming) {
+            stats_.streaming.allocated_bytes -= size;
         }
         for (auto* stats : {&stats_.total, &stats_.subsystems[static_cast<std::size_t>(group)]}) {
             --stats->live_allocations;
@@ -116,7 +154,15 @@ public:
     }
 
 private:
-    void adjust_pending(MemorySubsystem group, std::uint64_t size, bool acquire) {
+    void adjust_pending(MemorySubsystem group, std::uint64_t size, bool acquire, bool streaming) {
+        if (streaming) {
+            auto& bytes = stats_.streaming.pending_retirement_bytes;
+            if (acquire) {
+                bytes += size;
+            } else {
+                bytes -= size;
+            }
+        }
         for (auto* stats : {&stats_.total, &stats_.subsystems[static_cast<std::size_t>(group)]}) {
             if (acquire)
                 stats->pending_retirement_bytes += size;
@@ -155,8 +201,9 @@ ComPtr<DeviceMemory> device_memory(ID3D12Device& device) {
 // reporting final native destruction rather than an arbitrary ComPtr release.
 class Lifetime final : public ComObject {
 public:
-    Lifetime(ComPtr<DeviceMemory> memory, MemorySubsystem const group, std::uint64_t const size, bool const dedicated_heap = false)
-        : memory_(std::move(memory)), group_(group), size_(size), dedicated_heap_(dedicated_heap) {}
+    Lifetime(ComPtr<DeviceMemory> memory, MemorySubsystem const group, std::uint64_t const size, bool const dedicated_heap,
+             bool const streaming)
+        : memory_(std::move(memory)), group_(group), size_(size), dedicated_heap_(dedicated_heap), streaming_(streaming) {}
 
     std::shared_ptr<ResourceAllocator> owner;
     ComPtr<D3D12MA::Allocation>        allocation;
@@ -170,7 +217,7 @@ public:
 
     void retirement(bool acquire) {
         if (memory_ && size_ != unknown_size) {
-            memory_->retirement(group_, size_, mapped_bytes_, retirement_holds_, acquire);
+            memory_->retirement(group_, size_, mapped_bytes_, retirement_holds_, acquire, streaming_);
         }
     }
 
@@ -178,12 +225,12 @@ public:
 
     void extend_mapped_backing(std::uint64_t size) {
         if (memory_)
-            memory_->extend_mapped_backing(group_, size, mapped_bytes_, retirement_holds_);
+            memory_->extend_mapped_backing(group_, size, mapped_bytes_, retirement_holds_, streaming_);
     }
 
     void attached() {
         if (memory_) {
-            memory_->allocated(group_, size_, true, dedicated_heap_);
+            memory_->allocated(group_, size_, true, dedicated_heap_, streaming_);
         }
         attached_ = true;
     }
@@ -215,8 +262,13 @@ public:
     }
 
     ~Lifetime() override {
+        if (streaming_) {
+            allocation.Reset();
+            tiles.clear();
+            texture_heaps.clear();
+        }
         if (attached_ && memory_) {
-            memory_->released(group_, size_, dedicated_heap_);
+            memory_->released(group_, size_, dedicated_heap_, streaming_);
         }
         if (!metadata_ || !graphics_diagnostics_options().resource_events) {
             return;
@@ -238,6 +290,7 @@ private:
     MemorySubsystem                     group_;
     std::uint64_t                       size_;
     bool                                dedicated_heap_;
+    bool                                streaming_;
     std::unique_ptr<diagnostics::Event> metadata_;
     bool                                attached_ = false;
 };
@@ -287,6 +340,12 @@ GpuMemorySnapshot sample_gpu_memory(ID3D12Device& device, std::optional<VideoMem
     return snapshot;
 }
 
+void set_streaming_allocation_limit(ID3D12Device& device, std::uint64_t bytes) {
+    if (auto const memory = device_memory(device)) {
+        memory->set_streaming_limit(bytes);
+    }
+}
+
 std::mutex& admission_mutex(ID3D12Device& device) {
     auto const memory = device_memory(device);
     if (!memory) {
@@ -298,6 +357,12 @@ std::mutex& admission_mutex(ID3D12Device& device) {
 void record_admission(ID3D12Device& device, AdmissionResult result, std::uint64_t requested, std::uint64_t growth, bool complete) {
     if (auto const memory = device_memory(device)) {
         memory->record_admission(result, requested, growth, complete);
+    }
+}
+
+void record_streaming_denial(ID3D12Device& device, AdmissionResult result) {
+    if (auto const memory = device_memory(device)) {
+        memory->record_streaming_denial(result);
     }
 }
 
@@ -347,7 +412,8 @@ void map_reserved_buffer(ID3D12CommandQueue& queue, ID3D12Resource& resource) no
 
 // Every prefix owns a contiguous heap. Attach accounting to the heap and
 // retain it with the native texture through descriptor and queue retirement.
-ID3D12Heap* extend_texture_tiles(Device& device, ID3D12Resource& resource, unsigned previous, unsigned count, MemorySubsystem subsystem) {
+ID3D12Heap* extend_texture_tiles(Device& device, ID3D12Resource& resource, unsigned previous, unsigned count, MemorySubsystem subsystem,
+                                 bool& capacity_deferred) {
     auto&            native = device.native();
     std::scoped_lock lock(admission_mutex(native));
     auto             owner = resource_lifetime(resource);
@@ -356,8 +422,21 @@ ID3D12Heap* extend_texture_tiles(Device& device, ID3D12Resource& resource, unsig
     if ((owner ? owner->texture_tiles : 0U) != previous || !device.optional_resources_enabled())
         return nullptr;
     auto const bytes = UINT64(count) * D3D12_TILED_RESOURCE_TILE_SIZE_IN_BYTES;
+    auto const group = owner ? owner->group() : subsystem;
+    auto const streaming = streaming_subsystem(group);
+    auto const memory = device_memory(native);
+    if (streaming) {
+        auto const result = memory->admit_streaming(bytes);
+        if (result != AdmissionResult::Preferred) {
+            memory->record_streaming_denial(result);
+            capacity_deferred = result == AdmissionResult::Deferred;
+            memory->record_admission(result, bytes, 0, true);
+            return nullptr;
+        }
+    }
     auto const choice = plan_admission(device.video_memory_budget(), device.optional_growth_limit(), {bytes});
     if (!choice.growth) {
+        capacity_deferred = choice.result == AdmissionResult::Deferred;
         record_admission(native, choice.result, bytes, 0, true);
         return nullptr;
     }
@@ -373,9 +452,8 @@ ID3D12Heap* extend_texture_tiles(Device& device, ID3D12Resource& resource, unsig
         return nullptr;
     }
     check(hr, "Allocate mip tiles");
-    auto memory = device_memory(native);
     if (!owner) {
-        owner = Make<Lifetime>(memory, subsystem, 0);
+        owner = Make<Lifetime>(memory, group, 0, false, streaming);
         if (!owner)
             throw std::bad_alloc();
         check(resource.SetPrivateDataInterface(resource_lifetime_guid, owner.Get()), "Attach texture mappings");
@@ -383,7 +461,7 @@ ID3D12Heap* extend_texture_tiles(Device& device, ID3D12Resource& resource, unsig
     }
     // Keep every heap in the group's original accounting domain. The heap
     // owns allocation accounting, and the virtual resource owns queue holds.
-    auto ledger = Make<Lifetime>(memory, owner->group(), bytes, true);
+    auto ledger = Make<Lifetime>(memory, group, bytes, true, streaming);
     if (!ledger)
         throw std::bad_alloc();
     check(heap->SetPrivateDataInterface(resource_lifetime_guid, ledger.Get()), "Track texture heap");
@@ -397,13 +475,27 @@ ID3D12Heap* extend_texture_tiles(Device& device, ID3D12Resource& resource, unsig
 
 HRESULT allocate_resource(ID3D12Device& device, D3D12_RESOURCE_DESC const& desc, D3D12_HEAP_TYPE heap, D3D12_RESOURCE_STATES state,
                           D3D12_CLEAR_VALUE const* clear, wchar_t const* name, MemorySubsystem subsystem, AllocationMode mode,
-                          ComPtr<ID3D12Resource>& resource) {
+                          ComPtr<ID3D12Resource>& resource, AdmissionResult* streaming_denial) {
     auto memory = device_memory(device);
     if (!memory)
         return E_UNEXPECTED;
     auto owner = memory->allocator.load().lock();
     if (!owner)
         return E_UNEXPECTED;
+    auto const streaming = mode != AllocationMode::Required && streaming_subsystem(subsystem);
+    auto       admit_range = [&](std::uint64_t bytes) {
+        if (!streaming) {
+            return true;
+        }
+        auto const result = memory->admit_streaming(bytes);
+        if (result == AdmissionResult::Preferred) {
+            return true;
+        }
+        if (streaming_denial && *streaming_denial != AdmissionResult::Deferred) {
+            *streaming_denial = result;
+        }
+        return false;
+    };
     D3D12MA::ALLOCATION_DESC request{};
     request.HeapType = heap;
     // First-frame history descriptors can reference targets before a
@@ -429,7 +521,10 @@ HRESULT allocate_resource(ID3D12Device& device, D3D12_RESOURCE_DESC const& desc,
             owner->allocator->GetD3D12Options().TiledResourcesTier == D3D12_TILED_RESOURCES_TIER_NOT_SUPPORTED)
             return E_OUTOFMEMORY;
         auto const count = (desc.Width + tile - 1) / tile;
-        auto       lifetime = Make<Lifetime>(memory, subsystem, count * tile);
+        if (!admit_range(count * tile)) {
+            return E_OUTOFMEMORY;
+        }
+        auto lifetime = Make<Lifetime>(memory, subsystem, count * tile, false, streaming);
         if (!lifetime)
             return E_OUTOFMEMORY;
         lifetime->owner = owner;
@@ -470,12 +565,22 @@ HRESULT allocate_resource(ID3D12Device& device, D3D12_RESOURCE_DESC const& desc,
             return E_OUTOFMEMORY;
         request.Flags = D3D12MA::ALLOCATION_FLAG_NEVER_ALLOCATE;
     } else if (mode == AllocationMode::Dedicated) {
+        if (streaming && !admit_range(device.GetResourceAllocationInfo(0, 1, &desc).SizeInBytes)) {
+            return E_OUTOFMEMORY;
+        }
         request.Flags = D3D12MA::ALLOCATION_FLAG_COMMITTED | D3D12MA::ALLOCATION_FLAG_WITHIN_BUDGET;
     }
     auto hr = create();
     if (FAILED(hr))
         return hr;
-    auto lifetime = Make<Lifetime>(memory, subsystem, allocation->GetSize());
+    // Placed resources can use smaller alignment than the default query.
+    // The pool-only attempt cannot open a new block, so check the allocator's
+    // actual range before exposing it or recording it as live.
+    auto const bytes = allocation->GetSize();
+    if (!admit_range(bytes)) {
+        return E_OUTOFMEMORY;
+    }
+    auto lifetime = Make<Lifetime>(memory, subsystem, bytes, false, streaming);
     if (!lifetime)
         return E_OUTOFMEMORY;
     // The native resource owns the range until its final release, including

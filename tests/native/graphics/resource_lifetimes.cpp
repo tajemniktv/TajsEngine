@@ -477,6 +477,119 @@ TEST(GraphicsResourceLifetimesGpu, ConcurrentOptionalAllocations) {
     EXPECT_GE(final.admission.peak_growth_bytes, large.Width);
 }
 
+TEST(GraphicsResourceLifetimesGpu, SharedStreamingRangeLimitIncludesPooledAndRetiringResources) {
+    using namespace tajs::graphics;
+    Device     first(tajs::test::validation()), second(tajs::test::validation());
+    auto const before = first.gpu_memory_snapshot().streaming;
+    EXPECT_EQ(before.limit_bytes, UINT64_MAX);
+    struct RestoreLimit {
+        Device&       device;
+        std::uint64_t bytes;
+        ~RestoreLimit() { device.set_streaming_allocation_limit(bytes); }
+    } restore{first, before.limit_bytes};
+
+    auto desc = buffer_description(4096, D3D12_RESOURCE_FLAG_NONE);
+    desc.Alignment = D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT;
+    auto const bytes = first.native().GetResourceAllocationInfo(0, 1, &desc).SizeInBytes;
+    auto       required = create_buffer(first.native(), desc.Width, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON,
+                                        L"Required mesh page backing", MemorySubsystem::MeshPages);
+    auto const backing = second.gpu_memory_snapshot().backing_bytes;
+    EXPECT_EQ(second.gpu_memory_snapshot().streaming.allocated_bytes, before.allocated_bytes);
+    first.set_streaming_allocation_limit(before.allocated_bytes + bytes);
+    first.set_optional_growth_limit(0);
+    second.set_optional_growth_limit(0);
+    EXPECT_EQ(second.gpu_memory_snapshot().streaming.limit_bytes, before.allocated_bytes + bytes);
+
+    auto allocate = [&](Device& device, MemorySubsystem group, AdmissionResult* outcome = nullptr) {
+        return create_optional_resource(device, desc, D3D12_RESOURCE_STATE_COMMON, L"Streaming range", group, nullptr, nullptr, nullptr,
+                                        false, outcome);
+    };
+    auto page = allocate(first, MemorySubsystem::MeshPages);
+    ASSERT_TRUE(page);
+    auto       alias = page;
+    auto const loaded = second.gpu_memory_snapshot();
+    EXPECT_EQ(loaded.backing_bytes, backing);
+    EXPECT_EQ(loaded.admission.charged_bytes, 0U);
+    EXPECT_EQ(loaded.streaming.allocated_bytes, before.allocated_bytes + bytes);
+    EXPECT_EQ(loaded.streaming.peak_allocated_bytes, std::max(before.peak_allocated_bytes, before.allocated_bytes + bytes));
+    EXPECT_FALSE(allocate(second, MemorySubsystem::Materials));
+    EXPECT_EQ(second.gpu_memory_snapshot().streaming.denials, before.denials + 1);
+
+    run_with_gpu_held(first, [&] {
+        first.begin();
+        first.defer_release(std::array{page.Get(), page.Get()});
+        first.submit(false);
+        auto const queued = first.last_submission();
+        page.Reset();
+        auto const held = second.gpu_memory_snapshot().streaming;
+        EXPECT_EQ(held.allocated_bytes, before.allocated_bytes + bytes);
+        EXPECT_EQ(held.pending_retirement_bytes, before.pending_retirement_bytes + bytes);
+        EXPECT_FALSE(allocate(second, MemorySubsystem::Materials));
+        EXPECT_FALSE(first.submission_complete(queued));
+    });
+    first.wait_idle();
+    EXPECT_EQ(second.gpu_memory_snapshot().streaming.pending_retirement_bytes, before.pending_retirement_bytes);
+    EXPECT_FALSE(allocate(second, MemorySubsystem::Materials));
+    alias.Reset();
+    EXPECT_EQ(second.gpu_memory_snapshot().streaming.allocated_bytes, before.allocated_bytes);
+    auto mip = allocate(second, MemorySubsystem::Materials);
+    ASSERT_TRUE(mip);
+    EXPECT_EQ(first.gpu_memory_snapshot().streaming.allocated_bytes, before.allocated_bytes + bytes);
+    EXPECT_EQ(first.gpu_memory_snapshot().streaming.denials, before.denials + 3);
+    EXPECT_EQ(first.gpu_memory_snapshot().streaming.deferred, before.deferred + 3);
+    mip.Reset();
+    // One range left, two callers. Only the losing reader should signal
+    // pressure, regardless of which wrapper updated diagnostics last.
+    AdmissionResult mesh_result{}, mip_result{};
+    auto            worker = std::async(std::launch::async, [&] { return allocate(second, MemorySubsystem::Materials, &mip_result); });
+    page = allocate(first, MemorySubsystem::MeshPages, &mesh_result);
+    mip = worker.get();
+    ASSERT_NE(page.Get() != nullptr, mip.Get() != nullptr);
+    EXPECT_EQ(mesh_result == AdmissionResult::Deferred, !page);
+    EXPECT_EQ(mip_result == AdmissionResult::Deferred, !mip);
+    EXPECT_EQ(first.gpu_memory_snapshot().streaming.allocated_bytes, before.allocated_bytes + bytes);
+    EXPECT_EQ(first.gpu_memory_snapshot().streaming.peak_allocated_bytes,
+              std::max(before.peak_allocated_bytes, before.allocated_bytes + bytes));
+}
+
+TEST(GraphicsResourceLifetimesGpu, StreamingLimitCanReduceDedicatedGrowth) {
+    using namespace tajs::graphics;
+    Device     device(tajs::test::validation());
+    auto const before = device.gpu_memory_snapshot();
+    struct RestoreLimit {
+        Device&       device;
+        std::uint64_t bytes;
+        ~RestoreLimit() { device.set_streaming_allocation_limit(bytes); }
+    } restore{device, before.streaming.limit_bytes};
+
+    auto preferred = buffer_description(24ULL << 20, D3D12_RESOURCE_FLAG_NONE);
+    auto reduced = buffer_description(20ULL << 20, D3D12_RESOURCE_FLAG_NONE);
+    preferred.Alignment = reduced.Alignment = D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT;
+    auto const bytes = device.native().GetResourceAllocationInfo(0, 1, &reduced).SizeInBytes;
+    device.set_streaming_allocation_limit(before.streaming.allocated_bytes + bytes);
+    auto allocate = [&](D3D12_RESOURCE_DESC const& desc, D3D12_RESOURCE_DESC const* fallback = nullptr) {
+        return create_optional_resource(device, desc, D3D12_RESOURCE_STATE_COMMON, L"Streaming allocation", MemorySubsystem::MeshPages,
+                                        fallback);
+    };
+    auto page = allocate(preferred, &reduced);
+    ASSERT_TRUE(page);
+    EXPECT_EQ(page->GetDesc().Width, reduced.Width);
+    auto const admitted = device.gpu_memory_snapshot();
+    EXPECT_EQ(admitted.admission.charged_bytes, bytes);
+    EXPECT_EQ(admitted.admission.last, AdmissionResult::Reduced);
+    EXPECT_EQ(admitted.streaming.allocated_bytes, before.streaming.allocated_bytes + bytes);
+    EXPECT_EQ(admitted.streaming.denials, before.streaming.denials);
+    EXPECT_FALSE(allocate(preferred));
+    EXPECT_EQ(device.gpu_memory_snapshot().streaming.denials, before.streaming.denials + 1);
+    EXPECT_EQ(device.gpu_memory_snapshot().streaming.deferred, before.streaming.deferred);
+    EXPECT_FALSE(allocate(reduced));
+    EXPECT_EQ(device.gpu_memory_snapshot().streaming.denials, before.streaming.denials + 2);
+    EXPECT_EQ(device.gpu_memory_snapshot().streaming.deferred, before.streaming.deferred + 1);
+    page.Reset();
+    EXPECT_TRUE(allocate(reduced));
+    EXPECT_EQ(device.gpu_memory_snapshot().streaming.allocated_bytes, before.streaming.allocated_bytes);
+}
+
 TEST(GraphicsResourceLifetimesGpu, MemoryPressure) {
     using namespace tajs;
     using graphics::MemorySubsystem;
@@ -700,13 +813,22 @@ TEST(GraphicsResourceLifetimesGpu, SparseTexturePrefix) {
     };
     auto coarse = upload(3, 10, nullptr);
     device.wait_idle();
-    auto const baseline = device.gpu_memory_snapshot().subsystem(MemorySubsystem::Materials);
+    auto const baseline_memory = device.gpu_memory_snapshot();
+    auto const baseline = baseline_memory.subsystem(MemorySubsystem::Materials);
+    auto const baseline_streaming = baseline_memory.streaming;
     auto       middle = upload(2, 3, &coarse);
     ASSERT_GT(middle.mapped_tiles, 0U);
     EXPECT_EQ(middle.first_mip, 2U);
     device.wait_idle();
     constexpr auto tile = std::uint64_t{D3D12_TILED_RESOURCE_TILE_SIZE_IN_BYTES};
     auto const     middle_bytes = middle.mapped_tiles * tile;
+    device.set_streaming_allocation_limit(baseline_streaming.allocated_bytes + middle_bytes);
+    auto rejected = upload(0, 2, &middle);
+    EXPECT_FALSE(rejected.resource);
+    auto const limited = device.gpu_memory_snapshot().streaming;
+    EXPECT_GT(limited.denials, baseline_streaming.denials);
+    EXPECT_EQ(limited.allocated_bytes, baseline_streaming.allocated_bytes + middle_bytes);
+    device.set_streaming_allocation_limit(baseline_streaming.limit_bytes);
     SampledTexture full;
     run_with_gpu_held(device, [&] {
         device.begin();
@@ -723,6 +845,9 @@ TEST(GraphicsResourceLifetimesGpu, SparseTexturePrefix) {
         auto const grown = device.gpu_memory_snapshot().subsystem(MemorySubsystem::Materials);
         EXPECT_EQ(grown.allocated_bytes, baseline.allocated_bytes + full.mapped_tiles * tile);
         EXPECT_EQ(grown.pending_retirement_bytes, baseline.pending_retirement_bytes + full.mapped_tiles * tile);
+        auto const streaming = device.gpu_memory_snapshot().streaming;
+        EXPECT_EQ(streaming.allocated_bytes, baseline_streaming.allocated_bytes + full.mapped_tiles * tile);
+        EXPECT_EQ(streaming.pending_retirement_bytes, baseline_streaming.pending_retirement_bytes + full.mapped_tiles * tile);
     });
     device.wait_idle();
     auto const full_bytes = full.mapped_tiles * tile;
@@ -765,6 +890,8 @@ TEST(GraphicsResourceLifetimesGpu, SparseTexturePrefix) {
     auto const after = device.gpu_memory_snapshot();
     EXPECT_EQ(after.subsystem(MemorySubsystem::Materials).allocated_bytes, baseline.allocated_bytes);
     EXPECT_EQ(after.subsystem(MemorySubsystem::Materials).pending_retirement_bytes, baseline.pending_retirement_bytes);
+    EXPECT_EQ(after.streaming.allocated_bytes, baseline_streaming.allocated_bytes);
+    EXPECT_EQ(after.streaming.pending_retirement_bytes, baseline_streaming.pending_retirement_bytes);
     EXPECT_GE(retiring.backing_bytes, after.backing_bytes + full_bytes);
     EXPECT_GT(retiring.block_count, after.block_count);
 }

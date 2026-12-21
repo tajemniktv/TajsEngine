@@ -248,6 +248,7 @@ std::uint64_t run_play_window(runtime::PlayPreview& play, std::filesystem::path 
     std::uint64_t    submitted_epoch = 0;
     std::string_view delay;
     std::wstring     preparation_step;
+    bool             renderer_focused = false;
     auto             render = [&](Frame const& frame) {
         TAJS_PROFILE_SCOPE_CATEGORY("Play render", diagnostics::Category::Render);
         auto const width = frame.width, height = frame.height;
@@ -365,6 +366,7 @@ std::uint64_t run_play_window(runtime::PlayPreview& play, std::filesystem::path 
                     next_tick = now + 8ms;
                 }
             }
+            std::shared_ptr<Frame const> render_frame;
             if (ready && latest) {
                 auto heading = latest->heading.empty()
                                    ? std::wstring(title)
@@ -379,8 +381,21 @@ std::uint64_t run_play_window(runtime::PlayPreview& play, std::filesystem::path 
                 }
                 if (now >= next_render && window.presentable() && width && height && width == latest->width && height == latest->height &&
                     dpi == latest->dpi) {
-                    recording.submit([&, frame = latest] { render(*frame); });
+                    render_frame = latest;
                     next_render = now + (frames ? 1ms : 8ms);
+                }
+            }
+            if (ready) {
+                bool const foreground = tajs::platform::Window::presentable_foreground() == window.handle();
+                if (render_frame || foreground != renderer_focused) {
+                    recording.submit([&, foreground, frame = std::move(render_frame)] {
+                        if (renderer_focused != foreground) {
+                            renderer.set_viewport_focused(foreground);
+                            renderer_focused = foreground;
+                        }
+                        if (frame)
+                            render(*frame);
+                    });
                 }
             }
             timer.wait_until(now + 2ms);

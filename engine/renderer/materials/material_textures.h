@@ -90,7 +90,7 @@ public:
     static void validate_bindings(std::span<SceneInstance const> instances);
     Publication prepare(std::span<SceneInstance const> instances, unsigned stream_cpu_mib = 0);
     bool update_mips(std::span<SceneInstance const> instances, scene::Camera const& camera, unsigned width, unsigned height,
-                     unsigned budget_kib, unsigned gpu_mib = 2048, unsigned cpu_mib = 512);
+                     unsigned budget_kib, unsigned gpu_mib = 2048, unsigned cpu_mib = 512, bool yield_detail = false);
     struct TextureFootprint {
         unsigned    slot, width, height, format, levels, first_mip, mapped_tiles;
         std::size_t encoded_bytes, payload_bytes, fallback_bytes;

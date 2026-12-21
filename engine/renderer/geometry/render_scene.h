@@ -104,8 +104,8 @@ public:
     [[nodiscard]] Footprints footprints() const;
     [[nodiscard]] MaterialMipStats const& material_mips() const { return material_textures_.mip_stats(); }
     bool update_material_mips(scene::Camera const& camera, unsigned width, unsigned height, unsigned budget_kib, unsigned gpu_mib = 2048,
-                              unsigned cpu_mib = 512) {
-        return material_textures_.update_mips(instances_, camera, width, height, budget_kib, gpu_mib, cpu_mib);
+                              unsigned cpu_mib = 512, bool yield_detail = false) {
+        return material_textures_.update_mips(instances_, camera, width, height, budget_kib, gpu_mib, cpu_mib, yield_detail);
     }
     [[nodiscard]] scene::WorldChangeHistory const& changes() const { return changes_; }
     [[nodiscard]] std::uint64_t visibility_bytes(bool layers) const;

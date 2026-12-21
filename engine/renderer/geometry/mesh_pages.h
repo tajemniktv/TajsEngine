@@ -14,7 +14,7 @@ struct PendingMeshPage;
 class RenderResources;
 struct RenderMesh;
 
-enum class MeshPageFallback { None, DetailBudget, RowLimit, BackingLimit, Admission };
+enum class MeshPageFallback { None, DetailBudget, RowLimit, BackingLimit, Admission, ViewportPriority };
 constexpr std::string_view mesh_page_fallback_name(MeshPageFallback fallback) {
     switch (fallback) {
         case MeshPageFallback::None:
@@ -27,6 +27,8 @@ constexpr std::string_view mesh_page_fallback_name(MeshPageFallback fallback) {
             return "committed_byte_limit";
         case MeshPageFallback::Admission:
             return "gpu_admission";
+        case MeshPageFallback::ViewportPriority:
+            return "focused_viewport";
     }
     return "unknown";
 }
@@ -132,7 +134,8 @@ struct MeshPageStatus {
 class MeshPageCache {
 public:
     void select(scene::RenderWorldSnapshot const& world, scene::Camera const& camera, unsigned width, unsigned height,
-                FrameOptions const& options, MeshLodSelection& result, RenderResources* resources, float turn_radians, bool interactive);
+                FrameOptions const& options, MeshLodSelection& result, RenderResources* resources, float turn_radians, bool interactive,
+                bool yield_detail = false);
     bool cooks_ready() const;
     void retire_unused(RenderResources& resources);
 
@@ -171,7 +174,7 @@ private:
         std::shared_ptr<MeshPageSet const>           published;
     };
     void publish(Entry& entry, RenderResources& resources, bool clusters, MeshLodSelection& result, std::size_t& alive, std::size_t& growth,
-                 std::vector<PendingMeshPage>& uploads);
+                 std::vector<PendingMeshPage>& uploads, bool yield_detail);
     std::unordered_map<assets::MeshAsset const*, Entry> entries_;
     // Recent immutable GPU hierarchy cuts only. Never retain a device resource
     // or a source mesh through this cache. Most recently used first.

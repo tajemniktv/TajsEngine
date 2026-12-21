@@ -43,11 +43,13 @@ struct EditorPreferences {
     DistanceUnit                             distance_unit = DistanceUnit::Meters;
     bool                                     vsync = true;
     unsigned                                 frame_limit = 0;
+    unsigned                                 streaming_allocation_limit_mib = 0;
     float                                    camera_speed_mps = default_camera_speed_mps;
     WorkspacePreferences                     workspace;
     std::array<std::optional<core::Rect>, 5> floating_panels;
     KeyBindings                              keybindings;
 
+    [[nodiscard]] std::uint64_t streaming_allocation_limit_bytes() const;
     bool operator==(EditorPreferences const&) const = default;
 };
 

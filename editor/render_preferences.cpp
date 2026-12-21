@@ -160,6 +160,10 @@ std::array const schema{
     editor_setting<&EditorPreferences::frame_limit>("frame_limit", "Editor frame limit", "Limits window presentation. Zero is unlimited.",
                                                     "prefs.cap", "fps",
                                                     core::SettingRange{.minimum = 0.0L, .maximum = EditorPreferences::max_frame_limit}),
+    editor_setting<&EditorPreferences::streaming_allocation_limit_mib>(
+        "streaming_allocation_limit_mib", "Streaming allocation limit",
+        "Caps GPU backing allocated for mesh page and texture mip streaming across views. Zero uses the device budget.",
+        "prefs.streaming_allocation_limit", "MiB"),
     editor_setting<&EditorPreferences::camera_speed_mps>(
         "camera_speed_mps", "Movement speed", "Sets the base speed of the editor fly camera.", "prefs.speed", "m/s",
         core::SettingRange{.minimum = 0.0L, .maximum = std::numeric_limits<float>::max(), .include_minimum = false}),
@@ -222,6 +226,12 @@ std::filesystem::path local_app_data() {
 
 bool store_editor_preferences(std::filesystem::path const& path, EditorPreferences const& preferences, bool replace);
 } // namespace
+
+std::uint64_t EditorPreferences::streaming_allocation_limit_bytes() const {
+    if (streaming_allocation_limit_mib == 0U)
+        return std::numeric_limits<std::uint64_t>::max();
+    return std::uint64_t{streaming_allocation_limit_mib} * (1ULL << 20U);
+}
 
 std::span<EditorSetting const> editor_setting_schema() { return schema; }
 

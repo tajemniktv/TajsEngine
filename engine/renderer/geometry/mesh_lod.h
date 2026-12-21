@@ -28,6 +28,7 @@ struct MeshLodStatus {
 struct MeshReaderRequest {
     bool rays = false;
     bool shadow_maps = false;
+    bool yield_detail = false;
 };
 
 struct MeshChoice {
@@ -75,6 +76,7 @@ struct MeshLodSelection {
     MeshLodStatus                            status;
     std::vector<MeshPageUploadRange>         uploads;
     bool                                     retry_admission = false;
+    bool                                     capacity_deferred = false;
 };
 
 inline constexpr std::size_t mesh_page_row_limit = 4096;

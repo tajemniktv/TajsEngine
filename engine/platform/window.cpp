@@ -410,6 +410,11 @@ SIZE Window::client_size() const {
 
 bool Window::presentable() const { return IsWindowVisible(window_) != FALSE && IsIconic(window_) == FALSE; }
 
+HWND Window::presentable_foreground() {
+    auto const window = GetForegroundWindow();
+    return window && IsWindowVisible(window) && !IsIconic(window) ? window : nullptr;
+}
+
 float Window::dpi_scale() const {
     auto const dpi = GetDpiForWindow(window_);
     return dpi != 0U ? static_cast<float>(dpi) / static_cast<float>(USER_DEFAULT_SCREEN_DPI) : 1.0f;

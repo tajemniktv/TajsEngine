@@ -626,3 +626,30 @@ TEST(SettingsTypedScopes, EditorDistanceRoundTrip) {
         }
     }
 }
+
+TEST(SettingsTypedScopes, EditorStreamingAllocationLimitRoundTrip) {
+    using namespace tajs;
+    test::TestDirectory temp;
+    auto const          path = std::filesystem::path(temp.path()) / "editor.ini";
+    std::ofstream(path) << "frame_limit=120\n";
+    auto preferences = editor::load_editor_preferences(path);
+    EXPECT_EQ(preferences.streaming_allocation_limit_bytes(), std::numeric_limits<std::uint64_t>::max());
+
+    auto const schema = editor::editor_setting_schema();
+    auto const limit = std::ranges::find(schema, "streaming_allocation_limit_mib", &editor::EditorSetting::key);
+    ASSERT_NE(limit, schema.end());
+    EXPECT_EQ(limit->unit, "MiB");
+    EXPECT_EQ(limit->scopes, static_cast<core::SettingScopeMask>(core::SettingScope::Editor));
+    EXPECT_FALSE(limit->presentation_key.empty());
+    editor::edit_editor_setting(preferences, *limit, "768");
+    EXPECT_THROW(editor::edit_editor_setting(preferences, *limit, "-1"), std::invalid_argument);
+    editor::save_editor_preferences(path, preferences);
+    auto reopened = editor::load_editor_preferences(path);
+    EXPECT_EQ(reopened.streaming_allocation_limit_mib, 768U);
+    EXPECT_EQ(reopened.streaming_allocation_limit_bytes(), 805306368ULL);
+    EXPECT_EQ(reopened.frame_limit, 120U);
+
+    editor::edit_editor_setting(reopened, *limit, std::nullopt);
+    editor::save_editor_preferences(path, reopened);
+    EXPECT_EQ(editor::load_editor_preferences(path).streaming_allocation_limit_bytes(), std::numeric_limits<std::uint64_t>::max());
+}
