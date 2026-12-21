@@ -22,11 +22,19 @@ add_test(NAME assets.native_storage
 set_tests_properties(assets.native_storage PROPERTIES
     LABELS "workflow;assets;gpu;hardware;offscreen;expensive;regression" RESOURCE_LOCK graphics_device TIMEOUT 900)
 
+find_package(Python3 COMPONENTS Interpreter QUIET)
+if(Python3_Interpreter_FOUND)
+    add_test(NAME assets.import_reconciliation
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/import_reconciliation.py" "$<TARGET_FILE:TajsEngine>")
+    set_tests_properties(assets.import_reconciliation PROPERTIES LABELS "workflow;assets;cpu;small;regression" TIMEOUT 120)
+endif()
+
 if(TAJS_INTERACTIVE_EDITOR_TESTS)
     find_package(Python3 REQUIRED COMPONENTS Interpreter)
     set(long_desktop_workflows
         cross_window_drag
         material_pending_save
+        import_review
         model_import_workflow
         multi_viewport
         renderer_authoring
@@ -64,6 +72,7 @@ if(TAJS_INTERACTIVE_EDITOR_TESTS)
     tajs_desktop_workflow(outdoor_clock 300)
     tajs_desktop_workflow(navigation_authoring 240)
     tajs_desktop_workflow(terrain_regions_editor 240)
+    tajs_desktop_workflow(import_review 480)
     tajs_desktop_workflow(model_import_workflow 480)
     tajs_desktop_workflow(queued_import_save 180)
     add_test(NAME ui.gallery

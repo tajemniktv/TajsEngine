@@ -1,5 +1,6 @@
 #include "tests/support/environment.h"
 #include "engine/assets/gltf.h"
+#include "engine/assets/import_material.h"
 #include "engine/renderer/transport/ray_acceleration.h"
 #include "engine/assets/blend_stream.h"
 #include "engine/assets/native_asset_codec.h"
@@ -760,4 +761,120 @@ TEST(AssetsGltfImport, BlenderStreamRejectsAttributePastChunkEnd) {
     std::filesystem::create_directories(path.parent_path());
     write(path, R"({"format":"tajs.blender.stream","version":1,"lights":[],"chunks":[12],"streams":[[0,4,1,3,false]]})");
     EXPECT_THROW(tajs::assets::load_blend_stream(path), std::invalid_argument);
+}
+
+TEST(AssetsGltfImport, ReconcileMaterialPinsAndSampler) {
+    using namespace tajs::assets;
+    MaterialAsset source{};
+    source.surface.metallic = 0.5F;
+    source.textures[0].texture = {1, 1};
+    ImportReview     review{};
+    ImportProvenance base{};
+    auto             local = merge_import_material(nullptr, source, base, review, {}, {});
+    local.textures[0].sampling.minification = TextureFilter::Nearest;
+    AssetRecord      old{.id = new_asset_id(),
+                         .name = "Paint",
+                         .folder = {},
+                         .source = "paint.gltf",
+                         .source_key = "paint",
+                         .payload = std::make_shared<AssetPayload>(local),
+                         .import_provenance = base};
+    ImportProvenance pinned{};
+    auto const       key = "field:paint:metallic";
+    local = merge_import_material(&old, source, pinned, review, {{key, "local"}}, {});
+    ASSERT_FALSE(review.blocked());
+    old.import_provenance = pinned;
+    source.surface.metallic = 0.625F;
+    source.textures[0].texture = {2, 2};
+    ImportProvenance accepted{};
+    review = {};
+    merge_import_material(&old, source, accepted, review, {}, {});
+    EXPECT_TRUE(review.blocked());
+    review = {};
+    local = merge_import_material(&old, source, accepted, review, {{key, "local"}}, {});
+    ASSERT_FALSE(review.blocked());
+    EXPECT_EQ(local.surface.metallic, 0.5F);
+    EXPECT_EQ(local.textures[0].texture, source.textures[0].texture);
+    EXPECT_EQ(local.textures[0].sampling.minification, TextureFilter::Nearest);
+    old.payload = std::make_shared<AssetPayload>(local);
+    old.import_provenance = accepted;
+    review = {};
+    auto const reset = merge_import_material(&old, source, accepted, review, {{key, "source"}}, {});
+    EXPECT_FALSE(review.blocked());
+    EXPECT_EQ(reset.surface.metallic, 0.625F);
+}
+
+TEST(AssetsGltfImport, OmittedImageRequiresFillDecision) {
+    using namespace tajs::assets;
+    ImportReview                     review{};
+    ImportProvenance                 base{};
+    std::array<std::string, 1> const missing{"base_color_texture"};
+    auto                             local = merge_import_material(nullptr, {}, base, review, {}, missing);
+    AssetRecord                      old{.id = new_asset_id(),
+                                         .name = "Paint",
+                                         .folder = {},
+                                         .source = "paint.gltf",
+                                         .source_key = "paint",
+                                         .payload = std::make_shared<AssetPayload>(local),
+                                         .import_provenance = base};
+    MaterialAsset                    source{};
+    source.textures[0].texture = {1, 1};
+    review = {};
+    merge_import_material(&old, source, base, review, {}, {});
+    EXPECT_TRUE(review.blocked());
+    review = {};
+    auto const filled = merge_import_material(&old, source, base, review, {{"field:paint:base_color_texture", "source"}}, {});
+    EXPECT_FALSE(review.blocked());
+    EXPECT_EQ(filled.textures[0].texture, source.textures[0].texture);
+}
+
+TEST(AssetsGltfImport, DatabasePinsEqualAssignmentAndResetsAcceptedSource) {
+    using namespace tajs::assets;
+    AssetDatabase    assets;
+    ImportReview     review{};
+    ImportProvenance provenance{.group = new_asset_id(), .importer = "gltf", .fingerprint = {}, .original_source = "paint.gltf"};
+    MaterialAsset    source{};
+    source.surface.metallic = 0.5F;
+    auto       local = merge_import_material(nullptr, source, provenance, review, {}, {});
+    auto const id = assets.create("Paint", local, {}, "paint.gltf", "paint", provenance);
+    EXPECT_TRUE(assets.set_material_parameter(id, "metallic", "0.5"));
+    source.surface.metallic = 0.625F;
+    merge_import_material(assets.find(id), source, provenance, review, {}, {});
+    EXPECT_TRUE(review.blocked());
+    review = {};
+    local = merge_import_material(assets.find(id), source, provenance, review, {{"field:paint:metallic", "local"}}, {});
+    ASSERT_FALSE(review.blocked());
+    assets.replace(id, local);
+    assets.set_import_source(id, "paint.gltf", provenance);
+    EXPECT_TRUE(assets.set_material_parameter(id, "metallic", std::nullopt));
+    EXPECT_EQ(assets.find(id)->get<MaterialAsset>()->surface.metallic, 0.625F);
+    source.surface.metallic = 0.875F;
+    auto const updated = merge_import_material(assets.find(id), source, provenance, review, {}, {});
+    EXPECT_FALSE(review.blocked());
+    EXPECT_EQ(updated.surface.metallic, 0.875F);
+}
+
+TEST(AssetsGltfImport, ExplicitClearSurvivesMissingImageAndResetRestoresBinding) {
+    using namespace tajs::assets;
+    AssetDatabase    assets;
+    auto const       image = std::make_shared<ImageAsset const>(ImageAsset{Bytes(png.begin(), png.end())});
+    auto const       texture = assets.create("Albedo", Texture2DAsset{.image = image});
+    ImportReview     review{};
+    ImportProvenance provenance{.group = new_asset_id(), .importer = "gltf", .fingerprint = {}, .original_source = "paint.gltf"};
+    MaterialAsset    source{};
+    source.textures[0].texture = texture;
+    source.textures[0].texcoord = 1;
+    auto       local = merge_import_material(nullptr, source, provenance, review, {}, {});
+    auto const id = assets.create("Paint", local, {}, "paint.gltf", "paint", provenance);
+    assets.set_material_texture(id, "base_color_texture", AssetTextureBinding{});
+    std::array<std::string, 1> const missing{"base_color_texture"};
+    auto const                       retained = merge_import_material(assets.find(id), {}, provenance, review, {}, missing);
+    EXPECT_FALSE(review.blocked());
+    EXPECT_FALSE(retained.textures[0].texture);
+    assets.set_import_source(id, "paint.gltf", provenance);
+    auto const repaired = merge_import_material(assets.find(id), source, provenance, review, {}, {});
+    EXPECT_FALSE(review.blocked());
+    EXPECT_FALSE(repaired.textures[0].texture);
+    assets.set_material_texture(id, "base_color_texture", std::nullopt);
+    EXPECT_EQ(assets.find(id)->get<MaterialAsset>()->textures[0], source.textures[0]);
 }

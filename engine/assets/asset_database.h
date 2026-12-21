@@ -212,6 +212,8 @@ struct ImportProvenance {
     bool                  allow_index_matches = false;
     bool                  allow_missing_textures = false;
 
+    std::string import_state{};
+
     bool operator==(ImportProvenance const&) const = default;
 };
 

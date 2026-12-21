@@ -27,6 +27,33 @@ evidence needed to establish that it preserves a source value.
   image recovery, report the omitted binding and its repair route. Treat corrupt
   images, invalid values and ambiguous dependencies as distinct outcomes.
 
+## Reviewing static glTF and GLB
+
+In an open project, select one source for Import, Reimport or Relink.
+Review the Scene tree, search by member or diagnostic, and select a row
+to inspect native IDs, paths, bindings and available actions. **Problems
+only** filters the list. Repair a file and choose **Retry** to read it
+again. Cancel leaves the proposal unpublished. After acceptance, use Undo.
+
+- Choose an owned asset or reference an existing Material, Material
+  Instance or Texture 2D. Referenced assets keep their own definitions and
+  provenance. A rename can be matched to a retained member. Check uncertain
+  index matches again when the source changes. Removed assets stay available.
+- Material fields and slot assignments compare the last accepted source
+  with the working and incoming values. Independent changes merge. Resolve
+  a conflict with **Keep local** or **Use source**. Reset on a material
+  property restores the accepted source value. A missing image cannot clear
+  a saved binding. Recovery can retain it pending repair.
+- Review changed hierarchies as a unit. **Preserve** keeps the current
+  entities. **Replace** assigns fresh IDs and leaves old overrides dormant.
+  Multi-select can create new groups. Refresh an existing group separately.
+- Check **Save group** before accepting. A pre-existing dirty edit on an
+  affected document defers automatic persistence. Save the group together.
+  A placement in the destination Scene needs its own save.
+
+[Command-line review](DEVELOPMENT.md#inspect-a-gltf-or-glb-import) uses the
+same mapping and conflict decisions.
+
 ## Source mapping
 
 The table describes current adapter paths. An approximation can preserve selected values while changing how the material behaves in the source renderer.

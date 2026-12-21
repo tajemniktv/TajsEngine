@@ -116,6 +116,7 @@ struct ModelMaterialSource {
     std::shared_ptr<SurfaceMaterial const>          surface;
     std::optional<std::uint32_t>                    source_index{};
     std::optional<ModelMetallicRoughnessExpression> metallic_roughness{};
+    std::vector<std::string>                        missing_bindings{};
 };
 
 struct ModelImageSource {
@@ -142,6 +143,7 @@ struct ModelSource {
     ModelFormat                                   format = ModelFormat::Gltf;
     ModelImportOptions                            import_options{};
     std::vector<std::string>                      diagnostics;
+    std::vector<std::filesystem::path>            missing_images{};
 };
 
 // File paths are relative to the model document's parent, including dependencies.

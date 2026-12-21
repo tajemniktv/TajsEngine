@@ -36,7 +36,7 @@ def hold_writer(root):
         kernel.CloseHandle(handle)
 
 
-def exercise(exe, root, commands, check_limit=False):
+def exercise(exe, root, commands, check_limit=False, *, reviewed_source=None):
     root.mkdir()
     project = root / "Queue.tproject"
     env = dict(os.environ, LOCALAPPDATA=str(root / "profile"))
@@ -44,8 +44,15 @@ def exercise(exe, root, commands, check_limit=False):
     scene = root / "Content" / "Scenes" / "Main.tscene"
     original = json.loads(fixture.read(scene))
     camera = original["payload"]["graph"]["entities"][0]["id"]
-    source = root / "Triangle.obj"
-    source.write_text("o Triangle\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n", encoding="ascii")
+    if reviewed_source is None:
+        source = root / "Triangle.obj"
+        source.write_text("o Triangle\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n", encoding="ascii")
+        review = []
+        accept = "modal.save"
+    else:
+        source = reviewed_source
+        review = ["perform\tmodal.save\tactivate", "wait-for\timport.review.accept\tenabled\ttrue"]
+        accept = "import.review.accept"
     start = root / "start"
     script = root / "queue.tsv"
     log = root / "output.jsonl"
@@ -55,21 +62,32 @@ def exercise(exe, root, commands, check_limit=False):
         edits += [
             f"perform\tdetails.field.0\tset-value\tAt save {index}",
             "perform\tstatus.save\tactivate", f"perform\tcommand.{command}.menu\tactivate",
-            f"assert\tstatus.message\tlabel\t{status}",
+            # Reviewed imports display task progress here. Read the persisted snapshot below to prove queueing.
+            "assert\timport.progress\tlabel\tSaving accepted assets…" if reviewed_source
+            else f"assert\tstatus.message\tlabel\t{status}",
         ]
     if check_limit:
         edits += [
             "perform\tstatus.save\tactivate", "perform\tcommand.659.menu\tactivate",
             "assert\tstatus.message\tlabel\tSave queue full. Retry after the pending saves finish.",
         ]
+    history = []
+    if reviewed_source:
+        # The accepted graph has one undo action even before the writer can persist it.
+        history = [
+            "perform\tstatus.save\tactivate", "perform\tcommand.669.menu\tactivate",
+            "assert\tstatus.save\tlabel\tSaved",
+            "perform\tstatus.save\tactivate", "perform\tcommand.670.menu\tactivate",
+            "assert\tstatus.save\tlabel\tUnsaved (1)",
+        ]
     script.write_text("\n".join([
         "perform\tcommand.126\tactivate", f"drop-file\tcontent.entries\t{source}",
-        "wait-for\tmodal.title\tlabel\tImport assets", "snapshot\tready", f"wait-file\t{start}",
-        "perform\tmodal.save\tactivate", "wait-for\tstatus.save\tlabel\tUnsaved (1)",
+        "wait-for\tmodal.title\tlabel\tImport assets", *review, "snapshot\tready", f"wait-file\t{start}",
+        f"perform\t{accept}\tactivate", "wait-for\tstatus.save\tlabel\tUnsaved (1)", *history,
         f"perform\toutliner.entity.{camera}\tactivate",
         *edits,
         "perform\tdetails.field.0\tset-value\tLater draft", "snapshot\tedited",
-        "wait-for\tstatus.message\tlabel-prefix\tImported Triangle.obj",
+        f"wait-for\tstatus.message\tlabel-prefix\tImported {source.name}",
         "assert\tdetails.field.0\tvalue\tLater draft", "snapshot\tfinished",
     ]) + "\n", encoding="utf-8")
 
@@ -99,7 +117,7 @@ def exercise(exe, root, commands, check_limit=False):
 
     nodes = {item["id"]: item for item in snapshot("finished")["nodes"]}
     records = dict(fixture.documents(project))
-    assert any(item.get("source", {}).get("path", "").endswith("Triangle.obj") for item in records.values()), list(records)
+    assert any(item.get("source", {}).get("path", "").endswith(source.name) for item in records.values()), list(records)
     saved = records[scene]
     name = next(item["name"] for item in saved["payload"]["graph"]["entities"] if item["id"] == camera)
     assert name == f"At save {len(commands)}", (root.name, "persisted camera", name)

@@ -92,6 +92,8 @@ add_library(tajs_engine STATIC
         assets/mesh_detail.cpp
         assets/mesh_displacement.cpp
         assets/native_import.cpp
+        assets/import_correspondence.cpp
+        assets/import_material.cpp
         assets/obj.cpp
         assets/pbrt.cpp
         assets/pbrt_spectrum.cpp

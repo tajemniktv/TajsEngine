@@ -171,6 +171,17 @@ Options parse_options(int argc, wchar_t** argv) {
                 throw std::runtime_error("Expected a relative directory after the project layout option.");
             }
             options.content_roots.emplace_back(argv[index]);
+        } else if (flag == L"--inspect-import") {
+            options.inspect_import = true;
+        } else if (flag == L"--import-choice") {
+            if (argc - index <= 2) {
+                throw std::invalid_argument("--import-choice requires KEY VALUE.");
+            }
+            auto key = tajs::editor::utf8(argv[++index]);
+            auto value = tajs::editor::utf8(argv[++index]);
+            if (key.empty() || value.empty() || !options.import_decisions.emplace(key, value).second) {
+                throw std::invalid_argument("Provide one nonempty choice per import key.");
+            }
         } else if (flag == L"--reimport-textures") {
             options.reimport_textures = true;
         } else if (flag == L"--reimport-asset" || flag == L"--relink-source") {
@@ -458,6 +469,8 @@ void write_usage() {
         << "TajsEngine --project FILE.tproject --reimport-asset ASSET_ID [--replace-imported-hierarchy] [--allow-index-matches] [--allow-missing-textures]\n";
     std::cout
         << "TajsEngine --project FILE.tproject --relink-source ASSET_ID FILE [--managed-source] [--replace-imported-hierarchy] [--allow-index-matches] [--allow-missing-textures]\n";
+    std::cout
+        << "Use --inspect-import with a glTF/GLB import, reimport or relink for a dry run. Repeat --import-choice KEY VALUE to resolve review rows.\n";
     std::cout << "TajsEngine --project FILE.tproject --set-material-texture MATERIAL_ID PROPERTY TEXTURE_ID\n";
     std::cout << "TajsEngine --project FILE.tproject --clear-material-texture MATERIAL_ID PROPERTY\n";
     std::cout << "TajsEngine --project FILE.tproject --reset-material-texture MATERIAL_ID PROPERTY\n";

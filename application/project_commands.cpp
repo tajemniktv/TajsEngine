@@ -487,9 +487,50 @@ void author_native_assets(Options const& options) {
         };
         auto const managed = assets::native_import_reads_managed_source(database, *source, import_options);
         auto const model_options = assets::native_import_model_options(database, *source, import_options);
-        imported = assets::apply_native_import(
-            database, assets::read_native_import(*source, target ? target->kind() : assets::AssetKind::StaticMesh, managed, model_options),
-            import_options);
+        auto decoded = assets::read_native_import(*source, target ? target->kind() : assets::AssetKind::StaticMesh, managed, model_options);
+        if (assets::reviewable_import(*source)) {
+            assets::NativeImportProposal proposal{};
+            proposal.options = import_options;
+            proposal.source = std::move(decoded);
+            proposal.decisions = options.import_decisions;
+            if (options.replace_imported_hierarchy) {
+                if (auto decision = proposal.decisions.find("hierarchy");
+                    decision != proposal.decisions.end() && decision->second != "replace") {
+                    throw std::invalid_argument("Conflicting hierarchy decisions.");
+                }
+                proposal.decisions["hierarchy"] = "replace";
+            }
+            assets::prepare_native_import(database, proposal);
+            if (options.inspect_import || proposal.review.blocked()) {
+                std::cout << proposal.review.summary << '\n';
+                for (auto const& row : proposal.review.rows) {
+                    auto& stream = row.blocking ? std::cerr : std::cout;
+                    if (!options.inspect_import && !row.blocking) {
+                        continue;
+                    }
+                    stream << (row.blocking ? "Blocked" : "Review") << " [" << row.key << "] " << row.title << "\n" << row.detail << "\n";
+                    auto print_choices = [&](auto const& choices) {
+                        for (auto const& choice : choices) {
+                            stream << "  " << choice.value << "  " << choice.label << '\n';
+                        }
+                    };
+                    print_choices(row.choices);
+                    if (row.targets) {
+                        print_choices(*row.targets);
+                    }
+                }
+            }
+            if (options.inspect_import) {
+                return;
+            }
+            assets::accept_native_import(database, proposal);
+            imported = std::move(proposal.result);
+        } else {
+            if (options.inspect_import || !options.import_decisions.empty()) {
+                throw std::invalid_argument("Review requires glTF or GLB.");
+            }
+            imported = assets::apply_native_import(database, std::move(decoded), import_options);
+        }
         if (imported.replace_hierarchy) {
             if (options.replace_imported_hierarchy) {
                 assets::replace_imported_hierarchy(database, std::move(*imported.replace_hierarchy));
@@ -611,6 +652,9 @@ bool run_project_command(Options const& options) {
                             !capture.ambient_occlusion || capture.screen_reflections || capture.timings || capture.validation;
     bool const  scripted = !options.ui_script.empty();
     bool const  importing = !options.import_asset.empty() || options.import_target.has_value() || options.reimport_textures;
+    if ((options.inspect_import || !options.import_decisions.empty()) && (!importing || options.reimport_textures)) {
+        throw std::invalid_argument("Review options require an import, reimport or relink.");
+    }
     if (options.reimport_textures &&
         (!options.import_asset.empty() || options.import_target || options.managed_source || options.allow_index_matches ||
          options.allow_missing_textures || options.replace_imported_hierarchy || options.list_assets || options.find_references ||

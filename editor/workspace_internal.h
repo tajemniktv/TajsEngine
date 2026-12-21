@@ -12,6 +12,7 @@
 #include "engine/core/log.h"
 #include "engine/platform/window.h"
 #include "engine/ui/controls/containers.h"
+#include "engine/ui/controls/review.h"
 #include "engine/ui/controls/popup_menu.h"
 
 #include <array>
@@ -96,8 +97,16 @@ struct Workspace::State {
 
     using MenuItem = ui::MenuItem;
 
+    struct ReviewView {
+        std::shared_ptr<assets::ImportReview const>   proposal;
+        std::function<void(std::string, std::string)> respond;
+        std::size_t                                   blocking = 0, problems = 0;
+        std::string                                   action = "cancel", value;
+    };
+
     struct Modal {
         Modal();
+        std::optional<ReviewView>                         review;
         std::wstring                                      title;
         std::wstring                                      message;
         std::wstring                                      error;
@@ -222,6 +231,8 @@ struct Workspace::State {
     void close_menu();
     void build_menu(Item& root);
     void build_modal(Item& root);
+    void build_import_review(Item& root);
+    ui::ReviewBrowser import_browser;
     void build_import_options(Item& dialog, float width);
     void refresh_import_defaults();
     void build_preferences(Item& root, Box bounds);
@@ -341,6 +352,8 @@ struct Workspace::State {
     bool                               dirty = false, can_undo = false, can_redo = false, local = false, snap = false, gpu_timings = true;
     DistanceUnit                       distance_unit = DistanceUnit::Meters;
     bool                               assets_busy = false;
+    std::wstring                       import_progress;
+    std::function<void()>              cancel_import;
     bool                               project_open = false;
     std::map<Action, std::wstring>     history_help;
     assets::AssetId                    imported_asset{};

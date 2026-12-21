@@ -342,6 +342,55 @@ TEST(EditorContentBrowser, ImportChecksProjectAndTargetWhileRebasingUnrelatedEdi
     EXPECT_EQ(session.database(), draft);
 }
 
+TEST(EditorContentBrowser, ReviewedImportRebasesOnlyUnrelatedEdits) {
+    test::TestDirectory temp;
+    auto const          descriptor = fs::absolute(temp.path()) / "Review.tproject";
+    scene::create_native_project(descriptor, "Review");
+    editor::EditorProject project;
+    project.open(descriptor);
+    auto&      session = project.session();
+    auto       initial = std::make_shared<assets::AssetDatabase>(*session.database());
+    auto const borrowed = initial->create("Existing", assets::MaterialAsset{});
+    auto const other = initial->create("Other", assets::MaterialAsset{});
+    session.commit({.database = initial});
+    auto const          generation = project.generation();
+    auto const          source = test::fixtures() / "rendering/Sources/Textured.gltf";
+    editor::AssetImport reader;
+    ASSERT_TRUE(reader.begin(session, generation, {.source = source, .mode = assets::ImportSourceMode::Standalone}));
+    while (!reader.ready())
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    std::atomic_size_t progress{};
+    auto               stage = session.stage_import();
+    auto               review = editor::write_import(stage, generation, reader, {}, nullptr, false, progress);
+    ASSERT_TRUE(review.needs_choice);
+    auto draft = std::make_shared<editor::ImportDraft>(std::move(*review.draft));
+    draft->proposal->decisions["map:material:name:Painted metal"] = assets::asset_id_string(borrowed);
+    review = editor::write_import(stage, generation, reader, {}, draft, false, progress);
+    ASSERT_TRUE(review.needs_choice);
+    draft = std::make_shared<editor::ImportDraft>(std::move(*review.draft));
+    ASSERT_FALSE(draft->proposal->review.blocked());
+    draft->approved = true;
+    auto rename = [&](assets::AssetId id) {
+        auto changed = std::make_shared<assets::AssetDatabase>(*session.database());
+        changed->rename(id, "Updated");
+        session.commit({.database = changed});
+        stage = session.stage_import();
+    };
+    rename(borrowed);
+    EXPECT_THROW(editor::write_import(stage, generation, reader, {}, draft, false, progress), std::runtime_error);
+    session.restore(scene::HistoryDirection::Undo);
+    rename(other);
+    auto const accepted = editor::write_import(stage, generation, reader, {}, draft, false, progress);
+    ASSERT_TRUE(accepted.selected);
+    session.accept_import(std::move(stage));
+    EXPECT_EQ(session.database()->find(other)->name, "Updated");
+    EXPECT_EQ(session.database()->find(borrowed)->name, "Existing");
+    session.restore(scene::HistoryDirection::Undo);
+    EXPECT_FALSE(session.database()->find(accepted.selected));
+    EXPECT_EQ(session.database()->find(other)->name, "Updated");
+    EXPECT_TRUE(session.database()->find(borrowed)->shares_payload(*initial->find(borrowed)));
+}
+
 TEST(EditorContentBrowser, BackgroundSavePreservesEditsUndoAndImportConflicts) {
     test::TestDirectory temp;
     auto const          descriptor = fs::absolute(temp.path()) / "Live.tproject";

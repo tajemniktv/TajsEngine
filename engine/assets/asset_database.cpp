@@ -6,6 +6,7 @@
 #include "engine/platform/tga_image.h"
 
 #include "engine/assets/material_edit.h"
+#include "engine/assets/import_material.h"
 #include "engine/assets/material_graph.h"
 #include "engine/assets/texture_product.h"
 #include "engine/platform/hdr_image.h"
@@ -1193,10 +1194,20 @@ bool AssetDatabase::set_material_parameter(AssetId const id, std::string_view co
     if (auto const* material = record.get<MaterialAsset>()) {
         auto       replacement = *material;
         auto const next = value ? evaluate(*value) : material_property_value(SurfaceMaterial{}, property);
-        if (!material_detail::set_value(replacement.surface, property, next)) {
+        bool       changed = material_detail::set_value(replacement.surface, property, next);
+        auto       state = edit_import_material(record, replacement, material_properties[slot].name, !value);
+        if (!value && state) {
+            auto const restored = material_property_value(replacement.surface, property);
+            replacement = *material;
+            changed = material_detail::set_value(replacement.surface, property, restored);
+        }
+        if (!changed && (!state || *state == record.import_provenance->import_state)) {
             return false;
         }
         replace(id, std::move(replacement));
+        if (state) {
+            writable(index_->indices.at(id)).import_provenance->import_state = std::move(*state);
+        }
     } else if (auto const* instance = record.get<MaterialInstanceAsset>()) {
         auto replacement = *instance;
         if (value) {
@@ -1228,12 +1239,17 @@ void AssetDatabase::set_material_texture(AssetId const id, std::string_view cons
     auto const& record = require(id);
     auto const  assignment = binding.value_or(AssetTextureBinding{});
     if (auto const* material = record.get<MaterialAsset>()) {
-        if (material->textures[slot - first_texture] == assignment) {
-            return;
-        }
         auto replacement = *material;
         replacement.textures[slot - first_texture] = assignment;
+        auto state = edit_import_material(record, replacement, material_properties[slot].name, !binding);
+        if (material->textures[slot - first_texture] == replacement.textures[slot - first_texture] &&
+            (!state || *state == record.import_provenance->import_state)) {
+            return;
+        }
         replace(id, std::move(replacement));
+        if (state) {
+            writable(index_->indices.at(id)).import_provenance->import_state = std::move(*state);
+        }
     } else if (auto const* instance = record.get<MaterialInstanceAsset>()) {
         if (instance->overridden.test(slot) == binding.has_value() &&
             (!binding.has_value() || instance->overrides.textures[slot - first_texture] == assignment)) {

@@ -17,6 +17,10 @@
 #include <span>
 #include <variant>
 
+namespace tajs::assets {
+struct ImportReview;
+}
+
 namespace tajs::platform {
 class Window;
 }
@@ -180,11 +184,14 @@ public:
     void set_asset_preview_lookup(std::function<AssetPreviewStatus(assets::AssetId)> lookup);
     void refresh_asset_previews();
     void set_assets_busy(bool busy);
+    void set_import_progress(std::wstring text, std::function<void()> cancel = {});
     void show_open_menu(std::function<scene::HistoryPreview(Action)> const& preview = {});
     void show_capture_menu(bool exporting);
     void show_content_actions();
     void show_prompt(std::wstring title, std::wstring message, std::function<void(unsigned)> respond, std::wstring accept = L"Save",
                      std::wstring alternate = L"Discard");
+    void show_import_review(std::shared_ptr<assets::ImportReview const> review, std::function<void(std::string, std::string)> respond,
+                            std::string focus = {});
     void show_import(ImportRequest request, std::function<void(ImportRequest const&)> validate,
                      std::function<void(std::optional<ImportRequest>)> respond);
     struct PreferencesView;

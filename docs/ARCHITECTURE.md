@@ -608,14 +608,21 @@ specific to the editor.
    They inspect immutable metadata only. The bound limits the number of
    decoded models held ahead of publication. A single large model can still
    consume substantial memory. Replacing the project retires outstanding reads.
-2. A worker prepares managed sources and validates against an isolated
-   snapshot. Editing and rendering continue on the live session. At a frame
+2. A worker validates against an isolated snapshot. For a single glTF or
+   GLB in a project, [review](../engine/assets/native_import.h) retains
+   the decoded source, proposed native records and decisions. The editor
+   adapts the rows to the TajsUI review browser. The CLI uses the same
+   proposal. Changing a choice restages from the working baseline. Retry
+   reads the files again. Acceptance checks the input files, reviewed
+   records and borrowed dependencies before copying managed sources.
+   Editing and rendering continue on the live session. At a frame
    boundary the owner checks the target revisions, then publishes in selection
    order with one undo transaction per successful source. Unrelated edits can
    trigger bounded background revalidation using the decoded sources. Changes
    to the target or source policy require a retry.
 3. Persistence runs on a frozen snapshot excluding placement edits to the
-   target Scene. The project lock covers disk conflict checks, staging and
+   target Scene. If a reviewed group touches an already dirty document,
+   the editor defers the group save and leaves the accepted edits dirty. The project lock covers disk conflict checks, staging and
    publication. SQLite commits the references together. The owner advances
    the saved baseline without clearing later edits. Each Save and Save All
    freezes its own draft when requested. The editor processes requests in

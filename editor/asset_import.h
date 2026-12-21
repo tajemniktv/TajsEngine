@@ -37,8 +37,15 @@ struct ImportDraft {
     bool                           refreshing;
     std::optional<ImportPlacement> placement;
 
-    std::shared_ptr<assets::AssetDatabase const> baseline{};
-    std::uint64_t                                generation{};
+    std::shared_ptr<assets::AssetDatabase const>  baseline{};
+    std::uint64_t                                 generation{};
+    std::shared_ptr<assets::NativeImportProposal> proposal{};
+    bool                                          approved = false;
+    bool                                          reload = false;
+    bool                                          defer_save = false;
+    std::vector<scene::DocumentKey>               affected{};
+    std::vector<assets::AssetId>                  reviewed{};
+    void validate_review(assets::AssetDatabase const& current) const;
     void resolve_hierarchy(bool replace);
 };
 

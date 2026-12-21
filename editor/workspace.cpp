@@ -1,6 +1,7 @@
 #include "editor/workspace_internal.h"
 #include "editor/window_chrome.h"
 #include "engine/ui/controls/interactions.h"
+#include "engine/ui/controls/inspection.h"
 #include "editor/editor_shortcuts.h"
 
 #include "editor/scene_tools.h"
@@ -1502,7 +1503,12 @@ void Workspace::State::build_status(Item& root) {
             footer, "status.place", {14.F + message_width, 2.F, 118.F, 23.F}, L"Place in Scene",
             [this, id = imported_asset] { send_asset({.action = AssetAction::Place, .asset = id}); }, command_available(Action::AddMenu));
     }
-    label(footer, "status.message", {.x = 14.0F, .y = 0.0F, .width = message_width, .height = 27.0F}, status, muted);
+    if (!import_progress.empty()) {
+        ui::task_progress(footer, "import.progress", {14.F, 1.F, message_width, 25.F}, editor_theme, import_progress, std::nullopt,
+                          cancel_import);
+    } else {
+        label(footer, "status.message", {.x = 14.0F, .y = 0.0F, .width = message_width, .height = 27.0F}, status, muted);
+    }
     if (capture_pending) {
         button(footer, "status.capture.cancel", {14.F + message_width, 2.F, 104.F, 23.F}, L"Cancel export",
                [this] { send({.action = Action::CancelCapture}); });
@@ -2023,6 +2029,15 @@ void Workspace::set_transform_options(bool const local, bool const snap) {
     state_->local = local;
     state_->snap = snap;
     state_->request();
+}
+
+void Workspace::set_import_progress(std::wstring text, std::function<void()> cancel) {
+    auto& s = *state_;
+    if (s.import_progress != text || bool(s.cancel_import) != bool(cancel)) {
+        s.import_progress = std::move(text);
+        s.cancel_import = std::move(cancel);
+        s.request();
+    }
 }
 
 void Workspace::set_status(std::wstring value, assets::AssetId imported) {

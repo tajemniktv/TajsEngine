@@ -1,0 +1,352 @@
+"""Review one static building through editor import, offline reopen and relink."""
+import base64
+import copy
+import json
+import os
+from pathlib import Path
+import struct
+import subprocess
+import sys
+import tempfile
+import zlib
+
+import project_fixture as catalog
+from native_editor import wait_for
+from queued_import_save import exercise as queued_import
+
+ENGINE = Path(sys.argv[1]).resolve(strict=True)
+FIXTURE = Path(__file__).resolve().parents[1] / "fixtures/rendering/Sources/Textured.gltf"
+VARIANTS = "KHR_materials_variants"
+TEXEL = bytes((128, 83, 219, 255))
+
+
+def chunk(tag, data):
+    return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data))
+
+
+def building(source):
+    model = json.loads(FIXTURE.read_bytes())
+    # Two halves of a facade, repeated by the two nodes in the fixture.
+    model["meshes"][0]["name"] = "Facade"
+    model["accessors"][4]["count"] = 3
+    model["accessors"].append(dict(model["accessors"][4], byteOffset=6))
+    primitives = model["meshes"][0]["primitives"]
+    primitives.append(dict(copy.deepcopy(primitives[0]), indices=5, material=1))
+    model["extensionsUsed"] = [VARIANTS]
+    model["extensions"] = {VARIANTS: {"variants": [{"name": "Winter"}]}}
+    primitives[0]["extensions"] = {VARIANTS: {"mappings": [{"material": 1, "variants": [0]}]}}
+    first = model["materials"][0]
+    first["pbrMetallicRoughness"].update(metallicFactor=0.5, roughnessFactor=0.25)
+    other = copy.deepcopy(first)
+    other["name"] = "Glass"
+    del other["emissiveTexture"]
+    model["materials"].append(other)
+    images = model["images"]
+    mask = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 6, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(b"\0" + TEXEL)) + chunk(b"IEND", b""))
+    images[0]["uri"] = "data:image/png;base64," + base64.b64encode(mask).decode()
+    images[3]["uri"] = images[0]["uri"]
+    source.parent.mkdir()
+    source.with_name("Normal.png").write_bytes(base64.b64decode(images[2]["uri"].split(",")[1]))
+    images[2]["uri"] = "Normal.png"
+    source.write_text(json.dumps(model))
+    return model, mask
+
+
+def project_command(*args):
+    subprocess.run([ENGINE, "--project", project, *args], env=environment, check=True, timeout=60)
+
+
+def documents():
+    return {r["name"]: r for _, r in catalog.documents(project)}
+
+
+def edit(widget, value):
+    return f"perform\t{widget}\tset-value\t{value}"
+
+
+def click(widget):
+    return f"perform\t{widget}\tactivate"
+
+
+def wait(widget, field, value):
+    return f"wait-for\t{widget}\t{field}\t{value}\t20000"
+
+
+def menu(command):
+    return [click("status.save"), click(f"command.{command}.menu")]
+
+
+def inspect(source, *, place=False):
+    return [*menu(664), wait("modal.title", "label", "Import assets"), edit("import.source", source),
+            click("import.mode.managed"), *([click("import.place")] if place else []), click("modal.save")]
+
+
+def execute(phase, steps, on_review=None):
+    print(phase, flush=True)
+    script = root / f"{phase}.tsv"
+    script.write_text("\n".join(steps) + "\n", encoding="utf-8")
+    output = root / f"{phase}.jsonl"
+
+    def reviewed():
+        return any(line.startswith(b'{"op":"snapshot"') and line.endswith(b"\n") and json.loads(line)["label"] == "Reviewed"
+                   for line in output.read_bytes().splitlines(keepends=True))
+
+    with output.open("wb") as stream, subprocess.Popen(
+        [ENGINE, "--open", project, "--ui-script", script], env=dict(environment, LOCALAPPDATA=str(root / phase)),
+        stdout=stream, stderr=subprocess.STDOUT
+    ) as process:
+        try:
+            if on_review:
+                wait_for(lambda: reviewed() or process.poll() is not None, "import review", timeout=30)
+                if reviewed():
+                    on_review()
+                    (root / f"{phase}.changed").touch()
+            process.wait(timeout=120)
+        finally:
+            if process.poll() is None:
+                process.kill()
+    lines = output.read_text(encoding="utf-8", errors="replace").splitlines()
+    if process.returncode:
+        print("\n".join(line for line in lines if not line.startswith('{"op":"snapshot"'))[-3000:])
+        raise subprocess.CalledProcessError(process.returncode, process.args)
+    assert any(line.startswith('{"op":"complete"') for line in lines), output
+    snapshots = [json.loads(line) for line in lines if line.startswith('{"op":"snapshot"')]
+    return {event["label"]: {node["id"]: node["label"] for node in event["nodes"]} for event in snapshots}
+
+
+work = Path(__file__).resolve().parents[2] / ".codex/temp"
+work.mkdir(parents=True, exist_ok=True)
+root = Path(tempfile.mkdtemp(prefix="review-", dir=work))
+print(root, flush=True)
+project = root / "Project" / "Study.tproject"
+environment = dict(os.environ, TAJSENGINE_DERIVED_DATA=str(root / "Cache"))
+source = root / "Original" / "Building.gltf"
+model, mask = building(source)
+project_command("--init-project", "Review")
+ready = wait("import.review.accept", "enabled", "true")
+cancel = click("import.review.cancel")
+accept = click("import.review.accept")
+
+
+def check_graph(records, name):
+    scene = records[name]
+    mesh = records["Facade"]
+    assert scene["kind"] == "scene" and mesh["kind"] == "static_mesh"
+    assert [entity["components"]["static_mesh"]["mesh"] for entity in scene["payload"]["graph"]["entities"]
+            if "static_mesh" in entity.get("components", {})] == [mesh["id"]] * 2
+    mask_asset = records["Base color and cutout"]
+    independent = records["Painted marks"]
+    assert mask_asset["id"] != independent["id"]
+    for texture in (mask_asset, independent):
+        assert texture["kind"] == "texture_2d" and texture["payload"]["extent"] == [1, 1]
+        assert catalog.object_bytes(project, texture["payload"]["image"]["sha256"]) == mask
+    for name in ("Painted metal", "Glass"):
+        assert records[name]["kind"] == "material"
+        params = records[name]["payload"]["parameters"]
+        assert params["base_color_texture"]["texture"] == mask_asset["id"]
+        assert params["normal_texture"]["texture"] == records["Normal pattern"]["id"]
+    return scene["id"]
+
+
+def check_placement(records, scene):
+    placements = [e for e in records["Main"]["payload"]["graph"]["entities"]
+                  if e.get("scene_instance", {}).get("source") == scene]
+    assert len(placements) == 1, placements
+    return placements[0]
+
+
+def saved_files():
+    return {path: path.read_bytes() for path in project.parent.rglob("*") if path.is_file()}
+
+
+def refresh(action):
+    return [click("command.126"), edit("content.asset_search", "Building"),
+            f"click\tcontent.level.{scene_id}\tright", click("browser.scene_" + action)]
+
+
+before = saved_files()
+proposal = execute("cancel", [
+    *inspect(source), ready, wait("import.review.summary", "label-prefix", "Building.gltf"),
+    "assert\timport.review.entries\trole\ttree", "perform\timport.review.split\tincrement",
+    "assert\timport.review.row.node:0\tlabel\tNode · Left panel",
+    "perform\timport.review.row.scene\tcollapse", "assert-missing\timport.review.row.node:0",
+    "perform\timport.review.row.scene\texpand", "assert\timport.review.row.node:1\tlabel\tNode · Right panel",
+    edit("import.review.search", "Painted metal"), "assert-missing\timport.review.row.node:0",
+    click("import.review.row.map:material:name:Painted metal"), "snapshot\tProposal", cancel,
+    "assert\tstatus.save\tlabel\tSaved", click("status.save"), "assert\tcommand.669.menu\tenabled\tfalse",
+])["Proposal"]
+for expected in ("Painted metal", "base_color_texture", "UV0", "normal_texture"):
+    assert expected in proposal["import.review.detail"], proposal["import.review.detail"]
+assert saved_files() == before, "Review or cancellation published files"
+
+blocked = wait("import.review.accept", "enabled", "false")
+# Only the first triangle's Winter variant lacks its requested chart.
+invalid = copy.deepcopy(model)
+invalid["materials"][1]["pbrMetallicRoughness"]["baseColorTexture"]["texCoord"] = 1
+invalid["meshes"][0]["primitives"][1]["attributes"]["TEXCOORD_1"] = 2
+source.write_text(json.dumps(invalid))
+invalid["meshes"][0]["primitives"][0]["attributes"]["TEXCOORD_1"] = 2
+uv = execute("chart", [
+    *inspect(source), blocked, "snapshot\tReviewed", f"wait-file\t{root / 'chart.changed'}",
+    click("import.review.retry"), ready, cancel,
+], on_review=lambda: source.write_text(json.dumps(invalid)))["Reviewed"]
+for part in ("Facade", "Winter", "base_color_texture", "UV1"):
+    assert part in uv["import.review.detail"], uv["import.review.detail"]
+assert saved_files() == before
+source.write_text(json.dumps(model))
+
+normal = source.with_name("Normal.png")
+original = normal.read_bytes()
+execute("stale", [*inspect(source), ready, "snapshot\tReviewed", f"wait-file\t{root / 'stale.changed'}",
+                  accept, wait("status.message", "label-prefix", "Import source changed"),
+                  "assert\tstatus.save\tlabel\tSaved"], on_review=lambda: normal.write_bytes(mask))
+assert saved_files() == before, "A stale approval wrote the changed dependency"
+normal.write_bytes(original)
+
+execute("place", [*inspect(source, place=True), ready, accept,
+                  wait("status.message", "label-prefix", "Imported Building.gltf and placed linked instance"),
+                  "assert\tstatus.save\tlabel\tUnsaved (1)", *menu(669), *menu(670), *menu(659), wait("status.save", "label", "Saved")])
+initial = documents()
+scene_id = check_graph(initial, "Building")
+placement = check_placement(initial, scene_id)
+assert initial["Building"]["source"]["options"]["source_mode"] == "managed"
+metal = initial["Painted metal"]["id"]
+assert initial["Painted metal"]["payload"]["parameters"]["emissive_texture"]["texture"] == initial["Painted marks"]["id"]
+project_command("--set-asset-property", metal, "metallic", "0.125", "--clear-material-texture", metal, "emissive_texture")
+# Seed an authored assignment on just the first triangle via the Development fixture writer.
+mesh_path, mesh = next((p, r) for p, r in catalog.documents(project) if r["kind"] == "static_mesh")
+slot = mesh["payload"]["material_slots"][0]
+assert slot["material"] == metal
+slot["material"] = initial["Glass"]["id"]
+catalog.seed(mesh_path, json.dumps(mesh))
+folder = project.parent / "Content" / "Exterior"
+folder.mkdir(parents=True)
+execute("move", [click("command.126"), edit("content.asset_search", "Facade"),
+                 f"click\tcontent.asset.{mesh['id']}\tright", click("asset.move"),
+                 edit("modal.asset_value", "Exterior"), click("modal.apply"),
+                 *menu(659), wait("status.save", "label", "Saved")])
+moved = folder / mesh_path.name
+assert json.loads(catalog.read(moved))["id"] == mesh["id"]
+
+source = source.parent.rename(root / "Relocated") / source.name
+environment["TAJSENGINE_DERIVED_DATA"] = str(root / "Cold")
+main = project.parent / "Content" / "Scenes" / "Main.tscene"
+report = root / "report.json"
+subprocess.run([ENGINE, "--open", main, "--capture-dir", root / "Capture", "--capture-report", report,
+                "--output", "base-color", "--technique", "filtered", "--size", "320x180"],
+               env=environment, timeout=90, check=True)
+capture = json.loads(report.read_bytes())
+assert capture["status"] == "success"
+rendered, = capture["scenes"]
+assert [(m["name"], m["triangles"]) for m in rendered["mesh_payloads"]] == [("Facade", 1)] * 2
+prepared, = [t for t in rendered["texture_payloads"] if (t["width"], t["height"]) == (1, 1)]
+assert prepared["dxgi_format"] == 29 and prepared["payload_bytes"] == 4  # R8G8B8A8_UNORM_SRGB
+assert sum(t["width"] == 16 and t["height"] == 8 and t["dxgi_format"] == 28
+           for t in rendered["texture_payloads"]) == 2  # linear normal and packed masks
+# The cold cache contains only this capture's products. Compare the raw single-pixel payload.
+assert any(path.read_bytes().endswith(TEXEL) for path in (root / "Cold").rglob("*.product"))
+assert any((root / "Capture").glob("*.png"))
+execute("offline", [*refresh("reimport"), click("modal.save"), ready, accept,
+                    wait("status.message", "label-prefix", "Reimported Building.gltf")])
+assert check_placement(documents(), scene_id) == placement
+
+model["meshes"][0]["primitives"].reverse()
+model["materials"][0]["pbrMetallicRoughness"].update(roughnessFactor=0.75, metallicFactor=0.625)
+del model["materials"][0]["emissiveTexture"]
+model["images"].pop()
+model["textures"].pop()
+source.write_text(json.dumps(model))
+normal = source.with_name("Normal.png")
+missing = normal.rename(root / "Normal.png")
+relink = [*refresh("relink"), edit("import.source", source), click("modal.save")]
+before = saved_files()
+missing_image = wait("import.review.title", "label", "Missing external image")
+problem = execute("missing", [*relink, blocked, missing_image, "snapshot\tMissing normal", cancel])
+assert "Normal.png" in problem["Missing normal"]["import.review.detail"]
+assert saved_files() == before
+conflict = execute("repair", [
+    *relink, blocked, missing_image, "snapshot\tReviewed", f"wait-file\t{root / 'repair.changed'}",
+    click("import.review.retry"), wait("import.review.title", "label-prefix", "Conflict"),
+    "assert\timport.review.accept\tenabled\tfalse", "snapshot\tConflict",
+    click("import.review.choice.local"), ready, accept,
+    wait("status.message", "label-prefix", "Reimported Building.gltf"),
+], on_review=lambda: missing.rename(normal))["Conflict"]
+assert "Painted metal:metallic" in conflict["import.review.title"]
+assert conflict["import.review.detail"] == "Previous 0.5, local 0.125, source 0.625"
+assert any("Removed" in title for title in conflict.values())
+final = documents()
+assert check_graph(final, "Building") == scene_id
+assert check_placement(final, scene_id) == placement
+assert final["Painted metal"]["id"] == metal
+params = final["Painted metal"]["payload"]["parameters"]
+assert (params["roughness"], params["metallic"]) == (0.75, 0.125)
+assert not params.get("emissive_texture")
+saved = json.loads(catalog.read(moved))
+assert saved["id"] == mesh["id"]
+assert saved["payload"]["sections"][1]["slot"] == slot["id"]
+assert {"slot": slot["id"], "material": slot["material"]} in saved["payload"]["material_variants"][0]["materials"]
+assert any(s["id"] == slot["id"] and s["material"] == slot["material"] for s in saved["payload"]["material_slots"])
+execute("reopen", [*refresh("reimport"), click("modal.save"), ready, cancel])
+
+# A fresh project with a real GLB BIN chunk exercises the alternative container.
+project = root / "Control" / "Binary.tproject"
+project_command("--init-project", "Control")
+binary = root / "Binary" / "Control.glb"
+control = building(binary)[0]
+buffer = base64.b64decode(control["buffers"][0].pop("uri").split(",")[1])
+
+
+def write_control():
+    header = json.dumps(control).encode()
+    header += b" " * (-len(header) % 4)
+    binary.write_bytes(struct.pack("<4sIII4s", b"glTF", 2, 28 + len(header) + len(buffer), len(header), b"JSON")
+                       + header + struct.pack("<I4s", len(buffer), b"BIN\0") + buffer)
+
+
+write_control()
+execute("binary", [*inspect(binary), ready, accept, wait("status.message", "label-prefix", "Imported Control.glb")])
+check_graph(documents(), "Control")
+
+# Fail persistence after approval. Keep the whole working transaction available for Undo and Redo.
+project = root / "Failure" / "Failure.tproject"
+project_command("--init-project", "Failure")
+baseline = documents()
+collision = project.parent / "Content/Control/Control.tscene"
+collision.mkdir(parents=True)
+failed_save = execute("failure", [
+    *inspect(binary), ready, accept, wait("status.message", "label-prefix", "Imported Control.glb"),
+    "snapshot\tFailed", *menu(669), "assert\tstatus.save\tlabel\tSaved",
+    *menu(670), "assert\tstatus.save\tlabel\tUnsaved (1)",
+])["Failed"]
+assert "Save failed" in failed_save["status.message"], failed_save["status.message"]
+assert failed_save["status.save"] == "Unsaved (1)"
+assert documents() == baseline
+
+# Accept a reviewed reference while a writer holds the project lock. Only the queued Scene edit may persist.
+queued_import(ENGINE, root / "Queue", [659], reviewed_source=binary)
+project = root / "Queue" / "Queue.tproject"
+reference = documents()
+assert reference["Control"]["source"]["options"]["source_mode"] == "standalone"
+# A local roughness edit and incoming metallic change share one material.
+control["materials"][0]["pbrMetallicRoughness"]["metallicFactor"] = 0.875
+write_control()
+before = saved_files()
+dirty = execute("dirty", [
+    click("command.126"), edit("content.asset_search", "Painted metal"),
+    click("content.asset." + reference["Painted metal"]["id"]), edit("asset_inspector.material.roughness", "0.375"),
+    click("document.tab.1"), edit("content.asset_search", "Control"),
+    f"click\tcontent.level.{reference['Control']['id']}\tright", click("browser.scene_reimport"),
+    click("modal.save"), ready, "snapshot\tDeferred", accept,
+    wait("status.message", "label-prefix", "Reimported Control.glb"), "snapshot\tAccepted",
+    click("document.tab.2"), "assert\tasset_inspector.material.roughness\tvalue\t0.375",
+    "assert\tasset_inspector.material.metallic\tvalue\t0.875",
+])
+assert "Save deferred" in dirty["Deferred"]["import.review.row.dirty"]
+assert "Unsaved" in dirty["Accepted"]["status.save"]
+assert saved_files() == before, "Approval silently persisted pre-existing dirty edits"
+binary.rename(root / "Offline.glb")
+before = saved_files()
+failed = subprocess.run([ENGINE, "--project", project, "--reimport-asset", reference["Control"]["id"]],
+                        env=environment, capture_output=True, timeout=60)
+assert failed.returncode and saved_files() == before, "A reference refresh needs its original source"

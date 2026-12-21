@@ -38,6 +38,8 @@ struct Options {
     bool                                                                   graphics_info = false;
     std::filesystem::path                                                  import_asset;
     std::filesystem::path                                                  import_destination;
+    bool                                                                   inspect_import = false;
+    std::map<std::string, std::string>                                     import_decisions;
     bool                                                                   reimport_textures = false;
     std::optional<assets::AssetId>                                         import_target;
     bool                                                                   relink_source = false;

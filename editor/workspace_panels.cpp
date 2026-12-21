@@ -1,4 +1,5 @@
 #include "engine/assets/catalog.h"
+#include "engine/assets/import_review.h"
 #include "engine/core/tasks.h"
 #include "editor/workspace_internal.h"
 #include "editor/editor_shortcuts.h"
@@ -2286,7 +2287,11 @@ void Workspace::State::finish_modal(unsigned const choice) {
     auto finished = std::exchange(modal, std::nullopt);
     pending_focus = std::exchange(modal_invoker, {});
     request();
-    if (finished->respond_import) {
+    if (finished->review) {
+        import_browser.reset({});
+        auto& view = *finished->review;
+        view.respond(std::move(view.action), std::move(view.value));
+    } else if (finished->respond_import) {
         finished->respond_import(choice == 0U ? std::move(finished->import_request) : std::nullopt);
     } else if (finished->respond) {
         finished->respond(choice);
@@ -3119,8 +3124,109 @@ void Workspace::State::build_import_options(Item& dialog, float const w) {
     }
 }
 
+void Workspace::show_import_review(std::shared_ptr<assets::ImportReview const>   review,
+                                   std::function<void(std::string, std::string)> respond, std::string focus) {
+    auto& s = *state_;
+    auto& form = s.begin_modal();
+    form.title = L"Review import";
+    auto& view = form.review.emplace(State::ReviewView{});
+    view.proposal = std::move(review);
+    view.respond = std::move(respond);
+    auto const&                  rows = view.proposal->rows;
+    std::vector<ui::ReviewEntry> entries;
+    entries.reserve(rows.size());
+    std::map<std::vector<assets::ImportChoice> const*, std::shared_ptr<std::vector<ui::ReviewOption>>> targets;
+    for (auto const& row : rows) {
+        view.blocking += row.blocking;
+        view.problems += row.blocking || row.warning;
+        auto& entry = entries.emplace_back();
+        entry.key = row.key;
+        entry.parent = row.parent;
+        entry.title = wide(row.title);
+        entry.detail = wide(row.detail);
+        entry.identity = wide(row.key);
+        entry.blocking = row.blocking;
+        entry.warning = row.warning;
+        entry.previous = wide(row.previous);
+        entry.local = wide(row.local);
+        entry.incoming = wide(row.incoming);
+        entry.selected = row.selected;
+        entry.fields.push_back({"key", L"Source key", entry.identity});
+        for (auto const& [label, value] : row.properties) {
+            entry.fields.push_back({label, wide(label), wide(value)});
+        }
+        if (row.targets) {
+            auto& shared = targets[row.targets.get()];
+            if (!shared) {
+                shared = std::make_shared<std::vector<ui::ReviewOption>>();
+                for (auto const& target : *row.targets) {
+                    shared->push_back({target.value, wide(target.label)});
+                }
+            }
+            entry.shared_options = shared;
+        }
+        for (auto const& option : row.choices) {
+            entry.options.push_back({option.value, wide(option.label)});
+            if (option.value == row.selected) {
+                entry.fields.push_back({"selection", L"Selection", entry.options.back().label});
+            }
+        }
+    }
+    s.import_browser.reset(std::move(entries), focus);
+    auto const selected = s.import_browser.selected_key();
+    s.pending_focus = selected.empty() ? "import.review.cancel" : "import.review.row." + selected;
+    s.request();
+}
+
+void Workspace::State::build_import_review(Item& root) {
+    auto&       view = *modal->review;
+    auto const& proposal = *view.proposal;
+    float const w = std::clamp(width - 24.F, 480.F, 980.F);
+    float const h = std::clamp(height - 24.F, 300.F, 680.F);
+    auto& dialog = ui::add_modal_dialog(root, "modal", {.width = width, .height = height}, {(width - w) * .5F, (height - h) * .5F, w, h},
+                                        modal->title, editor_theme);
+    label(dialog, "modal.title", {16.F, 8.F, 158.F, 28.F}, modal->title, accent, true);
+    label(
+        dialog, "import.review.status", {174.F, 8.F, w - 190.F, 28.F},
+        std::format(L"{} entries   ·   {} blocking   ·   {} warnings", proposal.rows.size(), view.blocking, view.problems - view.blocking),
+        view.problems ? warning : muted);
+    auto const summary = wide(proposal.summary);
+    label(dialog, "import.review.summary", {16.F, 38.F, w - 32.F, 38.F}, summary, text, false, TextOverflow::Wrap);
+    tooltips["import.review.summary"] = summary;
+
+    import_browser.build(
+        dialog, "import.review", {16.F, 82.F, w - 32.F, h - 138.F}, controls,
+        [this](std::string focus) {
+            if (!focus.empty()) {
+                pending_focus = std::move(focus);
+            }
+            request();
+        },
+        [this](std::string key, std::string value) {
+            modal->review->action = std::move(key);
+            modal->review->value = std::move(value);
+            finish_modal(0U);
+        });
+    button(dialog, "import.review.retry", {16.F, h - 42.F, 110.F, 28.F}, L"Retry source", [this] {
+        modal->review->action = "retry";
+        finish_modal(1U);
+    });
+    button(
+        dialog, "import.review.accept", {w - 216.F, h - 42.F, 108.F, 28.F}, L"Accept",
+        [this] {
+            modal->review->action = "accept";
+            finish_modal(0U);
+        },
+        view.blocking == 0 && !proposal.rows.empty(), true);
+    button(dialog, "import.review.cancel", {w - 100.F, h - 42.F, 84.F, 28.F}, L"Cancel", [this] { finish_modal(2U); });
+}
+
 void Workspace::State::build_modal(Item& root) {
     if (!modal) {
+        return;
+    }
+    if (modal->review) {
+        build_import_review(root);
         return;
     }
     bool const pick = static_cast<bool>(modal->apply_color);

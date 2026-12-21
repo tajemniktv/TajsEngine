@@ -2157,6 +2157,7 @@ private:
         content_imports_.clear();
         import_batch_.reset();
         resolution_.reset();
+        inspecting_import_ = false;
         cancel_batch_ = false;
         set_import_busy(false);
     }
@@ -2357,7 +2358,28 @@ private:
         return saving_.valid() || writer_.valid() || resolution_ || asset_import_.pending() || !batch_reads_.empty();
     }
 
+    void import_progress(std::wstring const& label, bool cancellable = false) {
+        std::function<void()> cancel;
+        if (cancellable) {
+            cancel = [this] {
+                if (inspecting_import_) {
+                    cancel_inspection_ = true;
+                }
+            };
+        }
+        main_window().workspace.set_import_progress(label, cancel);
+        for (auto const& host : windows_.secondary()) {
+            if (!host->closing) {
+                host->workspace.set_import_progress(label, cancel);
+            }
+        }
+    }
+
     void set_import_busy(bool busy) {
+        if (!busy) {
+            import_progress({});
+            cancel_inspection_ = false;
+        }
         main_window().workspace.set_assets_busy(busy);
         for (auto const& host : windows_.secondary()) {
             if (!host->closing) {
@@ -2394,6 +2416,12 @@ private:
     void begin_native_import(ImportRequest const& request) {
         if (auto begun = asset_import_.begin(project_.session(), project_.generation(), request)) {
             import_host_ = context_host_;
+            inspecting_import_ = native_project() && request.additional_sources.empty() && assets::reviewable_import(*begun);
+            if (inspecting_import_) {
+                import_progress(L"Reading source and dependencies…", true);
+                progress_due_ = Clock::now() + std::chrono::milliseconds(250);
+                shown_progress_.reset();
+            }
             set_import_busy(true);
             context_workspace().set_status((request.existing ? L"Reimporting " : L"Importing ") + begun->filename().wstring());
         }
@@ -2460,9 +2488,20 @@ private:
         auto const      host = windows_.secondary(import_host_) ? import_host_ : main_document_host;
         HostScope const scope(context_host_, host);
         try {
-            progress_due_ = Clock::now() + std::chrono::milliseconds(250);
+            if (!inspecting_import_) {
+                progress_due_ = Clock::now() + std::chrono::milliseconds(250);
+            }
+            if (resolution_) {
+                inspecting_import_ = resolution_->proposal && !resolution_->approved;
+            }
+            if (inspecting_import_) {
+                import_progress(L"Preparing import review…", true);
+            } else if (resolution_ && resolution_->approved) {
+                import_progress(L"Accepting reviewed changes…");
+            }
             shown_progress_.reset();
             auto work = std::make_shared<ImportWork>();
+            work->accepting = resolution_ && resolution_->approved;
             work->stage = project_.session().stage_import();
             work->baseline = work->stage.database();
             work->reader = std::move(asset_import_);
@@ -2480,6 +2519,8 @@ private:
             batch_reads_.clear();
             import_batch_.reset();
             resolution_.reset();
+            inspecting_import_ = false;
+            progress_.reset();
             set_import_busy(false);
             context_workspace().set_status(wide(error.what()));
             return false;
@@ -2503,6 +2544,10 @@ private:
     }
 
     void update_import_progress() {
+        if (inspecting_import_ || (preparing_ && preparing_->accepting) ||
+            (saving_.valid() && pending_publication_.draft && pending_publication_.draft->proposal)) {
+            return;
+        }
         if (Clock::now() >= progress_due_)
             show_import_progress();
         if (!progress_)
@@ -2515,16 +2560,46 @@ private:
     }
 
     void poll_import_write() {
-        if (!writer_.valid() && !saving_.valid())
+        if (!writer_.valid() && !saving_.valid() && !inspecting_import_)
             return;
-        if (progress_ && progress_->cancelled())
-            cancel_batch_ = true;
+        bool const cancelled = progress_ && progress_->cancelled();
         using namespace std::chrono_literals;
-        if (actions_.transition() || (writer_.valid() ? writer_.wait_for(0s) : saving_.wait_for(0s)) != std::future_status::ready) {
-            update_import_progress();
-            return;
+        bool const inspection = inspecting_import_;
+        if (inspection && cancel_inspection_) {
+            // Only unpublished preparation owns this future. Like project replacement,
+            // detach its private stage and retire any outstanding decoder without joining.
+            asset_import_.retire(retired_reads_);
+            writer_ = {};
+            preparing_.reset();
+            set_import_busy(false);
+            context_workspace().set_status(L"Import canceled.");
+        } else {
+            if (cancelled && import_batch_) {
+                cancel_batch_ = true;
+            }
+            if ((!writer_.valid() && !saving_.valid()) || actions_.transition() ||
+                (writer_.valid() ? writer_.wait_for(0s) : saving_.wait_for(0s)) != std::future_status::ready) {
+                update_import_progress();
+                return;
+            }
+            finish_native_import();
         }
-        finish_native_import();
+        if (inspection) {
+            inspecting_import_ = false;
+            progress_.reset();
+            progress_due_ = Clock::now() + 250ms;
+            shown_progress_.reset();
+            if (!writer_.valid() && !saving_.valid() && !save_queue_.empty()) {
+                try {
+                    pending_publication_ = {};
+                    begin_next_save();
+                    set_import_busy(true);
+                } catch (std::exception const& error) {
+                    save_queue_.clear();
+                    context_workspace().set_status(L"Queued save failed · " + wide(error.what()));
+                }
+            }
+        }
         if (!saving_.valid() && !writer_.valid()) {
             progress_.reset();
             if (!save_queue_.empty()) {
@@ -2680,12 +2755,65 @@ private:
             status +=
                 std::format(L" ({} warning{})", draft.imported.diagnostics.size(), draft.imported.diagnostics.size() == 1U ? L"" : L"s");
         }
+        if (draft.defer_save) {
+            status += L" · Unsaved edits retained. Save the reviewed group together.";
+        }
         if (!save_error.empty()) {
             status += L" · Save failed: " + save_error;
         }
         auto const* imported = session.database()->find(draft.imported.asset);
         bool const  offer = !placed && imported && imported->kind() == assets::AssetKind::Scene;
         context_workspace().set_status(std::move(status), offer ? draft.imported.asset : assets::AssetId{});
+    }
+
+    void review_import(std::shared_ptr<ImportDraft> staged, HostId host) {
+        auto& proposal = *staged->proposal;
+        auto& session = project_.session();
+        for (auto key : staged->affected) {
+            if (session.database()->find(key.id) && session.dirty(key)) {
+                staged->defer_save = true;
+                proposal.review.rows.push_back(
+                    {"dirty",
+                     "Save deferred",
+                     "This group includes unsaved edits. Accept updates working documents only. Save the reviewed group together.",
+                     {},
+                     {},
+                     false,
+                     true});
+                break;
+            }
+        }
+        auto view = std::shared_ptr<assets::ImportReview const>(staged->proposal, &proposal.review);
+        context_workspace().show_import_review(
+            std::move(view),
+            [this, staged, host](std::string key, std::string value) {
+                enqueue_dialog_action(
+                    [this, staged, key = std::move(key), value = std::move(value)] {
+                        return [this, staged, key, value] {
+                            if (key == "cancel") {
+                                context_workspace().set_status(L"Import canceled.");
+                                return;
+                            }
+                            auto& plan = *staged->proposal;
+                            staged->approved = key == "accept";
+                            staged->reload = key == "retry" || key == "dependency";
+                            if (staged->reload) {
+                                if (key == "dependency") {
+                                    plan.options.allow_missing_textures = true;
+                                }
+                                plan.focus.clear();
+                            } else if (!staged->approved) {
+                                plan.decisions[key] = value;
+                                plan.focus = key;
+                            }
+                            resolution_ = staged;
+                            set_import_busy(true);
+                        };
+                    },
+                    true, host);
+            },
+            proposal.focus);
+        begin_transition(host);
     }
 
     void finish_native_import() {
@@ -2702,6 +2830,12 @@ private:
                 result = writer_.get();
                 if (project_.generation() != work->generation)
                     return;
+                if (inspecting_import_ && !save_queue_.empty()) {
+                    begin_next_save();
+                    pending_publication_ = std::move(result);
+                    set_import_busy(true);
+                    return;
+                }
                 if (result.selected) {
                     finish_open_gestures();
                     if (project_.session().database() != work->baseline) {
@@ -2718,6 +2852,9 @@ private:
                         writer_ = core::async(core::Priority::Interactive,
                                               [work, current = std::move(current), result = std::move(result)]() mutable {
                                                   TAJS_PROFILE_SCOPE_CATEGORY("Import rebase", diagnostics::Category::Asset);
+                                                  if (result.draft && result.draft->proposal) {
+                                                      result.draft->validate_review(*current.database());
+                                                  }
                                                   current.accept_import(std::move(work->stage));
                                                   work->stage = std::move(current);
                                                   return std::move(result);
@@ -2740,6 +2877,9 @@ private:
                             }
                             begin_next_save();
                             pending_publication_ = std::move(result);
+                            if (work->accepting) {
+                                import_progress(L"Saving accepted assets…");
+                            }
                             set_import_busy(true);
                             return;
                         } catch (std::exception const& error) {
@@ -2780,13 +2920,25 @@ private:
                 return;
             }
             auto& draft = result.draft;
-            if (!draft)
+            if (!draft) {
+                if (!result.save_error.empty()) {
+                    context_workspace().set_status(L"Queued save failed · " + result.save_error);
+                }
                 return;
+            }
             if (!result.needs_choice) {
                 publish_native_import(*draft, result);
                 return;
             }
             auto staged = std::make_shared<ImportDraft>(std::move(*draft));
+            if (staged->proposal) {
+                if (!result.save_error.empty()) {
+                    context_workspace().set_status(L"Queued save failed · " + result.save_error);
+                    return;
+                }
+                review_import(std::move(staged), host);
+                return;
+            }
             context_workspace().show_prompt(
                 L"Reimport Scene",
                 L"Preserve the current hierarchy, or replace it with the imported hierarchy. "
@@ -6061,6 +6213,8 @@ private:
     SceneDocumentViewState                                            empty_level_view_;
     std::vector<BatchRead>                                            batch_reads_;
     bool                                                              cancel_batch_ = false;
+    bool                                                              inspecting_import_ = false;
+    bool                                                              cancel_inspection_ = false;
     AssetImport::RetiredReads                                         retired_reads_;
     AssetImport                                                       asset_import_;
     std::optional<ImportBatch>                                        import_batch_;
@@ -6075,6 +6229,7 @@ private:
         scene::ProjectAuthoringSession stage;
         scene::AssetCatalog            baseline;
         unsigned                       retries{};
+        bool                           accepting = false;
         AssetImport                    reader;
         std::vector<BatchRead>         batch;
         std::uint64_t                  generation{};

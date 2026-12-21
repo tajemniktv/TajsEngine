@@ -9,6 +9,7 @@
 
 #include <stdexcept>
 #include <utility>
+#include <unordered_set>
 
 namespace tajs::editor {
 namespace {
@@ -45,6 +46,18 @@ void ImportRequest::select_sources(std::vector<std::filesystem::path> paths) {
     additional_sources = std::move(paths);
     if (!existing) {
         kind.reset();
+    }
+}
+
+void ImportDraft::validate_review(assets::AssetDatabase const& current) const {
+    for (auto id : reviewed) {
+        auto const* old = baseline->find(id);
+        auto const* now = current.find(id);
+        if ((!old && now) || (old && (!now || old->revision != now->revision || !old->shares_payload(*now) || old->name != now->name ||
+                                      old->folder != now->folder || old->source != now->source || old->source_key != now->source_key ||
+                                      old->import_provenance != now->import_provenance))) {
+            throw std::runtime_error("A reviewed asset changed. Inspect the source again.");
+        }
     }
 }
 
@@ -117,6 +130,87 @@ void AssetImport::retire(RetiredReads& retired) {
 
 bool AssetImport::ready() const { return request_ && request_->result.wait_for(std::chrono::seconds(0)) == std::future_status::ready; }
 
+namespace {
+void failed_review(ImportDraft& draft, std::exception const& error) {
+    auto& review = draft.proposal->review;
+    review = {};
+    review.summary = "Cannot prepare this source";
+    bool const              missing = dynamic_cast<assets::MissingTextureDependency const*>(&error) != nullptr;
+    assets::ImportReviewRow row{"dependency", missing ? "Missing external image" : "Invalid source", error.what(), {}, {}, true};
+    if (missing) {
+        row.choices.push_back({"recover", "Inspect without missing images"});
+    }
+    review.rows.push_back(std::move(row));
+}
+
+void inspect(ImportDraft& draft) {
+    auto& proposal = *draft.proposal;
+    draft.catalog = *draft.baseline;
+    draft.affected.clear();
+    draft.reviewed.clear();
+    draft.defer_save = false;
+    try {
+        if (draft.reload) {
+            draft.reload = false;
+            proposal.decisions.clear();
+            auto managed = assets::native_import_reads_managed_source(draft.catalog, draft.source, proposal.options);
+            auto settings = assets::native_import_model_options(draft.catalog, draft.source, proposal.options);
+            proposal.source = assets::read_native_import(draft.source, assets::AssetKind::Scene, managed, settings);
+        }
+        assets::prepare_native_import(draft.catalog, proposal);
+        // Keep the read set as well as the write set. Borrowed definitions
+        // and retained assignments can affect validation without being edited.
+        if (auto const* scene = draft.catalog.find(proposal.result.asset); scene && scene->import_provenance) {
+            for (auto const& asset : draft.catalog.records()) {
+                if (asset.import_provenance && asset.import_provenance->group == scene->import_provenance->group) {
+                    draft.reviewed.push_back(asset.id);
+                }
+            }
+            // Some chosen references are masked by a local override in the
+            // merged graph. They still form part of the reviewed source baseline.
+            for (auto const& row : proposal.review.rows) {
+                if (row.targets && !row.selected.empty() &&
+                    std::ranges::contains(*row.targets, row.selected, &assets::ImportChoice::value)) {
+                    draft.reviewed.push_back(assets::parse_asset_id(row.selected));
+                }
+            }
+            std::unordered_set<assets::AssetId, assets::AssetIdHash> seen(draft.reviewed.begin(), draft.reviewed.end());
+            for (std::size_t i = 0; i < draft.reviewed.size(); ++i) {
+                if (auto const* record = draft.catalog.find(draft.reviewed[i])) {
+                    for (auto id : record->dependencies()) {
+                        if (seen.insert(id).second) {
+                            draft.reviewed.push_back(id);
+                        }
+                    }
+                }
+            }
+            if (proposal.result.replace_hierarchy) {
+                draft.reviewed.append_range(draft.baseline->references_to(scene->id));
+            }
+            if (draft.placement) {
+                draft.reviewed.push_back(draft.placement->level);
+            }
+        }
+        std::string saving;
+        for (auto id : draft.catalog.change_candidates(*draft.baseline)) {
+            auto const* after = draft.catalog.find(id);
+            auto const* before = draft.baseline->find(id);
+            if (!after || (before && before->revision == after->revision && before->shares_payload(*after) &&
+                           before->import_provenance == after->import_provenance)) {
+                continue;
+            }
+            draft.affected.push_back(
+                {after->kind() == assets::AssetKind::Scene ? scene::DocumentKind::Scene : scene::DocumentKind::Asset, id});
+            saving += "\n" + after->name;
+        }
+        proposal.review.rows.push_back(
+            {"save", "Save group", "Changed assets" + saving + (draft.placement ? "\nPlacement remains unsaved." : "")});
+    } catch (std::exception const& error) {
+        failed_review(draft, error);
+    }
+}
+} // namespace
+
 std::optional<ImportDraft> AssetImport::take(scene::ProjectAuthoringSession const& session, std::uint64_t generation) {
     TAJS_PROFILE_SCOPE_CATEGORY("Import apply", diagnostics::Category::Asset);
     if (!ready()) {
@@ -129,8 +223,24 @@ std::optional<ImportDraft> AssetImport::take(scene::ProjectAuthoringSession cons
     }
     try {
         auto        catalog = *session.database();
-        auto        source = request.result.get();
         auto const& options = request.context.options;
+        auto const  reviewing = !options.project_root.empty() && assets::reviewable_import(request.context.source);
+        auto        draft =
+            ImportDraft{catalog, {}, request.context.source, options.refresh, request.context.placement, session.database(), generation};
+        if (reviewing) {
+            draft.proposal = std::make_shared<assets::NativeImportProposal>();
+            draft.proposal->options = options;
+        }
+        assets::NativeImportSource source;
+        try {
+            source = request.result.get();
+        } catch (std::exception const& error) {
+            if (!reviewing) {
+                throw;
+            }
+            failed_review(draft, error);
+            return draft;
+        }
         // Rebase additions on the latest pages. A relink or a change to
         // source policy invalidates prepared bytes, even in the same project.
         if (request.baseline != session.database()) {
@@ -144,6 +254,11 @@ std::optional<ImportDraft> AssetImport::take(scene::ProjectAuthoringSession cons
                 assets::native_import_model_options(before, source.path, options) !=
                     assets::native_import_model_options(catalog, source.path, options))
                 throw std::runtime_error("Import target or source options changed. Retry the import.");
+        }
+        if (reviewing) {
+            draft.proposal->source = std::move(source);
+            inspect(draft);
+            return draft;
         }
         auto result = assets::apply_native_import(catalog, std::move(source), options);
         if (request.context.options.existing && !request.context.placement) {
@@ -217,8 +332,22 @@ static void collect_import(ImportPublication const& publication, ImportDraft con
 ImportPublication write_import(scene::ProjectAuthoringSession& session, std::uint64_t generation, AssetImport& reader,
                                std::span<BatchRead> batch, std::shared_ptr<ImportDraft> resolved, bool replace,
                                std::atomic_size_t& progress) {
-    if (resolved && (resolved->generation != generation || resolved->baseline != session.database()))
-        throw std::runtime_error("The project changed while choosing a hierarchy. Retry the reimport.");
+    if (resolved && resolved->generation != generation)
+        throw std::runtime_error("The project changed during review. Inspect the source again.");
+    if (resolved && resolved->baseline != session.database()) {
+        if (!resolved->proposal) {
+            throw std::runtime_error("The project changed during review. Inspect the source again.");
+        }
+        resolved->validate_review(*session.database());
+        if (resolved->approved) {
+            std::vector<assets::AssetRecord> edits;
+            for (auto key : resolved->affected) {
+                edits.push_back(*resolved->catalog.find(key.id));
+            }
+            resolved->catalog = session.database()->with_changes(edits);
+        }
+        resolved->baseline = session.database();
+    }
     if (!batch.empty()) {
         ImportPublication        combined{};
         std::vector<DocumentKey> save;
@@ -231,6 +360,14 @@ ImportPublication write_import(scene::ProjectAuthoringSession& session, std::uin
                 auto draft = slot.reader.take(session, generation);
                 if (!draft)
                     throw std::runtime_error("Import request expired.");
+                if (draft->proposal) {
+                    auto& proposal = *draft->proposal;
+                    if (proposal.review.blocked() || draft->baseline->find(proposal.result.asset)) {
+                        throw std::runtime_error("Import this source separately to review changes.");
+                    }
+                    assets::accept_native_import(draft->catalog, proposal);
+                    draft->imported = std::move(proposal.result);
+                }
                 auto item = commit_import(session, *draft);
                 collect_import(item, *draft, save);
                 auto& change = combined.edited;
@@ -253,7 +390,19 @@ ImportPublication write_import(scene::ProjectAuthoringSession& session, std::uin
     auto draft = resolved ? std::optional<ImportDraft>(std::move(*resolved)) : reader.take(session, generation);
     if (!draft)
         return {};
-    if (resolved)
+    if (draft->proposal) {
+        if (!draft->approved) {
+            if (resolved) {
+                inspect(*draft);
+            }
+            return {.draft = std::move(draft), .needs_choice = true};
+        }
+        assets::accept_native_import(draft->catalog, *draft->proposal);
+        draft->imported = std::move(draft->proposal->result);
+        if (draft->proposal->options.existing && !draft->placement) {
+            draft->imported.asset = draft->proposal->options.existing;
+        }
+    } else if (resolved)
         draft->resolve_hierarchy(replace);
     else if (draft->imported.replace_hierarchy)
         return {.draft = std::move(draft), .needs_choice = true};
@@ -261,7 +410,9 @@ ImportPublication write_import(scene::ProjectAuthoringSession& session, std::uin
     std::vector<DocumentKey> save;
     collect_import(result, *draft, save);
     progress.store(1, std::memory_order_relaxed);
-    result.save = std::move(save);
+    if (!draft->defer_save) {
+        result.save = std::move(save);
+    }
     result.selected = draft->imported.asset;
     result.placement = draft->placement;
     result.draft = std::move(draft);

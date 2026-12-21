@@ -90,6 +90,24 @@ the affected editor interaction as well as the renderer.
 See `python tools/tajs.py test --help` for selection options and `python tools/tajs.py --help`
 for sanitizer, coverage and cleanup commands.
 
+### Inspect a glTF or GLB import
+
+Use `--inspect-import` with `--import-asset`, `--reimport-asset` or
+`--relink-source` to print the proposed changes and available choices
+without writing the project. Quote keys containing spaces. Apply the
+decisions to the same inputs by repeating `--import-choice KEY VALUE`.
+Unresolved conflicts block the write.
+
+```powershell
+& $exe --project $project --import-asset $model --managed-source --inspect-import
+& $exe --project $project --reimport-asset $sceneId --inspect-import
+& $exe --project $project --reimport-asset $sceneId --import-choice "field:material:name:Painted metal:metallic" local
+```
+
+Run `python tools/tajs.py test --preset development --filter 'assets.import_reconciliation|editor.import_review|ui.gallery'`
+for the CLI, desktop and reusable controls. The desktop workflow needs a
+graphics device and an interactive desktop.
+
 ### Measure editor imports
 
 Run the Windows probe on an interactive desktop. Give each run a fresh

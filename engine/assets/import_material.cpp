@@ -1,0 +1,159 @@
+#include "engine/assets/import_material.h"
+
+#include "engine/assets/import_material_codec.h"
+
+#include <set>
+
+namespace tajs::assets {
+namespace {
+using Json = nlohmann::json;
+
+struct MaterialMerge {
+    ImportReview&          review;
+    ImportDecisions const& decisions;
+    std::string            prefix;
+    std::set<std::string>  pins;
+
+    Json field(std::string const& name, Json const* base, Json const& local, Json const& source) {
+        auto const key = prefix + name;
+        auto const choice = decisions.find(key);
+        bool const pinned = pins.contains(name);
+        if (!pinned && choice == decisions.end() && base && base->is_object() && local.is_object() && source.is_object() &&
+            !name.ends_with(".metallic_roughness")) {
+            auto result = source;
+            for (auto& [part, value] : result.items()) {
+                value = field(name + "." + part, &base->at(part), local.at(part), value);
+            }
+            return result;
+        }
+        bool const differing = local != source;
+        bool const edited = pinned || !base || local != *base;
+        bool const changed = !base || source != *base;
+        bool const conflict = differing && edited && changed;
+        if (!pinned && !differing && !changed && choice == decisions.end()) {
+            return source;
+        }
+        auto selected = choice == decisions.end() ? std::string{} : choice->second;
+        if (selected != "local" && selected != "source") {
+            selected.clear();
+        }
+        bool const keep = selected == "local" || (selected.empty() && edited);
+        if (selected == "local") {
+            pins.insert(name);
+        } else if (selected == "source") {
+            std::erase_if(pins, [&](auto const& pin) { return pin == name || pin.starts_with(name + "."); });
+        }
+        if (base || differing || pinned || choice != decisions.end()) {
+            auto const status = !base                             ? "Unknown previous source"
+                                : conflict                        ? "Conflict"
+                                : pinned || (edited && differing) ? "Override"
+                                                                  : "Update";
+            review.rows.push_back(
+                {.key = key,
+                 .title = std::string(status) + " · " + key.substr(6),
+                 .detail = "Previous " + (base ? base->dump() : "unknown") + ", local " + local.dump() + ", source " + source.dump(),
+                 .choices = {{"local", "Keep local"}, {"source", "Use source"}},
+                 .selected = selected.empty() && !conflict ? (keep ? "local" : "source") : selected,
+                 .blocking = conflict && selected.empty(),
+                 .warning = conflict,
+                 .previous = base ? base->dump() : "Unknown",
+                 .local = local.dump(),
+                 .incoming = source.dump()});
+        }
+        return keep ? local : source;
+    }
+};
+} // namespace
+
+std::optional<std::string> edit_import_material(AssetRecord const& record, MaterialAsset& replacement, std::string_view property,
+                                                bool reset) {
+    if (!record.import_provenance || record.import_provenance->import_state.empty()) {
+        return {};
+    }
+    auto              state = Json::parse(record.import_provenance->import_state);
+    auto              pins = state.at("pins").get<std::set<std::string>>();
+    std::string const name(property);
+    if (reset) {
+        auto const& base = state.at("parameters");
+        if (!base.contains(name)) {
+            throw std::invalid_argument("No accepted source value for " + name + ". Repair the source and reimport.");
+        }
+        auto parameters = material_import_parameters(replacement);
+        parameters[name] = base.at(name);
+        replacement = read_import_parameters(parameters);
+        std::erase_if(pins, [&](auto const& pin) { return pin == name || pin.starts_with(name + "."); });
+    } else {
+        auto const before = material_import_parameters(*record.get<MaterialAsset>()).at(name);
+        auto const after = material_import_parameters(replacement).at(name);
+        if (!before.is_object() || !after.is_object() || before == after) {
+            pins.insert(name);
+        } else {
+            // A sampler edit should not claim ownership of the source image.
+            for (auto const& [part, value] : after.items()) {
+                if (before.at(part) != value) {
+                    if (value.is_object() && before.at(part).is_object() && part != "metallic_roughness") {
+                        for (auto const& [child, setting] : value.items()) {
+                            if (before.at(part).at(child) != setting) {
+                                pins.insert(name + "." + part + "." + child);
+                            }
+                        }
+                    } else {
+                        pins.insert(name + "." + part);
+                    }
+                }
+            }
+        }
+    }
+    state["pins"] = pins;
+    return state.dump();
+}
+
+MaterialAsset merge_import_material(AssetRecord const* old, MaterialAsset incoming, ImportProvenance& output, ImportReview& review,
+                                    ImportDecisions const& decisions, std::span<std::string const> missing_bindings,
+                                    std::string_view source_key) {
+    auto const*   previous = old ? old->get<MaterialAsset>() : nullptr;
+    auto const    local = previous ? material_import_parameters(*previous) : Json::object();
+    auto          source = material_import_parameters(incoming);
+    auto          result = source;
+    Json          base = Json::object();
+    MaterialMerge merge{review, decisions, "field:" + (source_key.empty() && old ? old->source_key : std::string(source_key)) + ":", {}};
+    if (previous && old->import_provenance && !old->import_provenance->import_state.empty()) {
+        auto const state = Json::parse(old->import_provenance->import_state);
+        base = state.at("parameters");
+        merge.pins = state.at("pins").get<std::set<std::string>>();
+    }
+    for (auto& [name, value] : result.items()) {
+        auto const* prior = base.contains(name) ? &base.at(name) : nullptr;
+        if (std::ranges::find(missing_bindings, name) != missing_bindings.end()) {
+            // Omission is not a source clear. Preserve evidence only if the
+            // binding was observed on an earlier accepted import.
+            if (prior) {
+                source[name] = *prior;
+            } else {
+                source.erase(name);
+            }
+            bool const saved = previous && !local.at(name).is_null();
+            if (previous) {
+                value = local.at(name);
+            }
+            auto const      key = merge.prefix + name;
+            bool const      retain = decisions.contains(key) && decisions.at(key) == "local";
+            ImportReviewRow row{.key = key,
+                                .title = "Missing image · " + key.substr(6),
+                                .detail = saved ? "Keep the saved binding and repair the source image."
+                                                : "Image omitted. Repair the source before filling this binding.",
+                                .warning = true};
+            if (saved) {
+                row.choices = {{"local", "Keep saved binding"}};
+                row.selected = retain ? "local" : "";
+                row.blocking = !retain;
+            }
+            review.rows.push_back(std::move(row));
+        } else if (previous) {
+            value = merge.field(name, prior, local.at(name), source.at(name));
+        }
+    }
+    output.import_state = Json{{"parameters", source}, {"pins", merge.pins}}.dump();
+    return previous ? read_import_parameters(result) : incoming;
+}
+} // namespace tajs::assets

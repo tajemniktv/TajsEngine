@@ -10,6 +10,7 @@
 #include "engine/platform/image.h"
 #include "engine/platform/import_scratch.h"
 #include "engine/assets/material_edit.h"
+#include "engine/assets/import_material_codec.h"
 #include "engine/assets/animation_codec.h"
 #include "engine/entity_graph/native_graph_json.h"
 
@@ -155,7 +156,8 @@ NativeAssetMetadata read_metadata(Json const& document) {
                                  .original_source = read_path(source->at("original_path")),
                                  .mode = read_enum<ImportSourceMode>(options.at("source_mode"), import_source_modes),
                                  .allow_index_matches = options.at("allow_index_matches").get<bool>(),
-                                 .allow_missing_textures = options.value("allow_missing_textures", false)};
+                                 .allow_missing_textures = options.value("allow_missing_textures", false),
+                                 .import_state = source->value("import_state", std::string{})};
             auto const is_hash = [](std::string_view const value) {
                 return value.size() == 64U && value.find_first_not_of(hex_digits) == std::string_view::npos;
             };
@@ -310,7 +312,7 @@ template <class Decode> auto decode_mesh_bulk(project::ObjectAccess const& proje
     return decode(input, bytes.size());
 }
 
-Json write_binding(AssetTextureBinding const& binding) {
+Json write_binding(AssetTextureBinding const& binding, bool const expand_defaults) {
     if (!binding.texture) {
         return nullptr;
     }
@@ -318,14 +320,17 @@ Json write_binding(AssetTextureBinding const& binding) {
                 {"texcoord", binding.texcoord},
                 {"address_u", addresses.at(static_cast<std::size_t>(binding.address_u))},
                 {"address_v", addresses.at(static_cast<std::size_t>(binding.address_v))}};
-    if (binding.transform != TextureTransform{}) {
+    if (expand_defaults || binding.transform != TextureTransform{}) {
         result["transform"] = {
             {"offset", binding.transform.offset}, {"scale", binding.transform.scale}, {"rotation", binding.transform.rotation}};
     }
-    if (binding.sampling != TextureSampling{}) {
+    if (expand_defaults || binding.sampling != TextureSampling{}) {
         result["sampling"] = {{"minification", texture_filters.at(static_cast<std::size_t>(binding.sampling.minification))},
                               {"magnification", texture_filters.at(static_cast<std::size_t>(binding.sampling.magnification))},
                               {"mipmaps", mip_filters.at(static_cast<std::size_t>(binding.sampling.mipmaps))}};
+    }
+    if (expand_defaults) {
+        result["metallic_roughness"] = nullptr;
     }
     if (binding.metallic_roughness) {
         auto const& expression = *binding.metallic_roughness;
@@ -377,7 +382,8 @@ AssetTextureBinding read_binding(Json const& serialized, MaterialProperty proper
     return binding;
 }
 
-Json write_material(MaterialAsset const& asset, MaterialMask const& active, bool const include_cleared_bindings) {
+Json write_material(MaterialAsset const& asset, MaterialMask const& active, bool const include_cleared_bindings,
+                    bool const expand_defaults = false) {
     auto result = Json::object();
     for (std::size_t index = 0U; index < material_properties.size(); ++index) {
         if (!active.test(index)) {
@@ -387,7 +393,7 @@ Json write_material(MaterialAsset const& asset, MaterialMask const& active, bool
         auto const key = material_properties[index].name;
         if (is_material_texture(property)) {
             if (auto const& binding = asset.textures[index - first_texture]; binding.texture || include_cleared_bindings) {
-                result[key] = write_binding(binding);
+                result[key] = write_binding(binding, expand_defaults);
             }
             continue;
         }
@@ -1126,6 +1132,19 @@ AssetRecord make_record(NativeAssetMetadata metadata, AssetPayload payload, proj
 }
 } // namespace
 
+Json material_import_parameters(MaterialAsset const& material) { return write_material(material, all_material_properties, true, true); }
+
+MaterialAsset read_import_parameters(Json const& parameters) {
+    auto normalized = parameters;
+    for (auto& value : normalized) {
+        if (value.is_object() && value.contains("metallic_roughness") && value.at("metallic_roughness").is_null()) {
+            value.erase("metallic_roughness");
+        }
+    }
+    MaterialMask present{};
+    return read_material(normalized, present);
+}
+
 std::shared_ptr<MeshAsset const> load_mesh_section(project::ObjectReader const& reader, std::string const& manifest, std::size_t section) {
     auto const  document = Json::parse(reader.text(manifest));
     auto const& payload = document.at("payload");
@@ -1274,6 +1293,9 @@ std::string encode_native_asset(AssetRecord const& record, project::ObjectAccess
             source["options"] = {{"source_mode", import_source_modes.at(static_cast<std::size_t>(provenance->mode))},
                                  {"allow_index_matches", provenance->allow_index_matches},
                                  {"allow_missing_textures", provenance->allow_missing_textures}};
+            if (!provenance->import_state.empty()) {
+                source["import_state"] = provenance->import_state;
+            }
             if (!provenance->imported_graph.empty()) {
                 source["imported_graph"] = provenance->imported_graph;
             }

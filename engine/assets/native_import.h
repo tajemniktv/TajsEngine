@@ -2,6 +2,7 @@
 
 #include "engine/assets/asset_database.h"
 #include "engine/assets/gltf.h"
+#include "engine/assets/import_review.h"
 
 namespace tajs::assets {
 struct ImportSourceFile {
@@ -49,6 +50,21 @@ struct NativeImportResult {
     std::vector<std::string>                  diagnostics;
     std::optional<ImportHierarchyReplacement> replace_hierarchy;
 };
+
+// The exact staged graph is accepted without decoding again. Source copies are deferred until acceptance.
+struct NativeImportProposal {
+    NativeImportSource    source;
+    NativeImportOptions   options;
+    ImportDecisions       decisions;
+    ImportReview          review;
+    NativeImportResult    result;
+    std::filesystem::path snapshot_root, snapshot_parent;
+    std::string           focus;
+};
+
+bool reviewable_import(std::filesystem::path const& path);
+void prepare_native_import(AssetDatabase& isolated_catalog, NativeImportProposal& proposal);
+void accept_native_import(AssetDatabase& isolated_catalog, NativeImportProposal& proposal);
 
 NativeImportSource read_native_import(std::filesystem::path const& input, AssetKind kind, bool managed = false,
                                       ModelImportOptions options = {});

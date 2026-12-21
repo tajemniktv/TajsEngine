@@ -1,5 +1,8 @@
 #include "engine/core/diagnostics/diagnostics.h"
 #include "engine/assets/native_import.h"
+#include "engine/assets/import_correspondence.h"
+#include "engine/assets/import_material.h"
+#include "engine/assets/import_material_codec.h"
 #include "engine/assets/canonical_mesh.h"
 #include "engine/assets/native_asset_codec.h"
 #include "engine/assets/obj.h"
@@ -18,6 +21,7 @@
 #include "engine/entity_graph/native_graph_json.h"
 
 #include <algorithm>
+#include <format>
 #include <fstream>
 #include <limits>
 #include <map>
@@ -146,6 +150,46 @@ scene::EntityWorld remap_graph_ids(scene::EntityWorld graph, scene::EntityId fir
     return graph;
 }
 
+// This comparison is for display only. Names never authorize entity ID reuse.
+std::string hierarchy_changes(scene::EntityWorld const& current, scene::EntityWorld const& incoming) {
+    auto summarize = [](scene::EntityWorld const& graph) {
+        auto                                            records = graph.records();
+        std::map<scene::EntityId, std::string>          names;
+        std::map<std::string, std::vector<std::string>> members;
+        for (auto const& entity : records) {
+            names.emplace(entity.id, entity.name);
+        }
+        for (auto const& entity : records) {
+            auto fields = scene::native_graph_json::encode_entity(entity);
+            fields.erase("id");
+            fields.erase("parent");
+            if (entity.parent) {
+                fields["parent_name"] = names.at(entity.parent);
+            }
+            members[entity.name].push_back(hash_text(fields.dump()));
+        }
+        return members;
+    };
+    auto        before = summarize(current);
+    auto        after = summarize(incoming);
+    std::string summary;
+    for (auto const& [name, values] : before) {
+        if (!after.contains(name)) {
+            summary += "\nRemoved · " + name;
+        } else if (values.size() != 1 || after.at(name).size() != 1) {
+            summary += std::format("\nAmbiguous · {} ({} to {} members)", name, values.size(), after.at(name).size());
+        } else if (values != after.at(name)) {
+            summary += "\nChanged · " + name;
+        }
+    }
+    for (auto const& [name, values] : after) {
+        if (!before.contains(name)) {
+            summary += "\nAdded · " + name;
+        }
+    }
+    return summary;
+}
+
 bool same_imported_hierarchy(scene::EntityWorld const& current, scene::EntityWorld const& incoming) {
     return graph_fingerprint(remap_graph_ids(current, 1)) == graph_fingerprint(remap_graph_ids(incoming, 1));
 }
@@ -176,8 +220,10 @@ struct ImportRun {
     std::map<fs::path, unsigned, project::native_files::PathLess> next_name_suffix{};
     bool                                                          occupied_names_initialized = false;
 
+    ImportCorrespondence* plan = nullptr;
+
     bool preserve_existing(std::optional<ImportProvenance> const& previous, std::string_view key) {
-        if (!provenance.has_value() || provenance->allow_index_matches || key.find(":index:") == std::string_view::npos ||
+        if (plan || !provenance.has_value() || provenance->allow_index_matches || key.find(":index:") == std::string_view::npos ||
             (previous && previous->fingerprint == provenance->fingerprint)) {
             return false;
         }
@@ -342,9 +388,12 @@ std::vector<AssetId> import_model_meshes(AssetDatabase& staged, ModelSource cons
     }
     std::vector<AssetRecord> image_edits;
     for (auto const& image : model.images) {
-        auto const id = import_image(staged, run, "texture:" + image.key, image.name,
-                                     Texture2DAsset{.image = image.image, .color_space = image.color_space}, run.refresh,
-                                     groups[image.image.get()], &image_edits);
+        auto const key = "texture:" + image.key;
+        auto const reference = run.plan ? run.plan->borrowed(key) : AssetId{};
+        auto const id =
+            reference ? reference
+                      : import_image(staged, run, key, image.name, Texture2DAsset{.image = image.image, .color_space = image.color_space},
+                                     run.refresh, groups[image.image.get()], &image_edits);
         static_cast<void>(images.emplace(image.image.get(), id));
     }
     if (!image_edits.empty()) {
@@ -354,6 +403,11 @@ std::vector<AssetId> import_model_meshes(AssetDatabase& staged, ModelSource cons
         if (run.provenance) {
             for (auto const& edit : image_edits)
                 staged.set_import_source(edit.id, run.source, *run.provenance);
+        }
+    }
+    if (run.plan) {
+        for (auto const& image : model.images) {
+            run.plan->describe("texture:" + image.key, *staged.find(images.at(image.image.get())));
         }
     }
     auto const imported_material = [&](ModelMaterialSource const& identity) {
@@ -448,9 +502,34 @@ std::vector<AssetId> import_model_meshes(AssetDatabase& staged, ModelSource cons
             }
         }
     }
+    std::map<std::string, AssetId> materials;
+    if (run.plan) {
+        for (auto const& identity : model.material_sources) {
+            auto const key = "material:" + identity.key;
+            if (!identity.surface || materials.contains(key)) {
+                continue;
+            }
+            auto id = run.plan->borrowed(key);
+            if (!id) {
+                auto const* old = staged.find(run.source, key);
+                auto const  saved = run.provenance;
+                auto        material = imported_material(identity);
+                material = merge_import_material(old, std::move(material), *run.provenance, run.plan->proposal.review,
+                                                 run.plan->proposal.decisions, identity.missing_bindings, key);
+                bool const changed = !old || material_import_parameters(*old->get<MaterialAsset>()) != material_import_parameters(material);
+                id = store(staged, run, key, identity.name, L"Materials", std::move(material), changed);
+                run.provenance = saved;
+            }
+            materials.emplace(key, id);
+            run.plan->describe(key, *staged.find(id));
+        }
+    }
     auto const default_material = [&](std::size_t const index) {
         auto const& identity = model.material_sources.at(index);
         auto const  key = "material:" + identity.key;
+        if (run.plan) {
+            return materials.at(key);
+        }
         if (auto const* record = staged.find(run.source, key)) {
             if (!run.refresh || run.preserve_existing(record->import_provenance, key)) {
                 return record->id;
@@ -485,6 +564,7 @@ std::vector<AssetId> import_model_meshes(AssetDatabase& staged, ModelSource cons
         if (!old_mesh) {
             mesh.collision = run.mesh_import_collision;
         }
+        ImportSlots correspondence(run.plan, previous, entry, model);
         mesh.primitives.clear();
         mesh.canonical = entry.canonical;
         mesh.variants.clear();
@@ -506,7 +586,9 @@ std::vector<AssetId> import_model_meshes(AssetDatabase& staged, ModelSource cons
                                       ? identity.key + "/primitive:" + std::to_string(model.meshes.at(index)->source_primitive_index)
                                       : identity.key;
             auto const [slot, inserted] = slots.try_emplace(slot_key, static_cast<unsigned>(mesh.slots.size()));
-            if (inserted) {
+            if (inserted && run.plan) {
+                slot->second = correspondence.resolve(mesh, index, slot_key, clean_import_name(identity.name), default_material(index));
+            } else if (inserted) {
                 if (old_mesh != nullptr && std::ranges::contains(old_mesh->slots, slot_key, &MaterialSlot::source_key)) {
                     static_cast<void>(run.preserve_existing(previous_import, "material:" + identity.key));
                 }
@@ -553,7 +635,15 @@ std::vector<AssetId> import_model_meshes(AssetDatabase& staged, ModelSource cons
             }
             mesh.variants.push_back(std::move(variant));
         }
+        if (run.plan) {
+            run.plan->validate_mesh(mesh, entry.name, staged);
+            run.provenance->import_state = correspondence.state();
+        }
         imported[i] = store(staged, run, source_key, entry.name, L"Meshes", std::move(mesh), run.refresh);
+        if (run.plan) {
+            run.provenance->import_state.clear();
+            run.plan->describe(source_key, *staged.find(imported[i]));
+        }
     }
     return imported;
 }
@@ -995,18 +1085,19 @@ ModelImportOptions native_import_model_options(AssetDatabase const& database, fs
     return {.allow_missing_textures = owner != nullptr && owner->import_provenance && owner->import_provenance->allow_missing_textures};
 }
 
-NativeImportResult apply_native_import(AssetDatabase& database, NativeImportSource source, NativeImportOptions const& options) {
+static NativeImportResult stage_native_import(AssetDatabase& database, NativeImportSource source, NativeImportOptions const& options,
+                                              NativeImportProposal* proposal) {
     auto const* selected = import_owner(database, options.existing, source.path);
     if (options.existing && (selected == nullptr || selected->source.empty())) {
         throw std::invalid_argument("Select an asset with an import source.");
     }
-    auto const* model = std::get_if<ModelSource>(&source.payload);
-    auto const  importer = model == nullptr                      ? image_importer
-                           : model->format == ModelFormat::Obj   ? obj_importer
-                           : model->format == ModelFormat::Fbx   ? fbx_importer
-                           : model->format == ModelFormat::Pbrt  ? pbrt_importer
-                           : model->format == ModelFormat::Blend ? blend_importer
-                                                                 : gltf_importer;
+    auto*      model = std::get_if<ModelSource>(&source.payload);
+    auto const importer = model == nullptr                      ? image_importer
+                          : model->format == ModelFormat::Obj   ? obj_importer
+                          : model->format == ModelFormat::Fbx   ? fbx_importer
+                          : model->format == ModelFormat::Pbrt  ? pbrt_importer
+                          : model->format == ModelFormat::Blend ? blend_importer
+                                                                : gltf_importer;
     if (selected != nullptr && !options.relink && !imports_from(*selected, source.path)) {
         throw std::invalid_argument("Use Relink source to change the import locator.");
     }
@@ -1097,6 +1188,13 @@ NativeImportResult apply_native_import(AssetDatabase& database, NativeImportSour
                   .refresh = options.refresh || options.existing || options.relink,
                   .mesh_import_collision = options.mesh_import_collision};
 
+    std::optional<ImportCorrespondence> correspondence;
+    if (proposal && model) {
+        correspondence.emplace(*proposal, database, group, *model);
+        run.plan = &*correspondence;
+        run.refresh = true;
+        run.provenance->allow_index_matches = false;
+    }
     auto               staged = database;
     NativeImportResult result;
     if (model != nullptr) {
@@ -1145,6 +1243,9 @@ NativeImportResult apply_native_import(AssetDatabase& database, NativeImportSour
         auto const environments = import_model_environments(staged, *model, run);
         auto const animation = import_model_animation(staged, *model, run);
         auto       incoming = build_model_scene(source.path, *model, meshes, environments, animation);
+        if (run.plan) {
+            run.provenance->import_state = run.plan->state();
+        }
         auto const incoming_hash = graph_fingerprint(incoming.graph);
         if (auto const* record = staged.find(effective, scene_source_key)) {
             auto const* current = record->get<SceneAsset>();
@@ -1192,11 +1293,181 @@ NativeImportResult apply_native_import(AssetDatabase& database, NativeImportSour
         staged.validate();
     else
         staged.validate_changes(staged.change_candidates(database));
-    if (!managed_root.empty()) {
+    if (proposal) {
+        proposal->snapshot_root = managed_root;
+        proposal->snapshot_parent = parent;
+    } else if (!managed_root.empty()) {
         copy_managed_source(source, options.project_root, managed_root, parent);
     }
     database = std::move(staged);
     return result;
+}
+
+bool reviewable_import(fs::path const& path) {
+    auto const extension = path.extension().wstring();
+    return _wcsicmp(extension.c_str(), L".gltf") == 0 || _wcsicmp(extension.c_str(), L".glb") == 0;
+}
+
+void prepare_native_import(AssetDatabase& catalog, NativeImportProposal& proposal) {
+    auto const& source = proposal.source;
+    auto&       review = proposal.review;
+    review = {};
+    proposal.result = {};
+    auto const& model = std::get<ModelSource>(source.payload);
+    if (model.format != ModelFormat::Gltf) {
+        throw std::invalid_argument("Review requires a glTF or GLB model.");
+    }
+    auto const     managed = native_import_reads_managed_source(catalog, source.path, proposal.options);
+    std::uintmax_t inputs = 0, geometry = 0, images = 0, retained = 0;
+    for (auto const& file : source.files) {
+        auto const size = fs::file_size(source.path.parent_path() / file.path);
+        inputs += size;
+        review.rows.push_back(
+            {"file:" + path_text(file.path), "Source · " + path_text(file.path),
+             std::format("{} bytes · {}\n{}", size, managed ? "Store project copy" : "Reference original", file.fingerprint)});
+    }
+    auto mesh_bytes = [](MeshAsset const& mesh) {
+        return mesh.vertices.size() * sizeof(MeshVertex) + mesh.indices.size() * sizeof(std::uint32_t);
+    };
+    for (auto const& mesh : model.meshes) {
+        if (mesh) {
+            geometry += mesh_bytes(*mesh);
+        }
+    }
+    for (auto const& image : model.images) {
+        images += image.image->bytes().size();
+    }
+    auto const* owner = import_owner(catalog, proposal.options.existing, source.path);
+    if (owner && owner->import_provenance) {
+        for (auto const& record : catalog.records()) {
+            if (!record.import_provenance || record.import_provenance->group != owner->import_provenance->group) {
+                continue;
+            }
+            if (auto const* mesh = record.get<StaticMeshAsset>()) {
+                for (auto const& primitive : mesh->primitives) {
+                    retained += mesh_bytes(*primitive.mesh);
+                }
+            } else if (auto const* image = record.get<Texture2DAsset>()) {
+                retained += image->image->bytes().size();
+            }
+        }
+    }
+    auto const peak = inputs + retained + geometry * 3 + images * 2;
+    review.summary = std::format("{} · {} nodes · {} meshes · {} images · {}", path_text(source.path.filename()), model.nodes.size(),
+                                 model.mesh_sources.size(), model.images.size(), managed ? "Managed copy" : "Reference original");
+    review.rows.push_back(
+        {"source", "Source and storage",
+         std::format(
+             "{}\nMetres · Y up · right-handed to left-handed (reflect Z)\nSource {} B · prior geometry and images {} B · incoming geometry {} B · encoded images {} B\nEstimated staging, history and upload backing {} B. Decoded texture products are additional.",
+             path_text(source.path), inputs, retained, geometry, images, peak)});
+    MEMORYSTATUSEX budget{};
+    budget.dwLength = sizeof(budget);
+    if (GlobalMemoryStatusEx(&budget) && geometry * 2 + images > budget.ullAvailPageFile) {
+        review.rows.push_back({"memory", "Insufficient memory", "Release memory or reduce the import before retrying.", {}, {}, true});
+    }
+    if (!proposal.options.project_root.empty() &&
+        fs::space(proposal.options.project_root).available < geometry + images + (managed ? inputs : 0)) {
+        review.rows.push_back(
+            {"disk", "Insufficient project space", "Free space before importing the source and native payloads.", {}, {}, true});
+    }
+    if (review.blocked()) {
+        return;
+    }
+    auto& result = proposal.result;
+    try {
+        result = stage_native_import(catalog, source, proposal.options, &proposal);
+        auto const& scene = *catalog.find(result.asset);
+        review.rows.push_back({"scene", "Scene · " + scene.name, path_text(scene.folder) + "\n" + asset_id_string(scene.id)});
+        if (result.replace_hierarchy) {
+            auto const  choice = proposal.decisions.find("hierarchy");
+            std::string affected = "Preserve keeps the current entities. Replace assigns new IDs and makes old overrides dormant.";
+            affected += hierarchy_changes(scene.get<SceneAsset>()->graph, result.replace_hierarchy->scene.graph);
+            for (auto id : catalog.references_to(result.asset)) {
+                auto const* dependent = catalog.find(id);
+                if (auto const* linked = dependent->get<SceneAsset>()) {
+                    for (auto const& entity : linked->graph.records()) {
+                        if (entity.composition && entity.composition->source == result.asset) {
+                            affected += std::format("\n{} / {} · {} overridden members", dependent->name, entity.name,
+                                                    entity.composition->overrides.size());
+                            for (auto const& member : entity.composition->overrides) {
+                                affected += "\n  Entity";
+                                for (auto const& part : member.path) {
+                                    affected += "/" + std::to_string(part.entity);
+                                }
+                                for (auto const& edit : member.properties) {
+                                    affected += " " + edit.property;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            review.rows.push_back({"hierarchy",
+                                   "Hierarchy changed",
+                                   affected,
+                                   {{"preserve", "Preserve"}, {"replace", "Replace"}},
+                                   choice == proposal.decisions.end() ? "" : choice->second,
+                                   choice == proposal.decisions.end(),
+                                   true});
+        }
+        for (auto const& note : result.diagnostics) {
+            review.rows.push_back({"notice:" + std::to_string(review.rows.size()),
+                                   note.starts_with("Source object missing") ? "Removed · retained" : "Conversion warning",
+                                   note,
+                                   {},
+                                   {},
+                                   false,
+                                   true});
+        }
+        for (auto const& [key, value] : proposal.decisions) {
+            // The CLI's --replace-imported-hierarchy is conditional on a changed hierarchy.
+            if (key == "hierarchy" && value == "replace" && !result.replace_hierarchy) {
+                continue;
+            }
+            auto const row = std::ranges::find(review.rows, key, &ImportReviewRow::key);
+            if (row == review.rows.end() || !row->allows(value)) {
+                review.rows.push_back({"obsolete:" + key,
+                                       "Decision no longer applies",
+                                       key + " · " + value + ". Retry to inspect this version.",
+                                       {},
+                                       {},
+                                       true});
+            }
+        }
+    } catch (std::exception const& error) {
+        review.rows.push_back({"invalid", "Cannot convert source", error.what(), {}, {}, true});
+    }
+}
+
+void accept_native_import(AssetDatabase& catalog, NativeImportProposal& proposal) {
+    if (proposal.review.blocked() || !proposal.result.asset) {
+        throw std::invalid_argument("Resolve import problems before accepting.");
+    }
+    auto const& source = proposal.source;
+    for (auto const& path : std::get<ModelSource>(source.payload).missing_images) {
+        if (fs::is_regular_file(source.path.parent_path() / path)) {
+            throw std::runtime_error("Missing image has become available. Review again: " + path_text(path));
+        }
+    }
+    for (auto const& file : source.files) {
+        auto path = source.path.parent_path() / file.path;
+        if (!fs::is_regular_file(path) || hash_asset_bytes(platform::MappedFile(path).bytes()) != file.fingerprint) {
+            throw std::runtime_error("Import source changed. Review again: " + path_text(file.path));
+        }
+    }
+    if (proposal.result.replace_hierarchy) {
+        if (proposal.decisions.at("hierarchy") == "replace") {
+            replace_imported_hierarchy(catalog, std::move(*proposal.result.replace_hierarchy));
+        }
+        proposal.result.replace_hierarchy.reset();
+    }
+    if (!proposal.snapshot_root.empty()) {
+        copy_managed_source(source, proposal.options.project_root, proposal.snapshot_root, proposal.snapshot_parent);
+    }
+}
+
+NativeImportResult apply_native_import(AssetDatabase& database, NativeImportSource source, NativeImportOptions const& options) {
+    return stage_native_import(database, std::move(source), options, nullptr);
 }
 
 void replace_imported_hierarchy(AssetDatabase& database, ImportHierarchyReplacement replacement) {

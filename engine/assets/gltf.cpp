@@ -235,6 +235,7 @@ public:
             if (!options_.allow_missing_textures) {
                 throw;
             }
+            missing_images_.push_back(relative_uri_path(decoded_json_string(value)));
             auto message = std::string(error.what()) +
                            ". Imported without this texture; repair its native material binding or relink a complete source.";
             if (!std::ranges::contains(diagnostics_, message)) {
@@ -245,6 +246,8 @@ public:
     }
 
     std::vector<std::string> const& diagnostics() const { return diagnostics_; }
+
+    auto const& missing_images() const { return missing_images_; }
 
     void include_external(char const* value) {
         auto const uri = decoded_json_string(value);
@@ -264,6 +267,7 @@ private:
     std::vector<Bytes>                        inline_buffers_;
     ModelImportOptions                        options_;
     std::vector<std::string>                  diagnostics_;
+    std::vector<std::filesystem::path>        missing_images_;
 };
 
 void load_buffers(cgltf_data& data, SourcePayload& payload) {
@@ -420,7 +424,9 @@ public:
 
     [[nodiscard]] auto const& images() const { return images_; }
 
+    std::unordered_map<cgltf_material const*, std::vector<std::string>> missing;
     SurfaceMaterial read(cgltf_material const* source) {
+        current_ = source;
         SurfaceMaterial material;
         material.base_color = {1.0F, 1.0F, 1.0F};
         material.roughness = 1.0F;
@@ -455,11 +461,11 @@ public:
             !std::isfinite(material.normal_scale) || !std::isfinite(material.alpha_cutoff) || material.alpha_cutoff < 0.0F) {
             throw std::runtime_error("A glTF material has an out-of-range factor.");
         }
-        material.base_color_texture = texture(pbr.base_color_texture);
-        material.metallic_roughness_texture = texture(pbr.metallic_roughness_texture);
-        material.normal_texture = texture(source->normal_texture);
-        material.occlusion_texture = texture(source->occlusion_texture);
-        material.emissive_texture = texture(source->emissive_texture);
+        material.base_color_texture = texture(pbr.base_color_texture, "base_color_texture");
+        material.metallic_roughness_texture = texture(pbr.metallic_roughness_texture, "metallic_roughness_texture");
+        material.normal_texture = texture(source->normal_texture, "normal_texture");
+        material.occlusion_texture = texture(source->occlusion_texture, "occlusion_texture");
+        material.emissive_texture = texture(source->emissive_texture, "emissive_texture");
         read_optical_extensions(*source, material);
         if (source->has_pbr_specular_glossiness != 0) {
             auto const&      legacy = source->pbr_specular_glossiness;
@@ -476,15 +482,15 @@ public:
             material.glossiness = legacy.glossiness_factor;
             material.roughness = 1.0F - legacy.glossiness_factor;
             material.metallic = 0.0F;
-            material.base_color_texture = texture(legacy.diffuse_texture);
-            material.specular_glossiness_texture = texture(legacy.specular_glossiness_texture);
+            material.base_color_texture = texture(legacy.diffuse_texture, "base_color_texture");
+            material.specular_glossiness_texture = texture(legacy.specular_glossiness_texture, "specular_glossiness_texture");
             material.metallic_roughness_texture = {};
         }
         return material;
     }
 
 private:
-    TextureBinding json_texture(nlohmann::json const& extension, char const* name) {
+    TextureBinding json_texture(nlohmann::json const& extension, char const* name, char const* property) {
         auto const found = extension.find(name);
         if (found == extension.end()) {
             return {};
@@ -524,7 +530,7 @@ private:
                 view.transform.texcoord = transform->value("texCoord", 0);
             }
         }
-        return texture(view);
+        return texture(view, property);
     }
 
     void read_scatter_retroreflection(cgltf_material const& source, SurfaceMaterial& material) {
@@ -550,11 +556,11 @@ private:
                 }
                 auto const color = definition.value("multiscatterColorFactor", std::array<float, 3U>{1, 1, 1});
                 material.multiscatter_color = {color[0], color[1], color[2]};
-                material.scatter_texture = json_texture(definition, "scatterStrengthTexture");
-                material.multiscatter_color_texture = json_texture(definition, "multiscatterColorTexture");
+                material.scatter_texture = json_texture(definition, "scatterStrengthTexture", "scatter_texture");
+                material.multiscatter_color_texture = json_texture(definition, "multiscatterColorTexture", "multiscatter_color_texture");
             } else {
                 material.retroreflection = definition.value("retroreflectionFactor", 0.F);
-                material.retroreflection_texture = json_texture(definition, "retroreflectionTexture");
+                material.retroreflection_texture = json_texture(definition, "retroreflectionTexture", "retroreflection_texture");
             }
         }
     }
@@ -568,27 +574,27 @@ private:
             auto const& specular = source.specular;
             material.specular_factor = specular.specular_factor;
             material.specular_color = color(specular.specular_color_factor);
-            material.specular_texture = texture(specular.specular_texture);
-            material.specular_color_texture = texture(specular.specular_color_texture);
+            material.specular_texture = texture(specular.specular_texture, "specular_texture");
+            material.specular_color_texture = texture(specular.specular_color_texture, "specular_color_texture");
         }
         if (source.has_clearcoat != 0) {
             auto const& coat = source.clearcoat;
             material.coat = coat.clearcoat_factor;
             material.coat_roughness = coat.clearcoat_roughness_factor;
             material.coat_normal_scale = coat.clearcoat_normal_texture.texture != nullptr ? coat.clearcoat_normal_texture.scale : 1.0F;
-            material.coat_texture = texture(coat.clearcoat_texture);
-            material.coat_roughness_texture = texture(coat.clearcoat_roughness_texture);
-            material.coat_normal_texture = texture(coat.clearcoat_normal_texture);
+            material.coat_texture = texture(coat.clearcoat_texture, "coat_texture");
+            material.coat_roughness_texture = texture(coat.clearcoat_roughness_texture, "coat_roughness_texture");
+            material.coat_normal_texture = texture(coat.clearcoat_normal_texture, "coat_normal_texture");
         }
         if (source.has_sheen != 0) {
             material.sheen_color = color(source.sheen.sheen_color_factor);
             material.sheen_roughness = source.sheen.sheen_roughness_factor;
-            material.sheen_color_texture = texture(source.sheen.sheen_color_texture);
-            material.sheen_roughness_texture = texture(source.sheen.sheen_roughness_texture);
+            material.sheen_color_texture = texture(source.sheen.sheen_color_texture, "sheen_color_texture");
+            material.sheen_roughness_texture = texture(source.sheen.sheen_roughness_texture, "sheen_roughness_texture");
         }
         if (source.has_transmission != 0) {
             material.transmission = source.transmission.transmission_factor;
-            material.transmission_texture = texture(source.transmission.transmission_texture);
+            material.transmission_texture = texture(source.transmission.transmission_texture, "transmission_texture");
         }
         if (source.has_volume != 0) {
             auto const& volume = source.volume;
@@ -600,14 +606,15 @@ private:
             // cgltf represents the omitted (infinite) distance by FLT_MAX.
             material.attenuation_distance_m =
                 volume.attenuation_distance == std::numeric_limits<float>::max() ? 0.0F : volume.attenuation_distance;
-            material.thickness_texture = texture(volume.thickness_texture);
+            material.thickness_texture = texture(volume.thickness_texture, "thickness_texture");
         }
         if (source.has_diffuse_transmission != 0) {
             auto const& diffuse = source.diffuse_transmission;
             material.diffuse_transmission = diffuse.diffuse_transmission_factor;
             material.diffuse_transmission_color = color(diffuse.diffuse_transmission_color_factor);
-            material.diffuse_transmission_texture = texture(diffuse.diffuse_transmission_texture);
-            material.diffuse_transmission_color_texture = texture(diffuse.diffuse_transmission_color_texture);
+            material.diffuse_transmission_texture = texture(diffuse.diffuse_transmission_texture, "diffuse_transmission_texture");
+            material.diffuse_transmission_color_texture =
+                texture(diffuse.diffuse_transmission_color_texture, "diffuse_transmission_color_texture");
         }
         if (source.has_dispersion != 0) {
             material.dispersion = source.dispersion.dispersion;
@@ -621,13 +628,13 @@ private:
             material.iridescence_ior = film.iridescence_ior;
             material.iridescence_thickness_min_nm = film.iridescence_thickness_min;
             material.iridescence_thickness_max_nm = film.iridescence_thickness_max;
-            material.iridescence_texture = texture(film.iridescence_texture);
-            material.iridescence_thickness_texture = texture(film.iridescence_thickness_texture);
+            material.iridescence_texture = texture(film.iridescence_texture, "iridescence_texture");
+            material.iridescence_thickness_texture = texture(film.iridescence_thickness_texture, "iridescence_thickness_texture");
         }
         if (source.has_anisotropy != 0) {
             material.anisotropy = source.anisotropy.anisotropy_strength;
             material.anisotropy_rotation = source.anisotropy.anisotropy_rotation;
-            material.anisotropy_texture = texture(source.anisotropy.anisotropy_texture);
+            material.anisotropy_texture = texture(source.anisotropy.anisotropy_texture, "anisotropy_texture");
         }
         read_scatter_retroreflection(source, material);
 
@@ -712,7 +719,8 @@ private:
         return entry;
     }
 
-    TextureBinding texture(cgltf_texture_view const& source) {
+    cgltf_material const* current_ = nullptr;
+    TextureBinding texture(cgltf_texture_view const& source, char const* property) {
         if (source.texture == nullptr) {
             return {};
         }
@@ -724,6 +732,9 @@ private:
             throw std::runtime_error("glTF textures require a supported image and TEXCOORD_0 or TEXCOORD_1.");
         }
         TextureBinding binding{.image = image(*source_image), .texcoord = static_cast<unsigned>(texcoord)};
+        if (!binding.image) {
+            missing[current_].emplace_back(property);
+        }
         if (source.has_transform != 0) {
             auto const& transform = source.transform;
             if (!std::ranges::all_of(transform.offset, [](float value) { return std::isfinite(value); }) ||
@@ -1851,7 +1862,12 @@ ModelSource read_scene(cgltf_data const& data, MaterialReader& materials, Source
         }
     }
     std::unordered_map<ImageAsset const*, std::string> usage;
-    for (auto const& material : result.material_sources) {
+    for (auto& material : result.material_sources) {
+        if (material.source_index) {
+            if (auto it = materials.missing.find(&data.materials[*material.source_index]); it != materials.missing.end()) {
+                material.missing_bindings = it->second;
+            }
+        }
         if (!material.surface) {
             continue;
         }
@@ -1954,11 +1970,12 @@ ModelSource decode_model_document(std::filesystem::path const& path, std::span<s
             throw std::runtime_error("Required glTF extension is unsupported: " + name);
         }
     }
+    std::vector<std::string> unsupported;
     for (auto const* extension : std::span(data->extensions_used, data->extensions_used_count)) {
         if (auto const name = decoded_json_string(extension);
             name.starts_with("KHR_materials_") && !std::ranges::contains(supported_extensions, name)) {
-            core::log_format(core::LogLevel::Warning, "assets",
-                             "glTF optional material extension {} is unsupported. Using supported material inputs.", name);
+            unsupported.push_back("Unsupported optional material extension " + name + ". Using supported material inputs.");
+            core::log(core::LogLevel::Warning, "assets", unsupported.back());
         }
     }
     if (std::ranges::any_of(std::span(data->materials, data->materials_count), [](cgltf_material const& material) {
@@ -2000,6 +2017,8 @@ ModelSource decode_model_document(std::filesystem::path const& path, std::span<s
     if (corrected_rotations)
         asset.diagnostics.push_back("Normalized non-unit glTF node rotations: " + std::to_string(corrected_rotations));
     asset.import_options = import_options;
+    asset.missing_images = payload.missing_images();
+    asset.diagnostics.append_range(unsupported);
     asset.diagnostics.insert(asset.diagnostics.end(), payload.diagnostics().begin(), payload.diagnostics().end());
     return asset;
 }

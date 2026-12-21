@@ -1,0 +1,241 @@
+"""Exercise native import, saved identities and reimport through the project CLI."""
+import base64
+import copy
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+import project_fixture as catalog
+
+ENGINE = Path(sys.argv.pop(1)).resolve()
+FIXTURE = Path(__file__).resolve().parents[1] / "fixtures/rendering/Sources/Textured.gltf"
+
+
+class ImportReconciliation(unittest.TestCase):
+    def setUp(self):
+        work = tempfile.TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        self.root = Path(work.name)
+        self.source = self.root / "Panel.gltf"
+        self.project = self.root / "Study.tproject"
+        self.model = json.loads(FIXTURE.read_bytes())
+        self.primitives = self.model["meshes"][0]["primitives"]
+        self.pbr = self.model["materials"][0]["pbrMetallicRoughness"]
+        self.cli("--init-project", "Review")
+
+    def cli(self, *args, success=True):
+        self.source.write_text(json.dumps(self.model))
+        result = subprocess.run([ENGINE, "--project", self.project, *args], timeout=45, text=True,
+                                capture_output=True, env=dict(os.environ, TAJSENGINE_DERIVED_DATA=str(self.root / "Cache")))
+        self.assertEqual(result.returncode == 0, success, result.stdout + result.stderr)
+        return result.stdout + result.stderr
+
+    def records(self):
+        return {r["name"]: r for _, r in catalog.documents(self.project, ENGINE)}
+
+    def variant(self, chart):
+        ext = "KHR_materials_variants"
+        self.model["extensionsUsed"] = [ext]
+        self.model["extensions"] = {ext: {"variants": [{"name": "Alternate"}]}}
+        self.primitives[0]["extensions"] = {ext: {"mappings": [{"material": 1, "variants": [0]}]}}
+        self.model["materials"].append({"name": "Finish A", "pbrMetallicRoughness": {
+            "baseColorTexture": {"index": 0, "texCoord": chart}}})
+
+    def test_update_untouched_field_on_edited_material(self):
+        self.pbr.update(roughnessFactor=0.25, metallicFactor=0.5)
+        self.cli("--import-asset", self.source)
+        old = self.records()
+        self.cli("--set-asset-property", old["Painted metal"]["id"], "metallic", "0.125")
+        self.pbr["roughnessFactor"] = 0.75
+        self.cli("--reimport-asset", old["Panel"]["id"])
+        material = self.records()["Painted metal"]
+        self.assertEqual(material["id"], old["Painted metal"]["id"])
+        params = material["payload"]["parameters"]
+        self.assertEqual((params["roughness"], params["metallic"]), (0.75, 0.125))
+
+    def test_reject_incompatible_variant_before_save(self):
+        self.variant(1)
+        before = self.records()
+        error = self.cli("--import-asset", self.source, success=False)
+        for part in ("Alternate", "Painted perforated panel", "base_color_texture", "UV1"):
+            self.assertIn(part, error)
+        self.assertEqual(before, self.records())
+        self.primitives[0]["attributes"]["TEXCOORD_1"] = 2
+        self.cli("--import-asset", self.source)
+        self.assertIn("Finish A", self.records())
+
+    def test_conflict_requires_decision_and_reset_follows_source(self):
+        self.pbr.update(roughnessFactor=0.25, metallicFactor=0.5)
+        self.cli("--import-asset", self.source)
+        mid = self.records()["Painted metal"]["id"]
+        self.cli("--set-asset-property", mid, "metallic", "0.125")
+        edited = self.records()
+        self.pbr.update(roughnessFactor=0.75, metallicFactor=0.625)
+        refresh = ["--reimport-asset", edited["Panel"]["id"]]
+        field = "field:material:name:Painted metal:metallic"
+        self.assertIn(field, self.cli(*refresh, success=False))
+        self.assertEqual(self.records(), edited)
+        self.cli(*refresh, "--import-choice", field, "local")
+        self.cli(*refresh)
+        params = self.records()["Painted metal"]["payload"]["parameters"]
+        self.assertEqual((params["roughness"], params["metallic"]), (0.75, 0.125))
+        self.cli("--reset-asset-property", mid, "metallic")
+        self.assertEqual(self.records()["Painted metal"]["payload"]["parameters"]["metallic"], 0.625)
+        self.pbr["metallicFactor"] = 0.875
+        self.cli(*refresh)
+        self.assertEqual(self.records()["Painted metal"]["payload"]["parameters"]["metallic"], 0.875)
+
+    def test_review_and_borrowed_targets_are_read_only(self):
+        self.cli("--import-asset", self.source)
+        library = self.records()
+        self.source = self.root / "Building.gltf"
+        self.variant(0)
+        self.model["meshes"][0]["name"] = "Wall"
+        self.model["materials"][0]["name"] = "Borrowed finish"
+        self.model["images"][0]["name"] = "Borrowed mask"
+        material = library["Painted metal"]
+        mask = library["Base color and cutout"]
+        args = ["--import-asset", self.source, "--managed-source",
+                "--import-choice", "map:material:name:Borrowed finish", material["id"],
+                "--import-choice", "map:texture:name:Borrowed mask", mask["id"]]
+        self.assertIn("Reference only", self.cli(*args, "--inspect-import"))
+        self.assertEqual(self.records(), library)
+        self.assertFalse((self.root / "Sources").exists())
+        self.cli(*args)
+        saved = self.records()
+        scene = saved["Building"]["id"]
+        self.pbr["roughnessFactor"] = 0.25
+        self.source = self.root / "Relocated.gltf"
+        before = self.records()
+        self.assertIn("Hierarchy changed", self.cli("--relink-source", scene, self.source, success=False))
+        self.assertEqual(self.records(), before)
+        self.cli("--relink-source", scene, self.source, "--import-choice", "hierarchy", "replace")
+        self.cli("--reimport-asset", scene)
+        saved = self.records()
+        self.assertNotIn("Borrowed finish", saved)
+        self.assertNotIn("Borrowed mask", saved)
+        self.assertEqual(saved["Wall"]["payload"]["material_slots"][0]["material"], material["id"])
+        self.assertEqual(saved["Finish A"]["payload"]["parameters"]["base_color_texture"]["texture"], mask["id"])
+        for name, old in library.items():
+            self.assertEqual(old, saved[name], name)
+
+    def test_hierarchy_preview_identifies_changed_added_and_removed_members(self):
+        self.cli("--import-asset", self.source)
+        before = self.records()
+        self.model["nodes"][0]["translation"] = [3, 0, 0]
+        self.model["nodes"][1]["name"] = "New panel"
+        refresh = ["--reimport-asset", before["Panel"]["id"]]
+        preview = self.cli(*refresh, "--inspect-import")
+        for member in ("Changed · Left panel", "Removed · Right panel", "Added · New panel"):
+            self.assertIn(member, preview)
+        self.assertEqual(self.records(), before)
+        self.cli(*refresh, "--import-choice", "hierarchy", "preserve")
+        self.assertEqual(self.records()["Panel"]["payload"]["graph"], before["Panel"]["payload"]["graph"])
+        self.cli(*refresh, "--replace-imported-hierarchy")
+        names = {node["name"] for node in self.records()["Panel"]["payload"]["graph"]["entities"]}
+        self.assertIn("New panel", names)
+        self.assertNotIn("Right panel", names)
+        self.cli(*refresh, "--replace-imported-hierarchy")
+
+    def test_rename_requires_an_explicit_continuation(self):
+        self.cli("--import-asset", self.source)
+        before = self.records()
+        material = before["Painted metal"]
+        refresh = ["--reimport-asset", before["Panel"]["id"]]
+        self.model["materials"][0]["name"] = "New finish"
+        self.pbr["roughnessFactor"] = 0.375
+        key = "map:material:name:New finish"
+        self.assertIn(key, self.cli(*refresh, success=False))
+        self.assertIn("Decision no longer applies", self.cli(*refresh, "--import-choice", key, "invalid", success=False))
+        self.assertEqual(self.records(), before)
+        self.cli(*refresh, "--import-choice", key, "match:" + material["id"])
+        self.cli(*refresh)
+        after = self.records()
+        self.assertNotIn("New finish", after)
+        self.assertEqual(after["Painted metal"]["id"], material["id"])
+        self.assertEqual(after["Painted metal"]["payload"]["parameters"]["roughness"], 0.375)
+
+    def test_index_confirmation_is_specific_to_one_revision(self):
+        del self.model["materials"][0]["name"]
+        self.cli("--import-asset", self.source)
+        refresh = ["--reimport-asset", self.records()["Panel"]["id"]]
+        key = "map:material:index:0"
+        self.pbr["roughnessFactor"] = 0.25
+        self.assertIn(key, self.cli(*refresh, success=False))
+        self.cli(*refresh, "--import-choice", key, "owned")
+        self.cli(*refresh)
+        self.pbr["roughnessFactor"] = 0.75
+        self.assertIn(key, self.cli(*refresh, success=False))
+
+    def test_reference_repair_and_explicit_clear(self):
+        self.model["images"][2]["uri"] = "Missing.png"
+        self.cli("--import-asset", self.source, success=False)
+        self.cli("--import-asset", self.source, "--allow-missing-textures")
+        old = self.records()
+        mid = old["Painted metal"]["id"]
+        refresh = ["--reimport-asset", old["Panel"]["id"]]
+        self.cli("--clear-material-texture", mid, "emissive_texture")
+        (self.root / "Missing.png").write_bytes(base64.b64decode(self.model["images"][0]["uri"].split(",")[1]))
+        field = "field:material:name:Painted metal:normal_texture"
+        self.assertIn(field, self.cli(*refresh, success=False))
+        self.cli(*refresh, "--import-choice", field, "source")
+        params = self.records()["Painted metal"]["payload"]["parameters"]
+        self.assertTrue(params["normal_texture"]["texture"])
+        self.assertFalse(params.get("emissive_texture"))
+        (self.root / "Missing.png").write_bytes(b"corrupt")
+        before = self.records()
+        self.cli(*refresh, success=False)
+        self.assertEqual(before, self.records())
+
+    def test_explicit_slot_match_survives_repeat_with_identical_geometry(self):
+        self.variant(0)
+        self.primitives.append(copy.deepcopy(self.primitives[0]))
+        self.cli("--import-asset", self.source)
+        before = self.records()
+        mesh_name = "Painted perforated panel"
+        slots = [section["slot"] for section in before[mesh_name]["payload"]["sections"]]
+        self.assertNotEqual(*slots)
+        self.pbr["roughnessFactor"] = 0.125
+        refresh = ["--reimport-asset", before["Panel"]["id"]]
+        keys = [f"slot:name:{mesh_name}:{i}" for i in range(2)]
+        self.assertIn(keys[0], self.cli(*refresh, success=False))
+        self.cli(*refresh, "--import-choice", keys[0], slots[1], "--import-choice", keys[1], slots[0])
+        for repeat in range(2):
+            saved = self.records()[mesh_name]["payload"]
+            self.assertEqual([section["slot"] for section in saved["sections"]], slots[::-1], repeat)
+            self.cli(*refresh)
+
+    def test_variant_slot_follows_triangle(self):
+        self.variant(0)
+        # Split the fixture's quad into (0,1,2) and (0,2,3) with different variant targets.
+        self.model["accessors"][4]["count"] = 3
+        self.model["accessors"].append(dict(self.model["accessors"][4], byteOffset=6))
+        self.model["materials"].append(dict(self.model["materials"][1], name="Finish B"))
+        second = copy.deepcopy(self.primitives[0])
+        second["indices"] = 5
+        second["extensions"]["KHR_materials_variants"]["mappings"][0]["material"] = 2
+        self.primitives.append(second)
+        self.cli("--import-asset", self.source)
+        records = self.records()
+        path, mesh = next((p, r) for p, r in catalog.documents(self.project, ENGINE) if r["kind"] == "static_mesh")
+        chosen = mesh["payload"]["material_slots"][0]
+        chosen["material"] = records["Finish A"]["id"]
+        chosen["name"] = "Painted first triangle"
+        fixture = self.root / "edit.json"
+        fixture.write_text(json.dumps(mesh))
+        subprocess.run([ENGINE, "--storage", "fixture", self.project, fixture, path], check=True, timeout=30)
+        self.primitives.reverse()
+        self.cli("--reimport-asset", records["Panel"]["id"])
+        saved = self.records()[mesh["name"]]["payload"]
+        self.assertEqual(saved["sections"][1]["slot"], chosen["id"])
+        self.assertIn(chosen, saved["material_slots"])
+        self.assertIn({"slot": chosen["id"], "material": chosen["material"]},
+                      saved["material_variants"][0]["materials"])
+
+
+if __name__ == "__main__":
+    unittest.main()
