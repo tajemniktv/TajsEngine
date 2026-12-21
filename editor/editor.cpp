@@ -537,14 +537,15 @@ private:
             view.renderer->set_viewport_focused(focused);
             // Focus changes admission priority. A settled image needs no
             // new scene recording unless detail can be released or restored.
-            auto const& pages = view.renderer->mesh_lods().paging;
+            auto const& geometry = view.renderer->mesh_lods();
+            auto const& pages = geometry.paging;
             auto const& mips = view.renderer->material_mips();
             auto const  contested = [&](graphics::MemorySubsystem group) {
                 return waiting.device.any() || waiting.subsystem[static_cast<std::size_t>(group)];
             };
-            if ((pages.pages && contested(graphics::MemorySubsystem::MeshPages)) ||
+            if (((pages.pages || geometry.replacement_bytes) && contested(graphics::MemorySubsystem::MeshPages)) ||
                 (mips.streamed && contested(graphics::MemorySubsystem::Materials)) ||
-                pages.fallback == renderer::MeshPageFallback::ViewportPriority || mips.pressure_reduced) {
+                pages.fallback == renderer::MeshPageFallback::ResidencyPriority || mips.pressure_reduced) {
                 view.retry_frame = true;
             }
         };
@@ -965,7 +966,8 @@ private:
                     auto const* renderer = target->renderer.get();
                     bool const  contested =
                         renderer && ((helps(graphics::MemorySubsystem::Materials) && renderer->material_mips().streamed) ||
-                                     (helps(graphics::MemorySubsystem::MeshPages) && renderer->mesh_lods().paging.committed_bytes));
+                                     (helps(graphics::MemorySubsystem::MeshPages) &&
+                                      (renderer->mesh_lods().paging.committed_bytes || renderer->mesh_lods().replacement_bytes)));
                     if (expired || contested) {
                         // Keep the document camera and live simulation. Queued
                         // draws retain their own render view through retirement.

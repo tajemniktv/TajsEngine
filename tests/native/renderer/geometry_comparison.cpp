@@ -3241,7 +3241,11 @@ TEST(RendererGeometryComparisonGpu, CameraPagePatchMatchesFreshPublication) {
             EXPECT_EQ(viewer.mesh_lods().paging.preparation.assemble_ms, 0.);
             EXPECT_GT(viewer.world_revision().revision, revision.revision);
             auto const casters = viewer.world_changes().since(revision, scene::ChangeConsumer::ShadowCasters);
-            EXPECT_EQ(casters.full || casters.count, casts);
+            // Authored permission survives. A camera page is never a
+            // substitute for a mapped caster, even while maps are off.
+            EXPECT_FALSE(casters.full || casters.count);
+            ASSERT_TRUE(viewer.mesh_lods().demand);
+            EXPECT_FALSE(viewer.mesh_lods().demand->shadows.active());
             fresh.set_capture_world(world, std::span(&frame, 1));
             fresh.draw(world.camera, frame);
             EXPECT_EQ(viewer.capture_surface_ids().pixels, fresh.capture_surface_ids().pixels);
@@ -3249,8 +3253,22 @@ TEST(RendererGeometryComparisonGpu, CameraPagePatchMatchesFreshPublication) {
         }
         viewer.draw(world.camera, frame);
         EXPECT_FALSE(viewer.mesh_lods().paging.preparation.page_patch);
+        auto const before_maps = viewer.world_revision();
+        frame.capture_occlusion_counts = true;
         frame.technique = Technique::Hard;
         viewer.draw(world.camera, frame);
+        ASSERT_TRUE(viewer.mesh_lods().demand);
+        EXPECT_TRUE(viewer.mesh_lods().demand->shadows.active());
+        auto const activation = viewer.world_changes().since(before_maps, scene::ChangeConsumer::ShadowCasters);
+        EXPECT_EQ(activation.full || activation.count, casts);
+        auto const trace = viewer.capture_geometry_trace();
+        EXPECT_EQ(std::ranges::count_if(trace.rows, [](auto const& row) { return row.logical.readers.caster; }),
+                  casts ? world.sections.size() : 0U);
+        for (auto const& row : trace.rows)
+            if (row.logical.readers.caster) {
+                EXPECT_FALSE(row.logical.readers.camera);
+                EXPECT_EQ(row.key.page, 0U);
+            }
         fresh.set_capture_world(world, std::span(&frame, 1));
         fresh.draw(world.camera, frame);
         EXPECT_EQ(viewer.capture_linear().pixels, fresh.capture_linear().pixels);

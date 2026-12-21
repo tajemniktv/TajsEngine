@@ -1,6 +1,7 @@
 #include "engine/renderer/geometry/mesh_lod.h"
 
 #include "engine/renderer/geometry/geometry_contract.h"
+#include "engine/renderer/geometry/geometry_correspondence.h"
 #include "engine/renderer/geometry/terrain_lod.h"
 #include "engine/renderer/geometry/vertex_stream.h"
 #include "engine/scene/document.h"
@@ -86,6 +87,8 @@ bool mesh_lod_candidate(scene::EvaluatedStaticMeshSection const& row, GeometryRo
             ++(rejected->*counter);
         return false;
     };
+    if (!row.readers.camera)
+        return reject(&GeometryRouting::fixed_only);
     if (row.terrain_lods)
         return reject(&GeometryRouting::terrain);
     if (!row.mesh || row.mesh->topology != assets::MeshTopology::Triangles)
@@ -129,9 +132,9 @@ std::shared_ptr<std::vector<unsigned> const> position_indices(assets::MeshAsset 
 // per source. Only alternative indices count against the detail budget.
 // Overflow in the indirect layout always retains the exact prefix.
 bool MeshLodCache::select_instances(scene::RenderWorldSnapshot const& world, scene::Camera const& camera, unsigned width, unsigned height,
-                                    FrameOptions const& options, MeshLodSelection& result) {
-    if (!resources_ || !options.gpu_geometry || !options.mesh_page_budget_kib || !width || !height ||
-        world.sections.size() <= dense_instance_threshold || !resources_->device().optional_resources_enabled())
+                                    unsigned detail_kib, MeshLodSelection& result) {
+    if (!resources_ || !width || !height || world.sections.size() <= dense_instance_threshold ||
+        !resources_->device().optional_resources_enabled())
         return false;
     struct Placement {
         std::shared_ptr<assets::MeshAsset const> source;
@@ -160,16 +163,31 @@ bool MeshLodCache::select_instances(scene::RenderWorldSnapshot const& world, sce
     if (eligible <= dense_instance_threshold || eligible < order.size() * 4)
         return false;
     auto&       device = resources_->device();
-    std::size_t remaining = std::min<std::size_t>(options.mesh_page_budget_kib * 1024ULL, base);
+    std::size_t remaining = std::min<std::size_t>(detail_kib * 1024ULL, base);
     auto const admission = graphics::plan_admission(device.video_memory_budget(), device.optional_growth_limit(), {2 * (base + remaining)});
     if (!admission.growth)
         return false;
     std::stable_sort(order.begin(), order.end(), [](auto const& a, auto const& b) { return a.count > b.count; });
     float const focal = geometry_focal_pixels(camera, width, height);
-    float const target = options.static_mesh_lod_error_pixels > 0 ? options.static_mesh_lod_error_pixels : 1.F;
+    float const target = result.status.demand->camera.error_pixels;
     auto const  cache = assets::derived_data_options();
     auto&       status = result.status;
     status.resident_instances = true;
+    if (!detail_kib) {
+        // The original mesh covers every reader. Avoid building a second
+        // stream while another reader has priority for optional backing.
+        instance_sources_.clear();
+        status.paging.fallback = MeshPageFallback::ResidencyPriority;
+        for (auto const& row : world.sections) {
+            if (!mesh_lod_candidate(row, &status.paging.routing))
+                continue;
+            ++status.paging.routing.admission;
+            ++status.eligible_sections;
+            status.source_triangles += row.mesh->indices.size() / 3;
+        }
+        status.rendered_triangles = status.source_triangles;
+        return true;
+    }
     std::erase_if(instance_sources_, [&](auto const& item) { return !lookup.contains(item.first); });
     for (auto const& item : order) {
         auto const& source = item.source;
@@ -220,7 +238,7 @@ bool MeshLodCache::select_instances(scene::RenderWorldSnapshot const& world, sce
         }
     }
     // Reserve replacements first. Coverage streams only use leftover
-    // budget and are shared across camera and shadow projections.
+    // budget. The fixed readers still use the original source.
     for (auto const& item : order) {
         auto& entry = instance_sources_.at(item.source.get());
         if (!entry.draws || lookup.at(item.source.get()) == SIZE_MAX)
@@ -348,7 +366,10 @@ MeshLodSelection MeshLodCache::select(scene::RenderWorldSnapshot const& world, s
     for (auto& pair : entries_) {
         pair.second.seen = false;
     }
-    auto& status = result.status;
+    auto&      status = result.status;
+    auto const demand = readers.demand(options);
+    if (options.gpu_geometry)
+        status.demand = demand;
     result.choices.reserve(world.sections.size());
     for (auto const& section : world.sections) {
         auto& choice = result.choices.emplace_back();
@@ -356,15 +377,36 @@ MeshLodSelection MeshLodCache::select(scene::RenderWorldSnapshot const& world, s
         choice.key = section.surface_key();
         choice.terrain = section.terrain_lods.get();
     }
-    auto const pin_ray_sources = [&] {
-        if (readers.rays && options.gpu_geometry) {
-            for (auto& choice : result.choices)
-                choice.source_rays = choice.pages || (choice.mesh && choice.mesh.get() != choice.source);
+    auto const resolve_cuts = [&] {
+        if (!status.demand)
+            return;
+        auto terrain = readers.terrain_levels;
+        for (std::size_t i = 0; i < result.choices.size(); ++i) {
+            auto&       choice = result.choices[i];
+            auto const& section = world.sections[i];
+            if (choice.terrain && !readers.terrain_levels.empty()) {
+                if (terrain.empty())
+                    throw std::invalid_argument("Missing terrain cut for geometry demand.");
+                choice.level = terrain.front();
+                terrain = terrain.subspan(1);
+            }
+            bool const alternative =
+                choice.terrain ? choice.level != 0 : choice.pages || (choice.mesh && choice.mesh.get() != choice.source);
+            choice.cuts = demand.resolve(section.membership(), alternative);
+            // Terrain owns its own evaluated chunk selection. A reduced static
+            // mesh cannot stand in for the missing source of a fixed reader.
+            if (!choice.terrain && (choice.cuts->shadows == GeometryCut::Source || choice.cuts->rays == GeometryCut::Source) &&
+                (section.mesh_page || has_proxy_triangles(section)))
+                throw std::invalid_argument("Exact geometry requires the evaluated source section.");
         }
+        if (!terrain.empty())
+            throw std::invalid_argument("Unexpected terrain cut for geometry demand.");
     };
     bool const fixed = options.path_mesh_error_m > 0;
-    if (!fixed && select_instances(world, camera, width, height, options, result)) {
-        pin_ray_sources();
+    bool const yield_detail = demand.camera.yield_detail(readers.pressure);
+    if (!fixed && options.gpu_geometry && options.mesh_page_budget_kib &&
+        select_instances(world, camera, width, height, yield_detail ? 0U : options.mesh_page_budget_kib, result)) {
+        resolve_cuts();
         entries_.clear();
         pages_ = {};
         return result;
@@ -377,15 +419,7 @@ MeshLodSelection MeshLodCache::select(scene::RenderWorldSnapshot const& world, s
         pages_ = {};
         status.paging.fully_resident = true;
     } else {
-        pages_.select(world, camera, width, height, options, result, resources_, turn_radians, interactive, readers.yield_detail,
-                      readers.feedback);
-    }
-    bool const fixed_casters = options.gpu_geometry && readers.shadow_maps;
-    if (fixed_casters) {
-        for (std::size_t i = 0; i < result.choices.size(); ++i) {
-            auto& choice = result.choices[i];
-            choice.source_caster = choice.pages && world.sections[i].map_caster();
-        }
+        pages_.select(world, camera, width, height, options, result, resources_, turn_radians, interactive, yield_detail, readers.feedback);
     }
     // Deduplicate work on the owner thread. Builders touch only immutable
     // sources and separate cache entries. Keep selection and budgets ordered.
@@ -441,7 +475,6 @@ MeshLodSelection MeshLodCache::select(scene::RenderWorldSnapshot const& world, s
             entry.lods.levels.push_back({section.mesh, 0.F});
         auto const& levels = entry.lods.levels;
         auto&       choice = result.choices[index];
-        choice.source_caster = fixed_casters && section.map_caster() && levels.size() > 1;
         if (fixed && levels.size() > 1) {
             // Frobenius norm conservatively covers nonuniform scale and shear.
             double const scale = geometry_transform_scale(DirectX::XMLoadFloat4x4(&section.transform));
@@ -458,7 +491,7 @@ MeshLodSelection MeshLodCache::select(scene::RenderWorldSnapshot const& world, s
         } else if (levels.size() > 1 && !status.paging.fully_resident && options.static_mesh_lod_error_pixels > 0) {
             proxy.transform = section.transform;
             proxy.bounds = turn_bounds(section.bounds, camera, turn_radians, turn_radians > 0 ? MeshLodWindow::translation_m : 0.F);
-            bool const   radial = interactive && readers.rays && !options.mesh_page_budget_kib;
+            bool const   radial = interactive && !status.demand && readers.rays && !options.mesh_page_budget_kib;
             double const scale = radial ? 1. : mesh_projected_error(proxy, camera, width, height, 1.F, turn_radians);
             auto const   projected = [&](float e) { return radial ? radial_error(section, camera, width, height, e) : scale * e; };
             bool const   known = index < previous.size() && previous[index].source == choice.source && previous[index].key == choice.key;
@@ -516,25 +549,26 @@ MeshLodSelection MeshLodCache::select(scene::RenderWorldSnapshot const& world, s
             }
         }
     }
-    pin_ray_sources();
+    resolve_cuts();
     return result;
 }
 
 void MeshChoice::apply_row(scene::EvaluatedStaticMeshSection& row, std::size_t index) const {
-    if (!mesh)
-        return;
-    if (retains_source()) {
-        if (!index) {
-            row.readers.camera = false;
-            if (pages)
-                row.readers.caster &= source_caster;
+    if (cuts) {
+        bool const use_source = !cuts->uses(GeometryCut::Selected) || (retains_source() && index == 0);
+        row.readers = cuts->membership(use_source ? GeometryCut::Source : GeometryCut::Selected);
+        if (use_source) {
+            if (terrain)
+                row.mesh = terrain->levels.at(0).mesh;
             return;
         }
-        --index;
-        row.readers.caster = false;
-        row.readers.rays = false;
-        row.mesh_page = 1;
+        if (retains_source()) {
+            --index;
+            row.mesh_page = 1;
+        }
     }
+    if (!mesh)
+        return;
     if (pages) {
         row.mesh_page = static_cast<unsigned>(index + 1);
         pages->at(index)->apply_to(row);
@@ -559,6 +593,9 @@ void apply_mesh_lods(scene::RenderWorldSnapshot& world, std::span<MeshChoice con
     for (std::size_t index = 0; index < choices.size(); ++index) {
         auto const& choice = choices[index];
         auto const& section = world.sections[index];
+        if (choice.cuts && (choice.cuts->eligible != section.membership() ||
+                            (section.terrain_lods && section.terrain_lods->levels.at(choice.level).mesh != section.mesh)))
+            throw std::invalid_argument("Geometry reader eligibility or terrain cut changed before publication.");
         if (choice.key != section.surface_key() || choice.terrain != section.terrain_lods.get() ||
             (!choice.terrain && choice.source != section.mesh.get()) || (choice.mesh && requires_exact_surface(section)))
             throw std::invalid_argument("Mesh LOD selection belongs to a different section.");

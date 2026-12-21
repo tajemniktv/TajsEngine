@@ -326,7 +326,7 @@ void MeshPageCache::publish(Entry& entry, RenderResources& resources, bool clust
         // Retain the focused reader's compatible page, including a shared
         // generation with view-specific thresholds. Keep every pinned range.
         if (yield_detail && !pinned_range && (!current || !resources.focused_pages_.contains(current->generation))) {
-            fail(MeshPageFallback::ViewportPriority);
+            fail(MeshPageFallback::ResidencyPriority);
             result.retry_admission = true;
             return {};
         }
@@ -568,7 +568,8 @@ void MeshPageCache::select(scene::RenderWorldSnapshot const& world, scene::Camer
     auto const        forward = XMMatrixTranspose(view).r[2];
     auto const        view_projection = view * camera.projection(static_cast<float>(width) / static_cast<float>(height));
     std::size_t const budget = std::size_t{options.mesh_page_budget_kib} * 1024;
-    double const      threshold = options.static_mesh_lod_error_pixels > 0 ? options.static_mesh_lod_error_pixels : 1.;
+    double const      threshold = status.demand ? status.demand->camera.error_pixels
+                                                : (options.static_mesh_lod_error_pixels > 0 ? options.static_mesh_lod_error_pixels : 1.);
     stats.target_error_pixels = threshold;
     auto const focal = options.gpu_geometry ? geometry_focal_pixels(camera, width, height) : 0.F;
     for (auto& pair : entries_) {

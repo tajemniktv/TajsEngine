@@ -958,12 +958,12 @@ SceneUploadStats Renderer::stage_world(scene::RenderWorldSnapshot world, FrameOp
         publication.defer_rays = false;
     auto options = resolve_work_limits(request);
     options.gpu_geometry &= publication.permits_camera_cut();
-    auto const&             layout = mesh_selection_.layout;
-    MeshReaderRequest const readers{
-        publication.ray_scene, publication.directional_casters || publication.local_casters,
-        interactive && graphics::residency_pressure(graphics_.native(), diagnostics_id_).yield(graphics::MemorySubsystem::MeshPages)};
-    auto const source_count = base ? base->sections.size() : world.sections.size();
-    auto const pose_rows =
+    auto const&       layout = mesh_selection_.layout;
+    MeshReaderRequest readers{publication.ray_scene, publication.directional_casters || publication.local_casters,
+                              interactive ? graphics::residency_pressure(graphics_.native(), diagnostics_id_)
+                                          : graphics::ResidencyPressure{}};
+    auto const        source_count = base ? base->sections.size() : world.sections.size();
+    auto const        pose_rows =
         world.animation_layout ? std::span<std::size_t const>(world.animation_layout->dynamic_sections) : std::span<std::size_t const>{};
     auto const source_index = [&](std::size_t n) { return base ? n : pose_rows[n]; };
     // A pose cannot change static rows within an AnimationLayout. Reuse an
@@ -988,7 +988,7 @@ SceneUploadStats Renderer::stage_world(scene::RenderWorldSnapshot world, FrameOp
             bool const      candidate = mesh_lod_candidate(old, &before);
             if (candidate != mesh_lod_candidate(row, &after) || before.preselected != after.preselected ||
                 before.material != after.material || row.terrain_lods || row.mesh != old.mesh || row.mesh.get() != choice.source ||
-                row.surface_key() != choice.key || row.readers != old.readers || groupable(row) != groupable(old) ||
+                row.surface_key() != choice.key || row.membership() != old.membership() || groupable(row) != groupable(old) ||
                 layout->rows(i).size() != choice.row_count())
                 return false;
             if (!candidate)
@@ -1052,11 +1052,13 @@ SceneUploadStats Renderer::stage_world(scene::RenderWorldSnapshot world, FrameOp
     }
     bool                                      patch_source = false;
     std::optional<scene::RenderWorldSnapshot> source;
-    TerrainLodSelection                       selection;
-    auto                                      meshes =
+    TerrainLodLayout                          terrain_layout(world);
+    auto selection = terrain_layout.select(world, world.camera, targets_.display_width_, targets_.display_height_,
+                                           options.output == Output::PathReference);
+    readers.terrain_levels = selection.levels;
+    auto meshes =
         mesh_cache_.select(world, world.camera, targets_.display_width_, targets_.display_height_, options, mesh_selection_.choices,
                            (interactive || options.gpu_geometry) ? MeshLodWindow::turn_radians : 0.F, interactive, readers);
-    TerrainLodLayout terrain_layout(world);
     if (!meshes.choices.empty() || terrain_layout.size()) {
         patch_source = world.animation_layout && lod_source_ && lod_source_->animation_layout == world.animation_layout &&
                        lod_source_->sections.size() == world.sections.size();
@@ -1073,8 +1075,6 @@ SceneUploadStats Renderer::stage_world(scene::RenderWorldSnapshot world, FrameOp
         } else {
             source = world;
         }
-        selection = terrain_layout.select(world, world.camera, targets_.display_width_, targets_.display_height_,
-                                          options.output == Output::PathReference);
         if (patch_source && mesh_selection_.layout && mesh_selection_.layout->grouped == options.gpu_geometry &&
             selection.levels == terrain_levels_ && meshes.choices == mesh_selection_.choices &&
             std::ranges::all_of(world.animation_layout->dynamic_sections, [&](auto i) {
@@ -1180,11 +1180,13 @@ void Renderer::prepare(Camera const& camera, FrameOptions const& requested) {
     bool const focused = resources_->focused_view_ == this;
     auto const pressure =
         interactive_world_ ? graphics::residency_pressure(graphics_.native(), diagnostics_id_) : graphics::ResidencyPressure{};
-    bool const        yield_pages = pressure.yield(graphics::MemorySubsystem::MeshPages);
-    bool const        yield_mips = pressure.yield(graphics::MemorySubsystem::Materials);
-    MeshReaderRequest readers{lod_ray_queries_, publication.directional_casters || publication.local_casters, yield_pages};
+
+    bool const yield_mips = pressure.yield(graphics::MemorySubsystem::Materials);
     detail.gpu_geometry &= publication.permits_camera_cut();
-    auto const mip_budget = interactive_world_ && !lod_ray_queries_ ? publication.mip_upload_kib : 0U;
+    MeshReaderRequest readers{lod_ray_queries_, publication.directional_casters || publication.local_casters, pressure};
+    auto const        camera_request = readers.demand(detail).camera;
+    bool const        yield_pages = camera_request.yield_detail(pressure);
+    auto const        mip_budget = interactive_world_ && !lod_ray_queries_ ? publication.mip_upload_kib : 0U;
     if (!lod_source_ && needs_mesh_lods(detail) && scene_.has_instances()) {
         lod_source_ = scene_.snapshot_for_lods(camera);
         terrain_layout_ = TerrainLodLayout(*lod_source_);
@@ -1257,19 +1259,23 @@ void Renderer::prepare(Camera const& camera, FrameOptions const& requested) {
     }
     // While the next answer is in flight the existing cut remains valid.
     // A denied page alone must not restart CPU prediction on every frame.
-    bool const retry = mesh_selection_.retry_admission && !(retain_table && feedback->pending);
-    if (lod_source_ && (!mesh_window_ || retry || mesh_cache_.cooks_ready() || (yield_pages && mesh_selection_.status.paging.resident) ||
-                        (terrain && terrain->levels != terrain_levels_))) {
+    bool const  retry = mesh_selection_.retry_admission && !(retain_table && feedback->pending);
+    auto const& current = mesh_selection_.status;
+    bool const  dense_priority_changed =
+        current.resident_instances &&
+        (yield_pages ? current.replacement_bytes != 0 : current.paging.fallback == MeshPageFallback::ResidencyPriority);
+    if (lod_source_ && (!mesh_window_ || retry || mesh_cache_.cooks_ready() || dense_priority_changed ||
+                        (yield_pages && current.paging.resident) || (terrain && terrain->levels != terrain_levels_))) {
         auto const selection_begin = diagnostics::now();
-        // Independent reference renders retain the authored geometry. Other
-        // providers share one selected publication, including rays and shadows.
+        // A publication can carry distinct camera and fixed-reader cuts.
         auto selection = terrain ? std::move(*terrain)
                                  : terrain_layout_.select(*lod_source_, camera, targets_.display_width_, targets_.display_height_,
                                                           requested.output == Output::PathReference);
         // Retry transient resource pressure against the same bounded view.
         // Fixed page/row caps cannot recover by republishing every frame.
         auto const& selection_camera = mesh_window_ ? mesh_window_->camera : camera;
-        auto        meshes = mesh_cache_.select(
+        readers.terrain_levels = selection.levels;
+        auto meshes = mesh_cache_.select(
             *lod_source_, selection_camera, targets_.display_width_, targets_.display_height_, detail, mesh_selection_.choices,
             (interactive_world_ || detail.gpu_geometry) ? MeshLodWindow::turn_radians : 0.F, interactive_world_, readers);
         auto const selection_end = diagnostics::now();
@@ -1380,13 +1386,13 @@ void Renderer::prepare(Camera const& camera, FrameOptions const& requested) {
     if (interactive_world_ && graphics_.optional_resources_enabled()) {
         auto const& mips = material_mips();
         if (!yield_pages)
-            demand.request(graphics::MemorySubsystem::MeshPages, mesh_selection_.shortfall);
+            demand.request(camera_request.priority_group, mesh_selection_.shortfall);
         if (!yield_mips)
             demand.request(graphics::MemorySubsystem::Materials,
                            mips.memory_pressure && mips.deferred ? graphics::ResidencyShortfall::Device : mips.shortfall);
     }
     graphics::publish_residency_demand(graphics_.native(), diagnostics_id_, demand);
-    bool const needs_page_space = demand.device.any() || demand.subsystem[static_cast<std::size_t>(graphics::MemorySubsystem::MeshPages)];
+    bool const needs_page_space = demand.device.any() || demand.subsystem[static_cast<std::size_t>(camera_request.priority_group)];
     if (needs_page_space)
         resources_->retired_page_.reset();
     if (focused) {

@@ -1,37 +1,43 @@
 #pragma once
 
-#include "engine/graphics/memory/gpu_memory.h"
-
 #include "engine/assets/mesh_detail.h"
 #include "engine/renderer/frame/frame_options.h"
+#include "engine/renderer/geometry/geometry_demand.h"
 #include "engine/renderer/geometry/mesh_pages.h"
 #include "engine/scene/render_world.h"
 
+#include <optional>
 #include <unordered_map>
 
 namespace tajs::renderer {
 struct MeshLodStatus {
-    bool           pose_reused = false;
-    bool           resident_instances = false;
-    std::size_t    replacement_bytes = 0;
-    std::size_t    coverage_index_bytes = 0;
-    MeshPageStatus paging;
-    std::size_t    eligible_sections = 0;
-    std::size_t    coarsened_sections = 0;
-    std::size_t    source_triangles = 0;
-    std::size_t    rendered_triangles = 0;
-    std::size_t    derived_bytes = 0;
-    std::size_t    cluster_instances = 0;
-    double         maximum_error_pixels = 0;
-    double         maximum_error_m = 0;
+    // The CPU comparison paths deliberately use a single shared LOD.
+    std::optional<GeometryDemand> demand;
+    bool                          pose_reused = false;
+    bool                          resident_instances = false;
+    std::size_t                   replacement_bytes = 0;
+    std::size_t                   coverage_index_bytes = 0;
+    MeshPageStatus                paging;
+    std::size_t                   eligible_sections = 0;
+    std::size_t                   coarsened_sections = 0;
+    std::size_t                   source_triangles = 0;
+    std::size_t                   rendered_triangles = 0;
+    std::size_t                   derived_bytes = 0;
+    std::size_t                   cluster_instances = 0;
+    double                        maximum_error_pixels = 0;
+    double                        maximum_error_m = 0;
 };
 
 // Derived from the frame planner. Ray publication may span several captures.
 struct MeshReaderRequest {
-    bool                rays = false;
-    bool                shadow_maps = false;
-    bool                yield_detail = false;
-    PageFeedback const* feedback = nullptr;
+    bool                        rays = false;
+    bool                        shadow_maps = false;
+    graphics::ResidencyPressure pressure{};
+    PageFeedback const*         feedback = nullptr;
+    std::span<unsigned const>   terrain_levels{};
+    [[nodiscard]] GeometryDemand demand(FrameOptions const& options) const {
+        return geometry_demand(options.static_mesh_lod_error_pixels, shadow_maps, rays);
+    }
 };
 
 struct MeshChoice {
@@ -46,9 +52,8 @@ struct MeshChoice {
     std::shared_ptr<std::vector<unsigned> const> source_triangles{};
 
     // A single retained source may satisfy either request or both.
-    bool source_caster = false;
-    bool source_rays = false;
-    [[nodiscard]] bool retains_source() const { return source_caster || source_rays; }
+    std::optional<GeometryCuts> cuts;
+    [[nodiscard]] bool retains_source() const { return cuts && cuts->uses(GeometryCut::Source) && cuts->uses(GeometryCut::Selected); }
 
     [[nodiscard]] std::size_t row_count() const { return (pages ? pages->size() : 1U) + retains_source(); }
     void apply_row(scene::EvaluatedStaticMeshSection& row, std::size_t index) const;
@@ -131,7 +136,7 @@ private:
         std::shared_ptr<std::vector<unsigned> const> position_indices;
     };
     bool select_instances(scene::RenderWorldSnapshot const& world, scene::Camera const& camera, unsigned width, unsigned height,
-                          FrameOptions const& options, MeshLodSelection& result);
+                          unsigned detail_kib, MeshLodSelection& result);
     std::unordered_map<assets::MeshAsset const*, InstanceSource> instance_sources_;
     struct Entry {
         assets::StaticMeshLods                                    lods;

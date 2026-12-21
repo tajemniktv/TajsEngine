@@ -161,18 +161,22 @@ TEST(RendererMeshLod, WholeMeshFallbackKeepsOneCasterAcrossLodChanges) {
                 auto selection = cache.select(world, world.camera, 640, 480, frame, {}, 0.F, false, {.rays = rays, .shadow_maps = maps});
                 auto const& choice = selection.choices.at(0);
                 ASSERT_NE(choice.mesh.get(), section.mesh.get());
-                EXPECT_EQ(choice.source_caster, maps && casts);
-                EXPECT_EQ(choice.source_rays, rays);
+                ASSERT_TRUE(choice.cuts);
+                EXPECT_EQ(choice.cuts->shadows == renderer::GeometryCut::Source, maps && casts);
+                EXPECT_EQ(choice.cuts->rays == renderer::GeometryCut::Source, rays);
                 EXPECT_EQ(choice.row_count(), 1U + unsigned(rays || (maps && casts)));
                 auto view = world;
                 renderer::apply_mesh_lods(view, selection.choices);
                 auto const records = renderer::GeometryRecords{}.stage(view.sections);
-                EXPECT_TRUE(records.rows().back().readers.camera);
-                if (rays) {
+                auto const camera = records.rows().back().readers;
+                EXPECT_TRUE(camera.camera);
+                EXPECT_FALSE(camera.caster || camera.rays);
+                if (rays || (maps && casts)) {
                     EXPECT_EQ(view.sections.front().mesh, section.mesh);
-                    EXPECT_TRUE(records.rows().front().readers.rays);
-                    EXPECT_FALSE(records.rows().back().readers.rays);
-                    EXPECT_EQ(records.rows().front().readers.caster, casts);
+                    auto const fixed = records.rows().front().readers;
+                    EXPECT_FALSE(fixed.camera);
+                    EXPECT_EQ(fixed.rays, rays);
+                    EXPECT_EQ(fixed.caster, maps && casts);
                 }
             }
         }
@@ -182,6 +186,68 @@ TEST(RendererMeshLod, WholeMeshFallbackKeepsOneCasterAcrossLodChanges) {
     frame.technique = renderer::Technique::Hard;
     section.casts_shadows = false;
     EXPECT_EQ(publish(100.F).sections.size(), 1U);
+}
+
+TEST(RendererMeshLod, FixedReadersNeverSpendCameraDetail) {
+    auto  world = test::world();
+    auto& section = world.sections.emplace_back(test::section(42));
+    section.mesh = grid(16);
+    section.bounds = test::bounds(section);
+    world.camera.position.z = -24.F;
+    renderer::FrameOptions frame;
+    frame.gpu_geometry = frame.gpu_frustum_culling = frame.mesh_cluster_culling = true;
+    frame.static_mesh_lod_error_pixels = 100.F;
+    renderer::MeshLodCache cache;
+    for (bool camera : {false, true}) {
+        for (bool caster : {false, true}) {
+            section.readers = {camera, caster, !caster};
+            auto selected = cache.select(world, world.camera, 640, 480, frame, {}, 0.F, false, {.rays = true, .shadow_maps = true});
+            auto view = world;
+            renderer::apply_mesh_lods(view, selected.choices);
+            ASSERT_EQ(view.sections.size(), camera ? 2U : 1U);
+            auto const& source = view.sections.front();
+            EXPECT_EQ(source.mesh, section.mesh);
+            EXPECT_FALSE(source.readers.camera);
+            EXPECT_EQ(source.map_caster(), caster);
+            EXPECT_EQ(source.readers.rays, !caster);
+            if (!camera)
+                EXPECT_EQ(selected.status.cluster_instances, 0U);
+        }
+    }
+}
+
+TEST(RendererMeshLod, FixedCutsRejectProxyAndChangedEligibility) {
+    using namespace renderer;
+    auto  world = test::world();
+    auto& row = world.sections.emplace_back(test::section(42));
+    row.mesh = grid(16);
+    row.bounds = test::bounds(row);
+    FrameOptions frame;
+    frame.gpu_geometry = frame.gpu_frustum_culling = frame.mesh_cluster_culling = true;
+    frame.mesh_page_budget_kib = 1024;
+    frame.static_mesh_lod_error_pixels = 4.F;
+    MeshLodCache cache;
+    auto select = [&] { return cache.select(world, world.camera, 640, 480, frame, {}, 0.F, false, {.rays = true, .shadow_maps = true}); };
+    auto selected = select();
+    ASSERT_TRUE(selected.status.demand);
+    auto const& demand = *selected.status.demand;
+    EXPECT_EQ(demand.camera.error_pixels, 4.F);
+    EXPECT_EQ(demand.shadows.priority_group, graphics::MemorySubsystem::Shadows);
+    EXPECT_EQ(demand.rays.priority_group, graphics::MemorySubsystem::RayTracing);
+    graphics::ResidencyPressure pressure;
+    pressure.lower_priority.set();
+    EXPECT_TRUE(demand.camera.yield_detail(pressure));
+    EXPECT_FALSE(demand.shadows.yield_detail(pressure));
+    EXPECT_FALSE(demand.rays.yield_detail(pressure));
+    auto published = world;
+    apply_mesh_lods(published, selected.choices);
+    ASSERT_EQ(published.sections.size(), 1U);
+    EXPECT_EQ(published.sections.front().readers, (scene::GeometryReaders{true, true, true}));
+    row.static_mesh_lod = 1;
+    EXPECT_THROW(select(), std::invalid_argument);
+    row.static_mesh_lod = 0;
+    row.casts_shadows = false;
+    EXPECT_THROW(apply_mesh_lods(world, selected.choices), std::invalid_argument);
 }
 
 TEST(RendererMeshLod, GeometryProductTracksTopologyAndAttributesAndRecoversCorruption) {
@@ -809,6 +875,28 @@ TEST(RendererMeshLodGpu, RepeatedSourceSelectsNearAndFarCutsWithoutRepublication
     frame.technique = Technique::Off;
     frame.ambient_occlusion = false;
     auto selection = cache.select(world, world.camera, 640, 480, frame);
+    {
+        auto shared = cache.select(world, world.camera, 640, 480, frame, {}, 0.F, false, {.shadow_maps = true});
+        auto view = world;
+        renderer::apply_mesh_lods(view, shared.choices);
+        ASSERT_EQ(view.sections.size(), world.sections.size() * 2);
+        EXPECT_EQ(view.sections.front().mesh, row.mesh);
+        EXPECT_TRUE(view.sections.front().map_caster());
+        EXPECT_FALSE(view.sections[1].map_caster());
+    }
+    {
+        graphics::ResidencyPressure pressure;
+        pressure.lower_priority.set(static_cast<size_t>(graphics::MemorySubsystem::MeshPages));
+        auto denied =
+            cache.select(world, world.camera, 640, 480, frame, {}, 0.F, true, {.rays = true, .shadow_maps = true, .pressure = pressure});
+        EXPECT_EQ(denied.status.replacement_bytes, 0U);
+        EXPECT_EQ(denied.status.paging.fallback, MeshPageFallback::ResidencyPriority);
+        auto view = world;
+        apply_mesh_lods(view, denied.choices);
+        ASSERT_EQ(view.sections.size(), world.sections.size());
+        EXPECT_EQ(view.sections.front().mesh, row.mesh);
+        EXPECT_EQ(view.sections.front().readers, (scene::GeometryReaders{true, true, true}));
+    }
     ASSERT_TRUE(selection.status.resident_instances);
     ASSERT_GT(selection.status.replacement_bytes, 0U);
     EXPECT_LE(selection.status.replacement_bytes, 1024U * frame.mesh_page_budget_kib);
@@ -851,6 +939,31 @@ TEST(RendererMeshLodGpu, RepeatedSourceSelectsNearAndFarCutsWithoutRepublication
     viewer.set_interactive_world(world, frame);
     viewer.draw(world.camera, frame);
     EXPECT_EQ(viewer.capture_culling_counts(), (std::vector<unsigned>{1U, 1U}));
+    // Inject a denied device allocation from a competing reader without
+    // changing the camera. Alter only the competing subsystem's priority.
+    using graphics::MemorySubsystem;
+    auto const saved = device.gpu_memory_snapshot().residency.policy;
+    for (auto group : {MemorySubsystem::Shadows, MemorySubsystem::RayTracing}) {
+        auto policy = saved;
+        policy.budgets[static_cast<std::size_t>(MemorySubsystem::MeshPages)].priority = 2;
+        policy.budgets[static_cast<std::size_t>(group)].priority = 3;
+        device.set_residency_policy(policy);
+        graphics::ResidencyDemand denied;
+        denied.request(group, graphics::ResidencyShortfall::Device);
+        graphics::publish_residency_demand(device.native(), UINT64_MAX, denied);
+        viewer.prepare(world.camera, frame);
+        EXPECT_EQ(viewer.mesh_lods().replacement_bytes, 0U);
+        EXPECT_EQ(viewer.mesh_lods().paging.fallback, MeshPageFallback::ResidencyPriority);
+        policy.budgets[static_cast<std::size_t>(group)].priority = 1;
+        device.set_residency_policy(policy);
+        viewer.prepare(world.camera, frame);
+        EXPECT_GT(viewer.mesh_lods().replacement_bytes, 0U);
+        graphics::publish_residency_demand(device.native(), UINT64_MAX, {});
+        // Submit the replacement before measuring the next camera-only turn.
+        viewer.draw(world.camera, frame);
+        EXPECT_EQ(viewer.capture_culling_counts(), (std::vector<unsigned>{1U, 1U}));
+    }
+    device.set_residency_policy(saved);
     world.camera.position.z -= threshold;
     viewer.draw(world.camera, frame);
     EXPECT_EQ(viewer.capture_culling_counts(), (std::vector<unsigned>{0U, 2U}));
@@ -1239,6 +1352,54 @@ TEST(RendererMeshLodGpu, DistinctSourcesShareOnePageSubmission) {
     EXPECT_TRUE(stable.uploads.empty());
     EXPECT_EQ(device.last_submission(), before + 1U);
     device.wait_idle();
+}
+
+TEST(RendererMeshLodGpu, OnlyCameraPlacementsCompeteForSharedPages) {
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    RenderResources  resources(device);
+    MeshLodCache     cache(&resources);
+    auto             world = test::world();
+    world.camera.position = {0, 0, -25};
+    auto row = test::section(1);
+    row.mesh = grid(128);
+    row.bounds = test::bounds(row);
+    world.sections.push_back(row);
+    FrameOptions frame;
+    frame.gpu_geometry = frame.gpu_frustum_culling = frame.mesh_cluster_culling = true;
+    frame.mesh_page_budget_kib = 1;
+    frame.static_mesh_lod_error_pixels = .001F;
+    frame.recover_mesh_detail = false;
+    auto const control = cache.select(world, world.camera, 640, 480, frame);
+    ASSERT_TRUE(control.choices.front().pages);
+    ASSERT_GT(control.status.paging.page_rows, 1U);
+
+    row.id = 2;
+    row.readers.camera = false;
+    world.sections.push_back(row);
+    graphics::ResidencyPressure pressure;
+    pressure.lower_priority.set();
+    auto const  selected = cache.select(world, world.camera, 640, 480, frame, {}, MeshLodWindow::turn_radians, true,
+                                        {.rays = true, .shadow_maps = true, .pressure = pressure});
+    auto const& paging = selected.status.paging;
+    ASSERT_EQ(paging.page_rows, control.status.paging.page_rows);
+    EXPECT_EQ(paging.routing.fixed_only, 1U);
+    EXPECT_FALSE(selected.choices.back().pages);
+    ASSERT_TRUE(selected.feedback);
+    EXPECT_EQ(selected.feedback->candidates.size(), selected.feedback->ranges.size());
+    EXPECT_GT(selected.feedback->ranges.size(), 0U);
+
+    apply_mesh_lods(world, selected.choices);
+    ASSERT_EQ(world.sections.size(), paging.page_rows + 2U);
+    for (auto const& published : world.sections) {
+        if (published.mesh_page) {
+            EXPECT_EQ(published.id, 1U);
+            EXPECT_EQ(published.readers, (scene::GeometryReaders{true, false, false}));
+        } else {
+            EXPECT_EQ(published.mesh, row.mesh);
+            EXPECT_EQ(published.readers, (scene::GeometryReaders{false, true, true}));
+        }
+    }
 }
 
 TEST(RendererMeshLodGpu, SharedPageRangesAndAdmission) {

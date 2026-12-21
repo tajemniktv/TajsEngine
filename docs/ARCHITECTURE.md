@@ -1428,11 +1428,25 @@ hit has entity zero. The same face mapping serves shadow segment queries.
 
 **TajsGeometry GPU detail** is an opt-in indexed visibility-buffer path.
 It requires paging, cluster and frustum culling and a compatible raster view.
-Secondary ray consumers use the original source placement when the camera
-selects a reduced mesh or a page hierarchy. Camera rows have no BLAS or
-emissive sampling weight. A source may serve both rays and shadow maps.
-The frame planner supplies map demand independently of the ray publication
-request. A capture batch reserves rays across its requested outputs and
+[GeometryDemand](../engine/renderer/geometry/geometry_demand.h) translates
+the planner's active readers into a camera request with a projected error
+target and separate exact source requests for mapped shadows and rays.
+The device policies are MeshPages, Shadows and RayTracing respectively.
+Only optional detail yields to priority or focus. Reusing the same source
+for two readers adds no second charge for its backing. Shadow targets and
+ray acceleration have separate physical costs.
+
+For each evaluated placement TajsGeometry intersects these requests with
+reader eligibility. A fixed-only placement spends no camera page budget.
+An unchanged source can serve all three readers in one row. When the
+camera uses a different representation, maps and rays share one source
+row with independent membership. Only camera rows enter camera selection.
+The fixed readers need neither a page table nor a hierarchy traversal.
+A camera-only alternative carries no BLAS or emissive sampling weight.
+Terrain supplies its own projected cut and the full-resolution chunk for
+fixed readers. The separate CPU LOD experiments still use a shared cut.
+
+A capture batch reserves rays across its requested outputs and
 selects map inputs per output. A change to active map demand invalidates
 camera selection reuse even when the authored shadow method is unchanged.
 After the final source reader leaves, camera pages may remain resident.
@@ -1553,8 +1567,9 @@ Frame diagnostics expose these constraints separately.
 A camera-only page substitution with stable rows can reuse the published
 materials, lighting and source casters. It replaces the affected row bindings,
 rebuilds the indirect command layout, and retires the old allocations behind
-the queue fence. Shadowless views still publish changed caster footprints for later shadow
-views. Structural changes require full publication.
+the queue fence. Camera-only page swaps leave caster footprints unchanged.
+Enabling mapped shadows publishes eligible source casters from the current
+World. Structural changes require full publication.
 For partial interactive GPU cuts, [camera culling](../engine/renderer/visibility/frustum_culling.cpp)
 dispatches [page requests](../engine/renderer/geometry/page_requests.slang)
 from bounds and error for every published page placement. This works at
@@ -1664,13 +1679,10 @@ surfaces also retain source triangles and stay out of placement regrouping.
 Repeated opaque and cutout placements are grouped in first-seen mesh order before
 publication. When placement counts exceed 4,096 but unique
 geometry fits, the renderer can retain the original index range and one
-coarse forest cut per mesh. Each placement chooses a range at draw time.
-Each shadow projection may choose the resident coarse range when its
-transformed error fits half a texel. Point faces and spot maps use nearest
-clip depth and retain exact casters crossing the near plane. Camera thresholds
-and dirty rectangles never select the shadow range. Direct fallback and
-overflow use the exact source. A partial local redraw switching between
-indirect and direct submission replaces the whole affected slice. Adjacent
+coarse forest cut per mesh. The camera chooses a range per placement at
+draw time. Mapped shadows and rays use the original mesh, even for these
+repeated instances. A partial local redraw switching between indirect and
+direct submission replaces the whole affected slice. Adjacent
 instances selecting the same range can share an indexed draw without
 changing the order of coverage tests.
 

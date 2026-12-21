@@ -128,7 +128,7 @@ TerrainLodSelection TerrainLodLayout::select(scene::RenderWorldSnapshot const& w
             throw std::invalid_argument("Terrain publication requires a full-resolution source mesh.");
         }
         unsigned chosen = 0;
-        if (!full_resolution && section.terrain_lod_error_pixels > 0 && width != 0U && height != 0U) {
+        if (section.readers.camera && !full_resolution && section.terrain_lod_error_pixels > 0 && width != 0U && height != 0U) {
             for (unsigned level = 1U; level < levels.size(); ++level) {
                 if (terrain_projected_error(section, camera, width, height, levels[level].maximum_error_m) <=
                     section.terrain_lod_error_pixels) {

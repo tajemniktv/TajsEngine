@@ -15,7 +15,7 @@ struct PendingMeshPage;
 class RenderResources;
 struct RenderMesh;
 
-enum class MeshPageFallback { None, DetailBudget, RowLimit, BackingLimit, Admission, ViewportPriority };
+enum class MeshPageFallback { None, DetailBudget, RowLimit, BackingLimit, Admission, ResidencyPriority };
 constexpr std::string_view mesh_page_fallback_name(MeshPageFallback fallback) {
     switch (fallback) {
         case MeshPageFallback::None:
@@ -28,8 +28,8 @@ constexpr std::string_view mesh_page_fallback_name(MeshPageFallback fallback) {
             return "committed_byte_limit";
         case MeshPageFallback::Admission:
             return "gpu_admission";
-        case MeshPageFallback::ViewportPriority:
-            return "focused_viewport";
+        case MeshPageFallback::ResidencyPriority:
+            return "residency_priority";
     }
     return "unknown";
 }
@@ -78,9 +78,9 @@ struct MeshPreparation {
 // Count authored placements once, before pages and shadow rows expand.
 struct GeometryRouting {
     std::size_t paged = 0, dense = 0, small_meshes = 0, fragmented = 0, pending = 0, admission = 0, recovered = 0, no_reduction = 0;
-    std::size_t terrain = 0, material = 0, topology = 0, dynamic = 0, preselected = 0;
+    std::size_t terrain = 0, material = 0, topology = 0, dynamic = 0, preselected = 0, fixed_only = 0;
     [[nodiscard]] std::size_t exact() const { return small_meshes + fragmented + pending + admission + recovered + no_reduction; }
-    [[nodiscard]] std::size_t specialized() const { return terrain + material + topology + dynamic + preselected; }
+    [[nodiscard]] std::size_t specialized() const { return terrain + material + topology + dynamic + preselected + fixed_only; }
     [[nodiscard]] std::size_t total() const { return paged + dense + exact() + specialized(); }
 };
 inline constexpr std::size_t page_min_triangles = 1024;

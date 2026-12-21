@@ -1394,9 +1394,8 @@ std::optional<ScenePublication> RenderScene::replace_pages(std::span<MeshChoice 
         auto const& b = current[i];
         if (a == b)
             continue;
-        if (!a.pages || !b.pages || a.source != b.source || a.key != b.key || a.terrain != b.terrain ||
-            a.source_caster != b.source_caster || a.source_rays != b.source_rays || (retained_consumers && !a.retains_source()) ||
-            a.pages->size() != b.pages->size())
+        if (!a.pages || !b.pages || a.source != b.source || a.key != b.key || a.terrain != b.terrain || a.cuts != b.cuts ||
+            (retained_consumers && !a.retains_source()) || a.pages->size() != b.pages->size())
             return std::nullopt;
         for (std::size_t j = 0; j < a.pages->size(); ++j) {
             auto const& old = a.pages->at(j);
