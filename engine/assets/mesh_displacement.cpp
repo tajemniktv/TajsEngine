@@ -1,5 +1,6 @@
 #include "engine/assets/mesh_displacement.h"
 
+#include "engine/assets/texture_sampling.h"
 #include "engine/platform/hdr_image.h"
 #include "engine/platform/image.h"
 
@@ -47,43 +48,17 @@ HeightMap decode_height(TextureBinding const& binding) {
     return result;
 }
 
-int address(int coordinate, unsigned extent, TextureAddress mode) {
-    int const n = static_cast<int>(extent);
-    if (mode == TextureAddress::Clamp) {
-        return std::clamp(coordinate, 0, n - 1);
-    }
-    int const period = mode == TextureAddress::Mirror ? n * 2 : n;
-    coordinate %= period;
-    if (coordinate < 0) {
-        coordinate += period;
-    }
-    return coordinate < n ? coordinate : period - coordinate - 1;
-}
-
 float sample_height(HeightMap const& map, TextureBinding const& binding, XMFLOAT2 uv) {
     auto const&  t = binding.transform;
     float const  c = std::cos(t.rotation), s = std::sin(t.rotation);
     double const u = static_cast<double>(uv.x) * t.scale[0], v = static_cast<double>(uv.y) * t.scale[1];
-    auto const   bounded = [](double x, TextureAddress mode) {
-        if (!std::isfinite(x)) {
-            throw std::invalid_argument("Mesh displacement requires finite texture coordinates.");
-        }
-        return mode == TextureAddress::Clamp ? std::clamp(x, 0., 1.) : std::fmod(x, 2.);
-    };
-    bool const   nearest = binding.sampling.magnification == TextureFilter::Nearest;
-    double const x = bounded(c * u - s * v + t.offset[0], binding.address_u) * map.width - (nearest ? 0. : .5);
-    double const y = bounded(s * u + c * v + t.offset[1], binding.address_v) * map.height - (nearest ? 0. : .5);
-    int const    ix = static_cast<int>(std::floor(x)), iy = static_cast<int>(std::floor(y));
-    auto const   read = [&](int px, int py) {
-        auto const row = static_cast<std::size_t>(address(py, map.height, binding.address_v));
-        auto const column = static_cast<std::size_t>(address(px, map.width, binding.address_u));
-        return map.samples[row * map.width + column];
-    };
-    if (nearest) {
-        return read(ix, iy);
+    double const x = c * u - s * v + t.offset[0], y = s * u + c * v + t.offset[1];
+    if (!std::isfinite(x) || !std::isfinite(y)) {
+        throw std::invalid_argument("Mesh displacement requires finite texture coordinates.");
     }
-    float const fx = static_cast<float>(x - ix), fy = static_cast<float>(y - iy);
-    return std::lerp(std::lerp(read(ix, iy), read(ix + 1, iy), fx), std::lerp(read(ix, iy + 1), read(ix + 1, iy + 1), fx), fy);
+    return sample_scalar_base_level(binding, map.width, map.height, x, y, [&](unsigned column, unsigned row) {
+        return map.samples[static_cast<std::size_t>(row) * map.width + column];
+    });
 }
 
 MeshVertex interpolate(MeshVertex const& a, MeshVertex const& b) {

@@ -1,4 +1,6 @@
 #include "tests/support/environment.h"
+#include "tests/support/graphics.h"
+#include "tests/support/render_fixture.h"
 #include "editor/scene_tools.h"
 #include "editor/transform_gizmo.h"
 
@@ -41,6 +43,32 @@ scene::EntityId pick(scene::RenderWorldSnapshot const& world, std::optional<unsi
     return editor::pick_object(world, camera, 32, 24, 65, 49, primitive);
 }
 
+std::shared_ptr<assets::ImageAsset> two_texel_mask() {
+    auto image = std::make_shared<assets::ImageAsset>();
+    image->encoded = platform::encode_texture_png({.width = 2, .height = 1, .pixels = {255, 255, 255, 0, 255, 255, 255, 255}});
+    return image;
+}
+
+void check_mask_picking(graphics::Device& device, scene::RenderWorldSnapshot const& world, unsigned left, unsigned right) {
+    for (auto primary : {scene::PrimaryVisibility::Raster, scene::PrimaryVisibility::SoftwareRay}) {
+        SCOPED_TRACE(static_cast<int>(primary));
+        renderer::Renderer view(device, test::shader_assets());
+        view.resize(64, 64);
+        renderer::FrameOptions frame{.ambient_occlusion = false};
+        frame.primary_visibility = primary;
+        view.set_interactive_world(world, frame);
+        view.draw(world.camera, frame);
+        ASSERT_EQ(view.frame_plan().effective.software_primary(), primary == scene::PrimaryVisibility::SoftwareRay);
+        auto const ids = view.capture_surface_ids();
+        for (unsigned x : {31U, 32U}) {
+            SCOPED_TRACE(x);
+            auto const expected = x == 31 ? left : right;
+            EXPECT_EQ(ids.pixels.at(20 * 64 + x), expected);
+            EXPECT_EQ(editor::pick_object(world, world.camera, static_cast<float>(x), 20, 64, 64), expected);
+        }
+    }
+}
+
 void coverage() {
     scene::RenderWorldSnapshot world;
     world.sections = {section(10, 0), section(20, -1)};
@@ -58,10 +86,8 @@ void coverage() {
     front.material.alpha_cutoff = 0.5F;
     require(pick(world, &primitive) == 10 && primitive == 0, "A material drop through an alpha mask must target the surface behind it.");
 
-    auto image = std::make_shared<assets::ImageAsset>();
-    image->encoded = platform::encode_texture_png({.width = 2, .height = 1, .pixels = {255, 255, 255, 0, 255, 255, 255, 255}});
     front.material.opacity = 1;
-    front.material.base_color_texture.image = image;
+    front.material.base_color_texture.image = two_texel_mask();
     require(pick(world) == 10, "A base-color texture hole must expose the object behind it.");
     front.material.base_color_texture.texcoord = 1;
     require(pick(world) == 20, "Coverage must use the authored UV set.");
@@ -249,6 +275,85 @@ TEST(EditorViewportPicking, CollisionOverlayClipsAndBoundsLargeMeshes) {
 }
 
 TEST(EditorViewportPicking, Coverage) { coverage(); }
+
+TEST(EditorViewportPicking, MaskFilterSelectsTheCoveredMaterialSlot) {
+    using namespace tajs;
+    scene::RenderWorldSnapshot world;
+    world.sections = {section(10, 0), section(20, -1)};
+    auto& front = world.sections.back();
+    front.primitive = 2;
+    front.material.alpha_cutoff = .4F;
+    auto& binding = front.material.base_color_texture;
+    binding.image = two_texel_mask();
+    auto const check = [&](float u, scene::EntityId expected) {
+        SCOPED_TRACE(u);
+        front.mesh = triangle(-1, {u, .5F});
+        std::optional<unsigned> slot;
+        EXPECT_EQ(pick(world, &slot), expected);
+        EXPECT_EQ(slot, expected == 10 ? 0U : 2U);
+    };
+
+    // At u=.49, alpha is 0 for point sampling and 2*.49-.5=.48 for linear.
+    binding.sampling.minification = assets::TextureFilter::Nearest;
+    check(.49F, 20);
+    binding.sampling.minification = assets::TextureFilter::Linear;
+    binding.sampling.magnification = assets::TextureFilter::Nearest;
+    check(.49F, 10);
+    check(.5F, 20);
+    check(1.F, 10);
+    binding.address_u = assets::TextureAddress::Clamp;
+    check(1.F, 20);
+    binding.address_u = assets::TextureAddress::Mirror;
+    // Choose the texel before reflecting. At -0.5 the index is -1, mirrored to 0.
+    check(-.5F, 10);
+    check(-.51F, 20);
+    binding.transform.offset[0] = -.25F;
+    check(.74F, 10);
+    check(.76F, 20);
+}
+
+TEST(EditorViewportGpu, MaskPickingMatchesRasterAndSoftwareRays) {
+    using namespace tajs;
+    using namespace DirectX;
+    graphics::Device device(test::validation());
+    auto             world = test::world();
+    world.lights.clear();
+    world.camera.position = {0, 0, -4};
+    world.camera.projection_kind = scene::CameraProjection::Orthographic;
+    world.camera.orthographic_width_m = world.camera.orthographic_height_m = 2.F;
+    world.camera.far_distance_m = 30.F;
+    for (auto id : {10U, 20U}) {
+        auto& panel = world.sections.emplace_back(test::section(id, assets::PrimitiveKind::Plane));
+        XMStoreFloat4x4(&panel.transform, XMMatrixScaling(2, 1, 2) * XMMatrixRotationX(-XM_PIDIV2));
+        test::set_translation(panel, {0, 0, id == 10 ? 1.F : 0.F});
+        panel.bounds = test::bounds(panel);
+        panel.material.unlit = true;
+    }
+    world.bounds = {{-1, -1, -.01F}, {1, 1, 1.01F}};
+    auto& mask = world.sections.back().material;
+    mask.alpha_cutoff = .4F;
+    auto&      binding = mask.base_color_texture;
+    auto const check = [&](assets::TextureFilter filter, unsigned left, unsigned right) {
+        SCOPED_TRACE(static_cast<int>(filter));
+        binding.sampling.magnification = filter;
+        check_mask_picking(device, world, left, right);
+    };
+
+    // u=31.5/64 and 32.5/64 straddle the nearest boundary. Both linear alphas exceed .4.
+    binding.image = two_texel_mask();
+    check(assets::TextureFilter::Nearest, 10, 20);
+    check(assets::TextureFilter::Linear, 20, 20);
+
+    // Only row 7 is opaque. In shader precision 0.7f * 10 rounds to 7 before floor.
+    platform::RgbaImage rows{.width = 1, .height = 10, .pixels = std::vector<std::uint8_t>(40)};
+    rows.pixels[7 * 4 + 3] = 255;
+    auto image = std::make_shared<assets::ImageAsset>();
+    image->encoded = platform::encode_texture_png(rows);
+    binding.image = image;
+    binding.transform.scale[1] = 0;
+    binding.transform.offset[1] = .7F;
+    check(assets::TextureFilter::Nearest, 20, 20);
+}
 
 TEST(EditorViewportPicking, PointAndLineCoverage) { point_and_line_coverage(); }
 

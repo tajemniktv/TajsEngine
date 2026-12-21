@@ -1,5 +1,6 @@
 #include "editor/scene_tools.h"
 
+#include "engine/assets/texture_sampling.h"
 #include "engine/platform/image.h"
 
 #include <DirectXCollision.h>
@@ -60,49 +61,17 @@ public:
     }
 
 private:
-    static float normalized(float value, assets::TextureAddress const address) {
-        if (!std::isfinite(value)) {
-            return 0.0F;
-        }
-        if (address == assets::TextureAddress::Repeat) {
-            return value - std::floor(value);
-        }
-        if (address == assets::TextureAddress::Mirror) {
-            value = std::fmod(std::abs(value), 2.0F);
-            return value <= 1.0F ? value : 2.0F - value;
-        }
-        return std::clamp(value, 0.0F, 1.0F);
-    }
-
-    static unsigned texel(int const coordinate, unsigned const size, assets::TextureAddress const address) {
-        auto const extent = static_cast<int>(size);
-        if (address == assets::TextureAddress::Repeat) {
-            return static_cast<unsigned>((coordinate % extent + extent) % extent);
-        }
-        return static_cast<unsigned>(std::clamp(coordinate, 0, extent - 1));
-    }
-
     static float sample_alpha(platform::RgbaImage const& image, assets::TextureBinding const& binding, XMFLOAT2 const uv) {
-        // The camera and ray shaders use bilinear level-zero coverage. Alpha is
-        // linear for both color/data views, so picking needs no color conversion.
-        float const cosine = std::cos(binding.transform.rotation);
-        float const sine = std::sin(binding.transform.rotation);
-        float const u = uv.x * binding.transform.scale[0];
-        float const v = uv.y * binding.transform.scale[1];
-        float const transformed_u = cosine * u - sine * v + binding.transform.offset[0];
-        float const transformed_v = sine * u + cosine * v + binding.transform.offset[1];
-        float const x = normalized(transformed_u, binding.address_u) * static_cast<float>(image.width) - 0.5F;
-        float const y = normalized(transformed_v, binding.address_v) * static_cast<float>(image.height) - 0.5F;
-        auto const  left = static_cast<int>(std::floor(x));
-        auto const  top = static_cast<int>(std::floor(y));
-        auto const  at = [&](int const column, int const row) {
-            auto const offset = (static_cast<std::size_t>(texel(row, image.height, binding.address_v)) * image.width +
-                                 texel(column, image.width, binding.address_u)) *
-                                4U;
-            return static_cast<float>(image.pixels[offset + 3U]) / 255.0F;
-        };
-        return std::lerp(std::lerp(at(left, top), at(left + 1, top), x - static_cast<float>(left)),
-                         std::lerp(at(left, top + 1), at(left + 1, top + 1), x - static_cast<float>(left)), y - static_cast<float>(top));
+        auto const& t = binding.transform;
+        float const c = std::cos(t.rotation), s = std::sin(t.rotation);
+        float const u = c * t.scale[0] * uv.x - s * t.scale[1] * uv.y + t.offset[0];
+        float const v = s * t.scale[0] * uv.x + c * t.scale[1] * uv.y + t.offset[1];
+        // Base-level coverage uses the magnification filter. Alpha is linear even in a color view.
+        return assets::sample_scalar_base_level(binding, image.width, image.height, std::isfinite(u) ? u : 0.F, std::isfinite(v) ? v : 0.F,
+                                                [&](unsigned column, unsigned row) {
+                                                    auto const texel = static_cast<std::size_t>(row) * image.width + column;
+                                                    return static_cast<float>(image.pixels[texel * 4U + 3U]) / 255.F;
+                                                });
     }
 
     std::unordered_map<assets::ImageAsset const*, platform::RgbaImage> images_;
