@@ -361,6 +361,10 @@ It preserves explicit overrides, mesh identities and scene edits.
 
 ### Materials and curves
 
+See [native material properties](MATERIALS.md#native-properties),
+[texture sampling](TEXTURES.md#addressing-and-reconstruction) and
+[import mappings](IMPORTS.md#source-mapping) for the intended behavior.
+
 glTF/GLB, OBJ/MTL, FBX, Blender and PBRT importers translate source materials
 into the same [typed parameters](../engine/assets/material_properties.h) that
 the editor and CLI edit. Source keys identify imported assets. A mesh slot
@@ -368,6 +372,16 @@ references a material ID, so editing one shared material affects every use.
 Create a material instance for a variation. It can override the scattering
 model and individual parameters independently and reset each to its parent.
 Switching models preserves inactive values.
+
+For masked selection and material drops, the [viewport picker](../editor/scene_tools.cpp)
+decodes the source to RGBA8 and samples alpha at level zero. It shares
+[CPU texel addressing and filtering](../engine/assets/texture_sampling.h)
+with mesh displacement. The picker uses float coordinates for texel selection
+to match the [shader](../engine/renderer/materials/material-sampling.slang).
+The [picking tests](../tests/native/editor/viewport_picking.cpp) compare
+the selected object with raster and software-ray IDs on controlled masks.
+A resolution cap or compression can change the GPU texels. The picker
+doesn't read back the displayed frame.
 
 A metallic/roughness binding can carry a recipe for one or two original
 textures. It selects a linear channel or a constant one for each field and
