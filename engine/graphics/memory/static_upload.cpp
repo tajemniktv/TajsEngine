@@ -128,7 +128,7 @@ std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>> upload_static_buffers(Device
         // Direct-queue mappings are enqueued after retaining the destination
         // and before submitting the first copy. The same fence covers both.
         if (request.destination && request.subsystem == MemorySubsystem::MeshPages)
-            map_reserved_buffer(device.mapping_queue(), *destination);
+            map_reserved_buffer(device.mapping_queue().retain_mapping_target(*destination), *destination);
         // The copy promotes this DEFAULT buffer from COMMON to COPY_DEST.
         if (auto* source = request.predecessor) {
             constexpr auto read = D3D12_RESOURCE_STATE_COPY_SOURCE;

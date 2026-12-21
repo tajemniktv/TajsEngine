@@ -43,7 +43,7 @@ void CopyQueue::append_stats(UploadStagingStats& stats) const {
 
 bool CopyQueue::try_upload(Device& device, std::function<void(ID3D12Resource&)> const& fill,
                            std::span<ComPtr<ID3D12Resource> const> destinations, std::span<std::size_t const> lengths, std::size_t bytes) {
-    return try_copy(device, fill, destinations, bytes, [&](ID3D12CommandQueue&, ID3D12GraphicsCommandList& list, ID3D12Resource& staging) {
+    return try_copy(device, fill, destinations, bytes, [&](CommandQueue&, ID3D12GraphicsCommandList& list, ID3D12Resource& staging) {
         std::uint64_t offset = 0;
         if (lengths.size() != destinations.size())
             throw std::invalid_argument("Each static copy requires a staged length.");
@@ -81,7 +81,7 @@ bool CopyQueue::try_copy(Device& device, std::function<void(ID3D12Resource&)> co
                             .Get();
         fill(*staging);
         queue.retain_recording_owner(retained);
-        record(queue.native(), *list, *staging);
+        record(queue, *list, *staging);
         queue.execute();
         queue.retire(false);
         device.enqueue_wait(queue.native_fence(), queue.last_submission());

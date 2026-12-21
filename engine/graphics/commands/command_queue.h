@@ -42,6 +42,8 @@ public:
     [[nodiscard]] unsigned slot() const { return slot_; }
     void prepare_slot();
     void keep_alive(std::span<ID3D12Resource* const> resources);
+    // Queue mappings execute even if the command list is discarded.
+    ID3D12CommandQueue& retain_mapping_target(ID3D12Resource& resource);
     void defer_release(std::span<ID3D12Resource* const> resources);
     [[nodiscard]] std::size_t retired_resource_count() const;
     void retire(bool wait);
@@ -65,19 +67,20 @@ private:
     bool timestamps_supported_;
 
     struct QueuedResource {
-        explicit QueuedResource(ID3D12Resource* target, bool retiring = false);
+        explicit QueuedResource(ID3D12Resource* target);
         QueuedResource(QueuedResource&&) noexcept = default;
         ~QueuedResource();
         Microsoft::WRL::ComPtr<ID3D12Resource> resource;
-        bool                                   retirement;
     };
 
     struct SubmissionSlot {
-        Microsoft::WRL::ComPtr<ID3D12CommandAllocator>     allocator;
-        Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList7> list;
-        std::vector<QueuedResource>                        resources;
-        std::uint64_t                                      fence = 0;
-        std::shared_ptr<GpuTimestamps>                     envelope;
+        Microsoft::WRL::ComPtr<ID3D12CommandAllocator>      allocator;
+        Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList7>  list;
+        std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>> resources;
+        std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>> mappings;
+        std::vector<QueuedResource>                         retirements;
+        std::uint64_t                                       fence = 0;
+        std::shared_ptr<GpuTimestamps>                      envelope;
     };
 
     struct RetiredBatch {
@@ -85,8 +88,9 @@ private:
         std::vector<QueuedResource> resources;
     };
 
-    std::array<SubmissionSlot, slot_count> slots_;
-    std::deque<RetiredBatch>               retired_;
+    std::array<SubmissionSlot, slot_count>              slots_;
+    std::deque<RetiredBatch>                            retired_;
+    std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>> pending_mappings_;
     struct DiagnosticBatch {
         explicit DiagnosticBatch(std::uint64_t queue, std::uint64_t recording, std::uint64_t begin) : lifecycle(queue, recording, begin) {}
         SubmissionLifecycle                      lifecycle;

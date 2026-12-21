@@ -10,14 +10,10 @@
 #include <stdexcept>
 
 namespace tajs::graphics {
-CommandQueue::QueuedResource::QueuedResource(ID3D12Resource* target, bool retiring) : resource(target), retirement(retiring) {
-    if (retirement) {
-        track_retirement_hold(*target, true);
-    }
-}
+CommandQueue::QueuedResource::QueuedResource(ID3D12Resource* target) : resource(target) { track_retirement_hold(*target, true); }
 
 CommandQueue::QueuedResource::~QueuedResource() {
-    if (retirement && resource) {
+    if (resource) {
         track_retirement_hold(*resource.Get(), false);
     }
 }
@@ -77,6 +73,7 @@ void CommandQueue::prepare_slot() {
     collect_diagnostics();
     slot.fence = 0U;
     slot.resources.clear();
+    slot.retirements.clear();
     collect_retired();
     prepared_ = true;
 }
@@ -94,14 +91,20 @@ void CommandQueue::keep_alive(std::span<ID3D12Resource* const> const resources) 
     }
 }
 
+ID3D12CommandQueue& CommandQueue::retain_mapping_target(ID3D12Resource& resource) {
+    static_cast<void>(recording_list());
+    pending_mappings_.emplace_back(&resource);
+    return native();
+}
+
 void CommandQueue::defer_release(std::span<ID3D12Resource* const> const resources) {
     if (state_ == State::Recording) {
         // The direct queue executes in order. This slot's fence also covers earlier uses.
-        auto& kept = slots_[slot_].resources;
+        auto& kept = slots_[slot_].retirements;
         kept.reserve(kept.size() + resources.size());
         for (auto* resource : resources) {
             if (resource) {
-                kept.emplace_back(resource, true);
+                kept.emplace_back(resource);
                 record_resource_retirement(*resource, active_->lifecycle.snapshot().recording_id, 0, queue_id_);
             }
         }
@@ -125,7 +128,7 @@ void CommandQueue::defer_release(std::span<ID3D12Resource* const> const resource
     kept.reserve(kept.size() + resources.size());
     for (auto* resource : resources) {
         if (resource != nullptr) {
-            kept.emplace_back(resource, true);
+            kept.emplace_back(resource);
         }
     }
 }
@@ -251,8 +254,10 @@ void CommandQueue::retire(bool const wait) {
     }
     state_ = State::Failed;
     try {
-        slots_[slot_].fence = fence_.signal(*queue_.Get());
-        active_->lifecycle.fenced(slots_[slot_].fence);
+        auto& slot = slots_[slot_];
+        slot.fence = fence_.signal(*queue_.Get());
+        slot.mappings.swap(pending_mappings_);
+        active_->lifecycle.fenced(slot.fence);
         auto const& submitted = active_->lifecycle.snapshot();
         auto mapping = diagnostics::make_event(diagnostics::EventKind::Submission, diagnostics::Category::Submit, "GPU.Submission.Fenced");
         mapping.publication = diagnostics::PublicationStage::Fenced;
@@ -281,12 +286,18 @@ void CommandQueue::wait_idle() {
         // this queue covers its commands; an unrelated old fence does not.
         state_ = State::Submitted;
         retire(false);
+    } else if (!pending_mappings_.empty()) {
+        // A mapping may have been queued before a pre-execution failure.
+        // Recover a fence for that queue work even without a submitted list.
+        static_cast<void>(fence_.signal(native()));
     }
     fence_.wait(fence_.latest());
+    pending_mappings_.clear();
     collect_diagnostics();
     for (auto& slot : slots_) {
         if (slot.fence != 0U) {
             slot.resources.clear();
+            slot.retirements.clear();
             slot.fence = 0U;
         }
     }
@@ -321,9 +332,11 @@ void CommandQueue::cancel_recording() {
         end_gpu_event(*slots_[slot_].list.Get());
     static_cast<void>(slots_[slot_].list->Close());
     active_->lifecycle.cancel(0, diagnostics_nanoseconds());
-    // This recording will never signal a fence, but replacements may still
-    // be used by earlier submissions. Detach the holds before reusing its slot.
-    auto& held = slots_[slot_].resources;
+    state_ = State::Failed;
+    auto& slot = slots_[slot_];
+    slot.resources.clear();
+    // Superseded resources may still be read by earlier submissions.
+    auto& held = slot.retirements;
     if (!held.empty()) {
         auto const fence = fence_.latest();
         if (fence && fence_.completed() < fence) {
@@ -332,6 +345,12 @@ void CommandQueue::cancel_recording() {
         } else {
             held.clear();
         }
+    }
+    if (!pending_mappings_.empty()) {
+        // A signal after UpdateTileMappings covers it without waiting for the GPU.
+        slot.fence = fence_.signal(native());
+        slot.mappings.swap(pending_mappings_);
+        slot_ = (slot_ + 1U) % slot_count;
     }
     active_.reset();
     state_ = State::Idle;
@@ -353,6 +372,13 @@ void CommandQueue::collect_diagnostics() {
             publish_batch(batch);
         }
         throw;
+    }
+    // The copy queue collects completions even when it does not reuse a
+    // slot. Release mapping backing at the covering fence in either case.
+    for (auto& slot : slots_) {
+        if (slot.fence != 0U && slot.fence <= completed) {
+            slot.mappings.clear();
+        }
     }
     for (auto it = pending_.begin(); it != pending_.end();) {
         auto const& lifecycle = (*it)->lifecycle;

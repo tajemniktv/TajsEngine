@@ -16,13 +16,14 @@ namespace {
 struct Mapping {
     ID3D12Heap* heap = nullptr;
     UINT        first = 0, tiles = 0;
-    void apply(ID3D12CommandQueue& queue, ID3D12Resource& resource) const {
+    void apply(CommandQueue& queue, ID3D12Resource& resource) const {
         if (!heap)
             return;
         D3D12_TILED_RESOURCE_COORDINATE origin{0, 0, 0, first};
         D3D12_TILE_REGION_SIZE          region{tiles, FALSE, 0, 0, 0};
         UINT                            offset = 0;
-        queue.UpdateTileMappings(&resource, 1, &origin, &region, heap, 1, nullptr, &offset, &tiles, D3D12_TILE_MAPPING_FLAG_NONE);
+        queue.retain_mapping_target(resource).UpdateTileMappings(&resource, 1, &origin, &region, heap, 1, nullptr, &offset, &tiles,
+                                                                 D3D12_TILE_MAPPING_FLAG_NONE);
     }
 };
 
@@ -260,11 +261,11 @@ std::vector<SampledTexture> upload_textures(Device& device, std::span<SampledTex
             arena.Unmap(0, &written);
         };
         bool const growing = tail && tail->resource.Get() == targets.front().Get();
-        auto       record = [&](ID3D12CommandQueue& queue, ID3D12GraphicsCommandList& list, ID3D12Resource& arena) {
+        auto       record = [&](CommandQueue& queue, ID3D12GraphicsCommandList& list, ID3D12Resource& arena) {
             // Order remapping after previous graphics readers. The copy
             // engine only writes finer mips outside the published view.
             if ((growing || partial) && &queue != &device.mapping_queue())
-                check(queue.Wait(&device.submission_fence(), device.last_submission()), "Wait for texture readers");
+                check(queue.native().Wait(&device.submission_fence(), device.last_submission()), "Wait for texture readers");
             for (auto i = first; i < end; ++i) {
                 auto const& texture = textures[i];
                 staged[i].mapping.apply(queue, *texture.resource.Get());

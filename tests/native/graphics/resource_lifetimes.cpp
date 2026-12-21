@@ -380,6 +380,46 @@ TEST(GraphicsResourceLifetimesGpu, CanceledRetirementWaitsForPriorSubmission) {
     EXPECT_EQ(after.pending_retirement_bytes, before.pending_retirement_bytes);
 }
 
+TEST(GraphicsResourceLifetimesGpu, DiscardReleasesExclusiveUploadBeforePriorFence) {
+    using namespace tajs::graphics;
+    Device           device(tajs::test::validation());
+    std::array const submitted_bytes{std::byte{0x42}, std::byte{0x16}, std::byte{0x35}, std::byte{0x77}};
+    std::array const discarded_bytes{std::byte{0x95}, std::byte{0x48}, std::byte{0x0b}, std::byte{0x02}};
+    auto       readback = create_buffer(device.native(), submitted_bytes.size(), D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST);
+    auto const live_uploads = [&] { return device.gpu_memory_snapshot().subsystem(MemorySubsystem::Upload).live_allocations; };
+    auto const baseline = live_uploads();
+    auto       submitted_source = device.upload(submitted_bytes);
+    auto       discarded_source = device.upload(discarded_bytes);
+    ASSERT_EQ(live_uploads(), baseline + 2U);
+
+    run_with_gpu_held(device, [&] {
+        auto& submitted = device.begin();
+        device.retain_upload_targets(std::array{submitted_source.Get()});
+        submitted.CopyBufferRegion(readback.Get(), 0, submitted_source.Get(), 0, submitted_bytes.size());
+        device.submit(false);
+        auto const prior = device.last_submission();
+
+        auto& discarded = device.begin();
+        device.retain_upload_targets(std::array{discarded_source.Get()});
+        discarded.CopyBufferRegion(readback.Get(), 0, discarded_source.Get(), 0, discarded_bytes.size());
+        discarded_source.Reset();
+        EXPECT_EQ(live_uploads(), baseline + 2U);
+        device.cancel_recording();
+
+        ASSERT_FALSE(device.submission_complete(prior));
+        EXPECT_EQ(live_uploads(), baseline + 1U);
+    });
+    device.wait_idle();
+    submitted_source.Reset();
+    EXPECT_EQ(live_uploads(), baseline);
+
+    void*             data = nullptr;
+    D3D12_RANGE const range{0, submitted_bytes.size()}, empty{};
+    ASSERT_TRUE(SUCCEEDED(readback->Map(0, &range, &data)));
+    EXPECT_TRUE(std::equal(submitted_bytes.begin(), submitted_bytes.end(), static_cast<std::byte const*>(data)));
+    readback->Unmap(0, &empty);
+}
+
 TEST(GraphicsResourceLifetimesGpu, ConcurrentOptionalAllocations) {
     using namespace tajs::graphics;
     Device first(tajs::test::validation()), second(tajs::test::validation());
@@ -753,21 +793,21 @@ TEST(GraphicsResourceLifetimesGpu, ReservedGeometryPageRemap) {
     auto                          upload = device.upload(std::as_bytes(std::span(markers)));
     auto         readback = create_buffer(device.native(), 4 * sizeof(unsigned), D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST);
     CommandQueue queue(device.native());
-    auto         map = [&](UINT page, UINT slot, bool resident) {
+    auto         map = [&](ID3D12CommandQueue& target_queue, UINT page, UINT slot, bool resident) {
         D3D12_TILED_RESOURCE_COORDINATE const start{page, 0, 0, 0};
         auto const                            flag = resident ? D3D12_TILE_RANGE_FLAG_NONE : D3D12_TILE_RANGE_FLAG_NULL;
         UINT const                            one = 1;
-        queue.native().UpdateTileMappings(buffer.Get(), 1, &start, nullptr, resident ? backing.Get() : nullptr, 1, &flag, &slot, &one,
-                                          D3D12_TILE_MAPPING_FLAG_NONE);
+        target_queue.UpdateTileMappings(buffer.Get(), 1, &start, nullptr, resident ? backing.Get() : nullptr, 1, &flag, &slot, &one,
+                                        D3D12_TILE_MAPPING_FLAG_NONE);
     };
     // Page zero stays pinned. Queue ordering protects the first draw's
     // payload while the same physical tile is recycled for a new page.
-    map(0, 0, true);
+    map(queue.native(), 0, 0, true);
     for (UINT pass = 0; pass < 2; ++pass) {
         if (pass)
-            map(1, 0, false);
+            map(queue.native(), 1, 0, false);
         UINT const page = pass ? 3 : 1;
-        map(page, 1, true);
+        map(queue.native(), page, 1, true);
         auto& list = queue.begin();
         if (pass) {
             Device::transition(list, *buffer.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST);
@@ -791,6 +831,20 @@ TEST(GraphicsResourceLifetimesGpu, ReservedGeometryPageRemap) {
         EXPECT_EQ(words[i * 2 + 1], markers[i + 1]);
     }
     readback->Unmap(0, &empty);
+
+    device.begin();
+    device.submit();
+    auto const prior = device.last_submission();
+    run_with_gpu_held(device, [&] {
+        device.begin();
+        map(device.mapping_queue().retain_mapping_target(*buffer.Get()), 3, 0, false);
+        device.cancel_recording();
+        EXPECT_TRUE(device.submission_complete(prior));
+        EXPECT_GT(device.last_submission(), prior);
+        EXPECT_FALSE(device.submission_complete(device.last_submission()));
+    });
+    device.wait_idle();
+    EXPECT_TRUE(device.submission_complete(device.last_submission()));
 }
 
 TEST(GraphicsResourceLifetimesGpu, SmallBuffersShareBackingThroughLastReference) {

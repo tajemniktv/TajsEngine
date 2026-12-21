@@ -148,7 +148,7 @@ public:
     UploadStagingStats upload_staging_stats() const;
     CopyQueue& copy_queue() { return copy_queue_; }
     ID3D12Fence& submission_fence() const { return commands_->native_fence(); }
-    ID3D12CommandQueue& mapping_queue() { return commands_->native(); }
+    CommandQueue& mapping_queue() { return *commands_; }
     std::vector<std::uint8_t> read_rgba(ID3D12Resource& image, D3D12_RESOURCE_STATES current_state = D3D12_RESOURCE_STATE_COPY_SOURCE);
     // Returns tightly packed rows from the base mip of a single-plane uncompressed texture.
     std::vector<std::uint8_t> read_texture_2d(ID3D12Resource& image, D3D12_RESOURCE_STATES current_state);
