@@ -27,6 +27,7 @@ struct Measurement {
     double                       ms = 0;
     double                       squared_error = 0, energy = 0, squared_change = 0;
     double                       first_error = 0, final_error = 0, mean_error = 0;
+    double                       final_sum = 0;
     std::uint64_t                candidates = 0, proposals = 0, visibility = 0;
 
     void observe(platform::LinearImage const& image, platform::LinearImage const& truth, platform::LinearImage const& previous,
@@ -49,12 +50,14 @@ struct Measurement {
             }
         }
         require(std::isfinite(error) && expected > 0, "Expected finite scene-linear radiance and a lit reference.");
+        EXPECT_GT(sum, 0.) << "The visible bank must light the receiver";
         squared_error += error;
         energy += power;
         if (!index) {
             first_error = std::sqrt(error / power);
         }
         final_error = std::sqrt(error / power);
+        final_sum = sum;
         mean_error = sum / expected - 1;
     }
 
@@ -125,7 +128,25 @@ TEST(RendererDirectLightHardware, MatchedGpuBudget) {
         truth[state] = viewer.capture_linear(frame.output);
     }
 
-    // Keep the independent, exhaustive truth above. Compare proposal strategies
+    // Mirroring the blocker exposes the opposite 16 lights at half power
+    // over a symmetric white receiver. The fixture supplies this expectation
+    // independently of the exhaustive path. Allow sampling noise, but require
+    // a response closer to half power than to darkness or an unchanged image.
+    auto const check_switch = [](double initial_sum, double changed_sum) {
+        ASSERT_GT(initial_sum, 0.);
+        EXPECT_GT(changed_sum, initial_sum * .25);
+        EXPECT_LT(changed_sum, initial_sum * .75);
+    };
+    auto const rgb_sum = [](platform::LinearImage const& image) {
+        double sum = 0;
+        for (std::size_t i = 0; i < image.pixels.size(); ++i)
+            if (i % 4 != 3)
+                sum += image.pixels[i];
+        return sum;
+    };
+    check_switch(rgb_sum(truth[0]), rgb_sum(truth[1]));
+
+    // Keep the exhaustive control above. Compare proposal strategies
     // on identical interactive camera rays and raw accumulated radiance.
     frame.output = renderer::Output::Lighting;
     frame.path_transport = true;
@@ -133,6 +154,7 @@ TEST(RendererDirectLightHardware, MatchedGpuBudget) {
     constexpr std::array                                 modes{Exhaustive, Reservoir, ReservoirReuse};
     std::array<std::array<Measurement, 2>, modes.size()> results{};
     for (unsigned m = 0; m < modes.size(); ++m) {
+        SCOPED_TRACE(m);
         auto const mode = modes[m];
         // Calibrate outside the measured sequence. End on the changed world
         // so the initial publication always invalidates the pilot history.
@@ -148,7 +170,8 @@ TEST(RendererDirectLightHardware, MatchedGpuBudget) {
         }
         for (unsigned state = 0; state < worlds.size(); ++state) {
             test::publish(viewer, worlds[state], true);
-            auto&                 measured = results[m][state];
+            auto& measured = results[m][state];
+            SCOPED_TRACE(state);
             auto const            budget = results[0][state].ms;
             unsigned              samples = 0;
             platform::LinearImage previous;
@@ -172,6 +195,7 @@ TEST(RendererDirectLightHardware, MatchedGpuBudget) {
                 GTEST_SKIP() << "GPU timer cannot resolve the measured workload.";
             }
         }
+        check_switch(results[m][0].final_sum, results[m][1].final_sum);
     }
 
     options.ray_counters = true;
@@ -393,6 +417,10 @@ TEST(RendererDirectLightHardware, MovingProposalReprojection) {
         ASSERT_GT(result.exposed, 0U);
         ASSERT_GT(result.change, 0.);
         ASSERT_TRUE(std::isfinite(result.squared));
+        // On exposed pixels the old-reference squared error minus the
+        // current-reference squared error is change - 2*stale. A fully stale
+        // image can have finite error and exactly the right work counts.
+        EXPECT_LT(2. * result.stale, result.change) << "Newly visible surfaces must be closer to current radiance than reprojected history";
     }
     results[0].report("Independent");
     results[1].report("One-hop");
