@@ -341,6 +341,10 @@ The graphics backend maps declared resource usages to synchronization scopes,
 access masks and texture layouts. Initial layouts use the same policy.
 Buffers have no texture layout. Hi-Z changes individual mip layouts.
 Queue fences order producers and consumers across separate command queues.
+Each [recording](../engine/graphics/commands/command_queue.cpp) can retain
+several independent owners. Discard drops that recording's references.
+Earlier submissions keep their own references until retirement, even when
+they share an input with the discarded work.
 Direct GPU timestamps do not include independent work before a queue wait.
 Keep capability checks for wave operations,
 native 16-bit arithmetic and direct heap indexing.

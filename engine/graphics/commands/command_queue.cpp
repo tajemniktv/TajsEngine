@@ -300,10 +300,8 @@ void CommandQueue::observe_recording(CompletionObserver observer) {
 
 void CommandQueue::retain_recording_owner(std::shared_ptr<void const> owner) {
     static_cast<void>(recording_list());
-    if (active_->owner) {
-        throw std::logic_error("The graphics recording already has a retained owner.");
-    }
-    active_->owner = std::move(owner);
+    if (owner.use_count() != 0)
+        active_->owners.push_back(std::move(owner));
 }
 
 SubmissionSnapshot CommandQueue::recording_snapshot() const {
@@ -411,6 +409,6 @@ void CommandQueue::publish_batch(std::shared_ptr<DiagnosticBatch> const& batch) 
             static_cast<void>(diagnostics::record(error));
         }
     }
-    batch->owner.reset();
+    batch->owners.clear();
 }
 } // namespace tajs::graphics

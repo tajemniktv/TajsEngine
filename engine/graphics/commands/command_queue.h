@@ -89,11 +89,11 @@ private:
     std::deque<RetiredBatch>               retired_;
     struct DiagnosticBatch {
         explicit DiagnosticBatch(std::uint64_t queue, std::uint64_t recording, std::uint64_t begin) : lifecycle(queue, recording, begin) {}
-        SubmissionLifecycle             lifecycle;
-        std::vector<CompletionObserver> observers;
-        std::shared_ptr<void const>     owner;
-        std::shared_ptr<GpuTimestamps>  envelope;
-        bool                            marker = false;
+        SubmissionLifecycle                      lifecycle;
+        std::vector<CompletionObserver>          observers;
+        std::vector<std::shared_ptr<void const>> owners;
+        std::shared_ptr<GpuTimestamps>           envelope;
+        bool                                     marker = false;
     };
     std::deque<std::shared_ptr<DiagnosticBatch>> pending_;
     std::shared_ptr<DiagnosticBatch>             active_;

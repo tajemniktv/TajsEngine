@@ -210,6 +210,32 @@ TEST(RendererSecondaryLightingHardware, DirectWorkAndDisplayIsolation) {
     EXPECT_EQ(mae(view.capture_linear(), linear), 0.);
 }
 
+TEST(RendererSecondaryLightingHardware, DepthPredictionAndGlossyHitsShareOneRecording) {
+    Diagnostics      settings;
+    graphics::Device device(test::validation());
+    Renderer         view(device, test::shader_assets());
+    view.resize(width, height);
+    auto world = test::mixed::two_rooms();
+    test::publish(view, world, true);
+    auto frame = lighting(false, true);
+    frame.gpu_frustum_culling = frame.gpu_occlusion_culling = true;
+    frame.depth_prediction = DepthPrediction::Measure;
+    frame.secondary = {.entries = capacity, .measure = true};
+
+    // The first frame supplies the depth pyramid. Only the next recording
+    // needs both the saved indirect arguments and the secondary hit table.
+    view.draw(world.camera, frame);
+    ASSERT_EQ(view.frame_plan().effective.depth_prediction, DepthPrediction::Off);
+    ASSERT_GT(view.capture_secondary().glossy.queries, 0U);
+    view.draw(world.camera, frame);
+    auto const completed = view.latest_completed_frame();
+    ASSERT_TRUE(completed && completed->frame_id == view.last_recorded_frame_id());
+    ASSERT_EQ(completed->plan.effective.depth_prediction, DepthPrediction::Measure);
+    ASSERT_EQ(completed->plan.effective.secondary, frame.secondary);
+    EXPECT_GT(view.capture_depth_prediction().final_visible, 0U);
+    EXPECT_GT(view.capture_secondary().glossy.lookups, 0U);
+}
+
 TEST(RendererSecondaryLightingHardware, ExactHitsExpireAcrossChangesAndPressure) {
     Diagnostics      settings;
     graphics::Device device(test::validation());
