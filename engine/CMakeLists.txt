@@ -247,6 +247,8 @@ add_library(tajs_engine STATIC
         ui/gallery.cpp
         ui/gallery_examples.cpp
         ui/controls/containers.cpp
+        ui/controls/inspection.cpp
+        ui/controls/review.cpp
         ui/controls/collection.cpp
         ui/controls/controls.cpp
         ui/controls/interactions.cpp

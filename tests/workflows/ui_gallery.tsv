@@ -114,6 +114,25 @@ key	D	ctrl+shift
 host	main
 assert	dock.count	value	2
 assert	dock.tab	focused	true
+click	gallery.page.review
+assert	review.entries	role	tree
+assert	review.split	role	splitter
+perform	review.split	increment
+assert	review.properties.material	value	Painted steel
+assert	review.local.before	value	Blue
+assert	review.incoming.after	value	Black
+perform	review.row.east	collapse
+assert-missing	review.row.roof
+perform	review.search	set-value	coordinates
+assert	review.title	label	Window
+assert-missing	review.row.east
+click	gallery.page.inspection
+assert	inspection.properties.size	value	2048 × 2048
+assert	inspection.task	value	65%
+click	inspection.task.cancel
+assert	inspection.task.cancel	enabled	false
+click	inspection.restart
+assert	inspection.task.cancel	enabled	true
 click	gallery.page.dpi
 assert	dpi.native	role	label
 click	dpi.scale.2

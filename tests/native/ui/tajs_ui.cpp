@@ -2,7 +2,9 @@
 #include "engine/ui/controls/containers.h"
 #include "engine/ui/controls/collection.h"
 #include "engine/ui/controls/popup_menu.h"
+#include "engine/ui/controls/review.h"
 #include "engine/ui/glyph_atlas.h"
+#include "engine/ui/controls/inspection.h"
 #include "engine/ui/tajs_ui.h"
 #include "engine/ui/text_edit.h"
 #include "engine/ui/text_layout.h"
@@ -526,6 +528,46 @@ void dock_tab_drag() {
 
 TEST(UiRetainedCore, DrawList) { draw_list(); }
 
+TEST(UiRetainedCore, ReviewUsesParentIdentityAndFindsHiddenDiagnostics) {
+    Tree          tree;
+    Controls      controls(tree, {}, [](bool) {});
+    ReviewBrowser browser;
+    browser.reset({{.key = "child", .parent = "second", .title = L"Child", .detail = L"Missing chart", .blocking = true},
+                   {.key = "first", .title = L"Group"},
+                   {.key = "second", .title = L"Group"}});
+    auto rebuild = [&] {
+        auto root = node("root", {0, 0, 800, 400});
+        browser.build(root, "review", root.placement, controls, [](std::string) {}, [](std::string, std::string) {});
+        tree.replace(std::move(root));
+        tree.arrange({0, 0, 800, 400});
+    };
+    rebuild();
+    ASSERT_TRUE(tree.find("review.title"));
+    EXPECT_EQ(tree.find("review.title")->label, L"Child");
+    ASSERT_TRUE(tree.perform("review.row.second", Action::Collapse));
+    rebuild();
+    EXPECT_FALSE(tree.find("review.row.child"));
+    ASSERT_TRUE(tree.perform("review.search", Action::SetValue, L"CHART"));
+    rebuild();
+    ASSERT_TRUE(tree.find("review.row.child"));
+    EXPECT_FALSE(tree.find("review.row.first"));
+    float const x = tree.find("review.title")->bounds.x;
+    ASSERT_TRUE(tree.perform("review.split", Action::Increment));
+    rebuild();
+    EXPECT_GT(tree.find("review.title")->bounds.x, x);
+    std::vector<ReviewEntry> many;
+    for (unsigned i = 0; i < 80; ++i) {
+        many.push_back({.key = std::to_string(i), .title = L"Member " + std::to_wstring(i)});
+    }
+    browser.reset(std::move(many));
+    rebuild();
+    ASSERT_FALSE(tree.find("review.row.79"));
+    ASSERT_TRUE(tree.perform("review.row.79", Action::Activate));
+    rebuild();
+    ASSERT_TRUE(tree.find("review.row.79"));
+    EXPECT_EQ(tree.find("review.title")->label, L"Member 79");
+}
+
 TEST(UiRetainedCore, DrawListRejectsInvalidGeometry) { draw_list_rejects_invalid_geometry(); }
 
 TEST(UiRetainedCore, TextEditing) { text_editing(); }
@@ -723,4 +765,43 @@ TEST(UiRetainedCore, NumericScrubFineAdjustmentSurvivesRebuildAndCancels) {
     ASSERT_TRUE(tree.dispatch({.type = InputType::KeyDown, .key = 'V', .control = true}));
     ASSERT_TRUE(tree.dispatch({.type = InputType::KeyDown, .key = 13}));
     EXPECT_EQ(commits, (std::vector<std::wstring>{L"-9", L"-0.000123"}));
+}
+
+TEST(UiRetainedCore, InspectorAndComparisonPreserveSemanticValuesAtNarrowWidths) {
+    Tree             tree;
+    auto             root = node("root");
+    std::array const fields{InspectionField{"path", L"Location", L"Materials/Exterior/Window"}};
+    property_inspector(root, "details", {0, 0, 180, 26}, {}, fields);
+    comparison_row(root, "quality", {0, 26, 180, 30}, {}, L"Quality", L"Draft", L"Final");
+    tree.replace(std::move(root));
+    tree.arrange({0, 0, 180, 56});
+    ASSERT_NE(tree.find("details.path"), nullptr);
+    EXPECT_EQ(tree.find("details.path")->value, L"Materials/Exterior/Window");
+    auto const* before = tree.find("quality.before");
+    auto const* after = tree.find("quality.after");
+    ASSERT_TRUE(before && after);
+    EXPECT_EQ(before->value, L"Draft");
+    EXPECT_EQ(after->value, L"Final");
+    EXPECT_LE(before->bounds.right(), after->bounds.x);
+    EXPECT_LE(after->bounds.right(), 180.F);
+}
+
+TEST(UiRetainedCore, TaskProgressCancelsOnceAndExposesOnlyKnownRange) {
+    Tree     tree;
+    unsigned requests = 0;
+    auto     build = [&](std::optional<float> fraction) {
+        auto root = node("root");
+        task_progress(root, "work", {0, 0, 300, 34}, {}, L"Preparing", fraction, [&] { ++requests; }, requests != 0);
+        tree.replace(std::move(root));
+        tree.arrange({0, 0, 300, 34});
+    };
+    build(.42F);
+    ASSERT_TRUE(tree.find("work")->semantics.range);
+    EXPECT_NEAR(tree.find("work")->semantics.range->value, .42, .001);
+    EXPECT_TRUE(tree.find("work")->semantics.range->read_only);
+    EXPECT_TRUE(tree.perform("work.cancel", Action::Activate));
+    build(std::nullopt);
+    EXPECT_FALSE(tree.find("work")->semantics.range);
+    EXPECT_FALSE(tree.perform("work.cancel", Action::Activate));
+    EXPECT_EQ(requests, 1U);
 }

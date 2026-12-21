@@ -1,8 +1,10 @@
 #include "engine/ui/gallery_examples.h"
+#include "engine/ui/controls/review.h"
 
 #include "engine/ui/controls/containers.h"
 #include "engine/ui/controls/collection.h"
 #include "engine/ui/controls/interactions.h"
+#include "engine/ui/controls/inspection.h"
 
 #include <algorithm>
 #include <array>
@@ -60,6 +62,36 @@ struct Examples {
     CollectionView         list_model, table;
     Selection<std::size_t> list_selection;
     float                  table_offset = 0.F;
+
+    bool cancelling = false;
+    bool known_progress = true;
+
+    void inspection(Gallery& g, Widget& body) {
+        auto const       width = std::min(body.placement.width, 500.F);
+        std::array const fields{InspectionField{"target", L"Output", L"Courtyard / Lighting"},
+                                InspectionField{"size", L"Resolution", L"2048 × 2048"}};
+        property_inspector(body, "inspection.properties", {0, 0, width, 52.F}, g.theme(), fields);
+        comparison_row(body, "inspection.quality", {0, 56.F, width, 30.F}, g.theme(), L"Quality", L"Draft", L"Final");
+        task_progress(
+            body, "inspection.task", {0, 98.F, width, 34.F}, g.theme(), L"Baking light maps",
+            known_progress ? std::optional{.65F} : std::nullopt,
+            [this, &g] {
+                cancelling = true;
+                g.invalidate();
+            },
+            cancelling);
+        g.button(body, "inspection.mode", {0, 148.F, 155.F, 28.F}, known_progress ? L"Hide percentage" : L"Show percentage", [this, &g] {
+            known_progress = !known_progress;
+            g.invalidate();
+        });
+        g.button(
+            body, "inspection.restart", {163.F, 148.F, 90.F, 28.F}, L"Restart",
+            [this, &g] {
+                cancelling = false;
+                g.invalidate();
+            },
+            {}, cancelling);
+    }
 
     void actions(Gallery& g, Widget& body) {
         auto const width = std::min(body.placement.width, 420.F);
@@ -139,6 +171,49 @@ struct Examples {
         auto& fixed = body.add(control_widget("fields.slider_disabled", Role::Slider, {0.F, 267.F, w, 28.F}, L"Disabled slider"));
         fixed.enabled = false;
         g.controls().bind_slider(fixed, .25F, [](float) {});
+    }
+
+    ReviewBrowser browser;
+    std::string   chosen;
+    bool          populated = false;
+
+    void review(Gallery& g, Widget& body) {
+        if (!populated) {
+            browser.reset({{.key = "roof",
+                            .parent = "east",
+                            .title = L"Roof",
+                            .detail = L"Two edits to the same finish. Choose a value.",
+                            .blocking = chosen.empty(),
+                            .fields = {{"material", L"Material", L"Painted steel"}},
+                            .previous = L"Blue",
+                            .local = L"Green",
+                            .incoming = L"Black",
+                            .options = {{"local", L"Keep green"}, {"incoming", L"Use black"}},
+                            .selected = chosen},
+                           {.key = "east", .title = L"East wing", .detail = L"The roof and windows share one material."},
+                           {.key = "window",
+                            .parent = "east",
+                            .title = L"Window",
+                            .detail = L"Missing texture coordinates on frame.",
+                            .warning = true},
+                           {.key = "west", .title = L"West wing", .detail = L"No changes."},
+                           {.key = "west.roof", .parent = "west", .title = L"Roof", .detail = L"Unchanged finish."}},
+                          "roof");
+            populated = true;
+        }
+        browser.build(
+            body, "review", {0.F, 0.F, body.placement.width, body.placement.height}, g.controls(),
+            [&g](std::string focus) {
+                if (!focus.empty()) {
+                    g.focus_next(std::move(focus));
+                }
+                g.invalidate();
+            },
+            [this, &g](std::string, std::string value) {
+                chosen = std::move(value);
+                populated = false;
+                g.invalidate();
+            });
     }
 
     void table_example(Gallery& g, Widget& body) {
@@ -577,7 +652,10 @@ void register_gallery_examples(Gallery& gallery, GalleryExampleHost host) {
     add("drop", L"Drag & drop", L"Pointer capture, valid and invalid targets, release and cancellation", 234.F, &Examples::drag_drop);
     add("docking", L"Docking & windows", L"DockPanel, tabs, edge targets, native detach and cross-window tab docking", 410.F,
         &Examples::docking);
+    add("review", L"Review browser", L"Hierarchy, searchable diagnostics, resizable panes and choices", 364.F, &Examples::review);
     add("table", L"Table & headers", L"Rows, columns, table navigation and semantic headers", 165.F, &Examples::table_example);
+    add("inspection", L"Inspection & progress", L"Property inspector, comparison row, task progress and cancellation", 186.F,
+        &Examples::inspection);
     add("dpi", L"DPI & scaling", L"Per-monitor DPI and selectable layout scaling", 308.F, &Examples::dpi);
 }
 
