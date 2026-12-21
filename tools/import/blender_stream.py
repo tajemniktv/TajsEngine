@@ -313,6 +313,10 @@ class SceneStream:
         for mat, uv_names in self.materials:
             self.progress(f"material '{mat.name}'")
             data = shading.material(mat, uv_names)
+            if mat.original.name_full in self.report.get("incomplete_materials", ()):
+                shading.omitted_bindings.add("*")
+            if shading.omitted_bindings:
+                data["tajsOmittedBindings"] = sorted(shading.omitted_bindings)
             materials.append(data)
         index = dict(format="tajs.blender.stream", version=1, chunks=self.chunks, streams=self.streams,
                      objects=self.objects, roots=self.roots, meshes=self.meshes, lights=self.lights, cameras=self.cameras,

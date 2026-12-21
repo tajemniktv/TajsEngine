@@ -43,6 +43,17 @@ def drop_import(source):
             perform("modal.save")]
 
 
+def accept_review():
+    return [wait_for("import.review.accept", "enabled", "true"), perform("import.review.accept")]
+
+
+def missing_review():
+    return [wait_for("import.review.title", "label", "Missing external image"),
+            "assert\timport.review.accept\tenabled\tfalse",
+            "assert\timport.review.choice.recover\tlabel\tInspect without missing images",
+            "assert-missing\tmodal.discard"]
+
+
 def records():
     return {record["id"]: record for _, record in fixture_io.documents(project)}
 
@@ -179,16 +190,16 @@ initial = records()
 execute("cancel-and-strict-errors", [
     perform("command.126"),
     *drop_import(source),
-    wait_for("modal.title", "label", "Missing textures"),
-    "assert\tmodal.save\tlabel\tImport without missing textures",
-    "assert-missing\tmodal.discard",
-    perform("modal.cancel"),
+    *missing_review(),
+    perform("import.review.cancel"),
     wait_for("status.message", "label", "Import canceled."),
     "assert-missing\tmodal",
     perform("status.save"), "assert\tcommand.109.menu\tenabled\tfalse",
     "click\toutliner.entities", "assert-missing\tmenu.project.actions",
     *open_import(broken), perform("modal.save"),
-    wait_for("status.message", "label-prefix", "Broken.obj:"),
+    wait_for("import.review.title", "label", "Invalid source"),
+    "assert\timport.review.accept\tenabled\tfalse", "assert-missing\timport.review.choice.recover",
+    wait_for("import.review.detail", "label-prefix", "Broken.obj:"), perform("import.review.cancel"),
     "assert-missing\tmodal",
     "snapshot\tStrict missing-file failure kept the catalog unchanged",
 ])
@@ -211,11 +222,10 @@ events = execute("recover-and-save", [
     wait_for("modal.error", "label-prefix", "Project path is outside the project"),
     perform("import.destination", "set-value", str(destination)),
     perform("modal.save"),
-    wait_for("modal.title", "label", "Missing textures"),
-    "assert\tmodal.save\tlabel\tImport without missing textures",
-    "assert-missing\tmodal.discard",
+    *missing_review(),
     "snapshot\tMissing-image recovery choice",
-    perform("modal.save"),
+    perform("import.review.choice.recover"),
+    *accept_review(),
     wait_for("status.message", "label-prefix", "Imported Recovery.obj"),
     "assert-missing\tmodal",
     "assert\tstatus.save\tlabel\tSaved",
@@ -229,9 +239,9 @@ events = execute("recover-and-save", [
 ])
 modal = next(event for event in events if event.get("label") == "Missing-image recovery choice")
 nodes = {node["id"]: node for node in modal["nodes"]}
-retry = nodes["modal.save"]["bounds"]
-cancel = nodes["modal.cancel"]["bounds"]
-assert retry[2] >= 180 and retry[0] + retry[2] <= cancel[0], (retry, cancel)
+retry = nodes["import.review.choice.recover"]["bounds"]
+cancel = nodes["import.review.cancel"]["bounds"]
+assert retry[2] >= 180 and retry[1] + retry[3] <= cancel[1], (retry, cancel)
 
 recovered = records()
 members = {key: value for key, value in recovered.items() if value.get("source", {}).get("importer") == "obj"}
@@ -262,6 +272,9 @@ execute("reimport-and-place", [
     f"click\tcontent.level.{composition['id']}\tright", perform("browser.scene_reimport"),
     wait_for("modal.title", "label", "Reimport assets"),
     "assert\timport.allow_missing_textures\tvalue\tOn", perform("import.place"), perform("modal.save"),
+    wait_for("import.review.accept", "enabled", "false"),
+    perform("import.review.choice.local"),
+    *accept_review(),
     wait_for("status.message", "label-prefix", "Reimported Recovery.obj and placed linked instance"),
     "assert-missing\tmodal",
     "assert\tdetails.composition.source\tlabel\tSource: " + composition["name"],
@@ -300,6 +313,7 @@ execute("reopen-and-preserve-repair", [
     perform("command.126"), perform("content.asset_search", "set-value", composition["name"]),
     f"click\tcontent.level.{composition['id']}\tright", perform("browser.scene_reimport"),
     wait_for("modal.title", "label", "Reimport assets"), perform("modal.save"),
+    *accept_review(),
     wait_for("status.message", "label-prefix", "Reimported Recovery.obj"),
     perform("content.asset_search", "set-value", missing["name"]), perform(f"content.asset.{missing['id']}"),
     f"assert\t{TEXTURE_FIELD}\tlabel\t{restored['name']}",
@@ -318,8 +332,10 @@ execute("direct-texture-drops", [
     perform("command.126"),
     perform("content.add"), perform("content.import"), wait_for("modal.title", "label", "Import assets"),
     perform("import.source", "set-value", str(direct_tga)), perform("import.mode.managed"), "assert\timport.mode.managed\tselected\ttrue", "assert\timport.mode.reference\tselected\tfalse", perform("modal.save"),
+    *accept_review(),
     wait_for("status.message", "label-prefix", "Imported " + direct_tga.name),
     *drop_import(direct_dds),
+    *accept_review(),
     wait_for("status.message", "label-prefix", "Imported " + direct_dds.name),
     "snapshot\tDirect TGA and DDS drops saved as native textures",
 ])
@@ -339,7 +355,7 @@ for path in (direct_tga, direct_dds):
 
 steps = [perform("command.126")]
 for path in (direct_tga, direct_dds):
-    steps += [*drop_import(path), wait_for("status.message", "label-prefix", "Imported " + path.name)]
+    steps += [*drop_import(path), *accept_review(), wait_for("status.message", "label-prefix", "Imported " + path.name)]
 for texture in textures.values():
     steps += [perform("content.asset_search", "set-value", texture["name"]),
               perform(f"content.asset.{texture['id']}"),
@@ -437,6 +453,17 @@ execute("mixed-batch", [
 assert {read(path)["name"] for path in fixture_io.paths(batch_folder, "*.tasset")} == {"First", "Last"}
 print("PASS batch import: one dialog, nested destination created, failed model did not prevent either image.", flush=True)
 
+# A changed image and an existing OBJ group must both return to individual review.
+before_batch = records()
+write_dds(last_image, (255, 0, 0, 255))
+execute("reject-batch-refresh", [
+    perform("command.126"), f"drop-file\tcontent.entries\t{last_image}\t{source}",
+    wait_for("modal.title", "label", "Import assets"), perform("modal.save"),
+    wait_for("status.message", "label-prefix", "Imported 0 of 2 files · 2 failed · Last.dds"),
+    "assert-missing\tmodal",
+])
+assert records() == before_batch, "Batch import refreshed a reviewed image or model"
+
 project = run / "ChairProject" / "Chairs.tproject"
 
 
@@ -459,6 +486,7 @@ execute("chair-import-and-first-placement", [
     perform("modal.asset_value", "set-value", "Painted Wood"), perform("modal.apply"),
     *open_import(chair), perform("import.destination", "set-value", str(furniture)),
     perform("modal.save"),
+    *accept_review(),
     wait_for("status.message", "label-prefix", "Imported Chair.obj"),
     "assert\tstatus.place\tlabel\tPlace in Scene",
     perform("status.place"),

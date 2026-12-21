@@ -190,6 +190,11 @@ ImportCorrespondence::ImportCorrespondence(NativeImportProposal& input, AssetDat
             detail += " · light";
         }
         ImportReviewRow row{"node:" + std::to_string(&node - model.nodes.data()), "Node · " + node.name, std::move(detail)};
+        if (node.mesh) {
+            auto const key = "mesh:" + model.mesh_sources.at(*node.mesh).key;
+            if (rows_.contains(key))
+                row.dependencies.push_back(input.review.rows.at(rows_.at(key)).key);
+        }
         row.parent = node.parent ? "node:" + std::to_string(*node.parent) : "scene";
         input.review.rows.push_back(std::move(row));
     }
@@ -206,7 +211,12 @@ void ImportCorrespondence::describe(std::string const& key, AssetRecord const& r
     if (!rows_.contains(key)) {
         return;
     }
-    auto&      row = proposal.review.rows.at(rows_.at(key));
+    auto& row = proposal.review.rows.at(rows_.at(key));
+    target_rows_.try_emplace(record.id, row.key);
+    for (auto id : record.dependencies()) {
+        if (auto it = target_rows_.find(id); it != target_rows_.end())
+            row.dependencies.push_back(it->second);
+    }
     auto const action = borrowed(key) ? "Reference only" : row.detail.contains("\nPrevious ") ? "Update" : "Create";
     row.title = std::string(action) + " · " + record.name;
     row.detail += "\n" + std::string(asset_kind_name(record.kind())) + " · " + location(record) + "\n" + asset_id_string(record.id);
@@ -231,6 +241,17 @@ void ImportCorrespondence::describe(std::string const& key, AssetRecord const& r
     }
     if (auto const* t = record.get<Texture2DAsset>()) {
         row.detail += std::format("\n{} × {} px", t->extent.width, t->extent.height);
+        if (key.starts_with("texture:derived:"))
+            row.detail += "\nGenerated from source material inputs.";
+        if (key.starts_with("texture:path:")) {
+            auto file = "file:" + key.substr(13);
+            if (std::get<ModelSource>(proposal.source.payload).format == ModelFormat::Pbrt &&
+                (file.ends_with(":linear") || file.ends_with(":srgb"))) {
+                file.resize(file.rfind(':'));
+            }
+            if (std::ranges::contains(proposal.review.rows, file, &ImportReviewRow::key))
+                row.dependencies.push_back(file);
+        }
     }
 }
 

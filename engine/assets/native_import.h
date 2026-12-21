@@ -14,6 +14,8 @@ struct ImportSourceFile {
 struct ImportGeneratedFile {
     std::filesystem::path     path;
     std::vector<std::uint8_t> bytes;
+    // The source manifest used to resolve inputs can differ from the newly generated snapshot.
+    std::optional<std::string> input_fingerprint{};
 };
 
 struct NativeImportSource {

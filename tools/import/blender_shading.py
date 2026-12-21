@@ -326,6 +326,7 @@ class Shading:
                 if data is None:
                     if mode == "DIFFUSE":
                         return False
+                    self.omitted_bindings.add("normal_texture" if mode == "NORMAL" else "metallic_roughness_texture")
                     self.note(f"Material '{self.mat.name}' could not bake {label}.")
                     continue
                 if mode == "ROUGHNESS":
@@ -529,6 +530,7 @@ class Shading:
                 return socket
             return None
         if not self.uv_names:
+            self.omitted_bindings.add("*")
             self.note(f"Material '{self.mat.name}' has linked inputs on a mesh without UVs. Imported its constant values.")
             return None
         if link.node.type == "TEX_IMAGE" and not link.node.image:
@@ -573,6 +575,7 @@ class Shading:
         try:
             data = self.mesh_bake(copy, "NORMAL")
             if data is None:
+                self.omitted_bindings.add("normal_texture")
                 self.note(f"Material '{self.mat.name}' needs a reference mesh normal bake. Omitted its normal map.")
                 return None
             path = self.directory / f"map-{len(self.images)}.png"
@@ -586,6 +589,7 @@ class Shading:
 
     def material(self, mat, uv_names=()):
         self.mat, self.uv_names = mat, uv_names
+        self.omitted_bindings = set()
         self.mix = self.reference = None
         self.box_scale = box_scale(mat) if None in uv_names else None
         pbr = dict(baseColorFactor=list(mat.diffuse_color), roughnessFactor=mat.roughness, metallicFactor=mat.metallic)

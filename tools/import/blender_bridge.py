@@ -234,11 +234,25 @@ def collect_dependencies(args, manifest, report):
         elif str(actual):
             raise FileNotFoundError(f"Blender evaluation dependency is missing: {actual}")
     if missing and args.allow_missing_textures:
+        # Inspect all users before disconnecting nodes in shared shader groups.
+        affected, omitted = [], set()
         for material in bpy.data.materials:
-            if material.use_nodes:
-                for node in material.node_tree.nodes:
+            pending = [material.node_tree] if material.use_nodes and material.node_tree else []
+            visited = set()
+            while pending:
+                tree = pending.pop()
+                if tree in visited:
+                    continue
+                visited.add(tree)
+                for node in tree.nodes:
                     if getattr(node, "image", None) in missing:
-                        node.image = None
+                        omitted.add(node)
+                        affected.append(material.name_full)
+                    if getattr(node, "node_tree", None):
+                        pending.append(node.node_tree)
+        report["incomplete_materials"] = sorted(set(affected))
+        for node in omitted:
+            node.image = None
         unique_diagnostic(report, "Missing Blender images were omitted under the selected recovery policy; repair their native material bindings.")
     report["dependencies"] = dependencies
     return not missing or args.allow_missing_textures

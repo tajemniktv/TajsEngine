@@ -488,57 +488,42 @@ void author_native_assets(Options const& options) {
         auto const managed = assets::native_import_reads_managed_source(database, *source, import_options);
         auto const model_options = assets::native_import_model_options(database, *source, import_options);
         auto decoded = assets::read_native_import(*source, target ? target->kind() : assets::AssetKind::StaticMesh, managed, model_options);
-        if (assets::reviewable_import(*source)) {
-            assets::NativeImportProposal proposal{};
-            proposal.options = import_options;
-            proposal.source = std::move(decoded);
-            proposal.decisions = options.import_decisions;
-            if (options.replace_imported_hierarchy) {
-                if (auto decision = proposal.decisions.find("hierarchy");
-                    decision != proposal.decisions.end() && decision->second != "replace") {
-                    throw std::invalid_argument("Conflicting hierarchy decisions.");
-                }
-                proposal.decisions["hierarchy"] = "replace";
+        assets::NativeImportProposal proposal{};
+        proposal.options = import_options;
+        proposal.source = std::move(decoded);
+        proposal.decisions = options.import_decisions;
+        if (options.replace_imported_hierarchy) {
+            if (auto decision = proposal.decisions.find("hierarchy");
+                decision != proposal.decisions.end() && decision->second != "replace") {
+                throw std::invalid_argument("Conflicting hierarchy decisions.");
             }
-            assets::prepare_native_import(database, proposal);
-            if (options.inspect_import || proposal.review.blocked()) {
-                std::cout << proposal.review.summary << '\n';
-                for (auto const& row : proposal.review.rows) {
-                    auto& stream = row.blocking ? std::cerr : std::cout;
-                    if (!options.inspect_import && !row.blocking) {
-                        continue;
+            proposal.decisions["hierarchy"] = "replace";
+        }
+        assets::prepare_native_import(database, proposal);
+        if (options.inspect_import || proposal.review.blocked()) {
+            std::cout << proposal.review.summary << '\n';
+            for (auto const& row : proposal.review.rows) {
+                auto& stream = row.blocking ? std::cerr : std::cout;
+                if (!options.inspect_import && !row.blocking) {
+                    continue;
+                }
+                stream << (row.blocking ? "Blocked" : "Review") << " [" << row.key << "] " << row.title << "\n" << row.detail << "\n";
+                auto print_choices = [&](auto const& choices) {
+                    for (auto const& choice : choices) {
+                        stream << "  " << choice.value << "  " << choice.label << '\n';
                     }
-                    stream << (row.blocking ? "Blocked" : "Review") << " [" << row.key << "] " << row.title << "\n" << row.detail << "\n";
-                    auto print_choices = [&](auto const& choices) {
-                        for (auto const& choice : choices) {
-                            stream << "  " << choice.value << "  " << choice.label << '\n';
-                        }
-                    };
-                    print_choices(row.choices);
-                    if (row.targets) {
-                        print_choices(*row.targets);
-                    }
+                };
+                print_choices(row.choices);
+                if (row.targets) {
+                    print_choices(*row.targets);
                 }
             }
-            if (options.inspect_import) {
-                return;
-            }
-            assets::accept_native_import(database, proposal);
-            imported = std::move(proposal.result);
-        } else {
-            if (options.inspect_import || !options.import_decisions.empty()) {
-                throw std::invalid_argument("Review requires glTF or GLB.");
-            }
-            imported = assets::apply_native_import(database, std::move(decoded), import_options);
         }
-        if (imported.replace_hierarchy) {
-            if (options.replace_imported_hierarchy) {
-                assets::replace_imported_hierarchy(database, std::move(*imported.replace_hierarchy));
-            } else {
-                imported.diagnostics.emplace_back(
-                    "Kept the existing composition hierarchy. Use --replace-imported-hierarchy to replace it.");
-            }
+        if (options.inspect_import) {
+            return;
         }
+        assets::accept_native_import(database, proposal);
+        imported = std::move(proposal.result);
     }
     for (auto const& edit : options.asset_edits) {
         scene::apply_asset_edit(database, edit);

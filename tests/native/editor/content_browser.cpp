@@ -391,6 +391,64 @@ TEST(EditorContentBrowser, ReviewedImportRebasesOnlyUnrelatedEdits) {
     EXPECT_TRUE(session.database()->find(borrowed)->shares_payload(*initial->find(borrowed)));
 }
 
+TEST(EditorContentBrowser, StandaloneImageReviewRejectsStaleApprovalAndBatchRefresh) {
+    test::TestDirectory temp;
+    auto const          root = fs::absolute(temp.path());
+    auto const          descriptor = root / "Images.tproject";
+    scene::create_native_project(descriptor, "Images");
+    editor::EditorProject project;
+    project.open(descriptor);
+    auto&      session = project.session();
+    auto const generation = project.generation();
+    auto const source = root / "Swatch.tga";
+    // One top-left BGR texel.
+    constexpr std::array<unsigned char, 21> image{0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 0, 24, 32, 63, 127, 255};
+    std::ofstream(source, std::ios::binary).write(reinterpret_cast<char const*>(image.data()), image.size());
+    auto start = [&](editor::AssetImport& reader, assets::AssetId existing = {}) {
+        ASSERT_TRUE(
+            reader.begin(session, generation, {.source = source, .existing = existing, .mode = assets::ImportSourceMode::Standalone}));
+        while (!reader.ready())
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    };
+    editor::AssetImport reader;
+    std::atomic_size_t  progress{};
+    start(reader);
+    auto stage = session.stage_import();
+    auto review = editor::write_import(stage, generation, reader, {}, nullptr, false, progress);
+    ASSERT_TRUE(review.needs_choice && review.draft && review.draft->proposal);
+    auto draft = std::make_shared<editor::ImportDraft>(std::move(*review.draft));
+    ASSERT_FALSE(draft->proposal->review.blocked());
+    auto const id = draft->proposal->result.asset;
+    EXPECT_FALSE(stage.database()->find(id));
+    draft->approved = true;
+    auto const accepted = editor::write_import(stage, generation, reader, {}, draft, false, progress);
+    EXPECT_EQ(accepted.selected, id);
+    session.accept_import(std::move(stage));
+    ASSERT_NE(session.database()->find(id), nullptr);
+    EXPECT_EQ(session.database()->find(id)->kind(), assets::AssetKind::Texture2D);
+
+    start(reader, id);
+    stage = session.stage_import();
+    review = editor::write_import(stage, generation, reader, {}, nullptr, false, progress);
+    ASSERT_TRUE(review.needs_choice && review.draft && review.draft->proposal);
+    draft = std::make_shared<editor::ImportDraft>(std::move(*review.draft));
+    ASSERT_FALSE(draft->proposal->review.blocked());
+    draft->approved = true;
+    auto changed = std::make_shared<assets::AssetDatabase>(*session.database());
+    changed->rename(id, "Local swatch");
+    session.commit({.database = changed});
+    stage = session.stage_import();
+    EXPECT_THROW(editor::write_import(stage, generation, reader, {}, draft, false, progress), std::runtime_error);
+
+    std::array<editor::BatchRead, 1> batch{};
+    start(batch.front().reader);
+    auto const result = editor::write_import(stage, generation, reader, batch, nullptr, false, progress);
+    EXPECT_FALSE(batch.front().error.empty());
+    EXPECT_FALSE(result.selected);
+    EXPECT_TRUE(result.save.empty());
+    EXPECT_EQ(stage.database()->find(id)->name, "Local swatch");
+}
+
 TEST(EditorContentBrowser, BackgroundSavePreservesEditsUndoAndImportConflicts) {
     test::TestDirectory temp;
     auto const          descriptor = fs::absolute(temp.path()) / "Live.tproject";

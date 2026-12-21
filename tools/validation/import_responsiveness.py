@@ -3,7 +3,7 @@
 Run with TajsEngine.exe --artifacts <new directory> for a tiny control. Add --node
 <pinned GLB> for a heavy model, --batch 123 to put it at file 82 of a mixed batch.
 Use --bulk --batch 32 --edit to move the active camera, undo, redo and save
-while the import progress window is visible.
+while the import progress control is visible.
 """
 
 import argparse
@@ -22,7 +22,7 @@ import subprocess
 import time
 import uuid
 
-from native_editor import user32, windows, window_pid, window_text
+from native_editor import user32, window_pid
 
 
 # KhronosGroup/glTF-Sample-Assets c864b5328b84efb25576b11e54a06da4fdb28430
@@ -64,14 +64,6 @@ def wheel_position(handle, bounds):
     if not user32.ClientToScreen(handle, ctypes.byref(point)):
         raise ctypes.WinError()
     return (point.x & 0xffff) | ((point.y & 0xffff) << 16)
-
-
-def progress_window(pid):
-    # Only address the native progress dialog belonging to the disposable editor.
-    for dialog in windows(pid, "#32770"):
-        if window_text(dialog) == "Importing assets":
-            return dialog
-    return None
 
 
 def seed_catalog(exe, project, env):
@@ -167,6 +159,7 @@ def prepare_workload(args, root, project, env):
     elif args.batch == 2:
         summary = "Imported 2 of 2 files"
     else:
+        steps += ["wait-for\timport.progress.cancel\tenabled\ttrue", "perform\timport.progress.cancel\tactivate"]
         summary = "Imported " + paths[0].name
     return paths, summary
 
@@ -176,9 +169,10 @@ def write_script(args, root, paths, summary, mode):
     steps = ["perform\tcommand.126\tactivate", "snapshot\tgrid", "drop-file\tcontent.entries\t" + "\t".join(map(str, paths)),
              "wait-for\tmodal.title\tlabel\tImport assets", f"perform\timport.mode.{mode}\tactivate",
              f"wait-file\t{start}", "perform\tmodal.save\tactivate"]
-    if len(paths) == 1 and paths[0].suffix.lower() in (".gltf", ".glb"):
+    if len(paths) == 1:
         steps += ["wait-for\timport.review.accept\tenabled\ttrue\t600000", "perform\timport.review.accept\tactivate"]
     if args.cancel:
+        steps += ["wait-for\timport.progress.cancel\tenabled\ttrue", "perform\timport.progress.cancel\tactivate"]
         summary = "Imported "
     if args.edit:
         steps += ["wait-state\timport_pending\teq\t1", "perform\toutliner.entity.1\tactivate",
@@ -206,14 +200,12 @@ def read_events(stream):
 class Probe:
     pid: int
     root: Path
-    cancel: bool
     before: float = 0
     handle: int = 0
     position: int = 0
     active: bool = False
-    next_check: float = 0
     next_wheel: float = 0
-    progress_ms: float | None = None
+    cancel_request_ms: float | None = None
     edit_start_ms: float = 0
     edit_ms: float | None = None
     status: str | None = None
@@ -235,25 +227,16 @@ class Probe:
         elif event.get("id") == "modal.save":
             self.active = True
             self.edit_start_ms = self.elapsed()
+        elif event.get("id") == "import.progress.cancel":
+            self.cancel_request_ms = self.elapsed()
         elif event.get("label") == "edited":
             assert event["diagnostics"]["import_pending"], "The editor did not present the edit during import"
             self.edit_ms = self.elapsed() - self.edit_start_ms
         elif event.get("label") == "finished":
             self.status = next(node["label"] for node in event["nodes"] if node["id"] == "status.message")
 
-    def check_progress(self):
-        self.next_check = time.perf_counter() + .05
-        dialog = progress_window(self.pid)
-        if not dialog:
-            return
-        self.progress_ms = self.elapsed()
-        if self.cancel and not user32.PostMessageW(dialog, 0x0111, 2, 0):  # WM_COMMAND / IDCANCEL
-            raise ctypes.WinError()
-
     def sample(self):
         now = time.perf_counter()
-        if self.progress_ms is None and now >= self.next_check:
-            self.check_progress()
         enabled = bool(user32.IsWindowEnabled(self.handle))
         # Never inject global input or bypass the editor's disabled state.
         # Alternate wheel direction on the grid, away from scene authoring.
@@ -291,7 +274,7 @@ def measure(args, root, project, env, paths, summary, mode):
     command = [args.exe, "--open", project, "--ui-script", script, "--diagnostics-session", root / "diag"]
     with log.open("wb") as output, log.open("rb") as events, subprocess.Popen(
             command, env=env, shell=False, stdout=output, stderr=subprocess.STDOUT) as editor:
-        probe = Probe(editor.pid, root, args.cancel)
+        probe = Probe(editor.pid, root)
         try:
             if monitor(editor, events, probe, args.interval_ms) or not probe.status:
                 raise RuntimeError(log.read_text(encoding="utf-8", errors="replace")[-450:])
@@ -330,7 +313,7 @@ def write_report(root, args, mode, probe):
     report = {"status": probe.status, "mode": mode, "files": args.batch, "frame_limit": args.frame_limit,
               "interval_ms": args.interval_ms,
               "model": "Bulk.obj" if args.bulk else args.node.name if args.node else None,
-              "progress_ms": probe.progress_ms, "edit_undo_redo_ms": probe.edit_ms,
+              "cancel_request_ms": probe.cancel_request_ms, "edit_undo_redo_ms": probe.edit_ms,
               "samples": len(probe.samples), "elapsed_ms": probe.samples[-1][0],
               "disabled_ms": disabled, "wheel_samples": len(probe.wheels),
               "max_wheel_dispatch_ms": max(ms for _, ms in probe.wheels),
@@ -399,7 +382,7 @@ def main():
     report = write_report(root, args, mode, probe)
     status = probe.status
     if args.cancel:
-        assert probe.progress_ms is not None and " · Canceled · 1 failed · Broken.obj" in status, status
+        assert probe.cancel_request_ms is not None and " · Canceled · 1 failed · Broken.obj" in status, status
         processed = int(status.split()[1]) + 1
         assert 1 < processed < len(paths), status
         for path in paths[processed:]:

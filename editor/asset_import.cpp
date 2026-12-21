@@ -132,6 +132,10 @@ bool AssetImport::ready() const { return request_ && request_->result.wait_for(s
 
 namespace {
 void failed_review(ImportDraft& draft, std::exception const& error) {
+    draft.catalog = *draft.baseline;
+    draft.affected.clear();
+    draft.reviewed.clear();
+    draft.proposal->result = {};
     auto& review = draft.proposal->review;
     review = {};
     review.summary = "Cannot prepare this source";
@@ -155,14 +159,14 @@ void inspect(ImportDraft& draft) {
             proposal.decisions.clear();
             auto managed = assets::native_import_reads_managed_source(draft.catalog, draft.source, proposal.options);
             auto settings = assets::native_import_model_options(draft.catalog, draft.source, proposal.options);
-            proposal.source = assets::read_native_import(draft.source, assets::AssetKind::Scene, managed, settings);
+            proposal.source = assets::read_native_import(draft.source, draft.kind, managed, settings);
         }
         assets::prepare_native_import(draft.catalog, proposal);
         // Keep the read set as well as the write set. Borrowed definitions
         // and retained assignments can affect validation without being edited.
-        if (auto const* scene = draft.catalog.find(proposal.result.asset); scene && scene->import_provenance) {
+        if (auto const* owner = draft.catalog.find(proposal.result.asset); owner && owner->import_provenance) {
             for (auto const& asset : draft.catalog.records()) {
-                if (asset.import_provenance && asset.import_provenance->group == scene->import_provenance->group) {
+                if (asset.import_provenance && asset.import_provenance->group == owner->import_provenance->group) {
                     draft.reviewed.push_back(asset.id);
                 }
             }
@@ -185,7 +189,7 @@ void inspect(ImportDraft& draft) {
                 }
             }
             if (proposal.result.replace_hierarchy) {
-                draft.reviewed.append_range(draft.baseline->references_to(scene->id));
+                draft.reviewed.append_range(draft.baseline->references_to(owner->id));
             }
             if (draft.placement) {
                 draft.reviewed.push_back(draft.placement->level);
@@ -228,6 +232,7 @@ std::optional<ImportDraft> AssetImport::take(scene::ProjectAuthoringSession cons
         auto        draft =
             ImportDraft{catalog, {}, request.context.source, options.refresh, request.context.placement, session.database(), generation};
         if (reviewing) {
+            draft.kind = request.context.kind;
             draft.proposal = std::make_shared<assets::NativeImportProposal>();
             draft.proposal->options = options;
         }
@@ -362,7 +367,14 @@ ImportPublication write_import(scene::ProjectAuthoringSession& session, std::uin
                     throw std::runtime_error("Import request expired.");
                 if (draft->proposal) {
                     auto& proposal = *draft->proposal;
-                    if (proposal.review.blocked() || draft->baseline->find(proposal.result.asset)) {
+                    if (proposal.review.blocked()) {
+                        auto const issue = std::ranges::find(proposal.review.rows, true, &assets::ImportReviewRow::blocking);
+                        throw std::runtime_error(issue->title + ": " + issue->detail);
+                    }
+                    // Batch acceptance is creation only, including when a new root
+                    // would reuse or refresh existing members of a source group.
+                    if (draft->baseline->find(proposal.result.asset) ||
+                        std::ranges::any_of(draft->affected, [&](auto key) { return draft->baseline->find(key.id) != nullptr; })) {
                         throw std::runtime_error("Import this source separately to review changes.");
                     }
                     assets::accept_native_import(draft->catalog, proposal);

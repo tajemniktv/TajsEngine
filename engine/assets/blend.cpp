@@ -186,7 +186,7 @@ fs::path find_blender_executable() {
 }
 
 ModelSource load_blend(fs::path const& input, ModelSourceFile const& observe, bool, ModelImportOptions options,
-                       BlendSourceDependency const& dependency, ModelSourceFile const& generated) {
+                       BlendSourceDependency const& dependency, BlendManifest const& generated) {
     TAJS_PROFILE_SCOPE_CATEGORY("Asset.Import.Blender", tajs::diagnostics::Category::Asset);
     auto const                 source = fs::weakly_canonical(fs::absolute(input));
     platform::MappedFile const document(source);
@@ -286,6 +286,11 @@ ModelSource load_blend(fs::path const& input, ModelSourceFile const& observe, bo
         }
     }
     auto result = load_blend_stream(output, options);
+    if (report.contains("missing_images")) {
+        for (auto const& missing : report.at("missing_images")) {
+            result.missing_images.push_back(path(missing));
+        }
+    }
     for (auto const& message : report.at("diagnostics"))
         result.diagnostics.push_back(message.get<std::string>());
     if (observe)
@@ -329,7 +334,7 @@ ModelSource load_blend(fs::path const& input, ModelSourceFile const& observe, bo
     auto const generated_manifest =
         std::span<std::uint8_t const>(reinterpret_cast<std::uint8_t const*>(encoded_manifest.data()), encoded_manifest.size());
     if (generated)
-        generated(manifest.filename(), generated_manifest);
+        generated(manifest.filename(), generated_manifest, manifest_bytes);
     if (report.contains("environment")) {
         auto const& entry = report.at("environment");
         auto const  filename = path(entry.at("file"));

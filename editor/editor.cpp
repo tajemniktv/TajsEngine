@@ -36,7 +36,6 @@
 #include "engine/platform/message_timer.h"
 #include "engine/platform/png.h"
 #include "engine/platform/system_utilization.h"
-#include "engine/platform/operation_progress.h"
 #include "engine/platform/window.h"
 #include "engine/platform/native_prompt.h"
 #include "engine/platform/subprocess.h"
@@ -2149,7 +2148,6 @@ private:
         writer_ = {};
         preparing_.reset();
         save_queue_.clear();
-        progress_.reset();
         asset_import_.retire(retired_reads_);
         for (auto& slot : batch_reads_)
             slot.reader.retire(retired_reads_);
@@ -2364,6 +2362,9 @@ private:
             cancel = [this] {
                 if (inspecting_import_) {
                     cancel_inspection_ = true;
+                } else if (import_batch_) {
+                    cancel_batch_ = true;
+                    import_progress(L"Finishing the current group…");
                 }
             };
         }
@@ -2450,8 +2451,8 @@ private:
             }
             import_host_ = context_host_;
             set_import_busy(true);
-            context_workspace().set_status(
-                std::format(L"Importing {} of {} · {}", batch.current, batch.total, batch.request.source.filename().wstring()));
+            import_progress(std::format(L"Reading {} of {} · {}", batch.current, batch.total, batch.request.source.filename().wstring()),
+                            true);
             return;
         }
         auto summary = std::format(L"Imported {} of {} files", batch.current - batch.failed, batch.total);
@@ -2520,19 +2521,9 @@ private:
             import_batch_.reset();
             resolution_.reset();
             inspecting_import_ = false;
-            progress_.reset();
             set_import_busy(false);
             context_workspace().set_status(wide(error.what()));
             return false;
-        }
-    }
-
-    void show_import_progress() {
-        progress_due_ = Clock::time_point::max();
-        try {
-            progress_.emplace(main_window().window, L"Importing assets", import_batch_.has_value());
-        } catch (std::exception const& error) {
-            core::log(core::LogLevel::Warning, "editor", error.what());
         }
     }
 
@@ -2548,21 +2539,19 @@ private:
             (saving_.valid() && pending_publication_.draft && pending_publication_.draft->proposal)) {
             return;
         }
-        if (Clock::now() >= progress_due_)
-            show_import_progress();
-        if (!progress_)
+        if (!import_batch_ && Clock::now() < progress_due_)
             return;
         auto const slot = preparing_ ? preparing_->progress.load(std::memory_order_relaxed) : batch_reads_.size() + 1;
         if (shown_progress_ != slot) {
             shown_progress_ = slot;
-            progress_->detail(import_detail(slot));
+            import_progress(import_batch_ && cancel_batch_ ? L"Finishing the current group…" : import_detail(slot),
+                            import_batch_ && !cancel_batch_);
         }
     }
 
     void poll_import_write() {
         if (!writer_.valid() && !saving_.valid() && !inspecting_import_)
             return;
-        bool const cancelled = progress_ && progress_->cancelled();
         using namespace std::chrono_literals;
         bool const inspection = inspecting_import_;
         if (inspection && cancel_inspection_) {
@@ -2574,9 +2563,6 @@ private:
             set_import_busy(false);
             context_workspace().set_status(L"Import canceled.");
         } else {
-            if (cancelled && import_batch_) {
-                cancel_batch_ = true;
-            }
             if ((!writer_.valid() && !saving_.valid()) || actions_.transition() ||
                 (writer_.valid() ? writer_.wait_for(0s) : saving_.wait_for(0s)) != std::future_status::ready) {
                 update_import_progress();
@@ -2586,7 +2572,6 @@ private:
         }
         if (inspection) {
             inspecting_import_ = false;
-            progress_.reset();
             progress_due_ = Clock::now() + 250ms;
             shown_progress_.reset();
             if (!writer_.valid() && !saving_.valid() && !save_queue_.empty()) {
@@ -2601,7 +2586,6 @@ private:
             }
         }
         if (!saving_.valid() && !writer_.valid()) {
-            progress_.reset();
             if (!save_queue_.empty()) {
                 save_queue_.clear();
                 context_workspace().set_status(L"Import interrupted. Queued documents remain unsaved.");
@@ -2624,13 +2608,20 @@ private:
     }
 
     void queue_save(std::optional<DocumentKey> key) {
+        auto const notify = [this](std::wstring const& message) {
+            // Reviewed imports use the footer for progress while the writer runs.
+            if (saving_.valid() && pending_publication_.draft && pending_publication_.draft->approved) {
+                import_progress(message);
+            }
+            context_workspace().set_status(message);
+        };
         // Each command pins a catalog generation until the writer catches up.
         if (save_queue_.size() >= 16) {
-            context_workspace().set_status(L"Save queue full. Retry after the pending saves finish.");
+            notify(L"Save queue full. Retry after the pending saves finish.");
             return;
         }
         append_save(key ? std::optional{std::vector{*key}} : std::nullopt);
-        context_workspace().set_status(key ? L"Save queued" : L"Save All queued");
+        notify(key ? L"Save queued" : L"Save All queued");
     }
 
     void begin_next_save() {
@@ -2691,7 +2682,6 @@ private:
     }
 
     void save_without_graphics(std::wstring reason) {
-        progress_.reset();
         auto const owner = main_window().window.handle();
         main_window().window.set_enabled(true);
         for (;;) {
@@ -2798,7 +2788,7 @@ private:
                             staged->approved = key == "accept";
                             staged->reload = key == "retry" || key == "dependency";
                             if (staged->reload) {
-                                if (key == "dependency") {
+                                if (key == "dependency" && value == "recover" && assets::is_model_source(staged->source)) {
                                     plan.options.allow_missing_textures = true;
                                 }
                                 plan.focus.clear();
@@ -2817,6 +2807,7 @@ private:
     }
 
     void finish_native_import() {
+        shown_progress_.reset();
         set_import_busy(false);
         auto const      host = windows_.secondary(import_host_) ? import_host_ : main_document_host;
         HostScope const scope(context_host_, host);
@@ -6224,7 +6215,6 @@ private:
     std::shared_ptr<ImportDraft>                                      resolution_;
     bool                                                              replace_hierarchy_ = false;
     Clock::time_point                                                 progress_due_{};
-    std::optional<platform::OperationProgress>                        progress_;
     struct ImportWork {
         scene::ProjectAuthoringSession stage;
         scene::AssetCatalog            baseline;

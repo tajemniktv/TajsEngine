@@ -40,6 +40,7 @@ struct ImportDraft {
     std::shared_ptr<assets::AssetDatabase const>  baseline{};
     std::uint64_t                                 generation{};
     std::shared_ptr<assets::NativeImportProposal> proposal{};
+    assets::AssetKind                             kind = assets::AssetKind::Scene;
     bool                                          approved = false;
     bool                                          reload = false;
     bool                                          defer_save = false;

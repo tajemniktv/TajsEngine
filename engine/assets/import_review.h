@@ -1,5 +1,7 @@
 #pragma once
 
+#include "engine/core/image_pixels.h"
+
 #include <algorithm>
 #include <map>
 #include <memory>
@@ -7,6 +9,7 @@
 #include <vector>
 
 namespace tajs::assets {
+using ImportPreview = core::RgbaImage;
 using ImportDecisions = std::map<std::string, std::string>;
 
 struct ImportChoice {
@@ -22,6 +25,9 @@ struct ImportReviewRow {
     std::string                                      parent{}, previous{}, local{}, incoming{};
     std::shared_ptr<std::vector<ImportChoice> const> targets{};
     std::vector<std::pair<std::string, std::string>> properties{};
+
+    std::vector<std::string>             dependencies{};
+    std::shared_ptr<ImportPreview const> before_image{}, after_image{};
 
     [[nodiscard]] bool allows(std::string const& value) const {
         return std::ranges::contains(choices, value, &ImportChoice::value) ||

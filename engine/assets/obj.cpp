@@ -416,6 +416,7 @@ struct Material {
     bool                                            explicit_roughness = false, explicit_metallic = false;
     double                                          shininess = 1000;
     std::optional<ModelMetallicRoughnessExpression> metallic_roughness;
+    std::vector<std::string>                        missing_bindings{};
 };
 
 Map texture_map(std::string_view text, Path const& directory, bool reflection = false) {
@@ -583,6 +584,7 @@ private:
             throw MissingTextureDependency(message);
         }
         missing_images_.insert(relative);
+        result_.missing_images.push_back(relative);
         diagnostic(message + ". Imported without this texture; repair its native material binding or relink a complete source.");
         return false;
     }
@@ -635,6 +637,7 @@ private:
     }
 
     std::shared_ptr<ImageAsset const> derived(Material const& material, std::string_view role, platform::RgbaImage const& pixels) {
+        diagnostic("OBJ material " + material.name + " derives a native image for " + std::string(role) + ".");
         if (pixels.pixels.size() > max_payload_bytes - decoded_image_bytes_) {
             throw std::invalid_argument("OBJ source and derived textures exceed the 1 GiB decoded-image staging limit.");
         }
@@ -907,9 +910,17 @@ private:
         });
     }
 
-    Map const* map(Material const& material, std::string_view role) {
+    Map const* map(Material& material, std::string_view role, std::string_view property) {
         auto const found = material.maps.find(std::string(role));
-        return found == material.maps.end() || !image_exists(found->second.path) ? nullptr : &found->second;
+        if (found == material.maps.end()) {
+            return nullptr;
+        }
+        if (!image_exists(found->second.path)) {
+            material.missing_bindings.emplace_back(property);
+            diagnostic("MTL material " + material.name + " lacks " + std::string(role) + " for " + std::string(property) + ".");
+            return nullptr;
+        }
+        return &found->second;
     }
 
     static double sample(platform::RgbaImage const& pixels, unsigned x, unsigned y, unsigned width, unsigned height, unsigned channel) {
@@ -1013,9 +1024,9 @@ private:
 
     void prepare_material(Material& material) {
         auto&       surface = material.surface;
-        auto const* diffuse = map(material, "map_Kd");
-        auto const* opacity = map(material, "map_d");
-        if (opacity) {
+        auto const* diffuse = map(material, "map_Kd", "base_color_texture");
+        auto const* opacity = map(material, "map_d", "base_color_texture");
+        if (opacity && !std::ranges::contains(material.missing_bindings, "base_color_texture")) {
             if (diffuse) {
                 matching_maps(*diffuse, *opacity);
                 if (diffuse->base != 0 || diffuse->gain != 1 || diffuse->channel != 'l') {
@@ -1046,20 +1057,20 @@ private:
         } else if (diffuse) {
             surface.base_color_texture = color_binding(material, *diffuse);
         }
-        if (auto const* definition = map(material, "map_Ks")) {
+        if (auto const* definition = map(material, "map_Ks", "specular_color_texture")) {
             surface.specular_color_texture = color_binding(material, *definition);
         }
-        if (auto const* definition = map(material, "map_Ke")) {
+        if (auto const* definition = map(material, "map_Ke", "emissive_texture")) {
             surface.emissive_texture = color_binding(material, *definition);
         }
 
-        auto const* roughness = map(material, "map_Pr");
-        auto const* shininess = map(material, "map_Ns");
-        auto const* metalness = map(material, "map_Pm");
+        auto const* roughness = map(material, "map_Pr", "metallic_roughness_texture");
+        auto const* shininess = map(material, "map_Ns", "metallic_roughness_texture");
+        auto const* metalness = map(material, "map_Pm", "metallic_roughness_texture");
         if (!roughness && shininess) {
             roughness = shininess;
         }
-        if (roughness || metalness) {
+        if ((roughness || metalness) && !std::ranges::contains(material.missing_bindings, "metallic_roughness_texture")) {
             surface.metallic_roughness_texture =
                 metallic_roughness_map(material, roughness, metalness, roughness && roughness == shininess);
             if (roughness && (!material.explicit_roughness || roughness == shininess)) {
@@ -1070,8 +1081,8 @@ private:
             }
         }
 
-        auto const* normal = map(material, "norm");
-        auto const* bump = map(material, "bump");
+        auto const* normal = map(material, "norm", "normal_texture");
+        auto const* bump = map(material, "bump", "normal_texture");
         if (normal && bump) {
             throw std::invalid_argument("An MTL material has both a normal and a height map; combine them before import.");
         }
@@ -1236,7 +1247,8 @@ private:
                 result_.material_sources.push_back({.name = material.name,
                                                     .key = name.empty() ? "default" : "name:" + name,
                                                     .surface = surface->second,
-                                                    .metallic_roughness = material.metallic_roughness});
+                                                    .metallic_roughness = material.metallic_roughness,
+                                                    .missing_bindings = material.missing_bindings});
                 result_.instances.push_back({.name = part.batches.size() == 1 ? part.name : part.name + " / " + material.name,
                                              .mesh = primitive,
                                              .transform = identity});

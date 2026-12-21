@@ -878,3 +878,40 @@ TEST(AssetsGltfImport, ExplicitClearSurvivesMissingImageAndResetRestoresBinding)
     assets.set_material_texture(id, "base_color_texture", std::nullopt);
     EXPECT_EQ(assets.find(id)->get<MaterialAsset>()->textures[0], source.textures[0]);
 }
+
+TEST(AssetsGltfImport, IncompleteShaderBakeCannotClearOrReplaceSavedBinding) {
+    using namespace tajs::assets;
+    MaterialAsset source{};
+    source.textures[0].texture = {1, 1};
+    ImportReview                     review{};
+    ImportProvenance                 base{};
+    auto                             local = merge_import_material(nullptr, source, base, review, {}, {});
+    AssetRecord                      old{.id = new_asset_id(),
+                                         .name = "Paint",
+                                         .folder = {},
+                                         .source = "paint.blend",
+                                         .source_key = "paint",
+                                         .payload = std::make_shared<AssetPayload>(local),
+                                         .import_provenance = base};
+    std::array<std::string, 1> const missing{"*"};
+    source.textures[0].texture = {2, 2};
+    auto const retained = merge_import_material(&old, source, base, review, {}, missing);
+    EXPECT_TRUE(review.blocked());
+    EXPECT_EQ(retained.textures[0].texture, local.textures[0].texture);
+    EXPECT_EQ(review.rows.size(), 1U);
+}
+
+TEST(AssetsGltfImport, BlenderStreamKeepsOmissionsOnTheirSourceMaterial) {
+    tajs::test::TestDirectory temp;
+    auto const                path = std::filesystem::path(temp.path()) / "scene.tajsblend";
+    std::filesystem::create_directories(path.parent_path());
+    std::array<float, 9> const vertices{0, 0, 0, 1, 0, 0, 0, 1, 0};
+    write(path.parent_path() / "geometry-0.tbc", std::span(reinterpret_cast<std::uint8_t const*>(vertices.data()), sizeof(vertices)));
+    write(path, R"({"format":"tajs.blender.stream","version":1,"lights":[],"chunks":[36],"streams":[[0,0,3,3,false]],
+        "objects":[{"mesh":0}],"roots":[0],"images":[],"materials":[{"name":"Paint","tajsOmittedBindings":["normal_texture"]},{"name":"Glass"}],
+        "meshes":[{"primitives":[{"attributes":{"POSITION":0},"material":1},{"attributes":{"POSITION":0},"material":0}]}]})");
+    auto const model = tajs::assets::load_blend_stream(path);
+    ASSERT_EQ(model.material_sources.size(), 2U);
+    EXPECT_TRUE(model.material_sources[0].missing_bindings.empty());
+    EXPECT_EQ(model.material_sources[1].missing_bindings, std::vector<std::string>{"normal_texture"});
+}

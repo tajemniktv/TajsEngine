@@ -470,7 +470,7 @@ void write_usage() {
     std::cout
         << "TajsEngine --project FILE.tproject --relink-source ASSET_ID FILE [--managed-source] [--replace-imported-hierarchy] [--allow-index-matches] [--allow-missing-textures]\n";
     std::cout
-        << "Use --inspect-import with a glTF/GLB import, reimport or relink for a dry run. Repeat --import-choice KEY VALUE to resolve review rows.\n";
+        << "Use --inspect-import with a model or image import, reimport or relink for a dry run. Repeat --import-choice KEY VALUE to resolve review rows.\n";
     std::cout << "TajsEngine --project FILE.tproject --set-material-texture MATERIAL_ID PROPERTY TEXTURE_ID\n";
     std::cout << "TajsEngine --project FILE.tproject --clear-material-texture MATERIAL_ID PROPERTY\n";
     std::cout << "TajsEngine --project FILE.tproject --reset-material-texture MATERIAL_ID PROPERTY\n";

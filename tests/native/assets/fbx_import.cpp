@@ -379,6 +379,10 @@ void missing_texture_recovery(Path const& directory, std::string const& original
     std::set<Path> files;
     auto const     recovered = assets::load_fbx(directory / "Workshop.fbx", [&](auto const& path, auto) { files.insert(path); }, true,
                                                 {.allow_missing_textures = true});
+    require(std::ranges::any_of(recovered.material_sources,
+                                [](auto const& member) { return member.missing_bindings == std::vector<std::string>{"normal_texture"}; }) &&
+                std::ranges::find(recovered.missing_images, std::filesystem::path("Textures/Absent.tga")) != recovered.missing_images.end(),
+            "FBX recovery must distinguish unavailable inputs from authored clears.");
     require(recovered.import_options.allow_missing_textures && recovered.meshes.size() == 2 && recovered.instances.size() == 4 &&
                 recovered.images.size() == 1 && material(recovered, "Painted").base_color_texture.image &&
                 !material(recovered, "Painted").normal_texture.image && material(recovered, "Painted").opacity == 0.75F &&

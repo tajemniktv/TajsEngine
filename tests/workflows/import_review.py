@@ -119,7 +119,7 @@ work = Path(__file__).resolve().parents[2] / ".codex/temp"
 work.mkdir(parents=True, exist_ok=True)
 root = Path(tempfile.mkdtemp(prefix="review-", dir=work))
 print(root, flush=True)
-project = root / "Project" / "Study.tproject"
+project = root / "Images" / "Images.tproject"
 environment = dict(os.environ, TAJSENGINE_DERIVED_DATA=str(root / "Cache"))
 source = root / "Original" / "Building.gltf"
 model, mask = building(source)
@@ -165,6 +165,69 @@ def refresh(action):
             f"click\tcontent.level.{scene_id}\tright", click("browser.scene_" + action)]
 
 
+def retry_image(path, contents, kind):
+    path.write_bytes(b"bad image")
+    initial = documents()
+    # SQLite maintains a shared memory index and an empty write-ahead log while the editor is open.
+    transient = {Path(str(project) + "-shm"), Path(str(project) + "-wal")}
+
+    def persistent_files():
+        return {path: data for path, data in saved_files().items() if path not in transient}
+
+    before = persistent_files()
+
+    def repair():
+        assert persistent_files() == before, "Inspecting invalid image published project files"
+        assert documents() == initial, "Review published a catalog entry"
+        path.write_bytes(contents)
+
+    settings = []
+    if kind == "texture_2d":
+        for key, option in (("image.color", "linear"), ("image.compression", "none"), ("image.mips", "off")):
+            settings.extend([click("import.review.row." + key), click("import.review.choice." + option), ready])
+    else:
+        settings = ["assert-missing\timport.review.row.image.color", "assert-missing\timport.review.row.image.mips"]
+    execute(path.stem, [
+        *inspect(path), wait("import.review.accept", "enabled", "false"), "snapshot\tReviewed",
+        f"wait-file\t{root / (path.stem + '.changed')}", click("import.review.retry"), ready,
+        click("import.review.row.image"), "assert\timport.review.images.after\trole\timage", *settings, accept,
+        wait("status.message", "label-prefix", "Imported " + path.name),
+    ], on_review=repair)
+    saved = documents()
+    image = saved.pop(path.stem)
+    assert saved == initial, "Image approval changed unrelated documents"
+    assert image["kind"] == kind, image
+    assert image["source"]["options"]["source_mode"] == "managed"
+    assert catalog.object_bytes(project, image["payload"]["image"]["sha256"]) == contents
+    if kind == "texture_2d":
+        policy = image["payload"]
+        assert policy["color_space"] == "linear" and not policy["generate_mips"]
+        assert policy["compression_override"] and policy["compression"] == "none"
+    return image
+
+
+swatch = retry_image(root / "Swatch.png", mask, "texture_2d")
+retry_image(root / "Sunset.pfm", b"PF\n2 1\n-1.0\n" + struct.pack("<6f", 0.125, 0.5, 0.75, 4, 2, 1),
+            "environment_texture")
+
+replacement = source.with_name("Normal.png")
+execute("image-relink", [
+    click("command.126"), edit("content.asset_search", "Swatch"),
+    f"click\tcontent.asset.{swatch['id']}\tright", click("asset.relink"),
+    edit("import.source", replacement), click("modal.save"), ready, click("import.review.row.image"),
+    "assert\timport.review.images.before\tvalue\t1 × 1", "assert\timport.review.images.after\tvalue\t16 × 8",
+    edit("import.review.search", "compression"), "assert-missing\timport.review.row.image.mips",
+    click("import.review.row.image.compression"), "snapshot\tImage policy", accept,
+    wait("status.message", "label-prefix", "Reimported Normal.png"),
+])
+updated = documents()["Swatch"]
+assert updated["id"] == swatch["id"] and updated["payload"]["extent"] == [16, 8]
+for key in ("color_space", "generate_mips", "compression_override", "compression"):
+    assert updated["payload"][key] == swatch["payload"][key], key
+assert catalog.object_bytes(project, updated["payload"]["image"]["sha256"]) == replacement.read_bytes()
+
+project = root / "Project" / "Study.tproject"
+project_command("--init-project", "Review")
 before = saved_files()
 proposal = execute("cancel", [
     *inspect(source), ready, wait("import.review.summary", "label-prefix", "Building.gltf"),

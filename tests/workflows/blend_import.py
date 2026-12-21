@@ -218,6 +218,11 @@ def main():
     # external Blender executable has not opted into Windows long-path support.
     project = root / ("Project-" + "Nested-" * 12) / "Workshop.tproject"
     run([args.exe, "--project", project, "--init-project", "Blender import"], environment=environment, name="init", root=root)
+    before = catalog(project)
+    preview = run([args.exe, "--project", project, "--import-asset", source / "Workshop.blend", "--managed-source", "--inspect-import"],
+                  environment=environment, name="inspect", root=root)
+    assert "Generated manifest" in preview and "LeafPaint" in preview and "Blocked" not in preview
+    assert catalog(project) == before and not (project.parent / "Sources" / "Imports").exists()
     run([args.exe, "--project", project, "--import-asset", source / "Workshop.blend", "--managed-source"],
         environment=environment, name="import", root=root)
     initial = catalog(project)
@@ -253,6 +258,9 @@ def main():
     run([args.exe, "--project", project, "--reimport-asset", composition["id"]], environment=environment,
         name="offline-reimport", root=root)
     reopened = catalog(project)
+    refreshed_fog = next(d["payload"] for d in reopened.values() if d["name"] == "FogBoundary" and "parameters" in d["payload"])
+    assert refreshed_fog["inside_density"] == fog["inside_density"], "Reimport lost the medium density."
+    assert refreshed_fog["parameters"]["medium_inside_anisotropy"] == fog["parameters"]["medium_inside_anisotropy"]
     assert animation_set(reopened) == animation, "Offline reimport changed evaluated clip timing, hierarchy or poses."
     assert set(initial) == set(reopened), "A stable Blender reimport changed native asset identities."
     assert initial[composition["id"]]["payload"] == reopened[composition["id"]]["payload"], "Offline reimport changed the scene hierarchy."

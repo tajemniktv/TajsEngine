@@ -15,6 +15,7 @@ public:
     NativeImportProposal& proposal;
 
 private:
+    std::map<AssetId, std::string>     target_rows_;
     std::map<std::string, AssetId>     references_;
     std::map<std::string, std::size_t> rows_;
     nlohmann::json                     mappings_ = nlohmann::json::object();

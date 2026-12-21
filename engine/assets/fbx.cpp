@@ -155,6 +155,7 @@ struct Material {
     std::shared_ptr<SurfaceMaterial const>          surface;
     std::vector<UvMapping>                          mappings;
     std::optional<ModelMetallicRoughnessExpression> metallic_roughness;
+    std::vector<std::string>                        missing_bindings{};
 };
 
 struct Image {
@@ -341,15 +342,18 @@ private:
             }
             return Path(std::u8string(name.begin(), name.end())).lexically_normal();
         };
-        Path basename;
+        Path              basename;
+        std::vector<Path> candidates;
         for (auto name : {relative, filename, absolute}) {
             auto const candidate = decoded(name);
             if (basename.empty() && !candidate.filename().empty()) {
                 basename = candidate.filename();
             }
-            if (!candidate.empty() && !candidate.has_root_path() && path_text(candidate).find(':') == std::string::npos &&
-                std::filesystem::is_regular_file(path_.parent_path() / candidate)) {
-                return candidate;
+            if (!candidate.empty() && !candidate.has_root_path() && path_text(candidate).find(':') == std::string::npos) {
+                if (std::filesystem::is_regular_file(path_.parent_path() / candidate)) {
+                    return candidate;
+                }
+                candidates.push_back(candidate);
             }
         }
         // FBX exporters often retain an unavailable artist-machine absolute path.
@@ -357,11 +361,21 @@ private:
         std::vector<Path> matches;
         for (auto const& candidate :
              {basename, Path(path_.stem().wstring() + L".fbm") / basename, Path("Textures") / basename, Path("textures") / basename}) {
+            if (!basename.empty()) {
+                candidates.push_back(candidate);
+            }
             if (!basename.empty() && std::filesystem::is_regular_file(path_.parent_path() / candidate) &&
                 std::ranges::none_of(matches, [&](auto const& found) {
                     return std::filesystem::equivalent(path_.parent_path() / found, path_.parent_path() / candidate);
                 })) {
                 matches.push_back(candidate);
+            }
+        }
+        // The fallback is only unambiguous while no other candidate exists.
+        for (auto const& candidate : candidates) {
+            if (!std::filesystem::is_regular_file(path_.parent_path() / candidate) &&
+                !std::ranges::contains(result_.missing_images, candidate)) {
+                result_.missing_images.push_back(candidate);
             }
         }
         if (matches.empty()) {
@@ -446,7 +460,7 @@ private:
                 .v = file->wrap_v == UFBX_WRAP_CLAMP ? TextureAddress::Clamp : TextureAddress::Repeat};
     }
 
-    std::optional<Texture> texture(ufbx_material_map const& map) {
+    std::optional<Texture> texture(Material& material, ufbx_material_map const& map, std::string_view property) {
         if (!texture_enabled(map)) {
             return std::nullopt;
         }
@@ -455,6 +469,8 @@ private:
             static_cast<void>(image(*result.file));
         } catch (MissingTextureDependency const& error) {
             missing_texture(error);
+            material.missing_bindings.emplace_back(property);
+            diagnostic("FBX material " + material.name + " lacks an image for " + std::string(property) + ".");
             return std::nullopt;
         }
         return result;
@@ -477,12 +493,13 @@ private:
                 .color_space = linear ? TextureColorSpace::Linear : TextureColorSpace::Automatic};
     }
 
-    TextureBinding color_map(Material& material, ufbx_material_map const& map) {
-        auto source = texture(map);
+    TextureBinding color_map(Material& material, std::string_view property, ufbx_material_map const& map) {
+        auto source = texture(material, map, property);
         return source ? bind(material, *source, image(*source->file).source) : TextureBinding{};
     }
 
     std::shared_ptr<ImageAsset const> derived(Material const& material, std::string_view role, platform::RgbaImage const& pixels) {
+        diagnostic("FBX material " + material.name + " derives a native image for " + std::string(role) + ".");
         if (pixels.pixels.size() > max_payload_bytes - decoded_image_bytes_) {
             throw std::invalid_argument("FBX source and derived textures exceed the 1 GiB decoded-image staging limit.");
         }
@@ -520,9 +537,9 @@ private:
         }
     }
 
-    TextureBinding scalar_map(Material& material, ufbx_material_map const& map, std::string_view role, unsigned output_channel,
-                              Channel input_channel = Channel::Red, bool invert = false) {
-        auto const source = texture(map);
+    TextureBinding scalar_map(Material& material, std::string_view property, ufbx_material_map const& map, std::string_view role,
+                              unsigned output_channel, Channel input_channel = Channel::Red, bool invert = false) {
+        auto const source = texture(material, map, property);
         if (!source) {
             return {};
         }
@@ -537,8 +554,8 @@ private:
         return bind(material, *source, derived(material, role, pixels), true);
     }
 
-    TextureBinding normal_map(Material& material, ufbx_material_map const& map, std::string_view role) {
-        auto const source = texture(map);
+    TextureBinding normal_map(Material& material, std::string_view property, ufbx_material_map const& map, std::string_view role) {
+        auto const source = texture(material, map, property);
         if (!source) {
             return {};
         }
@@ -553,8 +570,11 @@ private:
 
     void base_maps(Material& material, SurfaceMaterial& surface, ufbx_material_map const& base, ufbx_material_map const& opacity,
                    bool inverse_transparency) {
-        auto const color_texture = texture(base);
-        auto const opacity_texture = texture(opacity);
+        auto const color_texture = texture(material, base, "base_color_texture");
+        auto const opacity_texture = texture(material, opacity, "base_color_texture");
+        if (std::ranges::contains(material.missing_bindings, "base_color_texture")) {
+            return;
+        }
         if (opacity_texture) {
             if (color_texture) {
                 same_mapping(*color_texture, *opacity_texture);
@@ -593,7 +613,11 @@ private:
 
     void roughness_maps(Material& material, SurfaceMaterial& surface, ufbx_material_map const& roughness,
                         ufbx_material_map const& metalness, bool glossiness, bool gltf_channels) {
-        auto const r = texture(roughness), m = texture(metalness);
+        auto const r = texture(material, roughness, "metallic_roughness_texture"),
+                   m = texture(material, metalness, "metallic_roughness_texture");
+        if (std::ranges::contains(material.missing_bindings, "metallic_roughness_texture")) {
+            return;
+        }
         if (!r && !m) {
             return;
         }
@@ -669,22 +693,22 @@ private:
             auto const glossiness = !texture_enabled(p.roughness) && texture_enabled(p.glossiness);
             roughness_maps(result, surface, glossiness ? p.glossiness : p.roughness, p.metalness, glossiness,
                            source->shader_type == UFBX_SHADER_GLTF_MATERIAL);
-            surface.specular_texture = scalar_map(result, p.specular_factor, "Specular factor", 3);
-            surface.specular_color_texture = color_map(result, p.specular_color);
-            surface.emissive_texture = color_map(result, p.emission_color);
-            surface.normal_texture = normal_map(result, p.normal_map, "Normal");
+            surface.specular_texture = scalar_map(result, "specular_texture", p.specular_factor, "Specular factor", 3);
+            surface.specular_color_texture = color_map(result, "specular_color_texture", p.specular_color);
+            surface.emissive_texture = color_map(result, "emissive_texture", p.emission_color);
+            surface.normal_texture = normal_map(result, "normal_texture", p.normal_map, "Normal");
             surface.normal_scale = p.normal_map.has_value && p.normal_map.value_components == 1 ? finite(p.normal_map.value_real) : 1;
-            surface.occlusion_texture = scalar_map(result, p.ambient_occlusion, "Occlusion", 0);
+            surface.occlusion_texture = scalar_map(result, "occlusion_texture", p.ambient_occlusion, "Occlusion", 0);
             surface.occlusion_strength =
                 p.ambient_occlusion.has_value && p.ambient_occlusion.value_components == 1 ? unit(p.ambient_occlusion.value_real) : 1;
-            surface.coat_texture = scalar_map(result, p.coat_factor, "Coat", 0);
-            surface.coat_roughness_texture = scalar_map(result, p.coat_roughness, "Coat roughness", 1);
-            surface.coat_normal_texture = normal_map(result, p.coat_normal, "Coat normal");
+            surface.coat_texture = scalar_map(result, "coat_texture", p.coat_factor, "Coat", 0);
+            surface.coat_roughness_texture = scalar_map(result, "coat_roughness_texture", p.coat_roughness, "Coat roughness", 1);
+            surface.coat_normal_texture = normal_map(result, "coat_normal_texture", p.coat_normal, "Coat normal");
             surface.coat_normal_scale =
                 p.coat_normal.has_value && p.coat_normal.value_components == 1 ? finite(p.coat_normal.value_real) : 1;
-            surface.sheen_color_texture = color_map(result, p.sheen_color);
-            surface.sheen_roughness_texture = scalar_map(result, p.sheen_roughness, "Sheen roughness", 3);
-            surface.transmission_texture = scalar_map(result, p.transmission_factor, "Transmission", 0);
+            surface.sheen_color_texture = color_map(result, "sheen_color_texture", p.sheen_color);
+            surface.sheen_roughness_texture = scalar_map(result, "sheen_roughness_texture", p.sheen_roughness, "Sheen roughness", 3);
+            surface.transmission_texture = scalar_map(result, "transmission_texture", p.transmission_factor, "Transmission", 0);
             for (auto const* unsupported :
                  {&p.base_factor, &p.emission_factor, &p.transmission_color, &p.sheen_factor, &p.coat_color, &p.transmission_depth,
                   &p.diffuse_roughness, &p.specular_anisotropy, &p.specular_rotation, &p.subsurface_factor, &p.subsurface_color,
@@ -716,10 +740,10 @@ private:
             surface.opacity = 1 - transparency;
             surface.alpha_blend = surface.opacity < 1;
             base_maps(result, surface, f.diffuse_color, f.transparency_color, true);
-            surface.specular_color_texture = color_map(result, f.specular_color);
-            surface.specular_texture = scalar_map(result, f.specular_factor, "Specular factor", 3);
-            surface.emissive_texture = color_map(result, f.emission_color);
-            surface.normal_texture = normal_map(result, f.normal_map, "Normal");
+            surface.specular_color_texture = color_map(result, "specular_color_texture", f.specular_color);
+            surface.specular_texture = scalar_map(result, "specular_texture", f.specular_factor, "Specular factor", 3);
+            surface.emissive_texture = color_map(result, "emissive_texture", f.emission_color);
+            surface.normal_texture = normal_map(result, "normal_texture", f.normal_map, "Normal");
             diagnostic(
                 "Legacy FBX Lambert/Phong materials are approximated with native GGX shading; transparency remains separate from physical transmission.");
             if (texture_enabled(f.specular_exponent) || texture_enabled(f.reflection_color) || texture_enabled(f.ambient_color) ||
@@ -730,7 +754,7 @@ private:
         if (texture_enabled(f.bump)) {
             if (surface.normal_texture.image) {
                 diagnostic("FBX material " + result.name + " has both normal and bump maps; the normal map is used.");
-            } else if (auto const source_texture = texture(f.bump)) {
+            } else if (auto const source_texture = texture(result, f.bump, "normal_texture")) {
                 auto const& input = image(*source_texture->file).pixels;
                 auto        pixels = input;
                 auto const  amount = finite(value(f.bump_factor, 1));
@@ -846,6 +870,7 @@ private:
                 auto const& binding = material_texture(*variant, property);
                 if (binding.image && !(binding.texcoord == 0 ? first_uv : second_uv)) {
                     material_detail::set_texture_binding(*variant, property, {});
+                    material.missing_bindings.emplace_back(material_property_metadata(property).name);
                     if (property == MaterialProperty::MetallicRoughnessTexture)
                         material.metallic_roughness.reset();
                 }
@@ -1006,8 +1031,11 @@ private:
             }
             source.primitives.push_back(result_.meshes.size());
             result_.meshes.push_back(std::move(shape));
-            result_.material_sources.push_back(
-                {.name = item.name, .key = item.key, .surface = item.surface, .metallic_roughness = std::move(item.metallic_roughness)});
+            result_.material_sources.push_back({.name = item.name,
+                                                .key = item.key,
+                                                .surface = item.surface,
+                                                .metallic_roughness = std::move(item.metallic_roughness),
+                                                .missing_bindings = std::move(item.missing_bindings)});
         }
         if (source.primitives.empty()) {
             meshes_.emplace(std::move(key), std::nullopt);

@@ -27,14 +27,21 @@ evidence needed to establish that it preserves a source value.
   image recovery, report the omitted binding and its repair route. Treat corrupt
   images, invalid values and ambiguous dependencies as distinct outcomes.
 
-## Reviewing static glTF and GLB
+## Reviewing a model or image
 
 In an open project, select one source for Import, Reimport or Relink.
+Review covers glTF/GLB, OBJ with MTL, FBX, Blender, PBRT v4 and standalone
+textures and environments.
 Review the Scene tree, search by member or diagnostic, and select a row
 to inspect native IDs, paths, bindings and available actions. **Problems
-only** filters the list. Repair a file and choose **Retry** to read it
+only** filters the list. Repair a file and choose **Retry source** to read it
 again. Cancel leaves the proposal unpublished. After acceptance, use Undo.
 
+- Follow dependency links from a node to its mesh, materials and images.
+  Search the available targets by name or ID. For a standalone image,
+  compare the old and incoming thumbnails and check which assets use it.
+  HDR previews clamp the display range. Texture 2D also offers color
+  interpretation, compression and mipmap choices.
 - Choose an owned asset or reference an existing Material, Material
   Instance or Texture 2D. Referenced assets keep their own definitions and
   provenance. A rename can be matched to a retained member. Check uncertain
@@ -43,15 +50,19 @@ again. Cancel leaves the proposal unpublished. After acceptance, use Undo.
   with the working and incoming values. Independent changes merge. Resolve
   a conflict with **Keep local** or **Use source**. Reset on a material
   property restores the accepted source value. A missing image cannot clear
-  a saved binding. Recovery can retain it pending repair.
+  a saved binding. Recovery can retain it pending repair. When Blender
+  cannot evaluate a shader graph completely, review protects its bindings
+  and retains existing image products until the source is repaired.
 - Review changed hierarchies as a unit. **Preserve** keeps the current
   entities. **Replace** assigns fresh IDs and leaves old overrides dormant.
-  Multi-select can create new groups. Refresh an existing group separately.
+  Multi-select creates new groups without individual reviews. **Cancel**
+  finishes the current group of up to four files and skips the rest.
+  Refresh an existing group separately.
 - Check **Save group** before accepting. A pre-existing dirty edit on an
   affected document defers automatic persistence. Save the group together.
   A placement in the destination Scene needs its own save.
 
-[Command-line review](DEVELOPMENT.md#inspect-a-gltf-or-glb-import) uses the
+[Command-line review](DEVELOPMENT.md#inspect-a-model-or-image-import) uses the
 same mapping and conflict decisions.
 
 ## Source mapping

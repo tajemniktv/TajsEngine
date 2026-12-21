@@ -3,6 +3,8 @@ import base64
 import copy
 import json
 import os
+import shutil
+import struct
 from pathlib import Path
 import subprocess
 import sys
@@ -44,6 +46,81 @@ class ImportReconciliation(unittest.TestCase):
         self.primitives[0]["extensions"] = {ext: {"mappings": [{"material": 1, "variants": [0]}]}}
         self.model["materials"].append({"name": "Finish A", "pbrMetallicRoughness": {
             "baseColorTexture": {"index": 0, "texCoord": chart}}})
+
+    def test_obj_sidecar_refresh_keeps_authored_factor(self):
+        obj = self.root / "House.obj"
+        mtl = self.root / "Facade.mtl"
+        obj.write_text("mtllib Facade.mtl\no Roof\nv 0 0 0\nv 1 0 0\nv 0 1 0\nusemtl Tile\nf 1 2 3\n")
+        mtl.write_text("newmtl Tile\nPr 0.25\nPm 0.5\n")
+        before = self.records()
+        preview = self.cli("--import-asset", obj, "--inspect-import")
+        for text in ("OBJ", "Facade.mtl", "Roof", "Tile"):
+            self.assertIn(text, preview)
+        self.assertEqual(self.records(), before)
+        self.cli("--import-asset", obj)
+        old = self.records()
+        self.cli("--set-asset-property", old["Tile"]["id"], "metallic", "0.125")
+        mtl.write_text("newmtl Tile\nPr 0.75\nPm 0.5\n")
+        self.cli("--reimport-asset", old["House"]["id"])
+        params = self.records()["Tile"]["payload"]["parameters"]
+        self.assertEqual((params["roughness"], params["metallic"]), (0.75, 0.125))
+
+    def test_fbx_missing_image_requires_retention_and_updates_opacity(self):
+        folder = self.root / "Workshop"
+        shutil.copytree(FIXTURE.parents[2] / "fbx", folder)
+        model = folder / "Workshop.fbx"
+        self.cli("--import-asset", model)
+        first = self.records()
+        material = first["Painted"]
+        self.cli("--set-asset-property", material["id"], "roughness", "0.375")
+        before = self.records()
+        model.write_text(model.read_text().replace('"A", 0.25', '"A", 0.5'))
+        (folder / "Textures/Colors.tga").rename(self.root / "Original.tga")
+        refresh = ["--reimport-asset", first["Workshop"]["id"], "--allow-missing-textures"]
+        binding = "field:material:name:Painted:base_color_texture"
+        self.assertIn(binding, self.cli(*refresh, success=False))
+        self.assertEqual(self.records(), before)
+        self.cli(*refresh, "--import-choice", binding, "local")
+        saved = self.records()["Painted"]["payload"]["parameters"]
+        self.assertEqual(saved["base_color_texture"], material["payload"]["parameters"]["base_color_texture"])
+        self.assertEqual((saved["opacity"], saved["roughness"]), (0.5, 0.375))
+
+    def test_pbrt_changed_line_identity_requires_confirmation(self):
+        source = self.root / "Wall.pbrt"
+        text = (FIXTURE.parents[1] / "reference/Cornell.pbrt").read_text()
+        source.write_text(text)
+        self.cli("--import-asset", source)
+        initial = self.records()
+        self.cli("--set-asset-property", initial["White"]["id"], "metallic", "0.125")
+        before = self.records()
+        source.write_text(text.replace("0.72 0.72 0.72", "0.25 0.5 0.75"))
+        refresh = ["--reimport-asset", initial["Wall"]["id"]]
+        self.assertIn("Index-only identity", self.cli(*refresh, success=False))
+        self.assertEqual(self.records(), before)
+        self.cli(*refresh, "--allow-index-matches")
+        params = self.records()["White"]["payload"]["parameters"]
+        self.assertEqual(params["metallic"], 0.125)
+        self.assertEqual(params["color"], [0.25, 0.5, 0.75])
+
+    def test_format_reviews(self):
+        png = self.root / "Albedo.png"
+        png.write_bytes(base64.b64decode(self.model["images"][0]["uri"].split(",")[1]))
+        sky = self.root / "Sky.pfm"
+        sky.write_bytes(b"PF\n2 1\n-1.0\n" + struct.pack("<6f", 1, 0, 0, 0, 1, 0))
+        fixtures = FIXTURE.parents[2]
+        for path, label in [(fixtures / "fbx/Workshop.fbx", "FBX"),
+                            (fixtures / "rendering/reference/Cornell.pbrt", "PBRT"),
+                            (png, "Compression"), (sky, "Environment")]:
+            with self.subTest(path=path):
+                before = self.records()
+                preview = self.cli("--import-asset", path, "--inspect-import", "--managed-source")
+                self.assertIn(label, preview)
+                self.assertNotIn("Blocked", preview)
+                self.assertEqual(self.records(), before)
+                self.cli("--import-asset", path, "--managed-source")
+                record = self.records()[path.stem]
+                self.cli("--reimport-asset", record["id"])
+                self.assertEqual(self.records()[path.stem]["id"], record["id"])
 
     def test_update_untouched_field_on_edited_material(self):
         self.pbr.update(roughnessFactor=0.25, metallicFactor=0.5)

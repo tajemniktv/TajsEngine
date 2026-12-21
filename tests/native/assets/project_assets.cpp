@@ -425,15 +425,30 @@ TEST(AssetsReimportMaterialAuthoring, BlenderProjectionRefreshKeepsAuthoredEdits
         model.meshes.at(mesh.primitives.at(0)) = std::make_shared<assets::MeshAsset>(assets::build_mesh_section(*definition, 0));
         mesh.canonical = std::move(definition);
     };
+    auto publish = [&] {
+        assets::NativeImportProposal proposal{};
+        proposal.source = assets::read_native_import(source, assets::AssetKind::Scene);
+        proposal.source.payload = model;
+        proposal.options.refresh = true;
+        auto draft = database;
+        assets::prepare_native_import(draft, proposal);
+        for (auto const& row : proposal.review.rows) {
+            ASSERT_FALSE(row.blocking) << row.key << " " << row.detail;
+        }
+        assets::accept_native_import(draft, proposal);
+        database = std::move(draft);
+    };
     project(0);
-    auto const ids = assets::import_model_assets(database, source, model, false);
-    auto const id = database.find(ids[0])->get<assets::StaticMeshAsset>()->slots.front().material;
+    ASSERT_NO_FATAL_FAILURE(publish());
+    auto const* beacon = database.find(source, "mesh:name:Beacon");
+    ASSERT_NE(beacon, nullptr);
+    auto const id = beacon->get<assets::StaticMeshAsset>()->slots.front().material;
     auto       original = database.resolve_authored_material(id).textures.front();
     database.set_material_parameter(id, "roughness", "0.35");
     original.address_u = assets::TextureAddress::Mirror;
     database.set_material_texture(id, "base_color_texture", original);
     project(1);
-    assets::import_model_assets(database, source, model, true);
+    ASSERT_NO_FATAL_FAILURE(publish());
     database.validate();
     auto const updated = database.resolve_authored_material(id);
     database.validate_authored_material_geometry(*model.meshes[0], updated);
@@ -445,7 +460,7 @@ TEST(AssetsReimportMaterialAuthoring, BlenderProjectionRefreshKeepsAuthoredEdits
     original.texture = assets::import_texture_asset(database, file, assets::read_texture_source(file, assets::AssetKind::Texture2D));
     database.set_material_texture(id, "base_color_texture", original);
     project(0);
-    assets::import_model_assets(database, source, model, true);
+    ASSERT_NO_FATAL_FAILURE(publish());
     database.validate();
     EXPECT_EQ(database.resolve_authored_material(id).textures.front(), original);
 }

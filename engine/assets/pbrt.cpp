@@ -321,11 +321,13 @@ struct Texture {
     TextureBinding binding{};
     Mapping        mapping{};
     bool           scalar = false;
+    bool           missing = false;
 };
 struct Material {
-    std::string            name, key;
-    SurfaceMaterial        surface;
-    std::optional<Mapping> mapping;
+    std::string              name, key;
+    SurfaceMaterial          surface;
+    std::optional<Mapping>   mapping;
+    std::vector<std::string> missing_bindings{};
 };
 struct Medium {
     std::string                               key;
@@ -340,6 +342,7 @@ struct State {
     std::shared_ptr<Material const> material;
     Point                           emission{};
     TextureBinding                  emission_texture;
+    bool                            missing_emission = false;
     bool                            emitter = false, two_sided = false, reversed = false;
     std::string                     inside_medium, outside_medium;
 };
@@ -712,7 +715,10 @@ Texture Reader::image_texture(Path const& path, bool linear, Mapping mapping) {
             if (!result_.import_options.allow_missing_textures)
                 throw;
             diagnostic(std::string(error.what()) + ". Imported without the texture; repair its native material or relink the source.");
-            return {};
+            if (!std::ranges::contains(result_.missing_images, path)) {
+                result_.missing_images.push_back(path);
+            }
+            return {.missing = true};
         }
         static_cast<void>(platform::decode_texture_image(data.bytes(), 1));
         image = std::make_shared<ImageAsset const>(ImageAsset::imported(data.bytes()));
@@ -730,6 +736,10 @@ Texture Reader::image_texture(Path const& path, bool linear, Mapping mapping) {
 Texture Reader::bake_texture(std::string const& name, std::string const& key, std::span<Texture const> inputs,
                              std::function<Point(std::span<Point const>)> const& evaluate, bool scalar, bool normalize,
                              std::function<float(std::span<Point const>)> const& coverage) {
+    if (std::ranges::any_of(inputs, &Texture::missing)) {
+        diagnostic("PBRT omitted the bake for " + name + " because an input image is missing.");
+        return {.missing = true};
+    }
     auto const         first = std::ranges::find_if(inputs, [](Texture const& input) { return bool(input.binding.image); });
     std::vector<Point> values(inputs.size());
     if (first == inputs.end() && !coverage) {
@@ -920,7 +930,7 @@ void Reader::define_texture(std::string const& name, std::string const& category
         if (scalar(p, "dimension", 2) != 2)
             throw std::invalid_argument("PBRT: 3D checkerboard textures must be baked before import.");
         auto const a = texture(p, "tex1", {}, is_scalar), b = texture(p, "tex2", {1, 1, 1}, is_scalar);
-        if (a.binding.image || b.binding.image)
+        if (a.missing || b.missing || a.binding.image || b.binding.image)
             throw std::invalid_argument("PBRT: nested checkerboard texture images must be baked before import.");
         platform::RgbaImage pixels{128, 128, {}};
         core::LinearImage   numeric{128, 128, {}};
@@ -960,7 +970,9 @@ void Reader::define_texture(std::string const& name, std::string const& category
         diagnostic("PBRT 2D checkerboards are rasterized to native 128x128 periodic textures; filtering follows native texture settings.");
     } else if (type == "scale") {
         auto const a = texture(p, "tex", {1, 1, 1}, is_scalar), b = texture(p, "scale", {1, 1, 1}, true);
-        if (!b.binding.image) {
+        if (a.missing || b.missing) {
+            result.missing = true;
+        } else if (!b.binding.image) {
             result = a;
             result.factor =
                 scale(a.factor, is_scalar ? b.factor.x : bounded(b.factor.x, 0, std::numeric_limits<float>::max(), "texture scale"));
@@ -1063,6 +1075,9 @@ std::shared_ptr<Material const> Reader::material(std::string const& name, std::s
         type == "hair" ? Texture{} : texture(p, "reflectance", {default_reflectance, default_reflectance, default_reflectance});
     surface.base_color = reflectance.factor;
     surface.base_color_texture = reflectance.binding;
+    if (reflectance.missing) {
+        result->missing_bindings.emplace_back("base_color_texture");
+    }
     surface.double_sided = true;
     auto const rough = [&](TextureBinding& target, std::string const& prefix = "") {
         auto const common = texture(p, prefix + "roughness", {}, true);
@@ -1080,6 +1095,10 @@ std::shared_ptr<Material const> Reader::material(std::string const& name, std::s
                 float const a = bounded(values[0].x, 0, 1, "roughness"), b = bounded(values[1].x, 0, 1, "roughness");
                 return Point{1, std::pow(std::sqrt(a * b), exponent), 1};
             });
+        if (mapped.missing) {
+            result->missing_bindings.emplace_back(&target == &surface.coat_roughness_texture ? "coat_roughness_texture"
+                                                                                             : "metallic_roughness_texture");
+        }
         target = mapped.binding;
         return mapped.factor.y;
     };
@@ -1107,6 +1126,9 @@ std::shared_ptr<Material const> Reader::material(std::string const& name, std::s
             auto const conductor = texture(p, prefix + "reflectance", {.5F, .5F, .5F});
             surface.base_color = conductor.factor;
             surface.base_color_texture = conductor.binding;
+            if (conductor.missing) {
+                result->missing_bindings.emplace_back("base_color_texture");
+            }
         }
         if (type == "coatedconductor") {
             surface.coat = 1;
@@ -1137,8 +1159,11 @@ std::shared_ptr<Material const> Reader::material(std::string const& name, std::s
                 },
                 false, true);
         };
-        auto const  reflection = convert(reflectance, ":diffuse-reflection");
-        auto const  transmitted = convert(transmission, ":diffuse-transmission");
+        auto const reflection = convert(reflectance, ":diffuse-reflection");
+        auto const transmitted = convert(transmission, ":diffuse-transmission");
+        if (transmitted.missing) {
+            result->missing_bindings.emplace_back("diffuse_transmission_color_texture");
+        }
         float const r = std::max({reflection.factor.x, reflection.factor.y, reflection.factor.z});
         float const t = std::max({transmitted.factor.x, transmitted.factor.y, transmitted.factor.z});
         // PBRT supplies independent R and T. The native material mixes two
@@ -1168,8 +1193,13 @@ std::shared_ptr<Material const> Reader::material(std::string const& name, std::s
     }
     for (float c : {surface.base_color.x, surface.base_color.y, surface.base_color.z})
         bounded(c, 0, 1, "reflectance");
-    if (find(p, "normalmap"))
-        surface.normal_texture = image_texture(relative(string(p, "normalmap")), true).binding;
+    if (find(p, "normalmap")) {
+        auto const normal = image_texture(relative(string(p, "normalmap")), true);
+        surface.normal_texture = normal.binding;
+        if (normal.missing) {
+            result->missing_bindings.emplace_back("normal_texture");
+        }
+    }
     if (find(p, "displacement")) {
         if (find(p, "normalmap"))
             throw std::invalid_argument("PBRT materials must choose either a normal map or a displacement bump texture, not both.");
@@ -1177,6 +1207,10 @@ std::shared_ptr<Material const> Reader::material(std::string const& name, std::s
         auto             height = bake_texture(
             name + " bump height", "material:" + key + ":bump-height", inputs, [](std::span<Point const> values) { return values[0]; },
             true);
+        if (height.missing) {
+            result->missing_bindings.emplace_back("bump_texture");
+            return result;
+        }
         if (!height.binding.image) {
             core::LinearImage constant{1U, 1U, {height.factor.x, height.factor.x, height.factor.x, 1.F}};
             height.binding.image = std::make_shared<ImageAsset const>(ImageAsset{platform::encode_pfm(constant)});
@@ -1648,9 +1682,13 @@ void Reader::shape(std::string const& type, Parameters const& p, std::string con
         finish_mesh(*geometry, material->mapping, state_.reversed);
     }
     auto surface = std::make_shared<SurfaceMaterial>(material->surface);
+    auto missing = material->missing_bindings;
     if (state_.emitter) {
         surface->emission = state_.emission;
         surface->emissive_texture = state_.emission_texture;
+        if (state_.missing_emission) {
+            missing.emplace_back("emissive_texture");
+        }
         surface->double_sided = state_.two_sided;
     }
     std::string material_key = state_.emitter ? material->key + ":emitter:" + key : material->key;
@@ -1689,7 +1727,10 @@ void Reader::shape(std::string const& type, Parameters const& p, std::string con
     }
     if (find(p, "alpha")) {
         auto const coverage = texture(p, "alpha", {1, 1, 1}, true);
-        if (!coverage.binding.image && !surface->base_color_texture.image) {
+        if (coverage.missing || std::ranges::contains(missing, "base_color_texture")) {
+            missing.emplace_back("base_color_texture");
+            diagnostic("PBRT omitted incomplete coverage for " + material->name + ".");
+        } else if (!coverage.binding.image && !surface->base_color_texture.image) {
             surface->opacity = bounded(coverage.factor.x, 0, 1, "shape alpha");
             surface->alpha_blend = surface->opacity < 1;
         } else {
@@ -1722,7 +1763,11 @@ void Reader::shape(std::string const& type, Parameters const& p, std::string con
         staging_.stage(*geometry);
     }
     result_.meshes.push_back(std::move(geometry));
-    result_.material_sources.push_back({material->name, std::move(material_key), std::move(surface)});
+    for (auto const& property : missing) {
+        diagnostic("PBRT material " + material->name + " lacks an image for " + property + ".");
+    }
+    result_.material_sources.push_back(
+        {.name = material->name, .key = std::move(material_key), .surface = std::move(surface), .missing_bindings = std::move(missing)});
     result_.mesh_sources.push_back({name, key, {primitive}});
     instance({source, state_.transform, name});
 }
@@ -2138,8 +2183,12 @@ void Reader::parse(Path const& file) {
                                     bounded(scalar(p, "scale", 1), 0, std::numeric_limits<float>::max(), "emission scale"));
             state_.two_sided = boolean(p, "twosided", false);
             state_.emission_texture = {};
-            if (find(p, "filename"))
-                state_.emission_texture = image_texture(relative(string(p, "filename")), false).binding;
+            state_.missing_emission = false;
+            if (find(p, "filename")) {
+                auto const emission = image_texture(relative(string(p, "filename")), false);
+                state_.emission_texture = emission.binding;
+                state_.missing_emission = emission.missing;
+            }
             if (find(p, "power"))
                 lexer.fail("area-light luminous power requires source surface integration; provide emitted radiance L instead");
         } else if (op == "LightSource") {

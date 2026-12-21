@@ -205,6 +205,11 @@ Shape "trianglemesh" "point3 P" [0 0 0 1 0 0 0 1 0]
     }
     require(typed, "Missing PBRT textures need the existing explicit recovery workflow.");
     auto const recovered = assets::load_pbrt(root / "missing.pbrt", {}, false, {.allow_missing_textures = true});
+    require(
+        std::ranges::any_of(recovered.material_sources,
+                            [](auto const& member) { return member.missing_bindings == std::vector<std::string>{"base_color_texture"}; }) &&
+            std::ranges::find(recovered.missing_images, std::filesystem::path("absent.tga")) != recovered.missing_images.end(),
+        "PBRT recovery must distinguish unavailable inputs from authored clears.");
     require(recovered.import_options.allow_missing_textures && !recovered.material_sources[0].surface->base_color_texture.image,
             "Missing-texture recovery must preserve the mesh without inventing an image.");
 }

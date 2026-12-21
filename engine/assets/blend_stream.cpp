@@ -217,8 +217,13 @@ ModelSource load_blend_stream(fs::path const& path, ModelImportOptions options) 
     }
     auto const                                                              lights = std::move(index.at("lights"));
     std::unordered_map<std::size_t, std::shared_ptr<SurfaceMaterial const>> volumes;
+    std::unordered_map<std::size_t, std::vector<std::string>>               omissions;
     for (std::size_t i = 0; i < index["materials"].size(); ++i) {
         auto& material = index["materials"][i];
+        if (auto omitted = material.find("tajsOmittedBindings"); omitted != material.end()) {
+            omissions.emplace(i, omitted->get<std::vector<std::string>>());
+            material.erase(omitted);
+        }
         if (auto volume = material.find("tajsVolume"); volume != material.end()) {
             volumes.emplace(i, volume_boundary(*volume));
             material.erase(volume);
@@ -247,6 +252,11 @@ ModelSource load_blend_stream(fs::path const& path, ModelImportOptions options) 
     }
     for (auto& material : result.material_sources) {
         if (material.source_index) {
+            if (auto const it = omissions.find(*material.source_index); it != omissions.end()) {
+                material.missing_bindings = it->second;
+                result.diagnostics.push_back("Blender material " + material.name +
+                                             " has incomplete shader inputs. Review saved bindings before replacing them.");
+            }
             if (auto const it = volumes.find(*material.source_index); it != volumes.end()) {
                 material.surface = it->second;
             }

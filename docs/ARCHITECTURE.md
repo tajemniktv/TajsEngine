@@ -341,13 +341,12 @@ can still fall between samples. Under atlas pressure samples can share a
 centroid projection or receive no map. Diagnostics count those samples
 separately from deferred updates. Grazing shadows can require ray visibility.
 
-On Blender reimport an unchanged source can refresh revision-one
-materials from an older importer. Edited materials keep their native
-values and texture assignments. When the source texture still matches,
-its UV channel follows regenerated mesh coordinates and tangents.
-New tangent-frame bakes have distinct source names so they cannot replace
-the direct image shared by other materials. Review preserved normal settings
-when the importer reports a difference during upgrade.
+Blender reimport uses the common material comparison. When the source
+texture still matches, its UV channel can follow regenerated mesh coordinates
+and tangents. A substituted image keeps its authored chart. Tangent-frame
+bakes have distinct source names so they cannot replace the direct image
+shared by other materials. The review distinguishes generated manifests
+from the actual input locations used to evaluate a managed source.
 Replacing a changed hierarchy remains a separate decision.
 
 For static interchange with Blender, use
@@ -608,8 +607,8 @@ specific to the editor.
    They inspect immutable metadata only. The bound limits the number of
    decoded models held ahead of publication. A single large model can still
    consume substantial memory. Replacing the project retires outstanding reads.
-2. A worker validates against an isolated snapshot. For a single glTF or
-   GLB in a project, [review](../engine/assets/native_import.h) retains
+2. A worker validates against an isolated snapshot. For a single model or
+   image in a project, [review](../engine/assets/native_import.h) retains
    the decoded source, proposed native records and decisions. The editor
    adapts the rows to the TajsUI review browser. The CLI uses the same
    proposal. Changing a choice restages from the working baseline. Retry

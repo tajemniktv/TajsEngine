@@ -366,7 +366,7 @@ AssetId import_image(AssetDatabase& database, ImportRun& run, std::string key, s
 } // namespace
 
 namespace {
-std::vector<AssetId> import_model_meshes(AssetDatabase& staged, ModelSource const& model, ImportRun& run, AssetDatabase const& original,
+std::vector<AssetId> import_model_meshes(AssetDatabase& staged, ModelSource const& model, ImportRun& run,
                                          std::vector<std::string>* diagnostics = nullptr) {
     std::unordered_map<ImageAsset const*, AssetId>      images;
     std::unordered_map<ImageAsset const*, TextureGroup> groups;
@@ -386,6 +386,11 @@ std::vector<AssetId> import_model_meshes(AssetDatabase& staged, ModelSource cons
                 include_texture_usage(groups[binding.image.get()], *identity.surface, slot);
         }
     }
+    bool const incomplete_bake =
+        run.plan && model.format == ModelFormat::Blend &&
+        std::ranges::any_of(model.material_sources, [](auto const& member) { return std::ranges::contains(member.missing_bindings, "*"); });
+    if (incomplete_bake && diagnostics)
+        diagnostics->push_back("Incomplete Blender evaluation. Retained existing image products until source repair.");
     std::vector<AssetRecord> image_edits;
     for (auto const& image : model.images) {
         auto const key = "texture:" + image.key;
@@ -393,7 +398,7 @@ std::vector<AssetId> import_model_meshes(AssetDatabase& staged, ModelSource cons
         auto const id =
             reference ? reference
                       : import_image(staged, run, key, image.name, Texture2DAsset{.image = image.image, .color_space = image.color_space},
-                                     run.refresh, groups[image.image.get()], &image_edits);
+                                     run.refresh && !incomplete_bake, groups[image.image.get()], &image_edits);
         static_cast<void>(images.emplace(image.image.get(), id));
     }
     if (!image_edits.empty()) {
@@ -438,70 +443,6 @@ std::vector<AssetId> import_model_meshes(AssetDatabase& staged, ModelSource cons
         }
         return material;
     };
-    // Blender may generate a different UV set when a projection becomes
-    // supported. Existing slots bypass default_material(), so reconcile shared
-    // bindings once before any refreshed mesh is checked against its material.
-    if (run.refresh && model.format == ModelFormat::Blend) {
-        std::unordered_set<std::string> seen;
-        for (auto const& identity : model.material_sources) {
-            if (!identity.surface || !seen.insert(identity.key).second) {
-                continue;
-            }
-            auto const  key = "material:" + identity.key;
-            auto const* record = staged.find(run.source, key);
-            if (!record || run.preserve_existing(record->import_provenance, key)) {
-                continue;
-            }
-            auto const* previous = record->get<MaterialAsset>();
-            if (!previous) {
-                continue;
-            }
-            // Revision one still contains the original import. When the same
-            // source is evaluated by a newer bridge, refresh all newly supported
-            // parameters, including masks, emission strength and volume grids.
-            // A source relocation may already have advanced the staged revision.
-            auto const* before = original.find(record->id);
-            auto const& old = record->import_provenance;
-            if (before && before->revision == 1 && old && run.provenance && old->importer_version < run.provenance->importer_version &&
-                old->fingerprint == run.provenance->fingerprint) {
-                auto const id = record->id;
-                staged.replace(id, imported_material(identity));
-                staged.set_import_source(id, run.source, *run.provenance);
-                continue;
-            }
-            auto material = *previous;
-            if (diagnostics && old && run.provenance && old->importer_version < run.provenance->importer_version) {
-                constexpr auto normal = static_cast<std::size_t>(MaterialProperty::NormalTexture) -
-                                        static_cast<std::size_t>(MaterialProperty::BaseColorTexture);
-                auto const     incoming = imported_material(identity);
-                if (incoming.textures[normal] != material.textures[normal] ||
-                    incoming.surface.normal_scale != material.surface.normal_scale) {
-                    diagnostics->push_back("Kept existing normal settings for '" + record->name +
-                                           "'. Review its texture, UV mapping and strength against the updated Blender import.");
-                }
-            }
-            bool changed = false;
-            for (std::size_t slot = 0; slot < material.textures.size(); ++slot) {
-                auto&       saved = material.textures[slot];
-                auto const  property = static_cast<MaterialProperty>(static_cast<unsigned>(MaterialProperty::BaseColorTexture) + slot);
-                auto const& incoming = property == MaterialProperty::MetallicRoughnessTexture && identity.metallic_roughness
-                                           ? identity.metallic_roughness->primary
-                                           : material_texture(*identity.surface, property);
-                // Preserve cleared slots, replacements, sampler edits and factors.
-                if (incoming.image && saved.texture == images.at(incoming.image.get()) && saved.texcoord != incoming.texcoord) {
-                    saved.texcoord = incoming.texcoord;
-                    changed = true;
-                }
-            }
-            if (changed) {
-                auto const id = record->id;
-                staged.replace(id, std::move(material));
-                if (run.provenance) {
-                    staged.set_import_source(id, run.source, *run.provenance);
-                }
-            }
-        }
-    }
     std::map<std::string, AssetId> materials;
     if (run.plan) {
         for (auto const& identity : model.material_sources) {
@@ -516,7 +457,11 @@ std::vector<AssetId> import_model_meshes(AssetDatabase& staged, ModelSource cons
                 auto        material = imported_material(identity);
                 material = merge_import_material(old, std::move(material), *run.provenance, run.plan->proposal.review,
                                                  run.plan->proposal.decisions, identity.missing_bindings, key);
-                bool const changed = !old || material_import_parameters(*old->get<MaterialAsset>()) != material_import_parameters(material);
+                auto const& s = material.surface;
+                bool const  changed = !old || s.medium_inside_density || s.medium_outside_density || s.medium_inside_spectrum ||
+                                      s.medium_outside_spectrum ||
+                                      (old->import_provenance && old->import_provenance->fingerprint != run.provenance->fingerprint) ||
+                                      material_import_parameters(*old->get<MaterialAsset>()) != material_import_parameters(material);
                 id = store(staged, run, key, identity.name, L"Materials", std::move(material), changed);
                 run.provenance = saved;
             }
@@ -670,7 +615,9 @@ AssetId import_model_animation(AssetDatabase& staged, ModelSource const& model, 
     auto animation = *model.animation;
     for (auto const& material : model.material_sources) {
         if (material.source_index) {
-            if (auto const* native = staged.find(run.source, "material:" + material.key)) {
+            if (auto const borrowed = run.plan ? run.plan->borrowed("material:" + material.key) : AssetId{}) {
+                animation.materials.at(*material.source_index) = borrowed;
+            } else if (auto const* native = staged.find(run.source, "material:" + material.key)) {
                 animation.materials.at(*material.source_index) = native->id;
             }
         }
@@ -774,7 +721,7 @@ std::vector<AssetId> import_model_assets(AssetDatabase& database, fs::path const
                                          SharedCollision collision) {
     auto      staged = database;
     ImportRun run{.source = fs::weakly_canonical(fs::absolute(input)), .refresh = reimport, .mesh_import_collision = collision};
-    auto      imported = import_model_meshes(staged, model, run, database);
+    auto      imported = import_model_meshes(staged, model, run);
     static_cast<void>(import_model_environments(staged, model, run));
     static_cast<void>(import_model_animation(staged, model, run));
     staged.validate();
@@ -787,7 +734,7 @@ AssetId import_model_scene(AssetDatabase& database, fs::path const& input, Model
     TAJS_PROFILE_SCOPE_CATEGORY("Asset.Import.Publish", tajs::diagnostics::Category::Asset);
     auto       staged = database;
     ImportRun  run{.source = fs::weakly_canonical(fs::absolute(input)), .refresh = reimport, .mesh_import_collision = collision};
-    auto const meshes = import_model_meshes(staged, model, run, database);
+    auto const meshes = import_model_meshes(staged, model, run);
     auto const environments = import_model_environments(staged, model, run);
     auto const animation = import_model_animation(staged, model, run);
     auto       incoming = build_model_scene(input, model, meshes, environments, animation);
@@ -1015,9 +962,10 @@ NativeImportSource read_native_import(fs::path const& input, AssetKind kind, boo
                 if (!added && found->second != actual)
                     throw std::runtime_error("Blender dependency snapshot path is ambiguous.");
             },
-            [&](fs::path const& path, std::span<std::uint8_t const> bytes) {
+            [&](fs::path const& path, std::span<std::uint8_t const> bytes, std::span<std::uint8_t const> manifest) {
                 observe(path, bytes);
-                source.generated_files.push_back({path, std::vector<std::uint8_t>(bytes.begin(), bytes.end())});
+                source.generated_files.push_back({path, std::vector<std::uint8_t>(bytes.begin(), bytes.end()),
+                                                  manifest.empty() ? std::nullopt : std::optional(hash_asset_bytes(manifest))});
             });
     } else if (is_model_source(source.path)) {
         source.payload = load_model_source(source.path, observe, managed, options);
@@ -1239,7 +1187,7 @@ static NativeImportResult stage_native_import(AssetDatabase& database, NativeImp
         }
     }
     if (model != nullptr) {
-        auto const meshes = import_model_meshes(staged, *model, run, database, &result.diagnostics);
+        auto const meshes = import_model_meshes(staged, *model, run, &result.diagnostics);
         auto const environments = import_model_environments(staged, *model, run);
         auto const animation = import_model_animation(staged, *model, run);
         auto       incoming = build_model_scene(source.path, *model, meshes, environments, animation);
@@ -1303,39 +1251,152 @@ static NativeImportResult stage_native_import(AssetDatabase& database, NativeImp
     return result;
 }
 
-bool reviewable_import(fs::path const& path) {
-    auto const extension = path.extension().wstring();
-    return _wcsicmp(extension.c_str(), L".gltf") == 0 || _wcsicmp(extension.c_str(), L".glb") == 0;
+bool reviewable_import(fs::path const& path) { return native_import_source_kind(path).has_value(); }
+
+namespace {
+std::string conversion_description(ModelFormat format) {
+    switch (format) {
+        case ModelFormat::Gltf:
+            return "glTF · Metres · Y up · right-handed to left-handed (reflect Z)";
+        case ModelFormat::Obj:
+            return "OBJ / MTL · Unitless coordinates at native scale · V inverted · smoothing and material groups";
+        case ModelFormat::Fbx:
+            return "FBX · Converted to metres and Y up · pivot transforms retained · V inverted";
+        case ModelFormat::Blend:
+            return "Blender · Evaluated geometry at saved frame · native metres and Y up · shader inputs may be baked";
+        case ModelFormat::Pbrt:
+            return "PBRT v4 · Native scene scale · V converted · supported materials mapped to RGB";
+    }
+    throw std::invalid_argument("Unknown model format.");
 }
+
+auto source_bytes(NativeImportSource const& source, ImportSourceFile const& file, bool verify) {
+    auto const generated = std::ranges::find(source.generated_files, file.path, &ImportGeneratedFile::path);
+    auto const path = file.source.empty() ? source.path.parent_path() / file.path : file.source;
+    if (generated != source.generated_files.end()) {
+        if (verify) {
+            auto current = fs::is_regular_file(path) ? std::optional(hash_asset_bytes(platform::MappedFile(path).bytes())) : std::nullopt;
+            if (current != generated->input_fingerprint || hash_asset_bytes(generated->bytes) != file.fingerprint)
+                throw std::runtime_error("Source manifest changed. Review again: " + path_text(file.path));
+        }
+        return std::uintmax_t(generated->bytes.size());
+    }
+    if (!fs::is_regular_file(path) || (verify && hash_asset_bytes(platform::MappedFile(path).bytes()) != file.fingerprint))
+        throw std::runtime_error("Import source changed. Review again: " + path_text(path));
+    return fs::file_size(path);
+}
+
+std::span<std::uint8_t const> image_bytes(AssetRecord const& record) {
+    if (auto const* texture = record.get<Texture2DAsset>())
+        return texture->image->bytes();
+    return record.get<EnvironmentTextureAsset>()->encoded;
+}
+
+void inspect_image(AssetDatabase& catalog, NativeImportProposal& proposal, std::optional<AssetRecord> const& prior) {
+    auto const      id = proposal.result.asset;
+    auto&           rows = proposal.review.rows;
+    auto const&     record = *catalog.find(id);
+    auto const      bytes = image_bytes(record);
+    auto const      size = platform::texture_image_dimensions(bytes);
+    auto const      texture = record.get<Texture2DAsset>();
+    auto const      kind = texture ? "Texture 2D" : "Environment";
+    ImportReviewRow row{"image", std::string(kind) + " · " + record.name,
+                        std::format("{} × {} px · {} bytes\n{} · {}", size.width, size.height, bytes.size(), path_text(record.folder),
+                                    asset_id_string(id))};
+    row.after_image = std::make_shared<ImportPreview>(platform::decode_texture_image(bytes, 128));
+    row.incoming = std::format("{} × {}", size.width, size.height);
+    if (prior) {
+        auto const old = image_bytes(*prior);
+        auto const extent = platform::texture_image_dimensions(old);
+        row.before_image = std::make_shared<ImportPreview>(platform::decode_texture_image(old, 128));
+        row.local = row.previous = std::format("{} × {}", extent.width, extent.height);
+    }
+    if (platform::is_hdr_image(bytes))
+        row.detail += "\nLinear HDR · preview clamped to display range";
+    for (auto user : catalog.references_to(id))
+        row.detail += "\nUsed by " + catalog.find(user)->name;
+    row.dependencies.push_back("file:" + path_text(proposal.source.path.filename()));
+    rows.push_back(std::move(row));
+    if (proposal.focus.empty())
+        proposal.focus = "image";
+    if (!texture)
+        return;
+    auto settings = *texture;
+    auto choice = [&](std::string key, std::string label, std::string current, std::vector<ImportChoice> choices) {
+        auto selected = proposal.decisions.contains(key) ? proposal.decisions.at(key) : current;
+        rows.push_back({key, label, label + " · " + selected, std::move(choices), selected, false, false, "image"});
+        return selected;
+    };
+    constexpr std::array color_names{"automatic", "srgb", "linear"};
+    auto                 color = choice("image.color", "Color interpretation", color_names.at(static_cast<unsigned>(settings.color_space)),
+                                        {{"automatic", "Automatic"}, {"srgb", "sRGB"}, {"linear", "Linear"}});
+    settings.color_space = color == "srgb"     ? TextureColorSpace::SRgb
+                           : color == "linear" ? TextureColorSpace::Linear
+                                               : TextureColorSpace::Automatic;
+    auto mips = choice("image.mips", "Generate mipmaps", settings.generate_mips ? "on" : "off", {{"on", "On"}, {"off", "Off"}});
+    settings.generate_mips = mips == "on";
+    constexpr std::array      formats{"none", "bc1", "bc3", "bc5", "bc7", "bc4", "bc5_metallic_roughness"};
+    std::vector<ImportChoice> choices{{"automatic", "Automatic"}, {"none", "Uncompressed"}};
+    if (size.width % 4 == 0 && size.height % 4 == 0 && !platform::is_hdr_image(bytes)) {
+        for (auto name : std::span(formats).subspan(1))
+            choices.push_back({name, name});
+    }
+    auto compression =
+        choice("image.compression", "Compression",
+               settings.compression_override ? formats.at(static_cast<unsigned>(settings.compression)) : "automatic", std::move(choices));
+    settings.compression_override = compression != "automatic";
+    auto format = std::ranges::find(formats, compression);
+    if (format != formats.end())
+        settings.compression = static_cast<TextureCompression>(format - formats.begin());
+    apply_texture_import_policy(settings, settings.group);
+    rows.back().detail += std::string("\nProduct format · ") + formats.at(static_cast<unsigned>(settings.compression));
+    if (settings.color_space != texture->color_space || settings.compression != texture->compression ||
+        settings.compression_override != texture->compression_override || settings.generate_mips != texture->generate_mips)
+        catalog.replace(id, std::move(settings));
+}
+} // namespace
 
 void prepare_native_import(AssetDatabase& catalog, NativeImportProposal& proposal) {
     auto const& source = proposal.source;
     auto&       review = proposal.review;
     review = {};
     proposal.result = {};
-    auto const& model = std::get<ModelSource>(source.payload);
-    if (model.format != ModelFormat::Gltf) {
-        throw std::invalid_argument("Review requires a glTF or GLB model.");
-    }
+    auto const*    model = std::get_if<ModelSource>(&source.payload);
     auto const     managed = native_import_reads_managed_source(catalog, source.path, proposal.options);
     std::uintmax_t inputs = 0, geometry = 0, images = 0, retained = 0;
     for (auto const& file : source.files) {
-        auto const size = fs::file_size(source.path.parent_path() / file.path);
+        auto const size = source_bytes(source, file, false);
         inputs += size;
         review.rows.push_back(
-            {"file:" + path_text(file.path), "Source · " + path_text(file.path),
-             std::format("{} bytes · {}\n{}", size, managed ? "Store project copy" : "Reference original", file.fingerprint)});
+            {"file:" + path_text(file.path),
+             "Source · " + path_text(file.path),
+             std::format("{} bytes · {}\n{}\n{}", size, managed ? "Store project copy" : "Reference original", file.fingerprint,
+                         std::ranges::contains(source.generated_files, file.path, &ImportGeneratedFile::path)
+                             ? "Generated manifest"
+                             : path_text(file.source.empty() ? source.path.parent_path() / file.path : file.source)),
+             {},
+             {},
+             false,
+             false,
+             "source"});
     }
     auto mesh_bytes = [](MeshAsset const& mesh) {
         return mesh.vertices.size() * sizeof(MeshVertex) + mesh.indices.size() * sizeof(std::uint32_t);
     };
-    for (auto const& mesh : model.meshes) {
-        if (mesh) {
-            geometry += mesh_bytes(*mesh);
+    if (model) {
+        for (auto const& mesh : model->meshes) {
+            if (mesh) {
+                geometry += mesh_bytes(*mesh);
+            }
         }
-    }
-    for (auto const& image : model.images) {
-        images += image.image->bytes().size();
+        for (auto const& image : model->images) {
+            images += image.image->bytes().size();
+        }
+        for (auto const& environment : model->environments)
+            if (environment.image)
+                images += environment.image->bytes().size();
+    } else {
+        images = inputs;
     }
     auto const* owner = import_owner(catalog, proposal.options.existing, source.path);
     if (owner && owner->import_provenance) {
@@ -1349,17 +1410,22 @@ void prepare_native_import(AssetDatabase& catalog, NativeImportProposal& proposa
                 }
             } else if (auto const* image = record.get<Texture2DAsset>()) {
                 retained += image->image->bytes().size();
+            } else if (auto const* sky = record.get<EnvironmentTextureAsset>()) {
+                retained += sky->encoded.size();
             }
         }
     }
     auto const peak = inputs + retained + geometry * 3 + images * 2;
-    review.summary = std::format("{} · {} nodes · {} meshes · {} images · {}", path_text(source.path.filename()), model.nodes.size(),
-                                 model.mesh_sources.size(), model.images.size(), managed ? "Managed copy" : "Reference original");
+    review.summary = model
+                         ? std::format("{} · {} nodes · {} meshes · {} images · {}", path_text(source.path.filename()), model->nodes.size(),
+                                       model->mesh_sources.size(), model->images.size(), managed ? "Managed copy" : "Reference original")
+                         : path_text(source.path.filename()) + (managed ? " · Managed copy" : " · Reference original");
     review.rows.push_back(
         {"source", "Source and storage",
          std::format(
-             "{}\nMetres · Y up · right-handed to left-handed (reflect Z)\nSource {} B · prior geometry and images {} B · incoming geometry {} B · encoded images {} B\nEstimated staging, history and upload backing {} B. Decoded texture products are additional.",
-             path_text(source.path), inputs, retained, geometry, images, peak)});
+             "{}\n{}\nSource {} B · prior geometry and images {} B · incoming geometry {} B · encoded images {} B\nEstimated staging, history and upload backing {} B. Decoded texture products are additional.",
+             path_text(source.path), model ? conversion_description(model->format) : "Standalone image", inputs, retained, geometry, images,
+             peak)});
     MEMORYSTATUSEX budget{};
     budget.dwLength = sizeof(budget);
     if (GlobalMemoryStatusEx(&budget) && geometry * 2 + images > budget.ullAvailPageFile) {
@@ -1375,40 +1441,60 @@ void prepare_native_import(AssetDatabase& catalog, NativeImportProposal& proposa
     }
     auto& result = proposal.result;
     try {
+        auto const previous = !model && owner ? std::optional(*owner) : std::nullopt;
         result = stage_native_import(catalog, source, proposal.options, &proposal);
-        auto const& scene = *catalog.find(result.asset);
-        review.rows.push_back({"scene", "Scene · " + scene.name, path_text(scene.folder) + "\n" + asset_id_string(scene.id)});
-        if (result.replace_hierarchy) {
-            auto const  choice = proposal.decisions.find("hierarchy");
-            std::string affected = "Preserve keeps the current entities. Replace assigns new IDs and makes old overrides dormant.";
-            affected += hierarchy_changes(scene.get<SceneAsset>()->graph, result.replace_hierarchy->scene.graph);
-            for (auto id : catalog.references_to(result.asset)) {
-                auto const* dependent = catalog.find(id);
-                if (auto const* linked = dependent->get<SceneAsset>()) {
-                    for (auto const& entity : linked->graph.records()) {
-                        if (entity.composition && entity.composition->source == result.asset) {
-                            affected += std::format("\n{} / {} · {} overridden members", dependent->name, entity.name,
-                                                    entity.composition->overrides.size());
-                            for (auto const& member : entity.composition->overrides) {
-                                affected += "\n  Entity";
-                                for (auto const& part : member.path) {
-                                    affected += "/" + std::to_string(part.entity);
-                                }
-                                for (auto const& edit : member.properties) {
-                                    affected += " " + edit.property;
+        if (!model) {
+            inspect_image(catalog, proposal, previous);
+        } else {
+            auto const& scene = *catalog.find(result.asset);
+            review.rows.push_back({"scene", "Scene · " + scene.name, path_text(scene.folder) + "\n" + asset_id_string(scene.id)});
+            for (auto id : scene.dependencies()) {
+                auto const* target = catalog.find(id);
+                if (!target)
+                    continue;
+                if (target->kind() == AssetKind::EnvironmentTexture || target->kind() == AssetKind::AnimationSet) {
+                    review.rows.push_back({"member:" + asset_id_string(id),
+                                           std::string(asset_kind_name(target->kind())) + " · " + target->name,
+                                           target->source_key + "\n" + path_text(target->folder) + "\n" + asset_id_string(id),
+                                           {},
+                                           {},
+                                           false,
+                                           false,
+                                           "scene"});
+                }
+            }
+            if (result.replace_hierarchy) {
+                auto const  choice = proposal.decisions.find("hierarchy");
+                std::string affected = "Preserve keeps the current entities. Replace assigns new IDs and makes old overrides dormant.";
+                affected += hierarchy_changes(scene.get<SceneAsset>()->graph, result.replace_hierarchy->scene.graph);
+                for (auto id : catalog.references_to(result.asset)) {
+                    auto const* dependent = catalog.find(id);
+                    if (auto const* linked = dependent->get<SceneAsset>()) {
+                        for (auto const& entity : linked->graph.records()) {
+                            if (entity.composition && entity.composition->source == result.asset) {
+                                affected += std::format("\n{} / {} · {} overridden members", dependent->name, entity.name,
+                                                        entity.composition->overrides.size());
+                                for (auto const& member : entity.composition->overrides) {
+                                    affected += "\n  Entity";
+                                    for (auto const& part : member.path) {
+                                        affected += "/" + std::to_string(part.entity);
+                                    }
+                                    for (auto const& edit : member.properties) {
+                                        affected += " " + edit.property;
+                                    }
                                 }
                             }
                         }
                     }
                 }
+                review.rows.push_back({"hierarchy",
+                                       "Hierarchy changed",
+                                       affected,
+                                       {{"preserve", "Preserve"}, {"replace", "Replace"}},
+                                       choice == proposal.decisions.end() ? "" : choice->second,
+                                       choice == proposal.decisions.end(),
+                                       true});
             }
-            review.rows.push_back({"hierarchy",
-                                   "Hierarchy changed",
-                                   affected,
-                                   {{"preserve", "Preserve"}, {"replace", "Replace"}},
-                                   choice == proposal.decisions.end() ? "" : choice->second,
-                                   choice == proposal.decisions.end(),
-                                   true});
         }
         for (auto const& note : result.diagnostics) {
             review.rows.push_back({"notice:" + std::to_string(review.rows.size()),
@@ -1444,16 +1530,14 @@ void accept_native_import(AssetDatabase& catalog, NativeImportProposal& proposal
         throw std::invalid_argument("Resolve import problems before accepting.");
     }
     auto const& source = proposal.source;
-    for (auto const& path : std::get<ModelSource>(source.payload).missing_images) {
-        if (fs::is_regular_file(source.path.parent_path() / path)) {
-            throw std::runtime_error("Missing image has become available. Review again: " + path_text(path));
+    if (auto const* model = std::get_if<ModelSource>(&source.payload))
+        for (auto const& path : model->missing_images) {
+            if (fs::is_regular_file(source.path.parent_path() / path)) {
+                throw std::runtime_error("Missing image has become available. Review again: " + path_text(path));
+            }
         }
-    }
     for (auto const& file : source.files) {
-        auto path = source.path.parent_path() / file.path;
-        if (!fs::is_regular_file(path) || hash_asset_bytes(platform::MappedFile(path).bytes()) != file.fingerprint) {
-            throw std::runtime_error("Import source changed. Review again: " + path_text(file.path));
-        }
+        source_bytes(source, file, true);
     }
     if (proposal.result.replace_hierarchy) {
         if (proposal.decisions.at("hierarchy") == "replace") {

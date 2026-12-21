@@ -3151,6 +3151,9 @@ void Workspace::show_import_review(std::shared_ptr<assets::ImportReview const>  
         entry.local = wide(row.local);
         entry.incoming = wide(row.incoming);
         entry.selected = row.selected;
+        entry.dependencies = row.dependencies;
+        entry.before_image = row.before_image;
+        entry.after_image = row.after_image;
         entry.fields.push_back({"key", L"Source key", entry.identity});
         for (auto const& [label, value] : row.properties) {
             entry.fields.push_back({label, wide(label), wide(value)});

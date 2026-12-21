@@ -247,6 +247,10 @@ void missing_texture_recovery(Path const& directory) {
     auto const     recovered =
         assets::load_obj(source, [&](auto const& path, auto) { files.insert(path); }, true, {.allow_missing_textures = true});
     auto const& material = *recovered.material_sources[0].surface;
+    require(std::ranges::any_of(recovered.material_sources,
+                                [](auto const& member) { return member.missing_bindings == std::vector<std::string>{"normal_texture"}; }) &&
+                std::ranges::find(recovered.missing_images, std::filesystem::path("absent.png")) != recovered.missing_images.end(),
+            "OBJ recovery must distinguish unavailable inputs from authored clears.");
     require(recovered.import_options.allow_missing_textures && recovered.meshes.size() == 1 && recovered.images.size() == 1 &&
                 material.base_color_texture.image && !material.normal_texture.image && material.base_color.x == 0.4F &&
                 material.roughness == 0.7F && files.size() == 3 && !files.contains(Path("absent.png")) &&

@@ -8,6 +8,16 @@ namespace tajs::assets {
 namespace {
 using Json = nlohmann::json;
 
+MaterialAsset apply_parameters(MaterialAsset const& incoming, Json const& parameters) {
+    auto merged = read_import_parameters(parameters);
+    // Bulk medium data belongs to source conversion, outside the editable parameter schema.
+    merged.surface.medium_inside_spectrum = incoming.surface.medium_inside_spectrum;
+    merged.surface.medium_outside_spectrum = incoming.surface.medium_outside_spectrum;
+    merged.surface.medium_inside_density = incoming.surface.medium_inside_density;
+    merged.surface.medium_outside_density = incoming.surface.medium_outside_density;
+    return merged;
+}
+
 struct MaterialMerge {
     ImportReview&          review;
     ImportDecisions const& decisions;
@@ -22,7 +32,13 @@ struct MaterialMerge {
             !name.ends_with(".metallic_roughness")) {
             auto result = source;
             for (auto& [part, value] : result.items()) {
-                value = field(name + "." + part, &base->at(part), local.at(part), value);
+                // A regenerated source UV channel describes the source image.
+                // Keep the chart chosen for an explicitly substituted image.
+                if (part == "texcoord" && local.at("texture") != base->at("texture") && local.at("texture") != source.at("texture")) {
+                    value = local.at(part);
+                } else {
+                    value = field(name + "." + part, &base->at(part), local.at(part), value);
+                }
             }
             return result;
         }
@@ -80,7 +96,7 @@ std::optional<std::string> edit_import_material(AssetRecord const& record, Mater
         }
         auto parameters = material_import_parameters(replacement);
         parameters[name] = base.at(name);
-        replacement = read_import_parameters(parameters);
+        replacement = apply_parameters(replacement, parameters);
         std::erase_if(pins, [&](auto const& pin) { return pin == name || pin.starts_with(name + "."); });
     } else {
         auto const before = material_import_parameters(*record.get<MaterialAsset>()).at(name);
@@ -122,9 +138,10 @@ MaterialAsset merge_import_material(AssetRecord const* old, MaterialAsset incomi
         base = state.at("parameters");
         merge.pins = state.at("pins").get<std::set<std::string>>();
     }
+    bool const incomplete = std::ranges::contains(missing_bindings, "*");
     for (auto& [name, value] : result.items()) {
         auto const* prior = base.contains(name) ? &base.at(name) : nullptr;
-        if (std::ranges::find(missing_bindings, name) != missing_bindings.end()) {
+        if (std::ranges::contains(missing_bindings, name) || (incomplete && (value.is_null() || value.is_object()))) {
             // Omission is not a source clear. Preserve evidence only if the
             // binding was observed on an earlier accepted import.
             if (prior) {
@@ -135,6 +152,9 @@ MaterialAsset merge_import_material(AssetRecord const* old, MaterialAsset incomi
             bool const saved = previous && !local.at(name).is_null();
             if (previous) {
                 value = local.at(name);
+            }
+            if (incomplete && !saved && value.is_null() && (!prior || prior->is_null()) && !std::ranges::contains(missing_bindings, name)) {
+                continue;
             }
             auto const      key = merge.prefix + name;
             bool const      retain = decisions.contains(key) && decisions.at(key) == "local";
@@ -154,6 +174,9 @@ MaterialAsset merge_import_material(AssetRecord const* old, MaterialAsset incomi
         }
     }
     output.import_state = Json{{"parameters", source}, {"pins", merge.pins}}.dump();
-    return previous ? read_import_parameters(result) : incoming;
+    if (!previous) {
+        return incoming;
+    }
+    return apply_parameters(incoming, result);
 }
 } // namespace tajs::assets

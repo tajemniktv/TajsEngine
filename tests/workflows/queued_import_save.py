@@ -47,12 +47,8 @@ def exercise(exe, root, commands, check_limit=False, *, reviewed_source=None):
     if reviewed_source is None:
         source = root / "Triangle.obj"
         source.write_text("o Triangle\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n", encoding="ascii")
-        review = []
-        accept = "modal.save"
     else:
         source = reviewed_source
-        review = ["perform\tmodal.save\tactivate", "wait-for\timport.review.accept\tenabled\ttrue"]
-        accept = "import.review.accept"
     start = root / "start"
     script = root / "queue.tsv"
     log = root / "output.jsonl"
@@ -62,14 +58,12 @@ def exercise(exe, root, commands, check_limit=False, *, reviewed_source=None):
         edits += [
             f"perform\tdetails.field.0\tset-value\tAt save {index}",
             "perform\tstatus.save\tactivate", f"perform\tcommand.{command}.menu\tactivate",
-            # Reviewed imports display task progress here. Read the persisted snapshot below to prove queueing.
-            "assert\timport.progress\tlabel\tSaving accepted assets…" if reviewed_source
-            else f"assert\tstatus.message\tlabel\t{status}",
+            f"assert\timport.progress\tlabel\t{status}",
         ]
     if check_limit:
         edits += [
             "perform\tstatus.save\tactivate", "perform\tcommand.659.menu\tactivate",
-            "assert\tstatus.message\tlabel\tSave queue full. Retry after the pending saves finish.",
+            "assert\timport.progress\tlabel\tSave queue full. Retry after the pending saves finish.",
         ]
     history = []
     if reviewed_source:
@@ -82,8 +76,10 @@ def exercise(exe, root, commands, check_limit=False, *, reviewed_source=None):
         ]
     script.write_text("\n".join([
         "perform\tcommand.126\tactivate", f"drop-file\tcontent.entries\t{source}",
-        "wait-for\tmodal.title\tlabel\tImport assets", *review, "snapshot\tready", f"wait-file\t{start}",
-        f"perform\t{accept}\tactivate", "wait-for\tstatus.save\tlabel\tUnsaved (1)", *history,
+        "wait-for\tmodal.title\tlabel\tImport assets", "perform\tmodal.save\tactivate",
+        "wait-for\timport.review.accept\tenabled\ttrue", "snapshot\tready", f"wait-file\t{start}",
+        "perform\timport.review.accept\tactivate", "wait-for\tstatus.save\tlabel\tUnsaved (1)",
+        "assert\timport.progress\tlabel\tSaving accepted assets…", *history,
         f"perform\toutliner.entity.{camera}\tactivate",
         *edits,
         "perform\tdetails.field.0\tset-value\tLater draft", "snapshot\tedited",
