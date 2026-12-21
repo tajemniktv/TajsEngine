@@ -30,6 +30,7 @@ public:
                                 std::span<Microsoft::WRL::ComPtr<ID3D12Resource> const> destinations, std::size_t bytes,
                                 Record const& record);
     void collect();
+    void wait_idle();
     void append_stats(UploadStagingStats& stats) const;
 
 private:

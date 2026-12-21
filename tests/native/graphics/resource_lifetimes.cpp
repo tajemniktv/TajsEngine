@@ -845,6 +845,32 @@ TEST(GraphicsResourceLifetimesGpu, ReservedGeometryPageRemap) {
     });
     device.wait_idle();
     EXPECT_TRUE(device.submission_complete(device.last_submission()));
+
+    // A copy recording can fail after submitting a mapping but before
+    // submitting its list. No later graphics command need wait for this copy.
+    Microsoft::WRL::ComPtr<ID3D12Fence> gate;
+    ASSERT_TRUE(SUCCEEDED(device.native().CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&gate))));
+    CommandQueue* copy = nullptr;
+    auto const    fail_after_mapping = [&](CommandQueue& commands, ID3D12GraphicsCommandList&, ID3D12Resource&) {
+        copy = &commands;
+        check(commands.native().Wait(gate.Get(), 1), "Hold copy queue");
+        map(commands.retain_mapping_target(*buffer.Get()), 0, 0, false);
+        throw std::logic_error("Discard after mapping");
+    };
+    std::array destinations{buffer};
+    EXPECT_THROW(static_cast<void>(device.copy_queue().try_copy(
+                     device, [](ID3D12Resource&) {}, destinations, 4, fail_after_mapping)),
+                 std::logic_error);
+    ASSERT_NE(copy, nullptr);
+    auto const mapping = copy->last_submission();
+    EXPECT_GT(mapping, 0U);
+    EXPECT_FALSE(copy->submission_complete(mapping));
+    std::jthread release([&] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        EXPECT_TRUE(SUCCEEDED(gate->Signal(1)));
+    });
+    device.wait_idle();
+    EXPECT_TRUE(copy->submission_complete(mapping)) << "Device idle must cover canceled copy mappings";
 }
 
 TEST(GraphicsResourceLifetimesGpu, SmallBuffersShareBackingThroughLastReference) {

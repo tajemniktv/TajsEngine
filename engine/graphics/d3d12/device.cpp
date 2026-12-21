@@ -218,7 +218,7 @@ Device::~Device() {
     if (commands_) {
         try {
             commands_->wait_idle();
-            copy_queue_.collect();
+            copy_queue_.wait_idle();
         } catch (...) {
             // GPU removal has already invalidated the queued work.
         }
@@ -323,7 +323,8 @@ void Device::submit_to(SwapChain* surface, bool const vsync, bool const wait) {
 void Device::wait_idle() {
     TAJS_PROFILE_SCOPE_CATEGORY("GPU.Device.WaitIdle", diagnostics::Category::Wait);
     commands_->wait_idle();
-    copy_queue_.collect();
+    // A canceled copy can have a native mapping fence and no direct reader.
+    copy_queue_.wait_idle();
     validate(true);
 }
 

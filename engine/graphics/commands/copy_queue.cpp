@@ -31,6 +31,11 @@ void CopyQueue::collect() {
         state_->queue.collect_diagnostics();
 }
 
+void CopyQueue::wait_idle() {
+    if (state_)
+        state_->queue.wait_idle();
+}
+
 void CopyQueue::append_stats(UploadStagingStats& stats) const {
     if (state_) {
         stats.copy_bytes = state_->bytes;
