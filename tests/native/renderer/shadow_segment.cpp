@@ -58,9 +58,22 @@ TEST(RendererShadowSegment, AcceptedBlockerSurvivesEarlierUncertainty) {
     EXPECT_EQ(view.trace(receiver, {.1F, .2F, -.75F}).status, Status::Clear);
 }
 
+TEST(RendererShadowSegment, NonSurfaceIndicesCannotIdentifyATriangle) {
+    for (auto topology : {assets::MeshTopology::Points, assets::MeshTopology::Lines}) {
+        auto input = std::make_shared<assets::MeshAsset>();
+        input->topology = topology;
+        input->vertices.resize(4);
+        input->indices = {0, 1, 2, 3};
+        auto section = test::section(9);
+        section.mesh = input;
+        EXPECT_EQ(exact_triangle_prefix(section), 0U);
+        EXPECT_THROW((void)triangle_correspondence(section, 0), std::out_of_range);
+    }
+}
+
 TEST(RendererShadowSegment, MixedPageNeedsAnExactBlocker) {
     // Both triangles cover the segment. The proxy at z=-1 is closer to
-    // the receiver, while only the far triangle maps to an authored face.
+    // the receiver, while only the far triangle maps to a source triangle.
     auto mesh = std::make_shared<assets::MeshAsset>();
     for (float z : {1.F, -1.F}) {
         for (auto position : {XMFLOAT3{-1, -1, z}, XMFLOAT3{1, -1, z}, XMFLOAT3{0, 1, z}}) {
@@ -92,7 +105,7 @@ TEST(RendererShadowSegment, MixedPageNeedsAnExactBlocker) {
     section.source_triangles = std::make_shared<std::vector<unsigned> const>(std::vector<unsigned>{37U, 15U});
     auto const unique = projection.project(published, key, receiver, {.1F, .2F, 0});
     ASSERT_EQ(unique.status, ProjectionStatus::Unique);
-    EXPECT_EQ(unique.source_face, 15U);
+    EXPECT_EQ(unique.source_triangle, 15U);
     EXPECT_NEAR(unique.position_m.z, -1.F, 1e-6F);
     EXPECT_EQ(projection.project(published, key, receiver, emitter).status, ProjectionStatus::Ambiguous);
     EXPECT_EQ(projection.project(published, key, receiver, {.1F, .2F, -2}).status, ProjectionStatus::Miss);
@@ -101,10 +114,10 @@ TEST(RendererShadowSegment, MixedPageNeedsAnExactBlocker) {
     ++key.foliage_owner;
     EXPECT_EQ(projection.project(published, key, receiver, emitter).status, ProjectionStatus::Unavailable);
     section.source_triangles = mixed;
-    EXPECT_EQ(exact_face_prefix(section), 1U);
+    EXPECT_EQ(exact_triangle_prefix(section), 1U);
     auto const exact = triangle_correspondence(section, 0);
-    EXPECT_EQ(exact.source_face, 37U);
-    EXPECT_FALSE(triangle_correspondence(section, 1).source_face);
+    EXPECT_EQ(exact.source_triangle, 37U);
+    EXPECT_FALSE(triangle_correspondence(section, 1).source_triangle);
     auto other = section;
     other.mesh_page = 7;
     EXPECT_EQ(triangle_correspondence(other, 0).surface, exact.surface);

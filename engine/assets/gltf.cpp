@@ -1,6 +1,7 @@
 #include "engine/core/diagnostics/diagnostics.h"
 #include "engine/platform/import_scratch.h"
 #include "engine/assets/gltf.h"
+#include "engine/assets/canonical_mesh.h"
 #include "engine/assets/gltf_codecs.h"
 #include "engine/assets/material_edit.h"
 #include "engine/core/log.h"
@@ -188,7 +189,7 @@ Bytes decode_data_uri(std::string_view uri, std::size_t const limit) {
 
 class SourcePayload {
 public:
-    explicit SourcePayload(std::filesystem::path directory, GltfSourceFile const& observe, ModelImportOptions options)
+    explicit SourcePayload(std::filesystem::path directory, ModelSourceFile const& observe, ModelImportOptions options)
         : directory_(std::move(directory)), observe_(observe), options_(options) {}
 
     std::span<std::uint8_t const> buffer(char const* value) {
@@ -257,7 +258,7 @@ public:
 
 private:
     std::filesystem::path                     directory_;
-    GltfSourceFile const&                     observe_;
+    ModelSourceFile const&                    observe_;
     std::unordered_set<std::filesystem::path> observed_;
     std::vector<platform::MappedFile>         mappings_;
     std::vector<Bytes>                        inline_buffers_;
@@ -786,28 +787,6 @@ XMVECTOR normalized_or(XMVECTOR value, XMVECTOR fallback) {
     return std::isfinite(length_squared) && length_squared > 1e-20F ? value / std::sqrt(length_squared) : fallback;
 }
 
-void generate_flat_normals(MeshAsset& mesh) {
-    if (mesh.indices.size() > max_vertices) {
-        throw std::runtime_error("Flat normals would exceed the glTF vertex limit.");
-    }
-    MeshStream<MeshVertex> flat;
-    flat.reserve(mesh.indices.size());
-    for (std::size_t index = 0U; index < mesh.indices.size(); index += 3U) {
-        auto       a = mesh.vertices[mesh.indices[index]];
-        auto       b = mesh.vertices[mesh.indices[index + 1U]];
-        auto       c = mesh.vertices[mesh.indices[index + 2U]];
-        auto const origin = XMLoadFloat3(&a.position);
-        auto const normal = normalized_or(XMVector3Cross(XMLoadFloat3(&b.position) - origin, XMLoadFloat3(&c.position) - origin),
-                                          XMVectorSet(0.0F, 1.0F, 0.0F, 0.0F));
-        XMStoreFloat3(&a.normal, normal);
-        b.normal = c.normal = a.normal;
-        static_cast<void>(flat.insert(flat.end(), {a, b, c}));
-    }
-    remap_mesh_deformation(mesh, mesh.indices);
-    mesh.vertices = std::move(flat);
-    std::iota(mesh.indices.begin(), mesh.indices.end(), std::uint32_t{});
-}
-
 bool quantized_component(cgltf_component_type const component) {
     return component == cgltf_component_type_r_8 || component == cgltf_component_type_r_8u || component == cgltf_component_type_r_16 ||
            component == cgltf_component_type_r_16u;
@@ -917,11 +896,11 @@ void read_deformation(cgltf_primitive const& primitive, MeshAsset& mesh, bool co
     validate_mesh_deformation(mesh);
 }
 
-std::shared_ptr<MeshAsset> read_mesh(cgltf_primitive const& primitive, SurfaceMaterial const& material, bool const quantized,
-                                     bool const decoded_geometry = false) {
+CanonicalIndexedSection read_indexed_section(std::shared_ptr<MeshAsset> const& mesh, cgltf_primitive const& primitive,
+                                             SurfaceMaterial const& material, bool const quantized, bool const decoded_geometry = false) {
     if (primitive.has_draco_mesh_compression != 0) {
         DecodedGltfPrimitive const decoded(primitive, max_payload_bytes);
-        return read_mesh(decoded.get(), material, quantized, true);
+        return read_indexed_section(mesh, decoded.get(), material, quantized, true);
     }
     bool const triangles = primitive.type == cgltf_primitive_type_triangles || primitive.type == cgltf_primitive_type_triangle_strip ||
                            primitive.type == cgltf_primitive_type_triangle_fan;
@@ -941,7 +920,6 @@ std::shared_ptr<MeshAsset> read_mesh(cgltf_primitive const& primitive, SurfaceMa
         throw std::runtime_error("A glTF POSITION accessor needs FLOAT or a declared KHR_mesh_quantization integer type.");
     }
     auto const vertex_count = positions->count;
-    auto       mesh = std::make_shared<MeshAsset>();
     mesh->topology = triangles ? MeshTopology::Triangles : lines ? MeshTopology::Lines : MeshTopology::Points;
     mesh->shading = triangles || (normals && tangents) ? MeshShading::Surface
                     : normals                          ? MeshShading::SurfaceWithoutNormalMaps
@@ -1010,12 +988,6 @@ std::shared_ptr<MeshAsset> read_mesh(cgltf_primitive const& primitive, SurfaceMa
             mesh->indices[segment * 2U + 1U] = source[(segment + 1U) % source.size()];
         }
     }
-    if (triangles) {
-        for (std::size_t index = 0U; index < mesh->indices.size(); index += 3U) {
-            std::swap(mesh->indices[index + 1U], mesh->indices[index + 2U]);
-        }
-    }
-
     {
         auto const      values = read_attribute(*positions, cgltf_type_vec3, vertex_count);
         constexpr float infinity = std::numeric_limits<float>::infinity();
@@ -1077,7 +1049,7 @@ std::shared_ptr<MeshAsset> read_mesh(cgltf_primitive const& primitive, SurfaceMa
                                  ? material.normal_texture.texcoord
                                  : (uv0 != nullptr || uv1 == nullptr || (normals != nullptr && tangents != nullptr) ? 0U : 1U);
     read_deformation(primitive, *mesh, quantized, decoded_geometry);
-    if (normals != nullptr && tangents != nullptr) {
+    if (tangents != nullptr) {
         if (tangents->component_type != cgltf_component_type_r_32f && !(quantized && signed_normalized(*tangents))) {
             throw std::runtime_error("A glTF TANGENT accessor needs FLOAT or declared normalized signed quantized components.");
         }
@@ -1089,16 +1061,12 @@ std::shared_ptr<MeshAsset> read_mesh(cgltf_primitive const& primitive, SurfaceMa
             }
             mesh->vertices[index].tangent = {values[index * 4U], values[index * 4U + 1U], -values[index * 4U + 2U], -sign};
         }
-    } else {
-        if (normals == nullptr && triangles) {
-            generate_flat_normals(*mesh);
-        } else if (normals == nullptr) {
-            for (auto& vertex : mesh->vertices)
-                vertex.normal = {0, 1, 0};
-        }
-        generate_tangents(*mesh);
     }
-    return mesh;
+    return {.source = mesh,
+            .has_normals = normals != nullptr,
+            .has_tangents = tangents != nullptr,
+            .has_colors = colors != nullptr,
+            .reverse_winding = triangles};
 }
 
 char const* parse_error(cgltf_result result) {
@@ -1182,7 +1150,7 @@ std::optional<nlohmann::json> source_extension(std::span<cgltf_extension const> 
     return {};
 }
 
-void read_image_based_environment(cgltf_data const& data, SourcePayload& payload, GltfAsset& result) {
+void read_image_based_environment(cgltf_data const& data, SourcePayload& payload, ModelSource& result) {
     constexpr std::string_view name = "EXT_lights_image_based";
     auto const*                scene = data.scene ? data.scene : data.scenes_count != 0 ? data.scenes : nullptr;
     if (!scene) {
@@ -1290,7 +1258,7 @@ void read_image_based_environment(cgltf_data const& data, SourcePayload& payload
     result.environments.push_back(std::move(imported));
 }
 
-void read_cameras_lights(cgltf_data const& data, GltfAsset& result) {
+void read_cameras_lights(cgltf_data const& data, ModelSource& result) {
     auto const cameras = identify_sources(std::span<cgltf_camera const>(data.cameras, data.cameras_count), "Camera");
     result.cameras.reserve(data.cameras_count);
     for (std::size_t index = 0U; index < data.cameras_count; ++index) {
@@ -1623,7 +1591,7 @@ std::shared_ptr<AnimationSetAsset> read_animation_source(cgltf_data const& data)
     return result;
 }
 
-GltfAsset read_scene(cgltf_data const& data, MaterialReader& materials, SourcePayload& payload) {
+ModelSource read_scene(cgltf_data const& data, MaterialReader& materials, SourcePayload& payload) {
     auto const     reflect = XMMatrixScaling(1.0F, 1.0F, -1.0F);
     constexpr auto identity = XMFLOAT4X4(1.0F, 0.0F, 0.0F, 0.0F, 0.0F, 1.0F, 0.0F, 0.0F, 0.0F, 0.0F, 1.0F, 0.0F, 0.0F, 0.0F, 0.0F, 1.0F);
     std::vector<std::size_t>                     bases(data.meshes_count);
@@ -1664,7 +1632,7 @@ GltfAsset read_scene(cgltf_data const& data, MaterialReader& materials, SourcePa
         }
     }
 
-    GltfAsset result;
+    ModelSource result;
     read_cameras_lights(data, result);
     result.animation = read_animation_source(data);
     if (result.animation) {
@@ -1732,7 +1700,7 @@ GltfAsset read_scene(cgltf_data const& data, MaterialReader& materials, SourcePa
         if (!finite_affine(local) || !finite_affine(world)) {
             throw std::runtime_error("A glTF node has an invalid affine transform.");
         }
-        GltfNode imported{.name = decoded_json_string(node->name), .parent = parent_node, .mesh = {}, .transform = {}};
+        ModelNode imported{.name = decoded_json_string(node->name), .parent = parent_node, .mesh = {}, .transform = {}};
         XMStoreFloat4x4(&imported.transform, converted);
         imported.visible = node_visible(*node);
         if (result.animation) {
@@ -1764,7 +1732,10 @@ GltfAsset read_scene(cgltf_data const& data, MaterialReader& materials, SourcePa
             auto& catalog_mesh = result.mesh_sources[source_mesh];
             catalog_mesh.name = mesh_sources[source_mesh].name;
             catalog_mesh.key = mesh_sources[source_mesh].key;
+            std::shared_ptr<CanonicalMesh> definition;
             if (catalog_mesh.primitives.empty()) {
+                definition = std::make_shared<CanonicalMesh>();
+                definition->indexed.reserve(node->mesh->primitives_count);
                 // Keep unmapped named variants too: selecting one resets this
                 // mesh to its ordinary defaults, as the source variant requires.
                 for (auto const& variant : variant_sources) {
@@ -1780,7 +1751,19 @@ GltfAsset read_scene(cgltf_data const& data, MaterialReader& materials, SourcePa
                     if (fresh) {
                         surface->second = std::make_shared<SurfaceMaterial const>(materials.read(source_primitive.material));
                     }
-                    auto primitive = read_mesh(source_primitive, *surface->second, quantized);
+                    auto source = std::make_shared<MeshAsset>();
+                    auto section = read_indexed_section(source, source_primitive, *surface->second, quantized);
+                    for (std::size_t target = 0; target < source->morph_targets.size() && target < node->mesh->target_names_count;
+                         ++target) {
+                        source->morph_targets[target].name = decoded_json_string(node->mesh->target_names[target]);
+                    }
+                    source->source_primitive_index = index;
+                    source->source_mesh_name = mesh_name;
+                    source->source_name_unique = !mesh_name.empty() && name_counts.at(mesh_name) == 1U &&
+                                                 std::ranges::none_of(mesh_name, [](unsigned char const value) { return value < 32U; });
+                    staging.stage(*source);
+                    definition->indexed.push_back(std::move(section));
+                    auto primitive = std::make_shared<MeshAsset>(build_mesh_section(*definition, index));
                     catalog_mesh.primitives.push_back(mesh_index);
                     auto const material_identity = source_primitive.material != nullptr
                                                        ? material_sources[cgltf_material_index(&data, source_primitive.material)]
@@ -1800,14 +1783,6 @@ GltfAsset read_scene(cgltf_data const& data, MaterialReader& materials, SourcePa
                         catalog_mesh.variants[binding.variant].bindings.push_back(
                             {.primitive = mesh_index, .material = variant_material(binding.material)});
                     }
-                    for (std::size_t target = 0; target < primitive->morph_targets.size() && target < node->mesh->target_names_count;
-                         ++target) {
-                        primitive->morph_targets[target].name = decoded_json_string(node->mesh->target_names[target]);
-                    }
-                    primitive->source_mesh_name = mesh_name;
-                    primitive->source_primitive_index = index;
-                    primitive->source_name_unique = !mesh_name.empty() && name_counts.at(mesh_name) == 1U &&
-                                                    std::ranges::none_of(mesh_name, [](unsigned char const value) { return value < 32U; });
                     staging.stage(*primitive);
                     mesh = std::move(primitive);
                 }
@@ -1823,6 +1798,9 @@ GltfAsset read_scene(cgltf_data const& data, MaterialReader& materials, SourcePa
                          .mesh = mesh_index,
                          .transform = world});
                 }
+            }
+            if (definition) {
+                catalog_mesh.canonical = std::move(definition);
             }
         }
 
@@ -1909,8 +1887,8 @@ GltfAsset read_scene(cgltf_data const& data, MaterialReader& materials, SourcePa
 }
 } // namespace
 
-GltfAsset load_gltf(std::filesystem::path const& path, GltfSourceFile const& observe, bool include_unused_external_images,
-                    ModelImportOptions import_options) try {
+ModelSource load_gltf(std::filesystem::path const& path, ModelSourceFile const& observe, bool include_unused_external_images,
+                      ModelImportOptions import_options) try {
     TAJS_PROFILE_SCOPE_CATEGORY("Asset.Import.glTF", tajs::diagnostics::Category::Asset);
     platform::MappedFile const document(path);
     auto const                 bytes = document.bytes();
@@ -1925,8 +1903,8 @@ GltfAsset load_gltf(std::filesystem::path const& path, GltfSourceFile const& obs
     throw;
 }
 
-GltfAsset decode_model_document(std::filesystem::path const& path, std::span<std::uint8_t const> bytes, GltfSourceFile const& observe,
-                                bool include_unused_external_images, ModelImportOptions import_options) {
+ModelSource decode_model_document(std::filesystem::path const& path, std::span<std::uint8_t const> bytes, ModelSourceFile const& observe,
+                                  bool include_unused_external_images, ModelImportOptions import_options) {
     SourcePayload           payload(path.parent_path(), observe, import_options);
     constexpr cgltf_options options{};
     cgltf_data*             parsed = nullptr;

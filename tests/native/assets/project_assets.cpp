@@ -1,6 +1,7 @@
 #include "tests/support/environment.h"
 #include "engine/entity_graph/native_graph.h"
 #include "engine/assets/native_import.h"
+#include "engine/assets/canonical_mesh.h"
 #include "engine/scene/authoring.h"
 #include "engine/scene/scene_instances.h"
 #include "engine/platform/png.h"
@@ -330,7 +331,7 @@ void check_managed_import_and_relink(const std::filesystem::path& directory) {
     const auto  texture = database.find(snapshot, "texture:index:0")->id;
     const auto  removed_mesh = database.find(snapshot, "mesh:name:Bracket")->id;
     require(group && fingerprint.size() == 64 && record.import_provenance->importer == "gltf" &&
-                record.import_provenance->importer_version == 2 && std::filesystem::is_regular_file(snapshot) &&
+                record.import_provenance->importer_version == 3 && std::filesystem::is_regular_file(snapshot) &&
                 std::filesystem::is_regular_file(snapshot.parent_path().parent_path() / "mesh.bin") &&
                 std::filesystem::is_regular_file(snapshot.parent_path().parent_path() / "parent.png"),
             "Managed glTF must record group provenance and copy the root and both external sidecars.");
@@ -415,9 +416,14 @@ TEST(AssetsReimportMaterialAuthoring, BlenderProjectionRefreshKeepsAuthoredEdits
         surface->base_color_texture.texcoord = channel;
         surface->normal_texture = surface->base_color_texture;
         model.material_sources[0].surface = surface;
-        auto geometry = std::make_shared<assets::MeshAsset>(*model.meshes[0]);
+        auto& mesh = model.mesh_sources.at(0);
+        auto  definition = std::make_shared<assets::CanonicalMesh>(*mesh.canonical);
+        auto& section = definition->indexed.at(0);
+        auto  geometry = std::make_shared<assets::MeshAsset>(*section.source);
         geometry->tangent_texcoord = channel;
-        model.meshes[0] = geometry;
+        section.source = std::move(geometry);
+        model.meshes.at(mesh.primitives.at(0)) = std::make_shared<assets::MeshAsset>(assets::build_mesh_section(*definition, 0));
+        mesh.canonical = std::move(definition);
     };
     project(0);
     auto const ids = assets::import_model_assets(database, source, model, false);

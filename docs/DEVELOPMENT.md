@@ -166,10 +166,12 @@ python tools/migrate_project.py $exe $project --switch
 
 Use `verify-meshes` to decode each native static mesh asset and check indexed
 geometry and bounds, one record at a time. It reports canonical mesh, face
-and corner counts separately from indexed-only meshes. For a canonical mesh
-it also checks the stored triangle mappings against the indexed attributes.
-It fails on an empty inventory or an invalid mesh. Comparing the imported
-definition with the original file still requires an independent check.
+and corner counts separately from indexed-only meshes. For a native mesh
+with canonical geometry it also checks correspondence, rebuilds one section
+at a time and compares the stored normal and tangent at each index. This
+can take extra time and memory. It fails on an empty inventory or an invalid
+mesh. The rebuild detects inconsistent products. Checking the source conversion
+or the frame generation algorithm still requires independent expectations.
 
 For [Blender normal conversion](IMPORTS.md#coordinates-and-normal-direction),
 use a Development build, Blender with Cycles, NumPy, Pillow and a hardware

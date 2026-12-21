@@ -96,7 +96,9 @@ template <class V> bool finite_vector(V const& value) {
     return true;
 }
 
-void check_mesh(MeshAsset const& mesh, bool allow_terrain_cutouts = false) {
+} // namespace
+
+void validate_mesh_streams(MeshAsset const& mesh, bool allow_terrain_cutouts) {
     validate_mesh_deformation(mesh);
     auto const primitive_size = vertices_per_primitive(mesh.topology);
     if (primitive_size == 0 || mesh.shading > MeshShading::SurfaceWithoutNormalMaps || mesh.vertices.empty() ||
@@ -121,6 +123,7 @@ void check_mesh(MeshAsset const& mesh, bool allow_terrain_cutouts = false) {
     }
 }
 
+namespace {
 using MaterialMask = std::bitset<material_property_count>;
 constexpr MaterialMask all_parameters = ~MaterialMask{};
 
@@ -275,7 +278,7 @@ void check_payload(AssetPayload const& payload) {
                     if (!primitive.mesh || primitive.slot >= asset.slots.size()) {
                         throw std::invalid_argument("A static mesh primitive references an invalid material slot.");
                     }
-                    check_mesh(*primitive.mesh, asset.terrain && !asset.terrain->cutout_cells.empty());
+                    validate_mesh_streams(*primitive.mesh, asset.terrain && !asset.terrain->cutout_cells.empty());
                 }
                 std::unordered_set<std::string_view> variants;
                 for (auto const& variant : asset.variants) {
@@ -1738,7 +1741,7 @@ std::shared_ptr<MeshAsset const> decode_mesh_section(std::istream& input, std::u
     auto        mesh = read_mesh_geometry(reader, version);
     if (!reader.at_end())
         throw std::runtime_error("Unexpected section data.");
-    check_mesh(*mesh, cutouts);
+    validate_mesh_streams(*mesh, cutouts);
     return mesh;
 }
 static void write_geometry(std::ostream& output, StaticMeshAsset const& asset, bool compressed, std::vector<std::uint64_t>* offsets) {
@@ -1748,7 +1751,7 @@ static void write_geometry(std::ostream& output, StaticMeshAsset const& asset, b
         if (!primitive.mesh) {
             throw std::invalid_argument("A static mesh primitive is missing geometry.");
         }
-        check_mesh(*primitive.mesh, asset.terrain && !asset.terrain->cutout_cells.empty());
+        validate_mesh_streams(*primitive.mesh, asset.terrain && !asset.terrain->cutout_cells.empty());
         if (offsets)
             offsets->push_back(static_cast<std::uint64_t>(output.tellp()));
         write_mesh_geometry(writer, *primitive.mesh, compressed, offsets != nullptr);
@@ -1773,7 +1776,7 @@ std::vector<std::shared_ptr<MeshAsset const>> read_static_mesh_bulk(std::istream
     std::vector<std::shared_ptr<MeshAsset const>> meshes(reader.count(43U));
     for (auto& mesh : meshes) {
         mesh = read_mesh_geometry(reader, version);
-        check_mesh(*mesh, allow_terrain_cutouts);
+        validate_mesh_streams(*mesh, allow_terrain_cutouts);
     }
     if (!reader.at_end()) {
         throw std::runtime_error("Unexpected trailing data in static mesh geometry.");

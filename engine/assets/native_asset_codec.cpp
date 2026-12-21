@@ -116,8 +116,9 @@ std::string path_string(std::filesystem::path const& path) {
 void check_mesh_definition(std::optional<ImportProvenance> const& source, bool present) {
     // OBJ v2 is the first importer that publishes authored polygon boundaries.
     // Never substitute the indexed cache for a missing source definition.
-    if (!present && source && source->importer == "obj" && source->importer_version >= 2U) {
-        throw std::invalid_argument("An imported OBJ mesh is missing its canonical geometry.");
+    if (!present && source &&
+        ((source->importer == "obj" && source->importer_version >= 2U) || (source->importer == "gltf" && source->importer_version >= 3U))) {
+        throw std::invalid_argument("An imported mesh is missing its canonical geometry.");
     }
 }
 

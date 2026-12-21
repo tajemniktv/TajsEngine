@@ -1,6 +1,7 @@
 #include "engine/assets/canonical_mesh_codec.h"
 
 #include "engine/assets/canonical_mesh.h"
+#include "engine/assets/mesh_stream.h"
 
 #include <array>
 #include <bit>
@@ -9,6 +10,7 @@
 #include <limits>
 #include <ostream>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 
 namespace tajs::assets {
@@ -16,12 +18,21 @@ namespace {
 static_assert(std::endian::native == std::endian::little && sizeof(float) == 4U && std::numeric_limits<float>::is_iec559);
 
 constexpr std::uint32_t magic = 0x4d434a54U; // TJCM
-constexpr std::uint32_t version = 1U;
+constexpr std::uint32_t polygon_version = 1U;
+constexpr std::uint32_t indexed_version = 2U;
 // Each record is composed of 32-bit little-endian words. Fields are listed
 // explicitly below so no C++ struct layout or padding enters the format.
 constexpr std::array record_words{4U, 12U, 5U, 4U, 4U};
 using RecordCounts = std::array<std::uint32_t, record_words.size()>;
-constexpr auto header_size = (2U + record_words.size()) * sizeof(std::uint32_t);
+constexpr auto          header_size = (2U + record_words.size()) * sizeof(std::uint32_t);
+constexpr auto          indexed_header_size = 4U * sizeof(std::uint32_t);
+constexpr auto          geometry_count_size = sizeof(std::uint32_t);
+constexpr auto          attribute_flags_size = sizeof(std::uint32_t);
+constexpr std::uint32_t normal_flag = 1U, tangent_flag = 2U, color_flag = 4U, reverse_winding_flag = 8U;
+constexpr std::uint32_t geometry_raw_version = 3U, geometry_chunked_version = 5U;
+// Name length, source ordinal, three attribute bytes, bounds, five stream
+// counts, deform-normal flag, topology and shading from static mesh bulk.
+constexpr std::uint64_t geometry_record_size = 4U + 4U + 3U + 24U + 5U * 4U + 1U + 2U;
 
 std::uint32_t checked_count(std::size_t count) {
     if (count > UINT32_MAX) {
@@ -43,6 +54,36 @@ std::uint64_t bulk_size(RecordCounts const& counts) {
     return size;
 }
 
+void add_payload_bytes(std::uint64_t& size, std::uint64_t bytes) {
+    if (bytes > UINT32_MAX - size) {
+        throw std::length_error("A native canonical mesh payload is too large.");
+    }
+    size += bytes;
+}
+
+std::uint64_t indexed_bulk_size(CanonicalMesh const& mesh) {
+    if (!mesh.points.empty() || !mesh.corners.empty() || !mesh.faces.empty() || !mesh.triangles.empty() || !mesh.sections.empty()) {
+        throw std::invalid_argument("A canonical mesh cannot combine indexed and polygon sections.");
+    }
+    std::uint64_t size = indexed_header_size + geometry_count_size;
+    add_payload_bytes(size, attribute_flags_size * std::uint64_t{checked_count(mesh.indexed.size())});
+    for (auto const& section : mesh.indexed) {
+        if (!section.source) {
+            throw std::invalid_argument("A canonical indexed section is missing its source geometry.");
+        }
+        auto const& source = *section.source;
+        add_payload_bytes(size, geometry_record_size + checked_count(source.source_mesh_name.size()) +
+                                    72ULL * checked_count(source.vertices.size()) + 4ULL * checked_count(source.indices.size()) +
+                                    8ULL * checked_count(source.skin_vertices.size()) +
+                                    8ULL * checked_count(source.skin_influences.size()));
+        for (auto const& target : source.morph_targets) {
+            add_payload_bytes(size, 16ULL + checked_count(target.name.size()) + 12ULL * checked_count(target.positions.size()) +
+                                        12ULL * checked_count(target.normals.size()) + 12ULL * checked_count(target.tangents.size()));
+        }
+    }
+    return size;
+}
+
 template <std::size_t Size> void write_words(std::ostream& output, std::array<std::uint32_t, Size> const& words) {
     if (!output.write(reinterpret_cast<char const*>(words.data()), static_cast<std::streamsize>(Size * sizeof(std::uint32_t)))) {
         throw std::runtime_error("Could not write native canonical mesh data.");
@@ -59,9 +100,84 @@ template <std::size_t Size> std::array<std::uint32_t, Size> read_words(std::istr
 
 std::uint32_t float_word(float value) { return std::bit_cast<std::uint32_t>(value); }
 float word_float(std::uint32_t word) { return std::bit_cast<float>(word); }
+
+void require_end(std::istream& input) {
+    if (input.peek() != std::istream::traits_type::eof()) {
+        throw std::runtime_error("Unexpected trailing native canonical mesh data.");
+    }
+}
+
+void write_indexed_bulk(std::ostream& output, CanonicalMesh const& mesh) {
+    StaticMeshAsset geometry;
+    geometry.primitives.reserve(mesh.indexed.size());
+    bool compressed = false;
+    for (auto const& section : mesh.indexed) {
+        geometry.primitives.push_back({.mesh = section.source});
+        compressed |= section.source->vertices.size() >= 256U;
+    }
+    auto const start = compressed ? output.tellp() : std::ostream::pos_type{};
+    if (start == std::ostream::pos_type(-1)) {
+        throw std::runtime_error("Could not determine the canonical mesh output offset.");
+    }
+    write_words(output, std::array{magic, indexed_version, checked_count(mesh.indexed.size()),
+                                   compressed ? geometry_chunked_version : geometry_raw_version});
+    for (auto const& section : mesh.indexed) {
+        auto const flags = (section.has_normals ? normal_flag : 0U) | (section.has_tangents ? tangent_flag : 0U) |
+                           (section.has_colors ? color_flag : 0U) | (section.reverse_winding ? reverse_winding_flag : 0U);
+        write_words(output, std::array{flags});
+    }
+    if (compressed) {
+        auto const offsets = write_indexed_geometry(output, geometry, true);
+        if (offsets.back() - static_cast<std::uint64_t>(start) > UINT32_MAX) {
+            throw std::length_error("A native canonical mesh payload is too large.");
+        }
+    } else {
+        write_static_mesh_bulk(output, geometry);
+    }
+}
+
+CanonicalMesh read_indexed_bulk(std::istream& input, std::uint64_t size) {
+    if (size < indexed_header_size + geometry_count_size) {
+        throw std::runtime_error("Invalid canonical indexed mesh payload size.");
+    }
+    auto const [count, geometry_version] = read_words<2U>(input);
+    auto const remaining = size - indexed_header_size;
+    if (!count || count > (remaining - geometry_count_size) / (attribute_flags_size + geometry_record_size) ||
+        (geometry_version != geometry_raw_version && geometry_version != geometry_chunked_version)) {
+        throw std::runtime_error("Invalid canonical indexed mesh section count or geometry version.");
+    }
+    CanonicalMesh result;
+    result.indexed.resize(count);
+    for (auto& section : result.indexed) {
+        auto const [flags] = read_words<1U>(input);
+        if (flags & ~(normal_flag | tangent_flag | color_flag | reverse_winding_flag)) {
+            throw std::runtime_error("Invalid canonical indexed mesh attribute flags.");
+        }
+        section.has_normals = (flags & normal_flag) != 0U;
+        section.has_tangents = (flags & tangent_flag) != 0U;
+        section.has_colors = (flags & color_flag) != 0U;
+        section.reverse_winding = (flags & reverse_winding_flag) != 0U;
+    }
+    try {
+        auto sections = read_static_mesh_bulk(input, remaining - attribute_flags_size * std::uint64_t{count}, geometry_version);
+        if (sections.size() != count) {
+            throw std::runtime_error("Canonical indexed mesh geometry and attribute counts disagree.");
+        }
+        for (std::size_t i = 0; i < sections.size(); ++i) {
+            result.indexed[i].source = std::move(sections[i]);
+        }
+    } catch (std::invalid_argument const& error) {
+        throw std::runtime_error(error.what());
+    }
+    require_end(input);
+    return result;
+}
 } // namespace
 
 std::uint64_t canonical_mesh_bulk_size(CanonicalMesh const& mesh) {
+    if (!mesh.indexed.empty()) {
+        return indexed_bulk_size(mesh);
+    }
     auto const size = bulk_size(record_counts(mesh));
     if (size > UINT32_MAX) {
         throw std::length_error("A native canonical mesh payload is too large.");
@@ -71,7 +187,11 @@ std::uint64_t canonical_mesh_bulk_size(CanonicalMesh const& mesh) {
 
 void write_canonical_mesh_bulk(std::ostream& output, CanonicalMesh const& mesh) {
     static_cast<void>(canonical_mesh_bulk_size(mesh));
-    write_words(output, std::array{magic, version});
+    if (!mesh.indexed.empty()) {
+        write_indexed_bulk(output, mesh);
+        return;
+    }
+    write_words(output, std::array{magic, polygon_version});
     write_words(output, record_counts(mesh));
     for (auto const& point : mesh.points) {
         write_words(output, std::array{float_word(point.position.x), float_word(point.position.y), float_word(point.position.z),
@@ -95,12 +215,18 @@ void write_canonical_mesh_bulk(std::ostream& output, CanonicalMesh const& mesh) 
 }
 
 CanonicalMesh read_canonical_mesh_bulk(std::istream& input, std::uint64_t size) {
-    if (size < header_size || size > UINT32_MAX) {
+    if (size < 2U * sizeof(std::uint32_t) || size > UINT32_MAX) {
         throw std::runtime_error("Invalid native canonical mesh payload size.");
     }
     auto const [tag, stored_version] = read_words<2U>(input);
-    if (tag != magic || stored_version != version) {
+    if (tag == magic && stored_version == indexed_version) {
+        return read_indexed_bulk(input, size);
+    }
+    if (tag != magic || stored_version != polygon_version) {
         throw std::runtime_error("Unsupported native canonical mesh bulk format.");
+    }
+    if (size < header_size) {
+        throw std::runtime_error("Invalid native canonical mesh payload size.");
     }
     auto const counts = read_words<record_words.size()>(input);
     if (bulk_size(counts) != size) {
@@ -112,7 +238,8 @@ CanonicalMesh read_canonical_mesh_bulk(std::istream& input, std::uint64_t size) 
                          .corners = std::vector<CanonicalCorner>(corner_total),
                          .faces = std::vector<CanonicalFace>(face_total),
                          .triangles = std::vector<CanonicalTriangle>(triangle_total),
-                         .sections = std::vector<CanonicalSection>(section_total)};
+                         .sections = std::vector<CanonicalSection>(section_total),
+                         .indexed = {}};
     for (auto& point : result.points) {
         auto const [x, y, z, source_point] = read_words<record_words[0]>(input);
         point = {.position = {word_float(x), word_float(y), word_float(z)}, .source_point = source_point};
@@ -146,9 +273,7 @@ CanonicalMesh read_canonical_mesh_bulk(std::istream& input, std::uint64_t size) 
                    .texcoord_mask = texcoord_mask,
                    .tangent_texcoord = tangent_texcoord};
     }
-    if (input.peek() != std::istream::traits_type::eof()) {
-        throw std::runtime_error("Unexpected trailing native canonical mesh data.");
-    }
+    require_end(input);
     return result;
 }
 } // namespace tajs::assets

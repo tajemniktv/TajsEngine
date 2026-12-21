@@ -488,7 +488,7 @@ void RenderScene::trace_geometry(GeometryTrace& trace, std::span<SceneInstance c
 }
 
 unsigned RenderScene::source_triangle(SceneInstance const& row, unsigned local) {
-    return triangle_correspondence(row, local).source_face.value_or(~0U);
+    return triangle_correspondence(row, local).source_triangle.value_or(~0U);
 }
 
 static bool back_receiver(SceneInstance const& row) {
@@ -824,7 +824,7 @@ ShadowReceiverResult RenderScene::explain_receiver(ShadowPublication publication
         .publication = publication, .frame_id = frame_id, .light_entity = source_light(sample.request.light).value(), .sample = sample};
     bool const ray = (sample.flags & RayIssued) != 0;
     result.complete_geometry = complete_shadow_depth() && std::ranges::none_of(instances_, [ray](auto const& row) {
-                                   return (ray ? row.readers.rays && row.casts_shadows : row.map_caster()) && has_proxy_faces(row);
+                                   return (ray ? row.readers.rays && row.casts_shadows : row.map_caster()) && has_proxy_triangles(row);
                                });
     if (sample.receiver_count == 0) {
         return result;
@@ -854,7 +854,7 @@ ShadowReceiverResult RenderScene::explain_receiver(ShadowPublication publication
             // A GPU any-hit identifies one contributing row, never the closest.
             // A proxy hit cannot certify a blocker in the authored source.
             result.ray_result = ReceiverOcclusion::Incomplete;
-            if (!has_proxy_faces(instances_.at(sample.caster_row))) {
+            if (!has_proxy_triangles(instances_.at(sample.caster_row))) {
                 result.caster = participant(sample.caster_row);
                 result.ray_result = ReceiverOcclusion::Blocked;
             }
@@ -883,7 +883,7 @@ SourceProjection SourceProjectionView::project(GeometryPublication expected, sce
         auto const& row = sections[i];
         if (!matches(row))
             continue;
-        if (!row.mesh || !acceleration->has_blas(i) || has_proxy_faces(row) || row.material.displacement_steps > 0)
+        if (!row.mesh || !acceleration->has_blas(i) || has_proxy_triangles(row) || row.material.displacement_steps > 0)
             return {Status::Incomplete};
         found = true;
     }
@@ -894,14 +894,14 @@ SourceProjection SourceProjectionView::project(GeometryPublication expected, sce
         auto const& row = sections[hit.instance];
         if (!matches(row))
             return false;
-        auto const face = triangle_correspondence(row, acceleration->triangle(hit).source_triangle).source_face;
-        if (!face) {
+        auto const source_triangle = triangle_correspondence(row, acceleration->triangle(hit).source_triangle).source_triangle;
+        if (!source_triangle) {
             result = {Status::Incomplete};
             return true;
         }
         if (result.status == Status::Unique)
             return true;
-        result = {Status::Unique, *face, hit.barycentrics};
+        result = {Status::Unique, *source_triangle, hit.barycentrics};
         XMStoreFloat3(&result.position_m, XMLoadFloat3(&start) + XMLoadFloat3(&ray.direction) * hit.distance);
         return false;
     });
@@ -943,7 +943,7 @@ ShadowSegmentResult ShadowSegmentView::trace(XMFLOAT3 receiver_m, XMFLOAT3 emitt
             return false;
         }
         auto const& triangle = acceleration->triangle(hit);
-        auto const  source_triangle = triangle_correspondence(section, triangle.source_triangle).source_face;
+        auto const  source_triangle = triangle_correspondence(section, triangle.source_triangle).source_triangle;
         if (!source_triangle) {
             result = {.status = Status::Incomplete,
                       .publication = publication,
@@ -989,7 +989,7 @@ ShadowSegmentResult ShadowSegmentView::trace(XMFLOAT3 receiver_m, XMFLOAT3 emitt
     };
     for (std::size_t row = 0; row < sections.size(); ++row) {
         auto const& section = sections[row];
-        bool const  proxy = has_proxy_faces(section);
+        bool const  proxy = has_proxy_triangles(section);
         if ((proxy || !section.mesh || !acceleration->has_blas(row)) && relevant(section)) {
             return {.status = Status::Incomplete,
                     .publication = publication,
@@ -2538,14 +2538,14 @@ D3D12_GPU_VIRTUAL_ADDRESS RenderScene::surface_instances(unsigned const frame_sl
         auto const  previous = previous_surfaces_.find(instance.surface_key());
         bool const  has_previous = previous != previous_surfaces_.end() && continuous_pose(previous->second.mesh, instance.mesh);
         bool const  previous_pose = has_previous && previous->second.mesh != instance.mesh;
-        // Hierarchy pages append simplified clusters after the source faces.
+        // Hierarchy pages append simplified clusters after the source triangles.
         // Encode first proxy triangle + 1 in the spare high bits. A fully
         // exact page needs no per-pixel correction.
         unsigned proxy = 0;
-        if (has_proxy_faces(instance)) {
-            auto const first = exact_face_prefix(instance);
+        if (has_proxy_triangles(instance)) {
+            auto const first = exact_triangle_prefix(instance);
             if (first >= 0x07ff'ffff)
-                throw std::overflow_error("Proxy face range exceeds the surface record.");
+                throw std::overflow_error("Proxy triangle range exceeds the surface record.");
             proxy = first + 1;
             if (instance.mesh_page && !instance.readers.caster)
                 proxy |= 1U << 27U;

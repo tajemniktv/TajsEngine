@@ -1,5 +1,6 @@
 #include "engine/core/diagnostics/diagnostics.h"
 #include "engine/assets/native_import.h"
+#include "engine/assets/canonical_mesh.h"
 #include "engine/assets/native_asset_codec.h"
 #include "engine/assets/obj.h"
 #include "engine/assets/fbx.h"
@@ -319,11 +320,11 @@ AssetId import_image(AssetDatabase& database, ImportRun& run, std::string key, s
 } // namespace
 
 namespace {
-std::vector<AssetId> import_gltf_meshes(AssetDatabase& staged, GltfAsset const& gltf, ImportRun& run, AssetDatabase const& original,
-                                        std::vector<std::string>* diagnostics = nullptr) {
+std::vector<AssetId> import_model_meshes(AssetDatabase& staged, ModelSource const& model, ImportRun& run, AssetDatabase const& original,
+                                         std::vector<std::string>* diagnostics = nullptr) {
     std::unordered_map<ImageAsset const*, AssetId>      images;
     std::unordered_map<ImageAsset const*, TextureGroup> groups;
-    for (auto const& identity : gltf.material_sources) {
+    for (auto const& identity : model.material_sources) {
         if (!identity.surface)
             continue;
         for (std::size_t slot = 0; slot < material_texture_count; ++slot) {
@@ -340,7 +341,7 @@ std::vector<AssetId> import_gltf_meshes(AssetDatabase& staged, GltfAsset const& 
         }
     }
     std::vector<AssetRecord> image_edits;
-    for (auto const& image : gltf.images) {
+    for (auto const& image : model.images) {
         auto const id = import_image(staged, run, "texture:" + image.key, image.name,
                                      Texture2DAsset{.image = image.image, .color_space = image.color_space}, run.refresh,
                                      groups[image.image.get()], &image_edits);
@@ -386,9 +387,9 @@ std::vector<AssetId> import_gltf_meshes(AssetDatabase& staged, GltfAsset const& 
     // Blender may generate a different UV set when a projection becomes
     // supported. Existing slots bypass default_material(), so reconcile shared
     // bindings once before any refreshed mesh is checked against its material.
-    if (run.refresh && gltf.format == ModelFormat::Blend) {
+    if (run.refresh && model.format == ModelFormat::Blend) {
         std::unordered_set<std::string> seen;
-        for (auto const& identity : gltf.material_sources) {
+        for (auto const& identity : model.material_sources) {
             if (!identity.surface || !seen.insert(identity.key).second) {
                 continue;
             }
@@ -448,7 +449,7 @@ std::vector<AssetId> import_gltf_meshes(AssetDatabase& staged, GltfAsset const& 
         }
     }
     auto const default_material = [&](std::size_t const index) {
-        auto const& identity = gltf.material_sources.at(index);
+        auto const& identity = model.material_sources.at(index);
         auto const  key = "material:" + identity.key;
         if (auto const* record = staged.find(run.source, key)) {
             if (!run.refresh || run.preserve_existing(record->import_provenance, key)) {
@@ -463,9 +464,9 @@ std::vector<AssetId> import_gltf_meshes(AssetDatabase& staged, GltfAsset const& 
         return store(staged, run, key, identity.name, L"Materials", imported_material(identity), false);
     };
 
-    std::vector<AssetId> imported(gltf.mesh_sources.size());
+    std::vector<AssetId> imported(model.mesh_sources.size());
     for (std::size_t i = 0U; i < imported.size(); ++i) {
-        auto const& entry = gltf.mesh_sources[i];
+        auto const& entry = model.mesh_sources[i];
         if (entry.primitives.empty()) {
             continue;
         }
@@ -498,11 +499,11 @@ std::vector<AssetId> import_gltf_meshes(AssetDatabase& staged, GltfAsset const& 
         }
         std::unordered_set<unsigned> occupied_slots;
         for (auto const index : entry.primitives) {
-            auto const& identity = gltf.material_sources.at(index);
+            auto const& identity = model.material_sources.at(index);
             // Defaults may be shared while variants differ per primitive. Those
             // primitives need independent durable slots for ordinary overrides.
             auto const slot_key = variant_primitives.contains(index)
-                                      ? identity.key + "/primitive:" + std::to_string(gltf.meshes.at(index)->source_primitive_index)
+                                      ? identity.key + "/primitive:" + std::to_string(model.meshes.at(index)->source_primitive_index)
                                       : identity.key;
             auto const [slot, inserted] = slots.try_emplace(slot_key, static_cast<unsigned>(mesh.slots.size()));
             if (inserted) {
@@ -537,7 +538,7 @@ std::vector<AssetId> import_gltf_meshes(AssetDatabase& staged, GltfAsset const& 
                 occupied_slots.insert(slot->second);
             }
             primitive_slots.emplace(index, slot->second);
-            auto const& geometry = gltf.meshes.at(index);
+            auto const& geometry = model.meshes.at(index);
             mesh.primitives.push_back({.mesh = mesh.weld_vertices ? weld_mesh_vertices(*geometry) : geometry, .slot = slot->second});
         }
         for (auto const& source : entry.variants) {
@@ -587,7 +588,7 @@ AssetId import_model_animation(AssetDatabase& staged, ModelSource const& model, 
     return store(staged, run, "animation:set", utf8_stem(run.source) + " Animations", L"Animations", std::move(animation), run.refresh);
 }
 
-SceneAsset build_model_scene(fs::path const& input, GltfAsset const& gltf, std::vector<AssetId> const& meshes,
+SceneAsset build_model_scene(fs::path const& input, ModelSource const& model, std::vector<AssetId> const& meshes,
                              std::vector<AssetId> const& environments, AssetId const animation) {
     scene::EntityWorld  definition;
     scene::EntityRecord root;
@@ -595,14 +596,14 @@ SceneAsset build_model_scene(fs::path const& input, GltfAsset const& gltf, std::
     root.id = scene::allocate_entity_id(definition);
     if (animation) {
         root.components.animation_player =
-            scene::AnimationPlayerComponent{.source = animation, .playing = gltf.animation && !gltf.animation->clips.empty()};
+            scene::AnimationPlayerComponent{.source = animation, .playing = model.animation && !model.animation->clips.empty()};
     }
     auto const root_id = root.id;
     definition.insert(std::move(root));
-    definition.reserve(gltf.nodes.size() + 1U);
+    definition.reserve(model.nodes.size() + 1U);
     std::vector<scene::EntityId> ids;
-    ids.reserve(gltf.nodes.size());
-    for (auto const& node : gltf.nodes) {
+    ids.reserve(model.nodes.size());
+    for (auto const& node : model.nodes) {
         auto const parent = node.parent ? ids.at(*node.parent) : root_id;
         if (node.mesh) {
             ids.push_back(scene::place_mesh(definition, meshes.at(*node.mesh), clean_import_name(node.name)));
@@ -622,7 +623,7 @@ SceneAsset build_model_scene(fs::path const& input, GltfAsset const& gltf, std::
         entity.local_basis._42 = 0.0F;
         entity.local_basis._43 = 0.0F;
         if (node.camera) {
-            auto const& camera = gltf.cameras.at(*node.camera);
+            auto const& camera = model.cameras.at(*node.camera);
             entity.components.camera = scene::CameraComponent{
                 .near_distance_m = camera.near_distance_m,
                 .far_distance_m = camera.far_distance_m.value_or(0.F),
@@ -637,7 +638,7 @@ SceneAsset build_model_scene(fs::path const& input, GltfAsset const& gltf, std::
                 .medium_anisotropy = camera.medium_anisotropy};
         }
         if (node.light) {
-            auto const& light = gltf.lights.at(*node.light);
+            auto const& light = model.lights.at(*node.light);
             auto const  kind = light.kind == ModelLightSource::Kind::Directional ? scene::LightKind::Directional
                                : light.kind == ModelLightSource::Kind::Area      ? scene::LightKind::Area
                                : light.kind == ModelLightSource::Kind::Spot      ? scene::LightKind::Spot
@@ -660,7 +661,7 @@ SceneAsset build_model_scene(fs::path const& input, GltfAsset const& gltf, std::
         }
         definition.replace(std::move(entity));
         if (node.environment) {
-            auto const&         environment = gltf.environments.at(*node.environment);
+            auto const&         environment = model.environments.at(*node.environment);
             scene::EntityRecord component;
             component.id = scene::allocate_entity_id(definition);
             component.name = environment.name;
@@ -679,27 +680,27 @@ SceneAsset build_model_scene(fs::path const& input, GltfAsset const& gltf, std::
 }
 } // namespace
 
-std::vector<AssetId> import_model_assets(AssetDatabase& database, fs::path const& input, ModelSource const& gltf, bool const reimport,
+std::vector<AssetId> import_model_assets(AssetDatabase& database, fs::path const& input, ModelSource const& model, bool const reimport,
                                          SharedCollision collision) {
     auto      staged = database;
     ImportRun run{.source = fs::weakly_canonical(fs::absolute(input)), .refresh = reimport, .mesh_import_collision = collision};
-    auto      imported = import_gltf_meshes(staged, gltf, run, database);
-    static_cast<void>(import_model_environments(staged, gltf, run));
-    static_cast<void>(import_model_animation(staged, gltf, run));
+    auto      imported = import_model_meshes(staged, model, run, database);
+    static_cast<void>(import_model_environments(staged, model, run));
+    static_cast<void>(import_model_animation(staged, model, run));
     staged.validate();
     database = std::move(staged);
     return imported;
 }
 
-AssetId import_model_scene(AssetDatabase& database, fs::path const& input, ModelSource const& gltf, bool const reimport,
+AssetId import_model_scene(AssetDatabase& database, fs::path const& input, ModelSource const& model, bool const reimport,
                            SharedCollision collision) {
     TAJS_PROFILE_SCOPE_CATEGORY("Asset.Import.Publish", tajs::diagnostics::Category::Asset);
     auto       staged = database;
     ImportRun  run{.source = fs::weakly_canonical(fs::absolute(input)), .refresh = reimport, .mesh_import_collision = collision};
-    auto const meshes = import_gltf_meshes(staged, gltf, run, database);
-    auto const environments = import_model_environments(staged, gltf, run);
-    auto const animation = import_model_animation(staged, gltf, run);
-    auto       incoming = build_model_scene(input, gltf, meshes, environments, animation);
+    auto const meshes = import_model_meshes(staged, model, run, database);
+    auto const environments = import_model_environments(staged, model, run);
+    auto const animation = import_model_animation(staged, model, run);
+    auto       incoming = build_model_scene(input, model, meshes, environments, animation);
     if (auto const* previous = staged.find(run.source, scene_source_key); reimport && previous) {
         auto const* current = previous->get<SceneAsset>();
         if (!current || !same_imported_hierarchy(current->graph, incoming.graph)) {
@@ -713,14 +714,14 @@ AssetId import_model_scene(AssetDatabase& database, fs::path const& input, Model
     return result;
 }
 
-std::vector<AssetId> import_gltf_assets(AssetDatabase& database, fs::path const& input, GltfAsset const& gltf, bool const reimport,
+std::vector<AssetId> import_gltf_assets(AssetDatabase& database, fs::path const& input, ModelSource const& model, bool const reimport,
                                         SharedCollision collision) {
-    return import_model_assets(database, input, gltf, reimport, collision);
+    return import_model_assets(database, input, model, reimport, collision);
 }
 
-AssetId import_gltf_scene(AssetDatabase& database, fs::path const& input, GltfAsset const& gltf, bool const reimport,
+AssetId import_gltf_scene(AssetDatabase& database, fs::path const& input, ModelSource const& model, bool const reimport,
                           SharedCollision collision) {
-    return import_model_scene(database, input, gltf, reimport, collision);
+    return import_model_scene(database, input, model, reimport, collision);
 }
 
 namespace {
@@ -820,29 +821,29 @@ void copy_managed_source(NativeImportSource const& source, fs::path const& proje
     }
 }
 
-std::unordered_set<std::string> source_objects(GltfAsset const& gltf) {
+std::unordered_set<std::string> source_objects(ModelSource const& model) {
     std::unordered_set<std::string> objects{scene_source_key};
-    if (gltf.animation) {
+    if (model.animation) {
         objects.insert("animation:set");
     }
-    for (auto const& mesh : gltf.mesh_sources) {
+    for (auto const& mesh : model.mesh_sources) {
         if (mesh.primitives.empty()) {
             continue;
         }
         static_cast<void>(objects.insert("mesh:" + mesh.key));
         for (auto const primitive : mesh.primitives) {
-            static_cast<void>(objects.insert("material:" + gltf.material_sources.at(primitive).key));
+            static_cast<void>(objects.insert("material:" + model.material_sources.at(primitive).key));
         }
         for (auto const& variant : mesh.variants) {
             for (auto const& binding : variant.bindings) {
-                objects.insert("material:" + gltf.material_sources.at(binding.material).key);
+                objects.insert("material:" + model.material_sources.at(binding.material).key);
             }
         }
     }
-    for (auto const& image : gltf.images) {
+    for (auto const& image : model.images) {
         static_cast<void>(objects.insert("texture:" + image.key));
     }
-    for (auto const& environment : gltf.environments) {
+    for (auto const& environment : model.environments) {
         static_cast<void>(objects.insert("environment:" + environment.key));
     }
     return objects;
@@ -958,7 +959,16 @@ NativeImportSource read_native_import(fs::path const& input, AssetKind kind, boo
     if (auto const* model = std::get_if<ModelSource>(&source.payload); model && tajs::diagnostics::recorder().enabled()) {
         constexpr auto label = "Asset.Import.StagedGeometryBackingBytes";
         try {
-            auto const bytes = staged_geometry_backing_bytes(model->meshes);
+            // Bind streams and derived sections can share the same staging block.
+            auto streams = model->meshes;
+            for (auto const& mesh : model->mesh_sources) {
+                if (mesh.canonical) {
+                    for (auto const& section : mesh.canonical->indexed) {
+                        streams.push_back(section.source);
+                    }
+                }
+            }
+            auto const bytes = staged_geometry_backing_bytes(streams);
             tajs::diagnostics::counter(label, static_cast<double>(bytes), "bytes", tajs::diagnostics::Category::Asset);
         } catch (std::bad_alloc const&) {
             tajs::diagnostics::counter(label, 0, "bytes", tajs::diagnostics::Category::Asset, 0, tajs::diagnostics::Status::Error);
@@ -990,24 +1000,24 @@ NativeImportResult apply_native_import(AssetDatabase& database, NativeImportSour
     if (options.existing && (selected == nullptr || selected->source.empty())) {
         throw std::invalid_argument("Select an asset with an import source.");
     }
-    auto const* gltf = std::get_if<ModelSource>(&source.payload);
-    auto const  importer = gltf == nullptr                      ? image_importer
-                           : gltf->format == ModelFormat::Obj   ? obj_importer
-                           : gltf->format == ModelFormat::Fbx   ? fbx_importer
-                           : gltf->format == ModelFormat::Pbrt  ? pbrt_importer
-                           : gltf->format == ModelFormat::Blend ? blend_importer
-                                                                : gltf_importer;
+    auto const* model = std::get_if<ModelSource>(&source.payload);
+    auto const  importer = model == nullptr                      ? image_importer
+                           : model->format == ModelFormat::Obj   ? obj_importer
+                           : model->format == ModelFormat::Fbx   ? fbx_importer
+                           : model->format == ModelFormat::Pbrt  ? pbrt_importer
+                           : model->format == ModelFormat::Blend ? blend_importer
+                                                                 : gltf_importer;
     if (selected != nullptr && !options.relink && !imports_from(*selected, source.path)) {
         throw std::invalid_argument("Use Relink source to change the import locator.");
     }
     if (selected != nullptr) {
-        auto const selected_is_gltf = selected->kind() == AssetKind::StaticMesh || selected->kind() == AssetKind::Material ||
-                                      selected->kind() == AssetKind::Scene || selected->kind() == AssetKind::AnimationSet ||
-                                      selected->source_key.starts_with("texture:") || selected->source_key.starts_with("environment:");
-        if (selected_is_gltf != (gltf != nullptr)) {
+        auto const selected_is_model = selected->kind() == AssetKind::StaticMesh || selected->kind() == AssetKind::Material ||
+                                       selected->kind() == AssetKind::Scene || selected->kind() == AssetKind::AnimationSet ||
+                                       selected->source_key.starts_with("texture:") || selected->source_key.starts_with("environment:");
+        if (selected_is_model != (model != nullptr)) {
             throw std::invalid_argument("The new source must use the original importer.");
         }
-        if (gltf != nullptr) {
+        if (model != nullptr) {
             auto const expected = selected->import_provenance                                      ? selected->import_provenance->importer
                                   : _wcsicmp(selected->source.extension().c_str(), L".obj") == 0   ? obj_importer
                                   : _wcsicmp(selected->source.extension().c_str(), L".fbx") == 0   ? fbx_importer
@@ -1018,14 +1028,14 @@ NativeImportResult apply_native_import(AssetDatabase& database, NativeImportSour
                 throw std::invalid_argument("Relinking a model must preserve its source format.");
             }
         }
-        if (gltf == nullptr && std::get<AssetPayload>(source.payload).index() != static_cast<std::size_t>(selected->kind())) {
+        if (model == nullptr && std::get<AssetPayload>(source.payload).index() != static_cast<std::size_t>(selected->kind())) {
             throw std::invalid_argument("The new source must match the imported texture type.");
         }
     }
     auto const old = selected != nullptr ? selected->import_provenance : std::nullopt;
     bool const allow_missing = options.allow_missing_textures.value_or(
-        old ? old->allow_missing_textures : gltf != nullptr && gltf->import_options.allow_missing_textures);
-    if ((gltf != nullptr && gltf->import_options.allow_missing_textures != allow_missing) || (gltf == nullptr && allow_missing)) {
+        old ? old->allow_missing_textures : model != nullptr && model->import_options.allow_missing_textures);
+    if ((model != nullptr && model->import_options.allow_missing_textures != allow_missing) || (model == nullptr && allow_missing)) {
         throw std::invalid_argument(
             "The prepared source must use the selected missing-texture recovery policy; read it again with native_import_model_options.");
     }
@@ -1065,12 +1075,13 @@ NativeImportResult apply_native_import(AssetDatabase& database, NativeImportSour
         }
     }
 
+    // glTF v3 preserves the native mesh before render vertex splits.
     // Blender v3 can split a shared normal image into separate frame bakes.
     // Refresh untouched bindings along with their pixels on unchanged sources.
     unsigned importer_version = 1U;
-    if (gltf && gltf->format == ModelFormat::Blend) {
+    if (model && (model->format == ModelFormat::Blend || model->format == ModelFormat::Gltf)) {
         importer_version = 3U;
-    } else if (gltf && (gltf->format == ModelFormat::Gltf || gltf->format == ModelFormat::Obj)) {
+    } else if (model && model->format == ModelFormat::Obj) {
         importer_version = 2U;
     }
     ImportRun run{.source = effective,
@@ -1088,11 +1099,11 @@ NativeImportResult apply_native_import(AssetDatabase& database, NativeImportSour
 
     auto               staged = database;
     NativeImportResult result;
-    if (gltf != nullptr) {
-        result.diagnostics = gltf->diagnostics;
+    if (model != nullptr) {
+        result.diagnostics = model->diagnostics;
     }
-    auto const keys = gltf != nullptr
-                          ? source_objects(*gltf)
+    auto const keys = model != nullptr
+                          ? source_objects(*model)
                           : std::unordered_set<std::string>{
                                 std::holds_alternative<Texture2DAsset>(std::get<AssetPayload>(source.payload)) ? "texture" : "environment"};
     if (options.relink && std::ranges::none_of(database.records(), [&](AssetRecord const& record) {
@@ -1105,7 +1116,7 @@ NativeImportResult apply_native_import(AssetDatabase& database, NativeImportSour
             continue;
         }
         if (!keys.contains(record.source_key)) {
-            bool const baked_metallic_roughness = gltf && (gltf->format == ModelFormat::Fbx || gltf->format == ModelFormat::Obj) &&
+            bool const baked_metallic_roughness = model && (model->format == ModelFormat::Fbx || model->format == ModelFormat::Obj) &&
                                                   record.source_key.starts_with("texture:derived:") &&
                                                   record.source_key.ends_with(":Metallic roughness");
             if (baked_metallic_roughness) {
@@ -1129,11 +1140,11 @@ NativeImportResult apply_native_import(AssetDatabase& database, NativeImportSour
             staged.set_import_source(record.id, effective, std::move(moved));
         }
     }
-    if (gltf != nullptr) {
-        auto const meshes = import_gltf_meshes(staged, *gltf, run, database, &result.diagnostics);
-        auto const environments = import_model_environments(staged, *gltf, run);
-        auto const animation = import_model_animation(staged, *gltf, run);
-        auto       incoming = build_model_scene(source.path, *gltf, meshes, environments, animation);
+    if (model != nullptr) {
+        auto const meshes = import_model_meshes(staged, *model, run, database, &result.diagnostics);
+        auto const environments = import_model_environments(staged, *model, run);
+        auto const animation = import_model_animation(staged, *model, run);
+        auto       incoming = build_model_scene(source.path, *model, meshes, environments, animation);
         auto const incoming_hash = graph_fingerprint(incoming.graph);
         if (auto const* record = staged.find(effective, scene_source_key)) {
             auto const* current = record->get<SceneAsset>();

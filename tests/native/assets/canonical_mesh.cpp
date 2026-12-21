@@ -165,6 +165,9 @@ TEST(AssetsCanonicalMesh, ObjPolygonAndAuthoredTrianglesKeepDistinctBoundaries) 
     ASSERT_EQ(polygon.faces.size(), 1U);
     ASSERT_EQ(polygon.corners.size(), 4U);
     ASSERT_EQ(polygon.triangles.size(), 2U);
+    EXPECT_EQ(canonical_triangle(polygon, 0, 0).face, 0U);
+    EXPECT_EQ(canonical_triangle(polygon, 0, 1).face, 0U);
+    EXPECT_EQ(canonical_triangle(authored, 0, 1).face, 1U);
     expect_face(polygon, 0, {0, 1, 2, 3});
     std::map<Edge, unsigned> const boundary{{{0, 1}, 1}, {{0, 3}, 1}, {{1, 2}, 1}, {{2, 3}, 1}};
     EXPECT_EQ(authored_edges(polygon), boundary);

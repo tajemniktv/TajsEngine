@@ -41,18 +41,38 @@ struct CanonicalSection {
     std::uint32_t texcoord_mask = 0, tangent_texcoord = 0;
 };
 
+// In an indexed section a vertex index identifies a point. Each occurrence
+// in a triangle names a corner. Preserve the source boundary order and the
+// permutation needed to draw it in native space.
+struct CanonicalIndexedSection {
+    std::shared_ptr<MeshAsset const> source;
+    bool                             has_normals = false, has_tangents = false, has_colors = false;
+    bool                             reverse_winding = false;
+};
+
 struct CanonicalMesh {
     std::vector<CanonicalPoint>    points;
     std::vector<CanonicalCorner>   corners;
     std::vector<CanonicalFace>     faces;
     std::vector<CanonicalTriangle> triangles;
     std::vector<CanonicalSection>  sections;
+    // Alternative compact representation for disjoint indexed sections.
+    std::vector<CanonicalIndexedSection> indexed;
 };
 
 struct StaticMeshAsset;
+void validate_mesh_streams(MeshAsset const& mesh, bool allow_terrain_cutouts = false);
 void validate_canonical_mesh(CanonicalMesh const& mesh);
 void validate_canonical_product(StaticMeshAsset const& asset);
+// Offline verification, including attributes generated during the build.
+void verify_mesh_derivation(StaticMeshAsset const& asset);
 MeshAsset build_mesh_section(CanonicalMesh const& mesh, std::size_t section);
+// Section-local exact triangle to mesh-wide face and corners in native winding.
+CanonicalTriangle canonical_triangle(CanonicalMesh const& mesh, std::size_t section, std::size_t triangle);
+struct MeshElementCounts {
+    std::size_t points = 0, faces = 0, corners = 0;
+};
+MeshElementCounts mesh_element_counts(CanonicalMesh const& mesh);
 
 // Editing adjacency is transient. Each use starts at a face corner and
 // ends at its successor. A shared or nonmanifold edge keeps every use.

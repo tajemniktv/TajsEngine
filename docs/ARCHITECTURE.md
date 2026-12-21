@@ -270,14 +270,26 @@ Each rendered triangle records its face and three corners in native winding.
 Section order links those triangles to the mesh's material slot bindings.
 Source indices identify elements within the imported revision only.
 
-The [indexed builder](../engine/assets/canonical_mesh.cpp) splits vertices
-for incompatible corner attributes and tangent charts. Editing tools can
-derive edge incidence from the face loops on demand. The catalog stores
-the flat definition and indexed streams in separate objects. Opening a full
-mesh loads both and checks triangle correspondence. A section range read
-needs only indexed data. Full loads therefore cost additional CPU memory.
-OBJ importer version 2 requires the definition. Earlier OBJ imports need
-reimport to recover it. Other adapters still supply their existing products.
+The [glTF/GLB importer](../engine/assets/gltf.cpp) uses indexed sections of
+the same [native mesh](DESIGN.md#canonical-geometry). Each decoded primitive
+defines its own point indices. Strips, fans and loops expand to ordered
+triangles or segments. Positions and attributes use native space while
+corners retain source order. The definition records the winding permutation
+and which normals, tangents and colors were supplied, along with UV sets,
+joint influences and morph deltas. Blender shares this decoder at its
+evaluated interchange boundary.
+Earlier modeling topology and connectivity across primitives remain unknown.
+
+The [section builder](../engine/assets/canonical_mesh.cpp) derives render
+vertices, including flat normals and tangent chart splits where needed.
+`canonical_triangle` maps an exact section triangle to the native mesh's
+face and corners in draw order. Editing tools derive edge incidence on
+demand. The catalog stores canonical geometry and derived streams separately.
+A full mesh load checks source attributes and correspondence and retains
+both in CPU memory. Explicit `verify-meshes` also rebuilds generated frames.
+A section range read needs only derived streams. OBJ importer version 2
+and glTF version 3 require the definition. Reimport older assets to recover
+it. FBX and PBRT still supply their existing products.
 
 ### Blender interchange
 
@@ -391,7 +403,7 @@ Native mesh bulk uses ordered meshoptimizer index sequences and lossless
 vertex streams for assets with a primitive of at least 256 vertices (v4).
 Small assets retain raw v3 streams. The encoded streams have a 1 GiB decoded
 limit each. Derived LODs optimize cache and fetch order after attribute-aware
-simplification. Spatial splits and meshlet scans preserve source face identity
+simplification. Spatial splits and meshlet scans preserve source triangle identity
 and balance page sizes when the vertex limit binds.
 
 DirectXTex decodes BC1–BC5 and BC7 DDS data and encodes BC1 and BC3–BC5
@@ -1568,8 +1580,8 @@ The GPU compares projected error against the camera for each instance and
 draws a group only when its parent needs refinement and the group does not.
 Within one renderer publication, geometry correspondence uses the entity,
 foliage owner and authored primitive. The page selects physical storage.
-An exact face remap survives reordering. Simplified faces have no source
-ID, even when they share a page with exact faces. A row-only witness on
+An exact triangle remap survives reordering. Simplified triangles have no source
+ID, even when they share a page with exact triangles. A row-only witness on
 a mixed page cannot prove source occlusion. A triangle witness can prove
 it, so visibility queries keep searching past uncertain hits.
 
@@ -1683,7 +1695,8 @@ combines entity, foliage owner, authored primitive and page. Change tracking
 and motion use this key across publications. Source rows index geometry and
 materials within one publication only. Reordering draws does not change
 identity. A different owner or incompatible mesh invalidates motion.
-Exact page and cluster permutations map hits back to source faces.
+Exact page and cluster permutations map hits back to section-local source
+triangles. Recovering a source face requires the matching native mesh.
 Simplified pages can leave exact queries incomplete. Path Reference uses
 the original geometry.
 

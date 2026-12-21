@@ -118,9 +118,11 @@ int run_storage(int argc, wchar_t** argv) {
                         auto const& mesh = *record.get<assets::StaticMeshAsset>();
                         primitives += mesh.primitives.size();
                         if (mesh.canonical) {
+                            assets::verify_mesh_derivation(mesh);
                             ++canonical;
-                            faces += mesh.canonical->faces.size();
-                            corners += mesh.canonical->corners.size();
+                            auto const counts = assets::mesh_element_counts(*mesh.canonical);
+                            faces += counts.faces;
+                            corners += counts.corners;
                         }
                         ++meshes;
                     } catch (std::exception const& error) {

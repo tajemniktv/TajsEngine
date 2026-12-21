@@ -55,7 +55,7 @@ inline GeometryContract geometry_contract(scene::EvaluatedStaticMeshSection cons
                                 assets::static_mesh_candidate(mesh),
                             {},
                             "exact"};
-    bool const       proxy = has_proxy_faces(row);
+    bool const       proxy = has_proxy_triangles(row);
     if (row.terrain_lods) {
         result.producer = "terrain_chunk";
         result.bounds = "chunk";

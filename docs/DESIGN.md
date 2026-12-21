@@ -294,11 +294,14 @@ state. The preview viewport is one part of that presentation.
 | **Source geometry** | The geometry a product derives from. Name the stage and revision, such as an imported mesh before simplification or a surface after deformation. Exactness refers to that named input. |
 | **Proxy** | A substitute representation with a stated approximation and limits, such as a coarse mesh covering a region while finer pages load. |
 | [Native mesh](#canonical-geometry) | The editable definition of supported topology, attributes, assignments and deformation inputs. A raster vertex or cluster represents one use of that definition. |
+| **Canonical geometry** | The geometry a producer owns as its authoritative definition. For a native mesh this includes point and corner identity. For terrain it can be an editable recipe. |
+| **Bind pose / morph target** | The bind pose relates undeformed mesh points to their joints. A morph target supplies attribute changes relative to a named base. A pose specifies the joint transforms and morph weights to evaluate. |
 | **Fallback** | An alternative used when the requested result cannot be supplied. A geometry fallback can use an exact retained mesh or an acceptable proxy. Report which was used and why. |
 | **Representation** | A physical form serving a reader, such as indexed streams, cluster pages, ray acceleration input or a collision shape. |
 | **Cluster / page / cut** | A cluster groups geometry for processing. A page groups data for transfer and residency. A cut selects hierarchy elements that together represent the required surface. |
 | **LOD / residency / winner** | Level of detail describes a representation's fidelity. Resident alternatives are available to choose from. The winner is the representation that actually supplied a sample. |
 | **Correspondence** | The mapping between a result and a named input. Object identity, section identity and a known original face are distinct claims. |
+| **Source triangle / source face** | A source triangle belongs to a named section before reordering or simplification. A source face is the boundary supplied by the producer. Two triangles can come from one quad. Recover the face through the recorded mapping. |
 | **Exact / approximate / incomplete** | Exact names a reference and its numeric conventions. Approximate permits stated error. Incomplete means required coverage or evidence is missing. A proven miss differs from an unknown answer. |
 | **Coverage / visibility / transmittance** | Coverage decides participation at a sample. Visibility asks whether a connection is blocked. Transmittance measures how much passes along it. |
 | **Signal / binding / resident view** | A signal is a typed property. A binding supplies its producer and mapping. A resident texture view exposes available levels of a particular cooked product. |
@@ -3065,6 +3068,19 @@ supported topology after cache eviction, including accepted local edits.
 | Face | Ordered boundary loops, winding, face properties and a material slot. An internal triangulation diagonal is distinct from an authored boundary. |
 | Primitive and section | Preserve point and line primitives as well as surfaces. A section groups eligible elements for an operation. A draw range can change independently of the authored material assignment. |
 | Attribute | A named value with a domain, type, space, interpolation and missing-value policy. Declare whether it belongs to a point, corner, edge, face, primitive or whole mesh. |
+
+An **indexed section** can express the same model compactly. When the source
+gives one set of attributes per point, a triangle's three index occurrences
+are its corners. Two uses of one index share a point. Identify the index
+domain before comparing indices across sections. A line has endpoints and
+a point primitive has a point. Neither contributes a face.
+
+A **render vertex** groups values that a draw can read together. A **tangent
+chart** is a region of a UV mapping with a continuous tangent frame. At a
+mirrored seam, one point can require render vertices with opposite tangent
+handedness. Both must still follow the same point under deformation. Keep
+the corner mapping through any change of winding so a hit can interpolate
+the right attributes in the original boundary order.
 
 Preserve what the input actually supplies. If the exporting tool already
 triangulated the surface, record triangles and the known provenance. Never

@@ -31,6 +31,7 @@ add_library(tajs_native_tests OBJECT
     native/assets/material_graph.cpp
     native/assets/mesh_detail.cpp
     native/assets/native_asset_database.cpp
+    native/assets/canonical_gltf.cpp
     native/assets/canonical_mesh.cpp
     native/assets/canonical_mesh_codec.cpp
     native/assets/native_store.cpp
@@ -74,6 +75,7 @@ add_library(tajs_native_tests OBJECT
     native/renderer/atmosphere_view.cpp
     native/renderer/bump_mapping.cpp
     native/renderer/camera_projection.cpp
+    native/renderer/canonical_gltf_hits.cpp
     native/renderer/caustic_comparison.cpp
     native/renderer/capture_report.cpp
     native/renderer/culling_decisions.cpp

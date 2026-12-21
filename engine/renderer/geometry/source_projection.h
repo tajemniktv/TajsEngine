@@ -19,7 +19,7 @@ enum class ProjectionStatus { Invalid, Unavailable, Stale, Incomplete, Miss, Amb
 
 struct SourceProjection {
     ProjectionStatus  status;
-    unsigned          source_face = ~0U;
+    unsigned          source_triangle = ~0U;
     DirectX::XMFLOAT2 barycentrics{};
     DirectX::XMFLOAT3 position_m{};
 };
