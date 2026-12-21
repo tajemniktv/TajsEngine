@@ -357,7 +357,10 @@ Queue fences order producers and consumers across separate command queues.
 Each [recording](../engine/graphics/commands/command_queue.cpp) can retain
 several independent owners. Discard drops that recording's references.
 Earlier submissions keep their own references until retirement, even when
-they share an input with the discarded work.
+they share an input with the discarded work. The queue keeps superseded
+resources through earlier uses. Tile mappings enter a native queue directly,
+so even a discarded command list can leave mapping work in flight. Its
+queue retains the target and attached backing through a covering fence.
 Direct GPU timestamps do not include independent work before a queue wait.
 Keep capability checks for wave operations,
 native 16-bit arithmetic and direct heap indexing.
@@ -616,6 +619,12 @@ A fresh scene can reuse an immutable UI draw list until the workspace
 repaints. Diagnostics updates join the next eligible viewport presentation
 when rendering is continuous. A settled view can still present UI changes
 over its last image. Composition and Present share the submission path.
+
+An interactive [asset preview](../editor/asset_document_preview.cpp) keeps
+the last submitted image while a replacement loads. The workspace marks it
+as updating or reports the replacement error. A prepared World alone cannot
+advance the displayed revision. Discarding a recording leaves the previous
+frame identity in place and requests a retry for the current edit.
 
 The worker receives owned draw commands, thumbnail IDs, camera, selection,
 overlay and immutable Scene data. A replacement render view has its own
@@ -1669,7 +1678,11 @@ is soft because required pinned and coarse textures remain available.
 Local device pressure can independently pause promotion. Eviction favors
 smaller footprints and hysteresis limits churn. Diagnostics report requested
 and resident payload, pending transfers, blocked requests and target excess.
-Shared products can occur in multiple views. Payload totals exclude allocator
+For a shared chain each attached view records its requested level and the
+detail its local budget admits. A view over its own target can report excess
+while a second view still funds the detail. Closing that reader removes its
+claim. Device pressure can still evict shared detail. Per-view payload totals
+can include the same backing more than once and exclude allocator
 alignment and retired resources. Disabling streaming preserves the authored
 product. Coverage maps, ray views and independent captures use full products.
 
