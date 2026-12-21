@@ -75,9 +75,18 @@ EditorProject::Opened EditorProject::open(fs::path const& source) {
         return startup && startup->missing_dependency ? std::optional<fs::path>{} : project.find_startup_scene();
     };
     if (session_.project() && session_.project()->path() == *descriptor) {
-        auto const path = level_path(*session_.project());
-        return {path ? session_.open_scene(*path) : assets::AssetId{}, false, project_file,
-                !path && static_cast<bool>(session_.project()->descriptor().startup_scene)};
+        if (!project_file)
+            return {session_.open_scene(source), false, false};
+
+        // A live draft can outlast the saved startup Scene or a dependency.
+        // Check the durable catalog before selecting a draft by identity.
+        scene::NativeProject const saved(*descriptor);
+        if (saved.descriptor().id != session_.project()->descriptor().id)
+            throw std::runtime_error("The project identity changed on disk. Reopen the project.");
+        auto const startup = saved.descriptor().startup_scene;
+        if (!level_path(saved))
+            return {{}, false, true, static_cast<bool>(startup)};
+        return {load_scene(startup), false, true};
     }
     auto                           catalog = std::make_shared<assets::AssetDatabase>();
     auto                           project = std::make_unique<scene::NativeProject>(*descriptor, catalog.get());

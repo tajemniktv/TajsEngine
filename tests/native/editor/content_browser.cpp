@@ -171,6 +171,11 @@ TEST(EditorContentBrowser, ReconcilesExternalDeletesAndRestoresMissingReferences
     damage.erase(assets::asset_id_string(loose));
     damage.erase(assets::asset_id_string(source));
     damage.commit();
+    // The startup row still exists. Reopening its descriptor must observe
+    // the lost transitive dependency even before an explicit browser refresh.
+    auto const attempt = project.open(descriptor);
+    EXPECT_TRUE(attempt.missing_startup);
+    EXPECT_FALSE(attempt.level);
     auto const changed = project.refresh();
     EXPECT_TRUE(std::ranges::contains(changed.documents, startup, &scene::DocumentKey::id));
     publish();
