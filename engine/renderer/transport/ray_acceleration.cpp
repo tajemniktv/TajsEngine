@@ -1,4 +1,5 @@
 #include "engine/renderer/transport/ray_acceleration.h"
+#include "engine/core/triangle_intersection.h"
 #include "engine/renderer/transport/packed_tangent.h"
 
 #include <algorithm>
@@ -452,33 +453,6 @@ inline bool intersect_bounds(SlabRay const& prepared, RayBvhNode const& node, fl
     entry = std::max(std::max(ray.minimum, XMVectorGetX(near_t)), std::max(XMVectorGetY(near_t), XMVectorGetZ(near_t)));
     maximum = std::min(std::min(maximum, XMVectorGetX(far_t)), std::min(XMVectorGetY(far_t), XMVectorGetZ(far_t)));
     return overlaps_slabs(ray.minimum, maximum, entry);
-}
-
-bool intersect_triangle(RayQuery const& ray, RayGeometryTriangle const& triangle, float const maximum, float& distance,
-                        XMFLOAT2& barycentrics, bool& front_face) {
-    auto const  a = XMLoadFloat3(&triangle.a);
-    auto const  edge_ab = XMLoadFloat3(&triangle.b) - a;
-    auto const  edge_ac = XMLoadFloat3(&triangle.c) - a;
-    auto const  direction = XMLoadFloat3(&ray.direction);
-    auto const  perpendicular = XMVector3Cross(direction, edge_ac);
-    float const determinant = XMVectorGetX(XMVector3Dot(edge_ab, perpendicular));
-    if (determinant == 0.0F || !std::isfinite(determinant)) {
-        return false;
-    }
-    auto const  origin = XMLoadFloat3(&ray.origin) - a;
-    auto const  origin_cross = XMVector3Cross(origin, edge_ab);
-    float const u = XMVectorGetX(XMVector3Dot(origin, perpendicular)) / determinant;
-    float const v = XMVectorGetX(XMVector3Dot(direction, origin_cross)) / determinant;
-    float const t = XMVectorGetX(XMVector3Dot(edge_ac, origin_cross)) / determinant;
-    if (!(u >= -barycentric_tolerance && v >= -barycentric_tolerance && u + v <= 1.F + barycentric_tolerance && t >= ray.minimum &&
-          t <= maximum) ||
-        !std::isfinite(t)) {
-        return false;
-    }
-    distance = t;
-    barycentrics = {u, v};
-    front_face = determinant > 0;
-    return true;
 }
 
 template <class VisitLeaf>
@@ -936,15 +910,18 @@ std::optional<RayHit> RayAcceleration::trace(RayQuery const& ray, bool const fir
         auto const& atlas = instance.deformed ? poses_ : geometry_;
         return walk(atlas->nodes(), instance.blas_root, local, maximum, [&](std::uint32_t const first, std::uint32_t const count) {
             for (std::uint32_t index = first; index < first + count; ++index) {
-                RayHit candidate{.instance = instance_index, .triangle = index, .distance = 0, .barycentrics = {}};
-                if (intersect_triangle(local, atlas->triangles()[index], maximum, candidate.distance, candidate.barycentrics,
-                                       candidate.front_face) &&
-                    (!accept || (*accept)(candidate))) {
+                auto const& face = atlas->triangles()[index];
+                auto const intersection = geometry::intersect_triangle(local.origin, local.direction, face.a, face.b, face.c, local.minimum,
+                                                                       maximum, barycentric_tolerance);
+                if (!intersection) {
+                    continue;
+                }
+                RayHit const candidate{instance_index, index, intersection->distance, intersection->barycentrics, intersection->front_face};
+                if (!accept || (*accept)(candidate)) {
                     // Packed order changes with the builder and atlas. Match the
                     // shader's exact-distance tie rule using stable source IDs.
                     if (hit && candidate.distance == hit->distance &&
-                        std::pair{instance_index, atlas->triangles()[index].source_triangle} >=
-                            std::pair{hit->instance, triangle(*hit).source_triangle}) {
+                        std::pair{instance_index, face.source_triangle} >= std::pair{hit->instance, triangle(*hit).source_triangle}) {
                         continue;
                     }
                     hit = candidate;

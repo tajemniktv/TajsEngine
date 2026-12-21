@@ -1,5 +1,7 @@
 #include "tests/support/environment.h"
 #include "tests/support/graphics.h"
+#include "tests/support/posed_chart.h"
+#include "tests/support/primary_cases.h"
 #include "tests/support/render_fixture.h"
 #include "editor/scene_tools.h"
 #include "editor/transform_gizmo.h"
@@ -9,6 +11,7 @@
 
 #include <cmath>
 #include <iostream>
+#include <span>
 #include <stdexcept>
 
 namespace {
@@ -276,7 +279,147 @@ TEST(EditorViewportPicking, CollisionOverlayClipsAndBoundsLargeMeshes) {
 
 TEST(EditorViewportPicking, Coverage) { coverage(); }
 
-TEST(EditorViewportPicking, MaskFilterSelectsTheCoveredMaterialSlot) {
+TEST(EditorViewportPicking, PosedGltfCutoutSelectionAndPlacement) {
+    namespace chart = test::chart;
+    test::TestDirectory temp;
+    chart::Fixture      fixture(temp.path());
+
+    constexpr scene::EntityId behind = 999;
+    constexpr unsigned        behind_primitive = 3;
+    constexpr float           behind_z = 1.F;
+    auto                      back_mesh = std::make_shared<assets::MeshAsset>();
+    back_mesh->vertices = {
+        {.position = {-4, -2, behind_z}}, {.position = {-4, 2, behind_z}}, {.position = {4, 2, behind_z}}, {.position = {4, -2, behind_z}}};
+    back_mesh->indices = {0, 1, 2, 0, 2, 3};
+    back_mesh->min = {-4, -2, behind_z};
+    back_mesh->max = {4, 2, behind_z};
+    scene::EvaluatedStaticMeshSection background{.mesh = back_mesh,
+                                                 .transform = {},
+                                                 .material = {},
+                                                 .bounds = {back_mesh->min, back_mesh->max},
+                                                 .id = behind,
+                                                 .primitive = behind_primitive};
+    DirectX::XMStoreFloat4x4(&background.transform, DirectX::XMMatrixIdentity());
+
+    auto const check_sample = [&](scene::RenderWorldSnapshot const& world, chart::Probe const& probe, scene::EntityId entity,
+                                  unsigned primitive, float z) {
+        SCOPED_TRACE(probe.name);
+        constexpr DirectX::XMFLOAT2 viewport{chart::width, chart::height};
+        DirectX::XMFLOAT2 const pixel{static_cast<float>(chart::width / 2 + probe.x32), static_cast<float>(chart::height / 2 - probe.y32)};
+        std::optional<unsigned> picked_primitive = ~0U;
+        DirectX::XMFLOAT3       position{};
+        EXPECT_EQ(editor::pick_object(world, world.camera, pixel.x, pixel.y, viewport.x, viewport.y, &picked_primitive, &position), entity);
+        if (entity) {
+            EXPECT_EQ(picked_primitive, primitive);
+            EXPECT_NEAR(position.x, probe.x32 / 32.F, .00002F);
+            EXPECT_NEAR(position.y, probe.y32 / 32.F, .00002F);
+            EXPECT_NEAR(position.z, z, .00002F);
+        } else {
+            EXPECT_FALSE(picked_primitive);
+        }
+
+        constexpr float fallback_distance = 6.F;
+        bool            surface = false;
+        auto const      target = editor::placement_target(world, world.camera, pixel, viewport, fallback_distance, surface);
+        EXPECT_EQ(surface, entity != 0);
+        EXPECT_NEAR(target.x, probe.x32 / 32.F, .00002F);
+        EXPECT_NEAR(target.y, probe.y32 / 32.F, .00002F);
+        EXPECT_NEAR(target.z, entity ? z : chart::camera_z + fallback_distance, .00002F);
+    };
+    auto const check_chart = [&](scene::RenderWorldSnapshot world, std::span<chart::Probe const> probes) {
+        ASSERT_EQ(world.sections.size(), 1U);
+        ASSERT_EQ(world.sections.front().id, fixture.entity);
+        ASSERT_FLOAT_EQ(world.sections.front().material.alpha_cutoff, .5F);
+        for (auto const& probe : probes) {
+            check_sample(world, probe, probe.covered ? fixture.entity : 0U, 0U, probe.z);
+        }
+
+        world.sections.push_back(background);
+        for (auto const& probe : probes) {
+            check_sample(world, probe, probe.covered ? fixture.entity : behind, probe.covered ? 0U : behind_primitive,
+                         probe.covered ? probe.z : behind_z);
+        }
+    };
+
+    auto const bind_world = fixture.evaluate(0.F);
+    ASSERT_NO_FATAL_FAILURE(check_chart(bind_world, chart::rest));
+    auto const posed_world = fixture.evaluate(1.F);
+    ASSERT_NO_FATAL_FAILURE(check_chart(posed_world, chart::posed));
+    ASSERT_NO_FATAL_FAILURE(check_chart(bind_world, chart::rest));
+
+    auto opened_bind = bind_world;
+    opened_bind.sections.front().material.alpha_cutoff = 0.F;
+    check_sample(opened_bind, chart::rest.back(), fixture.entity, 0U, 0.F);
+
+    // Every posed probe lies inside an authored triangle. Opening the mask
+    // recovers the known hit point at the two pixels that selected through it.
+    auto opened = posed_world;
+    opened.sections.front().material.alpha_cutoff = 0.F;
+    for (auto const& probe : chart::posed) {
+        if (!probe.covered) {
+            check_sample(opened, probe, fixture.entity, 0U, probe.z);
+        }
+    }
+
+    ASSERT_NO_FATAL_FAILURE(check_chart(fixture.evaluate(0.F), chart::rest));
+    ASSERT_NO_FATAL_FAILURE(check_chart(posed_world, chart::posed));
+}
+
+// A long thin face can have a well-defined hit even when the two long
+// edges have indistinguishable squared lengths and dot product in float.
+static scene::RenderWorldSnapshot thin_cutout() {
+    auto world = test::world();
+    world.lights.clear();
+    world.camera = test::chart::probe_camera();
+    world.camera.orthographic_width_m = world.camera.orthographic_height_m = 65.F / 2048.F;
+    auto            mesh = std::make_shared<assets::MeshAsset>();
+    constexpr float h = 1.F / 512.F;
+    mesh->vertices = {{.position = {-8, 0, 0}, .normal = {0, 0, -1}, .color = {1, 1, 1, .5F}},
+                      {.position = {8, h, 0}, .normal = {0, 0, -1}, .color = {1, 1, 1, 1}},
+                      {.position = {8, -h, 0}, .normal = {0, 0, -1}, .color = {1, 1, 1, 0}}};
+    mesh->indices = {0, 1, 2};
+    mesh->min = {-8, -h, 0};
+    mesh->max = {8, h, 0};
+    auto& strip = world.sections.emplace_back(section(20, 0));
+    strip.mesh = mesh;
+    strip.bounds = world.bounds = {mesh->min, mesh->max};
+    strip.material.alpha_cutoff = .5F;
+    return world;
+}
+
+TEST(EditorViewportPicking, ThinCutoutRetainsBarycentricCoverage) {
+    auto       world = thin_cutout();
+    auto const sample = [&](float y) { return editor::pick_object(world, world.camera, 32, y, 65, 65); };
+    // At x=0 the A weight is 1/2. At y=+/-h/4 the B weight
+    // is 3/8 or 1/8, giving alpha .625 and .375 respectively.
+    EXPECT_EQ(sample(31), 20U);
+    EXPECT_EQ(sample(33), 0U);
+    world.sections.front().material.alpha_cutoff = .25F;
+    EXPECT_EQ(sample(33), 20U);
+    world.sections.front().material.alpha_cutoff = 0.F;
+    EXPECT_EQ(sample(31), 20U);
+    EXPECT_EQ(sample(33), 20U);
+}
+
+TEST(EditorViewportGpu, ThinCutoutCoverage) {
+    graphics::Device   device(test::validation());
+    renderer::Renderer view(device, test::shader_assets());
+    view.resize(65, 65);
+    auto const world = thin_cutout();
+    for (auto const& provider : test::primary_cases) {
+        SCOPED_TRACE(provider.label);
+        auto frame = renderer::geometry_fixture_options(renderer::Output::SurfaceId);
+        provider.apply(frame);
+        view.set_interactive_world(world, frame);
+        view.draw(world.camera, frame);
+        ASSERT_TRUE(provider.matches(view.frame_plan()));
+        auto const ids = view.capture_surface_ids();
+        EXPECT_EQ(ids.pixels.at(31 * 65 + 32), 20U);
+        EXPECT_EQ(ids.pixels.at(33 * 65 + 32), 0U);
+    }
+}
+
+TEST(EditorViewportPicking, MaskFilterSelectsTheCoveredPrimitive) {
     using namespace tajs;
     scene::RenderWorldSnapshot world;
     world.sections = {section(10, 0), section(20, -1)};
@@ -288,9 +431,9 @@ TEST(EditorViewportPicking, MaskFilterSelectsTheCoveredMaterialSlot) {
     auto const check = [&](float u, scene::EntityId expected) {
         SCOPED_TRACE(u);
         front.mesh = triangle(-1, {u, .5F});
-        std::optional<unsigned> slot;
-        EXPECT_EQ(pick(world, &slot), expected);
-        EXPECT_EQ(slot, expected == 10 ? 0U : 2U);
+        std::optional<unsigned> primitive;
+        EXPECT_EQ(pick(world, &primitive), expected);
+        EXPECT_EQ(primitive, expected == 10 ? 0U : 2U);
     };
 
     // At u=.49, alpha is 0 for point sampling and 2*.49-.5=.48 for linear.

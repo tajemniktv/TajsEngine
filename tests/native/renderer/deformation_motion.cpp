@@ -4,6 +4,7 @@
 #include "engine/graphics/diagnostics/device_removed.h"
 #include <set>
 #include "tests/support/graphics.h"
+#include "tests/support/posed_chart.h"
 #include "tests/support/render_fixture.h"
 #include "engine/renderer/visibility/visibility_geometry.h"
 #include "engine/renderer/visibility/indirect_draws.h"
@@ -433,6 +434,167 @@ TEST(RendererDeformationMotionGpu, ResidentMorphStreams) {
 TEST(RendererDeformationMotionGpu, SharedAtlasKinds) {
     graphics::Device device(test::validation());
     verify_shared_atlases(device, test::shader_assets());
+    device.wait_idle();
+}
+
+TEST(RendererDeformationMotionGpu, PosedChartPlaybackAndSeek) {
+    namespace chart = test::chart;
+    test::TestDirectory temp;
+    chart::Fixture      fixture(temp.path());
+    auto const          quarter = fixture.evaluate(.25F);
+    auto const          half = fixture.advance(.25F);
+    auto const          skipped = fixture.advance(.25F);
+    auto const          seek = fixture.evaluate(.5F);
+    ASSERT_EQ(half.sections.at(0).mesh->previous_pose_source.lock(), quarter.sections.at(0).mesh);
+    ASSERT_EQ(skipped.sections.at(0).mesh->previous_pose_source.lock(), half.sections.at(0).mesh);
+    EXPECT_FALSE(seek.sections.at(0).mesh->previous_pose_valid);
+
+    // From the authored linear morph and joint translation, X speeds at
+    // A,B,C,D are .5, 1.75, 1, -.25 m/s. At t=.5 the ABC weights (2,4,2)/8
+    // give x=36/32 and 1.25 m/s. ACD (1,13,2)/16 gives x=33/32 and .8125 m/s.
+    // Motion points back .25 seconds, with 32 pixels per metre.
+    graphics::Device device(test::validation());
+    for (auto provider : test::primary_cases) {
+        SCOPED_TRACE(provider.label);
+        renderer::Renderer view(device, test::shader_assets());
+        view.resize(chart::width, chart::height);
+        auto frame = renderer::geometry_fixture_options(renderer::Output::MotionVectors);
+        provider.apply(frame);
+        auto const publish = [&](scene::RenderWorldSnapshot const& world) {
+            view.set_interactive_world(world, frame);
+            view.draw(world.camera, frame);
+            ASSERT_TRUE(provider.matches(view.frame_plan()));
+        };
+        auto const check = [&](bool valid, float abc, float acd) {
+            auto const ids = view.capture_surface_ids();
+            auto const motion = view.capture_linear(renderer::Output::MotionVectors);
+            auto const probe = [&](int x32, int y32, float dx) {
+                auto const i = static_cast<std::size_t>((chart::height / 2 - y32) * chart::width + chart::width / 2 + x32);
+                EXPECT_EQ(ids.pixels.at(i), fixture.entity);
+                EXPECT_EQ(motion.pixels.at(4 * i + 3) > .5F, valid);
+                EXPECT_NEAR(motion.pixels.at(4 * i) * chart::width, dx, .01F);
+                EXPECT_NEAR(motion.pixels.at(4 * i + 1) * chart::height, 0.F, .01F);
+            };
+            probe(36, -16, abc);
+            probe(33, 28, acd);
+        };
+        ASSERT_NO_FATAL_FAILURE(publish(quarter));
+        ASSERT_NO_FATAL_FAILURE(publish(half));
+        check(true, -10.F, -6.5F);
+        view.draw(half.camera, frame);
+        check(true, 0.F, 0.F);
+        // The view never drew the three-quarter pose. Seeking back to
+        // the same coordinates still breaks pose correspondence.
+        ASSERT_NO_FATAL_FAILURE(publish(seek));
+        check(false, 0.F, 0.F);
+    }
+}
+
+TEST(RendererDeformationMotionGpu, PosedChartGroupedFrustumCulling) {
+    using namespace renderer;
+    namespace chart = test::chart;
+    constexpr unsigned  placements = 256;
+    constexpr float     chart_offset = -5.F, distant_offset = -13.F;
+    test::TestDirectory temp;
+    chart::Fixture      fixture(temp.path());
+    graphics::Device    device(test::validation());
+    Renderer            view(device, test::shader_assets());
+    view.resize(chart::width, chart::height);
+    auto frame = geometry_fixture_options(Output::SurfaceId);
+    test::visibility_buffer.apply(frame);
+    frame.gpu_frustum_culling = true;
+    frame.mesh_page_budget_kib = 32768;
+
+    auto probe = chart::posed.front();
+    probe.x32 += static_cast<int>(chart_offset * 32.F);
+    auto const draw = [&](scene::RenderWorldSnapshot const& world, bool visible) {
+        view.draw(world.camera, frame);
+        auto const& plan = view.frame_plan();
+        ASSERT_TRUE(test::visibility_buffer.matches(plan));
+        ASSERT_TRUE(plan.executes(Stage::Culling));
+        // All placements share one draw command and one spatial parent.
+        EXPECT_EQ(view.capture_culling_counts(), std::vector<unsigned>{visible ? 1U : 0U});
+        EXPECT_EQ(view.capture_surface_ids().pixels.at(probe.pixel()), visible ? fixture.entity : 0U);
+    };
+    auto const move_x = [](scene::EvaluatedStaticMeshSection& row, float delta) {
+        row.transform._41 += delta;
+        row.bounds.min.x += delta;
+        row.bounds.max.x += delta;
+    };
+    auto const check_bounds = [](scene::Bounds const& box, scene::Bounds expected) {
+        EXPECT_FLOAT_EQ(box.min.x, expected.min.x);
+        EXPECT_FLOAT_EQ(box.min.y, expected.min.y);
+        EXPECT_FLOAT_EQ(box.min.z, expected.min.z);
+        EXPECT_FLOAT_EQ(box.max.x, expected.max.x);
+        EXPECT_FLOAT_EQ(box.max.y, expected.max.y);
+        EXPECT_FLOAT_EQ(box.max.z, expected.max.z);
+    };
+
+    for (float seconds : {0.F, 1.F, 0.F}) {
+        SCOPED_TRACE(seconds);
+        bool const posed = seconds == 1.F;
+        auto       world = fixture.evaluate(seconds);
+        ASSERT_EQ(world.sections.size(), 1U);
+        ASSERT_EQ(world.sections.front().id, fixture.entity);
+        auto distant = world.sections.front();
+        move_x(distant, distant_offset);
+        move_x(world.sections.front(), chart_offset);
+        for (unsigned i = 1; i < placements; ++i) {
+            distant.id = 0x8749'2BC3'0000'0000ULL + i;
+            ASSERT_NE(distant.id, fixture.entity);
+            world.sections.push_back(distant);
+        }
+        world.bounds = {distant.bounds.min, world.sections.front().bounds.max};
+
+        std::vector<CullingBounds> boxes;
+        boxes.reserve(placements);
+        for (auto const& row : world.sections) {
+            boxes.push_back({row.bounds.min, row.bounds.max, 1U});
+        }
+        std::array<CullingBatch, 1> batches{{{.first = 0, .count = placements, .index_count = 6}}};
+        auto                        grouped = IndirectDrawLayout::prepare(batches, {{0, placements, 6, 0, 0}}, boxes.size(), placements);
+        grouped.append_parents(boxes);
+        ASSERT_EQ(grouped.blocks.size(), 1U);
+        auto const root = grouped.blocks.front().parent_bounds;
+        ASSERT_EQ(root, placements);
+        auto const& parent = boxes.at(root);
+        // The bind extrema are (-1,-1,0) and (1,1,0). The authored skin and
+        // morph give posed extrema (-1.25,-1,-.5) and (2.75,1,.5).
+        // The camera's left edge is -225/64 m, between the two max X values.
+        scene::Bounds const expected =
+            posed ? scene::Bounds{{-14.25F, -1.F, -.5F}, {-2.25F, 1.F, .5F}} : scene::Bounds{{-14.F, -1.F, 0.F}, {-4.F, 1.F, 0.F}};
+        check_bounds({parent.min, parent.max}, expected);
+
+        world.animation_layout = std::make_shared<scene::AnimationLayout const>(scene::AnimationLayout{{0}});
+        {
+            SCOPED_TRACE("Initial pose publication");
+            view.set_interactive_world(world, frame);
+            ASSERT_NO_FATAL_FAILURE(draw(world, posed));
+        }
+
+        if (posed) {
+            // Publish a fresh layout with all placements outside the frustum.
+            // A patch of the near leaf must then refresh both the block and
+            // its spatial children, or they still reject the whole range.
+            {
+                SCOPED_TRACE("Offscreen posed group");
+                world.animation_layout = std::make_shared<scene::AnimationLayout const>(scene::AnimationLayout{{0}});
+                move_x(world.sections.front(), distant_offset - chart_offset);
+                world.bounds.max = distant.bounds.max;
+                auto const hidden = view.set_interactive_world(world, frame);
+                EXPECT_EQ(hidden.culling_patch_bytes, 0U);
+                ASSERT_NO_FATAL_FAILURE(draw(world, false));
+            }
+
+            SCOPED_TRACE("Incremental placement update");
+            move_x(world.sections.front(), chart_offset - distant_offset);
+            world.bounds.max = world.sections.front().bounds.max;
+            auto const restored = view.set_interactive_world(world, frame);
+            EXPECT_EQ(restored.mesh_uploads, 0U);
+            EXPECT_GT(restored.culling_patch_bytes, sizeof(CullingBounds));
+            ASSERT_NO_FATAL_FAILURE(draw(world, true));
+        }
+    }
     device.wait_idle();
 }
 

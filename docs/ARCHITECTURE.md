@@ -442,8 +442,15 @@ Create a material instance for a variation. It can override the scattering
 model and individual parameters independently and reset each to its parent.
 Switching models preserves inactive values.
 
-For masked selection and material drops, the [viewport picker](../editor/scene_tools.cpp)
-decodes the source to RGBA8 and samples alpha at level zero. It shares
+The [viewport picker](../editor/scene_tools.cpp) and CPU ray traversal share
+the [triangle intersection](../engine/core/triangle_intersection.h). Picking
+uses the hit's barycentric weights for UVs and vertex alpha, including on
+thin triangles. It uses zero edge tolerance and excludes the far endpoint.
+CPU ray traversal allows a small edge tolerance and includes both endpoints
+of the supplied interval.
+
+For masked selection and material drops, the picker decodes the source to
+RGBA8 and samples alpha at level zero. It shares
 [CPU texel addressing and filtering](../engine/assets/texture_sampling.h)
 with mesh displacement. The picker uses float coordinates for texel selection
 to match the [shader](../engine/renderer/materials/material-sampling.slang).

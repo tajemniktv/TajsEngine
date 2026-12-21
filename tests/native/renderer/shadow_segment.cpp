@@ -1,6 +1,8 @@
 #include "tests/support/graphics.h"
+#include "tests/support/posed_chart.h"
 #include "tests/support/render_fixture.h"
 
+#include "engine/assets/canonical_mesh.h"
 #include "engine/assets/terrain.h"
 #include "engine/renderer/geometry/geometry_correspondence.h"
 #include "engine/scene/authoring.h"
@@ -308,5 +310,92 @@ TEST(RendererShadowSegmentHardware, PublicationLifetime) {
     ASSERT_TRUE(scene::stream_render_cells(streamed, {}));
     viewer.set_world(streamed, true);
     EXPECT_EQ(viewer.trace_shadow_segment({0, 1, -3}, {0, 1, 3}).status, Status::Blocked);
+}
+
+TEST(RendererShadowSegmentHardware, ReopenedGltfPosedChartCoverage) {
+    namespace chart = test::chart;
+    test::TestDirectory temp;
+    chart::Fixture      fixture(temp.path());
+    graphics::Device    device(test::validation());
+    Renderer            viewer(device, test::shader_assets());
+    viewer.resize(chart::width, chart::height);
+    auto const& mesh = fixture.mesh();
+    ASSERT_TRUE(mesh.canonical);
+    auto const point = [](chart::Probe const& probe, float z) { return XMFLOAT3{probe.x32 / 32.F, probe.y32 / 32.F, z}; };
+    auto const check_blocker = [&](ShadowSegmentResult const& hit, chart::Probe const& probe) {
+        ASSERT_EQ(hit.status, Status::Blocked);
+        EXPECT_EQ(hit.omission, ShadowOmission::None);
+        EXPECT_EQ(hit.entity, fixture.entity);
+        ASSERT_EQ(hit.primitive, 0U);
+        ASSERT_EQ(hit.source_triangle, probe.triangle);
+        auto const face = assets::canonical_triangle(*mesh.canonical, hit.primitive, *hit.source_triangle);
+        EXPECT_EQ(face.face, probe.triangle);
+        auto const first_corner = probe.triangle * 3U;
+        EXPECT_EQ(face.corners, (std::array{first_corner, first_corner + 2U, first_corner + 1U}));
+    };
+    auto const check_probe = [&](chart::Probe const& probe, ShadowPublication publication, bool covered) {
+        SCOPED_TRACE(probe.name);
+        auto const start = point(probe, -1.F);
+        // The endpoints straddle the authored intersection by 1/32 m.
+        auto const before = viewer.trace_shadow_segment(start, point(probe, probe.z - 1.F / 32.F), publication);
+        EXPECT_EQ(before.status, Status::Clear);
+        EXPECT_EQ(before.publication, publication);
+        auto const through = viewer.trace_shadow_segment(start, point(probe, probe.z + 1.F / 32.F), publication);
+        EXPECT_EQ(through.publication, publication);
+        if (covered) {
+            ASSERT_NO_FATAL_FAILURE(check_blocker(through, probe));
+        } else {
+            EXPECT_EQ(through.status, Status::Clear);
+            EXPECT_EQ(through.omission, ShadowOmission::None);
+            EXPECT_FALSE(through.source_triangle.has_value());
+        }
+    };
+
+    auto const bind = fixture.evaluate(0.F);
+    static_cast<void>(viewer.set_world(bind, true));
+    auto const bind_publication = viewer.shadow_publication();
+    auto const bind_revision = viewer.world_revision();
+    for (auto const& probe : chart::rest) {
+        ASSERT_NO_FATAL_FAILURE(check_probe(probe, bind_publication, probe.covered));
+    }
+
+    auto posed = fixture.evaluate(1.F);
+    ASSERT_EQ(posed.sections.size(), 1U);
+    auto& material = posed.sections.front().material;
+    ASSERT_EQ(material.alpha_cutoff, .5F);
+    ASSERT_TRUE(material.double_sided);
+    static_cast<void>(viewer.set_world(posed, true));
+    auto const pose_publication = viewer.shadow_publication();
+    auto const pose_revision = viewer.world_revision();
+    EXPECT_EQ(pose_revision.world, bind_revision.world);
+    EXPECT_EQ(pose_revision.generation, bind_revision.generation);
+    EXPECT_GT(pose_revision.revision, bind_revision.revision);
+    EXPECT_GT(pose_publication.scene_revision, bind_publication.scene_revision);
+    auto const& moved = chart::posed.front();
+    auto const  stale = viewer.trace_shadow_segment(point(moved, -1.F), point(moved, 1.F), bind_publication);
+    EXPECT_EQ(stale.status, Status::Stale);
+    EXPECT_EQ(stale.publication, pose_publication);
+    for (auto const& probe : chart::posed) {
+        ASSERT_NO_FATAL_FAILURE(check_probe(probe, pose_publication, probe.covered));
+    }
+
+    // A lower cutoff reveals both gaps at the same posed intersections.
+    auto opened = posed;
+    opened.sections.front().material.alpha_cutoff = .125F;
+    static_cast<void>(viewer.set_world(std::move(opened), true));
+    auto const open_publication = viewer.shadow_publication();
+    for (auto const& probe : chart::posed) {
+        ASSERT_NO_FATAL_FAILURE(check_probe(probe, open_publication, true));
+    }
+
+    // Native front normals point toward -Z. Shadow segments run from the
+    // receiver toward the light, so only a light on that side is blocked.
+    material.double_sided = false;
+    static_cast<void>(viewer.set_world(std::move(posed), true));
+    auto const single_sided_publication = viewer.shadow_publication();
+    auto const back = viewer.trace_shadow_segment(point(moved, -1.F), point(moved, 1.F), single_sided_publication);
+    EXPECT_EQ(back.status, Status::Clear);
+    auto const front = viewer.trace_shadow_segment(point(moved, 1.F), point(moved, -1.F), single_sided_publication);
+    ASSERT_NO_FATAL_FAILURE(check_blocker(front, moved));
 }
 } // namespace

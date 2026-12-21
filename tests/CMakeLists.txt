@@ -21,6 +21,7 @@ add_custom_command(OUTPUT "${TAJS_RENDER_TEST_PROJECT}/ready"
 add_custom_target(tajs_render_fixture ALL DEPENDS "${TAJS_RENDER_TEST_PROJECT}/ready")
 add_library(tajs_native_tests OBJECT
     support/environment.cpp
+    support/posed_chart.cpp
     native/assets/asset_codecs.cpp
     native/assets/dds_image.cpp
     native/assets/fbx_import.cpp

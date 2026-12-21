@@ -1,17 +1,13 @@
-#include "tests/support/canonical_gltf.h"
+#include "tests/support/posed_chart.h"
 #include "tests/support/environment.h"
 #include "engine/assets/canonical_mesh.h"
 #include "engine/assets/native_asset_codec.h"
-#include "engine/assets/native_import.h"
-#include "engine/project/project_authoring.h"
 #include "engine/scene/animation.h"
 #include "engine/scene/render_world.h"
 
 #include <algorithm>
 #include <array>
-#include <filesystem>
 #include <string>
-#include <string_view>
 
 namespace {
 using namespace tajs;
@@ -29,37 +25,6 @@ constexpr std::array uv0{XMFLOAT2{0, 0}, XMFLOAT2{1, 0}, XMFLOAT2{1, 1}, XMFLOAT
 constexpr std::array uv1{XMFLOAT2{.125F, .25F}, XMFLOAT2{.75F, .25F}, XMFLOAT2{.75F, .875F}, XMFLOAT2{.125F, .875F}};
 constexpr std::array alpha{.25F, 1.F, .75F, 0.F};
 constexpr std::array joint_one_weight{.25F, .75F, .5F, 0.F};
-
-struct ReopenedImport {
-    AssetDatabase database;
-    AssetId       mesh, scene;
-};
-
-ReopenedImport reopen_gltf(std::filesystem::path const& directory, std::string_view name, bool authored_tangents = false) {
-    auto const source = directory / "Source" / name;
-    auto const project_file = directory / "Project/Geometry.tproject";
-    test::write_canonical_gltf(source, authored_tangents);
-    AssetId mesh_id, scene_id;
-    {
-        create_native_project(project_file, "Canonical glTF test");
-        NativeProject project(project_file);
-        auto          revisions = project_asset_revisions(project);
-        auto          database = project.asset_store().load_catalog();
-        auto const    baseline = database;
-        auto const    imported =
-            apply_native_import(database, read_native_import(source, AssetKind::Scene), {.project_root = project_file.parent_path()});
-        scene_id = imported.asset;
-        test::require(static_cast<bool>(scene_id), "Could not import standalone glTF.");
-        auto const* mesh = database.find(source, "mesh:name:Mirrored chart");
-        test::require(mesh != nullptr, "Standalone glTF import did not publish the named mesh.");
-        mesh_id = mesh->id;
-        write_project_changes(project, baseline, database, revisions);
-    }
-    std::filesystem::rename(source.parent_path(), directory / "Source offline");
-    test::require(!std::filesystem::exists(source), "The glTF document and buffers must be offline during reopen.");
-    NativeProject project(project_file);
-    return {project.asset_store().load_catalog(), mesh_id, scene_id};
-}
 
 std::array<float, 2> xy(XMFLOAT2 value) { return {value.x, value.y}; }
 std::array<float, 3> xyz(XMFLOAT3 value) { return {value.x, value.y, value.z}; }
@@ -182,18 +147,15 @@ TEST(AssetsCanonicalGltf, MirroredChartSurvivesOfflineReopenAndRebuild) {
     test::TestDirectory temp;
     for (auto const name : {"Chart.gltf", "Chart.glb"}) {
         SCOPED_TRACE(name);
-        auto const  imported = reopen_gltf(temp.path() / (std::string(name) + " project"), name);
-        auto const* record = imported.database.find(imported.mesh);
-        ASSERT_TRUE(record);
-        auto const* asset = record->get<StaticMeshAsset>();
-        ASSERT_TRUE(asset && asset->canonical) << "An indexed glTF must retain its definition independently of its tangent-split product.";
-        expect_definition(*asset->canonical, false);
-        ASSERT_EQ(asset->primitives.size(), 1U);
-        ASSERT_TRUE(asset->primitives.front().mesh);
-        EXPECT_EQ(asset->slots.at(asset->primitives.front().slot).source_key, "name:Vertex alpha");
-        expect_bind_product(*asset->primitives.front().mesh, false);
+        test::chart::Fixture const imported(temp.path() / (std::string(name) + " project"), name);
+        auto const&                asset = imported.mesh();
+        expect_definition(*asset.canonical, false);
+        ASSERT_EQ(asset.primitives.size(), 1U);
+        ASSERT_TRUE(asset.primitives.front().mesh);
+        EXPECT_EQ(asset.slots.at(asset.primitives.front().slot).source_key, "name:Vertex alpha");
+        expect_bind_product(*asset.primitives.front().mesh, false);
 
-        auto const rebuilt = build_mesh_section(*asset->canonical, 0);
+        auto const rebuilt = build_mesh_section(*asset.canonical, 0);
         expect_bind_product(rebuilt, false);
         std::array<XMFLOAT4X4, 2> palette{};
         XMStoreFloat4x4(&palette[0], XMMatrixIdentity());
@@ -201,12 +163,8 @@ TEST(AssetsCanonicalGltf, MirroredChartSurvivesOfflineReopenAndRebuild) {
         expect_pose(deform_mesh(rebuilt, std::array{.5F}, palette), posed_positions, XMMatrixIdentity());
 
         // Exercise the saved rig and clip through ordinary Scene extraction.
-        auto const* scene = imported.database.find(imported.scene);
-        ASSERT_TRUE(scene);
-        auto const* scene_asset = scene->get<SceneAsset>();
-        ASSERT_TRUE(scene_asset);
         AnimationSystem animation(AnimationSystem::Playback::Manual);
-        auto const      bind = extract_render_world(scene_asset->graph, imported.database, &animation);
+        auto const      bind = extract_render_world(imported.graph(), imported.database, &animation);
         ASSERT_EQ(bind.sections.size(), 1U);
         auto const& rest_section = bind.sections.front();
         ASSERT_TRUE(rest_section.mesh);
@@ -216,7 +174,7 @@ TEST(AssetsCanonicalGltf, MirroredChartSurvivesOfflineReopenAndRebuild) {
         auto const players = animation.playback();
         ASSERT_EQ(players.size(), 1U);
         animation.seek(players.front().entity, 1.F);
-        auto const posed = extract_render_world(scene_asset->graph, imported.database, &animation);
+        auto const posed = extract_render_world(imported.graph(), imported.database, &animation);
         ASSERT_EQ(posed.sections.size(), 1U);
         auto const& posed_section = posed.sections.front();
         ASSERT_TRUE(posed_section.mesh);
@@ -225,23 +183,20 @@ TEST(AssetsCanonicalGltf, MirroredChartSurvivesOfflineReopenAndRebuild) {
 }
 
 TEST(AssetsCanonicalGltf, AuthoredTangentsRemainAuthoritative) {
-    test::TestDirectory temp;
-    auto const          imported = reopen_gltf(temp.path(), "Authored.glb", true);
-    auto const*         record = imported.database.find(imported.mesh);
-    ASSERT_TRUE(record);
-    auto const* asset = record->get<StaticMeshAsset>();
-    ASSERT_TRUE(asset && asset->canonical);
-    expect_definition(*asset->canonical, true);
-    ASSERT_EQ(asset->primitives.size(), 1U);
-    ASSERT_TRUE(asset->primitives.front().mesh);
-    expect_bind_product(*asset->primitives.front().mesh, true);
-    expect_bind_product(build_mesh_section(*asset->canonical, 0), true);
+    test::TestDirectory        temp;
+    test::chart::Fixture const imported(temp.path(), "Authored.glb", true);
+    auto const&                asset = imported.mesh();
+    expect_definition(*asset.canonical, true);
+    ASSERT_EQ(asset.primitives.size(), 1U);
+    ASSERT_TRUE(asset.primitives.front().mesh);
+    expect_bind_product(*asset.primitives.front().mesh, true);
+    expect_bind_product(build_mesh_section(*asset.canonical, 0), true);
 }
 
 TEST(AssetsCanonicalGltf, RejectsStaleSectionEvenWhenBindPositionsMatch) {
-    test::TestDirectory temp;
-    auto const          imported = reopen_gltf(temp.path(), "Split.glb");
-    auto const*         record = imported.database.find(imported.mesh);
+    test::TestDirectory        temp;
+    test::chart::Fixture const imported(temp.path(), "Split.glb");
+    auto const*                record = imported.database.find(imported.mesh_id);
     ASSERT_TRUE(record);
     ASSERT_TRUE(record->get<StaticMeshAsset>());
     auto const& mesh = *record->get<StaticMeshAsset>();
@@ -275,11 +230,9 @@ TEST(AssetsCanonicalGltf, RejectsStaleSectionEvenWhenBindPositionsMatch) {
 }
 
 TEST(AssetsCanonicalGltf, VerificationRejectsTheWrongSideOfAGeneratedTangentSeam) {
-    test::TestDirectory temp;
-    auto const          imported = reopen_gltf(temp.path(), "Seam.glb");
-    auto const*         record = imported.database.find(imported.mesh);
-    ASSERT_TRUE(record && record->get<StaticMeshAsset>());
-    auto mesh = *record->get<StaticMeshAsset>();
+    test::TestDirectory        temp;
+    test::chart::Fixture const imported(temp.path(), "Seam.glb");
+    auto                       mesh = imported.mesh();
     ASSERT_NO_THROW(verify_mesh_derivation(mesh));
     auto stale = std::make_shared<MeshAsset>(*mesh.primitives.at(0).mesh);
     // Both are point A, with identical position, UV, normal, color, skin and
@@ -294,13 +247,11 @@ TEST(AssetsCanonicalGltf, VerificationRejectsTheWrongSideOfAGeneratedTangentSeam
 }
 
 TEST(AssetsCanonicalGltf, SectionLocalPointsStayDistinctAcrossCoincidentBoundaries) {
-    test::TestDirectory temp;
-    auto const          imported = reopen_gltf(temp.path(), "Sections.glb");
-    auto const*         record = imported.database.find(imported.mesh);
-    ASSERT_TRUE(record && record->get<StaticMeshAsset>() && record->get<StaticMeshAsset>()->canonical);
-    auto       mesh = *record->get<StaticMeshAsset>()->canonical;
-    auto const surface = mesh.indexed.at(0);
-    auto       line = std::make_shared<MeshAsset>();
+    test::TestDirectory        temp;
+    test::chart::Fixture const imported(temp.path(), "Sections.glb");
+    auto                       mesh = *imported.mesh().canonical;
+    auto const                 surface = mesh.indexed.at(0);
+    auto                       line = std::make_shared<MeshAsset>();
     line->topology = MeshTopology::Lines;
     line->shading = MeshShading::Unlit;
     line->vertices.resize(2);

@@ -1,71 +1,17 @@
-#include "tests/support/canonical_gltf.h"
+#include "tests/support/posed_chart.h"
 #include "tests/support/graphics.h"
 #include "tests/support/primary_cases.h"
 #include "tests/support/render_fixture.h"
 #include "engine/assets/canonical_mesh.h"
-#include "engine/assets/native_import.h"
-#include "engine/project/project_authoring.h"
-#include "engine/scene/animation.h"
 
-#include <algorithm>
 #include <array>
-#include <filesystem>
 #include <span>
-#include <string_view>
 
 namespace {
 using namespace tajs;
 using namespace tajs::renderer;
 
-constexpr int   width = 225, height = 97;
-constexpr float camera_z = -4.F, near_z = .5F, far_z = 8.F;
-
-struct Probe {
-    std::string_view name;
-    int              x32, y32;
-    unsigned         triangle;
-    float            z;
-    bool             covered;
-
-    std::size_t pixel() const { return static_cast<std::size_t>((height / 2 - y32) * width + width / 2 + x32); }
-};
-
-// The native posed corners are A=(-.5,-1,-.5), B=(2.75,-1,0),
-// C=(2,1,.5), D=(-1.25,1,0). Each probe is a pixel center 1/32 m apart.
-// The interior barycentric weights on ABC or ACD below are specified in eighths.
-constexpr std::array posed{
-    Probe{"ABC (1,5,2), alpha .84375", 69, -16, 0, .0625F, true},
-    Probe{"ACD (1,6,1), alpha .59375", 41, 24, 1, .3125F, true},
-    Probe{"ABC (6,1,1), alpha .40625", 7, -24, 0, -.3125F, false},
-    Probe{"ACD (5,1,2), alpha .25", -12, -8, 1, -.25F, false},
-};
-constexpr std::array rest{
-    Probe{"ABC in the bind pose", 16, -16, 0, 0.F, true},
-    Probe{"Beyond the bind pose", 69, -16, 0, 0.F, false},
-};
-
-scene::Camera probe_camera() {
-    return {.position = {0, 0, camera_z},
-            .near_distance_m = near_z,
-            .far_distance_m = far_z,
-            .projection_kind = scene::CameraProjection::Orthographic,
-            .orthographic_width_m = width / 32.F,
-            .orthographic_height_m = height / 32.F};
-}
-
-assets::AssetId import_chart(std::filesystem::path const& source, std::filesystem::path const& project_file) {
-    test::write_canonical_gltf(source);
-    scene::create_native_project(project_file, "Canonical geometry hits");
-    scene::NativeProject project(project_file);
-    auto                 db = project.asset_store().load_catalog();
-    auto const           baseline = db;
-    auto                 revisions = scene::project_asset_revisions(project);
-    auto const           imported = assets::apply_native_import(db, assets::read_native_import(source, assets::AssetKind::Scene),
-                                                                {.project_root = project_file.parent_path()});
-    test::require(static_cast<bool>(imported.asset), "The fixture import must publish a Scene.");
-    scene::write_project_changes(project, baseline, db, revisions);
-    return imported.asset;
-}
+using namespace tajs::test::chart;
 
 void check_draw(Renderer& view, scene::Camera const& camera, FrameOptions const& frame, test::PrimaryCase provider) {
     view.draw(camera, frame);
@@ -129,37 +75,12 @@ TEST(RendererCanonicalGltfGpu, PosedChartCoverageAndSourceHits) {
     view.resize(width, height);
     for (auto path : {"chart.gltf", "chart.glb"}) {
         SCOPED_TRACE(path);
-        auto const root = temp.path() / path;
-        auto const source = root / "Source" / path;
-        auto const project_file = root / "Project/Geometry.tproject";
-        auto const scene_id = import_chart(source, project_file);
-        std::filesystem::rename(source.parent_path(), root / "Source offline");
-        ASSERT_FALSE(std::filesystem::exists(source));
-        scene::NativeProject reopened(project_file);
-        auto const           database = reopened.asset_store().load_catalog();
-        auto const*          scene_record = database.find(scene_id);
-        ASSERT_NE(scene_record, nullptr);
-        auto const* scene_asset = scene_record->get<assets::SceneAsset>();
-        ASSERT_NE(scene_asset, nullptr);
-        auto const& graph = scene_asset->graph;
-        auto const  chart = std::ranges::find_if(
-            graph.entities(), [&](scene::EntityId entity) { return graph.get<scene::NameComponent>(entity).value == "Chart"; });
-        ASSERT_NE(chart, graph.entities().end());
-        auto const* mesh_record = database.find(graph.get<scene::StaticMeshComponent>(*chart).mesh);
-        ASSERT_NE(mesh_record, nullptr);
-        auto const* mesh = mesh_record->get<assets::StaticMeshAsset>();
-        ASSERT_NE(mesh, nullptr);
-        ASSERT_TRUE(mesh->canonical);
-
-        scene::AnimationSystem animation;
-        auto                   bind_world = scene::extract_render_world(graph, database, &animation);
-        auto const             players = animation.playback();
-        ASSERT_EQ(players.size(), 1U);
-        animation.seek(players.front().entity, 1.F);
-        auto posed_world = scene::extract_render_world(graph, database, &animation);
-        bind_world.camera = posed_world.camera = probe_camera();
+        Fixture     fixture(temp.path() / path, path);
+        auto const& mesh = fixture.mesh();
+        auto const  bind_world = fixture.evaluate(0.F);
+        auto const  posed_world = fixture.evaluate(1.F);
         ASSERT_EQ(posed_world.sections.size(), 1U);
-        ASSERT_EQ(posed_world.sections.front().id, *chart);
+        ASSERT_EQ(posed_world.sections.front().id, fixture.entity);
         ASSERT_TRUE(posed_world.sections.front().mesh->deformation_active);
         ASSERT_EQ(posed_world.sections.front().material.alpha_cutoff, .5F);
 
@@ -169,9 +90,9 @@ TEST(RendererCanonicalGltfGpu, PosedChartCoverageAndSourceHits) {
         opened.sections.front().material.alpha_cutoff = 0.F;
         for (auto provider : test::primary_cases) {
             SCOPED_TRACE(provider.label);
-            ASSERT_NO_FATAL_FAILURE(check_hits(view, bind_world, *chart, *mesh->canonical, rest, provider, false));
-            ASSERT_NO_FATAL_FAILURE(check_hits(view, posed_world, *chart, *mesh->canonical, posed, provider, true));
-            ASSERT_NO_FATAL_FAILURE(check_hits(view, opened, *chart, *mesh->canonical, posed, provider, false, true));
+            ASSERT_NO_FATAL_FAILURE(check_hits(view, bind_world, fixture.entity, *mesh.canonical, rest, provider, false));
+            ASSERT_NO_FATAL_FAILURE(check_hits(view, posed_world, fixture.entity, *mesh.canonical, posed, provider, true));
+            ASSERT_NO_FATAL_FAILURE(check_hits(view, opened, fixture.entity, *mesh.canonical, posed, provider, false, true));
         }
     }
 }

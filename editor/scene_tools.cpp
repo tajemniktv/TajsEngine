@@ -1,6 +1,7 @@
 #include "editor/scene_tools.h"
 
 #include "engine/assets/texture_sampling.h"
+#include "engine/core/triangle_intersection.h"
 #include "engine/platform/image.h"
 
 #include <DirectXCollision.h>
@@ -95,27 +96,13 @@ float mesh_hit(Ray const& ray, assets::MeshAsset const& mesh, assets::SurfaceMat
         auto const& va = mesh.vertices[mesh.indices[triangle]];
         auto const& vb = mesh.vertices[mesh.indices[triangle + 1ULL]];
         auto const& vc = mesh.vertices[mesh.indices[triangle + 2ULL]];
-        auto const  a = XMLoadFloat3(&va.position);
-        auto const  b = XMLoadFloat3(&vb.position);
-        auto const  c = XMLoadFloat3(&vc.position);
-        if (TriangleTests::Intersects(origin, direction, a, b, c, distance) && distance < nearest && distance < ray.limit) {
+        auto const  hit = geometry::intersect_triangle(ray.origin, ray.direction, va.position, vb.position, vc.position, 0.F, nearest, 0.F);
+        if (hit && hit->distance < nearest && hit->distance < ray.limit) {
             XMFLOAT2 uv{};
             float    vertex_alpha = 1.0F;
             if (material.alpha_blend || material.alpha_cutoff > 0.0F) {
-                auto const   ab = b - a;
-                auto const   ac = c - a;
-                auto const   ap = origin + direction * distance - a;
-                double const aa = XMVectorGetX(XMVector3Dot(ab, ab));
-                double const bb = XMVectorGetX(XMVector3Dot(ac, ac));
-                double const cross = XMVectorGetX(XMVector3Dot(ab, ac));
-                double const pa = XMVectorGetX(XMVector3Dot(ap, ab));
-                double const pc = XMVectorGetX(XMVector3Dot(ap, ac));
-                double const denominator = aa * bb - cross * cross;
-                if (!(denominator > 0.0)) {
-                    continue;
-                }
-                auto const  weight_b = static_cast<float>((bb * pa - cross * pc) / denominator);
-                auto const  weight_c = static_cast<float>((aa * pc - cross * pa) / denominator);
+                auto const  weight_b = hit->barycentrics.x;
+                auto const  weight_c = hit->barycentrics.y;
                 auto const& ua = material.base_color_texture.texcoord == 0 ? va.uv : va.uv1;
                 auto const& ub = material.base_color_texture.texcoord == 0 ? vb.uv : vb.uv1;
                 auto const& uc = material.base_color_texture.texcoord == 0 ? vc.uv : vc.uv1;
@@ -124,7 +111,7 @@ float mesh_hit(Ray const& ray, assets::MeshAsset const& mesh, assets::SurfaceMat
                 vertex_alpha = va.color.w + weight_b * (vb.color.w - va.color.w) + weight_c * (vc.color.w - va.color.w);
             }
             if (coverage.covered(material, uv, vertex_alpha)) {
-                nearest = distance;
+                nearest = hit->distance;
             }
         }
     }
