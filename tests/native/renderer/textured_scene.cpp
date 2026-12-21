@@ -1522,3 +1522,79 @@ TEST(RendererTexturedSceneGpu, LocalTextureBudgetPreservesSharedDetail) {
     EXPECT_EQ(overview.footprints().textures.front().payload_bytes, cold.front().payload_bytes);
     EXPECT_LE(memory().allocated_bytes + (1U << 20), live);
 }
+
+TEST(RendererTexturedSceneGpu, SharedMipProgressUsesTheFundingView) {
+    using namespace tajs;
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    if (auto const budget = device.video_memory_budget();
+        budget && budget->budget_bytes && budget->budget_bytes - std::min(budget->budget_bytes, budget->usage_bytes) < (128ULL << 20))
+        GTEST_SKIP() << "Requires device headroom to isolate the view budget";
+    auto               resources = std::make_shared<RenderResources>(device);
+    Renderer           close(device, test::shader_assets(), resources);
+    auto               middle = std::make_unique<Renderer>(device, test::shader_assets(), resources);
+    constexpr unsigned size = 257;
+    close.resize(size, size);
+    middle->resize(size, size);
+    auto  world = test::world();
+    auto& box = world.sections.emplace_back(test::section(1));
+    box.material.normal_texture.image = std::make_shared<assets::ImageAsset const>(
+        assets::ImageAsset{platform::encode_texture_png({1024, 1024, std::vector<std::uint8_t>(1024 * 1024 * 4, 128)})});
+    world.bounds = box.bounds = test::bounds(box);
+    auto& near_view = world.camera;
+    near_view.position = {0, 0, -6};
+    near_view.projection_kind = scene::CameraProjection::Orthographic;
+    near_view.orthographic_width_m = near_view.orthographic_height_m = size / 800.F;
+    auto mid_view = near_view;
+    mid_view.orthographic_width_m = mid_view.orthographic_height_m = size / 400.F;
+    FrameOptions tight{.technique = Technique::Off, .ambient_occlusion = false};
+    tight.material_mip_upload_kib = 8192U;
+    tight.material_cpu_budget_mib = 8U;
+    tight.material_gpu_budget_mib = 1U;
+    auto funded = tight;
+    funded.material_gpu_budget_mib = 8U;
+    close.set_interactive_world(world, tight);
+    EXPECT_EQ(middle->set_interactive_world(world, funded).texture_uploads, 0U);
+    close.prepare(near_view, tight);
+    device.wait_idle();
+    close.prepare(near_view, tight);
+    ASSERT_EQ(close.material_mips().requested_mip, 0U);
+    ASSERT_EQ(close.material_mips().resident_mip, 2U);
+    ASSERT_EQ(close.material_mips().gpu_budget_blocked, 1U);
+
+    // The finer request cannot pay for the 512² mip. The middle reader can.
+    // Its budget must never be spent on the other reader's 1024² request.
+    auto const before = middle->material_mips().uploaded_bytes;
+    middle->prepare(mid_view, funded);
+    ASSERT_EQ(middle->material_mips().requested_mip, 1U);
+    EXPECT_EQ(middle->material_mips().merged_mip, 0U);
+    EXPECT_EQ(middle->material_mips().pending, 1U);
+    EXPECT_EQ(middle->material_mips().uploaded_bytes - before, 512U * 512U * 4U);
+    device.wait_idle();
+    close.prepare(near_view, tight);
+    middle->prepare(mid_view, funded);
+    EXPECT_EQ(middle->material_mips().resident_mip, 1U);
+    EXPECT_EQ(middle->material_mips().pending, 0U);
+    EXPECT_EQ(close.material_mips().resident_mip, 1U);
+    EXPECT_GT(close.material_mips().gpu_over_budget_bytes, 0U);
+
+    // Return to coarse, then close the funding reader between upload and
+    // publication. The remaining view must not adopt a now-unfunded suffix.
+    auto distant = near_view;
+    distant.orthographic_width_m = distant.orthographic_height_m = 100.F;
+    middle->prepare(distant, funded);
+    close.prepare(distant, tight);
+    device.wait_idle();
+    close.prepare(near_view, tight);
+    device.wait_idle();
+    close.prepare(near_view, tight);
+    ASSERT_EQ(close.material_mips().resident_mip, 2U);
+    middle->prepare(mid_view, funded);
+    ASSERT_EQ(middle->material_mips().pending, 1U);
+    device.wait_idle();
+    middle.reset();
+    close.prepare(near_view, tight);
+    EXPECT_GE(close.material_mips().resident_mip, 2U);
+    EXPECT_EQ(close.material_mips().gpu_over_budget_bytes, 0U);
+    EXPECT_EQ(close.material_mips().pending, 0U);
+}

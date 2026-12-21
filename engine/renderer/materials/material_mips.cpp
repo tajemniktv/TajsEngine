@@ -366,11 +366,13 @@ bool MaterialTextures::update_mips(std::span<SceneInstance const> instances, sce
             auto const owns_reload = stream.reload_reader.lock() == view.demand;
             if (merged >= stream.mip(*stream.resident) || stats.memory_pressure || (gpu_trimming_ && owns_reload))
                 stream.reload = {};
-            else if (view.demand->requested == merged && !gpu_trimming_)
+            else if (view.demand->requested < stream.mip(*stream.resident) && !gpu_trimming_)
                 busy = true;
         }
-        auto const trim_partial = gpu_trimming_ && peer_admitted == coarse;
-        if (stream.partial_bytes && (merged >= stream.mip(*stream.resident) || stats.memory_pressure || trim_partial)) {
+        // The funding view can close between scheduling and publication.
+        // A remaining request alone cannot pay for the incoming level.
+        auto const unfunded = gpu_trimming_ && peer_admitted > scheduled_mip(stream);
+        if (stream.partial_bytes && (merged >= stream.mip(*stream.resident) || stats.memory_pressure || unfunded)) {
             if (stream.partial.resource == stream.resident->texture.resource)
                 stream.resident = stream.coarse;
             stream.partial = {};
@@ -383,7 +385,7 @@ bool MaterialTextures::update_mips(std::span<SceneInstance const> instances, sce
         stats.requested_mip = std::min(stats.requested_mip, view.demand->requested);
         stats.merged_mip = std::min(stats.merged_mip, merged);
         if (stream.pending && device_.submission_complete(stream.submission)) {
-            if (stream.mip(*stream.pending) < merged) {
+            if (stream.mip(*stream.pending) < merged || unfunded) {
                 ++stats.stale;
                 // In-place growth attached new heaps to the resident resource.
                 // The old SRV cannot release those tiles or extend that mapping
@@ -427,10 +429,12 @@ bool MaterialTextures::update_mips(std::span<SceneInstance const> instances, sce
     bool       active = false;
     for (auto it = streams.begin(); it != streams.end(); ++it) {
         auto const& [slot, view] = *it;
-        auto&      stream = *view.stream;
-        auto const merged = merge_demand(stream, *view.demand).requested;
+        auto& stream = *view.stream;
+        // A finer request elsewhere may be unfunded. This reader can pay
+        // for its own next level without taking on another view's request.
+        auto const requested = view.demand->requested;
         auto const resident = stream.mip(*stream.resident);
-        if (stream.pending || merged >= resident || view.demand->requested != merged)
+        if (stream.pending || requested >= resident)
             continue;
         ++stats.deferred;
         auto const& levels = stream.product.mips;
@@ -449,7 +453,7 @@ bool MaterialTextures::update_mips(std::span<SceneInstance const> instances, sce
         if (!active && (stream.partial_bytes || stream.reload.valid() || candidate == streams.end() ||
                         (candidate->first < next_slot_ && slot >= next_slot_))) {
             candidate = it;
-            desired = merged;
+            desired = requested;
             active = stream.partial_bytes || stream.reload.valid();
         }
     }
