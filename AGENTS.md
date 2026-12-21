@@ -1,29 +1,37 @@
 # Working on TajsEngine
 
-Taj's Engine is a personal project. Check for overlapping changes before editing and
-preserve unrelated work. Treat historical results as evidence for the recorded revision.
+TajsEngine is a private research engine under active development, not a released product.
+Do not introduce compatibility layers, migration machinery, deprecation cycles, feature flags
+or experimental labels merely to protect hypothetical external users. Modify the Lab project directly when required.
 
-Start with [Design](docs/DESIGN.md) for engine terminology, product intent and
-cross-system contracts. Read the relevant sections before designing a feature,
+Start with [Design](docs/DESIGN.md) for product intend, cross system contracts and engine terminology.
+Use the terminology consistently throught the codebase, including existing types, APIs, filenames, UI, diagnostics and tests.
+When modifying an area, reconcile obsolete vocabulary rather than introduce synonyms.
+
+Read the relevant sections before designing a feature,
 changing ownership or interpreting a default as intended behavior. Check the
 implementation separately. Flag conflicts and open decisions explicitly.
-Only edit `docs/DESIGN.md` when the user directly requests a change to it.
-If the request is unclear, ask the user before editing that file.
+Only edit `docs/DESIGN.md` when the user requests it or if it's warranted by the task.
+If unsure, prefer to ask.
 
-## Continuing existing work
+Maintain one authoritative production implementation for each architectural responsibility.
+Replace superseded implementations instead of keeping parallel legacy paths.
+Preserve independent reference implementations and deliberately selectable research algorithms
+only where they serve a documented purpose
 
 For foundation work, start with the relevant open failure and its Design
-guarantee. When available, use `.codex/docs/pass-7/README.md` for the
-implementation sequence and `.codex/docs/pass-5/README.md` for the original
-counterexamples. Check the owning issue, later commits and focused tests for
+guarantee. Check the owning issue, later commits and focused tests for
 what changed. Treat a repeated observation as confirmation. State what is
 still unresolved and advance the next concrete check before proposing a new
-audit. These local notes may be absent from a fresh checkout.
+audit.
 
-Work from the specification and use test-first fixes. Name a plausible break
-and an observable outcome before writing the test. Exercise the real entry
-point with an independent expectation. See the regression fail for that
-reason, fix the owner, then rerun the same case and neighboring checks.
+New techniques are normal engine work. Distinguish implemented, validated and unqualified behavior through evidence, not permanent experimental namespaces or duplicate infrastructure.
+
+When the intended behavior is genuinely undecided, surface the decision instead of inventing a permanent architecture or expanding the scope autonomously
+
+Work from specification (DESIGN.md). When writing tests, name a plausible break
+and an observable outcome BEFORE writing the test. Exercise the real entry
+point with an independent expectation.
 For already-working behavior, demonstrate that the test rejects a known bad
 case or temporary fault. Agreement between consumers sharing a helper cannot
 qualify the helper. If the expected behavior is an open design choice, flag
@@ -52,9 +60,8 @@ it instead of copying today's output into the test.
 
 ## Issues and board
 
-Search for related issues before substantive changes. Use [Project #8](https://github.com/users/tajemniktv/projects/8/views/1)
-when useful. Small fixes and experiments can proceed without a ticket. Closed issues
-and parked ideas are context only. If board access fails, report it and continue safely.
+You can use [Project #8](https://github.com/users/tajemniktv/projects/8/views/1)
+when useful. If board access fails, report it and continue.
 
 - Keep issues finite. Consolidate overlaps, use sub-issues for substantial independent
   pieces and dependencies for genuine blockers. Keep validation with the work.
@@ -70,11 +77,7 @@ and parked ideas are context only. If board access fails, report it and continue
 [README](README.md) covers first use. [Design](docs/DESIGN.md) owns intended
 behavior and vocabulary. [Architecture](docs/ARCHITECTURE.md) explains current
 system boundaries, mechanisms and limitations. Keep procedures in Development
-and coding policy in Conventions. Keep implementation documentation current
+and coding policy in Conventions - [DEVELOPMENT.md](docs/DEVELOPMENT.md). Keep implementation documentation current
 when its guidance becomes inaccurate. If this exposes a design conflict,
 report it and follow the Design editing rule above. Routine implementation
 changes need no prose update.
-
-Prefer working examples, tests, configuration and built-in help for details they
-already express. Keep plans and historical results in issues, PRs or artifacts.
-Add a page only for a durable subject that no existing page can explain clearly.
