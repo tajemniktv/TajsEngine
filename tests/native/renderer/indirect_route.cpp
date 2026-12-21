@@ -151,12 +151,28 @@ void replay(graphics::Device& device, scene::RenderWorldSnapshot world, bool out
         auto const completed = viewer.latest_completed_frame();
         ASSERT_TRUE(completed && completed->frame_id == viewer.last_recorded_frame_id());
         auto const& plan = completed->plan;
+        auto const  memory = device.gpu_memory_snapshot();
+        SCOPED_TRACE(std::format("ray_scene={} local usage/budget={}/{} bytes (measured={}) denials={} pages={}/{}",
+                                 static_cast<unsigned>(plan.capabilities.ray_scene), memory.local ? memory.local->current.usage_bytes : 0,
+                                 memory.local ? memory.local->current.budget_bytes : 0, memory.local.has_value(), memory.admission.denials,
+                                 viewer.mesh_lods().paging.resident, viewer.mesh_lods().paging.requested));
         ASSERT_TRUE(plan.available());
         EXPECT_EQ(plan.primary.effective, FrameProvider::HardwareRaster);
         EXPECT_TRUE(plan.effective.visibility_buffer());
         auto const& gi = plan.indirect;
         EXPECT_LE(gi.probe_queries + gi.reflection_slots, frame.indirect_ray_budget);
+        // A fallback invalidates the comparison, even if it happens to
+        // match the other route's pixels. Stop before saving that control.
+        if (mode != Mode::Unavailable) {
+            ASSERT_EQ(plan.diffuse.fallback, FrameFallback::None) << std::wstring(fallback_label(plan.diffuse.fallback));
+            ASSERT_EQ(plan.specular.fallback, FrameFallback::None) << std::wstring(fallback_label(plan.specular.fallback));
+        }
+        if (mode == Mode::Screen) {
+            ASSERT_EQ(plan.diffuse.effective, FrameProvider::ScreenSpaceDiffuse);
+            ASSERT_EQ(plan.specular.effective, FrameProvider::ScreenSpaceReflections);
+        }
         if (mode == Mode::Specular) {
+            ASSERT_EQ(plan.specular.effective, FrameProvider::RayTracedReflections);
             EXPECT_FALSE(plan.uses_probes || plan.effective.uses_screen_diffuse() || plan.executes(Stage::Probes));
             EXPECT_EQ(gi.probe_queries, 0U);
         }
@@ -168,8 +184,8 @@ void replay(graphics::Device& device, scene::RenderWorldSnapshot world, bool out
             EXPECT_EQ(gi.probe_queries + gi.reflection_slots, 0U);
         }
         if (mode == Mode::High || mode == Mode::Low || mode == Mode::Deferred || mode == Mode::NoAo) {
-            EXPECT_EQ(plan.diffuse.effective, FrameProvider::DiffuseProbes);
-            EXPECT_EQ(plan.specular.effective, FrameProvider::RayTracedReflections);
+            ASSERT_EQ(plan.diffuse.effective, FrameProvider::DiffuseProbes);
+            ASSERT_EQ(plan.specular.effective, FrameProvider::RayTracedReflections);
             EXPECT_EQ(plan.visibility.effective, FrameProvider::FilteredShadows);
             EXPECT_FALSE(plan.executes(Stage::Occlusion));
             EXPECT_EQ(plan.effective.specular_indirect, scene::SpecularIndirect::RayTraced);
@@ -180,7 +196,7 @@ void replay(graphics::Device& device, scene::RenderWorldSnapshot world, bool out
         publish_ms += std::chrono::duration<double, std::milli>(prepared - begin).count();
         wait_ms += std::chrono::duration<double, std::milli>(end - prepared).count();
         record_ms += double(completed->record_end_ns - completed->record_begin_ns) / 1e6;
-        peak = std::max(peak, device.gpu_memory_snapshot().total.allocated_bytes);
+        peak = std::max(peak, memory.total.allocated_bytes);
         auto const& page = viewer.mesh_lods().paging;
         pages += page.resident;
         requested += page.requested;
