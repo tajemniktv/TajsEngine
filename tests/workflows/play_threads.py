@@ -38,7 +38,10 @@ def workflow(editor, fixture, root):
     capture = root / "session"
     run([editor, "--open", project, "--diagnostics-session", capture, "--ui-script", script],
         dict(os.environ, LOCALAPPDATA=str(root / "profile")), busy)
+    verify_capture(capture)
 
+
+def verify_capture(capture):
     with (capture / "events.csv").open(newline="", encoding="utf-8") as file:
         events = [row for row in csv.DictReader(file) if row["status"] == "valid"]
 
@@ -103,7 +106,10 @@ def workflow(editor, fixture, root):
         scenes = [row for row in csv.DictReader(file) if row["kind"] == "scene" and row["project_generation"] == "0"]
     frames = {row["id"]: row for row in scenes}
     retired = {row["frame_id"]: row for row in rows("Publication.Retired")}
-    assert len({row["frame_id"] for row in submissions}) == len(submissions), "Each submission needs its own recorded frame"
+    reported = {row["frame_id"] for row in submissions}
+    assert len(reported) == len(submissions), "Each submission needs its own recorded frame"
+    submitted = {row["id"] for row in scenes if int(row["submission_id"])}
+    assert submitted == reported, ("Unmatched Play submissions", submitted - reported, reported - submitted)
     for row in submissions:
         frame = frames[row["frame_id"]]
         completion = retired[frame["id"]]
