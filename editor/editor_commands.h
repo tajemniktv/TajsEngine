@@ -69,7 +69,13 @@ enum class Action : unsigned {
     PlaySceneWalking,
     ToggleSimulation,
     GeometryLab,
+    UndoProject,
+    RedoProject,
 };
+
+constexpr bool history_command(Action action) {
+    return action == Action::Undo || action == Action::Redo || action == Action::UndoProject || action == Action::RedoProject;
+}
 
 enum class ShortcutScope { Workspace, Outliner, Viewport, Graph, Content };
 

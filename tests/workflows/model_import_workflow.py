@@ -219,9 +219,11 @@ events = execute("recover-and-save", [
     wait_for("status.message", "label-prefix", "Imported Recovery.obj"),
     "assert-missing\tmodal",
     "assert\tstatus.save\tlabel\tSaved",
-    *menu_command(109),
+    # Import without placement changes project assets, never the active Scene.
+    perform("status.save"), "assert\tcommand.109.menu\tenabled\tfalse",
+    "assert\tcommand.670.menu\tenabled\tfalse", perform("command.669.menu"),
     "assert\tstatus.save\tlabel\tUnsaved (1)",
-    *menu_command(110),
+    perform("status.save"), "assert\tcommand.110.menu\tenabled\tfalse", perform("command.670.menu"),
     "assert\tstatus.save\tlabel\tSaved",
     "snapshot\tRecovered model saved as native assets",
 ])

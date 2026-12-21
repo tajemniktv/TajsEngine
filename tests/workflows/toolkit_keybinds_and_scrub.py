@@ -206,7 +206,7 @@ def main():
         step("host", "preferences"),
         step("snapshot", "detached-settings-focus"),
         step("key", "F6"),
-        step("assert", "status.save", "label", "Saved"),
+        step("assert", "status.save", "label", "Unsaved (1)"),
         step("key", "D", "ctrl+shift"),
         step("host", "main"),
         step("snapshot", "redocked-settings-focus"),
@@ -214,7 +214,19 @@ def main():
     for label in ("detached-settings-focus", "redocked-settings-focus"):
         snapshot = next(event for event in reopened if event.get("label") == label)
         assert any(node["id"].startswith("document.tab.") and node["focused"] for node in snapshot["nodes"]), label
-    assert fixture_io.read(level) != saved, "The new shortcut did not save from the detached Settings host"
+    assert fixture_io.read(level) == saved, "Save from detached Settings wrote an unrelated Scene"
+    execute("detached-scene-save", [
+        step("perform", row, "activate"),
+        step("assert", number, "value", "-2.25"),
+        step("perform", number, "set-value", "-3"),
+        step("perform", "document.tab.1", "focus"),
+        step("key", "F10", "shift"),
+        step("perform", "document.detach", "activate"),
+        step("host", before["id"]),
+        step("key", "F6"),
+        step("assert", "status.save", "label", "Saved"),
+    ])
+    assert fixture_io.read(level) != saved, "The remapped shortcut did not save the detached Scene"
     validation = execute("clear-reset-and-text-priority", [
         step("perform", row, "activate"),
         step("assert", number, "value", "-3"),

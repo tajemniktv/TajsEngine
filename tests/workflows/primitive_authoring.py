@@ -116,7 +116,9 @@ execute("explicit-duplicates", [
     perform(f"outliner.entity.{sphere}"), perform(MATERIAL_SLOT), perform("asset.choice.inspect_material"),
     "assert\tasset_inspector.engine\tlabel\tEngine Content · Read-only", f"assert-missing\t{ROUGHNESS}",
     perform("asset_inspector.engine.duplicate"), "edit-activate\tmodal.asset_value\tProject Finish\tmodal.apply",
-    *menu_command(101)
+    # Both duplicates are independent of the Scene.
+    *menu_command(101), "assert\tstatus.save\tlabel\tUnsaved (2)",
+    *menu_command(659), "assert\tstatus.save\tlabel\tSaved"
 ])
 records = asset_records()
 assert len(records) == 2 and DEFAULT_MATERIAL not in records and SPHERE_MESH not in records, records

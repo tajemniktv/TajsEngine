@@ -581,7 +581,7 @@ void ProjectAuthoringSession::track_action(Transaction& transaction, DocumentKey
 
 SessionChange ProjectAuthoringSession::commit(SessionEdit edit) {
     Transaction transaction;
-    transaction.history_owner = edit.history_owner;
+    transaction.inline_host = edit.inline_host;
     AssetIds                       staged;
     std::shared_ptr<AssetDatabase> catalog;
     auto const                     stage_scene = [&](AssetId id, SceneDocument document) {
@@ -795,36 +795,69 @@ SessionChange ProjectAuthoringSession::apply(Transaction const& transaction, boo
 }
 
 std::deque<ProjectAuthoringSession::Transaction>::const_reverse_iterator
-ProjectAuthoringSession::find_restore(std::deque<Transaction> const& history, std::optional<DocumentKey> target) {
-    if (!target) {
-        return history.rbegin();
-    }
-    auto const found = std::ranges::find_if(history | std::views::reverse, [&](Transaction const& transaction) {
-        return std::ranges::contains(transaction.actions, *target, &ActionChange::key);
+ProjectAuthoringSession::find_restore(HistoryDirection direction, std::optional<DocumentKey> target, HistoryPreview* preview) const {
+    bool const  forward = direction == HistoryDirection::Redo;
+    auto const& history = forward ? redo_ : undo_;
+    auto const  found = std::ranges::find_if(history | std::views::reverse, [&](Transaction const& transaction) {
+        return !target || transaction.inline_host == target || std::ranges::contains(transaction.actions, *target, &ActionChange::key);
     });
-    if (found != history.rend() && found->actions.size() == 1) {
+    if (found == history.rend()) {
         return found;
     }
-    if (found != history.rend() && found->history_owner == target && std::none_of(history.rbegin(), found, [&](Transaction const& later) {
-            return std::ranges::any_of(later.actions, [&](ActionChange const& action) {
+    if (preview) {
+        preview->action = action_revisions_.at(found->actions.front().after - 1).action;
+        for (auto const& edit : found->assets) {
+            auto const* record = edit.after ? &*edit.after : edit.before ? &*edit.before : saved_database_->find(edit.id);
+            preview->documents.push_back(record ? record->name : assets::asset_id_string(edit.id));
+        }
+        if (found->settings_before) {
+            preview->documents.emplace_back("Project Settings");
+        }
+    }
+    if (found == history.rbegin() && !found->reordered && !found->discard) {
+        return found;
+    }
+    // Compare writes, not saved cursors. Discard can return to an earlier
+    // saved cursor while remaining a distinct, undoable action.
+    if (std::any_of(history.rbegin(), found, [&](Transaction const& skipped) {
+            return std::ranges::any_of(skipped.actions, [&](ActionChange const& action) {
                 return std::ranges::contains(found->actions, action.key, &ActionChange::key);
             });
         })) {
-        return found;
+        if (preview) {
+            preview->conflict = "Another action must be restored first because it changes the same document.";
+        }
+        return history.rend();
     }
-    return history.rend();
+    // Skipped edits may introduce a dependency without touching any of
+    // those documents. Check the prospective catalog without publishing it.
+    try {
+        validate_edit(*found, *apply_assets(*found, forward));
+    } catch (std::invalid_argument const& error) {
+        if (preview) {
+            preview->conflict = error.what();
+        }
+        return history.rend();
+    }
+    return found;
+}
+
+HistoryPreview ProjectAuthoringSession::preview_restore(HistoryDirection direction, std::optional<DocumentKey> target) const {
+    HistoryPreview preview;
+    find_restore(direction, target, &preview);
+    return preview;
 }
 
 bool ProjectAuthoringSession::can_restore(HistoryDirection direction, std::optional<DocumentKey> target) const {
     auto const& history = direction == HistoryDirection::Redo ? redo_ : undo_;
-    return find_restore(history, target) != history.rend();
+    return find_restore(direction, target) != history.rend();
 }
 
 SessionChange ProjectAuthoringSession::restore(HistoryDirection direction, std::optional<DocumentKey> target) {
     bool const forward = direction == HistoryDirection::Redo;
     auto&      from = forward ? redo_ : undo_;
     auto&      to = forward ? undo_ : redo_;
-    auto const found = find_restore(from, target);
+    auto const found = find_restore(direction, target);
     if (found == from.crend()) {
         return {};
     }
@@ -832,6 +865,11 @@ SessionChange ProjectAuthoringSession::restore(HistoryDirection direction, std::
     to.emplace_back();
     try {
         auto result = apply(*transaction, forward, {});
+        // Even when a skipped action later reaches the top, its original
+        // prerequisites may now be on the other side of the history.
+        for (auto it = std::next(transaction); it != from.end(); ++it) {
+            it->reordered = true;
+        }
         to.back() = std::move(*transaction);
         from.erase(transaction);
         return result;
@@ -1074,6 +1112,11 @@ void ProjectAuthoringSession::delete_scene(AssetId id, AssetId replacement) {
         };
         std::erase_if(undo_, affected);
         std::erase_if(redo_, affected);
+        for (auto* history : {&undo_, &redo_}) {
+            for (auto& transaction : *history) {
+                transaction.reordered = true;
+            }
+        }
     }
     destinations_.erase(id);
     action_cursors_[static_cast<unsigned>(DocumentKind::Scene)].erase(id);

@@ -342,6 +342,7 @@ struct Workspace::State {
     DistanceUnit                       distance_unit = DistanceUnit::Meters;
     bool                               assets_busy = false;
     bool                               project_open = false;
+    std::map<Action, std::wstring>     history_help;
     assets::AssetId                    imported_asset{};
     std::wstring                       scene_name, project_name, status, timing, gpu_timing, sample_progress;
     std::vector<std::wstring>          fallback;

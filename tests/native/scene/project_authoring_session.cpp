@@ -713,23 +713,98 @@ TEST(SceneProjectAuthoringSession, ScopedHistory) {
     set_entity_name(first, first.active_camera, "Grouped source edit");
     set_entity_name(second, second.active_camera, "Grouped containing edit");
     session.commit({.scene = source, .document = std::move(first), .additional_scenes = {{containing, std::move(second)}}});
-    EXPECT_FALSE(session.can_restore(HistoryDirection::Undo, level(source)));
-    EXPECT_TRUE(session.restore(HistoryDirection::Undo, level(source)).documents.empty());
-    EXPECT_EQ(session.restore(HistoryDirection::Undo).documents.size(), 2U);
+    // Saving and undo, DESIGN.md. Either participant can restore the whole
+    // action. A later edit to an independent document must survive both ways.
+    roughness(session, fixture.second_material, "0.61");
+    auto const proposal = session.preview_restore(HistoryDirection::Undo, level(source));
+    ASSERT_EQ(proposal.documents.size(), 2U);
+    EXPECT_TRUE(std::ranges::contains(proposal.documents, "Source"));
+    EXPECT_TRUE(std::ranges::contains(proposal.documents, session.find_scene(containing)->name));
+    EXPECT_EQ(proposal.action, session.preview_restore(HistoryDirection::Undo, level(containing)).action);
+    EXPECT_NE(proposal.action, session.preview_restore(HistoryDirection::Undo).action);
+    ASSERT_TRUE(session.can_restore(HistoryDirection::Undo, level(source)));
+    EXPECT_EQ(session.restore(HistoryDirection::Undo, level(source)).documents.size(), 2U);
     EXPECT_EQ(session.find_scene(source)->document->record_at(0).name, "Source edit");
     EXPECT_EQ(session.find_scene(containing)->document->record_at(0).name, "Containing edit");
+    ASSERT_TRUE(session.can_restore(HistoryDirection::Redo, level(containing)));
+    EXPECT_EQ(session.restore(HistoryDirection::Redo, level(containing)).documents.size(), 2U);
+    EXPECT_EQ(session.find_scene(source)->document->record_at(0).name, "Grouped source edit");
+    EXPECT_EQ(session.find_scene(containing)->document->record_at(0).name, "Grouped containing edit");
+    EXPECT_FLOAT_EQ(session.database()->find(fixture.second_material)->get<assets::MaterialAsset>()->surface.roughness, .61F);
+    EXPECT_EQ(session.restore(HistoryDirection::Undo, level(containing)).documents.size(), 2U);
 
     auto owned_scene = *session.find_scene(source)->document;
     set_entity_name(owned_scene, owned_scene.active_camera, "Grouped source and asset");
     auto catalog = std::make_shared<assets::AssetDatabase>(*session.database());
     ASSERT_TRUE(catalog->set_material_parameter(fixture.first_material, "roughness", "0.29"));
-    session.commit({.scene = source, .document = std::move(owned_scene), .database = std::move(catalog), .history_owner = level(source)});
+    session.commit({.scene = source, .document = std::move(owned_scene), .database = std::move(catalog)});
     roughness(session, fixture.first_material, "0.74");
     EXPECT_FALSE(session.can_restore(HistoryDirection::Undo, level(source)));
+    EXPECT_TRUE(session.restore(HistoryDirection::Undo, level(source)).documents.empty());
+    EXPECT_EQ(session.find_scene(source)->document->record_at(0).name, "Grouped source and asset");
+    EXPECT_FLOAT_EQ(session.database()->find(fixture.first_material)->get<assets::MaterialAsset>()->surface.roughness, .74F);
     session.restore(HistoryDirection::Undo);
     ASSERT_TRUE(session.can_restore(HistoryDirection::Undo, level(source)));
-    EXPECT_EQ(session.restore(HistoryDirection::Undo, level(source)).documents.size(), 2U);
+    EXPECT_EQ(session.restore(HistoryDirection::Undo, asset(fixture.first_material)).documents.size(), 2U);
     EXPECT_EQ(session.find_scene(source)->document->record_at(0).name, "Source edit");
+    EXPECT_FALSE(session.can_restore(HistoryDirection::Redo, asset(fixture.second_material)));
+    session.restore(HistoryDirection::Redo, level(source));
+    EXPECT_FLOAT_EQ(session.database()->find(fixture.first_material)->get<assets::MaterialAsset>()->surface.roughness, .29F);
+}
+
+TEST(SceneProjectAuthoringSession, UndoDiscardSkipsAnUnrelatedMaterialEdit) {
+    test::TestDirectory     scratch;
+    Fixture                 fixture(scratch.path());
+    ProjectAuthoringSession session;
+    session.reset(std::make_unique<NativeProject>(fixture.project));
+    auto const scene = level(fixture.first_level);
+    session.open_scene(session.project()->startup_scene());
+    rename_camera(session, fixture.first_level, "Discarded draft");
+    session.discard(scene);
+    roughness(session, fixture.first_material, "0.61");
+    ASSERT_TRUE(session.can_restore(HistoryDirection::Undo, scene));
+    session.restore(HistoryDirection::Undo, scene);
+    EXPECT_EQ(session.find_scene(fixture.first_level)->document->record_at(0).name, "Discarded draft");
+    EXPECT_TRUE(session.dirty(scene));
+    EXPECT_FLOAT_EQ(session.database()->find(fixture.first_material)->get<assets::MaterialAsset>()->surface.roughness, .61F);
+}
+
+TEST(SceneProjectAuthoringSession, ScopedUndoCannotRemoveASceneUsedByALaterPlacement) {
+    test::TestDirectory     scratch;
+    Fixture                 fixture(scratch.path());
+    ProjectAuthoringSession session;
+    session.reset(std::make_unique<NativeProject>(fixture.project));
+    auto const source = session.add_scene(create_default_scene(), "Lamp");
+    auto       room = *session.find_scene(fixture.first_level)->document;
+    auto const unplaced = room;
+    auto const placed = place_scene_instance(room, *session.database(), source);
+    session.commit({.scene = fixture.first_level, .document = std::move(room)});
+    EXPECT_FALSE(session.can_restore(HistoryDirection::Undo, level(source)));
+    EXPECT_TRUE(session.restore(HistoryDirection::Undo, level(source)).documents.empty());
+    EXPECT_NE(session.find_scene(source), nullptr);
+    EXPECT_EQ(session.find_scene(fixture.first_level)->document->get<LinkedSceneInstance>(placed).source, source);
+    session.restore(HistoryDirection::Undo, level(fixture.first_level));
+    ASSERT_TRUE(session.can_restore(HistoryDirection::Undo, level(source)));
+    session.restore(HistoryDirection::Undo, level(source));
+    EXPECT_EQ(session.find_scene(source), nullptr);
+    EXPECT_FALSE(session.can_restore(HistoryDirection::Redo, level(fixture.first_level)));
+    session.restore(HistoryDirection::Redo, level(source));
+    session.restore(HistoryDirection::Redo, level(fixture.first_level));
+    EXPECT_EQ(session.find_scene(fixture.first_level)->document->get<LinkedSceneInstance>(placed).source, source);
+
+    // Removing the placement allows us to undo creation first. Even the
+    // newest remaining action now needs the missing Lamp to be restored.
+    session.commit({.scene = fixture.first_level, .document = unplaced});
+    ASSERT_TRUE(session.can_restore(HistoryDirection::Undo, level(source)));
+    session.restore(HistoryDirection::Undo, level(source));
+    EXPECT_EQ(session.find_scene(source), nullptr);
+    EXPECT_FALSE(session.can_undo());
+    EXPECT_FALSE(session.preview_restore(HistoryDirection::Undo).conflict.empty());
+    EXPECT_FALSE(session.can_restore(HistoryDirection::Undo, level(fixture.first_level)));
+    EXPECT_TRUE(session.restore(HistoryDirection::Undo).documents.empty());
+    session.restore(HistoryDirection::Redo);
+    session.restore(HistoryDirection::Undo, level(fixture.first_level));
+    EXPECT_EQ(session.find_scene(fixture.first_level)->document->get<LinkedSceneInstance>(placed).source, source);
 }
 
 TEST(SceneProjectAuthoringSession, RegisteredComponentLifecycle) {

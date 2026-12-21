@@ -25,6 +25,7 @@ struct Event {
     scene::EntityId              target_entity = 0;
     ViewId                       view = 0;
     std::vector<scene::EntityId> entities{};
+    std::uint64_t                history_action = 0;
 };
 
 enum class AssetAction {

@@ -617,10 +617,16 @@ can still delay shutdown.
 
 ### How edits become durable
 
-1. The host resolves the edit target. In a linked placement this can be the
-   containing document or the source currently being edited in context.
-2. The session records a transaction. An action spanning documents stays atomic
-   even when undo is scoped to one source and skips unrelated actions.
+1. The active document in the invoking window supplies the target for Save,
+   Undo and Redo. Edit Source in Context targets the linked source. An inline
+   animation key edit belongs to the animation asset and can also be undone
+   through the Scene Inspector that initiated it.
+2. The session records one transaction per action. Any participant can request
+   the whole transaction. The session checks for overlapping writes and
+   validates dependencies before skipping intervening actions. The project
+   menu previews affected documents and offers separate **Undo Project Action**
+   and **Redo Project Action** commands, including when all tabs are closed.
+   If committing pending input changes the proposed action, reopen the menu.
 3. Targeted save starts with saved records, overlays the requested edits and
    includes required new dependencies. A linked source with a saved version
    retains its saved content. A live override that needs an unsaved new

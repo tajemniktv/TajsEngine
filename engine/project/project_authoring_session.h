@@ -11,6 +11,12 @@ namespace tajs::scene {
 using AssetCatalog = std::shared_ptr<assets::AssetDatabase const>;
 enum class HistoryDirection { Undo, Redo };
 
+struct HistoryPreview {
+    std::uint64_t            action = 0;
+    std::vector<std::string> documents;
+    std::string              conflict;
+};
+
 struct SessionScene {
     assets::AssetId                      id;
     std::string                          name;
@@ -24,7 +30,9 @@ struct SessionEdit {
     AssetCatalog                                           database{};
     std::optional<ProjectRenderSettings>                   settings{};
     std::vector<std::pair<assets::AssetId, SceneDocument>> additional_scenes{};
-    std::optional<DocumentKey>                             history_owner{};
+    // An inline asset editor also participates in its host's command routing.
+    // It does not write or dirty the host document.
+    std::optional<DocumentKey> inline_host{};
 };
 
 struct SessionChange {
@@ -69,12 +77,13 @@ public:
     // A scoped restore can skip unrelated transactions while preserving atomic actions.
     SessionChange restore(HistoryDirection direction, std::optional<DocumentKey> target = {});
     [[nodiscard]] bool can_restore(HistoryDirection direction, std::optional<DocumentKey> target = {}) const;
+    [[nodiscard]] HistoryPreview preview_restore(HistoryDirection direction, std::optional<DocumentKey> target = {}) const;
     SessionChange discard(DocumentKey key);
     // Reload changed saved documents as a single snapshot. A dirty session
     // keeps its drafts and reports a conflict instead of overwriting them.
     SessionChange refresh();
-    [[nodiscard]] bool can_undo() const { return !undo_.empty(); }
-    [[nodiscard]] bool can_redo() const { return !redo_.empty(); }
+    [[nodiscard]] bool can_undo() const { return can_restore(HistoryDirection::Undo); }
+    [[nodiscard]] bool can_redo() const { return can_restore(HistoryDirection::Redo); }
 
     SessionChange save(DocumentKey key, std::filesystem::path const& destination = {});
     SessionChange save(std::span<DocumentKey const> documents);
@@ -100,8 +109,9 @@ private:
         std::vector<AssetChange>   assets;
         SettingsVersion            settings_before, settings_after;
         std::vector<ActionChange>  actions;
-        std::optional<DocumentKey> history_owner{};
+        std::optional<DocumentKey> inline_host{};
         bool                       discard = false;
+        bool                       reordered = false;
     };
     struct ActionRevision {
         std::uint64_t action;
@@ -119,8 +129,8 @@ private:
     [[nodiscard]] AssetCatalog apply_assets(Transaction const& transaction, bool forward) const;
     SessionChange perform(Transaction transaction, AssetCatalog database);
     SessionChange apply(Transaction const& transaction, bool forward, AssetCatalog database);
-    static std::deque<Transaction>::const_reverse_iterator find_restore(std::deque<Transaction> const& history,
-                                                                        std::optional<DocumentKey>     target);
+    std::deque<Transaction>::const_reverse_iterator find_restore(HistoryDirection direction, std::optional<DocumentKey> target,
+                                                                 HistoryPreview* preview = nullptr) const;
     SessionChange save_documents(std::span<DocumentKey const> requested, std::filesystem::path const& destination = {});
     void track_action(Transaction& transaction, DocumentKey key, std::uint64_t action);
 

@@ -8,6 +8,7 @@
 #include "engine/core/units.h"
 #include "engine/core/log.h"
 #include "engine/platform/clipboard.h"
+#include "engine/project/project_authoring_session.h"
 #include "engine/scene/authoring.h"
 #include "engine/scene/components.h"
 #include "editor/view_catalog.h"
@@ -337,6 +338,7 @@ bool Workspace::State::command_available(Action action, bool explicit_entity) co
         case Action::ProjectScenes:
             return project_open;
         case Action::Save:
+            return active_tab() != nullptr;
         case Action::SaveAll:
             return project_open || active_document(scene::DocumentKind::Scene) || unsaved_actions > 0;
         case Action::Undo:
@@ -360,8 +362,7 @@ void Workspace::State::send(Event event) {
         }
     }
     // Pending text may become the next history entry when the command is queued.
-    bool const history = event.action == Action::Undo || event.action == Action::Redo;
-    if (!history && !command_available(event.action, event.entity != 0)) {
+    if (!history_command(event.action) && !command_available(event.action, event.entity != 0)) {
         return;
     }
     switch (event.action) {
@@ -378,6 +379,8 @@ void Workspace::State::send(Event event) {
         case Action::NewScene:
         case Action::OpenFile:
         case Action::ImportAssets:
+        case Action::UndoProject:
+        case Action::RedoProject:
         case Action::Undo:
         case Action::Redo:
         case Action::SelectObject:
@@ -462,8 +465,13 @@ std::wstring Workspace::State::save_label() const {
     if (!source_edit_name.empty()) {
         return L"Save Source Scene";
     }
-    auto const* record = native_assets().find(active_document(scene::DocumentKind::Scene));
-    return record && record->kind() == assets::AssetKind::Scene ? L"Save Scene" : L"Save All";
+    if (active_document(scene::DocumentKind::Scene)) {
+        return L"Save Scene";
+    }
+    if (active_document(scene::DocumentKind::Asset)) {
+        return L"Save Asset";
+    }
+    return active_document(scene::DocumentKind::ProjectSettings) ? L"Save Project Settings" : L"Save";
 }
 
 void Workspace::State::build_header(Item& root) {
@@ -2383,7 +2391,7 @@ void Workspace::show_capture_menu(bool exporting) {
     s.open_menu("menu.viewport.capture", anchor->bounds, std::move(items), false, true);
 }
 
-void Workspace::show_open_menu() {
+void Workspace::show_open_menu(std::function<scene::HistoryPreview(Action)> const& preview) {
     auto&       s = *state_;
     auto const* anchor = s.tree.find("status.save");
     if (!anchor) {
@@ -2398,14 +2406,34 @@ void Workspace::show_open_menu() {
                                .choose = [&s, action] { s.send({.action = action}); },
                                .enabled = s.command_available(action)};
     };
-    auto const                   save = s.save_label();
     std::vector<State::MenuItem> items{entry(Action::OpenFile), entry(Action::ImportAssets), entry(Action::NewScene),
-                                       entry(Action::Save, save)};
-    if (save != L"Save All") {
-        items.push_back(entry(Action::SaveAll));
+                                       entry(Action::Save, s.save_label()), entry(Action::SaveAll)};
+    items.push_back(entry(Action::SaveAs));
+    for (auto action : {Action::Undo, Action::Redo, Action::UndoProject, Action::RedoProject}) {
+        auto       item = entry(action);
+        auto const proposal = preview ? preview(action) : scene::HistoryPreview{};
+        item.enabled = proposal.action && proposal.conflict.empty();
+        if (!proposal.documents.empty()) {
+            std::wstring label(command_descriptor(action)->label);
+            label += L" · ";
+            label +=
+                proposal.documents.size() == 1 ? wide(proposal.documents.front()) : std::format(L"{} documents", proposal.documents.size());
+            item.label = command_menu_label(action, s.keybindings, label);
+            // Menu tooltips borrow their text for the lifetime of the popup.
+            auto& help = s.history_help[action];
+            help = wide(proposal.conflict);
+            for (auto const& name : proposal.documents) {
+                if (!help.empty()) {
+                    help += L"\n";
+                }
+                help += wide(name);
+            }
+            item.tooltip = help;
+            item.choose = [&s, action, id = proposal.action] { s.send({.action = action, .history_action = id}); };
+        }
+        items.push_back(std::move(item));
     }
-    items.insert(items.end(), {entry(Action::SaveAs), entry(Action::Undo), entry(Action::Redo), entry(Action::AddMenu, L"Add entity\u2026"),
-                               entry(Action::ProjectSettings), entry(Action::NewSceneViewport),
+    items.insert(items.end(), {entry(Action::AddMenu, L"Add entity\u2026"), entry(Action::ProjectSettings), entry(Action::NewSceneViewport),
                                entry(Action::ToggleSimulation, s.simulating ? L"Stop simulation" : L"Simulate"), entry(Action::PlayScene),
                                entry(Action::PlaySceneWalking), entry(Action::GeometryLab), entry(Action::UiGallery)});
     if (!s.detached_document || s.active_document(scene::DocumentKind::Scene)) {

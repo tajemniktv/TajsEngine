@@ -54,6 +54,66 @@ def fixture(case):
         paths.append(path)
     return project, content / "Scenes" / "Main.tscene", *paths
 
+# DESIGN.md, Saving and undo. Always leave a newer action in a different
+# document. Following the project tail would pass a simple edit/undo pair.
+case = run / "scoped"
+project, level_path, material_path, sibling_path = fixture(case)
+original = read(level_path)["payload"]["graph"]["entities"][0]
+material_bytes = fixture_io.read(material_path)
+material = read(material_path)
+sibling = read(sibling_path)
+select_entity = perform(f"outliner.entity.{original['id']}")
+scene_tab = perform("document.tab.1")
+material_tab = perform("document.tab.2")
+open_material = [perform("command.126"), perform("content.asset_search", "set-value", material["name"]),
+                 perform("content.asset." + material["id"])]
+edit_scene = [select_entity, perform("details.field.0", "set-value", "Edited camera")]
+edit_material = perform(FIELD, "set-value", "0.37")
+execute(case, project, "scope", [
+    *edit_scene, *open_material, edit_material, scene_tab,
+    "key\tZ\tctrl",
+    f"assert\tdetails.field.0\tvalue\t{original['name']}",
+    material_tab, f"assert\t{FIELD}\tvalue\t0.37",
+    perform("status.save"), perform("command.109.menu"),
+    f"assert\t{FIELD}\tvalue\t0.5",
+    scene_tab, "key\tY\tctrl",
+    "assert\tdetails.field.0\tvalue\tEdited camera",
+    material_tab, f"assert\t{FIELD}\tvalue\t0.5",
+    perform("status.save"), perform("command.110.menu"),
+    f"assert\t{FIELD}\tvalue\t0.37",
+    scene_tab,
+    perform("content.asset_search", "set-value", sibling["name"]), perform("content.asset." + sibling["id"]),
+    perform("status.save"),
+    "assert\tcommand.669.menu\tlabel\tUndo Project Action · Editable surface",
+    "assert\tcommand.109.menu\tenabled\tfalse", "assert\tcommand.110.menu\tenabled\tfalse", "key\tEscape",
+    scene_tab, "key\tS\tctrl",
+    material_tab, f"assert\t{FIELD}\tvalue\t0.37",
+    "assert\tstatus.save\tlabel\tUnsaved (1)",
+])
+assert fixture_io.read(material_path) == material_bytes, "Scene Save published an independent Material"
+assert read(level_path)["payload"]["graph"]["entities"][0]["name"] == "Edited camera"
+execute(case, project, "scope-reopen", [
+    select_entity, "assert\tdetails.field.0\tvalue\tEdited camera",
+    *open_material, f"assert\t{FIELD}\tvalue\t0.5",
+    perform("status.save"), "assert\tcommand.109.menu\tenabled\tfalse",
+])
+
+saved_scene = fixture_io.read(level_path)
+subprocess.run([args.exe, "--project", project, "--set-render-setting", "lighting_transport", "path",
+                "--set-render-setting", "path_sample_limit", "5"],
+               env=dict(os.environ, LOCALAPPDATA=str(case / "profile-cli")), check=True, timeout=50)
+samples = "project.render.path_sample_limit.value"
+execute(case, project, "settings-scope", [
+    select_entity, perform("details.field.0", "set-value", "Not saved"),
+    perform("status.save"), perform("command.646.menu"), perform("project.settings.group.5"),
+    f"assert\t{samples}\tvalue\t5", perform(samples, "set-value", "7"),
+    "key\tS\tctrl", "assert\tstatus.save\tlabel\tUnsaved (1)",
+    "key\tZ\tctrl", f"assert\t{samples}\tvalue\t5",
+    scene_tab, "assert\tdetails.field.0\tvalue\tNot saved",
+])
+assert read(project)["render_settings"]["path_sample_limit"] == 7
+assert fixture_io.read(level_path) == saved_scene, "Saving Project Settings wrote a Scene edit"
+
 for variant, expected in (("docked", "0.27"), ("detached", "0.43")):
     case = run / variant
     project, level_path, material_path, sibling_path = fixture(case)
@@ -78,20 +138,20 @@ for variant, expected in (("docked", "0.27"), ("detached", "0.43")):
     steps.append("\t".join(save))
     if variant == "detached":
         steps.append(f"host\t{material['id']}")
-    steps.extend([perform("command.101.menu"), "assert\tstatus.save\tlabel\tSaved", "snapshot\tAfter first Save"])
+    saved_level_bytes = fixture_io.read(level_path)
+    steps.extend([perform("command.101.menu"), "assert\tstatus.save\tlabel\tUnsaved (1)", "snapshot\tAfter first Save"])
     execute(case, project, "first-save", steps)
     after = read(material_path)
     assert after["id"] == material["id"] and after["revision"] == material["revision"] + 1, after
     assert math.isclose(after["payload"]["parameters"]["roughness"], float(expected), abs_tol=1e-6), after
-    assert read(level_path)["payload"]["graph"]["entities"][0]["name"] == "Unrelated dirty Level"
-    saved_level_bytes = fixture_io.read(level_path)
+    assert fixture_io.read(level_path) == saved_level_bytes, "Material Save published an independent Scene"
     assert fixture_io.read(sibling_path) == sibling_bytes, "Save touched an unchanged Material"
     execute(case, project, "reopen", [
         *open_material,
         f"assert\t{FIELD}\tvalue\t{expected}",
         "snapshot\tMaterial value after reopening",
     ])
-    print(f"PASS {variant}: Save All persisted {expected} and the dirty Level, leaving the unchanged Material alone.", flush=True)
+    print(f"PASS {variant}: Save persisted {expected} and left the dirty Scene and sibling Material alone.", flush=True)
     initial_saved_bytes = fixture_io.read(material_path)
     execute(case, project, "dirty-close", [
         *open_material,
@@ -112,7 +172,12 @@ for variant, expected in (("docked", "0.27"), ("detached", "0.43")):
         "assert-missing\tdocument.tab.2",
         perform("document.close.1"),
         "assert\tworkspace.no_document\tlabel\tProject overview",
-        perform("status.save"), perform("command.101.menu"),
+        perform("status.save"), "assert\tcommand.101.menu\tenabled\tfalse",
+        "assert\tcommand.109.menu\tenabled\tfalse", perform("command.669.menu"),
+        "assert\tstatus.save\tlabel\tSaved",
+        perform("status.save"), perform("command.670.menu"),
+        "assert\tstatus.save\tlabel\tUnsaved (1)",
+        perform("status.save"), perform("command.659.menu"),
     ])
     closed = read(material_path)
     assert closed["id"] == after["id"] and closed["revision"] == after["revision"] + 1, closed
@@ -157,9 +222,22 @@ material = read(material_path)
 entity = read(level_path)["payload"]["graph"]["entities"][0]["id"]
 tile = "content.asset." + material["id"]
 browse = [perform("command.126"), perform("content.asset_search", "set-value", material["name"])]
-name = "Cross-window Undo leaves this edit intact"
+name = "Main camera edit"
+entity_name = read(level_path)["payload"]["graph"]["entities"][0]["name"]
 def edit_other_host(value, button):
     return "\t".join(["edit-activate", FIELD, value, button, material["id"], "main"])
+
+# The project menu offers the Scene action. Flushing a pending edit in
+# another window must never silently switch that proposal to the Material.
+execute(case, project, "stale-project-undo", [
+    perform(f"outliner.entity.{entity}"), perform("details.field.0", "set-value", name),
+    *browse, perform(tile), "drag\tdocument.tab.2\tworkspace.status",
+    perform("status.save"), edit_other_host("0.39", "command.669.menu"),
+    "assert\tstatus.message\tlabel\tHistory changed. Reopen the menu to review the action.",
+    "assert\tstatus.save\tlabel\tUnsaved (2)",
+    f"assert\tdetails.field.0\tvalue\t{name}",
+    f"host\t{material['id']}", f"assert\t{FIELD}\tvalue\t0.39",
+])
 
 execute(case, project, "undo-and-save", [
     perform(f"outliner.entity.{entity}"),
@@ -178,12 +256,15 @@ execute(case, project, "undo-and-save", [
     "assert\tcommand.102.menu\tenabled\ttrue",
     "assert\tcommand.600.menu\tenabled\ttrue",
     edit_other_host("0.51", "command.109.menu"),
-    f"assert\tdetails.field.0\tvalue\t{name}",
+    f"assert\tdetails.field.0\tvalue\t{entity_name}",
     perform("status.save"),
-    perform("command.101.menu"),
+    perform("command.110.menu"),
+    f"assert\tdetails.field.0\tvalue\t{name}",
+    "key\tS\tctrl",
+    f"host\t{material['id']}", f"assert\t{FIELD}\tvalue\t0.51",
 ])
-assert fixture_io.read(material_path) == material_bytes, "Undo did not consume the pending Material edit before Save All"
-assert read(level_path)["payload"]["graph"]["entities"][0]["name"] == name, "Undo changed the unrelated Level edit"
+assert fixture_io.read(material_path) == material_bytes, "Saving the Scene also saved detached input"
+assert read(level_path)["payload"]["graph"]["entities"][0]["name"] == name, "Scene Redo was lost"
 saved_level = fixture_io.read(level_path)
 execute(case, project, "cancel-exit", [
     *browse,
@@ -206,7 +287,7 @@ after = read(material_path)
 assert after["id"] == material["id"] and after["revision"] == material["revision"] + 1, after
 assert math.isclose(after["payload"]["parameters"]["roughness"], 0.57, abs_tol=1e-6), after
 assert fixture_io.read(level_path) == saved_level, "Save All unexpectedly republished the unchanged Level"
-print("PASS cross-window: command availability follows the active document, Undo consumes the detached pending edit first,"
+print("PASS cross-window: Scene Undo leaves the detached Material edit intact,"
       " application exit protects detached pending text, and Save All publishes it in the same cycle.", flush=True)
 
 execute(case, project, "render-residency", [

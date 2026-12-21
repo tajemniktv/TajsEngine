@@ -17,6 +17,8 @@ constexpr std::array commands{
         .action = SaveAs, .id = "save-as", .label = L"Save Scene As...", .shortcut = KeyChord{.key = 'S', .control = true, .shift = true}},
     EditorCommand{.action = Undo, .id = "undo", .label = L"Undo", .icon = 0xe7a7, .shortcut = KeyChord{.key = 'Z', .control = true}},
     EditorCommand{.action = Redo, .id = "redo", .label = L"Redo", .icon = 0xe7a6, .shortcut = KeyChord{.key = 'Y', .control = true}},
+    EditorCommand{.action = UndoProject, .id = "undo-project", .label = L"Undo Project Action"},
+    EditorCommand{.action = RedoProject, .id = "redo-project", .label = L"Redo Project Action"},
     EditorCommand{.action = Preferences,
                   .id = "preferences",
                   .label = L"Editor preferences",

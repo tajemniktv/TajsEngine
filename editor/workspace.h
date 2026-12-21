@@ -23,6 +23,7 @@ class Window;
 
 namespace tajs::scene {
 struct ResolvedSceneGraph;
+struct HistoryPreview;
 }
 namespace tajs::renderer {
 struct CompletedRenderFrame;
@@ -178,7 +179,7 @@ public:
     void set_asset_preview_lookup(std::function<AssetPreviewStatus(assets::AssetId)> lookup);
     void refresh_asset_previews();
     void set_assets_busy(bool busy);
-    void show_open_menu();
+    void show_open_menu(std::function<scene::HistoryPreview(Action)> const& preview = {});
     void show_capture_menu(bool exporting);
     void show_content_actions();
     void show_prompt(std::wstring title, std::wstring message, std::function<void(unsigned)> respond, std::wstring accept = L"Save",

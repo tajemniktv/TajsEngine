@@ -568,6 +568,16 @@ private:
         return DocumentKey{DocumentKind::Scene, id};
     }
 
+    std::optional<DocumentKey> edit_target(DocumentView const* view) const {
+        if (!view || !document_exists(view->document)) {
+            return std::nullopt;
+        }
+        if (view->level_state && view->level_state->source_edit) {
+            return source_edit_target(view);
+        }
+        return view->document;
+    }
+
     std::optional<SceneDocument> source_context_draft(DocumentView const& view, SceneDocument const& edited) const {
         auto const& projection = graph_projection(view);
         auto const& context = projection.source_edit.value();
@@ -582,7 +592,6 @@ private:
     void publish_source_edit(assets::AssetId id, SceneDocument source, assets::AssetDatabase catalog) {
         catalog.replace(id, assets::SceneAsset{std::move(source)});
         scene::SessionEdit publication;
-        publication.history_owner = DocumentKey{DocumentKind::Scene, id};
         publication.database = std::make_shared<assets::AssetDatabase const>(std::move(catalog));
         auto const changed = project_.session().commit(std::move(publication));
         publish_asset_changes(changed, {});
@@ -769,7 +778,7 @@ private:
             auto const* asset = std::get_if<AssetEvent>(&command);
             bool const  refresh = asset && asset->action == AssetAction::BrowseRefresh;
             if (refresh || (event && (event->action == Action::Save || event->action == Action::SaveAll || event->action == Action::Close ||
-                                      event->action == Action::OpenFile || event->action == Action::Redo || event->action == Action::Undo ||
+                                      event->action == Action::OpenFile || history_command(event->action) ||
                                       event->action == Action::DetachDocument || event->action == Action::RedockDocument))) {
                 if (host || refresh) {
                     main_window().workspace.commit_pending_input();
@@ -1040,7 +1049,8 @@ private:
                 return view ? windows_.secondary(view->host) : nullptr;
             }
             if (auto const id = assets::parse_asset_id(name)) {
-                auto const* view = views_.find(DocumentKey{DocumentKind::Asset, id});
+                auto const  kind = project_.session().is_scene(id) ? DocumentKind::Scene : DocumentKind::Asset;
+                auto const* view = views_.find(DocumentKey{kind, id});
                 return view ? windows_.secondary(view->host) : nullptr;
             }
             return nullptr;
@@ -2495,7 +2505,7 @@ private:
     }
 
     void publish_asset_changes(scene::SessionChange const& edited, assets::AssetId selected, PreparedPaths paths = {}) {
-        reconcile_views(edited, false);
+        reconcile_views(edited);
         invalidate_level_views(edited);
         sync_edited_catalog(edited, selected, std::move(paths));
         sync_active_document();
@@ -3259,7 +3269,11 @@ private:
                     auto const& key = *event.animation_key;
                     auto const  time =
                         database.find(event.asset)->get<assets::AnimationSetAsset>()->clips[key.clip].tracks[key.track].times[key.key];
-                    change_native_assets(std::move(database), {});
+                    finish_open_gestures();
+                    auto const edited =
+                        project_.session().commit({.database = std::make_shared<assets::AssetDatabase const>(std::move(database)),
+                                                   .inline_host = edit_target(views_.find(views_.active(context_host_)))});
+                    publish_asset_changes(edited, {});
                     auto& viewport = level_runtime().viewport;
                     viewport.animation_play(event.entity, false);
                     viewport.animation_seek(event.entity, time);
@@ -3501,7 +3515,7 @@ private:
 
     void sync_project_content(scene::SessionChange const& changed) {
         list_project_scenes();
-        reconcile_views(changed, false);
+        reconcile_views(changed);
         invalidate_level_views(changed);
         set_asset_catalog();
         sync_active_document();
@@ -3806,16 +3820,14 @@ private:
             }
         }
         auto const* view = views_.find(active);
-        bool const  dirty = view && project_.session().dirty(view->document);
         auto const  active_tab = std::ranges::find(tabs, active, &DocumentTab::view);
-        auto const  target = source_edit_target(view);
-        workspace.set_source_edit_name(target ? document_name(*target) : L"");
-        workspace.set_view(active_tab != tabs.end() ? active_tab->title : L"", project_name(),
-                           target ? project_.session().dirty(*target) : dirty,
+        auto const  target = edit_target(view);
+        workspace.set_source_edit_name(target && view->level_state && view->level_state->source_edit ? document_name(*target) : L"");
+        workspace.set_view(active_tab != tabs.end() ? active_tab->title : L"", project_name(), target && project_.session().dirty(*target),
                            view && view->level_state ? level_view().transform_tool : TransformTool::Select,
-                           project_.session().can_restore(scene::HistoryDirection::Undo, target),
-                           project_.session().can_restore(scene::HistoryDirection::Redo, target), level_runtime().viewport.frame(),
-                           preferences_, static_cast<bool>(native_project()));
+                           target && project_.session().can_restore(scene::HistoryDirection::Undo, target),
+                           target && project_.session().can_restore(scene::HistoryDirection::Redo, target),
+                           level_runtime().viewport.frame(), preferences_, static_cast<bool>(native_project()));
         workspace.set_document_tabs(std::move(tabs), active, detached);
         sync_navigation(workspace, true);
         workspace.set_completed_frame(level_runtime().completed_frame);
@@ -3868,7 +3880,7 @@ private:
         refresh_asset_references(context_workspace().reference_target());
     }
 
-    void reconcile_views(scene::SessionChange const& edited, bool const reopen_dirty) {
+    void reconcile_views(scene::SessionChange const& edited) {
         for (auto key : edited.documents) {
             if (key.kind == DocumentKind::Asset && (project_.session().is_scene(key.id) || views_.find({DocumentKind::Scene, key.id}))) {
                 key.kind = DocumentKind::Scene;
@@ -3876,8 +3888,6 @@ private:
             auto const* view = views_.find(key);
             if (view && !document_exists(key)) {
                 erase_document_views(key);
-            } else if (!view && reopen_dirty && document_exists(key) && project_.session().dirty(key)) {
-                open_document(key, !views_.active(main_document_host));
             }
         }
     }
@@ -4249,15 +4259,39 @@ private:
         sync_active_document();
     }
 
-    void restore(scene::HistoryDirection direction) {
+    struct HistoryRequest {
+        scene::HistoryDirection    direction;
+        std::optional<DocumentKey> target;
+    };
+
+    std::optional<HistoryRequest> history_request(Action action) const {
+        bool const project_wide = action == Action::UndoProject || action == Action::RedoProject;
+        auto const target = project_wide ? std::nullopt : edit_target(views_.find(views_.active(context_host_)));
+        if (!project_wide && !target) {
+            return {};
+        }
+        auto const direction =
+            action == Action::Undo || action == Action::UndoProject ? scene::HistoryDirection::Undo : scene::HistoryDirection::Redo;
+        return HistoryRequest{direction, target};
+    }
+
+    void restore(Event const& event) {
         finish_open_gestures();
-        auto const target = source_edit_target(views_.find(views_.active(context_host_)));
+        auto const request = history_request(event.action);
+        if (!request) {
+            return;
+        }
+        auto const& [direction, target] = *request;
+        if (event.history_action && project_.session().preview_restore(direction, target).action != event.history_action) {
+            context_workspace().set_status(L"History changed. Reopen the menu to review the action.");
+            return;
+        }
         auto const edited = project_.session().restore(direction, target);
         if (edited.documents.empty()) {
             return;
         }
         sync_edited_catalog(edited);
-        reconcile_views(edited, !target);
+        reconcile_views(edited);
         context_workspace().set_status({});
         invalidate_level_views(edited);
         sync_active_document();
@@ -4730,7 +4764,10 @@ private:
         }
         switch (event.action) {
             case Action::Open:
-                context_workspace().show_open_menu();
+                context_workspace().show_open_menu([this](Action action) {
+                    auto const request = history_request(action);
+                    return request ? project_.session().preview_restore(request->direction, request->target) : scene::HistoryPreview{};
+                });
                 break;
             case Action::ContentActions:
                 context_workspace().show_content_actions();
@@ -4863,12 +4900,8 @@ private:
                 context_workspace().toggle_diagnostics();
                 break;
             case Action::Save:
-                if (auto const target = source_edit_target(views_.find(views_.active(context_host_)))) {
+                if (auto const target = edit_target(views_.find(views_.active(context_host_)))) {
                     save_document(*target, context_host_);
-                } else if (project_.session().is_scene(active_level_id())) {
-                    save_document({DocumentKind::Scene, active_level_id()}, context_host_);
-                } else {
-                    save_project();
                 }
                 break;
             case Action::SaveAll:
@@ -4883,10 +4916,10 @@ private:
                 }
                 break;
             case Action::Undo:
-                restore(scene::HistoryDirection::Undo);
-                break;
+            case Action::UndoProject:
             case Action::Redo:
-                restore(scene::HistoryDirection::Redo);
+            case Action::RedoProject:
+                restore(event);
                 break;
             case Action::SelectTool:
                 set_transform_tool(TransformTool::Select);
