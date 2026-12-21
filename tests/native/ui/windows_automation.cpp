@@ -235,6 +235,8 @@ void verify_gallery_patterns(HWND window) {
 
 TEST(UiAutomationDesktop, GalleryPatternsUseLiveControls) {
     tajs::platform::Window window(nullptr);
+    // The test runner owns the message loop across consecutive fixtures.
+    window.set_quit_on_destroy(false);
     tajs::ui::UiAutomation provider(window.handle());
     tajs::ui::Gallery      gallery;
     tajs::ui::register_gallery_examples(gallery, {});
@@ -262,11 +264,12 @@ TEST(UiAutomationDesktop, GalleryPatternsUseLiveControls) {
 TEST(UiAutomationDesktop, QueuedActionDoesNotInvokeReboundInspectorRow) {
     using namespace tajs::ui;
     tajs::platform::Window window(nullptr);
-    UiAutomation           provider(window.handle());
-    Tree                   tree;
-    int                    original_invocations = 0;
-    int                    replacement_invocations = 0;
-    auto const             bind_document = [&](char const* document_id, int& invocations) {
+    window.set_quit_on_destroy(false);
+    UiAutomation provider(window.handle());
+    Tree         tree;
+    int          original_invocations = 0;
+    int          replacement_invocations = 0;
+    auto const   bind_document = [&](char const* document_id, int& invocations) {
         Widget root;
         root.id = "workspace";
         root.role = Role::Window;
