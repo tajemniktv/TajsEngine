@@ -1,6 +1,8 @@
+#include "tests/support/mesh_grid.h"
 #include "tests/support/graphics.h"
 #include "tests/support/gpu_gate.h"
 #include "tests/support/render_fixture.h"
+#include "engine/graphics/resources/resource.h"
 #include "engine/renderer/geometry/geometry_inventory.h"
 #include "engine/renderer/geometry/mesh_lod.h"
 #include "engine/renderer/geometry/terrain_lod.h"
@@ -24,32 +26,7 @@ namespace {
 using namespace tajs;
 using test::require;
 
-std::shared_ptr<assets::MeshAsset const> grid(unsigned n = 32) {
-    auto mesh = std::make_shared<assets::MeshAsset>();
-    mesh->min = {-8, -8, 0};
-    mesh->max = {8, 8, .25F};
-    mesh->texcoord_mask = 3;
-    mesh->tangent_texcoord = 1;
-    mesh->source_mesh_name = "Two UV grid";
-    mesh->source_primitive_index = 7;
-    for (unsigned y = 0; y <= n; ++y) {
-        for (unsigned x = 0; x <= n; ++x) {
-            float const u = float(x) / n;
-            float const v = float(y) / n;
-            mesh->vertices.push_back({.position = {16 * u - 8, 16 * v - 8, u * (1 - u)},
-                                      .normal = {0, 0, -1},
-                                      .uv = {u, v},
-                                      .tangent = {1, 0, 0, -1},
-                                      .uv1 = {u * 2, v * 3},
-                                      .color = {u, 1, v, 1}});
-            if (x != n && y != n) {
-                unsigned const i = y * (n + 1) + x;
-                mesh->indices.insert(mesh->indices.end(), {i, i + n + 1, i + 1, i + 1, i + n + 1, i + n + 2});
-            }
-        }
-    }
-    return mesh;
-}
+using test::grid;
 
 TEST(RendererMeshLod, SurfaceRequirementsFollowEachPlacementOfASharedMesh) {
     using namespace renderer;
@@ -2238,6 +2215,163 @@ TEST(RendererMeshLodGpu, StreamingFocusTransfersBetweenPagesAndMips) {
     EXPECT_EQ(geometry.capture_visibility().depth, fine_depth);
     EXPECT_EQ(memory().allocated_bytes, full);
     device.set_residency_policy(saved);
+}
+
+TEST(RendererMeshLodGpu, QueuedStreamingReadersCompeteWithRequiredRendererGrowth) {
+    using namespace renderer;
+    using graphics::MemorySubsystem;
+    graphics::Device device(test::validation());
+    auto const       initial_memory = device.gpu_memory_snapshot();
+    if (initial_memory.local && initial_memory.local->headroom_bytes() < (128ULL << 20)) {
+        GTEST_SKIP() << "Requires headroom for two renderer views";
+    }
+    struct RestorePolicy {
+        graphics::Device&         device;
+        graphics::ResidencyPolicy saved;
+        ~RestorePolicy() { device.set_residency_policy(saved); }
+    } restore{device, initial_memory.residency.policy};
+
+    Renderer streaming(device, test::shader_assets());
+    auto     world = test::world();
+    auto&    row = world.sections.emplace_back(test::section(7));
+    row.mesh = grid();
+    row.material.double_sided = true;
+    row.material.normal_texture.image = std::make_shared<assets::ImageAsset const>(
+        assets::ImageAsset{platform::encode_texture_png({512, 512, std::vector<std::uint8_t>(512 * 512 * 4, 128)})});
+    row.material.normal_texture.transform.scale = {3.F, 3.F};
+    row.bounds = world.bounds = test::bounds(row);
+    auto& far_view = world.camera;
+    far_view.position = {0, 0, -25};
+    far_view.projection_kind = scene::CameraProjection::Orthographic;
+    far_view.orthographic_width_m = far_view.orthographic_height_m = 14.F;
+    auto near_view = far_view;
+    near_view.orthographic_width_m = near_view.orthographic_height_m = 1.F;
+    FrameOptions detail{.technique = Technique::Off, .output = Output::Lighting, .ambient_occlusion = false};
+    detail.static_mesh_lod_error_pixels = .000001F;
+    detail.mesh_page_budget_kib = 14;
+    detail.material_mip_upload_kib = 4096;
+    detail.material_gpu_budget_mib = detail.material_cpu_budget_mib = 8;
+    streaming.resize(129, 129);
+    streaming.set_interactive_world(world, detail);
+    streaming.draw(far_view, detail);
+    ASSERT_EQ(streaming.material_mips().resident_mip, 3U);
+    streaming.prepare(near_view, detail);
+    ASSERT_EQ(streaming.material_mips().pending, 1U);
+    device.wait_idle();
+    streaming.draw(near_view, detail);
+    ASSERT_EQ(streaming.material_mips().resident_mip, 0U);
+    ASSERT_EQ(streaming.mesh_lods().paging.resident, 1U);
+    auto const streamed_ids = streaming.capture_surface_ids().pixels;
+    ASSERT_EQ(streamed_ids.size(), 129U * 129U);
+    ASSERT_TRUE(std::ranges::all_of(streamed_ids, [](auto id) { return id == 7; }));
+
+    auto const level = scene::open_scene(test::lab_level("Cornell.tscene"));
+    auto const expanded = scene::extract_render_world(level.document, level.assets);
+    ASSERT_EQ(expanded.lights.size(), 2U);
+    auto room = expanded;
+    room.lights.pop_back();
+    auto shadows = frame_options(level.render_settings);
+    shadows.technique = Technique::Hard;
+    shadows.ambient_occlusion = false;
+    auto rays = shadows;
+    rays.technique = Technique::RayTraced;
+    rays.ray_build.gpu_binary = false;
+    auto const frames = std::array{shadows, rays};
+    Renderer   challenger(device, test::shader_assets(), {}, RendererLifetime::WaitForIdle, rays.ray_geometry_mode, rays.ray_build);
+    challenger.resize(160, 120);
+    challenger.set_capture_world(room, std::span(&shadows, 1), false);
+    challenger.draw(room.camera, shadows);
+    auto const original = challenger.capture_linear();
+    auto const preview = challenger.preview_texture();
+    auto const resident_shadow_pages = challenger.local_shadow_pages().resident_pages;
+    auto const revision = challenger.world_revision();
+    ASSERT_GT(resident_shadow_pages, 0U);
+    ASSERT_NE(preview.resource, nullptr);
+    device.wait_idle();
+    constexpr auto              ray_domain = static_cast<std::size_t>(MemorySubsystem::RayTracing);
+    constexpr auto              shadow_domain = static_cast<std::size_t>(MemorySubsystem::Shadows);
+    constexpr auto              frame_domain = static_cast<std::size_t>(MemorySubsystem::FrameTargets);
+    constexpr auto              upload_domain = static_cast<std::size_t>(MemorySubsystem::Upload);
+    constexpr auto              staging_bytes = 20ULL << 20; // Must grow beyond pooled slot capacity.
+    graphics::GpuMemorySnapshot live, retiring;
+    test::run_with_gpu_held(device, [&] {
+        streaming.draw(near_view, detail, FrameExecution::Queued);
+        auto const fence = device.last_submission();
+        live = device.gpu_memory_snapshot();
+        ASSERT_GT(live.subsystem(MemorySubsystem::MeshPages).allocated_bytes, 0U);
+        ASSERT_GT(live.subsystem(MemorySubsystem::Materials).allocated_bytes, 0U);
+        ASSERT_EQ(live.streaming.pending_retirement_bytes, 0U);
+        auto policy = restore.saved;
+        policy.backing_limit_bytes = live.backing_bytes;
+        device.set_residency_policy(policy);
+        EXPECT_THROW(static_cast<void>(device.stage_upload(staging_bytes)), graphics::GpuResourceOutOfMemory);
+        EXPECT_THROW(challenger.resize(176, 128), graphics::GpuResourceOutOfMemory);
+        EXPECT_THROW(challenger.set_capture_world(expanded, std::span(&shadows, 1), false), graphics::GpuResourceOutOfMemory);
+        // A BVH stream can fit in existing physical blocks. Use its range
+        // budget to force denial even on adapters with enough pooled slack.
+        policy.budgets[ray_domain].hard_bytes = live.subsystem(MemorySubsystem::RayTracing).allocated_bytes;
+        device.set_residency_policy(policy);
+        EXPECT_THROW(challenger.set_capture_world(room, frames), graphics::GpuResourceOutOfMemory);
+        auto const denied = device.gpu_memory_snapshot();
+        EXPECT_EQ(denied.backing_bytes, live.backing_bytes);
+        for (auto const domain : {frame_domain, shadow_domain, ray_domain, upload_domain}) {
+            EXPECT_EQ(denied.residency.denied[domain], live.residency.denied[domain] + 1U);
+            EXPECT_EQ(denied.subsystems[domain].allocated_bytes, live.subsystems[domain].allocated_bytes);
+        }
+        EXPECT_EQ(challenger.preview_texture().resource, preview.resource);
+        EXPECT_EQ(challenger.world_revision(), revision);
+        EXPECT_TRUE(challenger.ray_mesh_layouts().empty());
+        device.set_residency_policy(restore.saved);
+        auto coarse = detail;
+        coarse.mesh_page_budget_kib = 1;
+        streaming.prepare(far_view, coarse);
+        EXPECT_EQ(streaming.material_mips().resident_mip, 3U);
+        EXPECT_EQ(streaming.mesh_lods().paging.resident, 0U);
+        retiring = device.gpu_memory_snapshot();
+        EXPECT_GT(retiring.subsystem(MemorySubsystem::MeshPages).pending_retirement_bytes,
+                  live.subsystem(MemorySubsystem::MeshPages).pending_retirement_bytes);
+        EXPECT_GT(retiring.subsystem(MemorySubsystem::Materials).pending_retirement_bytes,
+                  live.subsystem(MemorySubsystem::Materials).pending_retirement_bytes);
+        EXPECT_EQ(retiring.subsystem(MemorySubsystem::Materials).allocated_bytes,
+                  live.subsystem(MemorySubsystem::Materials).allocated_bytes);
+        EXPECT_GE(retiring.streaming.allocated_bytes, live.streaming.allocated_bytes);
+        EXPECT_FALSE(device.submission_complete(fence));
+    });
+    device.wait_idle();
+    auto const drained = device.gpu_memory_snapshot();
+    EXPECT_EQ(drained.streaming.pending_retirement_bytes, 0U);
+    EXPECT_LT(drained.subsystem(MemorySubsystem::MeshPages).allocated_bytes,
+              retiring.subsystem(MemorySubsystem::MeshPages).allocated_bytes);
+    EXPECT_LT(drained.subsystem(MemorySubsystem::Materials).allocated_bytes,
+              retiring.subsystem(MemorySubsystem::Materials).allocated_bytes);
+    {
+        auto       staging = device.stage_upload(staging_bytes);
+        auto const staged = device.gpu_memory_snapshot();
+        EXPECT_GE(staged.backing_bytes, drained.backing_bytes + staging_bytes);
+        EXPECT_GE(staged.subsystems[upload_domain].allocated_bytes, drained.subsystems[upload_domain].allocated_bytes + staging_bytes);
+    }
+    challenger.draw(room.camera, shadows);
+    EXPECT_EQ(challenger.local_shadow_pages().resident_pages, resident_shadow_pages);
+    EXPECT_EQ(challenger.capture_linear().pixels, original.pixels);
+
+    challenger.resize(176, 128);
+    challenger.set_capture_world(expanded, frames);
+    challenger.draw(expanded.camera, shadows);
+    EXPECT_GT(challenger.local_shadow_pages().resident_pages, resident_shadow_pages);
+    EXPECT_EQ(challenger.preview_texture().width, 176U);
+    EXPECT_EQ(challenger.preview_texture().height, 128U);
+    challenger.draw(expanded.camera, rays);
+    EXPECT_TRUE(challenger.frame_plan().trace_local_shadows);
+    EXPECT_TRUE(std::ranges::any_of(challenger.ray_mesh_layouts(), [](auto const& mesh) { return mesh.triangles != 0; }));
+    auto const recovered = device.gpu_memory_snapshot();
+    RecordProperty("queued_backing_bytes", std::to_string(live.backing_bytes));
+    RecordProperty("retiring_streaming_bytes", std::to_string(retiring.streaming.pending_retirement_bytes));
+    RecordProperty("recovered_backing_bytes", std::to_string(recovered.backing_bytes));
+    RecordProperty("peak_backing_bytes", std::to_string(recovered.residency.peak_backing_bytes));
+    EXPECT_GT(recovered.subsystem(MemorySubsystem::RayTracing).allocated_bytes,
+              live.subsystem(MemorySubsystem::RayTracing).allocated_bytes);
+    EXPECT_GT(recovered.subsystem(MemorySubsystem::Shadows).allocated_bytes, live.subsystem(MemorySubsystem::Shadows).allocated_bytes);
+    EXPECT_GE(recovered.residency.peak_backing_bytes, std::max(live.backing_bytes, recovered.backing_bytes));
 }
 
 TEST(RendererMeshLodGpu, IndexedPagesRetireBehindTheQueuedFrame) {

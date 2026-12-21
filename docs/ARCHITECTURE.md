@@ -2618,7 +2618,18 @@ can prompt other views of that subsystem to yield. It cannot free capacity by
 evicting another subsystem. On subsequent frame preparation, readers yield
 exclusive refinements, keep required coverage and retry. Upload completion
 checks for a remaining reader before publication. A queued draw can delay
-the handoff. Paused readers need to resume or release their claims.
+the handoff. [Graphics](../engine/graphics/d3d12/device.cpp) collects
+completed copies on frame admission and while polling for completion.
+An abandoned upload can release its staging and destination even if no
+further uploads are submitted.
+
+The [editor](../editor/editor.cpp) withdraws a Scene view's requests when
+its tab becomes inactive or its window is minimized. It releases the render
+view early if its streaming allocations could help a waiting reader.
+Otherwise it allows five seconds for a quick return. Camera and simulation
+state survive the release. Queued work retains its own references until
+completion. A visible paused reader still needs to resume or release its
+claims.
 
 [Ray uploads](../engine/renderer/geometry/render_resources.cpp) and
 [GPU BVH builds](../engine/renderer/transport/gpu_bvh.cpp) use required
@@ -2633,8 +2644,11 @@ an entire ray build, target resize, shadow update and streaming requests.
 When budget data is missing, attempt allocation within the caller's growth
 limit. A denied depth pyramid disables occlusion for that frame. Shadow
 culling can use a smaller indirect buffer and draw the remaining views
-directly. Both paths retry on demand. Required resources and device failures
-keep their ordinary error handling.
+directly. Both paths retry on demand. In the editor, a denied required
+Scene allocation during preparation or recording marks that viewport failed
+and offers Retry. A failed recording is canceled so other windows can
+continue. A rejected resize can still display the prior image while the
+renderer exposes a valid preview. Device removal follows device recovery.
 
 ### Capture and units
 

@@ -122,7 +122,10 @@ public:
     SubmissionSnapshot recording_snapshot() const { return commands_->recording_snapshot(); }
     SubmissionSnapshot last_submission_snapshot() const { return commands_->last_submission_snapshot(); }
     bool is_recording() const { return commands_->is_recording(); }
-    void collect_diagnostics() { commands_->collect_diagnostics(); }
+    void collect_diagnostics() {
+        copy_queue_.collect();
+        commands_->collect_diagnostics();
+    }
     void cancel_recording() {
         commands_->cancel_recording();
         back_buffer_recording_ = nullptr;

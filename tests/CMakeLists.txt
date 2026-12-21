@@ -192,6 +192,7 @@ if(TAJS_INTERACTIVE_EDITOR_TESTS)
     target_sources(tajs_native_tests PRIVATE
         native/editor/workspace_input.cpp
         native/editor/device_recovery.cpp
+        native/editor/viewport_residency.cpp
         native/editor/viewport_timeline.cpp
         native/editor/viewport_profile.cpp
         native/graphics/frame_generation.cpp

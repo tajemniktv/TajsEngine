@@ -1179,6 +1179,49 @@ TEST(GraphicsResourceLifetimesGpu, ReservedGeometryPageRemap) {
     EXPECT_TRUE(copy->submission_complete(mapping)) << "Device idle must cover canceled copy mappings";
 }
 
+TEST(GraphicsResourceLifetimesGpu, FramePollingReleasesLastCompletedCopy) {
+    using namespace tajs::graphics;
+    for (bool idle : {true, false}) {
+        SCOPED_TRACE(idle ? "idle polling" : "frame admission");
+        Device     device(tajs::test::validation());
+        auto const before = device.gpu_memory_snapshot();
+        run_with_gpu_held(device, [&] {
+            device.begin();
+            device.submit(false);
+            auto const held = device.last_submission();
+            std::array destinations{create_buffer(device.native(), 4096, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON,
+                                                  L"Abandoned upload", MemorySubsystem::Visibility)};
+            ASSERT_TRUE(device.copy_queue().try_copy(
+                device, [](ID3D12Resource&) {}, destinations, 4096,
+                [&](CommandQueue& copy, ID3D12GraphicsCommandList& list, ID3D12Resource& staging) {
+                    check(copy.native().Wait(&device.submission_fence(), held), "Hold copy behind direct submission");
+                    list.CopyBufferRegion(destinations.front().Get(), 0, &staging, 0, 4096);
+                }));
+            destinations.front().Reset();
+            ASSERT_NE(device.try_begin_frame(), nullptr);
+            device.submit(false);
+            device.collect_diagnostics();
+            auto const pending = device.gpu_memory_snapshot();
+            for (auto owner : {MemorySubsystem::Visibility, MemorySubsystem::Upload})
+                EXPECT_EQ(pending.subsystem(owner).live_allocations, before.subsystem(owner).live_allocations + 1);
+        });
+        // The direct queue waits for the copy. No subsequent upload or device drain should be required.
+        auto const last = device.last_submission();
+        if (auto wake = device.submission_event(last))
+            ASSERT_EQ(WaitForSingleObject(wake, 5000), WAIT_OBJECT_0);
+        ASSERT_TRUE(device.submission_complete(last));
+        if (idle) {
+            device.collect_diagnostics();
+        } else {
+            ASSERT_NE(device.try_begin_frame(), nullptr);
+            device.cancel_recording();
+        }
+        auto const after = device.gpu_memory_snapshot();
+        for (auto owner : {MemorySubsystem::Visibility, MemorySubsystem::Upload})
+            EXPECT_EQ(after.subsystem(owner).live_allocations, before.subsystem(owner).live_allocations);
+    }
+}
+
 TEST(GraphicsResourceLifetimesGpu, SmallBuffersShareBackingThroughLastReference) {
     using namespace tajs::graphics;
     Device                                              device(tajs::test::validation());

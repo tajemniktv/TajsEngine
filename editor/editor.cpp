@@ -2,6 +2,7 @@
 #include "editor/editor.h"
 #ifdef TAJS_WITH_NATIVE_TESTS
 #include "tests/support/editor_recovery.h"
+#include "tests/support/editor_viewports.h"
 #endif
 #include "editor/geometry_lab.h"
 #include "engine/scene/world_cells.h"
@@ -41,6 +42,8 @@
 #include "engine/platform/subprocess.h"
 #include "engine/platform/window_worker.h"
 #include "engine/graphics/diagnostics/device_removed.h"
+#include "engine/graphics/memory/residency.h"
+#include "engine/graphics/resources/resource.h"
 #include "engine/renderer/frame/capture_refinement.h"
 #include "engine/renderer/frame/renderer.h"
 #include "engine/renderer/materials/material_textures.h"
@@ -165,7 +168,8 @@ enum class EditorMode { Interactive, Scripted, Transient };
 class Editor {
 public:
 #ifdef TAJS_WITH_NATIVE_TESTS
-    test::RecoveryProbe* recovery_probe_ = nullptr;
+    test::RecoveryProbe*       recovery_probe_ = nullptr;
+    test::ViewportProbe const* viewport_probe_ = nullptr;
 #endif
     Editor(std::filesystem::path const& assets, std::filesystem::path const& scene, bool const validation, bool const ambient_occlusion,
            EditorMode mode, std::function<void()> launch_gallery, PlayWindow play_window, StartupProgress const& startup)
@@ -230,7 +234,11 @@ public:
         }
         UiScriptState script_state;
         activate_tool_windows_ = remember_projects_;
-        main_window().window.show(remember_projects_);
+#ifdef TAJS_WITH_NATIVE_TESTS
+        if (viewport_probe_)
+            activate_tool_windows_ = true;
+#endif
+        main_window().window.show(activate_tool_windows_);
         for (std::size_t index = 0; index < preferences_.floating_panels.size(); ++index) {
             if (auto const bounds = preferences_.floating_panels[index]) {
                 detach_panel(static_cast<DockPanel>(index), main_document_host, std::nullopt, bounds);
@@ -240,6 +248,10 @@ public:
             startup(StartupStage::Ready);
         }
         diagnostics::instant("Editor window shown", diagnostics::Category::Startup);
+#ifdef TAJS_WITH_NATIVE_TESTS
+        if (viewport_probe_)
+            open_scene_viewport(views_.active(main_window().host));
+#endif
         for (;;) {
             try {
                 run_frames(script, script_state);
@@ -291,6 +303,18 @@ private:
             retained_previews_.clear();
             for (auto& [id, preview] : document_previews_)
                 preview->accept_recording();
+#ifdef TAJS_WITH_NATIVE_TESTS
+            if (viewport_probe_) {
+                auto const viewport = [&](EditorWindow& window) -> test::SceneViewport {
+                    HostScope const scope(context_host_, window.host);
+                    return {window, level_runtime().viewport, level_view()};
+                };
+                if (windows_.secondary().empty())
+                    throw std::runtime_error("No detached Scene viewport");
+                if (!(*viewport_probe_)(gpu_->device, viewport(main_window()), viewport(*windows_.secondary().front())))
+                    break;
+            }
+#endif
             if (main_presented_) {
 #ifdef TAJS_WITH_NATIVE_TESTS
                 if (recovery_probe_ && main_rendered_) {
@@ -896,21 +920,49 @@ private:
         TAJS_PROFILE_SCOPE_CATEGORY("Retire inactive views", diagnostics::Category::Editor);
         constexpr auto grace = std::chrono::seconds(5);
         for (auto const& view : views_.ordered()) {
-            if (views_.active(view.host) == view.id) {
+            bool const active = views_.active(view.host) == view.id;
+            if (active && host_window(view.host).window.presentable()) {
                 inactive_views_.erase(view.id);
                 continue;
             }
+            if (!inactive_views_.try_emplace(view.id, now).second)
+                continue;
             if (auto level = level_runtimes_.find(view.id); level != level_runtimes_.end()) {
                 ++level->second.cadence_epoch;
+                if (auto id = level->second.viewport.diagnostics_id())
+                    graphics::publish_residency_demand(gpu_->device.native(), id, {});
             }
-            auto const inactive = inactive_views_.try_emplace(view.id, now).first;
-            if (now - inactive->second < grace) {
+        }
+        if (inactive_views_.empty())
+            return;
+        // Withdraw every newly hidden reader before deciding which retained
+        // views can help the remaining readers. Tab order must not affect this.
+        auto const waiting = graphics::pending_residency_demand(gpu_->device.native());
+        auto const helps = [&](graphics::MemorySubsystem group) {
+            return waiting.device.any() || waiting.subsystem[static_cast<std::size_t>(group)];
+        };
+        for (auto const& [id, since] : inactive_views_) {
+            bool const expired = now - since >= grace;
+            if (!expired && !waiting.any())
                 continue;
+            if (auto level = level_runtimes_.find(id); level != level_runtimes_.end()) {
+                auto& runtime = level->second;
+                if (auto const& target = runtime.viewport.render_view()) {
+                    auto const* renderer = target->renderer.get();
+                    bool const  contested =
+                        renderer && ((helps(graphics::MemorySubsystem::Materials) && renderer->material_mips().streamed) ||
+                                     (helps(graphics::MemorySubsystem::MeshPages) && renderer->mesh_lods().paging.committed_bytes));
+                    if (expired || contested) {
+                        // Keep the document camera and live simulation. Queued
+                        // draws retain their own render view through retirement.
+                        runtime.completed_frame.reset();
+                        runtime.viewport.release_graphics();
+                    }
+                }
             }
-            if (auto level = level_runtimes_.find(view.id); level != level_runtimes_.end() && level->second.viewport.available()) {
-                level->second = LevelRuntime{};
-            }
-            if (auto preview = document_previews_.find(view.id);
+            if (!expired)
+                continue;
+            if (auto preview = document_previews_.find(id);
                 preview != document_previews_.end() && (preview->second->has_render_resources() || preview->second->wants_frame())) {
                 preview->second->release_inactive_resources();
             }
@@ -1618,9 +1670,10 @@ private:
                 level.target->detail = error.what();
                 core::log_format(core::LogLevel::Warning, "editor", "Viewport preparation failed: {}", error.what());
                 work.render = work.refresh_overlay = false;
-                // A failed material replacement leaves the prior publication
-                // usable. Show that image alongside the failure and Retry.
-                if (!dynamic_cast<MaterialTextureAllocationError const*>(&error))
+                // Let preview_texture expose the last usable image if the
+                // replacement failed before it displaced that publication.
+                if (!dynamic_cast<MaterialTextureAllocationError const*>(&error) &&
+                    !dynamic_cast<graphics::GpuResourceOutOfMemory const*>(&error))
                     level.target.reset();
             }
             if (level.target && work.refresh_overlay)
@@ -1646,7 +1699,20 @@ private:
                 auto const view = host.diagnostic_context.view_id;
                 if (work.render && gpu_->gpa->requested(view))
                     sampled = gpu_->gpa->begin(view, gpu_->device.recording_snapshot().recording_id, gpu_->device.native(), *commands);
-                level.record(work);
+                try {
+                    level.record(work);
+                } catch (graphics::GpuResourceOutOfMemory const& error) {
+                    // A required attachment may first be allocated here, after
+                    // World publication. Discard this recording only. The host
+                    // will present the failure with Retry on its next UI pass.
+                    if (sampled)
+                        gpu_->gpa->cancel();
+                    gpu_->device.cancel_recording();
+                    level.target->pipelines = PipelinePreparation::State::Failed;
+                    level.target->detail = error.what();
+                    core::log_format(core::LogLevel::Warning, "editor", "Viewport recording failed: {}", error.what());
+                    return;
+                }
                 if (sampled)
                     gpu_->gpa->end_sample();
                 std::optional<FrameGenerationPresentation> generation;
@@ -6046,6 +6112,13 @@ void run(std::filesystem::path const& assets, std::filesystem::path const& scene
 } // namespace tajs::editor
 
 #ifdef TAJS_WITH_NATIVE_TESTS
+void tajs::test::run_viewport_editor(std::filesystem::path const& shaders, std::filesystem::path const& project,
+                                     ViewportProbe const& probe) {
+    editor::Editor host(shaders, project, false, false, editor::EditorMode::Transient, {}, {}, {});
+    host.viewport_probe_ = &probe;
+    host.run({}, {});
+}
+
 void tajs::test::run_recovery_editor(std::filesystem::path const& shaders, std::filesystem::path const& project, RecoveryProbe& probe) {
     editor::Editor host(shaders, project, false, true, editor::EditorMode::Transient, {}, {}, {});
     host.recovery_probe_ = &probe;

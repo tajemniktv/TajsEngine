@@ -85,6 +85,16 @@ public:
             waiting_.erase(reader);
     }
 
+    ResidencyDemand pending_demand() {
+        std::scoped_lock lock(mutex_);
+        ResidencyDemand  pending;
+        for (auto const& entry : waiting_) {
+            pending.device |= entry.second.device;
+            pending.subsystem |= entry.second.subsystem;
+        }
+        return pending;
+    }
+
     ResidencyPressure pressure(std::uint64_t reader) {
         std::scoped_lock  lock(mutex_);
         ResidencyPressure result;
@@ -463,6 +473,12 @@ void set_residency_focus(ID3D12Device& device, std::uint64_t reader, bool focuse
 void publish_residency_demand(ID3D12Device& device, std::uint64_t reader, ResidencyDemand demand) {
     if (auto memory = device_memory(device))
         memory->publish_demand(reader, demand);
+}
+
+ResidencyDemand pending_residency_demand(ID3D12Device& device) {
+    if (auto memory = device_memory(device))
+        return memory->pending_demand();
+    return {};
 }
 
 ResidencyPressure residency_pressure(ID3D12Device& device, std::uint64_t reader) {

@@ -33,5 +33,6 @@ struct ResidencyPressure {
 
 void set_residency_focus(ID3D12Device& device, std::uint64_t reader, bool focused);
 void publish_residency_demand(ID3D12Device& device, std::uint64_t reader, ResidencyDemand demand);
+[[nodiscard]] ResidencyDemand pending_residency_demand(ID3D12Device& device);
 [[nodiscard]] ResidencyPressure residency_pressure(ID3D12Device& device, std::uint64_t reader);
 } // namespace tajs::graphics

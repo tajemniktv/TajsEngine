@@ -261,7 +261,12 @@ ID3D12GraphicsCommandList& Device::begin() try {
     throw;
 }
 
-ID3D12GraphicsCommandList* Device::try_begin_frame() try { return commands_->try_begin(); } catch (...) {
+ID3D12GraphicsCommandList* Device::try_begin_frame() try {
+    // A completed copy can be the last owner of discarded detail. Waiting
+    // for another upload to collect it can block that very upload.
+    copy_queue_.collect();
+    return commands_->try_begin();
+} catch (...) {
     check_device_removed(native(), "Begin graphics commands");
     throw;
 }

@@ -502,8 +502,9 @@ ViewportWork LevelViewport::plan(graphics::Device const& device, SIZE viewport, 
     bool const                    replacing = changed_inputs || renderer_->pending_world || animation_pending_ || sky_pending_ || reset_;
     bool const                    can_record = !replacing || device.submission_complete(renderer_->submission);
     renderer::PipelinePreparation pipelines{renderer_->pipelines, renderer_->detail};
-    // View interaction can dirty the image without changing a rejected publication.
-    if (pipelines.state == renderer::PipelinePreparation::State::Failed && (!dirty_ || (renderer_->pending_world && !changed_inputs))) {
+    // Camera motion alone cannot fix a rejected publication or a missing
+    // recording attachment. Retry when its inputs change or the user asks.
+    if (pipelines.state == renderer::PipelinePreparation::State::Failed && !changed_inputs) {
         return {.pipelines = pipelines, .pending = live_updates, .live_updates = live_updates};
     }
     return {.render = can_record && scene_pending,
