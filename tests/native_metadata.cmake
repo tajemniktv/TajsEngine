@@ -1,5 +1,64 @@
 # This runs after GoogleTest discovery. Suite names carry the owning subsystem
 # and execution environment so a new case inherits scheduling automatically.
+# Ordinary correctness checks default to regression. Keep the experiments that
+# measure cost and the fixtures that assess a reference or candidate explicit.
+string(JOIN "|" benchmark_tests
+    "AudioSpatial[.]SilentWaveStreamBudget"
+    "RendererBenchmark(Hardware|Desktop)[.].+"
+    "RendererDirectLightHardware[.]MatchedGpuBudget"
+    "RendererGeometryComparisonGpu[.](IndexedLodClustersAndPages|ScalarAndWaveFrustumMasks)"
+    "RendererL4CostGpu[.]EnvironmentResponse"
+    "RendererL4VisibilityGpu[.]ApertureCost"
+    "RendererLightingFrameHardware[.](Interior|Exterior|FusionComparison)"
+    "RendererMaterialTrialHardware[.]DiffuseDetailNormals"
+    "RendererRayLayoutHardware[.]GodotBallControl"
+    "RendererRayTraversalGpu[.]MatchedQueryCost"
+    "RendererRayUpdateComparisonGpu[.]MatchedDeformation"
+    "RendererSecondaryLightingHardware[.]MatchRayAndTimeBudgets"
+    "RendererTexturedSceneGpu[.]OcclusionQueryCostAndCoverage"
+    "RendererVisibilityPipelineGpu[.](MaterialResolveComparison|PreviousDepthCompleteFrameCost)"
+    "SceneCloth[.]DirectXMathProjection"
+    "SceneNavigation[.]RecastMovingDoorAndStreamingWindowCosts"
+)
+string(JOIN "|" qualification_tests
+    "AssetsL0Texture[.].+"
+    "AssetsL1Texture[.](ImportStoreReopenAndDecode16Bit|MetallicRoughnessRecipeUsesLinearEightBitChannels)"
+    "AssetsL1Texture[.]NormalFilteringSeparatesReconstructionFromBlockEncoding"
+    "RendererAtmosphereViewGpu[.](HomogeneousFogAttenuatesOnlyUpToItsRange|MetricOpticalDepth)"
+    "RendererCausticComparisonGpu[.]ClosedSlab"
+    "RendererDirectLightHardware[.](AllHitProposalsUseReceiverSpaceAndFreshVisibility|MovingProposalReprojection)"
+    "RendererDirectReservoirGpu[.]FreshAndReusedProposalsMatchExhaustiveVisibility"
+    "RendererGeometryComparisonGpu[.](FoliageImpostorQualification|GeometryQualitySweep)"
+    "RendererIndirectRouteGpu[.]IndirectProvidersAndCoverage"
+    "RendererL[0-3][A-Za-z]+[.].+"
+    "RendererL4(Aperture|Direct|Environment|Incident|Layers|Sky)(Gpu)?[.].+"
+    "RendererL4VisibilityGpu[.](ConvexReceiver|GrazingThinBlocker|IndependentSources|MovingBlockerAndLight)"
+    "RendererL4VisibilityGpu[.](OpaqueBlocker|PartialAperture|TexturedMask)"
+    "RendererLightingFrameHardware[.]ReferenceLighting"
+    "RendererMaterialCoordinates[.].+"
+    "RendererOutdoorSkyGpu[.](ClearSkyAgainstDoublePrecisionReference|LunarScatteringUsesSourceIlluminance|MatchedRasterAndSoftwarePath)"
+    "RendererPbrtTransportGpu[.].+"
+    "RendererPixelReference(Cpu|Gpu)[.].+"
+    "RendererReferencePathGpu[.]Contracts"
+    "RendererScatteringTransportGpu[.]Contracts"
+    "RendererTextureSamplingGpu[.](L0NormalDecodeAndFiltering|L1ProductsAtEveryMip|L1IndependentBC5Selectors)"
+    "RendererTextureSamplingGpu[.](MetricBumpRamp|MovingNormalFootprint|NormalXYHardwareControl|SignedDirectionAndTraceFootprint)"
+)
+# Label the slow tail from the Development suite and opt-in studies whose full
+# workloads the ordinary run did not time. This is a scheduling hint.
+string(JOIN "|" long_tests
+    "RendererBenchmarkHardware[.](DirectScaling1080|LightScaling)"
+    "RendererDirectLightHardware[.](AllHitProposalsUseReceiverSpaceAndFreshVisibility|MatchedGpuBudget|MovingProposalReprojection)"
+    "RendererGeometryComparisonGpu[.]GeometryQualitySweep"
+    "RendererIndirectRouteGpu[.]IndirectProvidersAndCoverage"
+    "RendererLightingFrameHardware[.](Exterior|FusionComparison|Interior|ReferenceLighting)"
+    "RendererOutdoorSkyGpu[.]MatchedRasterAndSoftwarePath"
+    "RendererPathReconstructionGpu[.]InteractivePhaseTargets"
+    "RendererPbrtTransportGpu[.]Contracts"
+    "RendererRayLayoutHardware[.]GodotBallControl"
+    "RendererScatteringTransportGpu[.]Contracts"
+)
+
 foreach(test IN LISTS tajs_discovered_tests)
     if(test MATCHES "^Ecs")
         set(subsystem ecs)
@@ -14,6 +73,16 @@ foreach(test IN LISTS tajs_discovered_tests)
         string(TOLOWER "${subsystem}" subsystem)
     endif()
     set(labels native ${subsystem})
+    if(test MATCHES "^(${benchmark_tests})$")
+        list(APPEND labels benchmark)
+    elseif(test MATCHES "^(${qualification_tests})$")
+        list(APPEND labels qualification)
+    else()
+        list(APPEND labels regression)
+    endif()
+    if(test MATCHES "^(${long_tests})$")
+        list(APPEND labels long)
+    endif()
     set(timeout 120)
     if(test MATCHES "Desktop[.]")
         list(APPEND labels gpu hardware desktop expensive)

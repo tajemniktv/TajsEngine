@@ -55,10 +55,24 @@ List the selection before running an expensive suite.
 
 ```powershell
 python tools/tajs.py test --list --environment cpu
+python tools/tajs.py test --suite regression --skip-long
+python tools/tajs.py test --suite qualification --subsystem renderer --list
+python tools/tajs.py test --suite benchmark --environment offscreen
 python tools/tajs.py test --subsystem scene --environment cpu
 python tools/tajs.py validate --profile cpu
 python tools/tajs.py test --environment hardware
 ```
+
+Choose a suite by the main question a test answers. **Regression** checks
+specific behavior, **qualification** compares a claim against a control or
+reference, and **benchmark** measures work or cost. A suite label says nothing
+about whether the result is trustworthy. Check what the test actually asserts.
+
+`test` and `validate` include all three suites by default. Add `--skip-long`
+to omit the slowest cases in any suite. Use `--list --label long` to see them.
+The label reflects observed Development runs and known large workloads.
+It sets no time limit. Combine these options with the usual filters. For a
+desktop-free run select `--environment cpu` or `--environment offscreen`.
 
 Renderer qualification, native storage captures and interactive editor
 workflows use hardware. Run the hardware suite on a machine with a supported

@@ -53,7 +53,8 @@ def build(args: argparse.Namespace, output=None) -> int:
 
 
 def selections(args: argparse.Namespace) -> list[str]:
-    return [*args.label, *filter(None, (args.environment, args.subsystem, args.type))]
+    suite = None if args.suite == "all" else args.suite
+    return [*args.label, *filter(None, (args.environment, args.subsystem, args.type, suite))]
 
 
 def tests(args: argparse.Namespace) -> int:
@@ -65,7 +66,7 @@ def tests(args: argparse.Namespace) -> int:
         labels.append(args.profile)
     if args.batch and "native" not in labels:
         labels.append("native")
-    command = ctest_command(build_directory(args.preset), labels, args.filter)
+    command = ctest_command(build_directory(args.preset), labels, args.filter, skip_long=args.skip_long)
     if args.list:
         inventory = discover(command)
         if args.json:
@@ -82,7 +83,8 @@ def tests(args: argparse.Namespace) -> int:
     run_dir = Path(tempfile.mkdtemp(prefix=f"{args.command}-{args.preset}-", dir=report_root))
     started = time.monotonic()
     report = {"schema_version": 1, "preset": args.preset, "selection": labels,
-              "profile": getattr(args, "profile", None), "run_directory": str(run_dir),
+              "profile": getattr(args, "profile", None), "suite": args.suite, "skip_long": args.skip_long,
+              "run_directory": str(run_dir),
               "build": {"status": "not_requested"}, "tests": {"status": "not_requested"},
               "coverage": {"status": "not_requested"}, "benchmarks": {"status": "not_requested"}}
     try:
@@ -119,6 +121,9 @@ def add_build_options(parser: argparse.ArgumentParser, default: str = "developme
 
 def add_test_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--list", action="store_true", help="List CTest cases and their labels without launching any case")
+    parser.add_argument("--suite", choices=("regression", "qualification", "benchmark", "all"), default="all",
+                        help="Select by test purpose (default: all)")
+    parser.add_argument("--skip-long", action="store_true", help="Exclude cases with the long label")
     parser.add_argument("--filter", help="CTest test name regular expression")
     parser.add_argument("--subsystem", help="Subsystem label, for example ecs, renderer, or editor")
     parser.add_argument("--type", choices=("native", "python", "workflow"), help="Select by test type")
@@ -195,7 +200,7 @@ def run_selected(args: argparse.Namespace) -> int:
                                    older_than_days=args.older_than_days), args.json)
     if args.command == "validate" and args.instrumentation == "coverage":
         if (args.profile != "cpu" or args.preset not in {"development", "coverage"} or args.list or
-                args.batch or args.filter or selections(args)):
+                args.batch or args.filter or args.skip_long or selections(args)):
             raise ValueError("Coverage uses its complete Windows-native CPU scope; do not combine it with test selectors.")
         return collect(SCOPE, args.jobs, args.cmake_arg, keep_build=args.keep_build,
                        keep_raw_profiles=args.keep_raw_profiles)

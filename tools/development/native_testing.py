@@ -21,10 +21,12 @@ def build_directory(preset: str, *, root: Path | None = None) -> Path:
     return Path(entry["binaryDir"].replace("$" + "{sourceDir}", str(root)))
 
 
-def ctest_command(build: Path, labels: list[str], pattern: str | None = None) -> list[str]:
+def ctest_command(build: Path, labels: list[str], pattern: str | None = None, *, skip_long: bool = False) -> list[str]:
     command = ["ctest", "--test-dir", str(build)]
     for label in labels:
         command.extend(["-L", "^" + re.escape(label) + "$"])
+    if skip_long:
+        command.extend(["-LE", "^long$"])
     if pattern:
         command.extend(["-R", pattern])
     return command
