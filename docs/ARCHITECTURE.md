@@ -240,6 +240,12 @@ both its source and Blender's staging directory. FBX and OBJ release decoded
 images after each material. Large parser arrays, glTF attribute scratch
 and tangent frames can also use file-backed storage.
 
+Staged geometry streams share mapped blocks until the last stream releases
+its reference. At model import handoff, `Asset.Import.StagedGeometryBackingBytes`
+counts each retained mapping once, even if a small slice is all that remains.
+This measures mapped file extents. Peak scratch and physical working set
+require separate measurements.
+
 Plan for free space on the temporary drive as well as the project drive.
 Mapped pages contribute to the working set. Geometry, animation, individual
 decodes and the Blender process can still require substantial memory.

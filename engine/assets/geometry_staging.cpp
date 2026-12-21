@@ -2,6 +2,7 @@
 #include "engine/platform/import_scratch.h"
 #include <mutex>
 #include <stdexcept>
+#include <unordered_set>
 
 namespace tajs::assets {
 namespace {
@@ -15,6 +16,7 @@ public:
         }
     }
     ~GeometryBlock() override { platform::free_import_scratch(data_, capacity_); }
+    std::size_t capacity() const noexcept { return capacity_; }
 
 private:
     void* do_allocate(std::size_t size, std::size_t alignment) override {
@@ -48,22 +50,43 @@ void GeometryStaging::stage(MeshAsset& mesh) {
         throw std::length_error("Individual mesh exceeds the native geometry stream limit.");
     }
     auto const size = mesh.vertices.size() * sizeof(MeshVertex) + mesh.indices.size() * sizeof(std::uint32_t);
-    if (!block_ && size <= inline_remaining_) {
+    auto       block = block_.lock();
+    if (!block && size <= inline_remaining_) {
         inline_remaining_ -= size;
         return;
     }
-    if (size > remaining_) {
-        remaining_ = std::max<std::size_t>(size, 8U << 20);
-        block_ = std::make_shared<GeometryBlock>(remaining_);
+    auto available = remaining_;
+    if (!block || size > available) {
+        available = std::max<std::size_t>(size, 8U << 20);
+        block = std::make_shared<GeometryBlock>(available);
     }
-    auto const stage_stream = [&]<class T>(MeshStream<T>& stream) {
+    auto const stage_stream = [&]<class T>(MeshStream<T> const& stream) {
         static_assert(alignof(T) <= alignof(std::uint32_t));
-        MeshStream<T> staged(stream.begin(), stream.end(), MeshAllocator<T>(block_));
-        stream = std::move(staged);
+        return MeshStream<T>(stream.begin(), stream.end(), MeshAllocator<T>(block));
     };
-    stage_stream(mesh.vertices);
-    stage_stream(mesh.indices);
-    remaining_ -= size;
+    auto vertices = stage_stream(mesh.vertices);
+    auto indices = stage_stream(mesh.indices);
+    mesh.vertices = std::move(vertices);
+    mesh.indices = std::move(indices);
+    block_ = block;
+    remaining_ = available - size;
+}
+
+std::size_t staged_geometry_backing_bytes(std::span<std::shared_ptr<MeshAsset const> const> meshes) {
+    std::unordered_set<GeometryBlock const*> blocks;
+    std::size_t                              bytes = 0;
+    auto const                               count = [&](std::pmr::memory_resource const* storage) {
+        if (auto const* block = dynamic_cast<GeometryBlock const*>(storage); block && blocks.insert(block).second) {
+            bytes += block->capacity();
+        }
+    };
+    for (auto const& mesh : meshes) {
+        if (mesh) {
+            count(mesh->vertices.get_allocator().storage.get());
+            count(mesh->indices.get_allocator().storage.get());
+        }
+    }
+    return bytes;
 }
 
 } // namespace tajs::assets

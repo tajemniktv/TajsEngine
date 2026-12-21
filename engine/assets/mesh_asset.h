@@ -95,9 +95,12 @@ public:
     void stage(MeshAsset& mesh);
 
 private:
-    std::shared_ptr<std::pmr::memory_resource> block_;
-    std::size_t                                remaining_ = 0, inline_remaining_ = 4U << 20;
+    std::weak_ptr<std::pmr::memory_resource> block_;
+    std::size_t                              remaining_ = 0, inline_remaining_ = 4U << 20;
 };
+
+// Sum the mapped file extents held by these streams, counting each shared block once.
+std::size_t staged_geometry_backing_bytes(std::span<std::shared_ptr<MeshAsset const> const> meshes);
 
 void generate_tangents(MeshAsset& mesh);
 void remap_mesh_deformation(MeshAsset& mesh, std::span<std::uint32_t const> source_vertices);

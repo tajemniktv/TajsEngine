@@ -20,6 +20,7 @@
 #include <fstream>
 #include <limits>
 #include <map>
+#include <new>
 #include <set>
 #include <stdexcept>
 #include <unordered_map>
@@ -953,6 +954,15 @@ NativeImportSource read_native_import(fs::path const& input, AssetKind kind, boo
             {.path = path, .fingerprint = hash, .source = origin == dependency_sources.end() ? fs::path{} : origin->second});
     }
     source.fingerprint = hash_text(manifest);
+    if (auto const* model = std::get_if<ModelSource>(&source.payload); model && tajs::diagnostics::recorder().enabled()) {
+        constexpr auto label = "Asset.Import.StagedGeometryBackingBytes";
+        try {
+            auto const bytes = staged_geometry_backing_bytes(model->meshes);
+            tajs::diagnostics::counter(label, static_cast<double>(bytes), "bytes", tajs::diagnostics::Category::Asset);
+        } catch (std::bad_alloc const&) {
+            tajs::diagnostics::counter(label, 0, "bytes", tajs::diagnostics::Category::Asset, 0, tajs::diagnostics::Status::Error);
+        }
+    }
     return source;
 }
 

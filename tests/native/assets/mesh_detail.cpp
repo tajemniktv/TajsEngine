@@ -259,3 +259,58 @@ TEST(AssetsMeshDetail, StagedGeometrySurvivesReaderAndPublishesExactSectionOffse
     EXPECT_THROW(tajs::platform::spool_import_product([](std::ostream&) { throw std::runtime_error("cancelled"); }, [](auto) { FAIL(); }),
                  std::runtime_error);
 }
+
+TEST(AssetsMeshDetail, StagedGeometryReleasesMappingAfterLastStreamRetires) {
+    using namespace tajs::assets;
+    GeometryStaging                          staging;
+    std::weak_ptr<std::pmr::memory_resource> backing;
+    {
+        MeshAsset survivor;
+        survivor.vertices = {{.position = {3, 5, 7}}};
+        survivor.indices = {0};
+        survivor.topology = MeshTopology::Points;
+        {
+            MeshAsset large;
+            large.vertices.resize(65536);
+            large.indices = {0, 1, 2};
+            staging.stage(large);
+            backing = large.vertices.get_allocator().storage;
+            ASSERT_FALSE(backing.expired());
+            staging.stage(survivor);
+            ASSERT_EQ(survivor.vertices.get_allocator().storage, backing.lock());
+        }
+        ASSERT_FALSE(backing.expired());
+        EXPECT_EQ(survivor.vertices.front().position.z, 7.F);
+        EXPECT_EQ(survivor.indices.front(), 0U);
+    }
+    EXPECT_TRUE(backing.expired());
+}
+
+TEST(AssetsMeshDetail, StagedGeometryChargesSharedMappingOnceAndKeepsFullExtentForTinySlice) {
+    using namespace tajs::assets;
+    constexpr std::size_t block_bytes = 8U << 20;
+    auto                  large = std::make_shared<MeshAsset>();
+    auto                  tiny = std::make_shared<MeshAsset>();
+    auto                  other = std::make_shared<MeshAsset>();
+    large->vertices.resize(65536);
+    large->indices = {0, 1, 2};
+    tiny->vertices = {{.position = {3, 5, 7}}};
+    tiny->indices = {0};
+    tiny->topology = MeshTopology::Points;
+    other->vertices.resize(65536);
+    other->indices = {0, 1, 2};
+    {
+        GeometryStaging staging;
+        staging.stage(*large);
+        staging.stage(*tiny);
+        staging.stage(*other);
+    }
+    std::array<std::shared_ptr<MeshAsset const>, 3> batch{large, tiny, other};
+    EXPECT_EQ(staged_geometry_backing_bytes(batch), 2 * block_bytes);
+    large.reset();
+    other.reset();
+    batch = {tiny, nullptr, nullptr};
+    EXPECT_EQ(staged_geometry_backing_bytes(batch), block_bytes);
+    batch = {std::make_shared<MeshAsset>(*tiny), nullptr, nullptr};
+    EXPECT_EQ(staged_geometry_backing_bytes(batch), 0U);
+}
