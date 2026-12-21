@@ -553,6 +553,7 @@ void MaterialTextures::publish(Publication publication) {
         mip_stats_.mapped_tiles = mip_stats_.pressure_reduced = 0;
     }
     mip_stats_.pinned = mip_stats_.requests = mip_stats_.shared = mip_stats_.pending = mip_stats_.deferred = 0;
+    mip_stats_.gpu_budget_blocked = mip_stats_.gpu_admission_blocked = 0;
     mip_stats_.requested_mip = mip_stats_.merged_mip = mip_stats_.resident_mip = 0;
     mip_stats_.resident_bytes = mip_stats_.pending_bytes = mip_stats_.pinned_bytes = mip_stats_.cpu_chain_bytes = 0;
 

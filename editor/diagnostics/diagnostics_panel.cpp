@@ -1021,6 +1021,8 @@ void gpu_rows(Readouts& rows, DiagnosticsView const& state) {
             std::format(L"{} mapped tiles · {} suffix data reused", mips.mapped_tiles, bytes(mips.reused_bytes)));
         row(rows, L"Material mips",
             std::format(L"{} streamed · {} pinned · {} pending · {} deferred", mips.streamed, mips.pinned, mips.pending, mips.deferred));
+        if (mips.gpu_admission_blocked)
+            row(rows, L"Texture backing", L"GPU allocation denied for finer detail", true);
         row(rows, L"Texture demand",
             std::format(L"{} requested · {} resident · {} pending", bytes(mips.requested_bytes), bytes(mips.resident_bytes),
                         bytes(mips.pending_bytes)));

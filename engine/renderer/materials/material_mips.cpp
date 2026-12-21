@@ -213,11 +213,15 @@ bool promote(graphics::Device& device, MaterialMipStream& stream, unsigned merge
     auto const previous = stream.partial_bytes;
     if (!previous && prefix.bytes.size() <= budget) {
         stream.partial = graphics::promote_sampled_texture(device, prefix, stream.resident->texture);
-        if (!stream.partial.resource)
+        if (!stream.partial.resource) {
+            ++stats.gpu_admission_blocked;
             return false;
+        }
         stream.partial_bytes = prefix.bytes.size();
-    } else if (!graphics::upload_mip_strip(device, prefix, stream.resident->texture, stream.partial, stream.partial_bytes, budget))
+    } else if (!graphics::upload_mip_strip(device, prefix, stream.resident->texture, stream.partial, stream.partial_bytes, budget)) {
+        ++stats.gpu_admission_blocked;
         return false;
+    }
     stats.uploaded_bytes += stream.partial_bytes - previous;
     if (stream.partial_bytes != prefix.bytes.size())
         return false;
@@ -277,6 +281,7 @@ bool MaterialTextures::update_mips(std::span<SceneInstance const> instances, sce
     stats.cpu_budget_bytes = budget_kib ? std::uint64_t{cpu_mib} << 20 : 0;
     auto const blocked = stats.gpu_budget_blocked != 0;
     stats.gpu_budget_blocked = 0;
+    stats.gpu_admission_blocked = 0;
     stats.requested_bytes = stats.pinned_bytes;
     stats.cpu_over_budget_bytes = 0;
     // Another view can have changed shared backing since our last prepare.

@@ -13,6 +13,8 @@
 #include <numbers>
 #include "tools/capture/source_model.h"
 #include "engine/renderer/materials/material_textures.h"
+#include "engine/graphics/memory/admission.h"
+#include "engine/graphics/resources/resource.h"
 #include "engine/graphics/diagnostics/options.h"
 #include "engine/graphics/diagnostics/pipeline_statistics.h"
 #include "engine/graphics/diagnostics/gpu_timestamps.h"
@@ -999,7 +1001,7 @@ TEST(RendererTexturedSceneGpu, StaleSparsePrefixRetiresExpandedMapping) {
     EXPECT_GT(view.material_mips().mapped_tiles, 0U);
 }
 
-TEST(RendererTexturedSceneGpu, ReplacedRoughnessRejectsPendingMipPublication) {
+static void check_roughness_replacement(bool constrain_backing) {
     using namespace tajs;
     using namespace renderer;
     using namespace assets;
@@ -1090,7 +1092,17 @@ TEST(RendererTexturedSceneGpu, ReplacedRoughnessRejectsPendingMipPublication) {
     auto const attached = [&](Texture2DAsset const& texture) {
         return resources->find_stream({texture.image.get(), TextureColorSpace::Linear, TextureCompression::None, true}) != nullptr;
     };
-    auto const    allocated = [&] { return device.gpu_memory_snapshot().subsystem(graphics::MemorySubsystem::Materials).allocated_bytes; };
+    auto const allocated = [&] { return device.gpu_memory_snapshot().subsystem(graphics::MemorySubsystem::Materials).allocated_bytes; };
+    std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>> fillers;
+    if (constrain_backing) {
+        // Make room for one pooled suffix even if the existing blocks are full.
+        // Zero optional growth forces B and C to compete for actual aligned ranges.
+        auto seed =
+            graphics::create_texture_2d(device.native(), 256, 256, DXGI_FORMAT_R8G8B8A8_UNORM, D3D12_RESOURCE_FLAG_NONE,
+                                        D3D12_RESOURCE_STATE_COMMON, nullptr, L"Seed mip range", graphics::MemorySubsystem::General, 9);
+        ASSERT_TRUE(seed);
+        device.set_optional_growth_limit(0);
+    }
     std::uint64_t held = 0;
     test::run_with_gpu_held(device, [&] {
         view.prepare(close, frame);
@@ -1099,15 +1111,66 @@ TEST(RendererTexturedSceneGpu, ReplacedRoughnessRejectsPendingMipPublication) {
         auto const promotion = device.last_submission();
         EXPECT_EQ(replace(edited), 1U);
         EXPECT_TRUE(attached(superseded));
-        closing.reset();
-        EXPECT_FALSE(attached(superseded));
+        if (!constrain_backing) {
+            closing.reset();
+            EXPECT_FALSE(attached(superseded));
+        }
         EXPECT_TRUE(attached(original));
         EXPECT_TRUE(attached(edited));
         EXPECT_FALSE(device.submission_complete(promotion));
+        if (constrain_backing) {
+            // Exhaust only compatible free ranges. Keep all fillers live through
+            // retry so B's retirement, not a budget increase, makes C possible.
+            D3D12_RESOURCE_DESC const suffix{D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+                                             0,
+                                             256,
+                                             256,
+                                             1,
+                                             9,
+                                             DXGI_FORMAT_R8G8B8A8_UNORM,
+                                             {1, 0},
+                                             D3D12_TEXTURE_LAYOUT_UNKNOWN,
+                                             D3D12_RESOURCE_FLAG_NONE};
+            auto const                backing = device.gpu_memory_snapshot().backing_bytes;
+            while (auto range = graphics::create_optional_resource(device, suffix, D3D12_RESOURCE_STATE_COMMON, L"Occupied mip range",
+                                                                   graphics::MemorySubsystem::General)) {
+                fillers.push_back(std::move(range));
+                ASSERT_LE(fillers.size(), 512U);
+            }
+            auto const before = device.gpu_memory_snapshot();
+            ASSERT_EQ(before.backing_bytes, backing);
+            auto const submitted = device.last_submission();
+            auto const uploaded = view.material_mips().uploaded_bytes;
+            view.prepare(close, frame);
+            auto const& denied = view.material_mips();
+            EXPECT_EQ(denied.requested_mip, 1U);
+            EXPECT_EQ(denied.resident_mip, 3U);
+            EXPECT_EQ(denied.pending, 0U);
+            EXPECT_EQ(denied.pending_bytes, 0U);
+            EXPECT_EQ(denied.deferred, 1U);
+            EXPECT_EQ(denied.gpu_budget_blocked, 0U);
+            EXPECT_EQ(denied.gpu_admission_blocked, 1U);
+            EXPECT_EQ(denied.uploaded_bytes, uploaded);
+            EXPECT_EQ(device.last_submission(), submitted);
+            auto const after = device.gpu_memory_snapshot();
+            EXPECT_GT(after.admission.denials, before.admission.denials);
+            EXPECT_EQ(after.backing_bytes, backing);
+            EXPECT_EQ(after.subsystem(graphics::MemorySubsystem::Materials).allocated_bytes,
+                      before.subsystem(graphics::MemorySubsystem::Materials).allocated_bytes);
+        }
         held = allocated();
     });
-    // B has no readers left but its submitted mip work still needs backing.
+    // The control closes B before completion. Under pressure keep its last
+    // reader through completion to separate fence lifetime from reader lifetime.
     device.wait_idle();
+    if (constrain_backing) {
+        read(view, close, 3, 160 + 28);
+        EXPECT_EQ(view.material_mips().gpu_admission_blocked, 1U);
+        EXPECT_EQ(view.capture_source_hits().at(center).entity, 1U);
+        held = allocated();
+        closing.reset();
+        EXPECT_FALSE(attached(superseded));
+    }
     // At least the 256 and 128 square RGBA8 prefix must retire.
     EXPECT_GE(held, allocated() + 4U * (256U * 256U + 128U * 128U));
     read(view, world.camera, 3, 160 + 28);
@@ -1115,8 +1178,14 @@ TEST(RendererTexturedSceneGpu, ReplacedRoughnessRejectsPendingMipPublication) {
     read(old_reader, world.camera, 3, 16 + 28);
     EXPECT_TRUE(old_reader.capture_source_hits() == original_hits);
 
+    auto const prior = device.gpu_memory_snapshot().admission.reuses;
     view.prepare(close, frame);
     ASSERT_EQ(view.material_mips().pending, 1U);
+    EXPECT_EQ(view.material_mips().gpu_admission_blocked, 0U);
+    if (constrain_backing) {
+        EXPECT_EQ(device.optional_growth_limit(), 0U);
+        EXPECT_GT(device.gpu_memory_snapshot().admission.reuses, prior);
+    }
     device.wait_idle();
     read(view, close, 1, 160 + 4);
     EXPECT_EQ(view.capture_source_hits().at(center).entity, 1U);
@@ -1129,6 +1198,10 @@ TEST(RendererTexturedSceneGpu, ReplacedRoughnessRejectsPendingMipPublication) {
     read(view, world.camera, 3, 160 + 28);
     read(old_reader, world.camera, 3, 16 + 28);
 }
+
+TEST(RendererTexturedSceneGpu, ReplacedRoughnessRejectsPendingMipPublication) { check_roughness_replacement(false); }
+
+TEST(RendererTexturedSceneGpu, ReplacedRoughnessRetriesAfterBackingRetires) { check_roughness_replacement(true); }
 
 TEST(RendererTexturedSceneGpu, SharedMaterialMipRanges) {
     using namespace tajs;
@@ -1262,9 +1335,18 @@ TEST(RendererTexturedSceneGpu, SharedMaterialMipRanges) {
     EXPECT_EQ(close.material_mips().resident_mip, 2U);
     EXPECT_EQ(close.material_mips().deferred, 1U);
     EXPECT_EQ(close.material_mips().uploaded_bytes, cold.uploaded_bytes);
+    EXPECT_EQ(close.material_mips().gpu_admission_blocked, 1U);
     auto const coarse = close.capture_linear();
     EXPECT_NE(coarse.pixels, full.pixels);
+    // Even the first strip of a large mip needs the entire destination.
+    auto strip = frame;
+    strip.material_mip_upload_kib = 1U;
+    close.prepare(world.camera, strip);
+    EXPECT_EQ(close.material_mips().gpu_admission_blocked, 1U);
+    EXPECT_EQ(close.material_mips().pending, 0U);
+    EXPECT_EQ(close.material_mips().uploaded_bytes, cold.uploaded_bytes);
     overview.draw(distant, frame);
+    EXPECT_EQ(overview.material_mips().gpu_admission_blocked, 0U);
     EXPECT_EQ(overview.material_mips().shared, 1U);
     EXPECT_EQ(overview.material_mips().requested_mip, 2U);
     EXPECT_EQ(overview.material_mips().merged_mip, 0U);
@@ -1273,6 +1355,7 @@ TEST(RendererTexturedSceneGpu, SharedMaterialMipRanges) {
     test::run_with_gpu_held(device, [&] {
         close.prepare(world.camera, frame);
         EXPECT_EQ(close.material_mips().pending, 1U);
+        EXPECT_EQ(close.material_mips().gpu_admission_blocked, 0U);
         EXPECT_EQ(close.material_mips().resident_mip, 2U);
         EXPECT_EQ(close.material_mips().uploaded_bytes - cold.uploaded_bytes, 64U * 1024U);
         overview.prepare(distant, frame);
@@ -1397,6 +1480,7 @@ TEST(RendererTexturedSceneGpu, TextureBudgetsEvictAndRecoverIndependently) {
     settle();
     EXPECT_GT(view.material_mips().gpu_evictions, 0U);
     EXPECT_EQ(view.material_mips().gpu_budget_blocked, 1U);
+    EXPECT_EQ(view.material_mips().gpu_admission_blocked, 0U);
     EXPECT_LE(view.material_mips().resident_bytes, 1U << 20);
     frame.material_gpu_budget_mib = frame.material_cpu_budget_mib = 4;
     settle();

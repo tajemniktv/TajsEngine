@@ -1678,6 +1678,10 @@ is soft because required pinned and coarse textures remain available.
 Local device pressure can independently pause promotion. Eviction favors
 smaller footprints and hysteresis limits churn. Diagnostics report requested
 and resident payload, pending transfers, blocked requests and target excess.
+In captures, `gpu_budget_blocked` counts requests above the view's remaining
+payload budget. `gpu_admission_blocked` counts promotions that fit that
+budget but could not obtain GPU backing during this update. A denied
+promotion keeps the current levels usable and can retry on later demand.
 For a shared chain each attached view records its requested level and the
 detail its local budget admits. A view over its own target can report excess
 while a second view still funds the detail. Closing that reader removes its

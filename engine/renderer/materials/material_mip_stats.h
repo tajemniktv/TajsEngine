@@ -13,6 +13,8 @@ struct MaterialMipStats {
     unsigned      stale = 0;
     std::uint64_t gpu_budget_bytes = 0, cpu_budget_bytes = 0, gpu_over_budget_bytes = 0, cpu_over_budget_bytes = 0;
     unsigned      gpu_evictions = 0, cpu_evictions = 0, cpu_reloads = 0, gpu_budget_blocked = 0;
+    // Promotions that fit the view's payload target but could not secure device backing.
+    unsigned      gpu_admission_blocked = 0;
     std::uint64_t requested_bytes = 0;
     std::uint64_t pinned_bytes = 0, cpu_chain_bytes = 0;
     unsigned      requested_mip = 0, merged_mip = 0, resident_mip = 0;
