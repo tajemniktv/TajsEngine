@@ -387,12 +387,17 @@ void deferred_commands() {
     commands.playback(world);
     require(commands.empty() && world.has<Name>(first) && !world.has<Position>(first),
             "Playback must apply and consume deferred commands.");
+    auto const before = world.cursor();
     commands.set(first, Velocity{7});
-    commands.defer([](World&) { throw std::runtime_error("Rejected command"); });
+    commands.defer([first](World& target) {
+        target.remove<Name>(first);
+        throw std::runtime_error("Rejected command");
+    });
     commands.destroy(second);
     rejects<std::runtime_error>([&] { commands.playback(world); }, "Failed command playback must propagate the failure.");
-    require(commands.size() == 2 && world.get<Velocity>(first).value == 7 && world.valid(second),
-            "Playback must consume successful commands and retain the failed command and successors.");
+    require(commands.size() == 3 && !world.has<Velocity>(first) && world.has<Name>(first) && world.valid(second) &&
+                !world.changed_since(before) && !world.structure_changed_since(before),
+            "A rejected group must preserve the entire queue, original components and both revisions.");
     commands.clear();
     commands.destroy(second);
     world.each<Name>([&](Entity, Name const&) {
@@ -417,8 +422,7 @@ void deferred_commands() {
     reset_commands.defer([](World& target) { target.clear(); });
     rejects<std::invalid_argument>([&] { reset_commands.playback(world); },
                                    "A final command cannot silently replace its bound world lifetime.");
-    require(world.empty() && reset_commands.size() == 1,
-            "Failed commands are retained even when their callback has external side effects.");
+    require(world.valid(recycled) && reset_commands.size() == 1, "A rejected reset must preserve the original lifetime.");
 }
 } // namespace
 
@@ -435,3 +439,72 @@ TEST(EcsCore, ChangedQueries) { changed_queries(); }
 TEST(EcsCore, RandomizedReferenceModel) { randomized_reference_model(); }
 
 TEST(EcsCore, DeferredCommands) { deferred_commands(); }
+
+TEST(EcsCore, StaleSuffixCannotPublishADestroyOrAComponentEdit) {
+    World      world;
+    auto const victim = world.create();
+    auto const survivor = world.create();
+    world.set(survivor, Position{1, 2});
+    auto const    baseline = world.cursor();
+    CommandBuffer batch(world);
+    batch.destroy(victim);
+    batch.set(survivor, Position{3, 4});
+    batch.set(victim, Name{"Expired"});
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        EXPECT_THROW(batch.playback(world), std::out_of_range);
+        EXPECT_EQ(batch.size(), 3U);
+        EXPECT_TRUE(world.valid(victim));
+        EXPECT_EQ(world.get<Position>(survivor), (Position{1, 2}));
+        EXPECT_FALSE(world.changed_since(baseline));
+        EXPECT_FALSE(world.structure_changed_since(baseline));
+    }
+}
+
+TEST(EcsCore, BatchReadsItsWritesWhileObserversSeeOnlyThePriorPublication) {
+    World      world;
+    auto const id = world.create();
+    world.set(id, Position{1, 2});
+    CommandBuffer batch(world);
+    batch.set(id, Position{3, 4});
+    batch.defer([&](World& draft) {
+        EXPECT_EQ(draft.get<Position>(id), (Position{3, 4}));
+        EXPECT_EQ(world.get<Position>(id), (Position{1, 2}));
+        EXPECT_THROW(world.destroy(id), std::logic_error);
+    });
+    batch.playback(world);
+    EXPECT_TRUE(batch.empty());
+    EXPECT_EQ(world.get<Position>(id), (Position{3, 4}));
+}
+
+TEST(EcsCore, FailedBatchCannotLeakAHandleThatBecomesValidLater) {
+    World         world;
+    CommandBuffer batch(world);
+    Entity        leaked{};
+    batch.defer([&](World& draft) {
+        leaked = draft.create();
+        throw std::runtime_error("Reject creation");
+    });
+    EXPECT_THROW(batch.playback(world), std::logic_error);
+    EXPECT_FALSE(leaked);
+    EXPECT_TRUE(world.empty());
+    static_cast<void>(world.create());
+    EXPECT_FALSE(world.valid(leaked));
+}
+
+TEST(EcsCore, FailedStagingCanRetryAfterComponentCopyRecovers) {
+    World      world;
+    auto const id = world.create();
+    world.set(id, ThrowingCopy{"Keep"});
+    CommandBuffer batch(world);
+    batch.destroy(id);
+    auto const before = world.cursor();
+    ThrowingCopy::fail = true;
+    EXPECT_THROW(batch.playback(world), std::runtime_error);
+    ThrowingCopy::fail = false;
+    EXPECT_EQ(world.get<ThrowingCopy>(id).value, "Keep");
+    EXPECT_FALSE(world.changed_since(before));
+    ASSERT_EQ(batch.size(), 1U);
+    batch.playback(world);
+    EXPECT_FALSE(world.valid(id));
+    EXPECT_TRUE(batch.empty());
+}

@@ -663,6 +663,15 @@ belongs to one live world. Copying that world creates a new identity. Persist
 authored IDs and resolve them in the destination world instead of carrying
 handles across the boundary.
 
+[Deferred commands](../engine/ecs/commands.h) run after structural borrows
+end. Playback copies the World and commands, runs the batch in order on
+the private copy and swaps storage on success. Existing handles keep their
+World identity and generation unless destroyed. A rejected batch retains
+the queue and leaves the original World and change cursors intact.
+Callbacks must confine writes to the supplied draft. External side effects
+cannot be reversed. Creating entities inside a batch requires a future
+batch-local identity mechanism. Copy cost scales with the whole World.
+
 The [entity graph](../engine/entity_graph/) owns parent relationships and local
 transforms. Evaluation resolves parents before children. When preserving world
 placement during reparenting, validate the proposed hierarchy and local

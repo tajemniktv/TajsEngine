@@ -206,6 +206,8 @@ public:
     void swap(World& other) noexcept(false) {
         require_write(true);
         other.require_write(true);
+        if (staging_ || other.staging_)
+            throw std::logic_error("Cannot transfer a deferred World draft.");
         using std::swap;
         swap(slots_, other.slots_);
         swap(live_, other.live_);
@@ -260,6 +262,8 @@ public:
 
     [[nodiscard]] Entity create() {
         require_write(true);
+        if (staging_)
+            throw std::logic_error("Deferred creation requires a batch-local identity.");
         ensure_revision_capacity(1U);
         detail::reserve_append(live_);
         std::uint32_t slot;
@@ -542,7 +546,7 @@ private:
 
     void require_write(bool structural) const {
         if (callbacks_ != 0U) {
-            throw std::logic_error("TajsECS patch callbacks may edit only their component draft.");
+            throw std::logic_error("TajsECS callbacks may edit only their supplied draft.");
         }
         if (structural && queries_ != 0U) {
             throw std::logic_error("TajsECS structural mutation during a query must be deferred.");
@@ -579,6 +583,7 @@ private:
     Revision                                                               structural_revision_ = 0;
     mutable std::atomic_size_t                                             queries_{};
     std::size_t                                                            callbacks_ = 0;
+    bool                                                                   staging_ = false;
 };
 
 inline void swap(World& first, World& second) noexcept(false) { first.swap(second); }

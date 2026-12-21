@@ -2,10 +2,11 @@
 
 #include "engine/ecs/world.h"
 
+#include <optional>
+
 namespace tajs::ecs {
-// Deferred commands bind to one world lifetime. Successful commands are consumed;
-// if playback throws, the failed command and its successors remain queued. A batch
-// is deliberately not an authoring transaction; atomic undo belongs to that layer.
+// A batch binds to one World lifetime. Callbacks may edit existing entities in
+// the supplied draft only. External side effects cannot be rolled back.
 class CommandBuffer {
 public:
     explicit CommandBuffer(World const& world) : epoch_(world.epoch()) {}
@@ -51,21 +52,28 @@ public:
         if (playing_) {
             throw std::logic_error("TajsECS command playback is not reentrant.");
         }
+        if (empty())
+            return;
         playing_ = true;
-        std::size_t completed = 0;
         try {
-            for (auto& command : commands_) {
-                if (world.epoch() != epoch_) {
-                    throw std::invalid_argument("A deferred command reset or replaced its world.");
+            std::optional<World> draft;
+            {
+                World::CallbackGuard guard(world);
+                draft.emplace(world);
+                // This private copy continues the same lifetime. No new live
+                // identity can escape from a batch that might still fail.
+                draft->epoch_ = epoch_;
+                draft->staging_ = true;
+                auto commands = commands_;
+                for (auto& command : commands) {
+                    command(*draft);
+                    if (draft->epoch() != epoch_)
+                        throw std::invalid_argument("A deferred command reset its World.");
                 }
-                command(world);
-                if (world.epoch() != epoch_) {
-                    throw std::invalid_argument("A deferred command reset or replaced its world.");
-                }
-                ++completed;
             }
+            draft->staging_ = false;
+            world.swap(*draft);
         } catch (...) {
-            commands_.erase(commands_.begin(), commands_.begin() + static_cast<std::ptrdiff_t>(completed));
             playing_ = false;
             throw;
         }
