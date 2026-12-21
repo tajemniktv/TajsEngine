@@ -77,15 +77,42 @@ unsigned requested_mip(MaterialMipStream const& stream, double pixels, assets::T
     return 0;
 }
 
-unsigned merge_demand(MaterialMipStream& stream) {
-    auto merged = stream.mip(*stream.coarse);
+struct MipDemand {
+    unsigned requested;
+    unsigned peer_admitted;
+};
+
+MipDemand merge_demand(MaterialMipStream& stream, MaterialMipReader const& reader) {
+    auto const coarse = stream.mip(*stream.coarse);
+    MipDemand  merged{coarse, coarse};
     std::erase_if(stream.demands, [&](auto const& link) {
         auto request = link.lock();
-        if (request)
-            merged = std::min(merged, *request);
+        if (request) {
+            merged.requested = std::min(merged.requested, request->requested);
+            if (request.get() != &reader)
+                merged.peer_admitted = std::min(merged.peer_admitted, request->admitted);
+        }
         return !request;
     });
     return merged;
+}
+
+unsigned scheduled_mip(MaterialMipStream const& stream) {
+    if (stream.pending)
+        return stream.mip(*stream.pending);
+    return stream.mip(*stream.resident) - (stream.partial_bytes != 0);
+}
+
+std::uint64_t pending_payload(MaterialMipStream const& stream) {
+    if (stream.pending) {
+        auto const shared = stream.pending->texture.resource == stream.resident->texture.resource;
+        return stream.pending->payload_bytes - (shared ? stream.resident->payload_bytes : 0U);
+    }
+    if (!stream.partial_bytes)
+        return 0;
+    auto const resident = stream.mip(*stream.resident);
+    auto const shared = stream.partial.resource == stream.resident->texture.resource;
+    return stream.product.mips[resident].offset - stream.product.mips[resident - 1].offset + (shared ? 0U : stream.resident->payload_bytes);
 }
 
 constexpr std::uint64_t excess(std::uint64_t usage, std::uint64_t limit) { return usage - std::min(usage, limit); }
@@ -123,7 +150,7 @@ void trim_cpu(MaterialTextures::Publication const& publication, MaterialMipStats
 
 // Limit background reads to one product at a time per publication. A changed
 // camera can abandon a request without waiting for its worker.
-bool source_ready(MaterialMipStream& stream, bool busy, MaterialMipStats& stats) {
+bool source_ready(MaterialMipStream& stream, std::shared_ptr<MaterialMipReader> const& reader, bool busy, MaterialMipStats& stats) {
     if (!stream.product.bytes.empty()) {
         stream.last_upload = std::chrono::steady_clock::now();
         return true;
@@ -134,8 +161,10 @@ bool source_ready(MaterialMipStream& stream, bool busy, MaterialMipStats& stats)
                 return assets::cached_texture_product(source->bytes(), settings);
             });
             auto                                         future = task.get_future();
-            if (core::try_schedule(core::Priority::Background, [work = std::move(task)]() mutable noexcept { work(); }))
+            if (core::try_schedule(core::Priority::Background, [work = std::move(task)]() mutable noexcept { work(); })) {
                 stream.reload = std::move(future);
+                stream.reload_reader = reader;
+            }
         }
         return false;
     }
@@ -220,8 +249,9 @@ unsigned coarse_material_mip(assets::TextureProduct const& product) {
     return level;
 }
 
-std::shared_ptr<unsigned> MaterialMipStream::attach() {
-    auto request = std::make_shared<unsigned>(mip(*coarse));
+std::shared_ptr<MaterialMipReader> MaterialMipStream::attach() {
+    auto const level = mip(*coarse);
+    auto       request = std::make_shared<MaterialMipReader>(MaterialMipReader{level, level});
     std::erase_if(demands, [](auto const& link) { return link.expired(); });
     demands.push_back(request);
     return request;
@@ -248,25 +278,29 @@ bool MaterialTextures::update_mips(std::span<SceneInstance const> instances, sce
     auto const blocked = stats.gpu_budget_blocked != 0;
     stats.gpu_budget_blocked = 0;
     stats.requested_bytes = stats.pinned_bytes;
-    stats.gpu_over_budget_bytes = budget_kib ? excess(stats.resident_bytes, stats.gpu_budget_bytes) : 0;
     stats.cpu_over_budget_bytes = 0;
+    // Another view can have changed shared backing since our last prepare.
+    // Use the current peak to determine which existing levels this reader can fund.
+    auto usage = stats.pinned_bytes;
+    for (auto const& [slot, view] : current_.streams) {
+        auto const& stream = *view.stream;
+        usage += stream.coarse->payload_bytes + pending_payload(stream);
+        if (stream.resident != stream.coarse)
+            usage += stream.resident->payload_bytes;
+    }
+    stats.gpu_over_budget_bytes = budget_kib ? excess(usage, stats.gpu_budget_bytes) : 0;
     auto const low = stats.gpu_budget_bytes - stats.gpu_budget_bytes / 10;
-    gpu_trimming_ =
-        stats.gpu_over_budget_bytes || (gpu_trimming_ && stats.resident_bytes > low && stats.resident_bytes > stats.pinned_bytes);
+    gpu_trimming_ = stats.gpu_over_budget_bytes || (gpu_trimming_ && usage > low && usage > stats.pinned_bytes);
     if (current_.streams.empty())
         return changed;
 
-    auto const pending_bytes = [](MaterialMipStream const& stream) {
-        auto const shared = stream.pending->texture.resource.Get() == stream.resident->texture.resource.Get();
-        return stream.pending->payload_bytes - (shared ? stream.resident->payload_bytes : 0U);
-    };
     stats.requests = stats.shared = stats.pending = stats.deferred = 0;
     stats.mapped_tiles = 0;
     stats.pending_bytes = 0;
     stats.requested_mip = stats.merged_mip = stats.resident_mip = std::numeric_limits<unsigned>::max();
     auto const projection = camera.view() * camera.projection(static_cast<float>(width) / static_cast<float>(height));
     for (auto const& [slot, view] : current_.streams)
-        *view.demand = view.stream->mip(*view.stream->coarse);
+        view.demand->requested = view.stream->mip(*view.stream->coarse);
     unsigned last_instance = UINT_MAX;
     double   span = 0.;
     for (auto const& footprint : current_.footprints) {
@@ -278,8 +312,12 @@ bool MaterialTextures::update_mips(std::span<SceneInstance const> instances, sce
         if (span > 0.) {
             ++stats.requests;
             auto const mip = requested_mip(*view.stream, span, footprint.transform);
-            *view.demand = std::min(*view.demand, mip);
+            view.demand->requested = std::min(view.demand->requested, mip);
         }
+    }
+    for (auto const& [slot, view] : current_.streams) {
+        auto const& stream = *view.stream;
+        view.demand->admitted = gpu_trimming_ ? stream.mip(*stream.coarse) : std::max(view.demand->requested, scheduled_mip(stream));
     }
 
     auto       candidate = current_.streams.end();
@@ -297,12 +335,14 @@ bool MaterialTextures::update_mips(std::span<SceneInstance const> instances, sce
             auto& stream = *view.stream;
             if (stream.pending || stream.partial_bytes || stream.resident == stream.coarse)
                 continue;
-            auto const mip = merge_demand(stream);
-            // Reclaim surplus detail under competition, without evicting a
-            // still-requested level simply to retry an oversized promotion.
-            if (pressure != MipPressure::Release && !gpu_trimming_ && mip <= stream.mip(*stream.resident))
-                continue;
-            auto const& level = stream.product.mips[mip];
+            auto const [merged, peer_admitted] = merge_demand(stream, *view.demand);
+            if (pressure != MipPressure::Release) {
+                // A local trim can reclaim unfunded detail. Only device pressure
+                // can take a needed level away from another admitted reader.
+                if (gpu_trimming_ ? peer_admitted < stream.mip(*stream.coarse) : merged <= stream.mip(*stream.resident))
+                    continue;
+            }
+            auto const& level = stream.product.mips[merged];
             auto const  edge = std::max(level.width, level.height);
             if (edge < smallest) {
                 smallest = edge;
@@ -319,15 +359,18 @@ bool MaterialTextures::update_mips(std::span<SceneInstance const> instances, sce
     unsigned desired = 0;
     for (auto it = streams.begin(); it != streams.end(); ++it) {
         auto const& [slot, view] = *it;
-        auto&      stream = *view.stream;
-        auto const merged = merge_demand(stream);
+        auto& stream = *view.stream;
+        auto const [merged, peer_admitted] = merge_demand(stream, *view.demand);
+        auto const coarse = stream.mip(*stream.coarse);
         if (stream.reload.valid()) {
-            if (merged >= stream.mip(*stream.resident) || stats.memory_pressure || gpu_trimming_)
+            auto const owns_reload = stream.reload_reader.lock() == view.demand;
+            if (merged >= stream.mip(*stream.resident) || stats.memory_pressure || (gpu_trimming_ && owns_reload))
                 stream.reload = {};
-            else if (*view.demand == merged)
+            else if (view.demand->requested == merged && !gpu_trimming_)
                 busy = true;
         }
-        if (stream.partial_bytes && (merged >= stream.mip(*stream.resident) || stats.memory_pressure || gpu_trimming_)) {
+        auto const trim_partial = gpu_trimming_ && peer_admitted == coarse;
+        if (stream.partial_bytes && (merged >= stream.mip(*stream.resident) || stats.memory_pressure || trim_partial)) {
             if (stream.partial.resource == stream.resident->texture.resource)
                 stream.resident = stream.coarse;
             stream.partial = {};
@@ -335,9 +378,9 @@ bool MaterialTextures::update_mips(std::span<SceneInstance const> instances, sce
             ++stats.stale;
         }
         auto const& levels = stream.product.mips;
-        stats.requested_bytes += stream.coarse->payload_bytes + levels[stream.mip(*stream.coarse)].offset - levels[*view.demand].offset;
+        stats.requested_bytes += stream.coarse->payload_bytes + levels[coarse].offset - levels[view.demand->requested].offset;
         stats.shared += stream.demands.size() > 1U;
-        stats.requested_mip = std::min(stats.requested_mip, *view.demand);
+        stats.requested_mip = std::min(stats.requested_mip, view.demand->requested);
         stats.merged_mip = std::min(stats.merged_mip, merged);
         if (stream.pending && device_.submission_complete(stream.submission)) {
             if (stream.mip(*stream.pending) < merged) {
@@ -353,7 +396,7 @@ bool MaterialTextures::update_mips(std::span<SceneInstance const> instances, sce
                 stream.resident = std::move(stream.pending);
             }
         }
-        if (&stream == release || merged == stream.mip(*stream.coarse))
+        if (&stream == release || merged == coarse)
             stream.resident = stream.coarse;
         auto& current = current_.entries[slot];
         if (current != stream.resident) {
@@ -371,14 +414,9 @@ bool MaterialTextures::update_mips(std::span<SceneInstance const> instances, sce
         auto const resident = stream.mip(*current);
         stats.resident_mip = std::min(stats.resident_mip, resident);
         stats.pressure_reduced += stats.memory_pressure && merged < resident;
-        if (stream.pending) {
+        if (stream.pending || stream.partial_bytes) {
             ++stats.pending;
-            stats.pending_bytes += pending_bytes(stream);
-        } else if (stream.partial_bytes) {
-            ++stats.pending;
-            stats.pending_bytes += stream.product.mips[resident].offset - stream.product.mips[resident - 1].offset;
-            if (stream.partial.resource != stream.resident->texture.resource)
-                stats.pending_bytes += stream.resident->payload_bytes;
+            stats.pending_bytes += pending_payload(stream);
         }
     }
     // Reserve the entire next suffix before starting a strip. This also covers
@@ -390,16 +428,18 @@ bool MaterialTextures::update_mips(std::span<SceneInstance const> instances, sce
     for (auto it = streams.begin(); it != streams.end(); ++it) {
         auto const& [slot, view] = *it;
         auto&      stream = *view.stream;
-        auto const merged = merge_demand(stream);
+        auto const merged = merge_demand(stream, *view.demand).requested;
         auto const resident = stream.mip(*stream.resident);
-        if (stream.pending || merged >= resident || *view.demand != merged)
+        if (stream.pending || merged >= resident || view.demand->requested != merged)
             continue;
         ++stats.deferred;
         auto const& levels = stream.product.mips;
         auto const  cost = levels[resident].offset - levels[resident - 1].offset + stream.resident->payload_bytes;
         if (!stream.partial_bytes && cost > remaining) {
             ++stats.gpu_budget_blocked;
-            stream.reload = {};
+            auto const reader = stream.reload_reader.lock();
+            if (!reader || reader == view.demand)
+                stream.reload = {};
             continue;
         }
         if (stream.reload.valid() && stream.reload.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
@@ -414,22 +454,18 @@ bool MaterialTextures::update_mips(std::span<SceneInstance const> instances, sce
         }
     }
     if (!stats.memory_pressure && !gpu_trimming_ && candidate != streams.end()) {
-        auto& stream = *candidate->second.stream;
+        auto& view = candidate->second;
+        auto& stream = *view.stream;
         next_slot_ = candidate->first + 1U;
-        if (source_ready(stream, busy, stats)) {
+        if (source_ready(stream, view.demand, busy, stats)) {
             auto const was_partial = stream.partial_bytes != 0;
             auto const completed = promote(device_, stream, desired, static_cast<std::uint64_t>(budget_kib) * 1024U, remaining, stats);
             if (!was_partial && (completed || stream.partial_bytes)) {
                 ++stats.pending;
-                if (completed)
-                    stats.pending_bytes += pending_bytes(stream);
-                else {
-                    auto const first = stream.mip(*stream.resident);
-                    stats.pending_bytes += stream.product.mips[first].offset - stream.product.mips[first - 1].offset;
-                    if (stream.partial.resource != stream.resident->texture.resource)
-                        stats.pending_bytes += stream.resident->payload_bytes;
-                }
+                stats.pending_bytes += pending_payload(stream);
             }
+            if (completed || stream.partial_bytes)
+                view.demand->admitted = std::max(view.demand->requested, scheduled_mip(stream));
             if (completed)
                 --stats.deferred;
         }

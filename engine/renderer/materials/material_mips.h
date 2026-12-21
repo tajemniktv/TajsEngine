@@ -6,19 +6,25 @@
 #include "engine/renderer/geometry/render_resources.h"
 
 namespace tajs::renderer {
+struct MaterialMipReader {
+    unsigned requested;
+    unsigned admitted;
+};
+
 // Render-thread state shared only by views of this immutable image and
 // interpretation. A new asset gets a different stream, even at the same slot.
 struct MaterialMipStream {
-    assets::TextureProduct                product;
-    std::future<assets::TextureProduct>   reload;
-    std::chrono::steady_clock::time_point last_upload{};
-    graphics::SampledTexture              partial;
-    std::size_t                           partial_bytes = 0;
-    std::shared_ptr<RenderTexture const>  coarse, resident, pending;
-    std::uint64_t                         submission = 0;
-    std::vector<std::weak_ptr<unsigned>>  demands;
+    assets::TextureProduct                        product;
+    std::future<assets::TextureProduct>           reload;
+    std::weak_ptr<MaterialMipReader>              reload_reader;
+    std::chrono::steady_clock::time_point         last_upload{};
+    graphics::SampledTexture                      partial;
+    std::size_t                                   partial_bytes = 0;
+    std::shared_ptr<RenderTexture const>          coarse, resident, pending;
+    std::uint64_t                                 submission = 0;
+    std::vector<std::weak_ptr<MaterialMipReader>> demands;
 
-    [[nodiscard]] std::shared_ptr<unsigned> attach();
+    [[nodiscard]] std::shared_ptr<MaterialMipReader> attach();
     [[nodiscard]] unsigned mip(RenderTexture const& texture) const {
         return static_cast<unsigned>(product.mips.size()) - texture.texture.mip_levels;
     }

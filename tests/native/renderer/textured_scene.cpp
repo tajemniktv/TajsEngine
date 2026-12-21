@@ -1033,8 +1033,10 @@ TEST(RendererTexturedSceneGpu, ReplacedRoughnessRejectsPendingMipPublication) {
     auto             resources = std::make_shared<RenderResources>(device);
     Renderer         view(device, test::shader_assets(), resources);
     Renderer         old_reader(device, test::shader_assets(), resources);
+    auto             closing = std::make_unique<Renderer>(device, test::shader_assets(), resources, RendererLifetime::SubmissionOwned);
     view.resize(size, size);
     old_reader.resize(size, size);
+    closing->resize(size, size);
     auto world = test::world();
     world.lights.front().properties.shadows = false;
     world.lights.front().properties.direction = {0, 0, -1};
@@ -1052,6 +1054,7 @@ TEST(RendererTexturedSceneGpu, ReplacedRoughnessRejectsPendingMipPublication) {
     box.material = assets.resolve_material(material_id);
     view.set_interactive_world(world, frame);
     EXPECT_EQ(old_reader.set_interactive_world(world, frame).texture_uploads, 0U);
+    EXPECT_EQ(closing->set_interactive_world(world, frame).texture_uploads, 0U);
 
     auto read = [&](Renderer& renderer, scene::Camera const& camera, unsigned mip, unsigned green) {
         renderer.draw(camera, frame);
@@ -1074,17 +1077,39 @@ TEST(RendererTexturedSceneGpu, ReplacedRoughnessRejectsPendingMipPublication) {
     };
 
     read(view, world.camera, 3, 16 + 28);
+    read(*closing, world.camera, 3, 16 + 28);
+    read(old_reader, world.camera, 3, 16 + 28);
     auto const original_hits = view.capture_source_hits();
     ASSERT_EQ(original_hits.at(center).entity, 1U);
     EXPECT_EQ(replace(superseded), 1U);
     read(view, world.camera, 3, 80 + 28);
-    view.prepare(close, frame);
-    ASSERT_EQ(view.material_mips().pending, 1U);
-    ASSERT_GT(view.material_mips().pending_bytes, 0U);
+    EXPECT_EQ(closing->set_interactive_world(world, frame).texture_uploads, 0U);
+    read(*closing, world.camera, 3, 80 + 28);
+    device.wait_idle();
 
-    // Replace the source before another prepare can publish the old
-    // promotion. The old reader still owns its original stream.
-    EXPECT_EQ(replace(edited), 1U);
+    auto const attached = [&](Texture2DAsset const& texture) {
+        return resources->find_stream({texture.image.get(), TextureColorSpace::Linear, TextureCompression::None, true}) != nullptr;
+    };
+    auto const    allocated = [&] { return device.gpu_memory_snapshot().subsystem(graphics::MemorySubsystem::Materials).allocated_bytes; };
+    std::uint64_t held = 0;
+    test::run_with_gpu_held(device, [&] {
+        view.prepare(close, frame);
+        ASSERT_EQ(view.material_mips().pending, 1U);
+        ASSERT_GT(view.material_mips().pending_bytes, 0U);
+        auto const promotion = device.last_submission();
+        EXPECT_EQ(replace(edited), 1U);
+        EXPECT_TRUE(attached(superseded));
+        closing.reset();
+        EXPECT_FALSE(attached(superseded));
+        EXPECT_TRUE(attached(original));
+        EXPECT_TRUE(attached(edited));
+        EXPECT_FALSE(device.submission_complete(promotion));
+        held = allocated();
+    });
+    // B has no readers left but its submitted mip work still needs backing.
+    device.wait_idle();
+    // At least the 256 and 128 square RGBA8 prefix must retire.
+    EXPECT_GE(held, allocated() + 4U * (256U * 256U + 128U * 128U));
     read(view, world.camera, 3, 160 + 28);
     EXPECT_TRUE(view.capture_source_hits() == original_hits);
     read(old_reader, world.camera, 3, 16 + 28);
@@ -1377,4 +1402,123 @@ TEST(RendererTexturedSceneGpu, TextureBudgetsEvictAndRecoverIndependently) {
     settle();
     EXPECT_EQ(view.material_mips().resident_mip, 0U);
     EXPECT_GT(view.material_mips().cpu_chain_bytes, 1U << 20);
+}
+
+TEST(RendererTexturedSceneGpu, LocalTextureBudgetPreservesSharedDetail) {
+    using namespace tajs;
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    auto const       resources = std::make_shared<RenderResources>(device);
+    auto             close = std::make_unique<Renderer>(device, test::shader_assets(), resources);
+    Renderer         overview(device, test::shader_assets(), resources);
+    close->resize(width, height);
+    overview.resize(width, height);
+
+    scene::RenderWorldSnapshot world;
+    auto                       box = test::section(1);
+    auto&                      binding = box.material.normal_texture;
+    binding.image = std::make_shared<assets::ImageAsset const>(
+        assets::ImageAsset{platform::encode_texture_png({512, 512, std::vector<std::uint8_t>(512 * 512 * 4, 128)})});
+    binding.transform.scale = {.01F, .01F};
+    world.bounds = box.bounds = test::bounds(box);
+    world.sections = {box};
+    auto& camera = world.camera;
+    camera.position = {0, 0, -6};
+    camera.projection_kind = scene::CameraProjection::Orthographic;
+    camera.orthographic_width_m = camera.orthographic_height_m = 4.F;
+    auto distant = camera;
+    distant.orthographic_width_m = distant.orthographic_height_m = 1024.F;
+    FrameOptions funded{.technique = Technique::Off, .ambient_occlusion = false};
+    funded.material_mip_upload_kib = 2048U;
+    funded.material_gpu_budget_mib = funded.material_cpu_budget_mib = 4U;
+    auto tight = funded;
+    tight.material_gpu_budget_mib = 1U;
+    close->set_interactive_world(world, funded);
+    ASSERT_EQ(overview.set_interactive_world(world, tight).texture_uploads, 0U);
+    overview.prepare(distant, tight);
+    ASSERT_EQ(overview.material_mips().requested_mip, 3U);
+    auto const cold = overview.footprints().textures;
+    ASSERT_EQ(cold.size(), 1U);
+    ASSERT_EQ(cold.front().levels, 7U);
+
+    if (auto const budget = device.video_memory_budget();
+        budget && budget->budget_bytes && budget->budget_bytes - std::min(budget->budget_bytes, budget->usage_bytes) < (128ULL << 20))
+        GTEST_SKIP() << "Requires device headroom to isolate the view budget";
+
+    // Fit mips 2 and 1 in one upload, then begin a bounded upload of mip 0.
+    auto strips = funded;
+    strips.material_mip_upload_kib = 320U;
+    close->prepare(camera, strips);
+    device.wait_idle();
+    close->prepare(camera, strips);
+    ASSERT_EQ(close->material_mips().resident_mip, 1U);
+    ASSERT_EQ(close->material_mips().pending, 1U);
+    auto const in_progress = close->material_mips();
+    overview.prepare(distant, tight);
+    EXPECT_EQ(overview.material_mips().stale, 0U);
+    EXPECT_EQ(overview.material_mips().pending_bytes, in_progress.pending_bytes);
+    EXPECT_GT(overview.material_mips().gpu_over_budget_bytes, 0U);
+    EXPECT_EQ(overview.material_mips().resident_mip, 1U);
+
+    close->prepare(camera, funded);
+    device.wait_idle();
+    close->prepare(camera, funded);
+    ASSERT_EQ(close->material_mips().requested_mip, 0U);
+    ASSERT_EQ(close->material_mips().resident_mip, 0U);
+    ASSERT_EQ(close->material_mips().pending, 0U);
+    auto const full = close->footprints().textures;
+    ASSERT_EQ(full.size(), 1U);
+    ASSERT_EQ(full.front().levels, 10U);
+    ASSERT_GT(full.front().payload_bytes, 1U << 20);
+    auto const uploaded = close->material_mips().uploaded_bytes;
+    auto const memory = [&] { return device.gpu_memory_snapshot().subsystem(graphics::MemorySubsystem::Materials); };
+    auto const peak = memory().peak_allocated_bytes;
+
+    for (unsigned order = 0; order < 2; ++order) {
+        SCOPED_TRACE(order);
+        if (order == 0)
+            close->prepare(camera, funded);
+        overview.prepare(distant, tight);
+        auto const& far_stats = overview.material_mips();
+        ASSERT_FALSE(far_stats.memory_pressure);
+        EXPECT_EQ(far_stats.shared, 1U);
+        EXPECT_EQ(far_stats.merged_mip, 0U);
+        EXPECT_EQ(far_stats.resident_mip, 0U);
+        EXPECT_GT(far_stats.gpu_over_budget_bytes, 0U);
+        EXPECT_EQ(far_stats.gpu_evictions, 0U);
+        EXPECT_EQ(far_stats.uploaded_bytes, 0U);
+        EXPECT_EQ(overview.footprints().textures.front().payload_bytes, full.front().payload_bytes);
+        if (order == 1)
+            close->prepare(camera, funded);
+        device.wait_idle();
+        EXPECT_EQ(close->material_mips().resident_mip, 0U);
+        EXPECT_EQ(close->material_mips().pending_bytes, 0U);
+        EXPECT_EQ(close->material_mips().uploaded_bytes, uploaded);
+        EXPECT_EQ(memory().peak_allocated_bytes, peak);
+    }
+
+    // The only reader that needs mip 0 also lowers its cap. No reader funds
+    // that residency now, so the shared backing can return to the coarse range.
+    close->prepare(camera, tight);
+    EXPECT_EQ(close->material_mips().gpu_evictions, 1U);
+    EXPECT_EQ(close->material_mips().resident_mip, 3U);
+    overview.prepare(distant, tight);
+    EXPECT_EQ(overview.footprints().textures.front().payload_bytes, cold.front().payload_bytes);
+    close->prepare(camera, funded);
+    device.wait_idle();
+    close->prepare(camera, funded);
+    ASSERT_EQ(close->material_mips().resident_mip, 0U);
+    overview.prepare(distant, tight);
+    device.wait_idle();
+
+    auto const live = memory().allocated_bytes;
+    close.reset();
+    overview.prepare(distant, tight);
+    device.wait_idle();
+    EXPECT_EQ(overview.material_mips().shared, 0U);
+    EXPECT_EQ(overview.material_mips().merged_mip, 3U);
+    EXPECT_EQ(overview.material_mips().resident_mip, 3U);
+    EXPECT_EQ(overview.material_mips().gpu_over_budget_bytes, 0U);
+    EXPECT_EQ(overview.footprints().textures.front().payload_bytes, cold.front().payload_bytes);
+    EXPECT_LE(memory().allocated_bytes + (1U << 20), live);
 }

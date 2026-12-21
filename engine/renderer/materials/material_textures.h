@@ -13,6 +13,8 @@ class DescriptorHeap;
 }
 
 namespace tajs::renderer {
+struct MaterialMipReader;
+
 struct RenderMaterialBindingKey {
     RenderTextureKey         texture;
     unsigned                 texcoord = 0;
@@ -48,7 +50,7 @@ public:
     struct Publication {
         struct StreamView {
             std::shared_ptr<MaterialMipStream> stream;
-            std::shared_ptr<unsigned>          demand;
+            std::shared_ptr<MaterialMipReader> demand;
         };
         struct Footprint {
             unsigned                 instance;
