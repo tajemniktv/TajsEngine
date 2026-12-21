@@ -1,15 +1,18 @@
 #include "engine/assets/blend_stream.h"
 #include "engine/assets/gltf.h"
 #include "engine/assets/density_grid.h"
-#include <array>
-#include <unordered_map>
+#include "engine/assets/material_edit.h"
+#include "engine/assets/texture_product.h"
+#include "engine/platform/image.h"
 #include "engine/platform/mapped_file.h"
 
 #include <nlohmann/json.hpp>
 
+#include <array>
 #include <cmath>
 #include <string>
 #include <stdexcept>
+#include <unordered_map>
 
 namespace tajs::assets {
 namespace {
@@ -146,6 +149,60 @@ std::string scene_document(Json index, Json const& lights) {
     }
     return index.dump();
 }
+
+// The bridge stages separate images per role and flips mesh V. Its tangent
+// images, including Cycles bakes, still encode Blender's original +V axis.
+void convert_blender_normals(ModelSource& model) {
+    std::unordered_map<ImageAsset const*, std::shared_ptr<ImageAsset const>> converted;
+    for (auto const& material : model.material_sources) {
+        if (material.surface && material.surface->normal_texture.image) {
+            converted.try_emplace(material.surface->normal_texture.image.get());
+        }
+    }
+    if (converted.empty()) {
+        return;
+    }
+    for (auto& image : model.images) {
+        auto it = converted.find(image.image.get());
+        if (it == converted.end()) {
+            continue;
+        }
+        auto pixels = platform::decode_texture_image(image.image->bytes());
+        reflect_normal_map_v(pixels, false);
+        it->second = std::make_shared<ImageAsset const>(ImageAsset::imported(platform::encode_texture_png(pixels)));
+        image.image = it->second;
+    }
+    // The shared decoder can reference one material from many primitives.
+    using Surface = std::shared_ptr<SurfaceMaterial const>;
+    std::unordered_map<Surface, Surface> surfaces;
+    for (auto& material : model.material_sources) {
+        if (!material.surface) {
+            continue;
+        }
+        auto [entry, fresh] = surfaces.try_emplace(material.surface, material.surface);
+        if (!fresh) {
+            material.surface = entry->second;
+            continue;
+        }
+        auto const& surface = *material.surface;
+        for (std::size_t slot = 0; slot < material_texture_count; ++slot) {
+            auto const property = static_cast<MaterialProperty>(static_cast<unsigned>(MaterialProperty::BaseColorTexture) + slot);
+            if (property != MaterialProperty::NormalTexture && converted.contains(material_texture(surface, property).image.get())) {
+                throw std::invalid_argument("Blender stream must stage tangent normal images separately from other roles.");
+            }
+        }
+        if (auto const& image = surface.normal_texture.image) {
+            auto const& replacement = converted.at(image.get());
+            if (!replacement) {
+                throw std::invalid_argument("Blender stream normal image is missing from its inventory.");
+            }
+            auto copy = std::make_shared<SurfaceMaterial>(surface);
+            copy->normal_texture.image = replacement;
+            entry->second = std::move(copy);
+            material.surface = entry->second;
+        }
+    }
+}
 }
 
 ModelSource load_blend_stream(fs::path const& path, ModelImportOptions options) {
@@ -195,6 +252,7 @@ ModelSource load_blend_stream(fs::path const& path, ModelImportOptions options) 
             }
         }
     }
+    convert_blender_normals(result);
     result.format = ModelFormat::Blend;
     return result;
 }

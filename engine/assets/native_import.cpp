@@ -318,7 +318,8 @@ AssetId import_image(AssetDatabase& database, ImportRun& run, std::string key, s
 } // namespace
 
 namespace {
-std::vector<AssetId> import_gltf_meshes(AssetDatabase& staged, GltfAsset const& gltf, ImportRun& run, AssetDatabase const& original) {
+std::vector<AssetId> import_gltf_meshes(AssetDatabase& staged, GltfAsset const& gltf, ImportRun& run, AssetDatabase const& original,
+                                        std::vector<std::string>* diagnostics = nullptr) {
     std::unordered_map<ImageAsset const*, AssetId>      images;
     std::unordered_map<ImageAsset const*, TextureGroup> groups;
     for (auto const& identity : gltf.material_sources) {
@@ -413,6 +414,16 @@ std::vector<AssetId> import_gltf_meshes(AssetDatabase& staged, GltfAsset const& 
                 continue;
             }
             auto material = *previous;
+            if (diagnostics && old && run.provenance && old->importer_version < run.provenance->importer_version) {
+                constexpr auto normal = static_cast<std::size_t>(MaterialProperty::NormalTexture) -
+                                        static_cast<std::size_t>(MaterialProperty::BaseColorTexture);
+                auto const     incoming = imported_material(identity);
+                if (incoming.textures[normal] != material.textures[normal] ||
+                    incoming.surface.normal_scale != material.surface.normal_scale) {
+                    diagnostics->push_back("Kept existing normal settings for '" + record->name +
+                                           "'. Review its texture, UV mapping and strength against the updated Blender import.");
+                }
+            }
             bool changed = false;
             for (std::size_t slot = 0; slot < material.textures.size(); ++slot) {
                 auto&       saved = material.textures[slot];
@@ -1043,17 +1054,23 @@ NativeImportResult apply_native_import(AssetDatabase& database, NativeImportSour
         }
     }
 
+    // Blender v3 can split a shared normal image into separate frame bakes.
+    // Refresh untouched bindings along with their pixels on unchanged sources.
+    unsigned importer_version = 1U;
+    if (gltf && gltf->format == ModelFormat::Blend) {
+        importer_version = 3U;
+    } else if (gltf && gltf->format == ModelFormat::Gltf) {
+        importer_version = 2U;
+    }
     ImportRun run{.source = effective,
-                  .provenance =
-                      ImportProvenance{.group = group,
-                                       .importer = importer,
-                                       .importer_version =
-                                           gltf && (gltf->format == ModelFormat::Blend || gltf->format == ModelFormat::Gltf) ? 2U : 1U,
-                                       .fingerprint = source.fingerprint,
-                                       .original_source = original,
-                                       .mode = mode,
-                                       .allow_index_matches = options.allow_index_matches || (old && old->allow_index_matches),
-                                       .allow_missing_textures = allow_missing},
+                  .provenance = ImportProvenance{.group = group,
+                                                 .importer = importer,
+                                                 .importer_version = importer_version,
+                                                 .fingerprint = source.fingerprint,
+                                                 .original_source = original,
+                                                 .mode = mode,
+                                                 .allow_index_matches = options.allow_index_matches || (old && old->allow_index_matches),
+                                                 .allow_missing_textures = allow_missing},
                   .destination_folder = std::move(destination),
                   .refresh = options.refresh || options.existing || options.relink,
                   .mesh_import_collision = options.mesh_import_collision};
@@ -1102,7 +1119,7 @@ NativeImportResult apply_native_import(AssetDatabase& database, NativeImportSour
         }
     }
     if (gltf != nullptr) {
-        auto const meshes = import_gltf_meshes(staged, *gltf, run, database);
+        auto const meshes = import_gltf_meshes(staged, *gltf, run, database, &result.diagnostics);
         auto const environments = import_model_environments(staged, *gltf, run);
         auto const animation = import_model_animation(staged, *gltf, run);
         auto       incoming = build_model_scene(source.path, *gltf, meshes, environments, animation);

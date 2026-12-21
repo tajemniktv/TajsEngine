@@ -21,6 +21,10 @@ struct TextureProduct {
     std::vector<std::uint8_t>     bytes;
 };
 
+// Convert a tangent normal when the importer reverses the chart's V axis.
+// Reconstruct positive Z only for sources that encode XY alone.
+void reflect_normal_map_v(core::RgbaImage& image, bool reconstruct_positive_z);
+
 // Linear inputs with a common extent. The derived GB view uses the existing
 // UNORM8 decoder, so higher-precision source bytes remain available separately.
 std::shared_ptr<ImageAsset const> metallic_roughness_image(std::shared_ptr<ImageAsset const> const& primary,

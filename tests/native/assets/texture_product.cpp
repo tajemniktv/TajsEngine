@@ -58,6 +58,16 @@ void mip_color_space() {
            "Mip zero changed during product generation.");
 }
 
+TEST(AssetsTextureProducts, ReflectedVPreservesSignedZAndOtherChannels) {
+    RgbaImage image{2, 1, {128, 204, 230, 17, 128, 51, 25, 99}};
+    reflect_normal_map_v(image, false);
+    EXPECT_EQ(image.pixels, (std::vector<std::uint8_t>{128, 51, 230, 17, 128, 204, 25, 99}));
+
+    // Both XY inputs lie near (0, ±0.6). Only the XY-only encoding implies positive Z.
+    reflect_normal_map_v(image, true);
+    EXPECT_EQ(image.pixels, (std::vector<std::uint8_t>{128, 204, 229, 17, 128, 51, 229, 99}));
+}
+
 TEST(AssetsTextureProducts, BoxFilterSeparatesSrgbAndLinearAlpha) {
     RgbaImage const image{2, 2, {0, 0, 0, 0, 255, 255, 255, 255, 0, 0, 0, 0, 255, 255, 255, 255}};
     auto const      result = build_texture_product(image, {.color_space = TextureColorSpace::SRgb}, {.enabled = false});

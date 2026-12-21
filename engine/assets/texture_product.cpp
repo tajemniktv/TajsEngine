@@ -380,4 +380,17 @@ TextureProduct build_hdr_texture_product(core::LinearImage const& image, bool co
     }
     return result;
 }
+
+void reflect_normal_map_v(core::RgbaImage& image, bool reconstruct_positive_z) {
+    auto& pixels = image.pixels;
+    for (std::size_t offset = 0; offset + 3 < pixels.size(); offset += 4) {
+        pixels[offset + 1] = 255 - pixels[offset + 1];
+        if (reconstruct_positive_z) {
+            double const x = pixels[offset] / 127.5 - 1;
+            double const y = pixels[offset + 1] / 127.5 - 1;
+            double const z = std::sqrt(std::max(0.0, 1 - x * x - y * y));
+            pixels[offset + 2] = static_cast<std::uint8_t>(std::lround((z * 0.5 + 0.5) * 255));
+        }
+    }
+}
 } // namespace tajs::assets

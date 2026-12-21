@@ -154,6 +154,27 @@ Use `verify-meshes` to decode each native static mesh asset and check indexed ge
 and bounds, one record at a time. It fails on an empty inventory or any invalid
 mesh. Source correspondence requires a separate check.
 
+For [Blender normal conversion](IMPORTS.md#coordinates-and-normal-direction),
+use a Development build, Blender with Cycles, NumPy, Pillow and a hardware
+adapter. The [probe](../tools/validation/blender_normals.py) creates a fresh
+project and a generated Blender scene. Pass the installed Blender executable.
+
+```powershell
+$blender = 'C:\Program Files\Blender Foundation\Blender 5.3\blender.exe'
+$run = ".codex/temp/blender-normals-$([guid]::NewGuid().ToString('N'))"
+python -B tools/validation/blender_normals.py --exe $exe --blender $blender --output $run
+```
+
+Optionally pass `--previous-exe` with an older project-compatible editor
+to exercise an importer upgrade. The probe checks material identities and
+an authored roughness edit through reimport. Inspect `results.json` for
+analytic checks, Cycles directions and angular errors after managed import,
+reimport and reopening. The source EXR records
+the Normal Map outputs before lighting. The GPU captures are raw world-space
+normals for raster and software rays. The thresholds cover the sampled
+interior points on these planes. They say little about seams, subpixel
+filtering or general imported scenes.
+
 For read-only GLB checks, point the scene audit at the original source tree.
 The mesh audit requires NumPy and a directory containing the single-file GLBs
 by filename. It decodes native meshes through the Development executable,

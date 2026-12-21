@@ -1072,14 +1072,7 @@ private:
                 // OBJ's bottom-left UV convention is converted to top-left. Preserve the source +V normal-map direction.
                 auto const& source = image(definition.path).source->bytes();
                 bool const  two_channels = platform::is_dds_image(source) && platform::dds_image_info(source).channels == 2;
-                for (std::size_t offset = 0; offset < pixels.pixels.size(); offset += 4) {
-                    pixels.pixels[offset + 1] = 255 - pixels.pixels[offset + 1];
-                    if (two_channels) {
-                        auto const x = pixels.pixels[offset] / 127.5 - 1;
-                        auto const y = pixels.pixels[offset + 1] / 127.5 - 1;
-                        pixels.pixels[offset + 2] = byte(std::sqrt(std::max(0.0, 1 - x * x - y * y)) * 0.5 + 0.5);
-                    }
-                }
+                reflect_normal_map_v(pixels, two_channels);
             } else {
                 auto const address = [&](int coordinate, unsigned size) {
                     if (definition.address == TextureAddress::Clamp) {

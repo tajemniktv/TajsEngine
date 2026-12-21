@@ -547,14 +547,7 @@ private:
         bool const  two_channels =
             platform::is_dds_image(input.source->bytes()) && platform::dds_image_info(input.source->bytes()).channels == 2;
         // Normal maps use the original +V tangent direction; native UVs flip V.
-        for (std::size_t offset = 0; offset < pixels.pixels.size(); offset += 4) {
-            pixels.pixels[offset + 1] = 255 - pixels.pixels[offset + 1];
-            if (two_channels) {
-                auto const x = pixels.pixels[offset] / 127.5 - 1;
-                auto const y = pixels.pixels[offset + 1] / 127.5 - 1;
-                pixels.pixels[offset + 2] = byte(std::sqrt(std::max(0.0, 1 - x * x - y * y)) * 0.5 + 0.5);
-            }
-        }
+        reflect_normal_map_v(pixels, two_channels);
         return bind(material, *source, derived(material, role, pixels), true);
     }
 

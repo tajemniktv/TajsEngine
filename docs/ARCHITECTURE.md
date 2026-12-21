@@ -271,6 +271,18 @@ Supported material inputs map directly to native channels. The bridge
 uses projected coordinates for supported world-space box textures and
 can bake shader inputs on a representative mesh or a reference UV plane.
 A shared bake cannot reproduce every instance, ray or procedural change.
+
+For Principled normals, a direct tangent image needs a matching image and
+Normal Map chart, data encoding, unit strength and a frame-preserving
+mapping. Other linked normals use a 1024² tangent bake on a suitable
+single-material reference mesh. The bridge reports the bake or identifies
+the omitted map when a reference is unavailable. The [stream reader](../engine/assets/blend_stream.cpp)
+converts the normal image to native RGBA8 once per staged image. It uses
+the same [V reflection](../engine/assets/texture_product.cpp) as OBJ and
+FBX. Managed sources retain the original bytes. Existing native textures
+need reimport to receive this correction. See [normal direction](IMPORTS.md#coordinates-and-normal-direction)
+for the frame and strength rules.
+
 The World becomes an environment image, evaluated as a panorama when
 needed. For direct Volume Scatter boundaries the bridge samples a 32³
 local-space density grid and a single scattering color for reference
@@ -290,6 +302,9 @@ On Blender reimport an unchanged source can refresh revision-one
 materials from an older importer. Edited materials keep their native
 values and texture assignments. When the source texture still matches,
 its UV channel follows regenerated mesh coordinates and tangents.
+New tangent-frame bakes have distinct source names so they cannot replace
+the direct image shared by other materials. Review preserved normal settings
+when the importer reports a difference during upgrade.
 Replacing a changed hierarchy remains a separate decision.
 
 For static interchange with Blender, use

@@ -417,7 +417,9 @@ class Shading:
             info["texCoord"] = self.uv_names.index(name)
         elif vector and vector.node.type == "UVMAP":
             name = vector.node.uv_map
-            if name in self.uv_names[:2]:
+            if name:
+                if name not in self.uv_names[:2]:
+                    return None
                 info["texCoord"] = self.uv_names.index(name)
         elif vector and (vector.node.type != "TEX_COORD" or vector.name != "UV"):
             return None
@@ -544,6 +546,44 @@ class Shading:
         result["emissiveFactor"] = [v / scale for v in rgb]
         result.setdefault("extensions", {})["KHR_materials_emissive_strength"] = dict(emissiveStrength=scale * strength)
 
+    def normal_texture(self, normal):
+        # Blender chooses the tangent frame on the Normal Map node. Its image
+        # vector only chooses where to read. A native binding uses one chart
+        # for both, so a rotated or reflected lookup can change the frame.
+        node = normal.node
+        if node.type == "NORMAL_MAP" and node.space == "TANGENT":
+            image = self.binding(node.inputs["Color"])
+            direct = self.direct(image)
+            strength = node.inputs["Strength"]
+            # Cycles blends directions at fractional strength. Native scale
+            # multiplies tangent XY, which generally gives a different tilt.
+            if direct and not strength.is_linked and strength.default_value == 1 and image.name == "Color":
+                source_image, info, _ = direct
+                chart = self.uv_names[info.get("texCoord", 0)]
+                frame = node.uv_map or self.uv_names[0]
+                transform = info.get("extensions", {}).get("KHR_texture_transform", {})
+                if (frame == chart and source_image.colorspace_settings.is_data
+                        and not transform.get("rotation") and min(transform.get("scale", (1, 1))) > 0):
+                    return self.texture("Normal", (image,))
+
+        # Bake the evaluated normal, including its original frame and strength,
+        # into the reference mesh's active UV frame. The stream decoder
+        # converts +V once for both direct images and tangent-space bakes.
+        copy = self.mat.original.copy()
+        try:
+            data = self.mesh_bake(copy, "NORMAL")
+            if data is None:
+                self.note(f"Material '{self.mat.name}' needs a reference mesh normal bake. Omitted its normal map.")
+                return None
+            path = self.directory / f"map-{len(self.images)}.png"
+            png(path, data, False)
+            # A new frame bake must not overwrite an image previously shared
+            # by several materials on reimport.
+            tangent = node.type == "NORMAL_MAP" and node.space == "TANGENT"
+            return dict(index=self.store(path, "Normal Bake" if tangent else "Normal"))
+        finally:
+            bpy.data.materials.remove(copy)
+
     def material(self, mat, uv_names=()):
         self.mat, self.uv_names = mat, uv_names
         self.mix = self.reference = None
@@ -657,22 +697,10 @@ class Shading:
         if rough or metal:
             pbr["metallicRoughnessTexture"] = self.texture("MetalRough", (rough, metal))
         normal = self.binding(inputs["Normal"])
-        if normal and normal.node.type == "NORMAL_MAP" and normal.node.space == "TANGENT":
-            image = self.binding(normal.node.inputs["Color"])
-            if image:
-                result["normalTexture"] = dict(self.texture("Normal", (image,)), scale=normal.node.inputs["Strength"].default_value)
-        elif normal:
-            copy = mat.original.copy()
-            try:
-                data = self.mesh_bake(copy, "NORMAL")
-                if data is not None:
-                    path = self.directory / f"map-{len(self.images)}.png"
-                    png(path, data, False)
-                    result["normalTexture"] = dict(index=self.store(path, "Normal"))
-                else:
-                    self.note(f"Material '{mat.name}' has no usable reference UVs for its non-tangent normals.")
-            finally:
-                bpy.data.materials.remove(copy)
+        if normal:
+            view = self.normal_texture(normal)
+            if view:
+                result["normalTexture"] = view
         ext = {}
         for name, key, field, default in (("IOR", "ior", "ior", 1.5), ("Transmission Weight", "transmission", "transmissionFactor", 0),
                                          ("Coat Weight", "clearcoat", "clearcoatFactor", 0)):
