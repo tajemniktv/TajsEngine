@@ -26,7 +26,7 @@ Shader Model 6.8, Resource Binding Tier 3 or higher and D3D12 enhanced barriers.
 ## Try a Scene
 
 Launch without arguments to choose a project. To explore a small example,
-open the Cornell box from the [rendering fixture](tests/fixtures/rendering/README.md).
+open the Cornell box from the [rendering fixture](tests/fixtures/rendering).
 Copy the project first if you plan to save changes.
 
 ```powershell
@@ -56,6 +56,10 @@ Use **Add content** in Content to import one or more files, or drop them into
 Content together. Choose a destination inside a content root. Import creates
 missing folders and groups each new model's Scene, meshes, materials and
 textures under the model name. If a file fails, the remaining imports continue.
+
+Save the import group to keep its source files in the project. **Track original**
+follows upstream changes by default. **Project source** replays the saved
+inputs until you relink. See [import review](docs/DEVELOPMENT.md#inspect-a-model-or-image-import).
 
 To try linked editing, import a single model. Choose
 **Place in Scene**, then drag the imported Scene into the viewport for a second
@@ -120,7 +124,7 @@ The checkpoint lasts until you stop Play. It includes the camera, light
 changes, animation progress, sky clock and particle time. Restoring starts
 physics and cloth simulation afresh.
 
-Try [Winter Courtyard](tests/fixtures/rendering/README.md#winter-courtyard)
+Try [Winter Courtyard](tests/fixtures/rendering/Content/Levels/WinterCourtyard.tscene)
 to see which changes survive a restore while snow falls and the banners move.
 
 To preview spatial audio, drop a mono PCM16 WAV (8–96 kHz, up to 16 MiB)
@@ -135,7 +139,7 @@ Exporting a standalone game from the editor is not yet supported.
 ## Working on the engine
 
 - [Design](docs/DESIGN.md) defines the engine's goals, shared vocabulary and intended behavior.
-- [Materials](docs/MATERIALS.md), [textures](docs/TEXTURES.md) and [import mappings](docs/IMPORTS.md) specify how source values reach a surface.
+- [Materials](docs/MATERIALS.md), [textures](docs/TEXTURES.md) and [import mappings](docs/DESIGN.md#source-mapping) specify how source values reach a surface.
 - [Architecture](docs/ARCHITECTURE.md) explains who owns state and how edits reach a frame.
 - [Development](docs/DEVELOPMENT.md) covers builds, tests, diagnostics and benchmarks.
 - [Conventions](docs/CONVENTIONS.md) covers first-party code and tests.

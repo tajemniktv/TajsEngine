@@ -2,7 +2,7 @@
 
 This specification covers sampled 2D textures, from decoded texels through
 material lookup and residency. [Design](DESIGN.md#texture-and-material-ownership)
-defines ownership, [Imports](IMPORTS.md) defines source translation, and
+defines ownership, [Import conversion](DESIGN.md#conversion-contract) defines source translation, and
 [Materials](MATERIALS.md) defines what sampled values mean at a surface.
 [Architecture](ARCHITECTURE.md#geometry-and-texture-processing) records current
 implementation choices.

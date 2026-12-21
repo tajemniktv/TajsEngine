@@ -5,7 +5,7 @@ reference quantities used to qualify implementations. A reader claiming support
 for a combination must supply the required inputs and honor the corresponding
 rules below. [Design](DESIGN.md#tajsmaterials) owns the cross-system contracts.
 [Textures](TEXTURES.md) defines image interpretation, sampling and products.
-[Imports](IMPORTS.md) defines source mappings and conversion limits.
+[Import conversion](DESIGN.md#conversion-contract) defines source mappings and conversion limits.
 [Architecture](ARCHITECTURE.md#materials-and-curves) describes current execution.
 
 ## Definition and resolution

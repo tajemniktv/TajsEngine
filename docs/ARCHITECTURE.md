@@ -222,20 +222,33 @@ typed arrays. Full asset requests still allocate the decoded result. Objects
 remain limited to less than 4 GiB each.
 
 Authored objects, including mesh geometry and terrain edits, need the catalog
-and packs together. Managed import originals stay under `Sources/Imports` for
-reimport. A cancelled import may leave an unused source. Derived data can be
-rebuilt independently. Offline compaction requires exclusive access, repacks
-live references, commits the new index, then retires unreferenced packs.
+and packs together. Saved import snapshots use the same object storage.
+The imported Scene or standalone image owns the `source.snapshot` entries
+for the group. Each entry links a source path to an immutable object.
+In the catalog, `source.options.source_mode` records the update policy.
+`standalone` means **Track original** and `managed` means **Project source**.
+Snapshot availability depends on the owning record's manifest, independently
+of this value.
+Content deduplication, verification and compaction cover these objects along
+with other project data. Rebuilding derived data needs no loose source tree.
+Offline compaction requires exclusive access, repacks live references, commits
+the new index, then retires unreferenced packs.
 External versioning or sparse hydration can use immutable object identities
 and a consistent catalog snapshot. Neither Lore nor Git participates in a save.
 
 ### Import memory and source lifetimes
 
 The model readers and standalone texture importer use read-only Windows file
-mappings. Source observation hashes the mapped ranges in blocks. Managed
-snapshots verify the digest and write blocks through the atomic file writer.
-The source handle prevents edits during each read. A changed file between
-observation and copying fails verification.
+mappings. Source observation hashes mapped ranges in blocks. The source
+handle prevents edits during each read. Before accepting a refresh, check
+the reviewed file identities and dependencies again. Save the group and its
+snapshot references in the same project transaction.
+
+[Source policy](DESIGN.md#source-retention-and-refresh) selects upstream
+reads or snapshot replay. Replay materializes the saved inputs in a private temporary directory
+for the duration of decoding. Relative dependencies resolve inside that tree.
+Blender still runs its bridge and requires the executable. Opening saved
+native assets does not run the importer.
 
 Large encoded images use independent delete-on-close files in the system
 temporary directory. Read `ImageAsset::bytes()` for either storage form.
@@ -278,7 +291,19 @@ corners retain source order. The definition records the winding permutation
 and which normals, tangents and colors were supplied, along with UV sets,
 joint influences and morph deltas. Blender shares this decoder at its
 evaluated interchange boundary.
-Earlier modeling topology and connectivity across primitives remain unknown.
+Earlier modeling topology and connectivity across those primitives remain unknown.
+
+FBX retains control-point identity across material sections, polygon boundaries,
+source face numbers and the triangulator’s corner choices in native winding.
+Its indexed attributes contain converted UVs, colors, repaired normals and
+deformation inputs before tangent splitting. Faces with no surviving triangles
+are omitted. The definition cannot recover an exporter’s earlier modeling history.
+
+PBRT retains indexed shapes before flat-normal expansion and tangent generation.
+Bilinear patches keep four boundary corners and the chosen diagonal. PLY input
+starts at the decoded triangle mesh. Analytic shapes and curve batches start at
+their tessellated surfaces, with strand frames retained for curves. These meshes
+do not preserve editable analytic parameters or spline control points.
 
 The [section builder](../engine/assets/canonical_mesh.cpp) derives render
 vertices, including flat normals and tangent chart splits where needed.
@@ -287,9 +312,9 @@ face and corners in draw order. Editing tools derive edge incidence on
 demand. The catalog stores canonical geometry and derived streams separately.
 A full mesh load checks source attributes and correspondence and retains
 both in CPU memory. Explicit `verify-meshes` also rebuilds generated frames.
-A section range read needs only derived streams. OBJ importer version 2
-and glTF version 3 require the definition. Reimport older assets to recover
-it. FBX and PBRT still supply their existing products.
+A section range read needs only derived streams. OBJ, FBX and PBRT importer
+version 2 and glTF version 3 require the definition. Reimport older assets to
+recover it.
 
 ### Blender interchange
 
@@ -322,8 +347,8 @@ single-material reference mesh. The bridge reports the bake or identifies
 the omitted map when a reference is unavailable. The [stream reader](../engine/assets/blend_stream.cpp)
 converts the normal image to native RGBA8 once per staged image. It uses
 the same [V reflection](../engine/assets/texture_product.cpp) as OBJ and
-FBX. Managed sources retain the original bytes. Existing native textures
-need reimport to receive this correction. See [normal direction](IMPORTS.md#coordinates-and-normal-direction)
+FBX. Saved snapshots retain the original bytes. Existing native textures
+need reimport to receive this correction. See [normal direction](DESIGN.md#coordinates-and-normal-direction)
 for the frame and strength rules.
 
 The World becomes an environment image, evaluated as a panorama when
@@ -346,7 +371,7 @@ texture still matches, its UV channel can follow regenerated mesh coordinates
 and tangents. A substituted image keeps its authored chart. Tangent-frame
 bakes have distinct source names so they cannot replace the direct image
 shared by other materials. The review distinguishes generated manifests
-from the actual input locations used to evaluate a managed source.
+from the input locations used to evaluate the Blender source.
 Replacing a changed hierarchy remains a separate decision.
 
 For static interchange with Blender, use
@@ -431,7 +456,7 @@ It preserves explicit overrides, mesh identities and scene edits.
 
 See [native material properties](MATERIALS.md#native-properties),
 [texture sampling](TEXTURES.md#addressing-and-reconstruction) and
-[import mappings](IMPORTS.md#source-mapping) for the intended behavior.
+[import mappings](DESIGN.md#source-mapping) for the intended behavior.
 
 glTF/GLB, OBJ/MTL, FBX, Blender and PBRT importers translate source materials
 into the same [typed parameters](../engine/assets/material_properties.h) that
@@ -545,7 +570,7 @@ and 1,048,576 vertices. Emission or shape alpha keeps shapes separate.
 Each batch has a source key based on the relative file, include occurrence,
 first directive line and ordinal on that line. Reimport treats these as
 positional matches when the source changes. The native mesh preserves
-tessellated geometry. The managed source retains the original control points.
+tessellated geometry. The saved snapshot retains the original control points.
 Curve batches share the geometry staging path used by other mesh importers.
 Each decoded primitive has a 1 GiB limit for each vertex and index stream.
 After the first 4 MiB of inline geometry, completed streams share mapped
@@ -613,7 +638,7 @@ specific to the editor.
    adapts the rows to the TajsUI review browser. The CLI uses the same
    proposal. Changing a choice restages from the working baseline. Retry
    reads the files again. Acceptance checks the input files, reviewed
-   records and borrowed dependencies before copying managed sources.
+   records and borrowed dependencies before publication.
    Editing and rendering continue on the live session. At a frame
    boundary the owner checks the target revisions, then publishes in selection
    order with one undo transaction per successful source. Unrelated edits can
@@ -633,7 +658,7 @@ specific to the editor.
    The editor rejects additional user requests at 16 waiting snapshots
    and reports that the author should retry. Save As and conflicting file operations wait for
    exclusive access. An error leaves committed drafts dirty. Cancellation
-   cannot interrupt catalog publication or remove an already copied source.
+   cannot interrupt catalog publication.
 
 The [Windows probe](../tools/validation/import_responsiveness.py) measures
 message service separately from elapsed throughput, checks persisted identities

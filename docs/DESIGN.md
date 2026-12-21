@@ -1601,8 +1601,8 @@ silently choose another startup asset.
 
 For example, one building file can produce a Scene, meshes and materials.
 The import record relates source members to their project IDs. Moving a
-material in the Content Browser changes its virtual path. Relocating the
-original file changes where reimport looks. Recooking a mesh can replace
+material in the Content Browser changes its virtual path. Relinking the
+original changes the recorded upstream location. Recooking a mesh can replace
 its cluster pages while leaving both paths and authored content intact.
 
 **Import is a conversion with evidence.** Preserve source provenance and the
@@ -1671,6 +1671,178 @@ through staging. Once commit begins, report the transaction outcome and
 use Undo for a committed change. Keep payloads needed by retained history
 recoverable independently of disposable caches. If the operation cannot
 fit safely, report the limiting resource and leave the project intact.
+
+#### Source retention and refresh
+
+A saved import group retains a snapshot of the accepted input files under
+both policies. Include the model or image and the dependencies used to
+interpret it, with their relative paths, settings and identities. A source
+location tells the importer where to look for an update. The snapshot
+records what the project accepted. Neither depends on the DDC.
+
+| Policy | Reimport | Getting a different source revision |
+| --- | --- | --- |
+| **Track original** (default) | Read the upstream files. **Replay saved snapshot** uses the saved inputs for one operation and keeps tracking enabled. | Refresh from the tracked location or use **Relink** to choose another location. |
+| **Project source** | Replay the saved snapshot even if the original files have changed. | Use **Relink** to read the selected file and its dependencies. |
+
+If a tracked location is unavailable, show the problem and offer replay
+when possible. Never present replay as a successful upstream refresh.
+Relink retains the group's native identities subject to correspondence
+review. Change the saved source record only with a successful group save.
+Cancelled proposals, failed refreshes and failed saves leave the previous
+saved snapshot available. Unsaved imports have no durable retention.
+Groups without a snapshot need a successful refresh or relink and save
+before they can replay. Replaying a Blender source still requires Blender.
+
+#### Reconciliation and repair
+
+Compare typed incoming values with the last accepted source values and
+the current working definitions. A saved local edit is still a local edit.
+Merge independent material parameters, binding fields and slot assignments.
+Validate coupled changes such as a new image and its required UV chart
+together. Preserve local names, paths, texture settings, collision and weld
+choices. Require confirmation when correspondence is ambiguous, including
+a reordered primitive that previously matched by ordinal.
+
+| Evidence | Decision |
+| --- | --- |
+| Only the source changed | Update the untouched field. |
+| Local edit or explicit pin with unchanged source | Keep the local value, including an explicit clear or a pin equal to the old source. |
+| Changes converge | Keep the common value and any explicit override intent. |
+| Changes conflict | Show previous, local and incoming values. Require **Keep local** or **Use source**. |
+| Unknown previous value or omitted input | Require a decision before overwriting or filling the field. A missing image cannot clear a saved binding. |
+
+Advance the baseline to each accepted incoming value even when an override
+wins. Leave unavailable values unresolved. Reset restores the accepted
+source value and removes the pin. Undo restores values, mappings and
+override intent together. Keep removed assets available to existing users.
+Review a changed hierarchy as one decision. Preserve keeps the current
+entities. Replace gives the incoming entities fresh identities and leaves
+old overrides dormant.
+
+See [review and repair](DEVELOPMENT.md#inspect-a-model-or-image-import)
+and [independent import fixtures](DEVELOPMENT.md#independent-import-fixtures).
+
+#### Conversion contract
+
+Translate supported source materials into editable [native materials](MATERIALS.md)
+and [texture bindings](TEXTURES.md).
+
+- Record the source member, material slot, dependency and interpretation for
+  each binding. Keep encoded dependencies available for reimport alongside any
+  adapter-generated bake. Retain source identity through storage and product changes.
+- Resolve each binding's role, transfer, channel, factor, UV set, transform
+  and sampler from the file or a declared adapter rule. Decode RGB before
+  multiplying by linear factors. Treat alpha and numeric channels as data once
+  the source encoding has been resolved. The same bytes may feed multiple uses.
+- Apply source factors and conversions in their specified order. A bake or
+  repack must preserve each input's meaning, mapping and dependencies. Keep
+  distinct mappings independent where expressible. Declare resampling, bake
+  precision and scope, and report a mapping that cannot be represented.
+- Use declared source coverage separately from transmission and other optical
+  properties. Identify the adapter rule when a format is ambiguous. Report
+  missing, generated, baked, approximated and unsupported inputs by source member.
+- Keep reimport conflicts and authored overrides visible. Publish the result
+  against the revision that requested it. Where an adapter supports missing
+  image recovery, report the omitted binding and its repair route. Treat corrupt
+  images, invalid values and ambiguous dependencies as distinct outcomes.
+
+#### Source mapping
+
+The table describes current adapter paths. An approximation can preserve selected values while changing how the material behaves in the source renderer.
+
+| Source | Color, data and roughness | Coverage and optical inputs |
+| --- | --- | --- |
+| [glTF and GLB](../engine/assets/gltf.cpp) | Base color and emission use sRGB RGB and linear factors. Roughness is G and metallic is B, both linear and multiplied by their factors. Occlusion is R with separate strength. Normal RGB is linear with separate XY scale. | `OPAQUE`, `MASK` with cutoff and `BLEND` determine coverage. Base alpha combines the linear factor, texture alpha and vertex alpha where used. Preserve `doubleSided`. Transmission, thickness and attenuation are separate. |
+| [Blender](../tools/import/blender_shading.py) | At the saved frame, supported Principled inputs become native color, roughness, metallic, emission and normal bindings. The bridge packs roughness into G and metallic into B. It directly passes through compatible images and evaluates or bakes other supported inputs. | Supported Alpha inputs become base alpha. Linked or fractional Principled alpha selects native blend. The bridge maps backface culling, selected transparent mixes and selected optical inputs. It does not generally reproduce the source node tree or coverage method. |
+| [FBX](../engine/assets/fbx.cpp) | Interpret the shader family and map roles supplied by ufbx. PBR roughness and metalness maps ordinarily take R, with G/B for a recognized glTF-family shader. Glossiness is inverted when used for roughness. Legacy Lambert/Phong uses a native shading approximation, with specular exponent `n` mapped to roughness `sqrt(2/(n+2))`. | Explicit opacity can be packed with base color. Shared image alpha or separate opacity luminance participates according to the adapter rule. Legacy transparency is inverted to opacity. Physical transmission is mapped separately for supported PBR inputs. Transmission depth has no unambiguous native thickness mapping. |
+| [OBJ and MTL](../engine/assets/obj.cpp) | `Kd`, `Ks`, `Ke` and their color maps supply base, specular and emission. `Pr` and `Pm` supply explicit roughness and metallic. `map_Pr` takes precedence over `map_Ns`. `Ns` and `map_Ns` use the Phong approximation above, with the sampled `map_Ns` scaling the exponent. Scalar maps use the selected linear channel or the adapter's weighted RGB default and supported gain and bias. | `d` is opacity and `Tr` is its complement. `map_d` combines with any diffuse alpha using a common mapping. The adapter uses blending for dissolve. `Ni` supplies IOR. Legacy `illum` reflection and refraction and `Tf` filtering lack equivalent transport in this adapter. |
+| [PBRT v4](../engine/assets/pbrt.cpp) | Convert supported diffuse, conductor, dielectric, coated, diffuse-transmission and hair inputs to native parameters. Image maps take linear or sRGB encoding. The adapter defaults PNG to sRGB and other formats to linear. It supports a subset of UV texture expressions. | Shape `alpha` becomes native opacity or packed base alpha using native coverage behavior. The shape owns coverage even when several shapes share one named BSDF. Dielectric interfaces and supported media map separately. |
+| Standalone images and PBRT `plymesh` | A standalone image supplies pixels. The selected asset interpretation and material binding supply the role. PLY in this import path supplies geometry attributes. | The enclosing PBRT shape supplies material and alpha for `plymesh`. |
+
+Core channel semantics follow the [glTF 2.0 material specification](https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html#materials).
+The current [glTF extension dispatch](../engine/assets/gltf.cpp) applies factors
+through the following [native bindings](../engine/renderer/materials/material-layers.slang).
+
+| Extension input | Native texture interpretation |
+| --- | --- |
+| Specular, coat and sheen | Specular strength A and sRGB color RGB. Coat weight R, roughness G and linear normal RGB with its own scale. Sheen color sRGB RGB and roughness A. |
+| Transmission and volume | Specular transmission R and thickness G. Diffuse transmission strength A and sRGB color RGB. Attenuation properties, IOR and dispersion are scalar or color parameters. |
+| Iridescence and anisotropy | Film weight R and normalized thickness G mapped between the supplied bounds in nm. Decode anisotropy direction from RG into `[-1, 1]` and read strength from B. |
+| Retroreflection and scatter | Retroreflection R, scatter strength A and sRGB multiscatter color RGB. |
+| Legacy specular-glossiness | sRGB specular RGB with linear glossiness A. Apply the glossiness factor before taking the complement for roughness. |
+
+Unlit and emissive strength also have native translations. A required unknown
+extension fails import. An optional unknown `KHR_materials_*` extension warns
+and uses the supported inputs. [Materials](MATERIALS.md) defines evaluation.
+
+For PBRT isotropic input `r`, native perceptual roughness is `r^(1/4)` with
+`remaproughness` enabled and `sqrt(r)` with it disabled. This matches the GGX
+width because native roughness is squared. The adapter reduces U and V to
+their geometric mean before conversion, losing anisotropy. Coated materials
+use native clearcoat and spectral values generally reduce to native RGB.
+Measured, mixed and subsurface BSDFs are unsupported. PBRT material
+`displacement` becomes metric bump. Shape displacement needs baked geometry.
+See the [PBRT v4 input format](https://pbrt.org/fileformat-v4#materials) and
+[microfacet implementation](https://pbr-book.org/4ed/Reflection_Models/Roughness_Using_Microfacet_Theory).
+
+#### Coordinates and normal direction
+
+Conversion preserves the source sample location and shading direction in the
+native basis. Track winding, UV origin, chart and transform, tangent sign and
+signed normal components. The native bitangent is `B = tangent.w × cross(N, T)`.
+With identity mapping and normal scale one, the decoded local `(x, y, z)`
+points along `normalize(xT + yB + zN)`. If the basis changes, convert the
+frame, the vector or both as the source requires to preserve this direction.
+
+| Source | Current coordinates and normal conversion | Boundary to check |
+| --- | --- | --- |
+| glTF and GLB | UVs already use an upper-left origin. `KHR_texture_transform` supplies scale, rotation, offset and an optional UV-set override. Authored tangent XYZ is reflected with the basis and W changes sign. Missing tangent frames are generated with MikkTSpace, using the base normal map's UV set where present. | Preserve sampler addressing and filtering, texture lookup and world-space tilt on UV0 and UV1. Check authored and generated tangents, separate coat charts, negative scale and differing address modes. |
+| Blender | The stream flips V and supplies evaluated corner normals and up to two UV charts. The shared decoder generates tangents. Reflect tangent Y once for direct maps and tangent-space bakes. | The Normal Map node specifies the frame. The image vector specifies lookup coordinates. Check both against [Cycles and analytic directions](../tools/validation/blender_normals.py). Projected textures and shared bakes need their own checks. |
+| FBX | Apply supported named UV sets and two-dimensional affine maps before V inversion. Generate tangents from the selected native UV chart and invert green on authored normal maps. Height fallback uses texture-space finite differences. | At most two distinct mappings per material. A missing named UV can use the only available set. Ambiguous mappings can omit the affected bindings. The adapter rejects base and coat normal maps on different native charts and unsupported 3D projections. |
+| OBJ and MTL | Apply supported map offset and scale before V inversion, with clamp or repeat addressing. Generate tangents and invert green for `norm`. `bump` and its aliases become a normal map using finite differences. | At most two distinct transforms per material. Packed maps need a common transform and addressing. A material that declares both `norm` and `bump` is rejected. Verify emitted normal direction for mirrored charts and texture scales. |
+| PBRT v4 | Convert V and keep supported UV scale and offset in the binding. The adapter derives tangents from mesh UVs and binds `normalmap` directly as linear data. | PBRT evaluates `normalmap` in a frame built from its source U tangent and shading normal. The native mesh frame derives its sign from the converted UV chart. Validate both a regular and a mirrored chart before claiming green-axis equivalence. |
+
+For glTF, apply scale, rotation and offset in that order before addressing.
+For PBRT source mapping `v' = sv × v + dv`, the corresponding native lookup
+on `v_native = 1 - v` is `sv × v_native + 1 - sv - dv`. Verify lookup and
+shading direction independently.
+[KHR_texture_transform](https://raw.githubusercontent.com/KhronosGroup/glTF/main/extensions/2.0/Khronos/KHR_texture_transform/README.md) ·
+[Blender Normal Map node](https://docs.blender.org/manual/en/5.2/render/shader_nodes/displacement/normal_map.html) ·
+[PBRT source normal-frame evaluation](https://github.com/mmp/pbrt-v4/blob/master/src/pbrt/materials.h)
+
+For a Blender tangent map, reversing V reverses the bitangent relative to
+the converted source frame. To preserve the direction, express the same
+normal as `(x, −y, z)` in that frame. In linear RGBA8 the native green code
+is `255 − G`. Preserve R, signed Z and alpha. Keep the saved source bytes
+unchanged. A mirrored chart already determines the original frame sign.
+Applying another correction for that mirror would reverse the tilt again.
+
+A Blender image transform can move a lookup while leaving the Normal Map
+frame fixed. Native transformed normal bindings can also rotate the frame.
+When the two operations differ, evaluate the source normal and re-express
+it in the bake chart. Likewise, halfway between a flat surface and a unit
+direction `(0,0.6,0.8)`, a Cycles strength of 0.5 produces a direction
+parallel to `(0,0.3,0.9)`. Native XY scale 0.5 gives `(0,0.3,0.8)`.
+Bake the former with unit native scale. Report the scope of any bake and
+any omission. These conversions apply specifically to the Blender bridge.
+
+#### Inexact and unsupported conversion
+
+- A Blender bake applies to the recorded frame, geometry or reference plane,
+  coordinate domain, resolution and image encoding. Ray-dependent closures
+  may select a branch. Procedural, animated and per-instance parity remain open.
+- PBRT procedural expressions, filter or anisotropy requests and shape coverage
+  can reduce to native sampling and coverage. Shape alpha is independent of
+  base image alpha. Independent U and V roughness, spectral transport and exact
+  coated transport require separate representation decisions.
+- FBX layered or procedural outputs, maps from unrecognized shader inputs and
+  exporter-specific normal conventions require explicit translation, a bake or
+  a reported unsupported result. Legacy MTL and FBX use shading approximations.
+- Converting between cutout, fractional coverage, decals and transmission
+  requires source semantics or an author choice. Resolve mixed normal encodings,
+  unsupported UV sets, incompatible mappings and ambiguous dependencies before
+  publishing a claim of source equivalence.
 
 ### Incremental asset processing
 

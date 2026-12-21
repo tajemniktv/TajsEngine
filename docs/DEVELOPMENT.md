@@ -92,23 +92,104 @@ for sanitizer, coverage and cleanup commands.
 
 ### Inspect a model or image import
 
+In an open project, select one source for Import, Reimport or Relink.
+Review covers glTF/GLB, OBJ with MTL, FBX, Blender, PBRT v4 and standalone
+textures and environments.
+
+Use **Track original** to follow upstream changes or **Project source** to
+reimport from the saved inputs. Both retain a snapshot when you save the
+group. For a tracked group, select **Replay saved snapshot** to rebuild
+offline once. Use **Relink** to choose a replacement file. If the group
+has no snapshot yet, refresh or relink and save it first. See
+[source retention and refresh](DESIGN.md#source-retention-and-refresh).
+
+Review the Scene tree, search by member or diagnostic, and select a row
+to inspect native IDs, paths, bindings and available actions. **Problems
+only** filters the list. Repair a file and choose **Retry source** to read it
+again. Cancel leaves the proposal unpublished. After acceptance, use Undo.
+
+- Follow dependency links from a node to its mesh, materials and images.
+  Search the available targets by name or ID. For a standalone image,
+  compare the old and incoming thumbnails and check which assets use it.
+  HDR previews clamp the display range. Texture 2D also offers color
+  interpretation, compression and mipmap choices.
+- Choose an owned asset or reference an existing Material, Material
+  Instance or Texture 2D. Referenced assets keep their own definitions and
+  provenance. A rename can be matched to a retained member. Check uncertain
+  index matches again when the source changes. Removed assets stay available.
+- Material fields and slot assignments compare the last accepted source
+  with the working and incoming values. Independent changes merge. Resolve
+  a conflict with **Keep local** or **Use source**. Reset on a material
+  property restores the accepted source value. A missing image cannot clear
+  a saved binding. Recovery can retain it pending repair. When Blender
+  cannot evaluate a shader graph completely, review protects its bindings
+  and retains existing image products until the source is repaired.
+- Review changed hierarchies as a unit. **Preserve** keeps the current
+  entities. **Replace** assigns fresh IDs and leaves old overrides dormant.
+  Multi-select creates new groups without individual reviews. **Cancel**
+  finishes the current group of up to four files and skips the rest.
+  Refresh an existing group separately.
+- Check **Save group** before accepting. A pre-existing dirty edit on an
+  affected document defers automatic persistence. Save the group together.
+  A placement in the destination Scene needs its own save.
+
+#### Command-line review
+
 Use `--inspect-import` with `--import-asset`, `--reimport-asset` or
 `--relink-source` to print the proposed changes and available choices
 without writing the project. Quote keys containing spaces. Apply the
 decisions to the same inputs by repeating `--import-choice KEY VALUE`.
-Unresolved conflicts block the write.
+Unresolved conflicts block the write. Choose `--track-original` (the default
+for a new group) or `--project-source` on import. Use `--replay-snapshot`
+with a tracked group's ID to read its saved inputs without changing policy.
 
 ```powershell
-& $exe --project $project --import-asset $model --managed-source --inspect-import
+& $exe --project $project --import-asset $model --project-source --inspect-import
 & $exe --project $project --import-asset $texture --inspect-import
 & $exe --project $project --import-asset $texture --import-choice image.color linear --import-choice image.mips off
 & $exe --project $project --reimport-asset $sceneId --inspect-import
+& $exe --project $project --reimport-asset $trackedId --replay-snapshot --inspect-import
+& $exe --project $project --relink-source $sceneId $replacement --inspect-import
 & $exe --project $project --reimport-asset $sceneId --import-choice "field:material:name:Painted metal:metallic" local
 ```
 
 Run `python tools/tajs.py test --preset development --filter 'assets.import_reconciliation|editor.import_review|editor.model_import_workflow|ui.gallery'`
 for the CLI, desktop and reusable controls. The desktop workflow needs a
 graphics device and an interactive desktop.
+
+### Independent import fixtures
+
+Qualify against the source file, an independent evaluator or a handmade numeric
+expectation. Start with an uncompressed base mip at known precision, sampled
+at the texel center. Compare roles, dependencies, texels, sampled values and
+world-space shading normals. Qualify filtering and compression using
+[Textures](TEXTURES.md). Exercise save, reopen and reimport for persistence claims.
+
+| Fixture | Independent expectation |
+| --- | --- |
+| Shared asymmetric RGBA | Use distinct channel codes and share bytes across sRGB and numeric bindings. At code 128 the raw normalized value is `128/255`, while sRGB RGB gives approximately `0.215861` before factors. Alpha remains linear. Detect role swaps, double transfer and RGB loss at zero alpha. |
+| Distinct UV charts and signed tilt | Use a neutral reference and a constant local `(0, 0.6, 0.8)` on known tangent frames. Compute the expected native direction from source geometry, including a mirrored chart, negative instance scale and alternate UV set. A green sign error yields a `73.74°` angular difference in the identity control. Include an asymmetric image under rotation, scale and offset to detect sampling the wrong location. |
+| Roughness and coverage | Choose independent G and B, a nonunit factor, a glossiness complement and a PBRT `remaproughness` pair. Check coverage below, at and above the cutoff, plus opaque and blended uses of the same pixels. Check raster, shadow and ray outcomes separately. For PBRT compare shape alpha values before comparing stochastic source coverage with native blending. |
+| Reimport and repair | Use an external image, an embedded image shared by two bindings, a local override and a reordered material list. Check stable IDs and saved dependencies with the originals unavailable. Restore them and reimport with a missing, corrupt or incompatible input. Check diagnostics, the retained override and recovery of the previous revision. |
+
+For a replay check, save the same fixture in two fresh projects, one per
+[source policy](DESIGN.md#source-retention-and-refresh). Move the original
+folder and start with an empty DDC. Verify that **Project source** replays,
+**Track original** reports the missing location and **Replay saved snapshot**
+works once without changing the tracked policy. Restore the originals and
+change a known texel. Check that tracked refresh sees it and project replay
+keeps the previous value until relink. Cancel relink once and reopen to
+check the saved snapshot. After accepting and saving, run
+[storage verification](#project-storage), compact offline and repeat replay.
+
+Existing probes exercise selected behavior for
+[glTF](../tests/native/assets/gltf_import.cpp), [OBJ](../tests/native/assets/obj_import.cpp),
+[FBX](../tests/native/assets/fbx_import.cpp), [PBRT](../tests/native/assets/pbrt_import.cpp)
+and [Blender](../tests/workflows/blender_shading_probe.py).
+The [texture audit](../tools/validation/import_texture_audit.py) helps identify
+source and product mismatches. Byte and binding agreement establish those
+quantities alone. Imported scenes with unqualified normal direction, filtering,
+coverage or scattering remain stress inputs for those quantities.
 
 ### Measure editor imports
 
@@ -166,7 +247,8 @@ caches, so compare matching phases across builds.
 
 Projects can live outside the checkout. Use a separate directory per project
 on a local volume. Back up the entire closed directory, including SQLite
-sidecars, `Packs` and `Sources`. A copied catalog alone is incomplete.
+sidecars and `Packs`. Keep any older loose sources until you have saved
+and verified their replacements. A copied catalog alone is incomplete.
 
 For a loose schema 4 project, close every editor and player. Recover any
 pending loose transaction with the previous engine first. Use Python 3.12+
@@ -193,7 +275,7 @@ can take extra time and memory. It fails on an empty inventory or an invalid
 mesh. The rebuild detects inconsistent products. Checking the source conversion
 or the frame generation algorithm still requires independent expectations.
 
-For [Blender normal conversion](IMPORTS.md#coordinates-and-normal-direction),
+For [Blender normal conversion](DESIGN.md#coordinates-and-normal-direction),
 use a Development build, Blender with Cycles, NumPy, Pillow and a hardware
 adapter. The [probe](../tools/validation/blender_normals.py) creates a fresh
 project and a generated Blender scene. Pass the installed Blender executable.
@@ -207,7 +289,7 @@ python -B tools/validation/blender_normals.py --exe $exe --blender $blender --ou
 Optionally pass `--previous-exe` with an older project-compatible editor
 to exercise an importer upgrade. The probe checks material identities and
 an authored roughness edit through reimport. Inspect `results.json` for
-analytic checks, Cycles directions and angular errors after managed import,
+analytic checks, Cycles directions and angular errors after project import,
 reimport and reopening. The source EXR records
 the Normal Map outputs before lighting. The GPU captures are raw world-space
 normals for raster and software rays. The thresholds cover the sampled
@@ -257,7 +339,7 @@ requires investigation or a known-good backup. Never discard SQLite's WAL.
 
 Run `python tools/benchmarks/project_storage.py EXE NODE_GLB FRESH_DIR`
 for each Release build on the same volume. It checks the source digest,
-imports the managed model, lists assets, edits a material and validates.
+imports the model as a project source, lists assets, edits a material and validates.
 `python tools/benchmarks/storage.py WORK_DIR NODE_GLB` measures FULL-sync
 catalog configurations and pack access independently. Use `--lz4 DLL` for the
 compression sweep. For matched object reads first run
