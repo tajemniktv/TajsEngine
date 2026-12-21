@@ -39,12 +39,12 @@ struct SampledTexture {
 std::vector<SampledTexture> upload_sampled_textures(Device& device, std::span<SampledTextureUpload const> requests);
 // Upload the finer prefix. Sparse chains grow in place. Replacement chains
 // copy the old suffix. Denied admission leaves the old SRV usable.
-// On failure, capacity_deferred tells this caller if freeing ranges can help.
+// On failure, shortfall identifies which readers could free capacity.
 [[nodiscard]] SampledTexture promote_sampled_texture(Device& device, SampledTextureUpload const& prefix, SampledTexture const& resident,
-                                                     bool* capacity_deferred = nullptr);
+                                                     ResidencyShortfall* shortfall = nullptr);
 // Upload a contiguous strip of one mip. Keep the partial resource private
 // until all bytes are submitted and the final submission completes.
 [[nodiscard]] bool upload_mip_strip(Device& device, SampledTextureUpload const& prefix, SampledTexture const& resident,
                                     SampledTexture& partial, std::size_t& offset, std::uint64_t allowance,
-                                    bool* capacity_deferred = nullptr);
+                                    ResidencyShortfall* shortfall = nullptr);
 } // namespace tajs::graphics

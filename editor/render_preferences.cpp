@@ -109,8 +109,10 @@ std::optional<core::Rect> read_floating_panel(std::string_view value) {
     return rectangle.empty() ? std::nullopt : std::optional{rectangle};
 }
 
-template <auto Member> decltype(auto) field(auto& preferences) {
-    if constexpr (requires { preferences.*Member; }) {
+template <auto Member, graphics::MemorySubsystem Subsystem> decltype(auto) field(auto& preferences) {
+    if constexpr (Subsystem != graphics::MemorySubsystem::Count) {
+        return (preferences.gpu_memory_budgets[static_cast<std::size_t>(Subsystem)].*Member);
+    } else if constexpr (requires { preferences.*Member; }) {
         return (preferences.*Member);
     } else {
         return (preferences.workspace.*Member);
@@ -127,29 +129,43 @@ template <class Enum> constexpr auto enum_names() {
     }
 }
 
-template <auto Member>
+template <auto Member, graphics::MemorySubsystem Subsystem = graphics::MemorySubsystem::Count>
 EditorSetting editor_setting(std::string_view const key, std::string_view const label, std::string_view const description,
                              std::string_view presentation_key = {}, std::string_view const unit = {},
                              PreferenceConstraint constraint = {}) {
-    using Field = std::remove_cvref_t<decltype(field<Member>(std::declval<EditorPreferences&>()))>;
+    using Field = std::remove_cvref_t<decltype(field<Member, Subsystem>(std::declval<EditorPreferences&>()))>;
     auto const get = [](EditorPreferences const& preferences) -> core::SettingValue {
         if constexpr (std::is_enum_v<Field>) {
-            return std::string(enum_names<Field>().at(static_cast<std::size_t>(field<Member>(preferences))));
+            return std::string(enum_names<Field>().at(static_cast<std::size_t>(field<Member, Subsystem>(preferences))));
         } else {
-            return field<Member>(preferences);
+            return field<Member, Subsystem>(preferences);
         }
     };
     auto const set = [](EditorPreferences& preferences, core::SettingValue const& value) {
         if constexpr (std::is_enum_v<Field>) {
             constexpr auto names = enum_names<Field>();
             auto const     choice = std::ranges::find(names, std::get<std::string>(value));
-            field<Member>(preferences) = static_cast<Field>(choice - names.begin());
+            field<Member, Subsystem>(preferences) = static_cast<Field>(choice - names.begin());
         } else {
-            field<Member>(preferences) = std::get<Field>(value);
+            field<Member, Subsystem>(preferences) = std::get<Field>(value);
         }
     };
     return {{key, label, description, editor_scope, get(EditorPreferences{}), unit, constraint}, get, set, presentation_key};
 }
+
+#define TAJS_GPU_MEMORY_SETTINGS(subsystem, key, label)                                                                                 \
+    editor_setting<&GpuMemoryBudgetPreference::soft_target_mib, graphics::MemorySubsystem::subsystem>(                                  \
+        "gpu_memory." key ".soft_target_mib", label " soft target",                                                                     \
+        "Protects unused GPU memory up to this target against lower priorities and equal-priority borrowing. Zero disables protection.",\
+        "prefs.gpu_memory." key ".soft_target", "MiB"),                                                                                 \
+    editor_setting<&GpuMemoryBudgetPreference::hard_ceiling_mib, graphics::MemorySubsystem::subsystem>(                                 \
+        "gpu_memory." key ".hard_ceiling_mib", label " hard ceiling",                                                                   \
+        "Caps new managed GPU memory allocations for this subsystem. Zero removes its ceiling.",                                        \
+        "prefs.gpu_memory." key ".hard_ceiling", "MiB"),                                                                                \
+    editor_setting<&GpuMemoryBudgetPreference::priority, graphics::MemorySubsystem::subsystem>(                                         \
+        "gpu_memory." key ".priority", label " priority",                                                                               \
+        "Higher values take precedence for optional detail. Viewport focus breaks ties.",                                               \
+        "prefs.gpu_memory." key ".priority")
 
 std::array const schema{
     editor_setting<&EditorPreferences::gpu_timings>("gpu_timings", "Show GPU timings",
@@ -162,11 +178,31 @@ std::array const schema{
                                                     core::SettingRange{.minimum = 0.0L, .maximum = EditorPreferences::max_frame_limit}),
     editor_setting<&EditorPreferences::streaming_allocation_limit_mib>(
         "streaming_allocation_limit_mib", "Streaming allocation limit",
-        "Caps GPU backing allocated for mesh page and texture mip streaming across views. Zero uses the device budget.",
-        "prefs.streaming_allocation_limit", "MiB"),
+        "Limits live mesh page and texture mip ranges across views. Zero removes this extra limit.", "prefs.streaming_allocation_limit",
+        "MiB"),
     editor_setting<&EditorPreferences::camera_speed_mps>(
         "camera_speed_mps", "Movement speed", "Sets the base speed of the editor fly camera.", "prefs.speed", "m/s",
         core::SettingRange{.minimum = 0.0L, .maximum = std::numeric_limits<float>::max(), .include_minimum = false}),
+    editor_setting<&EditorPreferences::gpu_memory_backing_limit_mib>(
+        "gpu_memory_backing_limit_mib", "Physical backing limit",
+        "Caps total managed GPU memory backing for the device, including unused pool capacity. Zero uses the device budget.",
+        "prefs.gpu_memory.backing_limit", "MiB"),
+    TAJS_GPU_MEMORY_SETTINGS(General, "general", "General"),
+    TAJS_GPU_MEMORY_SETTINGS(Upload, "upload", "Upload staging"),
+    TAJS_GPU_MEMORY_SETTINGS(Readback, "readback", "Readback"),
+    TAJS_GPU_MEMORY_SETTINGS(Presentation, "presentation", "Presentation"),
+    TAJS_GPU_MEMORY_SETTINGS(UserInterface, "ui", "UI"),
+    TAJS_GPU_MEMORY_SETTINGS(Geometry, "geometry", "Geometry"),
+    TAJS_GPU_MEMORY_SETTINGS(Materials, "materials", "Materials"),
+    TAJS_GPU_MEMORY_SETTINGS(Scene, "scene", "Scene"),
+    TAJS_GPU_MEMORY_SETTINGS(RayTracing, "ray_tracing", "Ray tracing"),
+    TAJS_GPU_MEMORY_SETTINGS(FrameTargets, "frame_targets", "Frame targets"),
+    TAJS_GPU_MEMORY_SETTINGS(Visibility, "visibility", "Visibility"),
+    TAJS_GPU_MEMORY_SETTINGS(Shadows, "shadows", "Shadows"),
+    TAJS_GPU_MEMORY_SETTINGS(IndirectLighting, "indirect_lighting", "Indirect lighting"),
+    TAJS_GPU_MEMORY_SETTINGS(Reconstruction, "reconstruction", "Reconstruction"),
+    TAJS_GPU_MEMORY_SETTINGS(Diagnostics, "diagnostics", "Diagnostics"),
+    TAJS_GPU_MEMORY_SETTINGS(MeshPages, "mesh_pages", "Mesh pages"),
     editor_setting<&WorkspacePreferences::left_dock_width>("left_dock_width", "Left dock width", "Width of the left dock.", {}, "DIP",
                                                            layout_range),
     editor_setting<&WorkspacePreferences::right_dock_width>("right_dock_width", "Right dock width", "Width of the right dock.", {}, "DIP",
@@ -204,6 +240,13 @@ std::array const schema{
                                                           core::SettingChoices(dock_panels)),
     editor_setting<&WorkspacePreferences::bottom_dock_tab>("bottom_dock_tab", "Bottom active tab", "Active panel in the bottom dock.", {},
                                                            {}, core::SettingChoices(dock_panels))};
+#undef TAJS_GPU_MEMORY_SETTINGS
+
+constexpr std::uint64_t bytes_per_mib = 1ULL << 20U;
+
+std::uint64_t allocation_limit_bytes(unsigned const limit_mib) {
+    return limit_mib == 0U ? std::numeric_limits<std::uint64_t>::max() : limit_mib * bytes_per_mib;
+}
 
 [[noreturn]] void throw_file_error(char const* operation, std::filesystem::path const& path, DWORD error) {
     throw std::filesystem::filesystem_error(operation, path, std::error_code(static_cast<int>(error), std::system_category()));
@@ -227,10 +270,17 @@ std::filesystem::path local_app_data() {
 bool store_editor_preferences(std::filesystem::path const& path, EditorPreferences const& preferences, bool replace);
 } // namespace
 
-std::uint64_t EditorPreferences::streaming_allocation_limit_bytes() const {
-    if (streaming_allocation_limit_mib == 0U)
-        return std::numeric_limits<std::uint64_t>::max();
-    return std::uint64_t{streaming_allocation_limit_mib} * (1ULL << 20U);
+std::uint64_t EditorPreferences::streaming_allocation_limit_bytes() const { return allocation_limit_bytes(streaming_allocation_limit_mib); }
+
+graphics::ResidencyPolicy EditorPreferences::residency_policy() const {
+    graphics::ResidencyPolicy policy{.backing_limit_bytes = allocation_limit_bytes(gpu_memory_backing_limit_mib)};
+    for (std::size_t index = 0; index < gpu_memory_budgets.size(); ++index) {
+        auto const& preference = gpu_memory_budgets[index];
+        policy.budgets[index] = {.soft_bytes = preference.soft_target_mib * bytes_per_mib,
+                                 .hard_bytes = allocation_limit_bytes(preference.hard_ceiling_mib),
+                                 .priority = preference.priority};
+    }
+    return policy;
 }
 
 std::span<EditorSetting const> editor_setting_schema() { return schema; }

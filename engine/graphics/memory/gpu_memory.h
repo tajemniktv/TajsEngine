@@ -61,7 +61,17 @@ struct VideoMemorySample {
     }
 };
 
-enum class AdmissionResult { None, Preferred, Reduced, Unmeasured, Deferred, Impossible, AllocationFailed };
+enum class AdmissionResult { None, Preferred, Reduced, Unmeasured, Deferred, Impossible, AllocationFailed, SubsystemLimit };
+
+// When multiple requests fail, retain the widest scope that can help.
+enum class ResidencyShortfall { None, Subsystem, Device };
+constexpr ResidencyShortfall residency_shortfall(AdmissionResult result) {
+    if (result == AdmissionResult::Deferred)
+        return ResidencyShortfall::Device;
+    if (result == AdmissionResult::SubsystemLimit)
+        return ResidencyShortfall::Subsystem;
+    return ResidencyShortfall::None;
+}
 
 constexpr std::string_view admission_name(AdmissionResult result) {
     switch (result) {
@@ -75,6 +85,8 @@ constexpr std::string_view admission_name(AdmissionResult result) {
             return "budget_unknown";
         case AdmissionResult::Deferred:
             return "insufficient_headroom";
+        case AdmissionResult::SubsystemLimit:
+            return "subsystem_limit";
         case AdmissionResult::Impossible:
             return "exceeds_limit";
         case AdmissionResult::AllocationFailed:
@@ -106,7 +118,30 @@ struct StreamingMemoryStats {
     std::uint64_t deferred = 0;
 };
 
+struct ResidencyBudget {
+    std::uint64_t soft_bytes = 0;
+    std::uint64_t hard_bytes = UINT64_MAX;
+    unsigned      priority = 0;
+    bool operator==(ResidencyBudget const&) const = default;
+};
+
+struct ResidencyPolicy {
+    // Physical managed heap capacity, including pool slack. Domain limits
+    // apply to live ranges within the heaps, not a share of pool slack.
+    std::uint64_t                                              backing_limit_bytes = UINT64_MAX;
+    std::array<ResidencyBudget, memory_subsystem_names.size()> budgets{};
+    bool operator==(ResidencyPolicy const&) const = default;
+};
+
+struct ResidencyStats {
+    ResidencyPolicy                                          policy;
+    std::uint64_t                                            peak_backing_bytes = 0;
+    std::uint64_t                                            denials = 0;
+    std::array<std::uint64_t, memory_subsystem_names.size()> denied{};
+};
+
 struct GpuMemorySnapshot {
+    ResidencyStats       residency;
     AdmissionStats       admission;
     StreamingMemoryStats streaming;
     // Dedicated allocations plus pooled heap capacity, including unused space.

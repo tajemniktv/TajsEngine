@@ -715,6 +715,27 @@ TEST(RendererGpuBvhGpu, RejectedRayPublicationRestoresQueries) {
     verify();
     placements[0] = placement(1U, 1.F);
     placements[1].casts_shadows = false;
+    // The refit stages a new GPU table while the old one is still live.
+    // A range ceiling must reject even a placement in existing pool slack.
+    device.wait_idle();
+    {
+        auto pending = stage();
+        ASSERT_TRUE(pending);
+        ASSERT_TRUE(stats.ray_tlas_refitted);
+        ASSERT_FALSE(uploads.empty());
+        constexpr auto group = graphics::MemorySubsystem::RayTracing;
+        constexpr auto index = static_cast<std::size_t>(group);
+        auto const     before = device.gpu_memory_snapshot();
+        auto           policy = before.residency.policy;
+        policy.budgets[index].hard_bytes = before.subsystem(group).allocated_bytes;
+        device.set_residency_policy(policy);
+        EXPECT_THROW(static_cast<void>(graphics::upload_static_buffers(device, uploads)), graphics::GpuResourceOutOfMemory);
+        device.set_residency_policy(before.residency.policy);
+        auto const after = device.gpu_memory_snapshot();
+        EXPECT_EQ(after.residency.denied[index], before.residency.denied[index] + 1U);
+        EXPECT_EQ(after.subsystem(group).allocated_bytes, before.subsystem(group).allocated_bytes);
+    }
+    verify();
     {
         auto rejected = stage();
         ASSERT_TRUE(rejected);

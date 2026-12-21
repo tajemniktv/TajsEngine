@@ -411,6 +411,9 @@ void EditorDiagnostics::sample_telemetry() {
         memory_counter("GPU backing bytes", memory->backing_bytes);
         diagnostics::counter("GPU backing blocks", static_cast<double>(memory->block_count), "blocks", diagnostics::Category::Memory);
         memory_counter("GPU allocation bytes", memory->total.allocated_bytes);
+        memory_counter("GPU peak heap backing", memory->residency.peak_backing_bytes);
+        diagnostics::counter("GPU residency denials", static_cast<double>(memory->residency.denials), "allocations",
+                             diagnostics::Category::Memory);
         memory_counter("GPU pending retirement bytes", memory->total.pending_retirement_bytes);
         memory_counter("GPU shared streaming allocations", memory->streaming.allocated_bytes);
         memory_counter("GPU peak shared streaming allocations", memory->streaming.peak_allocated_bytes);

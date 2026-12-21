@@ -1,5 +1,6 @@
 #include "tests/support/primary_cases.h"
 #include "engine/scene/authoring.h"
+#include "engine/graphics/resources/resource.h"
 #include "tests/support/graphics.h"
 #include "tests/support/render_fixture.h"
 #include "engine/renderer/frame/frame_layout.h"
@@ -341,6 +342,59 @@ void run(const std::filesystem::path& assets, graphics::ValidationMode validate)
 TEST(RendererLocalLightingGpu, Contracts) {
     auto const validate = tajs::test::validation();
     run(tajs::test::shader_assets(), validate);
+}
+
+TEST(RendererLocalLightingGpu, ShadowArrayReplacementRetainsPublicationOnAllocationFailure) {
+    auto const level = scene::open_scene(test::lab_level("Cornell.tscene"));
+    auto const expanded = scene::extract_render_world(level.document, level.assets);
+    ASSERT_EQ(expanded.lights.size(), 2U);
+    auto initial = expanded;
+    initial.lights.pop_back();
+
+    graphics::Device   device(test::validation());
+    renderer::Renderer viewer(device, test::shader_assets());
+    viewer.resize(160, 120);
+    auto frame = renderer::frame_options(level.render_settings);
+    frame.technique = renderer::Technique::Hard;
+    frame.ambient_occlusion = false;
+
+    viewer.set_interactive_world(initial, frame);
+    viewer.draw(initial.camera, frame);
+    auto const initial_image = viewer.capture_linear();
+    auto const initial_pages = viewer.local_shadow_pages().resident_pages;
+    ASSERT_GT(initial_pages, 0U);
+    auto const initial_revision = viewer.world_revision();
+
+    constexpr auto            shadows = graphics::MemorySubsystem::Shadows;
+    constexpr auto            shadow_domain = static_cast<std::size_t>(shadows);
+    auto const                initial_memory = device.gpu_memory_snapshot();
+    auto const                initial_shadow_bytes = initial_memory.subsystem(shadows).allocated_bytes;
+    graphics::ResidencyPolicy policy;
+    // Allow the new projection buffer to overlap the old one, but leave less than a single depth slice.
+    policy.budgets[shadow_domain].hard_bytes = initial_shadow_bytes + 2 * D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT;
+    device.set_residency_policy(policy);
+    try {
+        static_cast<void>(viewer.set_interactive_world(expanded, frame));
+        ADD_FAILURE() << "Published a larger atlas despite a required shadow allocation failure.";
+    } catch (graphics::GpuResourceOutOfMemory const& error) {
+        EXPECT_NE(std::string_view(error.what()).find("Create local shadow depth array"), std::string_view::npos);
+    }
+    ASSERT_EQ(viewer.world_revision(), initial_revision);
+    auto const denied_memory = device.gpu_memory_snapshot();
+    EXPECT_EQ(denied_memory.residency.denied[shadow_domain], initial_memory.residency.denied[shadow_domain] + 1U);
+    EXPECT_EQ(denied_memory.subsystem(shadows).allocated_bytes, initial_shadow_bytes);
+    viewer.draw(initial.camera, frame);
+    EXPECT_EQ(viewer.local_shadow_pages().resident_pages, initial_pages);
+    EXPECT_EQ(viewer.local_shadow_pages().updated_pages, 0U);
+    EXPECT_EQ(viewer.capture_linear().pixels, initial_image.pixels);
+
+    device.set_residency_policy({});
+    viewer.set_interactive_world(expanded, frame);
+    EXPECT_NE(viewer.world_revision(), initial_revision);
+    viewer.draw(expanded.camera, frame);
+    EXPECT_GT(viewer.local_shadow_pages().resident_pages, initial_pages);
+    EXPECT_GT(viewer.local_shadow_pages().updated_pages, 0U);
+    EXPECT_NE(viewer.capture_linear().pixels, initial_image.pixels);
 }
 
 TEST(RendererLocalLightingGpu, AreaLightVisibility) {

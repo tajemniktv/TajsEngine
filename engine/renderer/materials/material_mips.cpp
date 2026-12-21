@@ -210,16 +210,19 @@ bool promote(graphics::Device& device, MaterialMipStream& stream, unsigned merge
     prefix.virtual_levels = static_cast<unsigned>(product.mips.size());
     prefix.mips = levels;
     prefix.bytes = prefix.bytes.subspan(offset, end - offset);
-    auto const previous = stream.partial_bytes;
+    auto const                   previous = stream.partial_bytes;
+    graphics::ResidencyShortfall shortfall{};
     if (!previous && prefix.bytes.size() <= budget) {
-        stream.partial = graphics::promote_sampled_texture(device, prefix, stream.resident->texture, &stats.capacity_deferred);
+        stream.partial = graphics::promote_sampled_texture(device, prefix, stream.resident->texture, &shortfall);
         if (!stream.partial.resource) {
+            stats.shortfall = std::max(stats.shortfall, shortfall);
             ++stats.gpu_admission_blocked;
             return false;
         }
         stream.partial_bytes = prefix.bytes.size();
     } else if (!graphics::upload_mip_strip(device, prefix, stream.resident->texture, stream.partial, stream.partial_bytes, budget,
-                                           &stats.capacity_deferred)) {
+                                           &shortfall)) {
+        stats.shortfall = std::max(stats.shortfall, shortfall);
         ++stats.gpu_admission_blocked;
         return false;
     }
@@ -283,7 +286,7 @@ bool MaterialTextures::update_mips(std::span<SceneInstance const> instances, sce
     auto const blocked = stats.gpu_budget_blocked != 0;
     stats.gpu_budget_blocked = 0;
     stats.gpu_admission_blocked = 0;
-    stats.capacity_deferred = false;
+    stats.shortfall = {};
     stats.requested_bytes = stats.pinned_bytes;
     stats.cpu_over_budget_bytes = 0;
     // Another view can have changed shared backing since our last prepare.

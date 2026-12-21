@@ -2,6 +2,7 @@
 
 #include "engine/core/settings.h"
 #include "engine/core/input_event.h"
+#include "engine/graphics/memory/gpu_memory.h"
 #include "editor/distance_units.h"
 #include "editor/editor_commands.h"
 
@@ -36,20 +37,31 @@ struct WorkspacePreferences {
     bool operator==(WorkspacePreferences const&) const = default;
 };
 
+struct GpuMemoryBudgetPreference {
+    unsigned soft_target_mib = 0;
+    unsigned hard_ceiling_mib = 0;
+    unsigned priority = 0;
+
+    bool operator==(GpuMemoryBudgetPreference const&) const = default;
+};
+
 struct EditorPreferences {
-    static constexpr float                   default_camera_speed_mps = 4;
-    static constexpr unsigned                max_frame_limit = 1000;
-    bool                                     gpu_timings = true;
-    DistanceUnit                             distance_unit = DistanceUnit::Meters;
-    bool                                     vsync = true;
-    unsigned                                 frame_limit = 0;
-    unsigned                                 streaming_allocation_limit_mib = 0;
-    float                                    camera_speed_mps = default_camera_speed_mps;
-    WorkspacePreferences                     workspace;
-    std::array<std::optional<core::Rect>, 5> floating_panels;
-    KeyBindings                              keybindings;
+    static constexpr float                                                         default_camera_speed_mps = 4;
+    static constexpr unsigned                                                      max_frame_limit = 1000;
+    bool                                                                           gpu_timings = true;
+    DistanceUnit                                                                   distance_unit = DistanceUnit::Meters;
+    bool                                                                           vsync = true;
+    unsigned                                                                       frame_limit = 0;
+    unsigned                                                                       streaming_allocation_limit_mib = 0;
+    unsigned                                                                       gpu_memory_backing_limit_mib = 0;
+    std::array<GpuMemoryBudgetPreference, graphics::memory_subsystem_names.size()> gpu_memory_budgets{};
+    float                                                                          camera_speed_mps = default_camera_speed_mps;
+    WorkspacePreferences                                                           workspace;
+    std::array<std::optional<core::Rect>, 5>                                       floating_panels;
+    KeyBindings                                                                    keybindings;
 
     [[nodiscard]] std::uint64_t streaming_allocation_limit_bytes() const;
+    [[nodiscard]] graphics::ResidencyPolicy residency_policy() const;
     bool operator==(EditorPreferences const&) const = default;
 };
 

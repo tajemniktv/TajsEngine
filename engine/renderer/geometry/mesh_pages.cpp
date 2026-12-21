@@ -413,7 +413,7 @@ void MeshPageCache::publish(Entry& entry, RenderResources& resources, bool clust
                               : graphics::create_optional_resource(device, desc, D3D12_RESOURCE_STATE_COMMON, L"Indexed mesh page",
                                                                    page_group, nullptr, nullptr, &remaining, entry.gpu_geometry, &outcome);
         if (!buffer) {
-            result.capacity_deferred |= outcome == graphics::AdmissionResult::Deferred;
+            result.shortfall = std::max(result.shortfall, graphics::residency_shortfall(outcome));
             fail(MeshPageFallback::Admission);
             return {};
         }

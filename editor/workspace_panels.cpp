@@ -2773,24 +2773,26 @@ void Workspace::State::build_diagnostics_settings(Item& dialog, float w, float h
 }
 
 void Workspace::State::build_editor_preferences(Item& dialog, float w, float h) {
+    auto const  schema = editor_setting_schema();
     auto const& query = preferences_view->editor_search;
     auto const  match = [&](auto const& setting) {
         return matches(wide(setting.label), query) || matches(wide(setting.key), query) || matches(wide(setting.description), query);
     };
-    auto const  visible = [&](auto const& setting) { return !setting.presentation_key.empty() && match(setting); };
-    auto const  entries = std::ranges::count_if(editor_setting_schema(), visible);
-    bool const  cache_visible = matches(L"Derived Data Cache location clear disk budget", query) ||
-                                std::ranges::any_of(assets::derived_data_setting_schema(), match);
-    float const cache_y = static_cast<float>(entries) * 33.F;
-    float const extent = cache_y + (cache_visible ? 341.F : 40.F);
+    auto const visible = [&](auto const& setting) { return !setting.presentation_key.empty() && match(setting); };
+    auto const gpu_memory = [](auto const& setting) { return setting.presentation_key.starts_with("prefs.gpu_memory."); };
+    auto const general_entries =
+        std::ranges::count_if(schema, [&](auto const& setting) { return visible(setting) && !gpu_memory(setting); });
+    auto const memory_entries = std::ranges::count_if(schema, [&](auto const& setting) { return visible(setting) && gpu_memory(setting); });
+    bool const cache_visible = matches(L"Derived Data Cache location clear disk budget", query) ||
+                               std::ranges::any_of(assets::derived_data_setting_schema(), match);
+    float const cache_y = static_cast<float>(general_entries) * 33.F + (query.empty() ? 33.F : 0.F);
+    float const memory_y = cache_y + (cache_visible ? 341.F : 0.F);
+    float const extent = memory_y + (memory_entries ? 54.F + static_cast<float>(memory_entries) * 33.F : 0.F);
     Box const   viewport{.x = 0.F, .y = 81.F, .width = w - 14.F, .height = std::max(0.F, h - 140.F)};
     auto&       content = scroll(dialog, "settings.editor.content", viewport, L"Editor settings", preferences_view->editor_scroll, extent);
     float       y = -preferences_view->editor_scroll;
     w = viewport.width;
-    for (auto const& setting : editor_setting_schema()) {
-        if (!visible(setting)) {
-            continue;
-        }
+    auto const render_setting = [&](EditorSetting const& setting) {
         auto const                                       id = std::string(setting.presentation_key);
         static constexpr std::array<std::string_view, 3> labels{"Meters (m)", "Centimeters (cm)", "Millimeters (mm)"};
         setting_row(content, id, y, w - 16.F, setting, setting.get(preferences_view->editor), labels,
@@ -2806,6 +2808,11 @@ void Workspace::State::build_editor_preferences(Item& dialog, float w, float h) 
                         request();
                     });
         y += 33.0F;
+    };
+    for (auto const& setting : schema) {
+        if (visible(setting) && !gpu_memory(setting)) {
+            render_setting(setting);
+        }
     }
     if (query.empty()) {
         auto const half = std::min(190.F, (w - 42.F) * .5F);
@@ -2822,7 +2829,7 @@ void Workspace::State::build_editor_preferences(Item& dialog, float w, float h) 
                });
         button(content, "prefs.reset_layout", {.x = 25.F + half, .y = y + 1.0F, .width = half, .height = 27.0F},
                w < 430.F ? L"Reset layout" : L"Restore default panel layout", [this] { send({.action = Action::ResetWorkspaceLayout}); });
-    } else if (!entries && !cache_visible) {
+    } else if (!general_entries && !memory_entries && !cache_visible) {
         label(content, "settings.editor.empty", {16.F, y, w - 32.F, 28.F}, L"No settings found", muted);
     }
     if (cache_visible) {
@@ -2830,6 +2837,18 @@ void Workspace::State::build_editor_preferences(Item& dialog, float w, float h) 
                                        {.x = 0.0F, .y = cache_y - preferences_view->editor_scroll, .width = w, .height = 341.0F},
                                        L"Derived Data Cache"));
         build_cache_preferences(cache, w);
+    }
+    if (memory_entries) {
+        y = memory_y - preferences_view->editor_scroll;
+        label(content, "prefs.gpu_memory.heading", {16.F, y, w - 32.F, 28.F}, L"GPU memory", accent, true);
+        label(content, "prefs.gpu_memory.help", {16.F, y + 28.F, w - 32.F, 26.F},
+              L"Limits apply to new allocations. Very low limits can prevent rendering.", muted);
+        y += 54.F;
+        for (auto const& setting : schema) {
+            if (visible(setting) && gpu_memory(setting)) {
+                render_setting(setting);
+            }
+        }
     }
     scrollbar(dialog, "settings.editor.scroll", {.x = w, .y = viewport.y, .width = 10.0F, .height = viewport.height},
               preferences_view->editor_scroll, extent);

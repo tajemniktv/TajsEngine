@@ -2193,6 +2193,51 @@ TEST(RendererMeshLodGpu, StreamingFocusTransfersBetweenPagesAndMips) {
     geometry.draw(far_view, detail);
     EXPECT_EQ(geometry.capture_visibility().depth, fine_depth);
     EXPECT_EQ(memory().allocated_bytes, full);
+
+    // The background view wins when its subsystem has higher priority.
+    // Neither viewport changes its requested detail during the handoff.
+    auto const saved = device.gpu_memory_snapshot().residency.policy;
+    auto       policy = saved;
+    policy.budgets[static_cast<std::size_t>(MemorySubsystem::Materials)].priority = 2;
+    // Releasing geometry cannot help this texture fit its own hard ceiling.
+    auto& materials = policy.budgets[static_cast<std::size_t>(MemorySubsystem::Materials)];
+    materials.hard_bytes = baseline + promotion - 1;
+    device.set_residency_policy(policy);
+    texture.prepare(near_view, coarse);
+    EXPECT_EQ(texture.material_mips().gpu_admission_blocked, 1U);
+    geometry.prepare(far_view, detail);
+    EXPECT_EQ(geometry.mesh_lods().paging.resident, 1U);
+    EXPECT_EQ(memory().allocated_bytes, full);
+
+    materials.hard_bytes = UINT64_MAX;
+    device.set_residency_policy(policy);
+    texture.prepare(near_view, coarse);
+    EXPECT_EQ(texture.material_mips().gpu_admission_blocked, 1U);
+    geometry.prepare(far_view, detail);
+    EXPECT_EQ(geometry.mesh_lods().paging.resident, 0U);
+    device.wait_idle();
+    texture.prepare(near_view, coarse);
+    device.wait_idle();
+    texture.draw(near_view, coarse);
+    geometry.draw(far_view, detail);
+    texture.prepare(near_view, coarse);
+    EXPECT_EQ(texture.material_mips().resident_mip, 0U);
+    EXPECT_EQ(memory().allocated_bytes, limit);
+    EXPECT_EQ(geometry.mesh_lods().paging.resident, 0U);
+    ASSERT_NO_FATAL_FAILURE(check_coverage(geometry));
+
+    texture.set_viewport_focused(true);
+    policy.budgets[static_cast<std::size_t>(MemorySubsystem::MeshPages)].priority = 3;
+    device.set_residency_policy(policy);
+    geometry.prepare(far_view, detail);
+    texture.prepare(near_view, coarse);
+    EXPECT_EQ(texture.material_mips().resident_mip, 3U);
+    geometry.prepare(far_view, detail);
+    device.wait_idle();
+    geometry.draw(far_view, detail);
+    EXPECT_EQ(geometry.capture_visibility().depth, fine_depth);
+    EXPECT_EQ(memory().allocated_bytes, full);
+    device.set_residency_policy(saved);
 }
 
 TEST(RendererMeshLodGpu, IndexedPagesRetireBehindTheQueuedFrame) {

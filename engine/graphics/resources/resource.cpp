@@ -51,7 +51,7 @@ namespace {
 Microsoft::WRL::ComPtr<ID3D12Resource> allocate_native(ID3D12Device& device, D3D12_RESOURCE_DESC const& desc, D3D12_HEAP_TYPE const heap,
                                                        D3D12_RESOURCE_STATES const state, D3D12_CLEAR_VALUE const* clear,
                                                        wchar_t const* name, MemorySubsystem const subsystem, char const* operation,
-                                                       AllocationMode mode, AdmissionResult* streaming_denial = nullptr) {
+                                                       AllocationMode mode, AdmissionResult* residency_denial = nullptr) {
     TAJS_PROFILE_SCOPE_CATEGORY("GPU.Resource.Create", diagnostics::Category::Memory);
     Microsoft::WRL::ComPtr<ID3D12Resource> resource;
     auto                                   hr = E_OUTOFMEMORY;
@@ -59,7 +59,7 @@ Microsoft::WRL::ComPtr<ID3D12Resource> allocate_native(ID3D12Device& device, D3D
     if (mode != AllocationMode::Required || !test_hooks::consume_required_allocation_fault(device, subsystem))
 #endif
     {
-        hr = allocate_resource(device, desc, heap, state, clear, name, subsystem, mode, resource, streaming_denial);
+        hr = allocate_resource(device, desc, heap, state, clear, name, subsystem, mode, resource, residency_denial);
     }
     if (mode != AllocationMode::Required && hr == E_OUTOFMEMORY) {
         return {};
@@ -103,7 +103,7 @@ Microsoft::WRL::ComPtr<ID3D12Resource> create_optional_resource(Device& owner, D
     };
     auto const request = demand(preferred);
     auto const fallback = reduced ? std::optional{demand(*reduced)} : std::nullopt;
-    // Serialize only optional growth, from a fresh DXGI sample through allocation.
+    // Keep the device admission lock across all placement and growth attempts.
     // The resource ledger uses a different lock and may run inside allocation.
     std::scoped_lock lock(admission_mutex(device));
     auto const       budget = owner.video_memory_budget();
@@ -135,7 +135,7 @@ Microsoft::WRL::ComPtr<ID3D12Resource> create_optional_resource(Device& owner, D
         finish(AdmissionResult::Deferred, 0);
         return {};
     }
-    auto streaming_denial = AdmissionResult::None;
+    auto residency_denial = AdmissionResult::None;
     // A real allocation is the only reliable fit test for an aligned range.
     // Hold that range through publication. Never infer reuse from free bytes.
     auto attempt = [&](D3D12_RESOURCE_DESC const& desc, MemoryDemand cost, bool smaller) {
@@ -144,7 +144,7 @@ Microsoft::WRL::ComPtr<ID3D12Resource> create_optional_resource(Device& owner, D
                                       : (budget && budget->budget_bytes ? AdmissionResult::Preferred : AdmissionResult::Unmeasured);
         auto       allocate = [&](AllocationMode mode) {
             return allocate_native(device, desc, D3D12_HEAP_TYPE_DEFAULT, state, clear, name, subsystem, "Create optional GPU resource",
-                                   mode, &streaming_denial);
+                                   mode, &residency_denial);
         };
         auto resource = allocate(AllocationMode::ExistingBlock);
         if (!resource && tiled_mesh_page && subsystem == MemorySubsystem::MeshPages)
@@ -172,9 +172,9 @@ Microsoft::WRL::ComPtr<ID3D12Resource> create_optional_resource(Device& owner, D
         if (reduced)
             if (auto smaller = attempt(*reduced, *fallback, true))
                 return smaller;
-        if (streaming_denial != AdmissionResult::None) {
-            record_streaming_denial(device, streaming_denial);
-            finish(streaming_denial, 0);
+        if (residency_denial != AdmissionResult::None) {
+            record_residency_denial(device, subsystem, residency_denial);
+            finish(residency_denial, 0);
         } else {
             auto const choice = plan_admission(budget, cap, request, fallback);
             finish(choice.growth ? AdmissionResult::AllocationFailed : choice.result, 0);

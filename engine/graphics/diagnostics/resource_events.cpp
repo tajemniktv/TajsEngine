@@ -5,6 +5,8 @@
 #include "engine/graphics/d3d12/device.h"
 
 #include "engine/graphics/memory/admission.h"
+#include "engine/graphics/memory/residency.h"
+#include <unordered_map>
 #include <wrl/implements.h>
 #include <D3D12MemAlloc.h>
 
@@ -37,7 +39,7 @@ constexpr bool streaming_subsystem(MemorySubsystem group) {
     return group == MemorySubsystem::MeshPages || group == MemorySubsystem::Materials;
 }
 
-class DeviceMemory final : public ComObject {
+class DeviceResidencyManager final : public ComObject {
 public:
     std::atomic<std::weak_ptr<ResourceAllocator>> allocator;
     std::mutex                                    admission;
@@ -56,8 +58,8 @@ public:
             if (!growth &&
                 (result == AdmissionResult::Preferred || result == AdmissionResult::Reduced || result == AdmissionResult::Unmeasured))
                 ++stats.reuses;
-            stats.denials +=
-                result == AdmissionResult::Deferred || result == AdmissionResult::Impossible || result == AdmissionResult::AllocationFailed;
+            stats.denials += residency_shortfall(result) != ResidencyShortfall::None || result == AdmissionResult::Impossible ||
+                             result == AdmissionResult::AllocationFailed;
         }
     }
 
@@ -67,22 +69,137 @@ public:
         stats_.streaming.limit_bytes = bytes;
     }
 
-    AdmissionResult admit_streaming(std::uint64_t bytes) {
+    void set_focus(std::uint64_t reader, bool focused) {
         std::scoped_lock lock(mutex_);
-        auto const&      stream = stats_.streaming;
-        if (bytes > stream.limit_bytes) {
-            return AdmissionResult::Impossible;
+        if (focused)
+            focused_reader_ = reader;
+        else if (focused_reader_ == reader)
+            focused_reader_ = 0;
+    }
+
+    void publish_demand(std::uint64_t reader, ResidencyDemand demand) {
+        std::scoped_lock lock(mutex_);
+        if (demand.any())
+            waiting_[reader] = demand;
+        else
+            waiting_.erase(reader);
+    }
+
+    ResidencyPressure pressure(std::uint64_t reader) {
+        std::scoped_lock  lock(mutex_);
+        ResidencyPressure result;
+        if (waiting_.empty())
+            return result;
+        auto const& budgets = stats_.residency.policy.budgets;
+        // Evaluate at the current policy so changing a priority takes
+        // effect even if a queued reader has not retried its request yet.
+        unsigned highest = 0;
+        bool     foreground = false;
+        for (auto const& [id, demand] : waiting_) {
+            // A local ceiling can only be relieved by another reader of
+            // this group, regardless of the requesting group's priority.
+            if (id == focused_reader_ && id != reader)
+                result.background |= demand.subsystem;
+            for (std::size_t i = 0; i < budgets.size(); ++i) {
+                if (!demand.device[i])
+                    continue;
+                auto const priority = budgets[i].priority;
+                if (priority > highest) {
+                    highest = priority;
+                    foreground = false;
+                }
+                foreground |= priority == highest && focused_reader_ == id;
+            }
         }
-        if (bytes > stream.limit_bytes - std::min(stream.limit_bytes, stream.allocated_bytes)) {
+        for (std::size_t i = 0; i < budgets.size(); ++i) {
+            result.lower_priority[i] = budgets[i].priority < highest;
+            if (budgets[i].priority == highest && foreground && focused_reader_ != reader)
+                result.background.set(i);
+        }
+        return result;
+    }
+
+    void set_policy(ResidencyPolicy const& policy) {
+        std::scoped_lock admission_lock(admission);
+        std::scoped_lock lock(mutex_);
+        stats_.residency.policy = policy;
+    }
+
+    // Admission is serialized on the native device, including callers with
+    // only an ID3D12Device. The allocator counts pooled and committed heaps.
+    // Explicit tile heaps live in the ledger. DXGI usage overlaps both.
+    struct Backing {
+        std::uint64_t bytes = 0, blocks = 0, local_available = UINT64_MAX;
+    };
+
+    Backing backing() {
+        Backing value;
+        if (auto owner = allocator.load().lock()) {
+            D3D12MA::Budget gpu{}, cpu{};
+            owner->allocator->GetBudget(&gpu, &cpu);
+            value.bytes = gpu.Stats.BlockBytes + cpu.Stats.BlockBytes;
+            value.blocks = gpu.Stats.BlockCount + cpu.Stats.BlockCount;
+            if (gpu.BudgetBytes)
+                value.local_available = remaining(gpu.BudgetBytes, gpu.UsageBytes);
+        }
+        std::scoped_lock lock(mutex_);
+        value.bytes += stats_.backing_bytes;
+        value.blocks += stats_.block_count;
+        auto& peak = stats_.residency.peak_backing_bytes;
+        peak = std::max(peak, value.bytes);
+        return value;
+    }
+
+    static std::uint64_t remaining(std::uint64_t limit, std::uint64_t used) { return limit - std::min(limit, used); }
+
+    AdmissionResult admit(MemorySubsystem group, std::uint64_t range, std::uint64_t growth, bool optional) {
+        auto const       physical = growth ? backing() : Backing{};
+        std::scoped_lock lock(mutex_);
+        auto const       index = static_cast<std::size_t>(group);
+        auto const&      policy = stats_.residency.policy;
+        auto const&      budget = policy.budgets[index];
+        auto const       live = stats_.subsystems[index].allocated_bytes;
+        auto const       streaming = optional && streaming_subsystem(group);
+        auto const&      stream = stats_.streaming;
+        if (range > budget.hard_bytes || growth > policy.backing_limit_bytes || (streaming && range > stream.limit_bytes))
+            return AdmissionResult::Impossible;
+        if (range > remaining(budget.hard_bytes, live))
+            return AdmissionResult::SubsystemLimit;
+        if (streaming && range > remaining(stream.limit_bytes, stream.allocated_bytes))
             return AdmissionResult::Deferred;
+        if (!growth)
+            return AdmissionResult::Preferred;
+        auto available = remaining(policy.backing_limit_bytes, physical.bytes);
+        if (growth > available)
+            return AdmissionResult::Deferred;
+        // A funded range or a placement in heap slack needs no new physical
+        // capacity. Protect unused higher-priority targets only from optional
+        // growth. At equal priority a reader may borrow above its own target
+        // after accounting for peers still below theirs.
+        if (optional) {
+            available = std::min(available, physical.local_available);
+            auto const borrowing = range > remaining(budget.soft_bytes, live);
+            for (std::size_t i = 0; i < policy.budgets.size(); ++i) {
+                auto const& peer = policy.budgets[i];
+                if (i == index || !peer.soft_bytes || peer.priority < budget.priority || (peer.priority == budget.priority && !borrowing))
+                    continue;
+                auto const protected_bytes = remaining(std::min(peer.soft_bytes, peer.hard_bytes), stats_.subsystems[i].allocated_bytes);
+                available = remaining(available, protected_bytes);
+            }
+            if (growth > available)
+                return AdmissionResult::Deferred;
         }
         return AdmissionResult::Preferred;
     }
 
-    void record_streaming_denial(AdmissionResult result) {
+    void deny(MemorySubsystem group, AdmissionResult result, bool optional) {
         std::scoped_lock lock(mutex_);
-        ++stats_.streaming.denials;
-        stats_.streaming.deferred += result == AdmissionResult::Deferred;
+        ++stats_.residency.denials;
+        ++stats_.residency.denied[static_cast<std::size_t>(group)];
+        if (optional && streaming_subsystem(group)) {
+            ++stats_.streaming.denials;
+            stats_.streaming.deferred += residency_shortfall(result) != ResidencyShortfall::None;
+        }
     }
 
     void retirement(MemorySubsystem group, std::uint64_t size, std::uint64_t const& mapped_bytes, unsigned& holds, bool acquire,
@@ -179,19 +296,21 @@ private:
         return VideoMemorySample{*budget, peak};
     }
 
-    std::mutex        mutex_;
-    GpuMemorySnapshot stats_{};
-    std::uint64_t     local_peak_ = 0;
-    std::uint64_t     nonlocal_peak_ = 0;
+    std::mutex                                         mutex_;
+    std::uint64_t                                      focused_reader_ = 0;
+    std::unordered_map<std::uint64_t, ResidencyDemand> waiting_;
+    GpuMemorySnapshot                                  stats_{};
+    std::uint64_t                                      local_peak_ = 0;
+    std::uint64_t                                      nonlocal_peak_ = 0;
 };
 
-ComPtr<DeviceMemory> device_memory(ID3D12Device& device) {
-    IUnknown*            pointer = nullptr;
-    UINT                 bytes = sizeof(pointer);
-    ComPtr<DeviceMemory> memory;
+ComPtr<DeviceResidencyManager> device_memory(ID3D12Device& device) {
+    IUnknown*                      pointer = nullptr;
+    UINT                           bytes = sizeof(pointer);
+    ComPtr<DeviceResidencyManager> memory;
     if (SUCCEEDED(device.GetPrivateData(device_memory_guid, &bytes, &pointer))) {
         // GetPrivateData returns a reference owned by the caller.
-        memory.Attach(static_cast<DeviceMemory*>(pointer));
+        memory.Attach(static_cast<DeviceResidencyManager*>(pointer));
     }
     return memory;
 }
@@ -201,7 +320,7 @@ ComPtr<DeviceMemory> device_memory(ID3D12Device& device) {
 // reporting final native destruction rather than an arbitrary ComPtr release.
 class Lifetime final : public ComObject {
 public:
-    Lifetime(ComPtr<DeviceMemory> memory, MemorySubsystem const group, std::uint64_t const size, bool const dedicated_heap,
+    Lifetime(ComPtr<DeviceResidencyManager> memory, MemorySubsystem const group, std::uint64_t const size, bool const dedicated_heap,
              bool const streaming)
         : memory_(std::move(memory)), group_(group), size_(size), dedicated_heap_(dedicated_heap), streaming_(streaming) {}
 
@@ -262,11 +381,9 @@ public:
     }
 
     ~Lifetime() override {
-        if (streaming_) {
-            allocation.Reset();
-            tiles.clear();
-            texture_heaps.clear();
-        }
+        allocation.Reset();
+        tiles.clear();
+        texture_heaps.clear();
         if (attached_ && memory_) {
             memory_->released(group_, size_, dedicated_heap_, streaming_);
         }
@@ -286,7 +403,7 @@ public:
 private:
     unsigned                            retirement_holds_ = 0;
     std::uint64_t                       mapped_bytes_ = 0;
-    ComPtr<DeviceMemory>                memory_;
+    ComPtr<DeviceResidencyManager>      memory_;
     MemorySubsystem                     group_;
     std::uint64_t                       size_;
     bool                                dedicated_heap_;
@@ -307,7 +424,7 @@ std::shared_ptr<ResourceAllocator> initialize_resource_accounting(ID3D12Device& 
     std::scoped_lock  lock(initialization);
     auto              memory = device_memory(device);
     if (!memory) {
-        memory = Make<DeviceMemory>();
+        memory = Make<DeviceResidencyManager>();
         if (!memory || FAILED(device.SetPrivateDataInterface(device_memory_guid, memory.Get())))
             throw std::runtime_error("Initialize GPU ledger");
     }
@@ -330,14 +447,35 @@ GpuMemorySnapshot sample_gpu_memory(ID3D12Device& device, std::optional<VideoMem
     auto const memory = device_memory(device);
     if (!memory)
         return {};
-    auto snapshot = memory->sample(local, nonlocal);
-    if (auto owner = memory->allocator.load().lock()) {
-        D3D12MA::Budget gpu{}, cpu{};
-        owner->allocator->GetBudget(&gpu, &cpu);
-        snapshot.backing_bytes += gpu.Stats.BlockBytes + cpu.Stats.BlockBytes;
-        snapshot.block_count += gpu.Stats.BlockCount + cpu.Stats.BlockCount;
-    }
+    std::scoped_lock lock(memory->admission);
+    auto const       physical = memory->backing();
+    auto             snapshot = memory->sample(local, nonlocal);
+    snapshot.backing_bytes = physical.bytes;
+    snapshot.block_count = physical.blocks;
     return snapshot;
+}
+
+void set_residency_focus(ID3D12Device& device, std::uint64_t reader, bool focused) {
+    if (auto memory = device_memory(device))
+        memory->set_focus(reader, focused);
+}
+
+void publish_residency_demand(ID3D12Device& device, std::uint64_t reader, ResidencyDemand demand) {
+    if (auto memory = device_memory(device))
+        memory->publish_demand(reader, demand);
+}
+
+ResidencyPressure residency_pressure(ID3D12Device& device, std::uint64_t reader) {
+    if (auto memory = device_memory(device))
+        return memory->pressure(reader);
+    return {};
+}
+
+void set_residency_policy(ID3D12Device& device, ResidencyPolicy const& policy) {
+    auto memory = device_memory(device);
+    if (!memory)
+        throw std::logic_error("GPU residency management is unavailable.");
+    memory->set_policy(policy);
 }
 
 void set_streaming_allocation_limit(ID3D12Device& device, std::uint64_t bytes) {
@@ -360,9 +498,9 @@ void record_admission(ID3D12Device& device, AdmissionResult result, std::uint64_
     }
 }
 
-void record_streaming_denial(ID3D12Device& device, AdmissionResult result) {
+void record_residency_denial(ID3D12Device& device, MemorySubsystem group, AdmissionResult result) {
     if (auto const memory = device_memory(device)) {
-        memory->record_streaming_denial(result);
+        memory->deny(group, result, true);
     }
 }
 
@@ -413,7 +551,7 @@ void map_reserved_buffer(ID3D12CommandQueue& queue, ID3D12Resource& resource) no
 // Every prefix owns a contiguous heap. Attach accounting to the heap and
 // retain it with the native texture through descriptor and queue retirement.
 ID3D12Heap* extend_texture_tiles(Device& device, ID3D12Resource& resource, unsigned previous, unsigned count, MemorySubsystem subsystem,
-                                 bool& capacity_deferred) {
+                                 ResidencyShortfall& shortfall) {
     auto&            native = device.native();
     std::scoped_lock lock(admission_mutex(native));
     auto             owner = resource_lifetime(resource);
@@ -425,18 +563,16 @@ ID3D12Heap* extend_texture_tiles(Device& device, ID3D12Resource& resource, unsig
     auto const group = owner ? owner->group() : subsystem;
     auto const streaming = streaming_subsystem(group);
     auto const memory = device_memory(native);
-    if (streaming) {
-        auto const result = memory->admit_streaming(bytes);
-        if (result != AdmissionResult::Preferred) {
-            memory->record_streaming_denial(result);
-            capacity_deferred = result == AdmissionResult::Deferred;
-            memory->record_admission(result, bytes, 0, true);
-            return nullptr;
-        }
+    auto const result = memory->admit(group, bytes, bytes, true);
+    if (result != AdmissionResult::Preferred) {
+        memory->deny(group, result, true);
+        shortfall = residency_shortfall(result);
+        memory->record_admission(result, bytes, 0, true);
+        return nullptr;
     }
     auto const choice = plan_admission(device.video_memory_budget(), device.optional_growth_limit(), {bytes});
     if (!choice.growth) {
-        capacity_deferred = choice.result == AdmissionResult::Deferred;
+        shortfall = residency_shortfall(choice.result);
         record_admission(native, choice.result, bytes, 0, true);
         return nullptr;
     }
@@ -469,31 +605,35 @@ ID3D12Heap* extend_texture_tiles(Device& device, ID3D12Resource& resource, unsig
     owner->texture_heaps.push_back(heap);
     owner->extend_mapped_backing(bytes);
     owner->texture_tiles += count;
+    memory->backing();
     record_admission(native, choice.result, bytes, bytes, true);
     return heap.Get();
 }
 
 HRESULT allocate_resource(ID3D12Device& device, D3D12_RESOURCE_DESC const& desc, D3D12_HEAP_TYPE heap, D3D12_RESOURCE_STATES state,
                           D3D12_CLEAR_VALUE const* clear, wchar_t const* name, MemorySubsystem subsystem, AllocationMode mode,
-                          ComPtr<ID3D12Resource>& resource, AdmissionResult* streaming_denial) {
+                          ComPtr<ID3D12Resource>& resource, AdmissionResult* denial) {
     auto memory = device_memory(device);
     if (!memory)
         return E_UNEXPECTED;
     auto owner = memory->allocator.load().lock();
     if (!owner)
         return E_UNEXPECTED;
-    auto const streaming = mode != AllocationMode::Required && streaming_subsystem(subsystem);
-    auto       admit_range = [&](std::uint64_t bytes) {
-        if (!streaming) {
+    // The optional caller holds admission across all its alternatives.
+    // Required buffers and targets use this same gate even during startup.
+    std::unique_lock required_lock(memory->admission, std::defer_lock);
+    bool const       optional = mode != AllocationMode::Required;
+    if (!optional)
+        required_lock.lock();
+    auto const streaming = optional && streaming_subsystem(subsystem);
+    auto       admit_range = [&](std::uint64_t bytes, std::uint64_t growth = 0) {
+        auto const result = memory->admit(subsystem, bytes, growth, optional);
+        if (result == AdmissionResult::Preferred)
             return true;
-        }
-        auto const result = memory->admit_streaming(bytes);
-        if (result == AdmissionResult::Preferred) {
-            return true;
-        }
-        if (streaming_denial && *streaming_denial != AdmissionResult::Deferred) {
-            *streaming_denial = result;
-        }
+        if (!optional)
+            memory->deny(subsystem, result, false);
+        else if (denial && residency_shortfall(*denial) <= residency_shortfall(result))
+            *denial = result;
         return false;
     };
     D3D12MA::ALLOCATION_DESC request{};
@@ -556,21 +696,35 @@ HRESULT allocate_resource(ID3D12Device& device, D3D12_RESOURCE_DESC const& desc,
         resource = std::move(created);
         return S_OK;
     }
-    // Streaming can reuse existing heap slack. Opening an entire new pool
-    // block here would exceed the per-resource admission reservation.
+    auto const size = device.GetResourceAllocationInfo(0, 1, &desc).SizeInBytes;
+    bool const pool_eligible = request.Flags == D3D12MA::ALLOCATION_FLAG_NONE && size <= pool_block_bytes;
+    auto       hr = E_OUTOFMEMORY;
     if (mode == AllocationMode::ExistingBlock) {
-        // D3D12MA drops its block vector for oversized resources. Combining
-        // that with NEVER_ALLOCATE leaves no valid allocation strategy.
-        if (request.Flags != D3D12MA::ALLOCATION_FLAG_NONE || device.GetResourceAllocationInfo(0, 1, &desc).SizeInBytes > pool_block_bytes)
+        if (!pool_eligible)
             return E_OUTOFMEMORY;
         request.Flags = D3D12MA::ALLOCATION_FLAG_NEVER_ALLOCATE;
-    } else if (mode == AllocationMode::Dedicated) {
-        if (streaming && !admit_range(device.GetResourceAllocationInfo(0, 1, &desc).SizeInBytes)) {
-            return E_OUTOFMEMORY;
+        hr = create();
+    } else {
+        // D3D12MA can open up to one preferred-size block. If it would not
+        // fit, try a real placement first and then exact committed growth.
+        bool const allow_pool =
+            !optional && pool_eligible && memory->admit(subsystem, size, pool_block_bytes, false) == AdmissionResult::Preferred;
+        if (!optional && pool_eligible && !allow_pool) {
+            request.Flags = D3D12MA::ALLOCATION_FLAG_NEVER_ALLOCATE;
+            hr = create();
+            if (FAILED(hr) && hr != E_OUTOFMEMORY)
+                return hr;
         }
-        request.Flags = D3D12MA::ALLOCATION_FLAG_COMMITTED | D3D12MA::ALLOCATION_FLAG_WITHIN_BUDGET;
+        if (FAILED(hr)) {
+            if (!allow_pool && !admit_range(size, size))
+                return E_OUTOFMEMORY;
+            request.Flags = allow_pool ? D3D12MA::ALLOCATION_FLAG_WITHIN_BUDGET
+                                       : D3D12MA::ALLOCATION_FLAG_COMMITTED | D3D12MA::ALLOCATION_FLAG_WITHIN_BUDGET;
+            hr = create();
+            if (SUCCEEDED(hr))
+                memory->backing();
+        }
     }
-    auto hr = create();
     if (FAILED(hr))
         return hr;
     // Placed resources can use smaller alignment than the default query.

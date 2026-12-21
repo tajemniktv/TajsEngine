@@ -270,6 +270,13 @@ With `$exe` set to the Development executable above, isolate the failing layer.
 & $exe --ui-gallery
 ```
 
+- **GPU memory** — In Editor Settings, search for **Physical backing limit** or
+  a subsystem such as **Mesh pages**. Compare heap backing, pending releases
+  and denials in Diagnostics before changing a [budget](ARCHITECTURE.md#device-residency).
+  Very low ceilings can prevent required allocations, including editor drawing.
+  If the editor cannot start, close it and set the affected
+  `gpu_memory_backing_limit_mib` or `gpu_memory.<subsystem>.hard_ceiling_mib`
+  entry to `0` in `%LOCALAPPDATA%\Programs\TajemnikTV\TajsEngine\settings.ini`.
 - **Project data** — List entities before creating a graphics device. Open a specific
   `.tscene` to distinguish a startup selection problem from a Scene loading failure.
 - **Device or driver** — Use `--graphics-info` to inspect Shader Model, D3D12 option tiers,

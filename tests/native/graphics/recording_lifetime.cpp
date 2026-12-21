@@ -1,11 +1,74 @@
 #include "tests/support/gpu_gate.h"
 #include "engine/graphics/diagnostics/device_removed.h"
+#include "engine/graphics/memory/admission.h"
+#include "engine/graphics/resources/resource.h"
 
 #include <memory>
 #include <vector>
 
 namespace {
 using namespace tajs;
+
+TEST(GraphicsRecordingLifetimeGpu, ResidencyTargetsProtectHigherPriorityGrowthAndBoundRequiredReplacements) {
+    using namespace graphics;
+    Device     device(test::validation());
+    auto const before = device.gpu_memory_snapshot();
+    struct Restore {
+        Device&         device;
+        ResidencyPolicy policy;
+        ~Restore() { device.set_residency_policy(policy); }
+    } restore{device, before.residency.policy};
+    auto const desc = D3D12_RESOURCE_DESC{.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+                                          .Alignment = D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT,
+                                          .Width = 512,
+                                          .Height = 512,
+                                          .DepthOrArraySize = 1,
+                                          .MipLevels = 1,
+                                          .Format = DXGI_FORMAT_R8G8B8A8_UNORM,
+                                          .SampleDesc = {1, 0},
+                                          .Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN,
+                                          .Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET};
+    auto const bytes = device.native().GetResourceAllocationInfo(0, 1, &desc).SizeInBytes;
+    ASSERT_GE(bytes, 512U * 512U * 4U);
+    auto allocate = [&](MemorySubsystem group) {
+        return create_optional_resource(device, desc, D3D12_RESOURCE_STATE_COMMON, L"Optional color", group);
+    };
+    auto required = [&] {
+        return create_gpu_resource(device.native(), desc, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON, nullptr, L"Required color",
+                                   MemorySubsystem::FrameTargets, "Required color");
+    };
+    ResidencyPolicy policy;
+    auto&           targets = policy.budgets[static_cast<size_t>(MemorySubsystem::FrameTargets)];
+    auto&           shadows = policy.budgets[static_cast<size_t>(MemorySubsystem::Shadows)];
+    auto const      initial = before.subsystem(MemorySubsystem::FrameTargets).allocated_bytes;
+    targets = {.soft_bytes = initial + bytes, .hard_bytes = initial + 2 * bytes, .priority = 1};
+    shadows = {.soft_bytes = before.subsystem(MemorySubsystem::Shadows).allocated_bytes + bytes, .priority = 2};
+    policy.backing_limit_bytes = before.backing_bytes + 2 * bytes;
+    device.set_residency_policy(policy);
+    auto first = allocate(MemorySubsystem::FrameTargets);
+    ASSERT_TRUE(first);
+    EXPECT_FALSE(allocate(MemorySubsystem::FrameTargets)) << "Leave the last range for higher priority shadows";
+    EXPECT_TRUE(allocate(MemorySubsystem::Shadows));
+    // A soft target is borrowable. Swapping priorities changes the winner
+    // without changing a byte of either budget.
+    targets.priority = 3;
+    device.set_residency_policy(policy);
+    auto second = allocate(MemorySubsystem::FrameTargets);
+    ASSERT_TRUE(second);
+    policy.backing_limit_bytes += bytes;
+    device.set_residency_policy(policy);
+    EXPECT_THROW(required(), GpuResourceOutOfMemory);
+    EXPECT_FALSE(allocate(MemorySubsystem::FrameTargets));
+    EXPECT_TRUE(allocate(MemorySubsystem::Shadows));
+    first.Reset();
+    EXPECT_TRUE(required());
+    // A lower ceiling cannot revoke the surviving range or permit more.
+    targets.hard_bytes = initial;
+    device.set_residency_policy(policy);
+    EXPECT_EQ(device.gpu_memory_snapshot().subsystem(MemorySubsystem::FrameTargets).allocated_bytes, initial + bytes);
+    EXPECT_THROW(required(), GpuResourceOutOfMemory);
+    EXPECT_EQ(second->GetDesc().Width, desc.Width);
+}
 
 // DESIGN.md, Recording, submission and retirement. Each caller drops its
 // last reference immediately. Only the recording can keep its inputs alive.

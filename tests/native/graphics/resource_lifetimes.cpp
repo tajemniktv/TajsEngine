@@ -8,6 +8,8 @@
 #include "engine/graphics/memory/texture_upload.h"
 #include "engine/graphics/memory/admission.h"
 #include "engine/graphics/resources/resource.h"
+#include "engine/renderer/frame/frame_layout.h"
+#include "engine/renderer/frame/frame_targets.h"
 #include "tests/support/render_fixture.h"
 
 #include <algorithm>
@@ -590,6 +592,160 @@ TEST(GraphicsResourceLifetimesGpu, StreamingLimitCanReduceDedicatedGrowth) {
     EXPECT_EQ(device.gpu_memory_snapshot().streaming.allocated_bytes, before.streaming.allocated_bytes);
 }
 
+TEST(GraphicsResourceLifetimesGpu, SharedBackingCeilingIncludesFrameReplacementAndAliases) {
+    using namespace tajs::graphics;
+    using namespace tajs::renderer;
+    Device first(tajs::test::validation()), second(tajs::test::validation());
+    ASSERT_EQ(&first.native(), &second.native());
+    // Warm every direct slot before sampling, so lazy diagnostics allocation
+    // cannot add unrelated backing during the held submission.
+    for (unsigned i = 0; i < CommandQueue::slot_count; ++i) {
+        first.begin();
+        first.submit();
+    }
+    first.wait_idle();
+
+    DescriptorHeap rtvs(first.native(), D3D12_DESCRIPTOR_HEAP_TYPE_RTV, frame_layout::frame_rtv_count);
+    DescriptorHeap dsvs(first.native(), D3D12_DESCRIPTOR_HEAP_TYPE_DSV, frame_layout::frame_dsv_count);
+    DescriptorHeap srvs(first.native(), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, frame_layout::material_texture_srv);
+    FrameTargets   targets(first, rtvs, dsvs, srvs);
+    auto const     baseline = first.gpu_memory_snapshot();
+    struct RestorePolicy {
+        Device&         device;
+        ResidencyPolicy saved;
+        ~RestorePolicy() { device.set_residency_policy(saved); }
+    } restore{first, baseline.residency.policy};
+    auto limit = [&](std::uint64_t bytes) {
+        auto policy = restore.saved;
+        policy.backing_limit_bytes = bytes;
+        first.set_residency_policy(policy);
+        EXPECT_EQ(second.gpu_memory_snapshot().residency.policy.backing_limit_bytes, bytes);
+    };
+    auto allocation_size = [&](D3D12_RESOURCE_DESC const& desc) {
+        return first.native().GetResourceAllocationInfo(0, 1, &desc).SizeInBytes;
+    };
+    auto texture_size = [&](unsigned extent, DXGI_FORMAT format, D3D12_RESOURCE_FLAGS flags) {
+        D3D12_RESOURCE_DESC const desc{.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+                                       .Alignment = 0,
+                                       .Width = extent,
+                                       .Height = extent,
+                                       .DepthOrArraySize = 1,
+                                       .MipLevels = 1,
+                                       .Format = format,
+                                       .SampleDesc = {1, 0},
+                                       .Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN,
+                                       .Flags = flags};
+        return allocation_size(desc);
+    };
+    auto frame_depth_size = [&](unsigned extent) {
+        return texture_size(extent, DXGI_FORMAT_R32_TYPELESS, D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL);
+    };
+    auto frame_preview_size = [&](unsigned extent) {
+        return texture_size(extent, PreviewTexture::format, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET);
+    };
+
+    auto const large = buffer_description(20ULL << 20, D3D12_RESOURCE_FLAG_NONE);
+    auto const small_desc = buffer_description(4096, D3D12_RESOURCE_FLAG_NONE);
+    auto const large_bytes = allocation_size(large);
+    auto       ray = [&] {
+        return create_buffer(second.native(), large.Width, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON, L"Required ray nodes",
+                             MemorySubsystem::RayTracing);
+    };
+    constexpr D3D12_CLEAR_VALUE shadow_clear{.Format = DXGI_FORMAT_D32_FLOAT, .DepthStencil = {1.0F, 0}};
+    auto                        shadow = [&] {
+        return create_texture_2d(second.native(), 512, 512, DXGI_FORMAT_R32_TYPELESS, D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL,
+                                 D3D12_RESOURCE_STATE_DEPTH_WRITE, &shadow_clear, L"Required shadow depth", MemorySubsystem::Shadows);
+    };
+    auto mesh_page = [&](D3D12_RESOURCE_DESC const& desc) {
+        return create_optional_resource(second, desc, D3D12_RESOURCE_STATE_COMMON, L"Optional mesh page", MemorySubsystem::MeshPages);
+    };
+
+    auto pool_seed = create_buffer(first.native(), small_desc.Width, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON, L"Pool seed");
+    auto const pooled = first.gpu_memory_snapshot();
+    ASSERT_GT(pooled.backing_bytes, pooled.total.allocated_bytes + allocation_size(small_desc));
+    limit(pooled.backing_bytes);
+    auto reused = mesh_page(small_desc);
+    ASSERT_TRUE(reused);
+    EXPECT_EQ(second.gpu_memory_snapshot().backing_bytes, pooled.backing_bytes);
+    EXPECT_THROW(static_cast<void>(ray()), GpuResourceOutOfMemory);
+    EXPECT_THROW(static_cast<void>(shadow()), GpuResourceOutOfMemory);
+    EXPECT_FALSE(mesh_page(large));
+    EXPECT_EQ(second.gpu_memory_snapshot().backing_bytes, pooled.backing_bytes);
+    EXPECT_EQ(second.gpu_memory_snapshot().residency.denials, pooled.residency.denials + 3);
+
+    auto const         ray_shadow = large_bytes + frame_depth_size(512);
+    constexpr unsigned old_extent = 256, next_extent = 512;
+    auto const         old_frames = frame_depth_size(old_extent) + frame_preview_size(old_extent);
+    auto const         next_frames = frame_depth_size(next_extent) + frame_preview_size(next_extent);
+    auto const         active_backing = pooled.backing_bytes + ray_shadow + old_frames;
+    auto const         replacing_backing = active_backing + next_frames;
+    limit(active_backing);
+    auto nodes = ray();
+    auto shadow_depth = shadow();
+    ASSERT_TRUE(targets.resize(old_extent, old_extent));
+    ASSERT_EQ(first.gpu_memory_snapshot().backing_bytes, active_backing);
+    auto old_preview = targets.preview_;
+
+    // Resize admits depth and preview separately. Let depth fit, deny
+    // preview, and verify that the published pair survives the failure.
+    limit(replacing_backing - 1);
+    EXPECT_THROW(targets.resize(next_extent, next_extent), GpuResourceOutOfMemory);
+    EXPECT_EQ(targets.preview_.Get(), old_preview.Get());
+    EXPECT_EQ(targets.view_depth_->GetDesc().Width, old_extent);
+    ASSERT_EQ(second.gpu_memory_snapshot().backing_bytes, active_backing);
+    EXPECT_EQ(second.gpu_memory_snapshot().residency.denials, pooled.residency.denials + 4);
+    auto const before_replacement = first.gpu_memory_snapshot().residency.peak_backing_bytes;
+    limit(replacing_backing);
+    run_with_gpu_held(first, [&] {
+        first.begin();
+        first.submit(false);
+        auto const fence = first.last_submission();
+        ASSERT_TRUE(targets.resize(next_extent, next_extent));
+        ASSERT_NE(targets.preview_.Get(), old_preview.Get());
+        auto const overlap = second.gpu_memory_snapshot();
+        EXPECT_EQ(overlap.backing_bytes, replacing_backing);
+        EXPECT_EQ(overlap.residency.peak_backing_bytes, std::max(before_replacement, replacing_backing));
+        EXPECT_EQ(overlap.subsystem(MemorySubsystem::FrameTargets).pending_retirement_bytes, old_frames);
+        EXPECT_FALSE(mesh_page(large));
+        EXPECT_FALSE(first.submission_complete(fence));
+    });
+    first.wait_idle();
+    auto const after_fence = second.gpu_memory_snapshot();
+    EXPECT_EQ(after_fence.subsystem(MemorySubsystem::FrameTargets).pending_retirement_bytes, 0U);
+    EXPECT_EQ(after_fence.backing_bytes, replacing_backing - frame_depth_size(old_extent));
+    old_preview.Reset();
+    auto const after_alias = second.gpu_memory_snapshot();
+    EXPECT_EQ(after_alias.backing_bytes, replacing_backing - old_frames);
+    EXPECT_EQ(after_alias.residency.peak_backing_bytes, std::max(before_replacement, replacing_backing));
+
+    // Leave room for one dedicated block shared by the mesh and ray callers.
+    limit(after_alias.backing_bytes + large_bytes);
+    auto page = mesh_page(large);
+    ASSERT_TRUE(page);
+    EXPECT_EQ(first.gpu_memory_snapshot().backing_bytes, after_alias.backing_bytes + large_bytes);
+    EXPECT_THROW(static_cast<void>(ray()), GpuResourceOutOfMemory);
+    page.Reset();
+    EXPECT_TRUE(ray());
+
+    // The last physical block must have a single winner even when a
+    // required buffer and an optional range race through different wrappers.
+    auto const denials = first.gpu_memory_snapshot().residency.denials;
+    auto       worker = std::async(std::launch::async, [&] {
+        try {
+            return ray();
+        } catch (GpuResourceOutOfMemory const&) {
+            return decltype(ray()){};
+        }
+    });
+    auto       competing_page =
+        create_optional_resource(first, large, D3D12_RESOURCE_STATE_COMMON, L"Competing page", MemorySubsystem::MeshPages);
+    auto competing_ray = worker.get();
+    EXPECT_NE(competing_ray.Get() != nullptr, competing_page.Get() != nullptr);
+    auto const contested = first.gpu_memory_snapshot();
+    EXPECT_EQ(contested.backing_bytes, after_alias.backing_bytes + large_bytes);
+    EXPECT_EQ(contested.residency.denials, denials + 1);
+}
+
 TEST(GraphicsResourceLifetimesGpu, MemoryPressure) {
     using namespace tajs;
     using graphics::MemorySubsystem;
@@ -820,8 +976,30 @@ TEST(GraphicsResourceLifetimesGpu, SparseTexturePrefix) {
     ASSERT_GT(middle.mapped_tiles, 0U);
     EXPECT_EQ(middle.first_mip, 2U);
     device.wait_idle();
-    constexpr auto tile = std::uint64_t{D3D12_TILED_RESOURCE_TILE_SIZE_IN_BYTES};
-    auto const     middle_bytes = middle.mapped_tiles * tile;
+    constexpr auto           tile = std::uint64_t{D3D12_TILED_RESOURCE_TILE_SIZE_IN_BYTES};
+    D3D12_SUBRESOURCE_TILING middle_start{};
+    UINT                     total_tiles = 0, subresource_count = 1;
+    device.native().GetResourceTiling(middle.resource.Get(), &total_tiles, nullptr, nullptr, &subresource_count, middle.first_mip,
+                                      &middle_start);
+    ASSERT_GT(middle_start.StartTileIndexInOverallResource, 0U);
+    ASSERT_LT(middle_start.StartTileIndexInOverallResource, total_tiles);
+    auto const middle_bytes = (total_tiles - middle_start.StartTileIndexInOverallResource) * tile;
+    EXPECT_EQ(middle.mapped_tiles * tile, middle_bytes);
+    auto const before_backing_denial = device.gpu_memory_snapshot();
+    auto       policy = before_backing_denial.residency.policy;
+    policy.backing_limit_bytes = before_backing_denial.backing_bytes + middle_start.StartTileIndexInOverallResource * tile - 1U;
+    // Allow the exact sparse prefix but rule out a larger replacement
+    // in existing pool slack. Only new backing is short by one byte.
+    device.set_streaming_allocation_limit(before_backing_denial.streaming.allocated_bytes +
+                                          middle_start.StartTileIndexInOverallResource * tile);
+    device.set_residency_policy(policy);
+    auto blocked = upload(0, 2, &middle);
+    device.set_residency_policy(before_backing_denial.residency.policy);
+    EXPECT_FALSE(blocked.resource);
+    auto const backing_denied = device.gpu_memory_snapshot();
+    EXPECT_EQ(backing_denied.backing_bytes, before_backing_denial.backing_bytes);
+    EXPECT_GT(backing_denied.residency.denials, before_backing_denial.residency.denials);
+
     device.set_streaming_allocation_limit(baseline_streaming.allocated_bytes + middle_bytes);
     auto rejected = upload(0, 2, &middle);
     EXPECT_FALSE(rejected.resource);
@@ -842,6 +1020,7 @@ TEST(GraphicsResourceLifetimesGpu, SparseTexturePrefix) {
         full = upload(0, 2, &middle);
         require(full.resource.Get() == middle.resource.Get() && full.mapped_tiles > middle.mapped_tiles,
                 "Sparse texture did not grow in place while held.");
+        EXPECT_EQ(full.mapped_tiles, total_tiles);
         auto const grown = device.gpu_memory_snapshot().subsystem(MemorySubsystem::Materials);
         EXPECT_EQ(grown.allocated_bytes, baseline.allocated_bytes + full.mapped_tiles * tile);
         EXPECT_EQ(grown.pending_retirement_bytes, baseline.pending_retirement_bytes + full.mapped_tiles * tile);
@@ -850,7 +1029,7 @@ TEST(GraphicsResourceLifetimesGpu, SparseTexturePrefix) {
         EXPECT_EQ(streaming.pending_retirement_bytes, baseline_streaming.pending_retirement_bytes + full.mapped_tiles * tile);
     });
     device.wait_idle();
-    auto const full_bytes = full.mapped_tiles * tile;
+    auto const full_bytes = total_tiles * tile;
     auto const drained = device.gpu_memory_snapshot().subsystem(MemorySubsystem::Materials);
     EXPECT_EQ(drained.pending_retirement_bytes, baseline.pending_retirement_bytes);
     EXPECT_EQ(drained.allocated_bytes, baseline.allocated_bytes + full_bytes);

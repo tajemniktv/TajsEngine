@@ -1748,6 +1748,15 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     auto&      local_shadows = shadows.local_maps();
     bool const local_views_changed =
         !std::ranges::equal(std::as_bytes(std::span(local_shadow_views)), std::as_bytes(local_shadows.matrices()));
+    std::optional<LocalShadowMaps> pending_atlas;
+    if (local_shadow_views.size() != local_shadows.matrices().size()) {
+        pending_atlas.emplace(graphics_, std::move(local_shadow_views));
+        // A resident atlas needs a ready replacement before we commit the new light layout.
+        // When no map has been allocated, the first raster consumer still prepares it lazily.
+        if (local_shadows.layers()) {
+            pending_atlas->prepare();
+        }
+    }
     auto const       light_bytes = std::as_bytes(std::span(lights));
     auto const       current_light_bytes = std::as_bytes(std::span(lights_));
     bool const       lights_changed = local_views_changed || !std::ranges::equal(light_bytes, current_light_bytes);
@@ -2096,8 +2105,9 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
                            .reserve_tail = true});
     }
     auto const light_buffer_index = uploads.size();
-    auto const local_shadow_bytes = std::as_bytes(std::span(local_shadow_views));
-    bool const has_local_views = !local_shadow_views.empty();
+    auto const local_matrices = pending_atlas ? pending_atlas->matrices() : std::span<XMFLOAT4X4 const>(local_shadow_views);
+    auto const local_shadow_bytes = std::as_bytes(local_matrices);
+    bool const has_local_views = !local_matrices.empty();
     if (lights_changed) {
         uploads.push_back({.bytes = light_bytes,
                            .final_state = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
@@ -2123,12 +2133,7 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     } else {
         rays_.cancel_atlas();
     }
-    auto                           buffers = graphics::upload_static_buffers(graphics_, uploads);
-    std::optional<LocalShadowMaps> pending_atlas;
-    bool const                     local_storage_changed = local_shadow_views.size() != local_shadows.matrices().size();
-    if (local_storage_changed) {
-        static_cast<void>(pending_atlas.emplace(graphics_, std::exchange(local_shadow_views, {})));
-    }
+    auto                                       buffers = graphics::upload_static_buffers(graphics_, uploads);
     std::optional<FrustumCulling::Publication> culling_publication;
 
     if (batches_changed) {
@@ -2442,7 +2447,7 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     ray_build_pending_ = pending;
     cell_source_ = !excluded_cells_.empty() && (pending || rays_.prepared_acceleration()) ? std::move(world.cell_source) : nullptr;
 
-    bool const reset_atlas = local_views_changed || (lights_changed && local_storage_changed);
+    bool const reset_atlas = local_views_changed || pending_atlas.has_value();
     publish_changes(changes, shadows, world.camera.near_distance_m, reset_atlas, overflow_casters);
     return {.stats = stats, .radiance_changed = radiance_changed, .temporal_changed = temporal_changed};
 }

@@ -30,7 +30,7 @@ struct Mapping {
 // A stable virtual address for a growing suffix. Map the entire packed tail
 // together and expose only initialized levels through MostDetailedMip.
 SampledTexture sparse_suffix(Device& device, SampledTextureUpload const& upload, SampledTexture const& tail, Mapping& mapping,
-                             bool& capacity_deferred) {
+                             ResidencyShortfall& shortfall) {
     auto const levels = static_cast<unsigned>(upload.mips.size()) + tail.mip_levels;
     if (device.capabilities().tiled_resources < D3D12_TILED_RESOURCES_TIER_2 || upload.virtual_levels < levels ||
         upload.virtual_levels > max_texture_mip_levels || std::max(upload.virtual_width, upload.virtual_height) < 512U ||
@@ -74,7 +74,7 @@ SampledTexture sparse_suffix(Device& device, SampledTextureUpload const& upload,
         return {};
     auto const added = total - tile - tail.mapped_tiles;
     if (added) {
-        auto* heap = extend_texture_tiles(device, *resource.Get(), tail.mapped_tiles, added, upload.subsystem, capacity_deferred);
+        auto* heap = extend_texture_tiles(device, *resource.Get(), tail.mapped_tiles, added, upload.subsystem, shortfall);
         if (!heap)
             return {};
         mapping = {heap, std::min<UINT>(first, packed.NumStandardMips), added};
@@ -141,9 +141,9 @@ namespace {
 std::vector<SampledTexture> upload_textures(Device& device, std::span<SampledTextureUpload const> const requests,
                                             SampledTexture const* tail, SampledTexture const* partial = nullptr, unsigned x = 0,
                                             unsigned y = 0, bool finished = true, SampledTextureUpload const* strip = nullptr,
-                                            bool* capacity_deferred = nullptr) {
-    if (capacity_deferred)
-        *capacity_deferred = false;
+                                            ResidencyShortfall* shortfall = nullptr) {
+    if (shortfall)
+        *shortfall = ResidencyShortfall::None;
     if (requests.empty()) {
         return {};
     }
@@ -176,11 +176,11 @@ std::vector<SampledTexture> upload_textures(Device& device, std::span<SampledTex
                 std::max(1U, next.Height >> tail->first_mip) != std::max(1U, base.height >> levels)) {
                 throw std::invalid_argument("Resident mip suffix does not follow the supplied prefix.");
             }
-            bool mapping_deferred = false;
+            ResidencyShortfall mapping_shortfall{};
             if (partial)
                 result = *partial;
             else
-                result = sparse_suffix(device, request, *tail, layout.mapping, mapping_deferred);
+                result = sparse_suffix(device, request, *tail, layout.mapping, mapping_shortfall);
             if (!result.resource) {
                 next.Alignment = 0;
                 next.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
@@ -191,8 +191,8 @@ std::vector<SampledTexture> upload_textures(Device& device, std::span<SampledTex
                 resource = create_optional_resource(device, next, D3D12_RESOURCE_STATE_COMMON, request.name, request.subsystem, nullptr,
                                                     nullptr, nullptr, false, &outcome);
                 if (!resource) {
-                    if (capacity_deferred)
-                        *capacity_deferred = mapping_deferred || outcome == AdmissionResult::Deferred;
+                    if (shortfall)
+                        *shortfall = std::max(mapping_shortfall, residency_shortfall(outcome));
                     return {};
                 }
                 result = {std::move(resource), format, next.MipLevels};
@@ -344,8 +344,8 @@ std::vector<SampledTexture> upload_sampled_textures(Device& device, std::span<Sa
 }
 
 SampledTexture promote_sampled_texture(Device& device, SampledTextureUpload const& prefix, SampledTexture const& resident,
-                                       bool* capacity_deferred) {
-    auto result = upload_textures(device, std::span(&prefix, 1U), &resident, nullptr, 0, 0, true, nullptr, capacity_deferred);
+                                       ResidencyShortfall* shortfall) {
+    auto result = upload_textures(device, std::span(&prefix, 1U), &resident, nullptr, 0, 0, true, nullptr, shortfall);
     if (result.empty()) {
         return {};
     }
@@ -353,7 +353,7 @@ SampledTexture promote_sampled_texture(Device& device, SampledTextureUpload cons
 }
 
 bool upload_mip_strip(Device& device, SampledTextureUpload const& prefix, SampledTexture const& resident, SampledTexture& partial,
-                      std::size_t& offset, std::uint64_t allowance, bool* capacity_deferred) {
+                      std::size_t& offset, std::uint64_t allowance, ResidencyShortfall* shortfall) {
     validate_upload(prefix);
     if (prefix.mips.size() != 1 || offset >= prefix.bytes.size() || bool(offset) != bool(partial.resource.Get()))
         throw std::invalid_argument("Invalid material strip cursor.");
@@ -397,7 +397,7 @@ bool upload_mip_strip(Device& device, SampledTextureUpload const& prefix, Sample
     strip.mips = std::span(&level, 1U);
     strip.bytes = prefix.bytes.subspan(offset, static_cast<std::size_t>(level.row_count) * level.row_bytes);
     auto result = upload_textures(device, std::span(&prefix, 1U), &resident, offset ? &partial : nullptr, column / stride * block,
-                                  row * block, offset + strip.bytes.size() == prefix.bytes.size(), &strip, capacity_deferred);
+                                  row * block, offset + strip.bytes.size() == prefix.bytes.size(), &strip, shortfall);
     if (result.empty())
         return false;
     partial = std::move(result.front());

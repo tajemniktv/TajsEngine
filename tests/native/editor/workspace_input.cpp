@@ -614,7 +614,8 @@ TEST(EditorInputDesktop, NarrowDetachedSettingsSearchBothScopes) {
     editor::Workspace workspace(window);
     workspace.resize(390.F, 520.F);
     workspace.set_view(L"Scene", L"Project", false, editor::TransformTool::Select, false, false, {}, {}, true);
-    workspace.bind_preferences(editor::Workspace::create_preferences_view({}, [] {}));
+    auto const draft = editor::Workspace::create_preferences_view({}, [] {});
+    workspace.bind_preferences(draft);
     auto                state = std::make_shared<editor::ProjectSettingsViewState>();
     editor::DocumentTab tab{.view = 1,
                             .document = {scene::DocumentKind::ProjectSettings, {}},
@@ -632,6 +633,15 @@ TEST(EditorInputDesktop, NarrowDetachedSettingsSearchBothScopes) {
     ASSERT_TRUE(workspace.semantic_tree().perform("settings.editor.search", ui::Action::SetValue, L"camera_speed_mps"));
     check("prefs.speed.value");
     EXPECT_EQ(workspace.semantic_tree().find("prefs.vsync.value"), nullptr);
+    ASSERT_TRUE(workspace.semantic_tree().perform("settings.editor.search", ui::Action::SetValue, L"Mesh pages priority"));
+    check("prefs.gpu_memory.mesh_pages.priority.value");
+    EXPECT_EQ(workspace.semantic_tree().find("prefs.gpu_memory.materials.priority.value"), nullptr);
+    ASSERT_TRUE(workspace.semantic_tree().perform("prefs.gpu_memory.mesh_pages.priority.value", ui::Action::SetValue, L"7"));
+    ASSERT_TRUE(editor::Workspace::apply_preferences_draft(*draft, [](editor::EditorPreferences const& applied) {
+        auto const policy = applied.residency_policy();
+        EXPECT_EQ(policy.budgets[static_cast<std::size_t>(graphics::MemorySubsystem::MeshPages)].priority, 7U);
+        EXPECT_EQ(policy.budgets[static_cast<std::size_t>(graphics::MemorySubsystem::Materials)].priority, 0U);
+    }));
     state->project_selected = true;
     workspace.refresh_settings();
     ASSERT_TRUE(workspace.semantic_tree().perform("project.settings.search", ui::Action::SetValue, L"path_sample_limit"));

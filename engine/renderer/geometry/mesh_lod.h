@@ -1,5 +1,7 @@
 #pragma once
 
+#include "engine/graphics/memory/gpu_memory.h"
+
 #include "engine/assets/mesh_detail.h"
 #include "engine/renderer/frame/frame_options.h"
 #include "engine/renderer/geometry/mesh_pages.h"
@@ -76,7 +78,7 @@ struct MeshLodSelection {
     MeshLodStatus                            status;
     std::vector<MeshPageUploadRange>         uploads;
     bool                                     retry_admission = false;
-    bool                                     capacity_deferred = false;
+    graphics::ResidencyShortfall             shortfall{};
 };
 
 inline constexpr std::size_t mesh_page_row_limit = 4096;

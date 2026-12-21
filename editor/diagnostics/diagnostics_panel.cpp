@@ -1203,7 +1203,14 @@ void memory(Readouts& rows, DiagnosticsView const& state) {
                                bytes(stats.allocated_bytes), bytes(stats.peak_allocated_bytes));
         };
         heading(rows, L"Engine GPU allocations", L"Live ranges include deferred releases");
-        row(rows, L"Heap backing", std::format(L"{} in {} blocks", bytes(memory->backing_bytes), memory->block_count));
+        auto const& residency = memory->residency;
+        auto const  limit = residency.policy.backing_limit_bytes;
+        row(rows, L"Heap backing",
+            std::format(L"{} in {} blocks · {} peak", bytes(memory->backing_bytes), memory->block_count,
+                        bytes(residency.peak_backing_bytes)));
+        row(rows, L"Device backing limit",
+            std::format(L"{} · {} denied", limit == UINT64_MAX ? L"Device budget" : bytes(limit), residency.denials),
+            memory->backing_bytes > limit);
         row(rows, L"Total", allocation(memory->total));
         row(rows, L"Of which awaiting release", bytes(memory->total.pending_retirement_bytes));
         auto const& streaming = memory->streaming;
@@ -1229,10 +1236,18 @@ void memory(Readouts& rows, DiagnosticsView const& state) {
         }
         for (std::size_t index = 0; index < memory->subsystems.size(); ++index) {
             auto const& stats = memory->subsystems[index];
-            if (stats.allocation_count != 0U) {
-                row(rows, wide(graphics::memory_subsystem_names[index]), allocation(stats));
-                if (index == static_cast<std::size_t>(graphics::MemorySubsystem::MeshPages))
-                    row(rows, L"Mesh pages held by fences", bytes(stats.pending_retirement_bytes));
+            auto const& budget = residency.policy.budgets[index];
+            auto const  denied = residency.denied[index];
+            if (stats.allocation_count || denied || budget != graphics::ResidencyBudget{}) {
+                auto const label = wide(graphics::memory_subsystem_names[index]);
+                row(rows, label, allocation(stats), stats.allocated_bytes > budget.hard_bytes);
+                if (stats.pending_retirement_bytes)
+                    row(rows, label + L" awaiting release", bytes(stats.pending_retirement_bytes));
+                if (denied || budget != graphics::ResidencyBudget{})
+                    row(rows, label + L" budget",
+                        std::format(L"Target {} · limit {} · priority {} · {} denied",
+                                    budget.soft_bytes ? bytes(budget.soft_bytes) : L"Off",
+                                    budget.hard_bytes == UINT64_MAX ? L"None" : bytes(budget.hard_bytes), budget.priority, denied));
             }
         }
     } else {

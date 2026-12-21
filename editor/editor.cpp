@@ -189,6 +189,7 @@ public:
             preference_issue = L"Using default editor settings. " + wide(error.what());
         }
         gpu_->device.set_streaming_allocation_limit(preferences_.streaming_allocation_limit_bytes());
+        gpu_->device.set_residency_policy(preferences_.residency_policy());
         main_window().workspace.restore_layout(preferences_.workspace);
         if (scene.empty() || assets::is_model_source(scene)) {
             auto       document = scene.empty() ? SceneDocument{} : tajs::scene::create_default_scene();
@@ -439,6 +440,7 @@ private:
 #endif
             gpu_ = std::make_unique<EditorGraphics>(shader_assets_, validation_, mode_ == EditorMode::Scripted, StartupProgress{});
             gpu_->device.set_streaming_allocation_limit(preferences_.streaming_allocation_limit_bytes());
+            gpu_->device.set_residency_policy(preferences_.residency_policy());
             check_deadline();
             main_window().surface = gpu_->device.create_presentation_surface(main_window().window.handle());
             configure_diagnostics();
@@ -4286,6 +4288,12 @@ private:
             save_editor_preferences(preferences_path_, next);
             if (gpu_ && next.streaming_allocation_limit_mib != preferences_.streaming_allocation_limit_mib)
                 gpu_->device.set_streaming_allocation_limit(next.streaming_allocation_limit_bytes());
+            if (gpu_) {
+                auto const policy = next.residency_policy();
+                if (policy != preferences_.residency_policy()) {
+                    gpu_->device.set_residency_policy(policy);
+                }
+            }
             preferences_ = std::move(next);
         });
     }

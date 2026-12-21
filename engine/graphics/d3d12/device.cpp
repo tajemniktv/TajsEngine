@@ -249,6 +249,7 @@ GpuMemorySnapshot Device::gpu_memory_snapshot() const {
 }
 
 void Device::set_streaming_allocation_limit(std::uint64_t bytes) { graphics::set_streaming_allocation_limit(native(), bytes); }
+void Device::set_residency_policy(ResidencyPolicy const& policy) { graphics::set_residency_policy(native(), policy); }
 
 ID3D12GraphicsCommandList& Device::begin() try {
     copy_queue_.collect();

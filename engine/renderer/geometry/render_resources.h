@@ -194,7 +194,6 @@ private:
     friend class Renderer;
     // Render-thread identity only. Clearing focus never releases a reader.
     Renderer const*                   focused_view_ = nullptr;
-    bool                              focused_waiting_ = false;
     std::unordered_set<std::uint64_t> focused_pages_;
     struct PageAlias {
         std::weak_ptr<assets::MeshAsset const> input, canonical;

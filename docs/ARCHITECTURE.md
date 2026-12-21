@@ -2573,69 +2573,62 @@ and up to 16 pending operations for device-removal reports. This record
 survives ordinary history wrap. Evictions and dropped staging events limit
 what can be reconstructed. A pending fence provides no GPU duration.
 
-All engine-created buffers and textures use one D3D12MA allocator per native
-device. Default pools suballocate heap blocks with a preferred size of 16 MiB.
-Render targets and depth resources use dedicated, zero-initialized allocations
-because a history descriptor can be read before the first producer pass.
-Optional resources first request a compatible range with D3D12MA
-`NEVER_ALLOCATE`. A successful placement consumes no growth budget even when
-the cap is zero. When placement fails, a dedicated allocation must fit
-the remaining cap and device headroom. Mesh pages and particle buffers
-share a remaining growth allowance within each request. Logical capacity
-limits still apply. Disabling optional resources also disables reuse.
+#### Device residency
 
-The native resource retains its allocation and allocator through final release,
-including fence-delayed references. The device ledger holds a weak allocator
-reference to avoid a COM cycle. Subsystem totals count live ranges. Backing
-counts pooled heap capacity plus dedicated allocations across both memory
-segments. The difference includes pool slack. Range reuse after retirement
-does not authorize overlapping transient lifetimes. Those require an explicit
-pass lifetime and aliasing barrier policy.
+One [residency manager](../engine/graphics/diagnostics/resource_events.cpp)
+per native D3D12 device serializes admission through allocation. All wrappers
+share its [policy and counters](../engine/graphics/memory/gpu_memory.h).
+Graphics decides whether the backing fits. Each consumer decides which
+substitutes are valid and when a replacement is ready to publish.
 
-DXGI reports process video-memory usage and budget by segment on adapter node 0.
-Its usage includes allocations outside the engine ledger, such as swap-chain
-buffers, GPU-visible descriptor heaps, vendor SDK resources and driver overhead.
-Its peak is the highest observed sample, measured at segment granularity.
+| Constraint | Charge | Behavior |
+| --- | --- | --- |
+| Physical backing limit | Pooled blocks including slack, committed allocations and explicit sparse texture heaps across both memory segments | Count each heap once. A placement in existing space adds no backing. |
+| Subsystem hard ceiling | Live allocation ranges attributed to the creating subsystem | Applies even to required inputs and placements in existing blocks. Views and descriptors that reuse a resource add no range. |
+| Subsystem soft target | Unused portion of the target up to the hard ceiling | Protect it from lower-priority optional growth and from equal-priority growth that would exceed the requester's own target. Required work can use this space. |
+| Streaming allocation limit | Optional mesh page ranges including pinned roots and material mip promotions including mapped tiles | Additional shared range ceiling. Required mesh and texture inputs, ray products, shadows and staging still count toward their respective subsystem and device totals. |
 
-[Optional GPU allocations](../engine/graphics/memory/admission.h) serialize
-the budget sample and allocation on the native device. Compare incremental
-backing and scratch to available headroom. The DXGI sample already includes
-resident old resources. Pending retirement is a subset of live bytes, counted
-once per resource across submission holds. Canceling a recording keeps
-replacements alive through earlier submissions.
-Explicit sparse texture heaps count toward backing alongside allocator blocks.
-The virtual texture's outstanding holds charge all its mapped heaps once,
-including tiles added before the last hold clears.
+Editor Settings uses MiB. Zero disables the corresponding override. Higher
+priority numbers win. Lowering a ceiling restricts new allocations. Existing
+readers keep their backing. Replacements must fit alongside old generations.
+Pending retirement is a subset of live ranges, counted once across command
+slots and views through final release. An outstanding hold on a virtual
+texture includes tiles added before the last hold clears.
 
-**Streaming allocation limit** in Editor Settings adds a ceiling in MiB to
-these device checks. Zero leaves admission device-driven. The ceiling applies
-across wrappers of the same native device. It counts live optional mesh page
-ranges (including pinned roots) and material mip promotions, including mapped
-heaps. A placement in an existing pool consumes range capacity even when heap
-growth is zero. Views sharing a range pay once. Replacements must fit alongside
-old generations until their final release. Lowering the ceiling restricts new
-allocations and leaves existing readers intact. Diagnostics show live, peak,
-pending retirement and denials. Required texture inputs, exact mesh streams,
-ray and shadow products, staging and unused pool space remain outside this
-ceiling. Check the full allocation ledger and DXGI for overall pressure.
+D3D12MA uses a preferred pool block size of 16 MiB. Under a tight ceiling,
+try an actual placement before opening a dedicated allocation of the required
+size. Render targets and depth resources use dedicated, zero-initialized
+allocations because a history descriptor can be read before the first
+producer pass. [Optional allocations](../engine/graphics/memory/admission.h)
+try compatible ranges before growing within the caller's allowance and
+device headroom. The native resource retains its allocation and allocator.
+The manager holds a weak allocator reference to avoid a COM cycle.
 
-[Ray atlas uploads](../engine/renderer/geometry/render_resources.cpp) and
-[GPU BVH builds](../engine/renderer/transport/gpu_bvh.cpp) use required
-buffers. [Local shadow maps](../engine/renderer/shadows/local_shadow_maps.cpp)
-and the base [directional cascades](../engine/renderer/shadows/directional_cascades.cpp)
-use required depth arrays. The extra directional detail layer uses optional
-device admission. Their replacement lifetimes contribute to the device ledger,
-but there is no joint reservation for a ray build, shadow resize, page and mip.
+DXGI reports process video-memory usage and budget by segment on adapter
+node 0. It overlaps managed backing and includes external costs such as
+swap-chain buffers, descriptor heaps, vendor resources and driver overhead.
+Compare these figures separately. The physical backing limit controls
+managed allocations only. It cannot cap process usage or guarantee residency
+in local VRAM.
 
 Interactive readers sharing RenderResources reuse compatible pages and mips.
-The active Scene viewport in the foreground window has priority when it
-needs more space. On subsequent preparation other views yield exclusive
-refinements, keep pinned coverage and retain demand for retry. A queued draw
-can delay the handoff. The focused view retries without waiting for that
-draw on the CPU. Whichever reader sees an upload complete checks whether
-at least one reader still funds the incoming level before publication.
-This policy depends on views continuing to prepare frames.
-It does not order work across independent RenderResources instances.
+[Outstanding requests](../engine/graphics/memory/residency.h) compete across
+the device by subsystem priority, then by viewport focus. A subsystem ceiling
+can prompt other views of that subsystem to yield. It cannot free capacity by
+evicting another subsystem. On subsequent frame preparation, readers yield
+exclusive refinements, keep required coverage and retry. Upload completion
+checks for a remaining reader before publication. A queued draw can delay
+the handoff. Paused readers need to resume or release their claims.
+
+[Ray uploads](../engine/renderer/geometry/render_resources.cpp) and
+[GPU BVH builds](../engine/renderer/transport/gpu_bvh.cpp) use required
+buffers. [Local shadow maps](../engine/renderer/shadows/local_shadow_maps.cpp)
+and base [directional cascades](../engine/renderer/shadows/directional_cascades.cpp)
+use required depth arrays. The extra directional detail layer is optional.
+Replacing a resident local atlas prepares the new array before publishing
+the new light layout. A denied allocation leaves the old layout usable.
+Admission is per allocation. A frame has no advance reservation covering
+an entire ray build, target resize, shadow update and streaming requests.
 
 When budget data is missing, attempt allocation within the caller's growth
 limit. A denied depth pyramid disables occlusion for that frame. Shadow

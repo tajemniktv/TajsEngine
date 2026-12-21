@@ -653,3 +653,65 @@ TEST(SettingsTypedScopes, EditorStreamingAllocationLimitRoundTrip) {
     editor::save_editor_preferences(path, reopened);
     EXPECT_EQ(editor::load_editor_preferences(path).streaming_allocation_limit_bytes(), std::numeric_limits<std::uint64_t>::max());
 }
+
+TEST(SettingsTypedScopes, EditorGpuMemoryBudgetRoundTrip) {
+    using namespace tajs;
+    test::TestDirectory temp;
+    auto const          path = std::filesystem::path(temp.path()) / "editor.ini";
+    std::ofstream(path) << "streaming_allocation_limit_mib=768\n";
+    auto       preferences = editor::load_editor_preferences(path);
+    auto const default_policy = preferences.residency_policy();
+    EXPECT_EQ(default_policy.backing_limit_bytes, std::numeric_limits<std::uint64_t>::max());
+    for (auto const& budget : default_policy.budgets) {
+        EXPECT_EQ(budget.soft_bytes, 0U);
+        EXPECT_EQ(budget.hard_bytes, std::numeric_limits<std::uint64_t>::max());
+        EXPECT_EQ(budget.priority, 0U);
+    }
+    auto const schema = editor::editor_setting_schema();
+    auto const apply = [&](std::string_view key, std::string_view value, std::string_view unit) {
+        SCOPED_TRACE(key);
+        auto const setting = std::ranges::find(schema, key, &editor::EditorSetting::key);
+        ASSERT_NE(setting, schema.end());
+        EXPECT_EQ(setting->unit, unit);
+        EXPECT_EQ(setting->scopes, static_cast<core::SettingScopeMask>(core::SettingScope::Editor));
+        EXPECT_FALSE(setting->presentation_key.empty());
+        EXPECT_EQ(setting->get(preferences), core::SettingValue{0U});
+        EXPECT_THROW(editor::edit_editor_setting(preferences, *setting, "-1"), std::invalid_argument);
+        editor::edit_editor_setting(preferences, *setting, value);
+    };
+
+    apply("gpu_memory_backing_limit_mib", "4096", "MiB");
+    apply("gpu_memory.materials.soft_target_mib", "512", "MiB");
+    apply("gpu_memory.materials.hard_ceiling_mib", "1024", "MiB");
+    apply("gpu_memory.materials.priority", "9", "");
+    apply("gpu_memory.mesh_pages.soft_target_mib", "128", "MiB");
+    apply("gpu_memory.mesh_pages.hard_ceiling_mib", "256", "MiB");
+    apply("gpu_memory.mesh_pages.priority", "3", "");
+    editor::save_editor_preferences(path, preferences);
+    auto const reopened = editor::load_editor_preferences(path);
+    EXPECT_EQ(reopened, preferences);
+    EXPECT_EQ(reopened.streaming_allocation_limit_mib, 768U);
+    auto const policy = reopened.residency_policy();
+    EXPECT_EQ(policy.backing_limit_bytes, 4'294'967'296ULL);
+    auto const& materials = policy.budgets[static_cast<std::size_t>(graphics::MemorySubsystem::Materials)];
+    EXPECT_EQ(materials.soft_bytes, 536'870'912ULL);
+    EXPECT_EQ(materials.hard_bytes, 1'073'741'824ULL);
+    EXPECT_EQ(materials.priority, 9U);
+    auto const& mesh_pages = policy.budgets[static_cast<std::size_t>(graphics::MemorySubsystem::MeshPages)];
+    EXPECT_EQ(mesh_pages.soft_bytes, 134'217'728ULL);
+    EXPECT_EQ(mesh_pages.hard_bytes, 268'435'456ULL);
+    EXPECT_EQ(mesh_pages.priority, 3U);
+
+    auto const subsystem_fields = std::ranges::count_if(schema, [](auto const& setting) { return setting.key.starts_with("gpu_memory."); });
+    EXPECT_EQ(subsystem_fields, 3 * static_cast<std::ptrdiff_t>(graphics::MemorySubsystem::Count));
+
+    auto const mesh_ceiling = std::ranges::find(schema, "gpu_memory.mesh_pages.hard_ceiling_mib", &editor::EditorSetting::key);
+    ASSERT_NE(mesh_ceiling, schema.end());
+    preferences = reopened;
+    editor::edit_editor_setting(preferences, *mesh_ceiling, std::nullopt);
+    auto const  reset = preferences.residency_policy();
+    auto const& reset_mesh_pages = reset.budgets[static_cast<std::size_t>(graphics::MemorySubsystem::MeshPages)];
+    EXPECT_EQ(reset_mesh_pages.hard_bytes, std::numeric_limits<std::uint64_t>::max());
+    EXPECT_EQ(reset_mesh_pages.soft_bytes, mesh_pages.soft_bytes);
+    EXPECT_EQ(reset_mesh_pages.priority, mesh_pages.priority);
+}
