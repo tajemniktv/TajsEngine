@@ -177,6 +177,7 @@ public:
     LightingDrawCounts const& lighting_draws() const { return lighting_draws_; }
     TerrainLodStatus const& terrain_lods() const { return terrain_lod_status_; }
     GeometryRowLayout const* geometry_rows() const { return mesh_selection_.layout.get(); }
+    PageDemandStats const& page_demand() const { return page_demand_; }
     MeshLodStatus const& mesh_lods() const { return mesh_selection_.status; }
     // Missing detail from the last completed request pass for this publication.
     [[nodiscard]] std::span<MeshPageRequest const> mesh_page_requests() const {
@@ -281,14 +282,17 @@ private:
     std::vector<unsigned>                     terrain_levels_;
     TerrainLodStatus                          terrain_lod_status_{};
     MeshLodCache                              mesh_cache_{resources_.get()};
-    MeshLodSelection                          mesh_selection_;
-    std::optional<MeshLodWindow>              mesh_window_;
-    bool                                      mesh_transfers_pending_ = false;
-    MeshDisplacementCache                     displacement_cache_;
-    MeshDisplacementStatus                    displacement_status_;
-    bool                                      lod_ray_queries_ = false;
-    bool                                      defer_rays_ = false;
-    bool                                      interactive_world_ = false;
+    PageDemandStats                           page_demand_{};
+    std::uint64_t                             page_frame_ = 0;
+    void accept_mesh_selection(MeshLodSelection&& selection);
+    MeshLodSelection             mesh_selection_;
+    std::optional<MeshLodWindow> mesh_window_;
+    bool                         mesh_transfers_pending_ = false;
+    MeshDisplacementCache        displacement_cache_;
+    MeshDisplacementStatus       displacement_status_;
+    bool                         lod_ray_queries_ = false;
+    bool                         defer_rays_ = false;
+    bool                         interactive_world_ = false;
 
     void prepare_cluster_preview(FramePlan const& plan);
     struct FrameSlot {

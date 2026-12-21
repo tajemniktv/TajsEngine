@@ -931,6 +931,16 @@ MeshLodWindow selection_window(Camera const& camera, unsigned width, unsigned he
 }
 } // namespace
 
+void Renderer::accept_mesh_selection(MeshLodSelection&& selection) {
+    auto const& old = mesh_selection_.feedback;
+    if (old && old != selection.feedback && old->unresolved) {
+        ++page_demand_.superseded;
+    }
+    page_demand_.cpu_requests += selection.status.paging.cpu_requests;
+    page_demand_.gpu_requests += selection.status.paging.gpu_requests;
+    mesh_selection_ = std::move(selection);
+}
+
 SceneUploadStats Renderer::stage_world(scene::RenderWorldSnapshot world, FrameOptions const& request, FramePublication publication,
                                        bool interactive, scene::RenderWorldSnapshot const* base) {
     TAJS_PROFILE_SCOPE_CATEGORY("Renderer.SetWorld", diagnostics::Category::Scene);
@@ -1093,7 +1103,7 @@ SceneUploadStats Renderer::stage_world(scene::RenderWorldSnapshot world, FrameOp
     displacement_status_ = displacement;
     terrain_levels_ = std::move(selection.levels);
     terrain_lod_status_ = selection.status;
-    mesh_selection_ = std::move(meshes);
+    accept_mesh_selection(std::move(meshes));
     mesh_cache_.retire_unused();
     // An animated pose already selected its resident geometry here. prepare()
     // still checks camera coverage, terrain changes, admission and completed cooks.
@@ -1173,6 +1183,8 @@ void Renderer::prepare(Camera const& camera, FrameOptions const& requested) {
         terrain_levels_.resize(terrain_layout_.size());
     }
     auto const& feedback = mesh_selection_.feedback;
+    auto        demand_camera = camera;
+    bool        retain_table = false;
     if (mesh_window_) {
         // A payload ceiling changes funding, never the requested screen
         // error. All other view and publication inputs still have to agree.
@@ -1180,11 +1192,42 @@ void Renderer::prepare(Camera const& camera, FrameOptions const& requested) {
         compatible.budget_kib = detail.mesh_page_budget_kib;
         bool const covered = compatible.covers(camera, targets_.display_width_, targets_.display_height_, detail, readers.shadow_maps);
         bool const moved = page_pose(camera) != page_pose(mesh_window_->camera);
-        if (covered && feedback && feedback->ready && feedback->pose == page_pose(camera) && !mesh_cache_.cooks_ready())
-            readers.feedback = feedback.get();
-        if (!covered || detail.mesh_page_budget_kib != mesh_window_->budget_kib ||
-            (moved && (readers.feedback || (feedback && feedback->unavailable) || mesh_selection_.status.paging.feedback_overflow)))
+        retain_table = covered && feedback && !mesh_cache_.cooks_ready();
+        if (retain_table && feedback->unresolved && !feedback->pending && !feedback->ready) {
+            ++page_demand_.invalid;
+            feedback->unresolved = false;
+        }
+        bool refresh = false;
+        if (retain_table && feedback->ready && feedback->pose) {
+            auto const age = page_frame_ - feedback->issued_frame;
+            // Bound motion from the issuing pose as well as the cut anchor.
+            // Opposite edges of one turn window can be two windows apart.
+            auto const& pose = *feedback->pose;
+            compatible.camera.yaw = pose[0];
+            compatible.camera.pitch = pose[1];
+            compatible.camera.roll = pose[2];
+            compatible.camera.position = {pose[3], pose[4], pose[5]};
+            compatible.view_independent = false;
+            bool const close = compatible.covers(camera, targets_.display_width_, targets_.display_height_, detail, readers.shadow_maps);
+            if (age > PageFeedback::max_age_frames || !close) {
+                if (feedback->unresolved) {
+                    ++page_demand_.expired;
+                    feedback->unresolved = false;
+                }
+                feedback->ready = false;
+                if (moved || pose != page_pose(camera)) {
+                    feedback->pose.reset();
+                }
+            } else if (feedback->unresolved || pose == page_pose(camera)) {
+                readers.feedback = feedback.get();
+                demand_camera = compatible.camera;
+                refresh = feedback->unresolved && (moved || pose != page_pose(mesh_window_->camera));
+            }
+        }
+        if (!covered || detail.mesh_page_budget_kib != mesh_window_->budget_kib || refresh ||
+            (moved && ((feedback && feedback->unavailable) || mesh_selection_.status.paging.feedback_overflow))) {
             mesh_window_.reset();
+        }
     }
     if (lod_source_ && mesh_window_ && !mesh_transfers_pending_) {
         mesh_selection_.uploads.clear();
@@ -1199,8 +1242,11 @@ void Renderer::prepare(Camera const& camera, FrameOptions const& requested) {
                                          requested.output == Output::PathReference);
         terrain_lod_status_ = terrain->status;
     }
-    if (lod_source_ && (!mesh_window_ || mesh_selection_.retry_admission || mesh_cache_.cooks_ready() ||
-                        (yield_pages && mesh_selection_.status.paging.resident) || (terrain && terrain->levels != terrain_levels_))) {
+    // While the next answer is in flight the existing cut remains valid.
+    // A denied page alone must not restart CPU prediction on every frame.
+    bool const retry = mesh_selection_.retry_admission && !(retain_table && feedback->pending);
+    if (lod_source_ && (!mesh_window_ || retry || mesh_cache_.cooks_ready() || (yield_pages && mesh_selection_.status.paging.resident) ||
+                        (terrain && terrain->levels != terrain_levels_))) {
         auto const selection_begin = diagnostics::now();
         // Independent reference renders retain the authored geometry. Other
         // providers share one selected publication, including rays and shadows.
@@ -1216,7 +1262,8 @@ void Renderer::prepare(Camera const& camera, FrameOptions const& requested) {
         auto const selection_end = diagnostics::now();
         auto&      timings = meshes.status.paging.preparation;
         timings.select_ms = diagnostics::milliseconds(selection_begin, selection_end);
-        if (selection.levels != terrain_levels_ || meshes.choices != mesh_selection_.choices) {
+        bool const changed = selection.levels != terrain_levels_ || meshes.choices != mesh_selection_.choices;
+        if (changed) {
             std::optional<ScenePublication> patch;
             if (detail.gpu_geometry && selection.levels == terrain_levels_ && !meshes.status.paging.pending_sources &&
                 !mesh_selection_.status.paging.pending_sources && !lod_source_->particle_batch) {
@@ -1258,15 +1305,28 @@ void Renderer::prepare(Camera const& camera, FrameOptions const& requested) {
             meshes.layout = mesh_selection_.layout;
         // Retrying denied demand at a fixed pose must not allocate a new
         // readback and issue the same query every frame.
-        if (readers.feedback && meshes.feedback && meshes.choices == mesh_selection_.choices)
-            meshes.feedback = mesh_selection_.feedback;
+        if (readers.feedback) {
+            auto const age = page_frame_ - feedback->issued_frame;
+            meshes.status.paging.feedback_age_frames = static_cast<unsigned>(age);
+            if (feedback->unresolved) {
+                ++page_demand_.accepted;
+                page_demand_.age_frames += age;
+                page_demand_.maximum_age_frames = std::max(page_demand_.maximum_age_frames, age);
+                feedback->unresolved = false;
+            }
+        }
+        if (retain_table && meshes.feedback && !changed) {
+            meshes.feedback = feedback;
+        }
         meshes.status.paging.feedback_refresh = readers.feedback != nullptr;
-        mesh_selection_ = std::move(meshes);
+        accept_mesh_selection(std::move(meshes));
         mesh_cache_.retire_unused();
         // Terrain still evaluates its own screen error every frame.
         if ((interactive_world_ || detail.gpu_geometry) && !mesh_window_ && needs_mesh_lods(detail)) {
-            mesh_window_ =
-                selection_window(camera, targets_.display_width_, targets_.display_height_, detail, mesh_selection_, readers.shadow_maps);
+            // The next completion still has to refresh a camera that
+            // stopped moving while its older request was in flight.
+            mesh_window_ = selection_window(demand_camera, targets_.display_width_, targets_.display_height_, detail, mesh_selection_,
+                                            readers.shadow_maps);
         } else if (mesh_window_) {
             mesh_window_->view_independent = pose_independent(mesh_selection_.status);
         }
@@ -1918,7 +1978,9 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
             return;
         auto&      batch = *mesh_selection_.feedback;
         auto const pose = page_pose(camera);
-        if (!batch.pending && !batch.unavailable && batch.pose != pose) {
+        // begin() can retire a submission after prepare(). Leave that new
+        // result intact for the next prepare instead of overwriting it.
+        if (!batch.pending && !batch.unavailable && batch.pose != pose && !batch.unresolved) {
             XMFLOAT4X4 stable{};
             XMStoreFloat4x4(&stable,
                             camera_view * camera.projection(static_cast<float>(targets_.display_width_) / targets_.display_height_));
@@ -1927,6 +1989,13 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
             batch.pose = pose;
             scene_.record_feedback(list, mesh_selection_.feedback, stable, forward, camera.near_distance_m,
                                    camera.projection_kind == scene::CameraProjection::Perspective);
+            if (batch.pending) {
+                batch.issued_frame = page_frame_;
+                batch.unresolved = true;
+                ++page_demand_.issued;
+            } else {
+                batch.pose.reset();
+            }
         }
     };
     camera_culling_ = begin_stage(Stage::Culling);
@@ -2229,7 +2298,9 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
                           .pixel_samples = phase.pixel_samples(),
                           .submission_counters = bool(copies),
                           .submissions = submissions};
+    ++page_frame_;
     mesh_selection_.status.paging.feedback_refresh = false;
+    mesh_selection_.status.paging.feedback_age_frames = 0;
     recorded->record_end_ticks = diagnostics::now();
     recorded->record_end_ns = graphics::diagnostics_nanoseconds();
     mesh_transfers_pending_ = false;

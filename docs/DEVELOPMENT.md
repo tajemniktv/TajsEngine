@@ -494,6 +494,27 @@ Pass `--scale-scene` for the optional culling comparison. Use
 For performance comparisons use the same Release binary configuration, adapter,
 inputs and warmups, with graphics validation disabled.
 
+### Interactive geometry demand
+
+Run the controlled motion and pressure checks with
+`python tools/tajs.py test --filter 'MovingCamera(ConsumesBoundedFeedback|RejectsOldRequests)|SharedDemandPreservesOffscreenCaster'`.
+The separate Lab route takes a local native Scene. From the repository root
+with CarConcept imported into Lab, run
+
+```powershell
+$env:TAJS_DEMAND_SCENE = "$PWD\projects\Lab\Content\glTF\CarConcept\CarConcept.tscene"
+& .\cmake-build-clang-development\TajsEngine.exe --test --gtest_also_run_disabled_tests --gtest_filter=RendererGeometryComparisonGpu.DISABLED_LabDemandRoute
+```
+
+This route frames the bounds, warms the view and queues 96 moving frames
+at 1280×720 with a 256 KiB payload budget. It requires visible geometry,
+unmet detail and GPU demand. Exact recovery is off to expose paging.
+Draw time includes queue backpressure. Recording and selection are CPU
+subsets. The culling interval includes page requests and other culling work.
+Pinned-only time sums scene GPU intervals with unmet requests and no
+resident detail. Memory peaks cover the device lifetime including warmup.
+Compare the same Scene revision, build and adapter.
+
 ### Path scaling
 
 Use `python tools/tajs.py benchmark motion --route cornell --path-sweep 128 --size 160x90 --frames 24 --warmups 6 --instrumentation timing`.

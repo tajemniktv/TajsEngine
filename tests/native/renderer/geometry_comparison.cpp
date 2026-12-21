@@ -25,6 +25,8 @@
 #include <cmath>
 #include <cstring>
 #include <format>
+#include <functional>
+#include <cstdlib>
 #include <iostream>
 #include <limits>
 #include <numeric>
@@ -988,6 +990,431 @@ TEST(RendererGeometryComparisonGpu, ResidentHierarchyMatchesCpuCuts) {
 
 static void settle_pages(renderer::Renderer&, scene::Camera const&, renderer::FrameOptions const&);
 
+// Sample completed queue intervals and per-view decisions. Capture/readback,
+// initialization, and the drain after the last submission are outside CPU draw time.
+void demand_route(renderer::Renderer& view, graphics::Device& device, scene::Camera camera, renderer::FrameOptions frame, unsigned steps,
+                  std::function<void()> const& draw_other = {}) {
+    using namespace renderer;
+    auto const          start = view.page_demand();
+    auto const          first = view.last_recorded_frame_id();
+    double              elapsed = 0;
+    std::vector<double> draws, intervals;
+    draws.reserve(steps);
+    intervals.reserve(steps);
+    for (unsigned i = 1; i <= steps; ++i) {
+        if (draw_other) {
+            draw_other();
+        }
+        auto const begin = std::chrono::steady_clock::now();
+        camera.position.x += .004F;
+        camera.yaw += .001F;
+        view.draw(camera, frame, FrameExecution::Queued);
+        draws.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - begin).count());
+        elapsed += draws.back();
+    }
+    device.wait_idle();
+    view.collect_diagnostics();
+    auto const frames = view.diagnostics_history(first);
+    ASSERT_EQ(frames.size(), steps);
+    auto const end = view.page_demand();
+    auto const accepted = end.accepted - start.accepted;
+    EXPECT_GT(accepted, 0U);
+    EXPECT_LE(end.maximum_age_frames, 4U);
+    EXPECT_GT(end.gpu_requests, start.gpu_requests);
+    EXPECT_EQ(end.invalid, start.invalid);
+    auto const outstanding = [](PageDemandStats const& stats) {
+        return stats.issued - stats.accepted - stats.expired - stats.superseded - stats.invalid;
+    };
+    EXPECT_LE(outstanding(end), 1U);
+    unsigned pinned = 0, refreshes = 0, unmet = 0;
+    double   unmet_ms = 0;
+    double   pinned_ms = 0, cull = 0, cpu = 0, gpu = 0, selection = 0;
+    for (auto const& f : frames) {
+        ASSERT_TRUE(f->plan.effective.gpu_geometry);
+        ASSERT_TRUE(f->timings.measured(Stage::Culling));
+        ASSERT_EQ(f->gpu.status, diagnostics::Status::Valid);
+        ASSERT_GT(f->gpu.frequency, 0U);
+        ASSERT_GT(f->gpu.ticks.size(), 1U);
+        double const interval = 1000. * (f->gpu.ticks.back() - f->gpu.ticks.front()) / f->gpu.frequency;
+        gpu += interval;
+        intervals.push_back(interval);
+        cpu += (f->record_end_ns - f->record_begin_ns) * 1e-6;
+        cull += f->timings.stage(Stage::Culling);
+        auto const& p = f->workload.detail_pages;
+        selection += p.preparation.select_ms;
+        if (p.feedback_refresh) {
+            ++refreshes;
+            EXPECT_LE(p.feedback_age_frames, 4U);
+        }
+        if (p.unmet_pages) {
+            ++unmet;
+            unmet_ms += interval;
+        }
+        if (p.unmet_pages && !p.resident) {
+            ++pinned;
+            pinned_ms += interval;
+        }
+    }
+    auto const memory = device.gpu_memory_snapshot();
+    std::ranges::sort(draws);
+    std::ranges::sort(intervals);
+    auto const p95 = (steps * 95 + 99) / 100 - 1;
+    std::cout << std::format(
+        "Route outstanding_start={} outstanding_end={} unmet_frames={} unmet_gpu_ms={:.3f} draw_p95_ms={:.3f} gpu_p95_ms={:.3f}\n",
+        outstanding(start), outstanding(end), unmet, unmet_ms, draws.at(p95), intervals.at(p95));
+    std::cout << std::format(
+        "Demand frames={} issued={} accepted={} expired={} superseded={} invalid={} mean_age={:.2f} max_age={} refreshes={} cpu_groups={} gpu_groups={} pinned_only={} pinned_gpu_ms={:.3f} draw_ms={:.3f} record_ms={:.3f} select_ms={:.3f} gpu_ms={:.3f} cull_ms={:.3f} backing={} peak={} ranges={} peak_ranges={}\n",
+        steps, end.issued - start.issued, accepted, end.expired - start.expired, end.superseded - start.superseded,
+        end.invalid - start.invalid, double(end.age_frames - start.age_frames) / std::max<std::uint64_t>(1, accepted),
+        end.maximum_age_frames, refreshes, end.cpu_requests - start.cpu_requests, end.gpu_requests - start.gpu_requests, pinned, pinned_ms,
+        elapsed / steps, cpu / steps, selection / steps, gpu / steps, cull / steps, memory.backing_bytes,
+        memory.residency.peak_backing_bytes, memory.total.allocated_bytes, memory.total.peak_allocated_bytes);
+}
+
+TEST(RendererGeometryComparisonGpu, SharedDemandPreservesOffscreenCaster) {
+    using namespace renderer;
+    using Group = graphics::MemorySubsystem;
+    graphics::Device device(test::validation());
+    auto             resources = std::make_shared<RenderResources>(device);
+    Renderer         moving(device, test::shader_assets(), resources), fixed(device, test::shader_assets(), resources);
+    moving.resize(width, height);
+    fixed.resize(width, height);
+    auto world = textured_grid();
+    world.camera.position.z = -24;
+    world.camera.vertical_fov_degrees = 60;
+    world.camera.far_distance_m = 60;
+    auto& grid = world.sections.front();
+    grid.casts_shadows = false;
+    grid.material.base_color_texture.image = std::make_shared<assets::ImageAsset const>(
+        assets::ImageAsset{platform::encode_texture_png({512, 512, std::vector<std::uint8_t>(512 * 512 * 4, 255)})});
+    auto& light = world.lights.front();
+    light.properties.direction = {.70710678F, 0, -.70710678F};
+    light.properties.shadows = true;
+    light.properties.intensity = 4;
+    // A second chart at x=40 needs a distinct detail allocation after a
+    // camera cut. Keep texture identity so only geometry changes there.
+    auto other = grid;
+    other.id = 13;
+    auto distinct = std::make_shared<assets::MeshAsset>(*grid.mesh);
+    distinct->vertices.front().uv.x = .25F;
+    other.mesh = distinct;
+    test::set_translation(other, {40, 0, 0});
+    other.bounds = test::bounds(other);
+    world.sections.push_back(other);
+    // At z=-14 the horizontal view ends at x=8.66, well before this
+    // box. The center's light segment crosses the box at x=14.
+    auto& box = world.sections.emplace_back(test::section(99));
+    test::set_scale(box, {3, 3, 3});
+    test::set_translation(box, {14, 0, -14});
+    box.bounds = test::bounds(box);
+    world.bounds = {{-8, -8, -16}, {49, 8, 1}};
+    FrameOptions frame{.technique = Technique::Off, .ambient_occlusion = false};
+    frame.gpu_geometry = frame.mesh_cluster_culling = frame.gpu_frustum_culling = true;
+    frame.static_mesh_lod_error_pixels = .001F;
+    frame.recover_mesh_detail = false;
+    frame.mesh_page_budget_kib = 1;
+    frame.material_mip_upload_kib = 4096;
+    auto shadow = frame;
+    shadow.technique = Technique::Hard;
+    shadow.diffuse_indirect = scene::DiffuseIndirect::Probes;
+    shadow.shadow_receiver = ShadowReceiverRequest{width / 2, height / 2, 0};
+    auto camera = world.camera;
+    fixed.set_interactive_world(world, shadow);
+    fixed.draw(camera, shadow);
+    settle_pages(fixed, camera, shadow);
+    auto check_shadow = [&](bool blocked) {
+        fixed.draw(world.camera, shadow);
+        auto const sample = fixed.shadow_receiver(*shadow.shadow_receiver);
+        ASSERT_TRUE(sample && sample->receiver);
+        EXPECT_EQ(sample->receiver->entity, 12U);
+        EXPECT_EQ(sample->source, ReceiverSource::Map);
+        EXPECT_EQ(sample->sample.visibility, blocked ? 0.F : 1.F);
+        auto const hit = fixed.trace_shadow_segment({0, 0, -.2F}, {20, 0, -20.2F});
+        EXPECT_EQ(hit.status, blocked ? ShadowSegmentStatus::Blocked : ShadowSegmentStatus::Clear);
+        if (blocked)
+            EXPECT_EQ(hit.entity, 99U);
+    };
+    ASSERT_NO_FATAL_FAILURE(check_shadow(true));
+    moving.set_interactive_world(world, frame);
+    moving.set_viewport_focused(true);
+    moving.draw(camera, frame);
+    settle_pages(moving, camera, frame);
+    device.wait_idle();
+    for (unsigned i = 0; i < 4; ++i)
+        moving.draw(camera, frame);
+    ASSERT_GT(moving.material_mips().resident_mip, 0U);
+    auto const base = device.gpu_memory_snapshot();
+    for (auto group : {Group::MeshPages, Group::Materials, Group::RayTracing, Group::Shadows}) {
+        ASSERT_GT(base.subsystem(group).allocated_bytes, 0U) << int(group);
+    }
+    auto policy = base.residency.policy;
+    policy.backing_limit_bytes = base.backing_bytes;
+    device.set_residency_policy(policy);
+    device.set_streaming_allocation_limit(base.streaming.allocated_bytes);
+    frame.mesh_page_budget_kib = 256;
+    camera.position.x += .005F;
+    camera.vertical_fov_degrees = 12.F;
+    moving.draw(camera, frame);
+    std::cout << std::format("Mip requested={} resident={} blocked={}\n", moving.material_mips().requested_mip,
+                             moving.material_mips().resident_mip, moving.material_mips().gpu_admission_blocked);
+    EXPECT_EQ(moving.material_mips().requested_mip, 0U);
+    EXPECT_GT(moving.material_mips().gpu_admission_blocked, 0U);
+    ASSERT_GT(moving.mesh_lods().paging.device_denied, 0U);
+    EXPECT_EQ(moving.mesh_lods().paging.resident, 0U);
+    auto const draw_fixed = [&] { fixed.draw(world.camera, shadow, FrameExecution::Queued); };
+    ASSERT_NO_FATAL_FAILURE(demand_route(moving, device, camera, frame, 12, draw_fixed));
+    // The narrow view lies wholly inside the first grid. A single lost
+    // region anywhere in the pinned cut leaves a detectable hole.
+    auto const unbroken = [](auto const& image) { return std::ranges::all_of(image.pixels, [](auto id) { return id == 12U; }); };
+    EXPECT_TRUE(unbroken(moving.capture_surface_ids()));
+    EXPECT_LE(device.gpu_memory_snapshot().backing_bytes, base.backing_bytes);
+    ASSERT_NO_FATAL_FAILURE(check_shadow(true));
+    device.set_residency_policy(base.residency.policy);
+    device.set_streaming_allocation_limit(base.streaming.limit_bytes);
+    camera.position.x += .048F;
+    camera.yaw += .012F;
+    ASSERT_NO_FATAL_FAILURE(demand_route(moving, device, camera, frame, 12, draw_fixed));
+    EXPECT_GT(moving.mesh_lods().paging.resident, 0U);
+    EXPECT_EQ(moving.material_mips().resident_mip, 0U);
+    EXPECT_TRUE(unbroken(moving.capture_surface_ids()));
+    EXPECT_EQ(fixed.mesh_lods().paging.resident, 0U);
+    ASSERT_NO_FATAL_FAILURE(check_shadow(true));
+    auto const after = device.gpu_memory_snapshot();
+    std::cout << std::format("Shared before={} after={} peak={} mesh={} materials={} rays={} shadows={} peak_mesh={}\n", base.backing_bytes,
+                             after.backing_bytes, after.residency.peak_backing_bytes, base.subsystem(Group::MeshPages).allocated_bytes,
+                             base.subsystem(Group::Materials).allocated_bytes, base.subsystem(Group::RayTracing).allocated_bytes,
+                             base.subsystem(Group::Shadows).allocated_bytes, after.subsystem(Group::MeshPages).peak_allocated_bytes);
+    // Replace the active detail with a different source while both readers
+    // are in flight. Sample actual held ranges before releasing the fence.
+    graphics::GpuMemorySnapshot held;
+    camera.position.x += .048F;
+    camera.yaw += .012F;
+    test::run_with_gpu_held(device, [&] {
+        fixed.draw(world.camera, shadow, FrameExecution::Queued);
+        moving.draw(camera, frame, FrameExecution::Queued);
+        auto const fence = device.last_submission();
+        camera.position.x = 40;
+        moving.prepare(camera, frame);
+        EXPECT_GT(moving.mesh_lods().paging.resident, 0U);
+        ASSERT_FALSE(moving.mesh_page_uploads().empty());
+        EXPECT_EQ(moving.mesh_page_uploads().front().source, 1U);
+        held = device.gpu_memory_snapshot();
+        EXPECT_GT(held.streaming.allocated_bytes, after.streaming.allocated_bytes);
+        EXPECT_GT(held.streaming.pending_retirement_bytes, 0U);
+        EXPECT_FALSE(device.submission_complete(fence));
+    });
+    device.wait_idle();
+    auto const retired = device.gpu_memory_snapshot();
+    EXPECT_EQ(retired.streaming.pending_retirement_bytes, 0U);
+    EXPECT_LT(retired.streaming.allocated_bytes, held.streaming.allocated_bytes);
+    std::cout << std::format("Replacement backing={} held={} retired={} streaming={} pending={} remaining={}\n", after.backing_bytes,
+                             held.backing_bytes, retired.backing_bytes, held.streaming.allocated_bytes,
+                             held.streaming.pending_retirement_bytes, retired.streaming.allocated_bytes);
+    moving.draw(camera, frame);
+    EXPECT_EQ(moving.capture_surface_ids().pixels.at(width * (height / 2) + width / 2), 13U);
+    ASSERT_NO_FATAL_FAILURE(check_shadow(true));
+    // Move the only blocker away. A constant black or stale map fails.
+    test::set_translation(box, {14, 6, -14});
+    box.bounds = test::bounds(box);
+    fixed.set_interactive_world(world, shadow);
+    ASSERT_NO_FATAL_FAILURE(check_shadow(false));
+}
+
+// Local Lab is mutable and is never a dependency of the default suite.
+// Run explicitly with TAJS_DEMAND_SCENE set to a native Scene path.
+TEST(RendererGeometryComparisonGpu, DISABLED_LabDemandRoute) {
+    using namespace renderer;
+    wchar_t*    raw = nullptr;
+    std::size_t length = 0;
+    ASSERT_EQ(_wdupenv_s(&raw, &length, L"TAJS_DEMAND_SCENE"), 0);
+    std::unique_ptr<wchar_t, decltype(&std::free)> path(raw, std::free);
+    ASSERT_TRUE(path);
+    graphics::Device device(test::validation());
+    Renderer         view(device, test::shader_assets());
+    view.resize(1280, 720);
+    auto const opened = scene::open_scene(path.get());
+    auto       world = scene::extract_render_world(opened.document, opened.assets);
+    ASSERT_FALSE(world.sections.empty());
+    auto const lo = world.bounds.min, hi = world.bounds.max;
+    auto const extent = std::max({hi.x - lo.x, hi.y - lo.y, hi.z - lo.z});
+    ASSERT_GT(extent, 0.F);
+    auto& eye = world.camera;
+    eye = {};
+    eye.vertical_fov_degrees = 60;
+    eye.position = {(lo.x + hi.x) * .5F, (lo.y + hi.y) * .5F, lo.z - extent};
+    eye.far_distance_m = extent * 5;
+    eye.near_distance_m = extent * .001F;
+    FrameOptions frame{.technique = Technique::Off, .ambient_occlusion = false};
+    frame.gpu_geometry = frame.mesh_cluster_culling = frame.gpu_frustum_culling = true;
+    frame.static_mesh_lod_error_pixels = .05F;
+    frame.recover_mesh_detail = false;
+    frame.mesh_page_budget_kib = 256;
+    frame.material_mip_upload_kib = 4096;
+    view.set_interactive_world(world, frame);
+    view.draw(eye, frame);
+    settle_pages(view, eye, frame);
+    for (unsigned i = 0; i < 12; ++i)
+        view.draw(eye, frame);
+    auto const& pages = view.mesh_lods().paging;
+    auto const  ids = view.capture_surface_ids().pixels;
+    auto const  covered = std::ranges::count_if(ids, [](auto id) { return id != 0; });
+    std::cout << std::format("Lab sections={} extent={} pages={} candidates={} requested={} resident={} unmet={} covered={}\n",
+                             world.sections.size(), extent, pages.pages, pages.watched_pages, pages.requested, pages.resident,
+                             pages.unmet_pages, covered);
+    ASSERT_GT(covered, 0);
+    ASSERT_GT(pages.watched_pages, 0U);
+    ASSERT_GT(pages.unmet_pages, 0U);
+    ASSERT_NO_FATAL_FAILURE(demand_route(view, device, eye, frame, 96));
+    ASSERT_GT(view.page_demand().gpu_requests, 0U);
+}
+
+TEST(RendererGeometryComparisonGpu, MovingCameraConsumesBoundedFeedback) {
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    auto             world = textured_grid();
+    world.camera.position.z = -24.F;
+    world.camera.vertical_fov_degrees = 60.F;
+    FrameOptions frame;
+    frame.technique = Technique::Off;
+    frame.gpu_geometry = frame.mesh_cluster_culling = frame.gpu_frustum_culling = true;
+    frame.static_mesh_lod_error_pixels = .001F;
+    frame.mesh_page_budget_kib = 1;
+    frame.recover_mesh_detail = false;
+    Renderer viewer(device, test::shader_assets());
+    viewer.resize(width, height);
+    viewer.set_interactive_world(world, frame);
+    auto camera = world.camera;
+    viewer.draw(camera, frame);
+    settle_pages(viewer, camera, frame);
+    device.wait_idle();
+    ASSERT_EQ(viewer.mesh_page_requests().size(), 8U);
+    // Two different poses queued behind a real fence. Both must draw the
+    // pinned surface. The first result is two frames old when we next select.
+    test::run_with_gpu_held(device, [&] {
+        for (unsigned step = 1; step <= 2; ++step) {
+            camera.position.z = -24.F + .01F * step;
+            viewer.draw(camera, frame, FrameExecution::Queued);
+            EXPECT_FALSE(device.submission_complete(device.last_submission()));
+            EXPECT_TRUE(viewer.mesh_page_uploads().empty());
+        }
+    });
+    device.wait_idle();
+    device.collect_diagnostics();
+    EXPECT_EQ(viewer.capture_surface_ids().pixels.at(width * (height / 2) + width / 2), 12U);
+    // All eight groups are visible. At fixed scale and lens, the largest
+    // error / nearest depth at the issuing pose wins. No CPU LOD selector.
+    auto const mesh = world.sections.front().mesh;
+    auto const pages = assets::partition_virtual_geometry(mesh, assets::virtual_geometry_product(mesh, assets::derived_data_options()), 32);
+    ASSERT_EQ(pages.pages.size(), 8U);
+    auto const winner = std::ranges::max_element(pages.pages, {}, [](auto const& p) { return p.error(1) / (23.99 + p.bounds.min.z); });
+    frame.mesh_page_budget_kib = static_cast<unsigned>((winner->bytes(0) + 1023) / 1024);
+    camera.position.z += .01F;
+    viewer.draw(camera, frame);
+    auto const& cut = viewer.latest_completed_frame()->workload.detail_pages;
+    EXPECT_TRUE(cut.feedback_refresh);
+    EXPECT_EQ(cut.feedback_age_frames, 2U);
+    EXPECT_EQ(cut.gpu_requests, 8U);
+    EXPECT_EQ(cut.cpu_requests, 0U);
+    EXPECT_EQ(cut.resident, 1U);
+    ASSERT_EQ(viewer.mesh_page_uploads().size(), 1U);
+    EXPECT_EQ(viewer.mesh_page_uploads().front().group, static_cast<unsigned>(winner - pages.pages.begin()));
+    auto const trace = viewer.capture_geometry_trace();
+    auto const expected = static_cast<unsigned>(winner - pages.pages.begin()) + 1U;
+    auto const detail = std::ranges::find_if(trace.rows, [expected](auto const& row) { return row.key.page == expected; });
+    ASSERT_NE(detail, trace.rows.end());
+    EXPECT_EQ(detail->residency, scene::PageResidency::Detail);
+    EXPECT_GT(detail->winning_pixels, 0U);
+    EXPECT_EQ(std::ranges::count(trace.rows, scene::PageResidency::Detail, &GeometryTraceRow::residency), 1);
+    EXPECT_EQ(viewer.capture_surface_ids().pixels.at(width * (height / 2) + width / 2), 12U);
+}
+
+TEST(RendererGeometryComparisonGpu, MovingCameraRejectsOldRequests) {
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    auto             world = textured_grid();
+    auto             camera = world.camera;
+    camera.position.z = -24.F;
+    world.camera = camera;
+    FrameOptions frame;
+    frame.technique = Technique::Off;
+    frame.gpu_geometry = frame.mesh_cluster_culling = frame.gpu_frustum_culling = true;
+    frame.static_mesh_lod_error_pixels = .001F;
+    frame.mesh_page_budget_kib = 1;
+    frame.recover_mesh_detail = false;
+    Renderer viewer(device, test::shader_assets());
+    viewer.resize(width, height);
+    viewer.set_interactive_world(world, frame);
+    viewer.draw(camera, frame);
+    settle_pages(viewer, camera, frame);
+    ASSERT_FALSE(viewer.mesh_page_requests().empty());
+    // A three-slot queue can surface completion just after preparation.
+    // The fourth frame must still be allowed to consume that result.
+    for (unsigned i = 0; i < 6; ++i) {
+        viewer.prepare(camera, frame);
+    }
+    for (unsigned i = 0; i < 3; ++i) {
+        viewer.draw(camera, frame);
+    }
+    camera.position.x = .001F;
+    viewer.draw(camera, frame);
+    ASSERT_EQ(viewer.latest_completed_frame()->workload.detail_pages.feedback_age_frames, 4U);
+    viewer.set_interactive_world(world, frame);
+    camera = world.camera;
+    viewer.draw(camera, frame);
+    settle_pages(viewer, camera, frame);
+    // Keep the request unused past the age bound.
+    auto const start = viewer.page_demand();
+    for (unsigned i = 0; i < 5; ++i)
+        viewer.draw(camera, frame);
+    camera.position.x = .10F;
+    viewer.draw(camera, frame);
+    EXPECT_EQ(viewer.page_demand().expired, start.expired + 1);
+    EXPECT_EQ(viewer.page_demand().accepted, start.accepted);
+    EXPECT_FALSE(viewer.mesh_page_requests().empty());
+    // Both positions fit the original cut but are 20 cm apart.
+    camera.position.x = -.10F;
+    viewer.draw(camera, frame);
+    EXPECT_EQ(viewer.page_demand().expired, start.expired + 2);
+    EXPECT_EQ(viewer.page_demand().accepted, start.accepted);
+    // A discontinuous cut faces empty space. An old on-screen request
+    // would publish detail with this larger budget.
+    camera.yaw = 3.14159265F;
+    frame.mesh_page_budget_kib = 256;
+    viewer.draw(camera, frame);
+    EXPECT_EQ(viewer.page_demand().superseded, start.superseded + 1);
+    EXPECT_EQ(viewer.mesh_lods().paging.requested, 0U);
+    EXPECT_TRUE(viewer.mesh_page_uploads().empty());
+    EXPECT_TRUE(viewer.mesh_page_requests().empty());
+
+    // The replacement uses the same entity, source and page ordinals.
+    // A late answer for the former placement must not fund the new one.
+    frame.mesh_page_budget_kib = 1;
+    camera = world.camera;
+    viewer.draw(camera, frame);
+    device.wait_idle();
+    auto const previous = viewer.page_demand();
+    camera.position.x = .01F;
+    test::run_with_gpu_held(device, [&] {
+        viewer.draw(camera, frame, FrameExecution::Queued);
+        auto const fence = device.last_submission();
+        auto&      section = world.sections.front();
+        test::set_translation(section, {200, 0, 0});
+        section.bounds = world.bounds = test::bounds(section);
+        world.camera = camera;
+        viewer.set_interactive_world(world, frame);
+        EXPECT_FALSE(device.submission_complete(fence));
+    });
+    device.wait_idle();
+    EXPECT_EQ(viewer.page_demand().superseded, previous.superseded + 1);
+    frame.mesh_page_budget_kib = 256;
+    viewer.draw(camera, frame);
+    EXPECT_EQ(viewer.mesh_lods().paging.watched_pages, 8U);
+    EXPECT_EQ(viewer.mesh_lods().paging.requested, 0U);
+    EXPECT_TRUE(viewer.mesh_page_uploads().empty());
+    EXPECT_TRUE(viewer.mesh_page_requests().empty());
+    EXPECT_EQ(viewer.capture_surface_ids().pixels.at(width * (height / 2) + width / 2), 0U);
+}
+
 TEST(RendererGeometryComparisonGpu, StationaryCameraRequestsMissingPages) {
     using namespace renderer;
     graphics::Device device(test::validation());
@@ -1052,6 +1479,7 @@ TEST(RendererGeometryComparisonGpu, StationaryCameraRequestsMissingPages) {
     // the World in the meantime invalidates the old ordinal namespace.
     auto turned = world.camera;
     turned.yaw = .05F;
+    auto const prior_batches = viewer.page_demand();
     device.wait_idle();
     test::run_with_gpu_held(device, [&] {
         viewer.draw(turned, frame, FrameExecution::Queued);
@@ -1063,6 +1491,7 @@ TEST(RendererGeometryComparisonGpu, StationaryCameraRequestsMissingPages) {
     });
     device.wait_idle();
     viewer.draw(turned, frame);
+    EXPECT_GT(viewer.page_demand().superseded, prior_batches.superseded);
     EXPECT_TRUE(viewer.mesh_page_requests().empty());
     EXPECT_TRUE(viewer.mesh_page_uploads().empty());
     EXPECT_FALSE(viewer.latest_completed_frame()->workload.detail_pages.feedback_refresh);

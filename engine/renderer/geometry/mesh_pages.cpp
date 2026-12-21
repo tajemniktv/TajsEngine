@@ -780,6 +780,13 @@ void MeshPageCache::select(scene::RenderWorldSnapshot const& world, scene::Camer
             }
         }
     }
+    for (auto const& request : requests) {
+        if (feedback && request.entry->published) {
+            ++stats.gpu_requests;
+        } else {
+            ++stats.cpu_requests;
+        }
+    }
     // A complete forest eliminates camera-dependent CPU admission. Only
     // expand demand if both the detail payload and rounded resource cost
     // fit, including one pinned allocation per source. Never displace a

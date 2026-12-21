@@ -1564,13 +1564,28 @@ projected error relative to the target. Level zero requests the detailed
 subtree. Level one keeps the pinned root. Resident detail also competes
 for the next cut. A frustum candidate can still be occluded.
 
-Each selection allows one outstanding copy with a 16-byte slot per
-candidate (up to 64 KiB). A canceled recording can retry. A superseded
-publication cannot consume its predecessor's records. Within the camera
-window, a matching completed pose can drive admission on a turn, a budget
-change or a retry. The CPU merges repeated placements by maximum priority,
-applies retention and memory policy, and publishes funded replacements.
-The current draw uses the available cut without waiting.
+Each viewport keeps at most one outstanding request copy for the current
+selection, with a 16-byte slot per candidate (up to 64 KiB). The recording
+retains its own table and buffers. A canceled recording can retry. Replacing
+the World, page mapping or projection discards the old table, even when
+ordinals repeat. A budget change alone preserves compatible requests.
+
+A completed request can guide admission for up to four recorded frames.
+The direct queue has three slots and a completion can arrive after preparation
+when the renderer acquires the next slot. Camera motion must stay within
+0.125 m and 0.125 radians of both the cut anchor and the requesting pose.
+This bounds delayed demand. It cannot guarantee that the latest camera would
+rank the same pages. The next cut is anchored to the requesting pose, so a
+camera that stops moving can still refine. A valid cut keeps drawing while
+the next answer is pending. The CPU merges repeated placements by maximum
+priority and applies retention and memory policy.
+
+`Renderer::page_demand()` counts batches per viewport. A batch is outstanding,
+accepted, expired, superseded or invalid. Request age counts recorded frames
+in this viewport, including the issuing frame. CPU and GPU request counts
+sum unique source/group candidates per selection before retention or
+full-forest expansion. An accepted request can still lose admission. Check
+the winning rows to establish what actually drew.
 
 The CPU still predicts initial demand, selects outside the window and
 handles sources without a published page table. Overflow discards the

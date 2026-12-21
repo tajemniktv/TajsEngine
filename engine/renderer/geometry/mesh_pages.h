@@ -90,6 +90,8 @@ struct MeshPageStatus {
     VisibilityUpload visibility{};
     std::size_t      pending_sources = 0;
     std::size_t      watched_pages = 0;
+    std::size_t      cpu_requests = 0, gpu_requests = 0;
+    unsigned         feedback_age_frames = 0;
     bool             feedback_refresh = false;
     bool             feedback_overflow = false;
     bool             fully_resident = false;

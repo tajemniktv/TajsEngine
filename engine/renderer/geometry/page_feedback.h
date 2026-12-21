@@ -5,6 +5,7 @@
 #include <wrl/client.h>
 
 #include <array>
+#include <cstdint>
 #include <optional>
 #include <vector>
 
@@ -25,7 +26,22 @@ struct MeshPageRequest {
     float    priority;
 };
 
+// Cumulative per viewport. A batch has one disposition even if admission
+// retries it. Replacing its publication rejects an outstanding batch without
+// waiting for the recording. CPU and GPU counts are unique source/group
+// requests per selection, before admission or full-forest expansion.
+struct PageDemandStats {
+    std::uint64_t issued = 0, accepted = 0, expired = 0, superseded = 0, invalid = 0;
+    std::uint64_t age_frames = 0, maximum_age_frames = 0;
+    std::uint64_t cpu_requests = 0, gpu_requests = 0;
+};
+
 struct PageFeedback {
+    // Three queued frames plus one preparation boundary. The oldest
+    // slot can complete in begin(), after that frame already selected.
+    static constexpr unsigned max_age_frames = 4;
+    std::uint64_t             issued_frame = 0;
+    bool                      unresolved = false;
     static constexpr unsigned capacity = 4096; // 64 KiB of request records.
     using Pose = std::array<float, 6>;
     std::optional<Pose>                    pose;
