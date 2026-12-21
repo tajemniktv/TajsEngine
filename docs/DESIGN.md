@@ -202,7 +202,7 @@ TajsShadows can use shadow maps, ray queries or a combination of the two.
 | **Document** | The editable state of an asset or settings in the authoring session. Opening another editor on it shares the same document. |
 | **Saved state / working state** | The last successfully saved contents and the current editable contents. A new document can have working state before its first save. |
 | **Edit target / transaction** | The edit target is the document or project content the author is changing. A transaction groups all changes from one action, including changes to other documents. |
-| **Undo scope** | The context used to choose a transaction from the shared history. It can select an action affecting several documents. |
+| **Undo scope** | The context used to choose a transaction from the shared history. Any affected document can request Undo or Redo of the whole action. |
 | **Entity / component** | An entity is an object in a hierarchy. Components give it data and capabilities. An object in the UI refers to an entity, with no second actor hierarchy. |
 | **Placement / linked instance** | A placement locates a use of an asset. A linked Scene instance is a placement with a source Scene and local overrides. Two uses of one source remain distinct. |
 | **Material instance** | An asset that inherits a material or another material instance and overrides selected properties. Its inheritance chain is independent of Scene placement. |
@@ -331,7 +331,7 @@ does not prescribe a directory layout or require a custom implementation.
 | Facility | What it provides | Where its responsibility ends |
 | --- | --- | --- |
 | Platform | Native windows, input and device discovery, clocks, files and OS services | The host decides which window or view receives an action. Graphics owns GPU operations. |
-| Memory | Allocation, arenas, pools, alignment, usage tracking and budget enforcement | A domain decides which products can be evicted or degraded. |
+| Memory | Allocation, arenas, pools, alignment, usage tracking and budget enforcement | Domains define valid substitutions. Shared resource management decides which backing to retain. |
 | Execution | Jobs, worker pools, task dependencies, priorities and cancellation | The submitting owner decides whether to publish a result. |
 | Synchronization | Atomics, locks, events, queues and completion fences | A fence can establish completion. The reader still checks success and the relevant revision. |
 | Containers | Arrays, maps, sets, sparse storage and bitsets | Storage order carries no implied simulation or drawing order. |
@@ -897,8 +897,9 @@ the World continues to advance.
 
 | Decision | Owner |
 | --- | --- |
-| Is a product valid, and what can replace it? | The producing domain defines the alternatives. Each reader states what it can accept. |
-| Which requests fit together? | Shared resource management combines demand, budgets competing uses and accounts for shared backing. |
+| What must a request deliver? | Each reader states its required coverage, desired quality and acceptable degradation. |
+| Is a product valid, and what can replace it? | The producing domain defines valid representations and which alternatives meet each reader's requirements. |
+| Which requests fit together? | Shared resource management combines demand across views and domains, admits competing allocations and decides which optional detail to retain or evict. |
 | How does admitted data reach its readers? | Streaming schedules reads, preparation and transfer. The domain publishes ready mappings after checking the result. |
 | When can device memory be reused? | Graphics tracks submitted work and completion. Release requires both GPU completion and the end of outstanding reader claims. |
 
@@ -907,11 +908,19 @@ readers, validity domain, error allowance, invalidation triggers, byte budget,
 eviction order, fallback and retirement condition. An address or descriptor
 index is insufficient identity.
 
-Combine active demand across views and domains before deciding what shared
-backing to release. Protect mandatory inputs. Prefer reuse when compatible.
-A disabled method stops generating exclusive work and releases exclusive
-resources after safe retirement. A retained shared product must identify its
-remaining reader. Explicit spare capacity needs a named budget and release rule.
+Protect required coverage for admitted readers before allocating memory for
+optional detail. A view's local quality budget limits what that view requests.
+Lowering the budget or closing the view changes only that view's demand.
+For example, a distant view can request a coarser mip while a close view
+still needs the finer levels. The distant view cannot evict those levels.
+Under memory pressure, shared resource management decides which optional
+detail to release. Report the resulting loss of detail to affected readers.
+If required coverage no longer fits, report the unmet requirement.
+
+Reuse compatible backing. A disabled method stops generating exclusive work
+and releases exclusive resources after safe retirement. A retained shared
+product must identify its remaining reader. Explicit spare capacity needs a
+named budget and release rule.
 
 Report requested and resident payload separately from physical allocations,
 heap backing, transient staging, outstanding generations and device usage.
@@ -1288,15 +1297,23 @@ the chair move. The material edit stays in place. During **Edit Source in Contex
 Undo follows the linked source. The author can also open project-wide history
 to review, undo or redo actions across the project.
 
-Show the proposed action and affected documents. The scope selects a whole
-transaction. It can skip independent work. If a later edit depends on the
-action, explain the conflict and leave the documents intact. If the context
-has nothing to undo, keep Undo unavailable there. Never silently switch
-to another document.
+**Any affected document can request the whole action.** For example, import
+a building and place it in Campus in one action. Undo from Campus or from
+the imported building's document removes the placement and all assets created
+by that action together. Redo restores them together. The project authoring
+session records the action once, regardless of which view initiated it.
+
+Show the proposed action and every affected document before applying it.
+Undo and Redo can skip independent work. If a dependency prevents restoring
+the whole transaction, explain the conflict and leave all documents intact.
+If the active target has no eligible action, keep that command unavailable.
+Project-wide history is an explicit choice.
 
 | Action | Project history |
 | --- | --- |
 | Change a transform, property, hierarchy or project setting | One transaction per committed action. A continuous slider or gizmo drag commits once. Cancel restores the starting value. |
+| Set, replace or clear the startup Scene | Record the choice as an undoable project setting. If deleting a Scene also changes the startup choice, keep both changes in the same transaction. |
+| Rename or move Scenes and project content folders | Restore names, paths and affected references together. Preserve asset identities and earlier history. |
 | Create, delete, rename or move assets, import or reimport | Undo the complete action with its reference changes. If one action creates a material and assigns it to a mesh, undo both changes together. |
 | Select an object, navigate a viewport or open or close a tab | Changes only the editing context. |
 | Change editor preferences | Keep user preferences separate from project history. |
@@ -2449,7 +2466,8 @@ would establish, without claiming the current engine passes it.
 | Place two linked lamps, override one, edit the source, undo, save and reopen | Local versus shared changes, persistent identity and the containing Scene's camera and environment choices |
 | Move a chair in Campus, edit a material elsewhere, return to Campus and undo | The chair moves back, the material stays edited and project history shows both actions |
 | Drag a property through several values, save, undo, redo and reopen the project | One transaction, dirty state relative to the save, saved value on reopen and fresh Undo history |
-| Create and assign a material in one action, edit an unrelated Scene, then undo the assignment from another view | One transaction for creation and assignment, preserved unrelated edits and consistent history across windows |
+| Create and assign a material in one action, then try Undo from each affected document in separate runs | Both routes identify the same transaction, show every affected document and preserve unrelated edits. Redo restores creation and assignment together. |
+| Rename a Scene, move its folder, make it the startup Scene and save. Undo each action, then redo and reopen after saving | Reversible project settings and paths, stable Scene identity, intact references and a recoverable saved baseline |
 | Connect a panel to a nested Door, duplicate both placements, then unload and return to the original cell | Correct targets in each copy, no load from lookup and rejection of expired handles |
 | Add a local child, suppress an inherited component, remove the source member and undo | Preserved local edits, unresolved attachments and recovery only for the original identity |
 | Edit white to red, undo, edit to blue and finish the red cook last | Repeated revision numbers cannot authorize stale publication |
@@ -2473,6 +2491,7 @@ would establish, without claiming the current engine passes it.
 | Fly the observer away from a moving player, then request simulation at the destination | Uninterrupted player collision, visual demand alone on arrival and explicit additional simulation |
 | Unload a locked Door, unlock it remotely through its state owner and return | Same logical Door, correct lock state before activation and no command delivered to a replacement |
 | Deny a child page, overflow a request queue and replace a mip with a frame in flight | Required coverage, exact recovery versus actual page use, physical peak and last-reader retirement |
+| Share a texture between near and far views. Lower the far view's budget, reverse update order, then apply device pressure | The near view keeps funded detail until shared admission changes. Any loss is reported, shared backing is counted once and outstanding reads remain safe. |
 | Toggle a method off at startup and on → off → on during use | Requested and effective settings, exclusive work, retained shared inputs, history and release |
 | Translate a known scene far from the origin with two independent cameras | Local detail, world placement, ray endpoints, collision and motion continuity |
 
