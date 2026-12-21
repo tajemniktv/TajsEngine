@@ -132,6 +132,10 @@ The [UI script reader](../editor/ui_script.cpp) accepts a file explicitly
 selected with `--ui-script`. The editor dispatches the actions on its UI
 thread through the same controls used interactively. Windows UI Automation
 exposes the control tree to external clients and assistive technology.
+Providers and queued widget actions retain the target's semantic ID, role
+and ancestor path. The window thread checks the current binding before
+dispatch. The Asset Inspector includes the view and asset in its panel ID
+so a queued action cannot follow a reused control into a different asset.
 
 Run trusted workflows only. File operations have the editor user's permissions
 and no separate sandbox. Opening a project does not register an extension.

@@ -1097,7 +1097,7 @@ void Workspace::State::build_asset_inspector(Item& root, Box b, DocumentTab cons
         return;
     }
     auto const id = record->id;
-    auto&      dock = region(root, "dock.asset_inspector", Role::Panel, b, L"Details");
+    auto& dock = region(root, std::format("dock.asset_inspector.{}.{}", tab.view, assets::asset_id_string(id)), Role::Panel, b, L"Details");
     label(dock, "asset_inspector.title", {.x = 11.0F, .y = 4.0F, .width = b.width - 22.0F, .height = 28.0F}, L"Details", text, true);
     style_button(button(dock, "asset_inspector.actions", {.x = b.width - 38.0F, .y = 5.0F, .width = 27.0F, .height = 25.0F},
                         L"Asset actions",

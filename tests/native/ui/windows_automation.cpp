@@ -258,3 +258,77 @@ TEST(UiAutomationDesktop, GalleryPatternsUseLiveControls) {
     sample.get();
     window.set_handler({});
 }
+
+TEST(UiAutomationDesktop, QueuedActionDoesNotInvokeReboundInspectorRow) {
+    using namespace tajs::ui;
+    tajs::platform::Window window(nullptr);
+    UiAutomation           provider(window.handle());
+    Tree                   tree;
+    int                    original_invocations = 0;
+    int                    replacement_invocations = 0;
+    auto const             bind_document = [&](char const* document_id, int& invocations) {
+        Widget root;
+        root.id = "workspace";
+        root.role = Role::Window;
+        root.label = L"Workspace";
+        Widget document;
+        document.id = document_id;
+        document.role = Role::Group;
+        document.label = L"Inspector";
+        document.placement = {0, 0, 300, 120};
+        Widget row;
+        row.id = "inspector.references";
+        row.role = Role::Button;
+        row.label = L"Find references";
+        row.placement = {10, 10, 180, 30};
+        bind_button(row, [&invocations] { ++invocations; });
+        document.add(std::move(row));
+        root.add(std::move(document));
+        tree.replace(std::move(root));
+        tree.arrange({0, 0, 320, 160});
+    };
+    bind_document("inspector.original", original_invocations);
+    int dispatched = 0;
+
+    window.set_handler([&](UINT msg, WPARAM wparam, LPARAM lparam) -> std::optional<LRESULT> {
+        if (msg == WM_GETOBJECT) {
+            return provider.object(wparam, lparam, tree);
+        }
+        if (msg == UiAutomation::action_message) {
+            // Replace the tree before each queued invoke is executed. Only the first replacement changes the document.
+            bind_document("inspector.replacement", replacement_invocations);
+            provider.perform_pending(tree);
+            ++dispatched;
+            if (dispatched == 1)
+                EXPECT_EQ(replacement_invocations, 0);
+            provider.publish(tree);
+            return 0;
+        }
+        return std::nullopt;
+    });
+
+    window.show(false);
+    auto sample = std::async(std::launch::async, [&] {
+        Client client(window.handle());
+        ASSERT_NE(client.root(), nullptr);
+        auto original = pattern<IUIAutomationInvokePattern>(client.find(L"inspector.references").Get(), UIA_InvokePatternId);
+        ASSERT_TRUE(original);
+        ASSERT_EQ(original->Invoke(), S_OK);
+        ASSERT_TRUE(eventually([&] { return static_cast<bool>(client.find(L"inspector.replacement")); }));
+        EXPECT_EQ(original->Invoke(), static_cast<HRESULT>(UIA_E_ELEMENTNOTAVAILABLE));
+
+        auto replacement = pattern<IUIAutomationInvokePattern>(client.find(L"inspector.references").Get(), UIA_InvokePatternId);
+        ASSERT_TRUE(replacement);
+        EXPECT_EQ(replacement->Invoke(), S_OK);
+    });
+    while (sample.wait_for(0ms) != std::future_status::ready && window.poll()) {
+        tajs::platform::Window::wait_for_events(10);
+    }
+    sample.get();
+    static_cast<void>(window.poll());
+    window.set_handler({});
+
+    EXPECT_EQ(dispatched, 2);
+    EXPECT_EQ(original_invocations, 0);
+    EXPECT_EQ(replacement_invocations, 1);
+}
