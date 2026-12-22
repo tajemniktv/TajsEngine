@@ -734,6 +734,29 @@ TEST(AssetsGltfImport, NormalizeNodeRotations) {
     EXPECT_THROW(static_cast<void>(tajs::assets::load_gltf(file)), std::runtime_error);
 }
 
+TEST(AssetsGltfImport, ExtensionTextureRequiresEffectiveUvSet) {
+    tajs::test::TestDirectory temp;
+    auto const                path = std::filesystem::path(temp.path()) / "film.gltf";
+    auto document = nlohmann::json::parse(make_json(R"({"uri":"image.png"})", R"({"uri":"geometry.bin","byteLength":96})"));
+    write(path.parent_path() / "geometry.bin", geometry_bytes());
+    write(path.parent_path() / "image.png", png);
+    document["extensionsUsed"].push_back("KHR_materials_iridescence");
+    document["extensionsUsed"].push_back("KHR_texture_transform");
+    auto& film = document["materials"][0]["extensions"]["KHR_materials_iridescence"];
+    film["iridescenceFactor"] = 1.0F;
+    film["iridescenceTexture"] = {{"index", 0}, {"texCoord", 1}};
+    write(path, document.dump());
+    auto const  imported = tajs::assets::load_gltf(path);
+    auto const& binding = imported.material_sources.at(0).surface->iridescence_texture;
+    ASSERT_TRUE(binding.image);
+    EXPECT_EQ(binding.texcoord, 1U);
+
+    // Both primitives expose only TEXCOORD_1. The transform overrides the otherwise valid set.
+    film["iridescenceTexture"]["extensions"]["KHR_texture_transform"]["texCoord"] = 0;
+    write(path, document.dump());
+    EXPECT_THROW((void)tajs::assets::load_gltf(path), std::runtime_error);
+}
+
 TEST(AssetsGltfImport, Contracts) {
     tajs::test::TestDirectory   temp;
     const std::filesystem::path directory(temp.path());

@@ -937,16 +937,14 @@ CanonicalIndexedSection read_indexed_section(std::shared_ptr<MeshAsset> const& m
                                                        : MeshShading::Unlit;
     mesh->texcoord_mask = static_cast<std::uint8_t>((uv0 != nullptr ? 1U : 0U) | (uv1 != nullptr ? 2U : 0U));
     mesh->vertices.resize(vertex_count);
-    for (auto const* binding :
-         {&material.base_color_texture, &material.metallic_roughness_texture, &material.normal_texture, &material.occlusion_texture,
-          &material.emissive_texture, &material.specular_texture, &material.specular_color_texture, &material.coat_texture,
-          &material.coat_roughness_texture, &material.coat_normal_texture, &material.sheen_color_texture, &material.sheen_roughness_texture,
-          &material.transmission_texture, &material.thickness_texture, &material.diffuse_transmission_texture,
-          &material.diffuse_transmission_color_texture}) {
-        if (mesh->shading != MeshShading::Surface && (binding == &material.normal_texture || binding == &material.coat_normal_texture)) {
+    for (std::size_t index = 0; index < material_texture_count; ++index) {
+        auto const property = static_cast<MaterialProperty>(static_cast<unsigned>(MaterialProperty::BaseColorTexture) + index);
+        if (mesh->shading != MeshShading::Surface &&
+            (property == MaterialProperty::NormalTexture || property == MaterialProperty::CoatNormalTexture)) {
             continue;
         }
-        if (binding->image && (binding->texcoord == 0U ? uv0 : uv1) == nullptr) {
+        auto const& binding = material_texture(material, property);
+        if (binding.image && (binding.texcoord == 0U ? uv0 : uv1) == nullptr) {
             throw std::runtime_error("A textured glTF primitive is missing its requested UV set.");
         }
     }
