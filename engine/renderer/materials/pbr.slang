@@ -411,82 +411,88 @@ public float pbr_charlie_reflection_pdf(float3 n, float3 v, float3 l, float roug
     return vh > 0.0 ? charlie_distribution(nh, roughness) * nh /(4.0 * vh) : 0.0;
 }
 
-// TajsGodot's integrated directional albedo for Charlie with correlated
-// visibility, tabulated in sqrt(NdotV) and perceptual roughness.
-uint3 charlie_albedo_row(uint row)
+// Directional reflectance of Charlie with height-correlated Smith masking.
+// Regenerate with tools/validation/charlie_albedo.py.
+uint4 charlie_albedo_row(uint row)
 {
     switch (row)
     {
         case 0:
-            return uint3(0xa0ffffffu, 0x00010b34u, 0x00000000u);
+            return uint4(0xd1e1f0ffu, 0x859aadc0u, 0x2941586fu, 0x01010615u);
         case 1:
-            return uint3(0xafffffffu, 0x09193768u, 0x00000002u);
+            return uint4(0xd3e2f1ffu, 0x8a9eb1c2u, 0x32485f75u, 0x01020b1cu);
         case 2:
-            return uint3(0xa0d6ffe1u, 0x182d4b71u, 0x0001040bu);
+            return uint4(0xd5e3f1ffu, 0x8fa2b3c5u, 0x3a50657bu, 0x01041124u);
         case 3:
-            return uint3(0x99bfe0bau, 0x263b5574u, 0x00040b16u);
+            return uint4(0xd6e4f2ffu, 0x92a5b6c6u, 0x41566b7fu, 0x0107172cu);
         case 4:
-            return uint3(0x97b7d0a9u, 0x32465e79u, 0x02091320u);
+            return uint4(0xd7e5f2ffu, 0x96a7b8c8u, 0x485c7083u, 0x010c1e33u);
         case 5:
-            return uint3(0x9bb7cda4u, 0x3c516780u, 0x06101c2bu);
+            return uint4(0xd7e5f2ffu, 0x99a9bac9u, 0x4e617587u, 0x02112539u);
         case 6:
-            return uint3(0xa3bdd1a7u, 0x475b7189u, 0x0c182535u);
+            return uint4(0xd8e5f2ffu, 0x9babbbcau, 0x5366788au, 0x05172b3fu);
         case 7:
-            return uint3(0xacc6daaeu, 0x51657b92u, 0x13202e3eu);
+            return uint4(0xd8e6f2ffu, 0x9dacbccau, 0x576a7b8cu, 0x081c3044u);
         case 8:
-            return uint3(0xb6d1e4b7u, 0x5a6e849cu, 0x19283647u);
+            return uint4(0xd8e6f2ffu, 0x9eadbccbu, 0x5b6c7e8eu, 0x0d223649u);
         case 9:
-            return uint3(0xbfdaedc0u, 0x62768ca4u, 0x202e3d4eu);
+            return uint4(0xd9e6f2ffu, 0x9faebdcbu, 0x5e6f7f90u, 0x11273a4cu);
         case 10:
-            return uint3(0xc3dff2c6u, 0x677b91a9u, 0x25344354u);
+            return uint4(0xd9e6f2ffu, 0xa0afbdcbu, 0x61718191u, 0x162b3e50u);
+        case 11:
+            return uint4(0xd9e6f2ffu, 0xa0afbdcbu, 0x63738292u, 0x1b2f4152u);
+        case 12:
+            return uint4(0xd8e5f2ffu, 0xa1afbdcbu, 0x65748392u, 0x1f334455u);
+        case 13:
+            return uint4(0xd8e5f2ffu, 0xa1afbdcbu, 0x66758493u, 0x23364757u);
+        case 14:
+            return uint4(0xd8e5f2ffu, 0xa1afbdcbu, 0x68768593u, 0x27394959u);
         default:
-            return uint3(0xc2ddf0c4u, 0x697d92a9u, 0x2a384656u);
+            return uint4(0xd8e5f2ffu, 0xa1afbdcbu, 0x69778593u, 0x2a3c4b5au);
     }
 }
 
-float charlie_albedo_cell(uint3 row, uint column)
+float charlie_albedo_cell(uint4 row, uint column)
 {
-    return float((row[column >> 2u] >>((column & 3u) * 8u)) & 255u) / 255.0;
+    return float((row[column >> 2u] >> ((column & 3u) * 8u)) & 255u) / 255.0;
 }
 
 public float pbr_sheen_albedo(float cosine, float roughness)
 {
-    const float2 lookup = saturate(float2((sqrt(saturate(cosine)) - 0.01) / 0.99,
-                    (roughness - 0.07) / 0.93)) * 11.0;
-    const uint2 cell = min(uint2(lookup), uint2(10));
+    // Resolve the grazing falloff on the scale of the authored width.
+    const float r = max(roughness, 0.07);
+    const float mu = saturate(cosine);
+    const float x = mu * (1.0 + r) / (mu + r);
+    const float2 lookup = saturate(float2((sqrt(1.0 + 48.0 * x) - 1.0) / 6.0,
+            (r - 0.07) / 0.93)) * 15.0;
+    const uint2 cell = min(uint2(lookup), uint2(14));
     const float2 blend = lookup - float2(cell);
-    const uint3 top = charlie_albedo_row(cell.y);
-    const uint3 bottom = charlie_albedo_row(cell.y + 1u);
-    return lerp(lerp(charlie_albedo_cell(top, cell.x), charlie_albedo_cell(top, cell.x + 1u),
-                    blend.x),
-            lerp(charlie_albedo_cell(bottom, cell.x), charlie_albedo_cell(bottom, cell.x + 1u),
-                    blend.x), blend.y);
+    const uint4 top = charlie_albedo_row(cell.y);
+    const uint4 bottom = charlie_albedo_row(cell.y + 1u);
+    return lerp(lerp(charlie_albedo_cell(top, cell.x), charlie_albedo_cell(top, cell.x + 1u), blend.x),
+            lerp(charlie_albedo_cell(bottom, cell.x), charlie_albedo_cell(bottom, cell.x + 1u), blend.x), blend.y);
 }
 
-float charlie_lambda_fit(float cosine, float4 fit, float offset)
+// Fit mu * (0.5 + Lambda(mu)) to the projected area of the same Charlie
+// distribution used for reflection and sampling. Keep the product finite
+// through grazing instead of clamping the view cosine in the BRDF.
+float charlie_projected_area(float mu, float alpha, float grazing_squared)
 {
-    return fit.x /(1.0 + fit.y * pow(cosine, fit.z)) + fit.w * cosine + offset;
-}
-
-float charlie_lambda(float cosine, float4 fit, float offset, float midpoint)
-{
-    const float log_lambda = cosine <= 0.5 ? charlie_lambda_fit(cosine, fit, offset) :
-    2.0 * midpoint - charlie_lambda_fit(1.0 - cosine, fit, offset);
-    return exp(log_lambda);
+    const float axial = 0.25 * mu * mu;
+    const float area_squared = grazing_squared * (1.0 - mu * mu) + axial;
+    const float t = axial / area_squared;
+    const float correction = 0.173 / (1.0 + 1.5 * alpha + (0.68 + 1.6 * alpha) * t);
+    return sqrt(area_squared) * (1.0 - correction * t * (1.0 - t));
 }
 
 float charlie_cosine_visibility(float nv, float nl, float roughness)
 {
-    // Correlated visibility fit from Conty and Kulla, matching the legacy LUT.
-    const float alpha = max(roughness, 0.07) * max(roughness, 0.07);
-    const float shape =(1.0 - alpha) *(1.0 - alpha);
-    const float4 fit = lerp(float4(21.5473, 3.82987, 0.19823, -1.97760),
-            float4(25.3245, 3.32435, 0.16801, -1.27393), shape);
-    const float offset = lerp(-4.32054, -4.85967, shape);
-    const float midpoint = charlie_lambda_fit(0.5, fit, offset);
-    const float masking = 1.0 + charlie_lambda(nv, fit, offset, midpoint) +
-    charlie_lambda(nl, fit, offset, midpoint);
-    return 0.25 /(max(nv, 0.0001) * masking);
+    const float r = max(roughness, 0.07);
+    const float a = r * r;
+    // Squared grazing limit of the projected area, fitted over r in [0.07, 1].
+    const float k2 = 0.15915494 / a + 0.239244 + a * (0.015154 + a * (-0.012567 + 0.004328 * a));
+    const float projected = nl * charlie_projected_area(nv, a, k2) + nv * charlie_projected_area(nl, a, k2);
+    return 0.25 * nl / projected;
 }
 
 public float pbr_coat_transmittance(float coat, float cosine)

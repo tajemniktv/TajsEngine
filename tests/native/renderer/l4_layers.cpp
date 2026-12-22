@@ -1,3 +1,4 @@
+#include "tests/support/charlie.h"
 #include "engine/platform/hdr_image.h"
 #include "tests/support/graphics.h"
 #include "tests/support/primary_cases.h"
@@ -16,10 +17,7 @@ using Rgb = std::array<double, 3>;
 
 // Normal view, unit Charlie roughness and alpha=1/4 coat. Integrate
 // outgoing cosine directly. No renderer albedo tables enter the oracle.
-double charlie_lambda(double mu) {
-    auto fit = [](double x) { return 21.5473 / (1 + 3.82987 * std::pow(x, .19823)) - 1.97760 * x - 4.32054; };
-    return std::exp(mu <= .5 ? fit(mu) : 2 * fit(.5) - fit(1 - mu));
-}
+using tajs::test::charlie_lambda;
 struct Lobes {
     double coat = 0, sheen = 0, metal = 0;
 };

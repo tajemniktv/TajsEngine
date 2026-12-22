@@ -2240,6 +2240,16 @@ sharing that primary hit also share its coverage decision. Software rays
 use their own ray, instance and source triangle keys. Ordinary camera
 view layers composite straight alpha in order.
 
+Sheen keeps the Charlie distribution and its 0.07 roughness floor.
+[Surface evaluation](../engine/renderer/materials/pbr.slang) approximates
+height-correlated Smith masking from the projected area of that distribution.
+The [directional albedo table](../tools/validation/charlie_albedo.py)
+integrates the reference lobe. Direct evaluation reserves the larger of
+the view and light allocations for sheen. Environment lighting uses the
+view allocation with diffuse incident lighting, an approximation for
+directional sources. The path sampler draws Charlie half-vectors and
+accounts for rejected directions.
+
 For an exterior non-hair surface, the base and coat shading normals must
 face both the view and the geometric normal. Otherwise the geometric
 normal replaces the invalid direction. Rasterized closed primitives keep
