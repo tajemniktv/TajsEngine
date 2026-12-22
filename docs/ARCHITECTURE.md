@@ -444,8 +444,10 @@ bindings. Opaque color and compatible mixed masks use BC7. Coverage color
 uses BC3 for independent alpha indices and stays at full mip residency.
 Occlusion uses BC4 red. Metallic-roughness packs green and blue into BC5
 and restores their channel positions in the shader resource view. Tangent
-normals use BC5 XY with positive Z reconstruction. The texture inspector
-identifies this loss of signed Z. The original vector length cannot be
+normals qualify for automatic BC5 XY only when every decoded RGBA8 blue
+code is at least 128 before dimension limiting. A negative Z keeps the
+automatic product uncompressed. Explicit BC5 still reconstructs positive Z.
+The texture inspector identifies this loss of signed Z. The original vector length cannot be
 recovered from XY alone. Data and normals cannot
 share this interpretation. Ambiguous normal cross-use, HDR, unsupported
 semantics and unsuitable dimensions stay uncompressed. Compression is lossy.

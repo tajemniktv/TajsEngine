@@ -384,6 +384,34 @@ TEST(RendererTextureSamplingGpu, MetricBumpRamp) {
     verify(device, test::shader_assets(), data);
 }
 
+TEST(RendererTextureSamplingGpu, AutomaticNormalProductRetainsBothHemispheres) {
+    using namespace assets;
+    graphics::Device device(test::validation());
+    core::RgbaImage  image{16, 16, {}};
+    for (unsigned i = 0; i < 256; ++i)
+        image.pixels.insert(image.pixels.end(), {204, 128, static_cast<std::uint8_t>(i == 255 ? 25 : 230), 255});
+    Texture2DAsset texture{.image = std::make_shared<ImageAsset const>(ImageAsset{platform::encode_texture_png(image)})};
+    apply_texture_import_policy(texture, TextureGroup::Normal);
+    auto const product = cached_texture_product(texture.image->bytes(), {.compression = texture.compression}, {.enabled = false});
+    Fixture    data;
+    renderer::GpuTextureBinding binding{};
+    binding.flags = texture.compression == TextureCompression::BC5 ? 2U : 0U;
+    binding.uv_row0 = {1, 0, 0};
+    binding.uv_row1 = {0, 1, 0};
+    data.bindings.push_back(binding);
+    for (float uv : {.5F / 16, 15.5F / 16})
+        data.probes.push_back({1, 2, {uv, uv}, {}, {}});
+    auto const pixels = sample_texture(device, test::shader_assets(), data, renderer::texture_product_upload(product, L"Signed normals"));
+    // UNORM decode and normalization cancel the common denominator of 255.
+    double const length = std::sqrt(153. * 153 + 1 + 205. * 205);
+    for (unsigned i = 0; i < 2; ++i) {
+        auto const n = test::read_pixel<std::array<float, 4>>(pixels, i);
+        EXPECT_NEAR(n[0], 153 / length, 1e-5);
+        EXPECT_NEAR(n[1], 1 / length, 1e-5);
+        EXPECT_NEAR(n[2], (i ? -205 : 205) / length, 1e-5);
+    }
+}
+
 TEST(RendererTextureSamplingGpu, SignalProducersAndMixedImageUse) {
     using namespace assets;
     AssetDatabase database;

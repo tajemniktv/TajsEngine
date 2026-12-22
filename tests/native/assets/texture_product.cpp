@@ -259,10 +259,36 @@ TEST(AssetsTextureProducts, Contracts) {
     concurrent_products(temp.path());
 }
 
+TEST(AssetsTextureProducts, AutomaticNormalCompressionPreservesNegativeZ) {
+    using enum TextureCompression;
+    RgbaImage      image{32, 16, std::vector<std::uint8_t>(32 * 16 * 4, 128)};
+    Texture2DAsset texture{};
+    texture.max_dimension = 16;
+    auto replace = [&](std::uint8_t blue) {
+        image.pixels[image.pixels.size() - 2] = blue;
+        texture.image = std::make_shared<ImageAsset const>(ImageAsset{tajs::platform::encode_texture_png(image)});
+        apply_texture_import_policy(texture, TextureGroup::Normal);
+    };
+    replace(128);
+    EXPECT_EQ(texture.compression, BC5);
+    // A single negative sample rounds away at the capped level.
+    replace(127);
+    EXPECT_EQ(texture.compression, None);
+    texture.compression_override = true;
+    texture.compression = BC5;
+    replace(0);
+    EXPECT_EQ(texture.compression, BC5);
+    texture.compression_override = false;
+    apply_texture_import_policy(texture, TextureGroup::Normal);
+    EXPECT_EQ(texture.compression, None);
+    replace(255);
+    EXPECT_EQ(texture.compression, BC5);
+}
+
 TEST(AssetsTextureProducts, SemanticGroupsAndCappedCache) {
     tajs::test::TestDirectory temp;
     DerivedDataOptions        cache{.directory = temp.path()};
-    RgbaImage                 image{32, 16, std::vector<std::uint8_t>(32 * 16 * 4, 127)};
+    RgbaImage                 image{32, 16, std::vector<std::uint8_t>(32 * 16 * 4, 128)};
     auto                      encoded = tajs::platform::encode_texture_png(image);
     Texture2DAsset            texture{.image = std::make_shared<ImageAsset const>(ImageAsset{encoded})};
     SurfaceMaterial           material{};

@@ -280,6 +280,44 @@ void missing_texture_recovery(Path const& directory) {
 }
 } // namespace
 
+TEST(AssetsObjImport, NormalReimportRechecksHemisphereOnTheSameBinding) {
+    using namespace assets;
+    test::TestDirectory temp;
+    auto const          directory = std::filesystem::absolute(temp.path()).lexically_normal();
+    auto const          source = directory / "test.obj";
+    write(source, "mtllib test.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nvt 0 0\nvt 1 0\nvt 0 1\nusemtl Test\nf 1/1 2/2 3/3\n");
+    write(directory / "test.mtl", "newmtl Test\nnorm normal.png\n");
+    AssetDatabase  catalog;
+    AssetId        scene, material, texture;
+    TextureBinding first;
+    for (unsigned z : {230U, 25U, 230U}) {
+        platform::RgbaImage input{16, 16, {}};
+        for (unsigned i = 0; i < 256; ++i)
+            input.pixels.insert(input.pixels.end(), {204, 128, static_cast<std::uint8_t>(z), 255});
+        auto const png = platform::encode_texture_png(input);
+        write(directory / "normal.png", {reinterpret_cast<char const*>(png.data()), png.size()});
+        auto const  result = apply_native_import(catalog, read_native_import(source, AssetKind::Scene), {.existing = scene});
+        auto const* native = catalog.find(source, "material:name:Test");
+        auto const* derived = catalog.find(source, "texture:derived:Test:Normal");
+        ASSERT_TRUE(native && derived);
+        auto const binding = catalog.resolve_material(native->id).normal_texture;
+        ASSERT_TRUE(binding.image);
+        if (!scene) {
+            scene = result.asset;
+            material = native->id;
+            texture = derived->id;
+            first = binding;
+        }
+        EXPECT_EQ(result.asset, scene);
+        EXPECT_EQ(native->id, material);
+        EXPECT_EQ(derived->id, texture);
+        EXPECT_EQ(binding.compression, z < 128 ? TextureCompression::None : TextureCompression::BC5);
+        EXPECT_EQ(platform::decode_texture_image(binding.image->bytes()).pixels.at(2), z);
+        EXPECT_EQ(first.compression, TextureCompression::BC5);
+        EXPECT_EQ(platform::decode_texture_image(first.image->bytes()).pixels.at(2), 230U);
+    }
+}
+
 TEST(AssetsObjImport, IndependentPackedChannels) {
     test::TestDirectory        temp;
     auto const                 directory = std::filesystem::absolute(temp.path()).lexically_normal();

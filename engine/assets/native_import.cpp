@@ -1,5 +1,6 @@
 #include "engine/core/diagnostics/diagnostics.h"
 #include "engine/assets/native_import.h"
+#include "engine/assets/derived_data.h"
 #include "engine/assets/import_correspondence.h"
 #include "engine/assets/import_material.h"
 #include "engine/assets/import_material_codec.h"
@@ -90,9 +91,16 @@ void apply_texture_import_policy(Texture2DAsset& texture, TextureGroup group) {
     }
     if (w % 4 || h % 4)
         return;
-    if (group == TextureGroup::Normal && texture.color_space != TextureColorSpace::SRgb)
+    if (group == TextureGroup::Normal && texture.color_space != TextureColorSpace::SRgb) {
+        // BC5 reconstructs positive Z. Check the original RGBA8 codes before
+        // filtering can hide a negative direction in a capped product.
+        auto const image = decoded_texture(texture.image->bytes());
+        for (std::size_t blue = 2; blue < image.pixels.size(); blue += 4) {
+            if (image.pixels[blue] < 128)
+                return;
+        }
         texture.compression = TextureCompression::BC5;
-    else if (group == TextureGroup::Occlusion && texture.color_space != TextureColorSpace::SRgb)
+    } else if (group == TextureGroup::Occlusion && texture.color_space != TextureColorSpace::SRgb)
         texture.compression = TextureCompression::BC4;
     else if (group == TextureGroup::MetallicRoughness && texture.color_space != TextureColorSpace::SRgb)
         texture.compression = TextureCompression::BC5MetallicRoughness;
