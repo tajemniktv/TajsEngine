@@ -256,7 +256,7 @@ def main():
     assert any(len(str(pack)) > 260 for pack in (project.parent / "Packs").glob("*.pack"))
     # All original .blend, library and image locators become unavailable together.
     source.rename(root / "SourceOffline")
-    run([args.exe, "--project", project, "--reimport-asset", composition["id"]], environment=environment,
+    run([args.exe, "--project", project, "--reimport-asset", composition["id"], "--replay-snapshot"], environment=environment,
         name="offline-reimport", root=root)
     reopened = catalog(project)
     refreshed_fog = next(d["payload"] for d in reopened.values() if d["name"] == "FogBoundary" and "parameters" in d["payload"])

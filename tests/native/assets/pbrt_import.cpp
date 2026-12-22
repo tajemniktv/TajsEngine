@@ -336,9 +336,11 @@ void camera_frames(Path const& root) {
     database = reopened.asset_store().load_catalog();
     verify();
     for (auto const& value : imported) {
-        auto const result = assets::apply_native_import(
-            database, assets::read_project_import(database, value.snapshot, assets::AssetKind::Scene, {.existing = value.id}),
-            {.project_root = project_file.parent_path(), .existing = value.id, .allow_index_matches = true});
+        auto const result =
+            assets::apply_native_import(database,
+                                        assets::read_project_import(database, value.snapshot, assets::AssetKind::Scene,
+                                                                    {.existing = value.id, .replay_snapshot = true}),
+                                        {.project_root = project_file.parent_path(), .existing = value.id, .allow_index_matches = true});
         require(result.asset == value.id && !result.replace_hierarchy,
                 "Unchanged managed camera reimport must retain the native identity and reflected transform.");
     }
@@ -633,7 +635,8 @@ Shape "sphere" "texture alpha" "mask"
     };
     check_native();
     auto const reimported = assets::apply_native_import(
-        database, assets::read_project_import(database, snapshot, assets::AssetKind::Scene, {.existing = imported.asset}),
+        database,
+        assets::read_project_import(database, snapshot, assets::AssetKind::Scene, {.existing = imported.asset, .replay_snapshot = true}),
         {.project_root = project_file.parent_path(), .existing = imported.asset, .allow_index_matches = true});
     require(reimported.asset == imported.asset && !reimported.replace_hierarchy,
             "An unchanged managed alpha import must preserve its native composition identity and hierarchy.");
@@ -769,7 +772,8 @@ Shape "curve" "string type" "cylinder" "integer degree" 2 "point3 P" [3 0 0 4 1 
     };
     check_native();
     auto const reimported = assets::apply_native_import(
-        database, assets::read_project_import(database, snapshot, assets::AssetKind::Scene, {.existing = imported.asset}),
+        database,
+        assets::read_project_import(database, snapshot, assets::AssetKind::Scene, {.existing = imported.asset, .replay_snapshot = true}),
         {.project_root = project_file.parent_path(), .existing = imported.asset, .allow_index_matches = true});
     require(reimported.asset == imported.asset && !reimported.replace_hierarchy,
             "The unchanged managed curve source must preserve its native scene hierarchy and identity.");
@@ -1019,7 +1023,8 @@ Shape "sphere"
     };
     verify();
     auto const reimported = assets::apply_native_import(
-        database, assets::read_project_import(database, snapshot, assets::AssetKind::Scene, {.existing = imported.asset}),
+        database,
+        assets::read_project_import(database, snapshot, assets::AssetKind::Scene, {.existing = imported.asset, .replay_snapshot = true}),
         {.project_root = project_file.parent_path(), .existing = imported.asset, .allow_index_matches = true});
     require(reimported.asset == imported.asset && !reimported.replace_hierarchy,
             "Unchanged managed medium reimport must preserve the composition identity and hierarchy.");

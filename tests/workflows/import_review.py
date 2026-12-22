@@ -1,5 +1,7 @@
 """Review one static building through editor import, offline reopen and relink."""
 import base64
+import hashlib
+import sqlite3
 import copy
 import json
 import os
@@ -79,7 +81,7 @@ def menu(command):
 
 def inspect(source, *, place=False):
     return [*menu(664), wait("modal.title", "label", "Import assets"), edit("import.source", source),
-            click("import.mode.project"), *([click("import.place")] if place else []), click("modal.save")]
+            "assert-missing\timport.mode", "assert-missing\timport.replay", *([click("import.place")] if place else []), click("modal.save")]
 
 
 def execute(phase, steps, on_review=None):
@@ -129,16 +131,19 @@ cancel = click("import.review.cancel")
 accept = click("import.review.accept")
 
 
-def check_snapshot(record, path):
+def check_inputs(record, path):
     provenance = record["source"]
     assert provenance["path"] == path.as_posix(), provenance
-    entries = provenance["snapshot"]
+    assert "snapshot" not in provenance
+    entries = provenance["inputs"]
+    with sqlite3.connect(project) as db:
+        assert db.execute("SELECT COUNT(*) FROM objects WHERE hash=?", (hashlib.sha256(path.read_bytes()).hexdigest(),)).fetchone() == (0,)
     expected = [path, path.with_name("Normal.png")]
     assert sorted(item["path"] for item in entries) == sorted(p.name for p in expected), entries
     for original in expected:
         entry, = [item for item in entries if item["path"] == original.name]
         assert entry["bytes"] == original.stat().st_size
-        assert catalog.object_bytes(project, entry["sha256"]) == original.read_bytes()
+        assert entry["sha256"] == hashlib.sha256(original.read_bytes()).hexdigest()
 
 
 def check_graph(records, name):
@@ -209,7 +214,7 @@ def retry_image(path, contents, kind):
     image = saved.pop(path.stem)
     assert saved == initial, "Image approval changed unrelated documents"
     assert image["kind"] == kind, image
-    assert image["source"]["options"]["source_mode"] == "managed"
+    assert image["source"]["options"]["source_mode"] == "standalone"
     assert catalog.object_bytes(project, image["payload"]["image"]["sha256"]) == contents
     if kind == "texture_2d":
         policy = image["payload"]
@@ -285,8 +290,8 @@ execute("place", [*inspect(source, place=True), ready, accept,
 initial = documents()
 scene_id = check_graph(initial, "Building")
 placement = check_placement(initial, scene_id)
-assert initial["Building"]["source"]["options"]["source_mode"] == "managed"
-check_snapshot(initial["Building"], source)
+assert initial["Building"]["source"]["options"]["source_mode"] == "standalone"
+check_inputs(initial["Building"], source)
 metal = initial["Painted metal"]["id"]
 assert initial["Painted metal"]["payload"]["parameters"]["emissive_texture"]["texture"] == initial["Painted marks"]["id"]
 project_command("--set-asset-property", metal, "metallic", "0.125", "--clear-material-texture", metal, "emissive_texture")
@@ -323,9 +328,11 @@ assert sum(t["width"] == 16 and t["height"] == 8 and t["dxgi_format"] == 28
 # The cold cache contains only this capture's products. Compare the raw single-pixel payload.
 assert any(path.read_bytes().endswith(TEXEL) for path in (root / "Cold").rglob("*.product"))
 assert any((root / "Capture").glob("*.png"))
-execute("offline", [*refresh("reimport"), "assert\timport.mode.project\tselected\ttrue",
-                    "assert-missing\timport.replay", click("modal.save"), ready, accept,
-                    wait("status.message", "label-prefix", "Reimported Building.gltf")])
+before = saved_files()
+execute("offline", [*refresh("reimport"), "assert\tmodal.title\tlabel\tReimport from File…",
+                    wait("modal.error", "label-prefix", "Original unavailable"),
+                    "assert-missing\timport.replay", "assert\timport.source.browse\tenabled\ttrue", "key\tEscape"])
+assert saved_files() == before
 assert check_placement(documents(), scene_id) == placement
 
 model["meshes"][0]["primitives"].reverse()
@@ -354,7 +361,7 @@ assert conflict["import.review.detail"] == "Previous 0.5, local 0.125, source 0.
 assert any("Removed" in title for title in conflict.values())
 final = documents()
 assert check_graph(final, "Building") == scene_id
-check_snapshot(final["Building"], source)
+check_inputs(final["Building"], source)
 assert check_placement(final, scene_id) == placement
 assert final["Painted metal"]["id"] == metal
 params = final["Painted metal"]["payload"]["parameters"]
@@ -406,7 +413,7 @@ queued_import(ENGINE, root / "Queue", [659], reviewed_source=binary)
 project = root / "Queue" / "Queue.tproject"
 reference = documents()
 assert reference["Control"]["source"]["options"]["source_mode"] == "standalone"
-check_snapshot(reference["Control"], binary)
+check_inputs(reference["Control"], binary)
 # A local roughness edit and incoming metallic change share one material.
 control["materials"][0]["pbrMetallicRoughness"]["metallicFactor"] = 0.875
 write_control()
@@ -425,12 +432,14 @@ assert "Save deferred" in dirty["Deferred"]["import.review.row.dirty"]
 assert "Unsaved" in dirty["Accepted"]["status.save"]
 assert saved_files() == before, "Approval silently persisted pre-existing dirty edits"
 binary = binary.parent.rename(root / "Moved") / binary.name
+subprocess.run([ENGINE, "--storage", "verify-meshes", project], check=True, timeout=60,
+               env=dict(environment, TAJSENGINE_DERIVED_DATA=str(root / "ColdBinary")))
 before = saved_files()
 failed = subprocess.run([ENGINE, "--project", project, "--reimport-asset", reference["Control"]["id"]],
                         env=environment, capture_output=True, timeout=60)
 assert failed.returncode and saved_files() == before, "Track original must not silently fall back to a snapshot"
 
-# Offline replay must keep the original policy, IDs and previously accepted material values.
+# Cancelling a replacement must leave the original locator, material and native IDs alone.
 control_id = reference["Control"]["id"]
 control_menu = [click("command.126"), edit("content.asset_search", "Control"),
                 f"click\tcontent.level.{control_id}\tright"]
@@ -438,43 +447,28 @@ refresh_control = [*control_menu, click("browser.scene_reimport")]
 accept_control = [click("modal.save"), ready, accept, wait("status.message", "label-prefix", "Reimported Control.glb")]
 
 
-def verify_control(mode, metallic):
+def verify_control(metallic):
     records = documents()
     assert records["Control"]["id"] == control_id
-    assert records["Control"]["source"]["options"]["source_mode"] == mode
     material = records["Painted metal"]
     assert material["id"] == reference["Painted metal"]["id"]
     assert material["payload"]["parameters"]["metallic"] == metallic
-    return records["Control"]
+    check_inputs(records["Control"], binary)
 
 
-# Dependent assets find the Scene's snapshot even though their own manifest has no duplicate.
-assert "snapshot" not in reference["Painted metal"]["source"]
-execute("member-replay", [
+execute("member-cancel", [
     click("command.126"), edit("content.asset_search", "Painted metal"),
     f"click\tcontent.asset.{reference['Painted metal']['id']}\tright", click("asset.reimport"),
-    click("import.replay"), click("modal.save"), ready, cancel,
+    "assert\tmodal.title\tlabel\tReimport from File…", edit("import.source", binary),
+    click("modal.save"), ready, cancel,
 ])
 assert saved_files() == before
-execute("replay", [*refresh_control, "assert\timport.mode.track\tselected\ttrue", click("modal.save"),
-                   wait("modal.error", "label-prefix", "Original unavailable"), click("import.replay"),
-                   "assert\timport.replay\tvalue\tOn", *accept_control])
-replayed = verify_control("standalone", 0.5)
-assert replayed["source"]["snapshot"] == reference["Control"]["source"]["snapshot"]
-execute("switch-to-project", [*refresh_control, "assert\timport.replay\tvalue\tOff",
-                              click("import.mode.project"), "assert-missing\timport.replay", *accept_control])
-verify_control("managed", 0.5)
-execute("reconnect", [*control_menu, click("browser.scene_relink"), edit("import.source", binary),
-                      "assert\timport.mode.project\tselected\ttrue", "assert-missing\timport.replay", *accept_control])
-connected = verify_control("managed", 0.875)
-check_snapshot(connected, binary)
+execute("reconnect", [*refresh_control, edit("import.source", binary), *accept_control])
+verify_control(0.875)
 control["materials"][0]["pbrMetallicRoughness"]["metallicFactor"] = 0.25
 write_control()
-execute("use-project", [*refresh_control, *accept_control])
-verify_control("managed", 0.875)
-execute("track-again", [*refresh_control, click("import.mode.track"), "assert\timport.replay\tvalue\tOff",
-                        *accept_control])
-check_snapshot(verify_control("standalone", 0.25), binary)
+execute("refresh", [*refresh_control, *accept_control])
+verify_control(0.25)
 
 # Moving loose originals must keep every saved member refreshable after reopening.
 project = root / "Moves" / "Moves.tproject"
@@ -509,14 +503,14 @@ def rename_original(path, name):
                                edit("modal.asset_value", name), click("modal.apply")])
 
 
-# A filename change must not change the accepted snapshot, even during offline replay.
+# A filename change must preserve the input digest and allow normal refresh.
 rename_original(target / binary.name, "Renamed.glb")
 renamed = target / "Renamed.glb"
 assert renamed.exists()
 accepted = documents()["Control"]
-assert accepted["source"]["snapshot"] == originals["Control"]["source"]["snapshot"]
+assert accepted["source"]["inputs"][0]["sha256"] == originals["Control"]["source"]["inputs"][0]["sha256"]
 assert Path(accepted["source"]["original_path"]) == renamed
-project_command("--reimport-asset", accepted["id"], "--replay-snapshot")
+project_command("--reimport-asset", accepted["id"])
 
 # Explicit directory repair validates every candidate before publishing any changes.
 external = target.rename(folder / "External")

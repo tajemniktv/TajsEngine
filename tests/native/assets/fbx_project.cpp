@@ -175,7 +175,8 @@ void workflow(Path const& directory, Path const& fixtures) {
                     static_cast<std::size_t>(assets::MaterialProperty::BaseColorTexture)),
             "Native material IDs and explicit clear intent must survive project reopening.");
     auto repeat = assets::apply_native_import(
-        database, assets::read_project_import(database, upstream, assets::AssetKind::Scene, {.existing = composition}),
+        database,
+        assets::read_project_import(database, upstream, assets::AssetKind::Scene, {.existing = composition, .replay_snapshot = true}),
         {.project_root = project_file.parent_path(), .existing = composition});
     require(repeat.asset == composition && !repeat.replace_hierarchy &&
                 encode_native_graph(database.find(composition)->get<assets::SceneAsset>()->graph) == original_graph,
@@ -283,7 +284,7 @@ void recovery_workflow(Path const& directory, Path const& fixtures) {
                     database.records(),
                     [](auto const& record) { return !record.import_provenance || record.import_provenance->allow_missing_textures; }),
             "Recovered geometry/materials and the persisted import policy must reopen with every original source offline.");
-    options = {.project_root = project_file.parent_path(), .existing = composition};
+    options = {.project_root = project_file.parent_path(), .existing = composition, .replay_snapshot = true};
     auto const inherited_policy = assets::native_import_model_options(database, upstream, options);
     require(inherited_policy.allow_missing_textures, "Reimport must inherit the persisted recovery policy without another opt-in.");
     auto const repeat =
@@ -361,7 +362,8 @@ void animation_workflow(Path const& directory, Path const& fixtures) {
             "FBX clips, skin weights, inverse binds and progressive morphs must play identically with source files offline.");
     database = NativeProject(project_file).asset_store().load_catalog();
     auto const repeat = assets::apply_native_import(
-        database, assets::read_project_import(database, upstream, assets::AssetKind::Scene, {.existing = composition}),
+        database,
+        assets::read_project_import(database, upstream, assets::AssetKind::Scene, {.existing = composition, .replay_snapshot = true}),
         {.project_root = project_file.parent_path(), .existing = composition});
     require(repeat.asset == composition && !repeat.replace_hierarchy && database.find(animation_id) &&
                 encode_native_graph(database.find(composition)->get<assets::SceneAsset>()->graph) == graph,

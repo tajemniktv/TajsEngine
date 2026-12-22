@@ -353,10 +353,7 @@ void check_project_source_and_relink(const std::filesystem::path& directory) {
     auto const group_folder = destination / "sample 2";
     require(record.name == "sample" && record.folder == group_folder && database.find(texture)->name == "parent",
             "Import folders must avoid case-insensitive collisions while preserving source names.");
-    require(assets::native_import_uses_project_source(database, original, {}) &&
-                assets::native_import_uses_project_source(
-                    database, replacement, {.project_root = project_path.parent_path(), .existing = composition, .relink = true}),
-            "Repeating a project-source import by original path or relinking by asset ID must read the full source closure.");
+    require(assets::has_import_snapshot(database, texture), "A member must resolve its group's explicit archive.");
     write_project_changes(project, baseline, database, revisions);
 
     std::filesystem::rename(fixture / "Original", fixture / "Original offline");
@@ -388,7 +385,8 @@ void check_project_source_and_relink(const std::filesystem::path& directory) {
         require(name != "sample.gltf" && name != "mesh.bin" && name != "parent.png", "The project must not install loose source copies.");
     }
     const auto repeat = assets::apply_native_import(
-        database, assets::read_project_import(database, upstream, assets::AssetKind::Scene, {.existing = composition}),
+        database,
+        assets::read_project_import(database, upstream, assets::AssetKind::Scene, {.existing = composition, .replay_snapshot = true}),
         {.project_root = project_path.parent_path(), .existing = composition});
     require(database.find(removed_mesh)->get<assets::StaticMeshAsset>()->collision == assets::SharedCollision::Sphere,
             "Project-owned meshes must keep the original collision setting on reopen and reimport with different defaults.");
@@ -399,7 +397,10 @@ void check_project_source_and_relink(const std::filesystem::path& directory) {
     edited.graph.patch<NameComponent>(edited.graph.entities().front(), [](auto& name) { name.value = "Designer root"; });
     database.replace(composition, edited);
     auto        relink = assets::apply_native_import(database, assets::read_native_import(replacement, assets::AssetKind::Scene, true),
-                                                     {.project_root = project_path.parent_path(), .existing = composition, .relink = true});
+                                                     {.project_root = project_path.parent_path(),
+                                                      .existing = composition,
+                                                      .mode = assets::ImportSourceMode::ProjectSource,
+                                                      .relink = true});
     auto const* new_mesh = database.find(database.find(composition)->source, "mesh:name:Mount");
     require(new_mesh && new_mesh->folder == group_folder / "Meshes" && database.find(removed_mesh)->folder == group_folder / "Meshes",
             "Relinking adds new members beside an existing group and leaves retained assets in place.");
@@ -422,9 +423,10 @@ void check_project_source_and_relink(const std::filesystem::path& directory) {
     const auto updated_source = database.find(composition)->source;
     require(updated_source == replacement, "Relink must publish the new upstream locator.");
     std::filesystem::rename(fixture / "Relinked", fixture / "Relinked offline");
-    assets::apply_native_import(database,
-                                assets::read_project_import(database, updated_source, assets::AssetKind::Scene, {.existing = composition}),
-                                {.project_root = project_path.parent_path(), .existing = composition, .allow_index_matches = true});
+    assets::apply_native_import(
+        database,
+        assets::read_project_import(database, updated_source, assets::AssetKind::Scene, {.existing = composition, .replay_snapshot = true}),
+        {.project_root = project_path.parent_path(), .existing = composition, .allow_index_matches = true});
     require(database.find(texture)->get<assets::Texture2DAsset>()->extent == assets::TextureExtent{2, 1},
             "Opting into index-only matches must refresh the image and derive its new dimensions.");
 }

@@ -583,30 +583,23 @@ TEST(EditorInputDesktop, FailedPreferencePublicationRetainsDraft) {
     EXPECT_FALSE(editor::Workspace::preferences_dirty(*draft));
 }
 
-TEST(EditorInputDesktop, ImportSourceIsOneRequiredChoice) {
+TEST(EditorInputDesktop, ImportOffersSourceAndDestinationWithoutStorageChoices) {
     using namespace tajs;
     platform::Window  window(nullptr);
     editor::Workspace workspace(window);
     workspace.resize(960.F, 640.F);
     workspace.show_import({}, {}, {});
-    auto&       tree = workspace.semantic_tree();
-    auto const* modes = tree.find("import.mode");
-    ASSERT_NE(modes, nullptr);
-    ASSERT_TRUE(modes->semantics.selection);
-    EXPECT_TRUE(modes->semantics.selection->required);
-    EXPECT_FALSE(modes->semantics.selection->multiple);
-    EXPECT_EQ(modes->semantics.selection->selected, std::vector<std::string>{"import.mode.track"});
-    auto const* project_source = tree.find("import.mode.project");
-    ASSERT_NE(project_source, nullptr);
-    EXPECT_FALSE(project_source->enabled);
-    EXPECT_EQ(tree.find("import.replay"), nullptr);
-    EXPECT_FALSE(tree.perform("import.mode.project", ui::Action::Select));
+    auto check = [&] {
+        auto& tree = workspace.semantic_tree();
+        EXPECT_NE(tree.find("import.source.browse"), nullptr);
+        EXPECT_EQ(tree.find("import.mode"), nullptr);
+        EXPECT_EQ(tree.find("import.replay"), nullptr);
+    };
+    check();
+    EXPECT_EQ(workspace.semantic_tree().find("import.destination.browse"), nullptr);
     workspace.set_view(L"Scene", L"Project", false, editor::TransformTool::Select, false, false, {}, {}, true);
-    ASSERT_TRUE(workspace.semantic_tree().perform("import.mode.project", ui::Action::Select));
-    auto const* changed = workspace.semantic_tree().find("import.mode");
-    ASSERT_NE(changed, nullptr);
-    ASSERT_TRUE(changed->semantics.selection);
-    EXPECT_EQ(changed->semantics.selection->selected, std::vector<std::string>{"import.mode.project"});
+    check();
+    EXPECT_NE(workspace.semantic_tree().find("import.destination.browse"), nullptr);
 }
 
 TEST(EditorInputDesktop, NarrowDetachedSettingsSearchBothScopes) {

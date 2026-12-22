@@ -12,8 +12,8 @@ inline void validate_source_move(std::filesystem::path const& source, assets::Im
     auto const next = path_after_folder_move(source, from, to);
     if (next && !same_path(next->extension(), source.extension()))
         throw std::invalid_argument("Keep the import source extension or use Relink.");
-    for (auto const& part : provenance.snapshot.files) {
-        if (same_path(part.path, provenance.snapshot.primary))
+    for (auto const& part : provenance.source_files()) {
+        if (same_path(part.path, provenance.inputs.empty() ? provenance.snapshot.primary : source.filename()))
             continue;
         auto const original = (source.parent_path() / part.path).lexically_normal();
         auto const target = ((next ? *next : source).parent_path() / part.path).lexically_normal();

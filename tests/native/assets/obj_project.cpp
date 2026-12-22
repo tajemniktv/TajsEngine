@@ -99,8 +99,7 @@ void tracked_locator_workflow(Path const& directory, Path const& fixture) {
     auto const saved = database;
     auto const saved_source = database.find(composition)->source;
     auto const original_source = database.find(composition)->import_provenance->original_source;
-    require(!assets::native_import_uses_project_source(database, saved_source, {.existing = composition}) &&
-                database.find(composition)->import_provenance->mode == assets::ImportSourceMode::TrackOriginal,
+    require(database.find(composition)->import_provenance->mode == assets::ImportSourceMode::TrackOriginal,
             "The tracked group must normally refresh from its upstream document.");
     require(saved_source.native().contains(L'/') && original_source.native().contains(L'/'),
             "The regression must reopen external source locators using the generic separators serialized in native assets.");
@@ -142,10 +141,8 @@ void tracked_locator_workflow(Path const& directory, Path const& fixture) {
         unavailable = true;
     }
     require(unavailable, "Track Original must report an offline upstream instead of silently replaying old files.");
-    auto const replay =
-        assets::read_project_import(saved, saved_source, assets::AssetKind::Scene, {.existing = composition, .replay_snapshot = true});
-    require(replay.fingerprint == saved.find(composition)->import_provenance->fingerprint,
-            "Explicit snapshot replay must recover the saved OBJ dependency closure for a tracked original.");
+    require(!assets::has_import_snapshot(saved, composition) && !saved.find(composition)->import_provenance->inputs.empty(),
+            "Default import keeps fingerprints without retaining the OBJ and its sidecars.");
     std::filesystem::rename(offline, original);
 
     auto const relocated = root / "Relocated";
@@ -265,7 +262,8 @@ void project_workflow(Path const& directory, Path const& fixture) {
                                     }),
             "Reopening must retain every native ID, group provenance, and requested content folder.");
     auto repeat = assets::apply_native_import(
-        database, assets::read_project_import(database, upstream, assets::AssetKind::Scene, {.existing = composition}),
+        database,
+        assets::read_project_import(database, upstream, assets::AssetKind::Scene, {.existing = composition, .replay_snapshot = true}),
         {.project_root = project_file.parent_path(), .existing = composition});
     require(repeat.asset == composition && !repeat.replace_hierarchy &&
                 encode_native_graph(database.find(composition)->get<assets::SceneAsset>()->graph) == composition_graph,

@@ -2237,8 +2237,14 @@ void Workspace::show_import(ImportRequest request, std::function<void(ImportRequ
                             std::function<void(std::optional<ImportRequest>)> respond) {
     auto& s = *state_;
     auto& form = s.begin_modal();
-    form.title = request.relink ? L"Relink source" : request.existing ? L"Reimport assets" : L"Import assets";
-    form.accept_button = request.relink ? L"Relink" : request.existing ? L"Reimport" : L"Import";
+    form.title = request.relink ? L"Reimport from File…" : request.existing ? L"Reimport assets" : L"Import assets";
+    form.accept_button = request.existing ? L"Reimport" : L"Import";
+    if (request.relink && request.source.empty()) {
+        std::error_code error;
+        if (auto const* previous = s.native_assets().find(request.existing);
+            previous && !std::filesystem::is_regular_file(previous->source, error))
+            form.error = L"Original unavailable. Choose a replacement for " + previous->source.filename().wstring();
+    }
     form.alternate_button.clear();
     form.import_request.emplace(std::move(request));
     form.validate_import = std::move(validate);
@@ -2958,17 +2964,14 @@ void Workspace::State::build_preferences(Item& root, Box bounds) {
 
 void Workspace::State::refresh_import_defaults() {
     auto& form = *modal;
-    form.import_project_source = false;
     form.import_allow_missing_textures = false;
     auto const& request = *form.import_request;
-    form.import_has_snapshot = request.existing && !request.relink && assets::has_import_snapshot(native_assets(), request.existing);
     if (request.source.empty() && !request.existing) {
         return;
     }
     assets::NativeImportOptions options;
     options.existing = request.existing;
     try {
-        form.import_project_source = assets::native_import_uses_project_source(native_assets(), request.source, options);
         form.import_allow_missing_textures =
             assets::native_import_model_options(native_assets(), request.source, options).allow_missing_textures;
     } catch (std::filesystem::filesystem_error const&) {
@@ -3060,60 +3063,14 @@ void Workspace::State::build_import_options(Item& dialog, float const w) {
               form.existing ? L"Existing asset folders" : L"Unsaved project");
     }
 
-    field_label("import.mode.label", 144.F, L"Source handling");
-    using enum assets::ImportSourceMode;
-    auto const project_source = form.mode ? *form.mode == ProjectSource : modal->import_project_source;
-    auto&      modes = region(dialog, "import.mode", Role::List, {field_x, 144.F, field_width, 27.F}, L"Source handling");
-    modes.semantics.selection =
-        ui::SelectionSemantics{.selected = {project_source ? "import.mode.project" : "import.mode.track"}, .required = true};
-    auto const half = (field_width - 6.F) * .5F;
-    auto const option = [&](std::string id, std::wstring title, assets::ImportSourceMode mode, float x, bool selected, bool enabled) {
-        auto const choose = [this, mode] {
-            modal->import_request->mode = mode;
-            modal->import_request->replay_snapshot = false;
-            modal->error.clear();
-            request();
-        };
-        auto& control = button(modes, id, {x, 0.F, half, 27.F}, title, choose, enabled, selected, Role::ListItem);
-        ui::bind_selection_item(
-            control, modes.id, selected,
-            [choose, enabled](ui::Action) {
-                if (enabled)
-                    choose();
-                return enabled;
-            },
-            false);
-    };
-    option("import.mode.track", L"Track original", TrackOriginal, 0.F, !project_source, true);
-    option("import.mode.project", L"Project source", ProjectSource, half + 6.F, project_source, project_open);
-    bool const refresh = form.existing && !form.relink && project_open;
-    auto const help = !project_open                            ? L"Reimport reads the original while the project is unsaved."
-                      : form.relink                            ? L"Read this file and update the project snapshot on acceptance."
-                      : refresh && !modal->import_has_snapshot ? L"Read the original to create the first saved snapshot."
-                      : form.replay_snapshot                   ? L"Use the saved snapshot this time. Keep tracking the original."
-                      : project_source                         ? L"Reimport uses the saved snapshot. Relink to read a new file."
-                                                               : L"Reimport reads the original. The project keeps a snapshot.";
-    label(dialog, "import.mode.help", {17.F, 173.F, w - 34.F, 23.F}, help, muted);
-    if (refresh && modal->import_has_snapshot && !project_source) {
-        button(
-            dialog, "import.replay", {17.F, 259.F, w - 34.F, 26.F}, L"Replay saved snapshot",
-            [this] {
-                auto& replay = modal->import_request->replay_snapshot;
-                replay = !replay;
-                modal->error.clear();
-                request();
-            },
-            true, form.replay_snapshot, Role::Toggle, form.replay_snapshot ? L"On" : L"Off");
-    }
-
     if (editing_destination) {
-        label(dialog, "import.layout", {17.F, 259.F, w - 34.F, 22.F}, L"Creates missing folders and a subfolder per new source.", muted);
+        label(dialog, "import.layout", {17.F, 205.F, w - 34.F, 22.F}, L"Creates missing folders and a subfolder per new source.", muted);
     }
 
     if (model) {
         bool const allow_missing = form.allow_missing_textures.value_or(modal->import_allow_missing_textures);
         button(
-            dialog, "import.allow_missing_textures", {17.F, 198.F, w - 34.F, 27.F}, L"Allow missing textures",
+            dialog, "import.allow_missing_textures", {17.F, 144.F, w - 34.F, 27.F}, L"Allow missing textures",
             [this, allow_missing] {
                 modal->import_request->allow_missing_textures = !allow_missing;
                 request();
@@ -3121,7 +3078,7 @@ void Workspace::State::build_import_options(Item& dialog, float const w) {
             true, allow_missing, Role::Toggle, allow_missing ? L"On" : L"Off");
         if (form.placement) {
             button(
-                dialog, "import.place", {17.F, 230.F, w - 34.F, 27.F},
+                dialog, "import.place", {17.F, 176.F, w - 34.F, 27.F},
                 batch ? L"Place linked models in Scene" : L"Place linked instance in Scene",
                 [this] {
                     modal->import_request->place = !modal->import_request->place;
@@ -3132,7 +3089,7 @@ void Workspace::State::build_import_options(Item& dialog, float const w) {
     } else if (hdr && !form.existing && !batch) {
         bool const environment = form.kind != assets::AssetKind::Texture2D;
         button(
-            dialog, "import.as_environment", {17.F, 198.F, w - 34.F, 27.F}, L"Import as environment map",
+            dialog, "import.as_environment", {17.F, 144.F, w - 34.F, 27.F}, L"Import as environment map",
             [this, environment] {
                 modal->import_request->kind = environment ? assets::AssetKind::Texture2D : assets::AssetKind::EnvironmentTexture;
                 request();
@@ -3255,7 +3212,7 @@ void Workspace::State::build_modal(Item& root) {
     auto const w = std::min(490.F, width - 24.0F);
     auto const message_height = std::ceil(ui::measure_text(modal->message, w - 34.0F, 13.0F).height);
     auto const prompt_height = std::max(170.0F, std::min(height - 24.0F, message_height + 114.0F));
-    auto const h = modal->import_request ? 350.F : pick ? 208.F : prompt_height;
+    auto const h = modal->import_request ? 296.F : pick ? 208.F : prompt_height;
     auto&      dialog =
         ui::add_modal_dialog(root, "modal", {.width = width, .height = height},
                              {.x = (width - w) * .5F, .y = (height - h) * .5F, .width = w, .height = h}, modal->title, editor_theme);

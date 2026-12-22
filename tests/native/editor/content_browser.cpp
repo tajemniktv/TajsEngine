@@ -292,7 +292,7 @@ TEST(EditorContentBrowser, ImportChecksProjectAndTargetWhileRebasingUnrelatedEdi
     std::ofstream(source) << "o Triangle\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n";
     scene::ProjectAuthoringSession session;
     editor::AssetImport            reader;
-    editor::ImportRequest          request{.source = source, .mode = assets::ImportSourceMode::TrackOriginal};
+    editor::ImportRequest          request{.source = source};
     // CTest owns the timeout. Reader scheduling latency isn't a correctness assertion.
     auto const wait_for_reader = [&] {
         while (!reader.ready())
@@ -356,7 +356,7 @@ TEST(EditorContentBrowser, ReviewedImportRebasesOnlyUnrelatedEdits) {
     auto const          generation = project.generation();
     auto const          source = test::fixtures() / "rendering/Sources/Textured.gltf";
     editor::AssetImport reader;
-    ASSERT_TRUE(reader.begin(session, generation, {.source = source, .mode = assets::ImportSourceMode::TrackOriginal}));
+    ASSERT_TRUE(reader.begin(session, generation, {.source = source}));
     while (!reader.ready())
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     std::atomic_size_t progress{};
@@ -405,8 +405,7 @@ TEST(EditorContentBrowser, StandaloneImageReviewRejectsStaleApprovalAndBatchRefr
     constexpr std::array<unsigned char, 21> image{0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 0, 24, 32, 63, 127, 255};
     std::ofstream(source, std::ios::binary).write(reinterpret_cast<char const*>(image.data()), image.size());
     auto start = [&](editor::AssetImport& reader, assets::AssetId existing = {}) {
-        ASSERT_TRUE(
-            reader.begin(session, generation, {.source = source, .existing = existing, .mode = assets::ImportSourceMode::TrackOriginal}));
+        ASSERT_TRUE(reader.begin(session, generation, {.source = source, .existing = existing}));
         while (!reader.ready())
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
     };
@@ -505,7 +504,7 @@ TEST(EditorContentBrowser, FailedGroupSavePreservesCommittedDrafts) {
     std::array<editor::BatchRead, 2> group{};
     auto&                            slot = group.front();
     group.back().error = L"Unavailable source";
-    ASSERT_TRUE(slot.reader.begin(session, project.generation(), {.source = source, .mode = assets::ImportSourceMode::TrackOriginal}));
+    ASSERT_TRUE(slot.reader.begin(session, project.generation(), {.source = source}));
     while (!slot.reader.ready())
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     std::atomic_size_t progress{};

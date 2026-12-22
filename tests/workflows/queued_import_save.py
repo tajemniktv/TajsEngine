@@ -76,8 +76,7 @@ def exercise(exe, root, commands, check_limit=False, *, reviewed_source=None):
         ]
     script.write_text("\n".join([
         "perform\tcommand.126\tactivate", f"drop-file\tcontent.entries\t{source}",
-        "wait-for\tmodal.title\tlabel\tImport assets", "assert\timport.mode.track\tlabel\tTrack original",
-        "assert\timport.mode.track\tselected\ttrue", "assert\timport.mode.project\tlabel\tProject source",
+        "wait-for\tmodal.title\tlabel\tImport assets", "assert-missing\timport.mode",
         "perform\tmodal.save\tactivate",
         "wait-for\timport.review.accept\tenabled\ttrue", "snapshot\tready", f"wait-file\t{start}",
         "perform\timport.review.accept\tactivate", "wait-for\tstatus.save\tlabel\tUnsaved (1)",

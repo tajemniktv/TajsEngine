@@ -69,10 +69,9 @@ std::optional<std::filesystem::path> AssetImport::begin(scene::ProjectAuthoringS
     assets::NativeImportOptions options{
         .project_root = project ? project->path().parent_path() : std::filesystem::path{},
         .existing = request.existing,
-        .mode = request.mode,
+        .mode = assets::ImportSourceMode::TrackOriginal,
         .refresh = static_cast<bool>(request.existing),
         .relink = request.relink,
-        .replay_snapshot = request.replay_snapshot,
         .allow_missing_textures = assets::is_model_source(path) ? request.allow_missing_textures : std::nullopt,
         .destination_folder = std::move(destination_folder),
         .mesh_import_collision = project ? project->descriptor().mesh_import_collision : assets::SharedCollision::Bounds,
@@ -238,8 +237,6 @@ std::optional<ImportDraft> AssetImport::take(scene::ProjectAuthoringSession cons
             auto const* target = catalog.find(options.existing);
             if ((options.existing && (!old || !target || target->revision != old->revision || target->source != old->source ||
                                       target->import_provenance != old->import_provenance || !target->shares_payload(*old))) ||
-                assets::native_import_uses_project_source(before, source.path, options) !=
-                    assets::native_import_uses_project_source(catalog, source.path, options) ||
                 assets::native_import_model_options(before, source.path, options) !=
                     assets::native_import_model_options(catalog, source.path, options))
                 throw std::runtime_error("Import target or source options changed. Retry the import.");

@@ -116,12 +116,12 @@ struct Workspace::State {
         std::optional<ImportRequest>                      import_request;
         std::function<void(ImportRequest const&)>         validate_import;
         std::function<void(std::optional<ImportRequest>)> respond_import;
-        bool              import_project_source = false, import_has_snapshot = false, import_allow_missing_textures = false;
-        std::wstring      entry;
-        std::wstring      confirm_button;
-        std::wstring      accept_button = L"Save";
-        std::wstring      alternate_button = L"Discard";
-        DirectX::XMFLOAT3 color{};
+        bool                                              import_allow_missing_textures = false;
+        std::wstring                                      entry;
+        std::wstring                                      confirm_button;
+        std::wstring                                      accept_button = L"Save";
+        std::wstring                                      alternate_button = L"Discard";
+        DirectX::XMFLOAT3                                 color{};
     };
 
     struct OutlinerRow {

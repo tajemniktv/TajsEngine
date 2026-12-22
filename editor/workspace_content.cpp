@@ -531,7 +531,7 @@ std::vector<ui::MenuItem> Workspace::State::content_file_actions(ContentEntry co
                                .choose = [choose] { choose(AssetAction::Reimport); },
                                .enabled = !assets_busy});
             actions.push_back({.id = "browser.scene_relink",
-                               .label = L"Relink source",
+                               .label = L"Reimport from File…",
                                .choose = [choose] { choose(AssetAction::Relink); },
                                .enabled = !assets_busy});
         }

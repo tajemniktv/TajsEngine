@@ -477,9 +477,7 @@ void author_native_assets(Options const& options) {
         assets::NativeImportOptions const import_options{
             .project_root = project.path().parent_path(),
             .existing = options.import_target.value_or(assets::AssetId{}),
-            .mode = options.project_source   ? std::optional(assets::ImportSourceMode::ProjectSource)
-                    : options.track_original ? std::optional(assets::ImportSourceMode::TrackOriginal)
-                                             : std::nullopt,
+            .mode = options.project_source ? assets::ImportSourceMode::ProjectSource : assets::ImportSourceMode::TrackOriginal,
             .refresh = true,
             .relink = options.relink_source,
             .replay_snapshot = options.replay_snapshot,

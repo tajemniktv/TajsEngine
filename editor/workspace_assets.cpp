@@ -574,7 +574,7 @@ void Workspace::State::open_asset_actions(AssetRecord const& record, Box at) {
                          .choose = [send_intent] { send_intent(AssetAction::Reimport); },
                          .enabled = !assets_busy});
         items.push_back({.id = "asset.relink",
-                         .label = L"Relink source",
+                         .label = L"Reimport from File…",
                          .choose = [send_intent] { send_intent(AssetAction::Relink); },
                          .enabled = !assets_busy});
     }
@@ -1300,10 +1300,6 @@ void Workspace::State::build_asset_inspector(Item& root, Box b, DocumentTab cons
     if (!record->source.empty()) {
         readout("asset_inspector.source", L"Import source", record->source.filename().wstring());
         tooltips["asset_inspector.source"] = record->source.wstring();
-        if (project_open && record->import_provenance) {
-            readout("asset_inspector.source_policy", L"Reimport",
-                    record->import_provenance->mode == assets::ImportSourceMode::ProjectSource ? L"Project source" : L"Track original");
-        }
     }
     style_button(button(list, "asset_inspector.references", {.x = 0.0F, .y = y, .width = w, .height = 25.0F}, L"Find references",
                         [this, id] { send_asset({.action = AssetAction::FindReferences, .asset = id}); }),

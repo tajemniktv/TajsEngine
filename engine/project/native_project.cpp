@@ -324,8 +324,9 @@ void NativeProject::relocate_paths(fs::path const& from, fs::path const& to, boo
                 continue;
             if (!same_path(next.extension(), m.source.extension()))
                 throw std::invalid_argument("Keep the import source extension or use Relink.");
-            for (auto const& part : m.import_provenance->snapshot.files) {
-                bool const primary = same_path(part.path, m.import_provenance->snapshot.primary);
+            for (auto const& part : m.import_provenance->source_files()) {
+                bool const primary =
+                    same_path(part.path, m.import_provenance->inputs.empty() ? m.import_provenance->snapshot.primary : m.source.filename());
                 auto const target = primary ? next : (next.parent_path() / part.path).lexically_normal();
                 if (fs::file_size(target) != part.size)
                     throw std::invalid_argument("Source size changed: " + path_text(target));
@@ -351,6 +352,10 @@ void NativeProject::relocate_paths(fs::path const& from, fs::path const& to, boo
             auto  relative = next.lexically_relative(path_.parent_path());
             locator["path"] = path_text(relative.empty() || *relative.begin() == L".." ? next : relative);
             locator["original_path"] = path_text(next);
+            if (locator.contains("inputs"))
+                for (auto& input : locator.at("inputs"))
+                    if (input.at("path") == path_text(m.source.filename()))
+                        input["path"] = path_text(next.filename());
             if (locator.contains("snapshot")) {
                 auto const& primary = m.import_provenance->snapshot.primary;
                 if (primary != next.filename())

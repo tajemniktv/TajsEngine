@@ -17,16 +17,14 @@ struct ImportPlacement {
 };
 
 struct ImportRequest {
-    std::filesystem::path                   source{}, destination{};
-    std::vector<std::filesystem::path>      additional_sources{};
-    assets::AssetId                         existing{};
-    std::optional<assets::AssetKind>        kind{};
-    std::optional<assets::ImportSourceMode> mode{};
-    std::optional<bool>                     allow_missing_textures{};
-    std::optional<ImportPlacement>          placement{};
-    bool                                    relink = false;
-    bool                                    replay_snapshot = false;
-    bool                                    place = false;
+    std::filesystem::path              source{}, destination{};
+    std::vector<std::filesystem::path> additional_sources{};
+    assets::AssetId                    existing{};
+    std::optional<assets::AssetKind>   kind{};
+    std::optional<bool>                allow_missing_textures{};
+    std::optional<ImportPlacement>     placement{};
+    bool                               relink = false;
+    bool                               place = false;
 
     void select_sources(std::vector<std::filesystem::path> paths);
 };

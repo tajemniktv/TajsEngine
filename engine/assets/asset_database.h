@@ -230,9 +230,12 @@ struct ImportProvenance {
     bool                  allow_index_matches = false;
     bool                  allow_missing_textures = false;
 
-    std::string    import_state{};
-    ImportSnapshot snapshot{};
+    std::string import_state{};
+    // Current upstream manifest for relocation and verification. No object ownership.
+    std::vector<SnapshotFile> inputs{};
+    ImportSnapshot            snapshot{};
 
+    auto const& source_files() const { return inputs.empty() ? snapshot.files : inputs; }
     bool operator==(ImportProvenance const&) const = default;
 };
 

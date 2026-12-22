@@ -3953,17 +3953,9 @@ private:
                 if (draft.additional_sources.empty() && (draft.source.empty() || !assets::native_import_source_kind(draft.source))) {
                     throw std::invalid_argument("Choose a supported model or image source file.");
                 }
-                auto const& catalog = *project_.session().database();
-                bool const  snapshot =
-                    native_project() && draft.existing && !draft.relink && assets::has_import_snapshot(catalog, draft.existing);
-                bool const replay =
-                    snapshot && (draft.replay_snapshot || assets::native_import_uses_project_source(
-                                                              catalog, draft.source, {.existing = draft.existing, .mode = draft.mode}));
-                if (!replay && draft.additional_sources.empty() && !std::filesystem::is_regular_file(draft.source)) {
-                    throw std::invalid_argument(snapshot ? "Original unavailable. Replay the saved snapshot or relink."
-                                                : draft.existing && !draft.relink ? "Original unavailable. Relink the source file."
-                                                                                  : "The source file does not exist.");
-                }
+                if (draft.additional_sources.empty() && !std::filesystem::is_regular_file(draft.source))
+                    throw std::invalid_argument(draft.existing && !draft.relink ? "Source unavailable. Choose Reimport from File…"
+                                                                                : "Choose an existing source file.");
                 if (!draft.existing && native_project()) {
                     auto const& store = native_project()->asset_store();
                     static_cast<void>(store.asset_folder(draft.destination));
@@ -4145,8 +4137,9 @@ private:
         if (!record || record->source.empty()) {
             throw std::runtime_error("This asset has no external source.");
         }
-        bool const relink = event.action == AssetAction::Relink;
-        auto       source = relink ? std::filesystem::path(event.value.value_or(L"")) : record->source;
+        std::error_code error;
+        bool const      relink = event.action == AssetAction::Relink || !std::filesystem::is_regular_file(record->source, error);
+        auto            source = relink ? std::filesystem::path(event.value.value_or(L"")) : record->source;
         choose_native_import(ImportRequest{.source = std::move(source), .existing = record->id, .kind = record->kind(), .relink = relink});
     }
 

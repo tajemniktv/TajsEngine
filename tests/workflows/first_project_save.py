@@ -2,6 +2,7 @@
 
 import project_fixture as fixture_io
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -49,7 +50,7 @@ def workflow(exe, run):
         perform("command.126"),
         f"drop-file\tcontent.native_assets\t{source}",
         "wait-for\tmodal.title\tlabel\tImport assets",
-        "assert\timport.mode.track\tselected\ttrue", "assert\timport.mode.project\tenabled\tfalse",
+        "assert-missing\timport.mode",
         perform("modal.save"),
         "wait-for\tstatus.message\tlabel-prefix\tImported FirstSaveTriangle.obj",
         "assert\tcontent.actions\tenabled\ttrue",
@@ -112,9 +113,10 @@ def workflow(exe, run):
             assert read(project)["startup_scene"] == level_id
             first_assets = assets()
             composition, = [asset for manifest in first_assets.values() if (asset := json.loads(manifest))["kind"] == "scene"]
-            retained, = composition["source"]["snapshot"]
+            assert "snapshot" not in composition["source"]
+            retained, = composition["source"]["inputs"]
             assert retained["path"] == source.name and retained["bytes"] == len(original)
-            assert fixture_io.object_bytes(project, retained["sha256"], exe) == original
+            assert retained["sha256"] == hashlib.sha256(original).hexdigest()
             placed, = saved_placements(composition["id"])
             initial_ack.touch()
 

@@ -1254,6 +1254,9 @@ void ProjectAuthoringSession::relocate_content(fs::path const& source, fs::path 
                 if (folder)
                     copy.folder = std::move(*folder);
                 if (source_target) {
+                    for (auto& input : copy.import_provenance->inputs)
+                        if (project::native_files::same_path(input.path, record.source.filename()))
+                            input.path = source_target->filename();
                     copy.source = *source_target;
                     copy.import_provenance->original_source = *source_target;
                 }
@@ -1272,6 +1275,9 @@ void ProjectAuthoringSession::relocate_content(fs::path const& source, fs::path 
                     if (*record) {
                         if (auto& provenance = (*record)->import_provenance; provenance) {
                             if (auto next = moved((*record)->source)) {
+                                for (auto& input : provenance->inputs)
+                                    if (project::native_files::same_path(input.path, (*record)->source.filename()))
+                                        paths.emplace_back(&input.path, next->filename());
                                 paths.emplace_back(&provenance->original_source, *next);
                                 paths.emplace_back(&(*record)->source, *next);
                             }

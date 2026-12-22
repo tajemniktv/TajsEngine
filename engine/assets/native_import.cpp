@@ -957,11 +957,11 @@ ModelSource load_model_source(fs::path const& path, ModelSourceFile const& obser
 NativeImportSource read_native_import(fs::path const& input, AssetKind kind, bool const include_dependencies, ModelImportOptions options) {
     NativeImportSource source{};
     source.path = fs::weakly_canonical(fs::absolute(input));
-    std::map<fs::path, std::string> files;
-    std::map<fs::path, fs::path>    dependency_sources;
-    auto const                      observe = [&](fs::path const& path, std::span<std::uint8_t const> bytes) {
+    std::map<fs::path, std::pair<std::string, std::uint64_t>> files;
+    std::map<fs::path, fs::path>                              dependency_sources;
+    auto const                                                observe = [&](fs::path const& path, std::span<std::uint8_t const> bytes) {
         auto const fingerprint = hash_asset_bytes(bytes);
-        if (auto const [entry, added] = files.emplace(path, fingerprint); !added && entry->second != fingerprint) {
+        if (auto const [entry, added] = files.try_emplace(path, fingerprint, bytes.size()); !added && entry->second.first != fingerprint) {
             throw std::runtime_error("A source file changed during import: " + path_text(path));
         }
     };
@@ -999,12 +999,13 @@ NativeImportSource read_native_import(fs::path const& input, AssetKind kind, boo
     }
     // Preserve legacy strict fingerprints; recovery policy is part of a recovered snapshot identity.
     std::string manifest = options.allow_missing_textures ? "allow_missing_textures 1\n" : "";
-    for (auto const& [path, hash] : files) {
+    for (auto const& [path, info] : files) {
+        auto const& [hash, size] = info;
         auto const name = path_text(path);
         manifest.append(std::to_string(name.size())).append(" ").append(name).append(" ").append(hash).push_back('\n');
         auto const origin = dependency_sources.find(path);
         source.files.push_back(
-            {.path = path, .fingerprint = hash, .source = origin == dependency_sources.end() ? fs::path{} : origin->second});
+            {.path = path, .fingerprint = hash, .size = size, .source = origin == dependency_sources.end() ? fs::path{} : origin->second});
     }
     source.fingerprint = hash_text(manifest);
     if (auto const* model = std::get_if<ModelSource>(&source.payload); model && tajs::diagnostics::recorder().enabled()) {
@@ -1028,15 +1029,6 @@ NativeImportSource read_native_import(fs::path const& input, AssetKind kind, boo
     return source;
 }
 
-bool native_import_uses_project_source(AssetDatabase const& database, fs::path const& source, NativeImportOptions const& options) {
-    if (options.mode) {
-        return *options.mode == ImportSourceMode::ProjectSource;
-    }
-    auto const* owner =
-        options.existing ? database.find(options.existing) : import_owner(database, {}, fs::weakly_canonical(fs::absolute(source)));
-    return owner != nullptr && owner->import_provenance && owner->import_provenance->mode == ImportSourceMode::ProjectSource;
-}
-
 ModelImportOptions native_import_model_options(AssetDatabase const& database, fs::path const& source, NativeImportOptions const& options) {
     if (options.allow_missing_textures) {
         return {.allow_missing_textures = *options.allow_missing_textures};
@@ -1055,10 +1047,10 @@ NativeImportSource read_project_import(AssetDatabase const& database, fs::path c
     auto const* owner = snapshot_owner(database, selected);
     if (options.replay_snapshot && (!options.existing || options.relink || !owner))
         throw std::invalid_argument("No saved source snapshot to replay. Refresh the original or relink first.");
-    if (!options.replay_snapshot && (options.relink || !owner || !native_import_uses_project_source(database, path, options))) {
+    if (!options.replay_snapshot) {
         auto source = read_native_import(path, kind, true, model_options);
-        // Untitled documents can be saved after their source is moved.
-        capture_snapshot(source);
+        if (options.mode == ImportSourceMode::ProjectSource)
+            capture_snapshot(source);
         return source;
     }
 
@@ -1122,10 +1114,25 @@ static NativeImportResult stage_native_import(AssetDatabase& database, NativeImp
             "The prepared source must use the selected missing-texture recovery policy; read it again with native_import_model_options.");
     }
     auto const group = old ? old->group : new_asset_id();
-    auto const mode = options.mode.value_or(old ? old->mode : ImportSourceMode::TrackOriginal);
+    auto const mode = options.mode.value_or(source.replayed && old ? old->mode : ImportSourceMode::TrackOriginal);
     auto const effective = source.path;
-    if (!options.project_root.empty())
+    if (mode == ImportSourceMode::ProjectSource && !options.project_root.empty())
         capture_snapshot(source);
+    // Only the group owner carries the current input list. An earlier archive
+    // remains reachable even when accepting a different upstream revision.
+    auto const attach_inputs = [&](ImportProvenance& provenance) {
+        if (auto const* previous = snapshot_owner(database, selected); previous && source.snapshot.files.empty())
+            provenance.snapshot = previous->import_provenance->snapshot;
+        else
+            provenance.snapshot = source.snapshot;
+        if (source.replayed && selected) {
+            if (auto const* previous = snapshot_owner(database, selected))
+                provenance.inputs = previous->import_provenance->inputs;
+        } else if (mode != ImportSourceMode::ProjectSource) {
+            for (auto const& file : source.files)
+                provenance.inputs.push_back({file.path, file.fingerprint, file.size});
+        }
+    };
     auto const members = [&](AssetRecord const& record) {
         if (record.import_provenance) {
             return record.import_provenance->group == group;
@@ -1234,7 +1241,7 @@ static NativeImportResult stage_native_import(AssetDatabase& database, NativeImp
         if (run.plan) {
             run.provenance->import_state = run.plan->state();
         }
-        run.provenance->snapshot = source.snapshot;
+        attach_inputs(*run.provenance);
         auto const incoming_hash = graph_fingerprint(incoming.graph);
         if (auto const* record = staged.find(effective, scene_source_key)) {
             auto const* current = record->get<SceneAsset>();
@@ -1280,7 +1287,7 @@ static NativeImportResult stage_native_import(AssetDatabase& database, NativeImp
             result.asset = store(staged, run, scene_source_key, utf8_stem(source.path), {}, std::move(incoming), false, incoming_hash);
         }
     } else {
-        run.provenance->snapshot = source.snapshot;
+        attach_inputs(*run.provenance);
         result.asset = import_image_source(staged, std::get<AssetPayload>(std::move(source.payload)), run);
     }
     std::vector<std::string> ambiguous(run.ambiguous.begin(), run.ambiguous.end());
@@ -1410,24 +1417,27 @@ void prepare_native_import(AssetDatabase& catalog, NativeImportProposal& proposa
     review = {};
     proposal.result = {};
     auto const*    model = std::get_if<ModelSource>(&source.payload);
-    auto const     project_source = native_import_uses_project_source(catalog, source.path, proposal.options);
+    bool const     project_source = proposal.options.mode == ImportSourceMode::ProjectSource;
     std::uintmax_t inputs = 0, geometry = 0, images = 0, retained = 0;
     for (size_t i = 0; i < source.files.size(); ++i) {
         auto const& file = source.files[i];
         auto const  size = source.replayed ? source.snapshot.files.at(i).size : source_bytes(source, file, false);
         inputs += size;
-        review.rows.push_back(
-            {"file:" + path_text(file.path),
-             "Source · " + path_text(file.path),
-             std::format("{} bytes · {}\n{}\n{}", size, source.replayed ? "Saved snapshot" : "Retain in project", file.fingerprint,
-                         std::ranges::contains(source.generated_files, file.path, &ImportGeneratedFile::path)
-                             ? "Generated manifest"
-                             : path_text(file.source.empty() ? source.path.parent_path() / file.path : file.source)),
-             {},
-             {},
-             false,
-             false,
-             "source"});
+        review.rows.push_back({"file:" + path_text(file.path),
+                               "Source · " + path_text(file.path),
+                               std::format("{} bytes · {}\n{}\n{}", size,
+                                           source.replayed  ? "Saved snapshot"
+                                           : project_source ? "Retain in project"
+                                                            : "Import input",
+                                           file.fingerprint,
+                                           std::ranges::contains(source.generated_files, file.path, &ImportGeneratedFile::path)
+                                               ? "Generated manifest"
+                                               : path_text(file.source.empty() ? source.path.parent_path() / file.path : file.source)),
+                               {},
+                               {},
+                               false,
+                               false,
+                               "source"});
     }
     auto mesh_bytes = [](MeshAsset const& mesh) {
         return mesh.vertices.size() * sizeof(MeshVertex) + mesh.indices.size() * sizeof(std::uint32_t);
@@ -1465,10 +1475,10 @@ void prepare_native_import(AssetDatabase& catalog, NativeImportProposal& proposa
         }
     }
     auto const peak = inputs + retained + geometry * 3 + images * 2;
-    review.summary =
-        model ? std::format("{} · {} nodes · {} meshes · {} images · {}", path_text(source.path.filename()), model->nodes.size(),
-                            model->mesh_sources.size(), model->images.size(), project_source ? "Project source" : "Track original")
-              : path_text(source.path.filename()) + (project_source ? " · Project source" : " · Track original");
+    review.summary = path_text(source.path.filename());
+    if (model)
+        review.summary +=
+            std::format(" · {} nodes · {} meshes · {} images", model->nodes.size(), model->mesh_sources.size(), model->images.size());
     if (source.replayed)
         review.summary += " · Replay saved snapshot";
     review.rows.push_back(
@@ -1483,7 +1493,7 @@ void prepare_native_import(AssetDatabase& catalog, NativeImportProposal& proposa
         review.rows.push_back({"memory", "Insufficient memory", "Release memory or reduce the import before retrying.", {}, {}, true});
     }
     if (!proposal.options.project_root.empty() &&
-        fs::space(proposal.options.project_root).available < geometry + images + (source.replayed ? 0 : inputs)) {
+        fs::space(proposal.options.project_root).available < geometry + images + (project_source && !source.replayed ? inputs : 0)) {
         review.rows.push_back(
             {"disk", "Insufficient project space", "Free space before importing the source and native payloads.", {}, {}, true});
     }
@@ -1493,7 +1503,7 @@ void prepare_native_import(AssetDatabase& catalog, NativeImportProposal& proposa
     auto& result = proposal.result;
     try {
         auto const previous = !model && owner ? std::optional(*owner) : std::nullopt;
-        if (!proposal.options.project_root.empty())
+        if (project_source && !proposal.options.project_root.empty())
             capture_snapshot(proposal.source);
         result = stage_native_import(catalog, source, proposal.options, &proposal);
         if (!model) {
@@ -1578,21 +1588,24 @@ void prepare_native_import(AssetDatabase& catalog, NativeImportProposal& proposa
     }
 }
 
-void accept_native_import(AssetDatabase& catalog, NativeImportProposal& proposal) {
-    if (proposal.review.blocked() || !proposal.result.asset) {
-        throw std::invalid_argument("Resolve import problems before accepting.");
-    }
-    auto const& source = proposal.source;
-    if (auto const* model = std::get_if<ModelSource>(&source.payload); model && !source.replayed)
+static void validate_import_inputs(NativeImportSource const& source) {
+    if (source.replayed)
+        return;
+    if (auto const* model = std::get_if<ModelSource>(&source.payload))
         for (auto const& path : model->missing_images) {
             if (fs::is_regular_file(source.path.parent_path() / path)) {
                 throw std::runtime_error("Missing image has become available. Review again: " + path_text(path));
             }
         }
-    if (!source.replayed) {
-        for (auto const& file : source.files)
-            source_bytes(source, file, true);
+    for (auto const& file : source.files)
+        source_bytes(source, file, true);
+}
+
+void accept_native_import(AssetDatabase& catalog, NativeImportProposal& proposal) {
+    if (proposal.review.blocked() || !proposal.result.asset) {
+        throw std::invalid_argument("Resolve import problems before accepting.");
     }
+    validate_import_inputs(proposal.source);
     if (proposal.result.replace_hierarchy) {
         if (proposal.decisions.at("hierarchy") == "replace") {
             replace_imported_hierarchy(catalog, std::move(*proposal.result.replace_hierarchy));
@@ -1602,6 +1615,8 @@ void accept_native_import(AssetDatabase& catalog, NativeImportProposal& proposal
 }
 
 NativeImportResult apply_native_import(AssetDatabase& database, NativeImportSource source, NativeImportOptions const& options) {
+    if (!options.project_root.empty())
+        validate_import_inputs(source);
     return stage_native_import(database, std::move(source), options, nullptr);
 }
 

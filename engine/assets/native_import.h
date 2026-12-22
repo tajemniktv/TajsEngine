@@ -8,6 +8,7 @@ namespace tajs::assets {
 struct ImportSourceFile {
     std::filesystem::path path; // Relative to the source document's parent.
     std::string           fingerprint;
+    std::uint64_t         size{};
     std::filesystem::path source{}; // Adapter source locator, when different from the relative snapshot path.
 };
 
@@ -78,8 +79,6 @@ ModelSource load_model_source(std::filesystem::path const& path, ModelSourceFile
                               ModelImportOptions options = {});
 bool has_import_snapshot(AssetDatabase const&, AssetId);
 NativeImportSource read_project_import(AssetDatabase const&, std::filesystem::path const&, AssetKind, NativeImportOptions const&);
-bool native_import_uses_project_source(AssetDatabase const& database, std::filesystem::path const& source,
-                                       NativeImportOptions const& options);
 ModelImportOptions native_import_model_options(AssetDatabase const& database, std::filesystem::path const& source,
                                                NativeImportOptions const& options);
 // Stages and validates a source group. Edited or legacy hierarchies require an explicit second operation.

@@ -50,14 +50,14 @@ class ImportReconciliation(unittest.TestCase):
         self.model["materials"].append({"name": "Finish A", "pbrMetallicRoughness": {
             "baseColorTexture": {"index": 0, "texCoord": chart}}})
 
-    def test_tracking_retains_the_accepted_revision_and_replays_without_upstream(self):
+    def test_explicit_archive_survives_normal_refresh_and_compaction(self):
         folder = self.root / "Upstream"
         folder.mkdir()
         source = folder / "Facade.obj"
         material = folder / "Paint.mtl"
         source.write_text("mtllib Paint.mtl\no Panel\nv 0 0 0\nv 1 0 0\nv 0 1 0\nusemtl Blue\nf 1 2 3\n")
         material.write_text("newmtl Blue\nKd 0.25 0.5 0.75\n")
-        self.cli("--import-asset", source)
+        self.cli("--import-asset", source, "--project-source")
         initial = self.records()
         scene = initial["Facade"]["id"]
         snapshot = initial["Facade"]["source"]["snapshot"]
@@ -66,17 +66,19 @@ class ImportReconciliation(unittest.TestCase):
         self.cli("--set-asset-property", initial["Blue"]["id"], "roughness", "0.375")
         material.write_text("newmtl Blue\nKd 1 0 0\n")
         refresh = ["--reimport-asset", scene]
-        self.cli(*refresh, "--replay-snapshot")
+        # Even a previously archived group must read the changed upstream material.
         self.assertEqual(self.records()["Blue"]["payload"]["parameters"]["color"], [0.25, 0.5, 0.75])
         self.cli(*refresh)
         updated = self.records()
         self.assertEqual(updated["Blue"]["payload"]["parameters"]["color"], [1, 0, 0])
         self.assertEqual(updated["Blue"]["payload"]["parameters"]["roughness"], 0.375)
         with closing(sqlite3.connect(self.project)) as db:
-            for path in (source, material):
-                digest = hashlib.sha256(path.read_bytes()).hexdigest()
-                self.assertEqual(db.execute("SELECT COUNT(*) FROM objects WHERE hash=?", (digest,)).fetchone()[0], 1)
+            for entry in snapshot:
+                digest = entry["sha256"]
                 self.assertEqual(db.execute("SELECT COUNT(*) FROM payloads WHERE owner=? AND object=?", (scene, digest)).fetchone()[0], 1)
+            new_digest = hashlib.sha256(material.read_bytes()).hexdigest()
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM objects WHERE hash=?", (new_digest,)).fetchone()[0], 0)
+        self.assertEqual(updated["Facade"]["source"]["snapshot"], snapshot)
         folder.rename(self.root / "Offline")
         self.cli(*refresh, success=False)
         self.assertEqual(self.records(), updated)
@@ -84,7 +86,8 @@ class ImportReconciliation(unittest.TestCase):
             subprocess.run([ENGINE, "--storage", operation, self.project], check=True, capture_output=True)
         self.cli("--reimport-asset", initial["Blue"]["id"], "--replay-snapshot")
         self.assertEqual(self.records()["Facade"]["id"], scene)
-        self.assertEqual(self.records()["Blue"]["payload"], updated["Blue"]["payload"])
+        self.assertEqual(self.records()["Blue"]["payload"]["parameters"]["color"], [0.25, 0.5, 0.75])
+        self.assertEqual(self.records()["Blue"]["payload"]["parameters"]["roughness"], 0.375)
 
         # Damage only the retained MTL. Native definitions must still open,
         # while storage verification and replay must reject the damaged input.
@@ -121,7 +124,7 @@ class ImportReconciliation(unittest.TestCase):
             db.execute("UPDATE objects SET data=zeroblob(bytes) WHERE hash=?", (digest,))
             db.commit()
         self.assertNotEqual(subprocess.run(verify, capture_output=True).returncode, 0)
-        self.cli("--reimport-asset", ids[0], success=False)
+        self.cli("--reimport-asset", ids[0], "--replay-snapshot", success=False)
 
     def test_obj_sidecar_refresh_keeps_authored_factor(self):
         obj = self.root / "House.obj"
@@ -135,6 +138,12 @@ class ImportReconciliation(unittest.TestCase):
         self.assertEqual(self.records(), before)
         self.cli("--import-asset", obj)
         old = self.records()
+        self.assertNotIn("snapshot", old["House"]["source"])
+        self.assertEqual({e["path"] for e in old["House"]["source"]["inputs"]}, {"House.obj", "Facade.mtl"})
+        with closing(sqlite3.connect(self.project)) as db:
+            for path in (obj, mtl):
+                digest = hashlib.sha256(path.read_bytes()).hexdigest()
+                self.assertIsNone(db.execute("SELECT 1 FROM objects WHERE hash=?", (digest,)).fetchone())
         self.cli("--set-asset-property", old["Tile"]["id"], "metallic", "0.125")
         mtl.write_text("newmtl Tile\nPr 0.75\nPm 0.5\n")
         self.cli("--reimport-asset", old["House"]["id"])
@@ -165,7 +174,7 @@ class ImportReconciliation(unittest.TestCase):
         source = self.root / "Wall.pbrt"
         text = (FIXTURE.parents[1] / "reference/Cornell.pbrt").read_text()
         source.write_text(text)
-        self.cli("--import-asset", source)
+        self.cli("--import-asset", source, "--project-source")
         initial = self.records()
         self.cli("--set-asset-property", initial["White"]["id"], "metallic", "0.125")
         before = self.records()

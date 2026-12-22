@@ -168,7 +168,10 @@ NativeAssetMetadata read_metadata(Json const& document) {
                 (!provenance.imported_graph.empty() && !is_hash(provenance.imported_graph))) {
                 throw std::runtime_error("Invalid native asset import provenance.");
             }
-            if (auto const snapshot = source->find("snapshot"); snapshot != source->end()) {
+            for (bool archived : {false, true}) {
+                auto const snapshot = source->find(archived ? "snapshot" : "inputs");
+                if (snapshot == source->end())
+                    continue;
                 if (!snapshot->is_array() || snapshot->empty())
                     throw std::runtime_error("Invalid import snapshot.");
                 std::set<std::filesystem::path, project::native_files::PathLess> paths;
@@ -180,7 +183,12 @@ NativeAssetMetadata read_metadata(Json const& document) {
                         path.native().find(L':') != std::wstring::npos || !paths.emplace(path).second || !is_hash(hash) ||
                         (!size && hash != hash_asset_bytes({})))
                         throw std::runtime_error("Invalid source snapshot entry.");
-                    provenance.snapshot.files.push_back({std::move(path), std::move(hash), size});
+                    (archived ? provenance.snapshot.files : provenance.inputs).push_back({std::move(path), std::move(hash), size});
+                }
+                if (!archived) {
+                    if (!paths.contains(metadata.source.filename()))
+                        throw std::runtime_error("Missing primary import input.");
+                    continue;
                 }
                 auto& primary = provenance.snapshot.primary;
                 primary = source->contains("snapshot_primary") ? read_path(source->at("snapshot_primary")) : metadata.source.filename();
@@ -1329,6 +1337,8 @@ std::string encode_native_asset(AssetRecord const& record, project::ObjectAccess
             source["options"] = {{"source_mode", import_source_modes.at(static_cast<std::size_t>(provenance->mode))},
                                  {"allow_index_matches", provenance->allow_index_matches},
                                  {"allow_missing_textures", provenance->allow_missing_textures}};
+            for (auto const& file : provenance->inputs)
+                source["inputs"].push_back({{"path", path_string(file.path)}, {"sha256", file.fingerprint}, {"bytes", file.size}});
             if (!provenance->snapshot.files.empty() && provenance->snapshot.primary != record.source.filename())
                 source["snapshot_primary"] = path_string(provenance->snapshot.primary);
             for (auto const& file : provenance->snapshot.files) {
