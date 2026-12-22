@@ -171,6 +171,13 @@ struct MaterialInstanceAsset {
     std::bitset<material_property_count> overridden{};
 };
 
+// Derived during resolution, in base-to-leaf order. Explicit overrides
+// own their property even when the value equals the inherited one.
+struct MaterialSources {
+    std::vector<AssetId>                         chain;
+    std::array<AssetId, material_property_count> properties{};
+};
+
 struct TextureExtent {
     unsigned width = 0, height = 0;
     bool operator==(TextureExtent const&) const = default;
@@ -366,7 +373,7 @@ public:
     void set_material_texture(AssetId id, std::string_view property_name, std::optional<AssetTextureBinding> const& binding);
     [[nodiscard]] SurfaceMaterial resolve_material(AssetId id) const;
     void validate_authored_material_geometry(MeshAsset const& mesh, MaterialAsset const& material) const;
-    [[nodiscard]] MaterialAsset resolve_authored_material(AssetId id) const;
+    [[nodiscard]] MaterialAsset resolve_authored_material(AssetId id, MaterialSources* sources = nullptr) const;
     void validate() const;
     static AssetDatabase from_records(std::span<AssetRecord const> records);
 

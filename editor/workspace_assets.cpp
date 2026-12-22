@@ -1136,13 +1136,14 @@ void Workspace::State::build_asset_inspector(Item& root, Box b, DocumentTab cons
                });
         return;
     }
-    auto const            kind = record->kind();
-    bool const            material = material_kind(kind);
-    assets::MaterialAsset authored;
+    auto const              kind = record->kind();
+    bool const              material = material_kind(kind);
+    assets::MaterialAsset   authored;
+    assets::MaterialSources sources;
     try {
         static_cast<void>(record->payload_data());
         if (material) {
-            authored = native_assets().resolve_authored_material(id);
+            authored = native_assets().resolve_authored_material(id, &sources);
         }
     } catch (std::exception const& error) {
         auto const detail = wide(error.what());
@@ -1583,7 +1584,7 @@ void Workspace::State::build_asset_inspector(Item& root, Box b, DocumentTab cons
         };
         if (instance) {
             style_button(
-                button(list, "asset_inspector.parent", {.x = 0.0F, .y = y, .width = w, .height = 25.0F},
+                button(list, "asset_inspector.parent", {.x = 0.0F, .y = y, .width = w - 80.F, .height = 25.0F},
                        L"Parent  " + asset_name(native_assets(), instance->parent, L"None"),
                        [this, id] {
                            open_asset_choices(
@@ -1594,45 +1595,73 @@ void Workspace::State::build_asset_inspector(Item& root, Box b, DocumentTab cons
                                });
                        }),
                 Icon::Link, false, false, false, true);
+            button(
+                list, "asset_inspector.sources", {.x = w - 76.F, .y = y, .width = 76.F, .height = 25.F}, L"Sources",
+                [this, state = tab.asset_state] {
+                    state->show_material_sources = !state->show_material_sources;
+                    request();
+                },
+                true, view.show_material_sources, Role::Toggle, view.show_material_sources ? L"On" : L"Off");
             y += row;
+            std::wstring chain;
+            for (auto const source : sources.chain) {
+                if (!chain.empty())
+                    chain += L" → ";
+                chain += asset_name(native_assets(), source, L"");
+            }
+            tooltips["asset_inspector.parent"] = chain;
+            if (view.show_material_sources) {
+                auto const height = std::ceil(ui::measure_text(chain, w - 8.F, editor_theme.control_font_size).height) + 6.F;
+                label(list, "asset_inspector.chain", {.x = 4.F, .y = y, .width = w - 8.F, .height = height}, chain, muted, false,
+                      TextOverflow::Wrap);
+                y += height;
+            }
         }
-        std::string const  model_id = "asset_inspector.shading";
-        bool const         inherited_model = instance && !instance->overridden.test(static_cast<unsigned>(MaterialProperty::Hair));
-        float const        model_reset_width = instance && !inherited_model ? 27.F : 0.F;
-        std::wstring const surface_title = authored.surface.unlit                 ? L"Unlit"
-                                           : authored.surface.specular_glossiness ? L"Specular / glossiness"
-                                                                                  : L"Metallic / roughness";
-        auto const         change_model = [set_parameter](std::optional<std::wstring> value) {
+        auto const show_source = [&](std::string const& widget, MaterialProperty property) {
+            if (!instance)
+                return;
+            auto const source = sources.properties.at(static_cast<unsigned>(property));
+            auto const description = source == id ? std::wstring(L"Local override") : L"From " + asset_name(native_assets(), source, L"");
+            auto&      tip = tooltips[widget];
+            tip = tip.empty() ? description : description + L"\n" + tip;
+            if (view.show_material_sources) {
+                label(list, widget + ".source", {.x = 4.F, .y = y, .width = w - 8.F, .height = 18.F}, description,
+                      source == id ? accent : muted);
+                y += 20.F;
+            }
+        };
+        std::string const model_id = "asset_inspector.scattering_model";
+        bool const        inherited_model = sources.properties[static_cast<unsigned>(MaterialProperty::Hair)] != id;
+        float const       model_reset_width = instance && !inherited_model ? 27.F : 0.F;
+        auto const        change_model = [set_parameter](std::optional<std::wstring> value) {
             set_parameter(std::string(assets::material_property_metadata(MaterialProperty::Hair).name), std::move(value));
         };
-        label(list, model_id + ".title", {.x = 4.F, .y = y, .width = w * .49F - 6.F, .height = 25.F}, L"Shading model",
+        label(list, model_id + ".title", {.x = 4.F, .y = y, .width = w * .49F - 6.F, .height = 25.F}, L"Scattering model",
               inherited_model ? muted
               : instance      ? accent
                               : text);
         auto& model = button(list, model_id, {.x = w * .49F, .y = y, .width = w * .51F - model_reset_width, .height = 25.F},
-                             hair ? L"Hair" : surface_title, [this, model_id, change_model, hair, inherited_model] {
+                             hair ? L"Hair" : L"Surface", [this, model_id, change_model, hair, inherited_model] {
                                  if (auto const* anchor = tree.find(model_id)) {
-                                     open_menu("menu.asset.shading", anchor->bounds,
-                                               {{.id = "asset.shading.surface",
+                                     open_menu("menu.asset.scattering_model", anchor->bounds,
+                                               {{.id = "asset.scattering_model.surface",
                                                  .label = L"Surface",
                                                  .choose = [change_model] { change_model(L"false"); },
                                                  .enabled = hair || inherited_model},
-                                                {.id = "asset.shading.hair",
+                                                {.id = "asset.scattering_model.hair",
                                                  .label = L"Hair",
                                                  .choose = [change_model] { change_model(L"true"); },
                                                  .enabled = !hair || inherited_model}});
                                  }
                              });
         style_button(model, Icon::None, false, false, false, true);
-        if (inherited_model) {
-            tooltips[model_id] = L"Inherited from parent material";
-        }
         if (model_reset_width > 0.F) {
             style_button(button(list, model_id + ".reset", {.x = w - 25.F, .y = y, .width = 25.F, .height = 25.F},
-                                L"Reset shading model to parent", [change_model] { change_model(std::nullopt); }),
+                                L"Reset scattering model to parent", [change_model] { change_model(std::nullopt); }),
                          Icon::Reset, false, true, true);
         }
         y += row;
+        show_source(model_id, MaterialProperty::Hair);
         constexpr std::array            section_names{L"Surface", L"Optics", L"Thin film", L"Reflection", L"Hair"};
         constexpr std::array            surface_groups{0U, 1U, 2U, 3U};
         constexpr std::array            hair_groups{4U, 0U};
@@ -1661,7 +1690,7 @@ void Workspace::State::build_asset_inspector(Item& root, Box b, DocumentTab cons
                 auto const& metadata = assets::material_properties[i];
                 auto const  property = std::string(metadata.name);
                 auto const  widget_id = "asset_inspector.material." + property;
-                bool const  inherited = instance && !instance->overridden.test(i);
+                bool const  inherited = sources.properties[i] != id;
                 bool const  editable =
                     property_id != MaterialProperty::Opacity || authored.surface.alpha_blend || authored.surface.alpha_cutoff > 0.F;
                 auto const value_color = !editable || inherited ? muted : instance ? accent : text;
@@ -1894,6 +1923,7 @@ void Workspace::State::build_asset_inspector(Item& root, Box b, DocumentTab cons
                         static_cast<bool>(binding.texture));
                     style_button(options, Icon::None, false, false, false, true);
                     y += 39.0F;
+                    show_source(widget_id, property_id);
                     continue;
                 }
                 auto const change = [set_parameter, property](std::optional<std::wstring> value) {
@@ -1973,10 +2003,7 @@ void Workspace::State::build_asset_inspector(Item& root, Box b, DocumentTab cons
                     coverage_hint = L"Index of refraction of the strand. Range 1 to 3.";
                 }
                 if (!coverage_hint.empty()) {
-                    tooltips[widget_id] =
-                        (inherited ? std::wstring(L"Inherited from parent. ") : std::wstring{}) + std::wstring(coverage_hint);
-                } else if (inherited) {
-                    tooltips.try_emplace(widget_id, L"Inherited from parent material");
+                    tooltips[widget_id] = coverage_hint;
                 }
                 if (reset_width > 0) {
                     style_button(button(list, widget_id + ".reset", {.x = w - 25.0F, .y = y, .width = 25.0F, .height = 25.0F},
@@ -1984,6 +2011,7 @@ void Workspace::State::build_asset_inspector(Item& root, Box b, DocumentTab cons
                                  Icon::Reset, false, true, true);
                 }
                 y += row;
+                show_source(widget_id, property_id);
             }
         }
     }

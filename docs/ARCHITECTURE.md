@@ -477,6 +477,11 @@ references a material ID, so editing one shared material affects every use.
 Create a material instance for a variation. It can override the scattering
 model and individual parameters independently and reset each to its parent.
 Switching models preserves inactive values.
+In a material instance, **Sources** shows the base-to-leaf chain and
+the material that supplies each displayed field. A local override can
+equal its inherited value or explicitly clear a texture. Resetting that
+field resumes inheritance. The Inspector obtains these sources from
+the same resolution pass as the displayed values.
 
 The [viewport picker](../editor/scene_tools.cpp) and CPU ray traversal share
 the [triangle intersection](../engine/core/triangle_intersection.h). Picking

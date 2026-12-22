@@ -190,11 +190,11 @@ project, _, material_path, _ = fixture(case)
 material = read(material_path)
 open_material = [perform("command.126"), perform("content.asset_search", "set-value", material["name"]),
                  perform("content.asset." + material["id"])]
-model = "asset_inspector.shading"
+model = "asset_inspector.scattering_model"
 longitudinal = "asset_inspector.material.hair_beta_m"
 execute(case, project, "author", [
     *open_material,
-    perform(model), perform("asset.shading.hair"),
+    perform(model), perform("asset.scattering_model.hair"),
     f"assert-missing\t{FIELD}",
     perform("asset_inspector.material.hair_absorption", "set-value", "0.5, 1, 2"),
     f"edit-activate\t{longitudinal}\t0.21\tstatus.save",
@@ -207,10 +207,10 @@ assert parameters["hair_absorption"] == [0.5, 1, 2] and math.isclose(parameters[
 execute(case, project, "reopen", [
     *open_material,
     f"assert\t{longitudinal}\tvalue\t0.21",
-    perform(model), perform("asset.shading.surface"),
+    perform(model), perform("asset.scattering_model.surface"),
     f"assert-missing\t{longitudinal}",
     f"assert\t{FIELD}\tvalue\t0.5",
-    perform(model), perform("asset.shading.hair"),
+    perform(model), perform("asset.scattering_model.hair"),
     f"assert\t{longitudinal}\tvalue\t0.21",
 ])
 print("PASS fiber: changing models preserves both workflows and saves pending hair edits.", flush=True)

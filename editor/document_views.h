@@ -31,6 +31,7 @@ inline constexpr HostId main_document_host = 0;
 struct AssetDocumentViewState {
     float                y = 0.F;
     std::array<bool, 5>  sections{true, false, true, false, true};
+    bool                 show_material_sources = false;
     bool                 show_collision = false;
     bool                 regenerate_collision = false;
     assets::TerrainBrush terrain_brush{};

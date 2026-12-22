@@ -1274,17 +1274,19 @@ void AssetDatabase::set_material_texture(AssetId const id, std::string_view cons
     }
 }
 
-MaterialAsset AssetDatabase::resolve_authored_material(AssetId const id) const {
+MaterialAsset AssetDatabase::resolve_authored_material(AssetId const id, MaterialSources* sources) const {
+    if (sources)
+        *sources = {};
     if (!id) {
         return {};
     }
-    std::vector<MaterialInstanceAsset const*> inheritance;
-    auto*                                     record = &require(id);
+    std::vector<AssetRecord const*> inheritance;
+    auto*                           record = &require(id);
     while (auto const* instance = record->get<MaterialInstanceAsset>()) {
         if (inheritance.size() == size_) {
             throw std::runtime_error("Cyclic material inheritance.");
         }
-        inheritance.push_back(instance);
+        inheritance.push_back(record);
         record = &require(instance->parent);
     }
     auto const* material = record->get<MaterialAsset>();
@@ -1292,12 +1294,20 @@ MaterialAsset AssetDatabase::resolve_authored_material(AssetId const id) const {
         throw std::invalid_argument("The asset is not a material.");
     }
     auto effective = *material;
+    if (sources) {
+        sources->chain.push_back(record->id);
+        sources->properties.fill(record->id);
+    }
     for (auto const layer : std::views::reverse(inheritance)) {
-        auto const& instance = *layer;
+        auto const& instance = *layer->get<MaterialInstanceAsset>();
+        if (sources)
+            sources->chain.push_back(layer->id);
         for (auto const i : std::views::iota(std::size_t{0U}, material_property_count)) {
             if (!instance.overridden.test(i)) {
                 continue;
             }
+            if (sources)
+                sources->properties[i] = layer->id;
             if (is_material_texture(static_cast<MaterialProperty>(i))) {
                 effective.textures[i - first_texture] = instance.overrides.textures[i - first_texture];
             } else {

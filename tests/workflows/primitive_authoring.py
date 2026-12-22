@@ -220,3 +220,30 @@ execute("drag-material", [
     f"assert\t{MATERIAL_SLOT}\tlabel\tWorkshop Surface",
 ])
 print("PASS material drag: hovering and canceling leave the Level saved, and a drop commits one undoable edit.", flush=True)
+
+# The direct parent overrides roughness, but the base still supplies metallic.
+# Resetting the leaf must reveal the middle value and its author together.
+inspect_sources = [
+    perform(MATERIAL_SLOT), perform("asset.choice.inspect_material"),
+    perform("asset_inspector.sources"),
+    "assert\tasset_inspector.chain\tlabel\tWorkshop Surface → Sphere finish → Wet finish",
+    "assert\tasset_inspector.scattering_model.source\tlabel\tFrom Workshop Surface",
+    "assert\tasset_inspector.material.metallic.source\tlabel\tFrom Workshop Surface",
+    f"assert\t{ROUGHNESS}.source\tlabel\tFrom Sphere finish", assert_value(ROUGHNESS, "0.18"),
+]
+execute("material-sources", [
+    perform(f"outliner.entity.{sphere}"), perform(MATERIAL_SLOT), perform("asset.choice.create_slot_instance"),
+    "edit-activate\tmodal.asset_value\tWet finish\tmodal.apply",
+    *inspect_sources,
+    perform("asset_inspector.scattering_model"), perform("asset.scattering_model.surface"),
+    "assert\tasset_inspector.scattering_model.source\tlabel\tLocal override",
+    perform("asset_inspector.scattering_model.reset"),
+    "assert\tasset_inspector.scattering_model.source\tlabel\tFrom Workshop Surface",
+    perform(ROUGHNESS, "set-value", "0.42"), assert_value(ROUGHNESS, "0.42"),
+    f"assert\t{ROUGHNESS}.source\tlabel\tLocal override",
+    perform(ROUGHNESS + ".reset"), assert_value(ROUGHNESS, "0.18"),
+    f"assert\t{ROUGHNESS}.source\tlabel\tFrom Sphere finish",
+    *menu_command(659),
+])
+execute("reopen-material-sources", [perform(f"outliner.entity.{sphere}"), *inspect_sources])
+print("PASS material sources: the resolved chain and individual field sources follow overrides, reset and reopen.", flush=True)

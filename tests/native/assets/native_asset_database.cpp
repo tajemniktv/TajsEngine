@@ -318,8 +318,17 @@ void native_assets(const std::filesystem::path& folder) {
     const auto smooth = assets.create("Smooth dark oak", MaterialInstanceAsset{.parent = dark}, "Materials");
     expect(assets.set_material_parameter(dark, "material.metallic", std::string_view("0")),
            "An override equal to the inherited value must still be authored.");
+    MaterialSources sources;
+    auto const      source_of = [&](MaterialProperty property) {
+        static_cast<void>(assets.resolve_authored_material(smooth, &sources));
+        return sources.properties.at(static_cast<unsigned>(property));
+    };
+    EXPECT_EQ(source_of(MaterialProperty::Metallic), dark);
+    EXPECT_EQ(sources.chain, (std::vector{wood, dark, smooth}));
+    EXPECT_EQ(source_of(MaterialProperty::NormalTexture), wood);
     assets.set_material_parameter(wood, "metallic", std::string_view("0.5"));
     assets.set_material_parameter(smooth, "roughness", std::string_view("0.25"));
+    EXPECT_EQ(source_of(MaterialProperty::Roughness), smooth);
     const auto dark_material = assets.resolve_material(smooth);
     expect(dark_material.metallic == 0 && dark_material.roughness == .25f, "Sparse chained overrides did not resolve.");
     expect(dark_material.normal_texture.image == image && dark_material.normal_texture.texcoord == 1 &&
@@ -328,8 +337,10 @@ void native_assets(const std::filesystem::path& folder) {
                dark_material.normal_texture.compression == TextureCompression::BC5 && !dark_material.normal_texture.generate_mips,
            "The native texture lost its binding or import options.");
     assets.set_material_texture(dark, "normal_texture", AssetTextureBinding{});
+    EXPECT_EQ(source_of(MaterialProperty::NormalTexture), dark);
     expect(!assets.resolve_material(smooth).normal_texture.image, "Explicitly clearing a binding must mask inheritance.");
     assets.set_material_texture(dark, "normal_texture", std::nullopt);
+    EXPECT_EQ(source_of(MaterialProperty::NormalTexture), wood);
     expect(assets.resolve_material(smooth).normal_texture.image == image, "Reset must reveal the inherited texture.");
 
     auto triangle = std::make_shared<MeshAsset>();
