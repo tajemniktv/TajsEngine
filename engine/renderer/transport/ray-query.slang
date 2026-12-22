@@ -604,7 +604,10 @@ public RayBvhNode ray_compressed_child(uint base, uint slot, uint geometry_layou
     const RayBvhNode refs = ray_blas_node(base + 2u, geometry_layout);
     const uint4 half_group = slot < 4u ? uint4(asuint(refs.minimum), refs.left_or_first) :
             uint4(asuint(refs.maximum), refs.right_or_count);
-    const uint child = half_group[slot & 3u];
+    // Select packed references without dynamically indexing a local vector.
+    // The path kernel otherwise lowers each lookup to a private array in DXIL.
+    const uint2 pair = (slot & 2u) == 0u ? half_group.xy : half_group.zw;
+    const uint child = (slot & 1u) == 0u ? pair.x : pair.y;
     RayBvhNode node = {};
     if ((child & ray_leaf_flag) != 0u)
     {

@@ -464,9 +464,11 @@ void measure_ray_ao(graphics::Device& device, scene::RenderWorldSnapshot& world,
     }
 }
 
+enum class LabStudy { Passes, RayAO, Paths };
+
 // Keep the camera, publication and native materials fixed. Timing includes
 // neither diagnostic atomics nor capture. The counter draw replays sample zero.
-void lab_pass_costs(bool study_ao) {
+void lab_pass_costs(LabStudy study) {
     wchar_t*    raw = nullptr;
     std::size_t length = 0;
     ASSERT_EQ(_wdupenv_s(&raw, &length, L"TAJS_DEMAND_SCENE"), 0);
@@ -490,6 +492,7 @@ void lab_pass_costs(bool study_ao) {
     } restore;
     auto options = restore.saved;
     options.gpu_timestamps = true;
+    options.detailed_gpu = false;
     options.ray_counters = false;
     graphics::configure_graphics_diagnostics(options);
     graphics::Device device(test::validation());
@@ -502,7 +505,7 @@ void lab_pass_costs(bool study_ao) {
     screen.reference_bounces = 4;
     auto ao = screen;
     ao.ray_ambient_occlusion = true;
-    if (study_ao)
+    if (study == LabStudy::RayAO)
         return measure_ray_ao(device, world, ao, width, height);
     auto wide = ao;
     wide.ao_radius = 1.15F;
@@ -511,9 +514,24 @@ void lab_pass_costs(bool study_ao) {
     transport.primary_visibility = scene::PrimaryVisibility::SoftwareRay;
     auto reference = transport;
     select_frame_output(reference, Output::PathReference);
-    std::array           frames{screen, ao, wide, transport, reference};
-    constexpr std::array labels{"screen", "ray025", "ray115", "transport", "reference"};
-    Renderer             view(device, test::shader_assets(), {}, RendererLifetime::WaitForIdle, ao.ray_geometry_mode, ao.ray_build);
+    bool const paths = study == LabStudy::Paths;
+    auto       raster = transport;
+    raster.primary_visibility = scene::PrimaryVisibility::Raster;
+    // Keep sample zero and the seed fixed. A depth-one path still evaluates
+    // surface lighting and shadow connections. Raster primary changes jitter.
+    auto depth = [](FrameOptions frame, unsigned limit) {
+        frame.reference_bounces = limit;
+        return frame;
+    };
+    auto phased = depth(transport, 2);
+    phased.reference_samples_per_frame = .25F;
+    auto frames = paths ? std::vector{depth(transport, 1), depth(transport, 2), phased, transport,
+                                      depth(raster, 1),    depth(raster, 2),    raster, reference}
+                        : std::vector{screen, ao, wide, transport, reference};
+    auto labels =
+        paths ? std::vector{"software1", "software2", "software2-phased", "software4", "raster1", "raster2", "raster4", "reference4"}
+              : std::vector{"screen", "ray025", "ray115", "transport", "reference"};
+    Renderer view(device, test::shader_assets(), {}, RendererLifetime::WaitForIdle, ao.ray_geometry_mode, ao.ray_build);
     view.resize(width, height);
     auto const info = view.set_capture_world(world, frames);
     std::cout << std::format("meshes={} leaves={} fallback={} lights={} extent={}\n", info.ray_atlas_meshes, info.ray_atlas_single_leaves,
@@ -523,14 +541,26 @@ void lab_pass_costs(bool study_ao) {
         eye.vertical_fov_degrees = fov;
         SCOPED_TRACE(fov);
         std::cout << "vertical_fov=" << fov << std::endl;
+        std::vector<float>                           unphased;
+        std::array<std::uint64_t, ray_counter_count> unphased_counts{};
         for (unsigned m = 0; m < frames.size(); ++m) {
             SCOPED_TRACE(labels[m]);
             auto const& frame = frames[m];
-            auto const  stage = m < 3 ? Stage::Occlusion : Stage::Reference;
+            auto const  stage = !paths && m < 3 ? Stage::Occlusion : Stage::Reference;
             auto const  draw = [&](FrameOptions const& request) {
                 view.reset_surface_history();
                 auto const before = view.last_recorded_frame_id();
-                view.draw(eye, request);
+                // Wait would ignore the fractional interactive rate. Submit
+                // one phase at a time for both sides of the scheduling control.
+                if (paths) {
+                    unsigned submissions = 0;
+                    do {
+                        test::require(++submissions <= 4, "Unexpected path phase count");
+                        view.draw(eye, request, FrameExecution::WaitSingle);
+                    } while (view.path_phase() != 0U);
+                } else {
+                    view.draw(eye, request);
+                }
                 auto phases = view.diagnostics_history(before);
                 test::require(!phases.empty() && phases.back()->frame_id == view.last_recorded_frame_id(), "Missing measured frame");
                 for (auto const& done : phases)
@@ -578,17 +608,44 @@ void lab_pass_costs(bool study_ao) {
             std::cout << std::format("{} pass_ms={} p95={} scene_ms={}\n", labels[m], (pass[5] + pass[6]) * .5, pass.back(),
                                      (total[5] + total[6]) * .5)
                       << std::flush;
-            if (!m)
+            if (!paths && !m)
                 continue;
             // Scalar readback requires an explicit AO output. Isolate that pass
             // for both replays so lighting cannot hide a change to the mask.
             auto replay = frame;
-            if (m < 3) {
+            if (stage == Stage::Occlusion) {
                 replay.output = Output::Occlusion;
                 auto const isolated = draw(replay);
                 ASSERT_EQ(isolated.front()->stage_shader(stage), "RayAmbientOcclusion-compressed8.dxil");
             }
             auto const control = view.capture_linear(replay.output);
+            if (paths) {
+                // A separate replay keeps extra timestamp queries out of the medians.
+                options.detailed_gpu = true;
+                graphics::configure_graphics_diagnostics(options);
+                auto const details = draw(frame);
+                double     integration = 0, accumulation = 0;
+                for (auto const& done : details) {
+                    ASSERT_TRUE(done->detailed_gpu && !done->details_truncated);
+                    unsigned traced = 0, resolved = 0;
+                    for (auto const& detail : done->gpu_details) {
+                        if (detail.stage != Stage::Reference && detail.stage != Stage::PathResolve)
+                            continue;
+                        ASSERT_TRUE(detail.valid);
+                        if (detail.stage == Stage::Reference && detail.label == "Path integration draw") {
+                            integration += detail.milliseconds;
+                            ++traced;
+                        } else if (detail.stage == Stage::PathResolve && detail.label == "Phase accumulation draw") {
+                            accumulation += detail.milliseconds;
+                            ++resolved;
+                        }
+                    }
+                    EXPECT_EQ(traced, 1U);
+                    EXPECT_EQ(resolved, details.size() > 1 ? 1U : 0U);
+                }
+                std::cout << std::format("detail_replay integration_ms={} accumulation_ms={}\n", integration, accumulation);
+                options.detailed_gpu = false;
+            }
             options.ray_counters = true;
             graphics::configure_graphics_diagnostics(options);
             auto const                                   counted = draw(replay);
@@ -596,6 +653,7 @@ void lab_pass_costs(bool study_ao) {
             for (auto const& done : counted) {
                 ASSERT_EQ(done->plan.ray_counter_stage(), stage);
                 ASSERT_EQ(done->ray_counters.status, diagnostics::Status::Valid);
+                ASSERT_FALSE(done->ray_counters.overflow);
                 for (unsigned j = 0; j < counts.size(); ++j) {
                     std::uint64_t const value = done->ray_counters.values[j];
                     if (j == 13 || j == 14)
@@ -608,10 +666,37 @@ void lab_pass_costs(bool study_ao) {
             for (unsigned j = 0; j < counts.size(); ++j)
                 std::cout << " " << ray_counter_names[j] << "=" << counts[j];
             std::cout << std::endl;
-            if (m < 3) {
+            if (stage == Stage::Occlusion) {
                 ASSERT_GT(counts[1], 0U);
                 EXPECT_EQ(counts[1] % 12, 0U);
                 EXPECT_EQ(counts[0], 0U);
+            }
+            if (paths) {
+                auto const& plan = counted.front()->plan;
+                ASSERT_EQ(plan.path_uses_surface(), !frame.software_primary());
+                ASSERT_EQ(plan.effective.reference_bounces, frame.reference_bounces);
+                ASSERT_EQ(counts[8], width * height);
+                if (frame.software_primary() && frame.reference_bounces == 2) {
+                    if (frame.reference_samples_per_frame == 1.F) {
+                        ASSERT_EQ(counted.size(), 1U);
+                        unphased = control.pixels;
+                        unphased_counts = counts;
+                    } else {
+                        ASSERT_EQ(counted.size(), 4U);
+                        EXPECT_EQ(counts, unphased_counts);
+                        EXPECT_TRUE(control.pixels == unphased);
+                    }
+                }
+                ASSERT_GE(counts[9], counts[8]);
+                if (frame.reference_bounces == 1) {
+                    EXPECT_EQ(counts[10], 0U);
+                    EXPECT_EQ(counts[0], frame.software_primary() ? counts[8] : 0U);
+                }
+                auto const queries = static_cast<double>(counts[0] + counts[1]);
+                if (queries > 0)
+                    std::cout << std::format("per_query tlas={:.3f} blas={:.3f} triangles={:.3f}\n",
+                                             static_cast<double>(counts[5]) / queries, static_cast<double>(counts[6]) / queries,
+                                             static_cast<double>(counts[3]) / queries);
             }
             auto const measured = view.capture_linear(replay.output);
             ASSERT_EQ(control.pixels.size(), width * height * 4U);
@@ -623,16 +708,18 @@ void lab_pass_costs(bool study_ao) {
                 delta = std::max(delta, diff);
             }
             std::cout << "max_delta=" << delta << std::endl;
-            EXPECT_LE(delta, m < 3 ? 0.F : .0002F);
+            EXPECT_LE(delta, stage == Stage::Occlusion ? 0.F : .0002F);
             options.ray_counters = false;
             graphics::configure_graphics_diagnostics(options);
         }
     }
 }
 
-TEST(RendererGeometryScaleGpu, DISABLED_LabPassCosts) { lab_pass_costs(false); }
+TEST(RendererGeometryScaleGpu, DISABLED_LabPassCosts) { lab_pass_costs(LabStudy::Passes); }
 
-TEST(RendererGeometryScaleGpu, DISABLED_LabRayAO) { lab_pass_costs(true); }
+TEST(RendererGeometryScaleGpu, DISABLED_LabRayAO) { lab_pass_costs(LabStudy::RayAO); }
+
+TEST(RendererGeometryScaleGpu, DISABLED_LabPathCosts) { lab_pass_costs(LabStudy::Paths); }
 
 TEST(RendererGeometryScaleGpu, DISABLED_LabIndexedMaterials) {
     wchar_t*    raw = nullptr;
