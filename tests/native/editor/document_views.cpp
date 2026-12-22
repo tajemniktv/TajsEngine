@@ -432,6 +432,25 @@ TEST(EditorViewportGpu, MaterialPreviewKeepsOldFrameDisclosedUntilReplacementRec
     }));
     EXPECT_GT(preview.scene_image_id(), latest_frame);
     EXPECT_TRUE(preview.state().status.diagnostic.empty());
+
+    // A view-only mesh change needs a new camera fit, but the prior frame
+    // stays visible until the replacement is submitted.
+    auto const sphere_frame = preview.scene_image_id();
+    auto const plane = assets::engine_primitive_id(assets::PrimitiveKind::Plane);
+    auto const prepare_plane = [&] { preview.prepare(material, latest, 64, 64, false, false, {.mesh = plane, .backlight = true}); };
+    ASSERT_TRUE(poll([&] {
+        prepare_plane();
+        return preview.world().lights.at(0).properties.direction.y < 0.F;
+    }));
+    EXPECT_EQ(preview.world().sections.at(0).mesh, assets::primitive_mesh(assets::PrimitiveKind::Plane));
+    EXPECT_EQ(preview.state().status.state, AssetPreviewState::Stale);
+    EXPECT_EQ(preview.scene_image_id(), sphere_frame);
+    EXPECT_FLOAT_EQ(preview.camera().position.y, preview.world().camera.position.y);
+    ASSERT_TRUE(poll([&] {
+        prepare_plane();
+        return draw() && preview.state().status.state == AssetPreviewState::Ready;
+    }));
+    EXPECT_GT(preview.scene_image_id(), sphere_frame);
     preview.release_inactive_resources();
     ASSERT_TRUE(session.dirty(document));
     auto const roughness = [&] { return session.database()->find(material)->get<assets::MaterialAsset>()->surface.roughness; };

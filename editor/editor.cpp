@@ -1004,7 +1004,8 @@ private:
         }
         auto const extent = [scale](float dip) { return static_cast<unsigned>(std::clamp(std::lround(dip * scale), 1L, 2048L)); };
         preview->prepare(view->document.id, project_.session().database(), extent(bounds.width), extent(bounds.height),
-                         view->asset_state->show_collision, std::exchange(view->asset_state->regenerate_collision, false));
+                         view->asset_state->show_collision, std::exchange(view->asset_state->regenerate_collision, false),
+                         view->asset_state->material_preview);
         if (asset_drag_scene_ && asset_drag_scene_->edit.view == view->id && asset_drag_scene_->world) {
             try {
                 preview->set_drag_world(&*asset_drag_scene_->world, asset_drag_scene_->revision);
@@ -3159,7 +3160,8 @@ private:
                                                 .reference = edit.reference,
                                                 .property = edit.property,
                                                 .texture = edit.texture_binding});
-            return std::get<scene::RenderWorldSnapshot>(build_asset_preview(candidate, view.document.id, 0, false));
+            return std::get<scene::RenderWorldSnapshot>(build_asset_preview(
+                candidate, view.document.id, 0, false, view.asset_state ? view.asset_state->material_preview : MaterialPreview{}));
         }
         auto graph = graph_projection(view).document;
         if (edit.action == AssetAction::SetEntityProperty && edit.value) {

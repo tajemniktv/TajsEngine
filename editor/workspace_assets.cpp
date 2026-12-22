@@ -1578,6 +1578,30 @@ void Workspace::State::build_asset_inspector(Item& root, Box b, DocumentTab cons
         }
     }
     if (material) {
+        auto const select_mesh = [this, state = tab.asset_state](AssetId selection) {
+            state->material_preview.mesh = selection;
+            request();
+        };
+        auto const& preview = view.material_preview;
+        style_button(button(list, "asset_inspector.preview_mesh", {0.F, y, w - 98.F, 25.F},
+                            L"Preview  " + asset_name(native_assets(), preview.mesh, L"Sphere"),
+                            [this, select_mesh] {
+                                open_asset_choices(
+                                    "menu.material.preview", "asset_inspector.preview_mesh",
+                                    [](AssetRecord const& entry) { return entry.kind() == AssetKind::StaticMesh; }, select_mesh,
+                                    {{.id = "asset.choice.preview_sphere", .label = L"Preview sphere", .choose = [select_mesh] {
+                                          select_mesh({});
+                                      }}});
+                            }),
+                     Icon::None, false, false, false, true);
+        button(
+            list, "asset_inspector.preview_light", {w - 94.F, y, 94.F, 25.F}, L"Backlight",
+            [this, state = tab.asset_state] {
+                state->material_preview.backlight = !state->material_preview.backlight;
+                request();
+            },
+            true, preview.backlight, Role::Toggle, preview.backlight ? L"On" : L"Off");
+        y += row;
         auto const set_parameter = [this, id](std::string property, std::optional<std::wstring> value) {
             send_asset(
                 {.action = AssetAction::SetMaterialParameter, .asset = id, .property = std::move(property), .value = std::move(value)});

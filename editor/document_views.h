@@ -1,4 +1,5 @@
 #pragma once
+#include "editor/material_preview.h"
 #include <future>
 
 #include "editor/editor_commands.h"
@@ -29,6 +30,7 @@ using HostId = std::uint64_t;
 inline constexpr HostId main_document_host = 0;
 
 struct AssetDocumentViewState {
+    MaterialPreview      material_preview{};
     float                y = 0.F;
     std::array<bool, 5>  sections{true, false, true, false, true};
     bool                 show_material_sources = false;

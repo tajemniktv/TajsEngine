@@ -65,21 +65,26 @@ void AssetDocumentPreview::release_inactive_resources() {
 }
 
 void AssetDocumentPreview::prepare(assets::AssetId asset, std::shared_ptr<assets::AssetDatabase const> database, unsigned width,
-                                   unsigned height, bool show_collision, bool regenerate_collision) {
+                                   unsigned height, bool show_collision, bool regenerate_collision, MaterialPreview preview) {
     TAJS_PROFILE_SCOPE_CATEGORY("Asset preview preparation", diagnostics::Category::Asset);
-    auto const changed = asset != asset_ || (database_ != database && std::ranges::any_of(dependencies_, [&](auto const dependency) {
-                                                 return preview_input_changed(database_->find(dependency), database->find(dependency));
-                                             }));
+    auto const changed = preview != preview_ || asset != asset_ ||
+                         (database_ != database && std::ranges::any_of(dependencies_, [&](auto const dependency) {
+                              return preview_input_changed(database_->find(dependency), database->find(dependency));
+                          }));
     if (changed) {
         prepare_collision(false, false);
         drag_world_.reset();
         if (renderer_) {
             renderer_->retry_pipelines();
         }
+        refit_ = refit_ || preview.mesh != preview_.mesh || asset != asset_;
+        preview_ = preview;
         asset_ = asset;
         ++requested_;
         diagnostic_.clear();
         dependencies_ = asset_preview_dependencies(*database, asset);
+        if (preview.mesh)
+            dependencies_.push_back(preview.mesh);
         publication_.queue(requested_);
     }
     database_ = std::move(database);
@@ -100,8 +105,9 @@ void AssetDocumentPreview::prepare(assets::AssetId asset, std::shared_ptr<assets
         }
         if (!pending_.valid() && running_ != requested_) {
             running_ = requested_;
-            pending_ = core::async(core::Priority::Interactive,
-                                   [database = database_, asset] { return build_asset_preview(*database, asset, 2048U, false); });
+            pending_ = core::async(core::Priority::Interactive, [database = database_, asset, preview] {
+                return build_asset_preview(*database, asset, 2048U, false, preview);
+            });
         }
         if (renderer_ && interactive_ && diagnostic_.empty() && publication_.active().source_revision == requested_ && width != 0 &&
             height != 0) {
@@ -215,10 +221,11 @@ void AssetDocumentPreview::publish(AssetPreviewSource source) {
     diagnostic_.clear();
     XMStoreFloat3(&latest_center_, center);
     latest_fit_ = fitted;
+    if (!interactive_ || refit_) {
+        frame();
+        refit_ = false;
+    }
     if (!interactive_) {
-        center_ = latest_center_;
-        fitted_ = latest_fit_;
-        distance_ = XMVectorGetX(XMVector3Length(center - XMLoadFloat3(&fitted_.position)));
         image_extent_ = {};
         displayed_ = displayed_frame_ = 0;
     }

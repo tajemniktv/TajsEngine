@@ -22,7 +22,7 @@ public:
 
     // Prepare uploads and target sizes before starting the host's command list.
     void prepare(assets::AssetId asset, std::shared_ptr<assets::AssetDatabase const> database, unsigned width, unsigned height,
-                 bool show_collision = false, bool regenerate_collision = false);
+                 bool show_collision = false, bool regenerate_collision = false, MaterialPreview preview = {});
     [[nodiscard]] scene::Camera camera() const;
     [[nodiscard]] scene::RenderWorldSnapshot const& world() const { return world_; }
     void set_drag_world(scene::RenderWorldSnapshot const* preview, std::uint64_t revision);
@@ -60,6 +60,8 @@ private:
     std::shared_ptr<assets::AssetDatabase const>                       database_;
     std::vector<assets::AssetId>                                       dependencies_;
     assets::AssetId                                                    asset_;
+    MaterialPreview                                                    preview_{};
+    bool                                                               refit_ = false;
     std::future<AssetPreviewSource>                                    pending_;
     std::shared_future<std::shared_ptr<assets::CookedCollision const>> pending_collision_;
     std::shared_ptr<assets::CookedCollision const>                     collision_;

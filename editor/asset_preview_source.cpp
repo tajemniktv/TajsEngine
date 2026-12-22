@@ -1,5 +1,6 @@
 #include "editor/asset_preview_source.h"
 
+#include "engine/assets/material_edit.h"
 #include "engine/assets/texture_product.h"
 #include "engine/platform/hdr_image.h"
 #include "engine/scene/authoring.h"
@@ -135,7 +136,7 @@ std::shared_ptr<assets::MeshAsset const> material_sphere() {
     return sphere;
 }
 
-void stage_preview_view(scene::RenderWorldSnapshot& world, bool allow_empty = false) {
+void stage_preview_view(scene::RenderWorldSnapshot& world, bool allow_empty = false, bool backlight = false) {
     if (world.sections.empty() && !allow_empty) {
         throw std::invalid_argument("This asset contains no visible mesh geometry.");
     }
@@ -154,7 +155,9 @@ void stage_preview_view(scene::RenderWorldSnapshot& world, bool allow_empty = fa
     XMStoreFloat3(&world.camera.position, center - direction * (radius * 2.65F));
     scene::validate_camera_clip(world.camera);
     if (!world.environment.texture && !world.environment.sky && world.lights.empty()) {
-        world.lights.push_back({.kind = scene::LightKind::Directional, .properties = {{.intensity = 4.F}, {.35F, .8F, -.48F}}});
+        auto const sign = backlight ? -1.F : 1.F;
+        world.lights.push_back(
+            {.kind = scene::LightKind::Directional, .properties = {{.intensity = 4.F}, {.35F * sign, .8F * sign, -.48F * sign}}});
     }
     for (auto& light : world.lights) {
         light.properties.shadows = false;
@@ -180,7 +183,8 @@ scene::RenderWorldSnapshot build_scene_preview(scene::SceneDocument const& autho
 }
 } // namespace
 
-AssetPreviewSource build_asset_preview(assets::AssetDatabase const& database, assets::AssetId id, unsigned extent, bool square) {
+AssetPreviewSource build_asset_preview(assets::AssetDatabase const& database, assets::AssetId id, unsigned extent, bool square,
+                                       MaterialPreview settings) {
     auto const* record = database.find(id);
     if (record == nullptr) {
         throw std::invalid_argument("The asset is no longer available.");
@@ -204,15 +208,37 @@ AssetPreviewSource build_asset_preview(assets::AssetDatabase const& database, as
     if (record->kind() == assets::AssetKind::Material || record->kind() == assets::AssetKind::MaterialInstance) {
         XMFLOAT4X4 transform{};
         XMStoreFloat4x4(&transform, XMMatrixIdentity());
-        auto const mesh = material_sphere();
-        world.bounds = {.min = mesh->min, .max = mesh->max};
-        world.sections.push_back({.mesh = mesh,
-                                  .transform = transform,
-                                  .material = database.resolve_material(id),
-                                  .bounds = world.bounds,
-                                  .id = 1U,
-                                  .authored_outward_normals = true,
-                                  .casts_shadows = false});
+        auto const material = database.resolve_material(id);
+        // Preview the geometry alone. Slot defaults, variants and paint belong to the mesh.
+        auto append = [&](assets::StaticMeshPrimitive const& primitive) {
+            auto const& mesh = *primitive.mesh;
+            assets::validate_material_geometry(mesh, material);
+            scene::Bounds const bounds{.min = mesh.min, .max = mesh.max};
+            if (world.sections.empty()) {
+                world.bounds = bounds;
+            } else {
+                XMStoreFloat3(&world.bounds.min, XMVectorMin(XMLoadFloat3(&world.bounds.min), XMLoadFloat3(&mesh.min)));
+                XMStoreFloat3(&world.bounds.max, XMVectorMax(XMLoadFloat3(&world.bounds.max), XMLoadFloat3(&mesh.max)));
+            }
+            world.sections.push_back({.mesh = primitive.mesh,
+                                      .transform = transform,
+                                      .material = material,
+                                      .bounds = bounds,
+                                      .id = 1U,
+                                      .primitive = static_cast<unsigned>(world.sections.size()),
+                                      .authored_outward_normals = primitive.authored_outward_normals,
+                                      .casts_shadows = false});
+        };
+        if (settings.mesh) {
+            auto const* selected = database.find(settings.mesh);
+            auto const* geometry = selected ? selected->get<assets::StaticMeshAsset>() : nullptr;
+            if (!geometry)
+                throw std::invalid_argument("Preview mesh unavailable. Choose another mesh.");
+            for (auto const& primitive : geometry->primitives)
+                append(primitive);
+        } else {
+            append({.mesh = material_sphere(), .authored_outward_normals = true});
+        }
     } else if (auto const* source = record->get<assets::SceneAsset>()) {
         return build_scene_preview(source->graph, database);
     } else {
@@ -220,7 +246,7 @@ AssetPreviewSource build_asset_preview(assets::AssetDatabase const& database, as
         static_cast<void>(scene::place_mesh(graph, id, record->name, {}));
         world = scene::extract_render_world(graph, database);
     }
-    stage_preview_view(world);
+    stage_preview_view(world, false, settings.backlight);
     return world;
 }
 

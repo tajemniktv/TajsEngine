@@ -1,5 +1,6 @@
 #include "editor/asset_preview_source.h"
 #include "editor/navigation_job.h"
+#include "engine/assets/engine_content.h"
 #include "engine/assets/native_import.h"
 #include "engine/assets/texture_product.h"
 #include "engine/platform/png.h"
@@ -212,6 +213,27 @@ template <class Observe> void exercise_publication(Observe observe) {
     ASSERT_GT(damaged, 0U);
     EXPECT_EQ(prepare(*reopened, cache).bytes, refreshed);
 }
+TEST(AssetsPublication, MaterialPreviewUsesSelectedGeometryWithoutChangingSlots) {
+    PaintProject          paint;
+    assets::AssetDatabase catalog;
+    paint.create_material(catalog);
+    auto const  plane = assets::engine_primitive_id(assets::PrimitiveKind::Plane);
+    auto const* source = catalog.find(plane)->get<assets::StaticMeshAsset>();
+    auto const  preview = [&](editor::MaterialPreview settings) {
+        return std::get<scene::RenderWorldSnapshot>(editor::build_asset_preview(catalog, paint.material, 64, false, settings));
+    };
+    auto const lit = preview({.mesh = plane, .backlight = true});
+    ASSERT_EQ(lit.sections.size(), 1U);
+    EXPECT_EQ(lit.sections.front().mesh, source->primitives.front().mesh);
+    EXPECT_TRUE(lit.sections.front().material.base_color_texture.image);
+    EXPECT_EQ(source->slots.front().material, assets::engine_material_id);
+    EXPECT_LT(lit.lights.at(0).properties.direction.y, 0.F);
+    EXPECT_GT(preview({}).lights.at(0).properties.direction.y, 0.F);
+    catalog.set_material_texture(paint.material, "base_color_texture", assets::AssetTextureBinding{paint.texture, 1U});
+    EXPECT_THROW(preview({.mesh = plane}), std::runtime_error);
+    EXPECT_EQ(preview({}).sections.at(0).material.base_color_texture.texcoord, 1U);
+}
+
 TEST(AssetsPublication, ReimportKeepsPlayAndDelayedPreviewOnTheirOwnRevision) {
     exercise_publication([](auto const&, auto const&, auto const&) {});
 }

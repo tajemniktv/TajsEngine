@@ -247,3 +247,21 @@ execute("material-sources", [
 ])
 execute("reopen-material-sources", [perform(f"outliner.entity.{sphere}"), *inspect_sources])
 print("PASS material sources: the resolved chain and individual field sources follow overrides, reset and reopen.", flush=True)
+
+open_material = [perform(f"outliner.entity.{sphere}"), perform(MATERIAL_SLOT), perform("asset.choice.inspect_material")]
+preview_ready = "wait-for\tasset_document.preview\tvalue\tReady\t20000"
+execute("material-preview", [
+    *open_material, preview_ready,
+    "assert\tasset_inspector.preview_mesh\tlabel\tPreview  Sphere",
+    perform("asset_inspector.preview_mesh"), perform("asset.choice.54414a53-454e-0001-8001-000000000103"),
+    "assert\tasset_inspector.preview_mesh\tlabel\tPreview  Plane", preview_ready,
+    perform("asset_inspector.preview_mesh"), perform("asset.choice.preview_sphere"),
+    "assert\tasset_inspector.preview_mesh\tlabel\tPreview  Sphere",
+    perform("asset_inspector.preview_mesh"), perform(f"asset.choice.{copy_mesh}"),
+    "assert\tasset_inspector.preview_mesh\tlabel\tPreview  Round Form", preview_ready,
+    perform("asset_inspector.preview_light"), assert_value("asset_inspector.preview_light", "On"), preview_ready,
+])
+execute("reopen-material-preview", [
+    *open_material, assert_value("asset_inspector.preview_light", "Off"),
+    "assert\tasset_inspector.preview_mesh\tlabel\tPreview  Sphere",
+])

@@ -1,4 +1,5 @@
 #pragma once
+#include "editor/material_preview.h"
 
 #include "engine/platform/image.h"
 #include "engine/scene/render_world.h"
@@ -10,5 +11,6 @@ using AssetPreviewSource = std::variant<platform::RgbaImage, scene::RenderWorldS
 
 std::vector<assets::AssetId> asset_preview_dependencies(assets::AssetDatabase const& database, assets::AssetId id);
 // Thumbnails fit in a square. Document images keep the source aspect ratio.
-AssetPreviewSource build_asset_preview(assets::AssetDatabase const& database, assets::AssetId id, unsigned extent, bool square);
+AssetPreviewSource build_asset_preview(assets::AssetDatabase const& database, assets::AssetId id, unsigned extent, bool square,
+                                       MaterialPreview preview = {});
 } // namespace tajs::editor

@@ -483,6 +483,12 @@ equal its inherited value or explicitly clear a texture. Resetting that
 field resumes inheritance. The Inspector obtains these sources from
 the same resolution pass as the displayed values.
 
+The material preview starts on a sphere with both UV sets. Pick a static
+mesh, including the built-in plane, to test its actual geometry and UVs.
+The preview uses the open material on every section and omits mesh paint.
+Mesh selection and **Backlight** belong to that view. They leave the mesh
+slots, material and Scene lighting unchanged.
+
 The [viewport picker](../editor/scene_tools.cpp) and CPU ray traversal share
 the [triangle intersection](../engine/core/triangle_intersection.h). Picking
 uses the hit's barycentric weights for UVs and vertex alpha, including on
