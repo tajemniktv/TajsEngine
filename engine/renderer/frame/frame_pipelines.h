@@ -208,6 +208,7 @@ private:
     struct PathKernels {
         Pipeline optical, opaque, thin, light_selection;
     };
+    Pipeline               opaque_compressed_without_mesh_proposals_;
     LayoutSet<PathKernels> paths_;
     PathKernels            instrumented_paths_;
     using LightingSet = std::array<Pipeline, 8>;

@@ -221,6 +221,10 @@ function(tajs_shader source entry stage)
         endforeach()
         string(PREPEND variant "-${guide_mask}")
     endif()
+    if("NO_MESH_PROPOSALS" IN_LIST ARGN)
+        string(APPEND variant "-no-mesh-proposals")
+        list(APPEND shader_defines "-DTAJS_NO_MESH_PROPOSALS=1")
+    endif()
     # Each atlas uses one mesh traversal setting. Keep
     # their compressed sibling loop separate from stackless / Wide4 traversal.
     if("COMPRESSED8" IN_LIST ARGN)
@@ -391,6 +395,7 @@ tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/emitters/receiver-light
 tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/transport/path_reference.slang" TraceReferenceAllHits fragment)
 tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/transport/path_reference.slang" TraceReferenceAllHitsCounters fragment)
 tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/transport/path_reference.slang" TraceReferenceOpaque fragment)
+tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/transport/path_reference.slang" TraceReferenceOpaque fragment COMPRESSED8 NO_MESH_PROPOSALS)
 tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/transport/path_reference.slang" TraceReferenceThin fragment)
 tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/transport/path_reference.slang" TraceReferenceCounters fragment)
 tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/transport/path_reference.slang" TraceReferenceOpaqueCounters fragment)

@@ -118,7 +118,7 @@ def main():
                "ResolveOpaqueMaterial", "ShadeResolvedMaterial", "AmbientOcclusion", "ScreenReflections") + tuple(
         stem + suffix for stem in ("RayAmbientOcclusion", "RayTracedReflections", "VisibilityLocalShadowMask",
                                    "TraceReferenceOpaque", "TraceReferenceThin", "TraceReference", "TraceReferenceAllHits")
-        for suffix in ("-compressed8", ""))
+        for suffix in ("-compressed8", "")) + ("TraceReferenceOpaque-compressed8-no-mesh-proposals",)
     parser.add_argument("--shaders", nargs="+", choices=shaders, default=shaders)
     args = parser.parse_args()
     rga = shutil.which("rga")

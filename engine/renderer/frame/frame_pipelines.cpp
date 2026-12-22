@@ -820,6 +820,9 @@ FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path
     };
     for (unsigned i = 0; i < paths_.size(); ++i)
         path_variants(paths_[i], layout_suffixes[i], false);
+    desc.pixel = material_shader("TraceReferenceOpaque-compressed8-no-mesh-proposals.dxil");
+    create_pipeline(desc, opaque_compressed_without_mesh_proposals_, "Create path pipeline",
+                    L"Path transport: opaque vacuum without mesh proposals");
     // The specialized BVH8 walk with counter atomics corrupted environment
     // radiance on RDNA1. The general walk decodes the same compressed nodes.
     path_variants(instrumented_paths_, "Counters", true);
@@ -874,7 +877,14 @@ FramePipelines::Pipeline& FramePipelines::path_pipeline(FramePlan const& plan, b
         plan.effective.light_selection == AnalyticLightSelection::UniformAllHits) {
         return paths.light_selection;
     }
-    return plan.complex_path_transport ? paths.optical : plan.thin_path_transport ? paths.thin : paths.opaque;
+    if (plan.complex_path_transport)
+        return paths.optical;
+    if (plan.thin_path_transport)
+        return paths.thin;
+    if (!instrumented && !plan.effective.mesh_light_sampling &&
+        plan.effective.ray_build.traversal == scene::RayTraversalMethod::Compressed8)
+        return opaque_compressed_without_mesh_proposals_;
+    return paths.opaque;
 }
 
 FramePipelines::Pipeline& FramePipelines::local_mask_pipeline(FramePlan const& plan) {

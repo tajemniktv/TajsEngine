@@ -144,7 +144,13 @@ float3 path_sample<let optical_surface : bool, let medium_transport : bool>(floa
     const float3 primary_origin = origin;
     const float3 primary_direction = direction;
     float atmosphere_distance = -1.0;
+#if defined(TAJS_NO_MESH_PROPOSALS)
+    // Eliminate the separate nearest-hit stack for explicit mesh proposals.
+    // Continuation rays can still hit emitting surfaces.
+    const uint mesh_light_count = 0u;
+#else
     const uint mesh_light_count = (path_options.z >> 1u) & 0x1ffffffu;
+#endif
     float previous_reflection_pdf = 0.0;
     float2 visible_range = float2(primary_minimum, primary_maximum);
     // Null crossings are topology traversal, not BSDF/phase events. Give them

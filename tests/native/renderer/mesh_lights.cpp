@@ -194,8 +194,15 @@ TEST(RendererMeshLightsGpu, DiffuseSquareAndBlocker) {
         return Estimate{mean, second / pixels - mean * mean};
     };
     auto const control = estimate();
+    // Disabling explicit proposals must retain the emissive continuation.
+    // Re-enabling them must select a kernel with the independent light query.
+    ASSERT_TRUE(viewer.latest_completed_frame());
+    EXPECT_EQ(viewer.latest_completed_frame()->stage_shader(renderer::Stage::Reference),
+              "TraceReferenceOpaque-compressed8-no-mesh-proposals.dxil");
     frame.mesh_light_sampling = true;
     auto const mixed = estimate();
+    ASSERT_TRUE(viewer.latest_completed_frame());
+    EXPECT_EQ(viewer.latest_completed_frame()->stage_shader(renderer::Stage::Reference), "TraceReferenceOpaque-compressed8.dxil");
     // 65536 paths. Allow sampling error in the rare BSDF hits and the small
     // finite receiver footprint. A duplicated light contribution fails both.
     EXPECT_NEAR(control.mean, expected, 0.10 * expected);
