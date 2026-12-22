@@ -215,6 +215,11 @@ target_compile_definitions(tajs_native_tests PRIVATE TAJS_LAB_DIR="${TAJS_RENDER
 if(MSVC)
     target_compile_options(tajs_native_tests PRIVATE /W4 /permissive-)
 endif()
+# Fixtures select the fields under test and rely on aggregate defaults for the rest.
+# Keep diagnostics for incomplete positional initializers enabled.
+if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 22)
+    target_compile_options(tajs_native_tests PRIVATE -Wno-missing-designated-field-initializers)
+endif()
 target_compile_definitions(TajsEngine PRIVATE TAJS_WITH_NATIVE_TESTS)
 target_sources(TajsEngine PRIVATE "${PROJECT_SOURCE_DIR}/application/native_tests.cpp")
 target_link_libraries(TajsEngine PRIVATE tajs_native_tests GTest::gtest)

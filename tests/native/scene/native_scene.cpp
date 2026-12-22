@@ -47,7 +47,9 @@ void native_scene() {
     const auto satin_id = database.create("Satin", satin);
     const auto seat = triangle(0);
     const auto frame = triangle(2);
-    const auto mesh_id = database.create("Chair", assets::StaticMeshAsset{{{seat, 0}, {frame, 1}}, {{"Seat", oak_id}, {"Frame", oak_id}}});
+    const auto mesh_id =
+        database.create("Chair", assets::StaticMeshAsset{{{seat, 0}, {frame, 1}},
+                                                         {{.name = "Seat", .material = oak_id}, {.name = "Frame", .material = oak_id}}});
 
     scene::SceneDocument scene_doc;
     const auto           first = scene::place_mesh(scene_doc, mesh_id, "Chair 1");
@@ -159,7 +161,8 @@ void native_scene() {
                                    [&](const auto& section) { return section.mesh == (section.primitive == 0 ? seat : frame); }),
            "10,000 ordinary placements share immutable primitive geometry");
     const auto new_seat = triangle(-1);
-    database.replace(mesh_id, assets::StaticMeshAsset{{{new_seat, 0}, {frame, 1}}, {{"Seat", oak_id}, {"Frame", oak_id}}});
+    database.replace(mesh_id, assets::StaticMeshAsset{{{new_seat, 0}, {frame, 1}},
+                                                      {{.name = "Seat", .material = oak_id}, {.name = "Frame", .material = oak_id}}});
     const auto refreshed = scene::extract_render_world(bulk, database);
     expect(refreshed.sections.size() == reused.sections.size() &&
                std::ranges::all_of(refreshed.sections,

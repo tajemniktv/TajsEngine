@@ -90,7 +90,7 @@ float4 PrimaryMaterial(float4 pixel : SV_Position) : SV_Target
 {
     if (channel >= 4u)
     {
-        const int3 address = int3(pixel.xy, 0);
+        const int3 address = int3(int2(pixel.xy), 0);
         const uint2 reference = primary_reference.Load(address);
         if (reference.x == 0u)
             discard;

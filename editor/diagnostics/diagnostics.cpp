@@ -328,8 +328,12 @@ void EditorDiagnostics::configure_telemetry(scene::DiagnosticsSettings const& re
 }
 
 renderer::RenderDiagnosticContext EditorDiagnostics::context(std::uint64_t host, std::uint64_t view, std::uint64_t update) const {
-    return {
-        .view_id = view, .host_id = host, .update_id = update, .project_generation = generation_, .settings_revision = settings_revision_};
+    return {.view_id = view,
+            .host_id = host,
+            .update_id = update,
+            .project_generation = generation_,
+            .settings_revision = settings_revision_,
+            .publication = {}};
 }
 
 void EditorDiagnostics::register_view(std::uint64_t view, std::string source) { view_sources_[view] = std::move(source); }
