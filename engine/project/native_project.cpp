@@ -1,5 +1,7 @@
 #include "engine/core/diagnostics/diagnostics.h"
 #include "engine/project/native_project.h"
+#include "engine/project/source_relocation.h"
+#include "engine/platform/mapped_file.h"
 
 #include "engine/assets/engine_content.h"
 #include "engine/scene/document_validation.h"
@@ -279,37 +281,101 @@ void NativeProject::edit_folder(fs::path const& folder, bool create) {
     });
 }
 
-void NativeProject::relocate_content_folder(fs::path const& source, fs::path const& destination) {
+void NativeProject::relocate_content(fs::path const& source, fs::path const& destination) {
+    relocate_paths(checked_content_path(source), checked_content_path(destination), false);
+}
+
+void NativeProject::repair_source_paths(fs::path const& source, fs::path const& destination) {
+    relocate_paths(fs::absolute(source).lexically_normal(), fs::absolute(destination).lexically_normal(), true);
+}
+
+void NativeProject::relocate_paths(fs::path const& from, fs::path const& to, bool repair) {
     with_transaction_lock(path_.parent_path(), [&] {
-        auto const from = checked_content_path(source);
-        auto const to = checked_content_path(destination);
+        bool const file = !repair && fs::is_regular_file(from);
         if (from == to) {
             return;
         }
-        if (std::ranges::any_of(assets_.content_roots_, [&](auto const& root) { return relative_to(root, from).has_value(); })) {
+        if (!repair && std::ranges::any_of(assets_.content_roots_, [&](auto const& root) { return relative_to(root, from).has_value(); })) {
             throw std::invalid_argument("A project content root cannot be moved with its folder.");
         }
         bool const case_only = same_path(from, to);
-        if (!case_only && relative_to(to, from)) {
+        if (!repair && !case_only && relative_to(to, from)) {
             throw std::invalid_argument("A folder cannot be placed inside itself.");
         }
-        if (!has_folder(from) || (!case_only && (present(to) || has_folder(to)))) {
+        if (!repair && ((!file && !has_folder(from)) || (!case_only && (present(to) || has_folder(to))))) {
             throw std::invalid_argument("Choose an existing source folder and an unused name in an existing destination folder.");
         }
         if (assets_.reader_->snapshot(true).descriptor != descriptor_contents_) {
             throw std::invalid_argument("The project descriptor changed on disk. Reopen it before moving folders.");
         }
-        auto                  locations = assets_.stage_folder_move(from, to);
-        project::CatalogWrite writer(path_, false, assets_.generation_);
-        auto                  folders_next = folders();
-        for (auto& path : folders_next)
-            if (auto next = path_after_folder_move(path, from, to))
-                path = std::move(*next);
-        std::ranges::sort(folders_next);
-        writer.folders(folders_next);
-        for (auto const& [entry, target] : locations)
-            writer.move(assets::asset_id_string(entry->metadata.id), target.lexically_relative(path_.parent_path()));
-        bool const ordinary = fs::is_directory(from);
+        auto locations = repair || file ? assets::NativeAssetStore::AssetRelocations{} : assets_.stage_folder_move(from, to);
+        auto moved = [&](fs::path const& path) { return path_after_folder_move(path, from, to).value_or(path); };
+        std::unordered_set<assets::AssetId, assets::AssetIdHash> verified;
+        for (auto const& entry : assets_.entries()) {
+            auto const& m = entry.metadata;
+            if (!m.import_provenance)
+                continue;
+            if (!repair) {
+                validate_source_move(m.source, *m.import_provenance, from, to);
+                continue;
+            }
+            auto const next = moved(m.source);
+            if (next == m.source || fs::exists(m.source))
+                continue;
+            if (!same_path(next.extension(), m.source.extension()))
+                throw std::invalid_argument("Keep the import source extension or use Relink.");
+            for (auto const& part : m.import_provenance->snapshot.files) {
+                bool const primary = same_path(part.path, m.import_provenance->snapshot.primary);
+                auto const target = primary ? next : (next.parent_path() / part.path).lexically_normal();
+                if (fs::file_size(target) != part.size)
+                    throw std::invalid_argument("Source size changed: " + path_text(target));
+                if (assets::hash_asset_bytes(platform::MappedFile(target).bytes()) != part.fingerprint)
+                    throw std::invalid_argument("Source fingerprint changed: " + path_text(target));
+                if (primary)
+                    verified.insert(m.import_provenance->group);
+            }
+        }
+        if (repair && verified.empty())
+            throw std::invalid_argument("No missing sources with verified snapshots at this location.");
+        std::vector<std::pair<assets::NativeAssetEntry*, assets::NativeAssetEntry>> updates;
+        project::CatalogWrite                                                       writer(path_, false, assets_.generation_);
+        for (auto& entry : assets_.index_.entries) {
+            auto const& m = entry.metadata;
+            if (!m.import_provenance || (repair && !verified.contains(m.import_provenance->group)))
+                continue;
+            auto const next = moved(m.source);
+            if (next == m.source)
+                continue;
+            auto  doc = Json::parse(assets_.read_current_manifest(entry));
+            auto& locator = doc.at("source");
+            auto  relative = next.lexically_relative(path_.parent_path());
+            locator["path"] = path_text(relative.empty() || *relative.begin() == L".." ? next : relative);
+            locator["original_path"] = path_text(next);
+            if (locator.contains("snapshot")) {
+                auto const& primary = m.import_provenance->snapshot.primary;
+                if (primary != next.filename())
+                    locator["snapshot_primary"] = path_text(primary);
+                else
+                    locator.erase("snapshot_primary");
+            }
+            auto        manifest = doc.dump();
+            std::string summary;
+            auto&       staged = updates.emplace_back(&entry, entry).second;
+            staged.metadata = assets::inspect_native_asset(manifest, &summary);
+            staged.metadata.source = next;
+            staged.manifest = writer.update_source(assets::asset_id_string(m.id), manifest, summary);
+        }
+        auto folders_next = folders();
+        if (!repair && !file) {
+            for (auto& path : folders_next)
+                if (auto next = path_after_folder_move(path, from, to))
+                    path = std::move(*next);
+            std::ranges::sort(folders_next);
+            writer.folders(folders_next);
+            for (auto const& [entry, target] : locations)
+                writer.move(assets::asset_id_string(entry->metadata.id), target.lexically_relative(path_.parent_path()));
+        }
+        bool const ordinary = !repair && (file || fs::is_directory(from));
         if (ordinary) {
             fs::create_directories(to.parent_path());
             move_file(from, to);
@@ -323,6 +389,10 @@ void NativeProject::relocate_content_folder(fs::path const& source, fs::path con
         }
         ++assets_.generation_;
         assets_.folders_ = std::move(folders_next);
+        for (auto& [entry, updated] : updates) {
+            *entry = std::move(updated);
+            assets_.accept_source_move(*entry);
+        }
         assets_.accept_folder_move(locations);
     });
 }

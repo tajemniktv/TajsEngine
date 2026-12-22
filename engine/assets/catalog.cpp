@@ -595,6 +595,20 @@ void CatalogWrite::erase(std::string const& id) {
     if (sqlite3_changes(state_->db.db) != 1)
         throw std::runtime_error("Missing asset " + id);
 }
+// Only source metadata changed. Keep dependencies and payload references intact.
+std::string CatalogWrite::update_source(std::string const& id, std::string const& manifest, std::string const& summary) {
+    auto hash = hash_asset_bytes(bytes(manifest));
+    put(hash, bytes(manifest));
+    Query q(state_->db, "UPDATE assets SET manifest=?,summary=?,generation=? WHERE id=?");
+    q.bind(1, hash);
+    q.bind(2, summary);
+    q.bind(3, state_->next);
+    q.bind(4, id);
+    q.run();
+    if (sqlite3_changes(state_->db.db) != 1)
+        throw std::runtime_error("Missing asset " + id);
+    return hash;
+}
 void CatalogWrite::move(std::string const& id, fs::path const& path) {
     Query q(state_->db, "UPDATE assets SET path=?,generation=? WHERE id=?");
     q.bind(1, path_text(path));

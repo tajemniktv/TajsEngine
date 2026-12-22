@@ -353,7 +353,7 @@ void check_content_folder_relocation(fs::path const& base) {
     project.edit_folder(empty, true);
     EXPECT_FALSE(fs::exists(empty));
     EXPECT_TRUE(scene::NativeProject(descriptor).has_folder(empty));
-    project.relocate_content_folder(empty, moved);
+    project.relocate_content(empty, moved);
     EXPECT_TRUE(scene::NativeProject(descriptor).has_folder(moved));
     project.edit_folder(moved, false);
     EXPECT_FALSE(scene::NativeProject(descriptor).has_folder(moved));
@@ -376,13 +376,13 @@ void check_content_folder_relocation(fs::path const& base) {
     write_text(source / L"Sub/notes.txt", "ordinary file");
     static_cast<void>(fs::create_directories(root / L"Library/Occupied"));
 
-    expect_failure([&] { project.relocate_content_folder(source, root / L"Library/Occupied"); }, "unused name");
-    expect_failure([&] { project.relocate_content_folder(source, source / L"Sub/Recurse"); }, "inside itself");
-    expect_failure([&] { project.relocate_content_folder(source, root / L"Maps/Undiscoverable"); }, "inside a project content root");
-    expect_failure([&] { project.relocate_content_folder(root / L"Content", root / L"Library/Content"); }, "content root cannot be moved");
+    expect_failure([&] { project.relocate_content(source, root / L"Library/Occupied"); }, "unused name");
+    expect_failure([&] { project.relocate_content(source, source / L"Sub/Recurse"); }, "inside itself");
+    expect_failure([&] { project.relocate_content(source, root / L"Maps/Undiscoverable"); }, "inside a project content root");
+    expect_failure([&] { project.relocate_content(root / L"Content", root / L"Library/Content"); }, "content root cannot be moved");
     require(project.read_scene(scene_path).id == initial.id && !fs::exists(destination), "A rejected relocation changed the catalog.");
     auto const revision = store.load(mesh).revision;
-    project.relocate_content_folder(source, destination);
+    project.relocate_content(source, destination);
     auto const current = project.read_scene(project.startup_scene());
     require(!fs::exists(source) && project.startup_scene() == destination / L"Main.tscene" && store.find(initial.id)->manifest == opened &&
                 current.id == initial.id && store.find(mesh)->path == destination / L"Sub/Mesh.tasset" &&
@@ -391,7 +391,7 @@ void check_content_folder_relocation(fs::path const& base) {
     require(read_text(destination / L"Sub/notes.txt") == "ordinary file", "Moving a mixed folder must preserve ordinary files.");
 
     auto const case_only = destination.parent_path() / L"relocated";
-    project.relocate_content_folder(destination, case_only);
+    project.relocate_content(destination, case_only);
     auto const reopened = scene::open_scene(descriptor);
     require(store.find(mesh)->path == case_only / L"Sub/Mesh.tasset" && project.startup_scene() == case_only / L"Main.tscene" &&
                 scene::extract_render_world(reopened.document, reopened.assets).sections.size() == 1,

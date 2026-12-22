@@ -75,6 +75,7 @@ private:
     void encode(StagedAssets& staged, project::CatalogWrite& writer) const;
     void publish(project::CatalogWrite& writer, StagedAssets const& staged, std::span<NativeAssetDelete const> deletions);
     [[nodiscard]] AssetRelocations stage_folder_move(std::filesystem::path const& source, std::filesystem::path const& destination);
+    void accept_source_move(NativeAssetEntry& entry);
     void accept_folder_move(AssetRelocations& locations);
 
     void scan(project::CatalogSnapshot snapshot, AssetDatabase* initial_catalog = nullptr);

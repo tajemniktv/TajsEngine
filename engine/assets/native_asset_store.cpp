@@ -293,10 +293,13 @@ void NativeAssetStore::accept_folder_move(AssetRelocations& locations) {
         node.key() = path;
         index_.paths.insert(std::move(node));
         entry->path.swap(path);
-        auto const id = entry->metadata.id;
-        index_.fingerprints.at(id) = generation_;
-        opened_fingerprints_.at(id) = opened_manifest_fingerprint(index_.fingerprints.at(id), *entry);
+        accept_source_move(*entry);
     }
+}
+void NativeAssetStore::accept_source_move(NativeAssetEntry& entry) {
+    auto const id = entry.metadata.id;
+    index_.fingerprints.at(id) = generation_;
+    opened_fingerprints_.at(id) = opened_manifest_fingerprint(generation_, entry);
 }
 
 fs::path NativeAssetStore::asset_folder_path(fs::path const& folder) const {

@@ -266,6 +266,16 @@ python tools/migrate_project.py $exe $project --switch
 & $exe --storage read 'E:\MyProjects\Study\Content\Scenes\Main.tscene'
 ```
 
+Move tracked files in the Content Browser to keep import groups linked.
+Move a whole source folder when a model uses relative texture or buffer paths.
+For files already moved outside the editor, close the project and run
+`& $exe --storage repair-sources $project $oldPath $newPath` with the exact
+file pair or two directory roots. Directory repair preserves relative names.
+It checks missing originals with saved snapshots against the proposed files
+and their dependencies before committing. A mismatch fails the batch. It
+doesn't search by name or merge identical files. Use **Relink** for changed
+inputs or groups without a snapshot.
+
 Use `verify-meshes` to decode each native static mesh asset and check indexed
 geometry and bounds, one record at a time. It reports canonical mesh, face
 and corner counts separately from indexed-only meshes. For a native mesh

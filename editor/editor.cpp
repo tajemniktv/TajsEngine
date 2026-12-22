@@ -4105,7 +4105,7 @@ private:
             case Changed:
                 refresh_content_paths();
                 break;
-            case RelocatedFolder:
+            case Relocated:
                 main_window().workspace.remap_content_paths(result.path, result.destination);
                 for (auto& tool : windows_.secondary()) {
                     if (!tool->closing) {
@@ -4115,7 +4115,7 @@ private:
                 list_project_scenes();
                 set_asset_catalog();
                 sync_view();
-                context_workspace().set_status(L"Moved project folder.");
+                context_workspace().set_status(L"Moved project item.");
                 break;
             case Unchanged:
                 break;

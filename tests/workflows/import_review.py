@@ -475,3 +475,78 @@ verify_control("managed", 0.875)
 execute("track-again", [*refresh_control, click("import.mode.track"), "assert\timport.replay\tvalue\tOff",
                         *accept_control])
 check_snapshot(verify_control("standalone", 0.25), binary)
+
+# Moving loose originals must keep every saved member refreshable after reopening.
+project = root / "Moves" / "Moves.tproject"
+project_command("--init-project", "Moves")
+folder = project.parent / "Content/Source"
+target = folder / "glTF"
+target.mkdir(parents=True)
+control["images"][2]["uri"] = "data:image/png;base64," + base64.b64encode(binary.with_name("Normal.png").read_bytes()).decode()
+binary = folder / "Control.glb"
+write_control()
+second = folder / "Other.glb"
+second.write_bytes(binary.read_bytes())
+execute("move-import", [click("command.126"), f"drop-file\tcontent.entries\t{binary}\t{second}",
+                        wait("modal.title", "label", "Import assets"), click("modal.save"),
+                        wait("status.message", "label-prefix", "Imported 2 of 2 files")])
+originals = documents()
+execute("move-originals", [click("command.126"), edit("content.asset_search", ".glb"),
+                           f"perform\tcontent.path.{binary.as_posix()}\tselect",
+                           f"perform\tcontent.path.{second.as_posix()}\tadd-to-selection",
+                           click("content.actions"), click("browser.move"), edit("modal.asset_value", target), click("modal.apply")])
+for path in (binary, second):
+    assert not path.exists() and (target / path.name).exists()
+    record = documents()[path.stem]
+    assert record["id"] == originals[path.stem]["id"]
+    assert record["source"]["path"] == f"Content/Source/glTF/{path.name}"
+    project_command("--reimport-asset", record["id"])
+
+
+def rename_original(path, name):
+    execute("rename-" + name, [click("command.126"), edit("content.asset_search", path.name),
+                               f"click\tcontent.path.{path.as_posix()}\tright", click("browser.rename"),
+                               edit("modal.asset_value", name), click("modal.apply")])
+
+
+# A filename change must not change the accepted snapshot, even during offline replay.
+rename_original(target / binary.name, "Renamed.glb")
+renamed = target / "Renamed.glb"
+assert renamed.exists()
+accepted = documents()["Control"]
+assert accepted["source"]["snapshot"] == originals["Control"]["source"]["snapshot"]
+assert Path(accepted["source"]["original_path"]) == renamed
+project_command("--reimport-asset", accepted["id"], "--replay-snapshot")
+
+# Explicit directory repair validates every candidate before publishing any changes.
+external = target.rename(folder / "External")
+repair = [ENGINE, "--storage", "repair-sources", project, target, external]
+changed = external / second.name
+good = changed.read_bytes()
+changed.write_bytes(good[:-1] + bytes([good[-1] ^ 1]))
+before = saved_files()
+failed = subprocess.run(repair, env=environment, capture_output=True, timeout=60)
+assert failed.returncode and b"fingerprint" in failed.stderr and saved_files() == before
+changed.write_bytes(good)
+subprocess.run(repair, env=environment, check=True, timeout=60)
+for _, member in catalog.documents(project):
+    locator = member.get("source", {})
+    if "group" in locator:
+        assert Path(locator["original_path"]).parent == external
+        assert locator["path"].startswith("Content/Source/External/")
+for name in ("Control", "Other"):
+    project_command("--reimport-asset", originals[name]["id"])
+subprocess.run([ENGINE, "--storage", "verify", project], env=environment, check=True, timeout=60)
+
+# Moving one texture would strand the glTF. Moving the containing folder keeps the reference valid.
+source = folder / "FacadeInputs/Facade.gltf"
+building(source)
+execute("dependency-import", [*inspect(source), ready, accept, wait("status.message", "label-prefix", "Imported Facade.gltf")])
+normal = source.with_name("Normal.png")
+before = saved_files()
+rename_original(normal, "Disconnected.png")
+assert normal.exists() and saved_files() == before
+rename_original(source.parent, "CompleteInputs")
+facade, = [record for path, record in catalog.documents(project) if path.name == "Facade.tscene"]
+assert facade["source"]["path"] == "Content/Source/CompleteInputs/Facade.gltf"
+project_command("--relink-source", facade["id"], folder / "CompleteInputs/Facade.gltf")

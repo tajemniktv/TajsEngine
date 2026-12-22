@@ -796,6 +796,7 @@ void capture_snapshot(NativeImportSource& source) {
     using Blobs = std::unordered_map<std::string, platform::ScratchVector<std::uint8_t>>;
     auto           blobs = std::make_shared<Blobs>();
     ImportSnapshot snapshot;
+    snapshot.primary = source.path.filename();
     for (auto const& file : source.files) {
         auto const original = file.source.empty() ? source.path.parent_path() / file.path : file.source;
         auto const generated = std::ranges::find(source.generated_files, file.path, &ImportGeneratedFile::path);
@@ -1063,7 +1064,7 @@ NativeImportSource read_project_import(AssetDatabase const& database, fs::path c
 
     auto const&     snapshot = owner->import_provenance->snapshot;
     ReplayDirectory temporary;
-    auto const      input = materialize_snapshot(snapshot, temporary.root, owner->source.filename());
+    auto const      input = materialize_snapshot(snapshot, temporary.root, snapshot.primary);
     auto            source = read_native_import(input, kind, true, model_options);
     if (source.files.size() != snapshot.files.size() || !std::ranges::equal(source.files, snapshot.files, [](auto const& a, auto const& b) {
             return a.path == b.path && a.fingerprint == b.fingerprint;
@@ -1240,10 +1241,21 @@ static NativeImportResult stage_native_import(AssetDatabase& database, NativeImp
             if (current == nullptr) {
                 throw std::runtime_error("The model import group has an invalid Scene.");
             }
+            // Keep the accepted wrapper name on ordinary refresh after a file rename.
+            // Explicit relink and locally edited hierarchies still require the full comparison.
+            auto const current_hash = graph_fingerprint(current->graph);
+            if (!options.relink && !current->graph.empty() && record->import_provenance &&
+                current_hash == record->import_provenance->imported_graph) {
+                auto const previous = current->graph.record_at(0);
+                if (!previous.parent) {
+                    auto wrapper = incoming.graph.record_at(0);
+                    wrapper.name = previous.name;
+                    incoming.graph.replace(std::move(wrapper));
+                }
+            }
             auto next = *run.provenance;
             next.imported_graph = record->import_provenance ? record->import_provenance->imported_graph : std::string{};
             result.asset = record->id;
-            auto const current_hash = graph_fingerprint(current->graph);
             if (!run.refresh) {
                 // Keep the user-authored definition during repeat placement from an existing source.
                 result.asset = record->id;
@@ -1350,7 +1362,8 @@ void inspect_image(AssetDatabase& catalog, NativeImportProposal& proposal, std::
         row.detail += "\nLinear HDR · preview clamped to display range";
     for (auto user : catalog.references_to(id))
         row.detail += "\nUsed by " + catalog.find(user)->name;
-    row.dependencies.push_back("file:" + path_text(proposal.source.path.filename()));
+    row.dependencies.push_back("file:" +
+                               path_text(proposal.source.replayed ? proposal.source.snapshot.primary : proposal.source.path.filename()));
     rows.push_back(std::move(row));
     if (proposal.focus.empty())
         proposal.focus = "image";

@@ -97,6 +97,11 @@ int run_storage(int argc, wchar_t** argv) {
         if (argc >= 3) {
             auto const command = std::wstring_view(argv[1]);
             auto const file = fs::absolute(argv[2]).lexically_normal();
+            if (command == L"repair-sources" && argc == 5) {
+                scene::NativeProject project(file);
+                project.repair_source_paths(argv[3], argv[4]);
+                return 0;
+            }
             if (command == L"convert" && argc == 4) {
                 convert(file, fs::absolute(argv[3]).lexically_normal());
                 return 0;

@@ -8,7 +8,7 @@ namespace tajs::scene {
 class ProjectAuthoringSession;
 
 enum class ContentFileAction { Open, CreateFolder, Rename, Move, Duplicate, Delete };
-enum class ContentFileOutcome { Unchanged, Open, Changed, RelocatedFolder };
+enum class ContentFileOutcome { Unchanged, Open, Changed, Relocated };
 
 struct ContentFileEdit {
     ContentFileAction           action;
@@ -23,8 +23,8 @@ struct ContentFileResult {
     std::filesystem::path destination{};
 };
 
-// Ordinary content operations reject native document files. Folder relocations
-// that may contain them use the project session's native transaction path.
+// Loose originals and folders can both affect saved import groups.
+// Route their relocation through the project authoring session.
 [[nodiscard]] ContentFileResult edit_content_file(ProjectAuthoringSession& session, ContentFileEdit const& edit);
 [[nodiscard]] std::filesystem::path content_file_name(std::optional<std::wstring> const& input);
 } // namespace tajs::scene

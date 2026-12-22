@@ -225,6 +225,12 @@ Authored objects, including mesh geometry and terrain edits, need the catalog
 and packs together. Saved import snapshots use the same object storage.
 The imported Scene or standalone image owns the `source.snapshot` entries
 for the group. Each entry links a source path to an immutable object.
+Content Browser moves update the upstream path on each group member in
+the same catalog transaction as any virtual path changes. A failed commit
+moves the loose item back. Renaming the original preserves the accepted
+snapshot filename in `source.snapshot_primary` when it differs. Moving a
+dependency separately is blocked if the recorded relative path would break.
+For moves outside the editor see [storage commands](DEVELOPMENT.md).
 In the catalog, `source.options.source_mode` records the update policy.
 `standalone` means **Track original** and `managed` means **Project source**.
 Snapshot availability depends on the owning record's manifest, independently

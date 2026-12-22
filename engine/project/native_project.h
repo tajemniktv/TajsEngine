@@ -62,13 +62,15 @@ public:
 
     [[nodiscard]] std::vector<std::filesystem::path> const& folders() const { return assets_.folders_; }
     void edit_folder(std::filesystem::path const& folder, bool create);
-    void relocate_content_folder(std::filesystem::path const& source, std::filesystem::path const& destination);
+    void repair_source_paths(std::filesystem::path const& source, std::filesystem::path const& destination);
+    void relocate_content(std::filesystem::path const& source, std::filesystem::path const& destination);
     void write(std::span<assets::NativeAssetWrite const> assets, std::span<project::NativeDocumentWrite const> documents = {},
                std::span<assets::NativeAssetDelete const> deletions = {});
     void set_startup_scene(assets::AssetId id);
     void delete_scene(assets::NativeAssetDelete const& deletion, assets::AssetId replacement = {});
 
 private:
+    void relocate_paths(std::filesystem::path const& source, std::filesystem::path const& destination, bool repair);
     struct OpenDescriptor {
         std::filesystem::path                path;
         NativeProjectDescriptor              descriptor;

@@ -182,7 +182,9 @@ NativeAssetMetadata read_metadata(Json const& document) {
                         throw std::runtime_error("Invalid source snapshot entry.");
                     provenance.snapshot.files.push_back({std::move(path), std::move(hash), size});
                 }
-                if (!paths.contains(metadata.source.filename()))
+                auto& primary = provenance.snapshot.primary;
+                primary = source->contains("snapshot_primary") ? read_path(source->at("snapshot_primary")) : metadata.source.filename();
+                if (primary != primary.filename() || !paths.contains(primary))
                     throw std::runtime_error("Missing primary file in source snapshot.");
             }
             metadata.import_provenance = std::move(provenance);
@@ -1327,6 +1329,8 @@ std::string encode_native_asset(AssetRecord const& record, project::ObjectAccess
             source["options"] = {{"source_mode", import_source_modes.at(static_cast<std::size_t>(provenance->mode))},
                                  {"allow_index_matches", provenance->allow_index_matches},
                                  {"allow_missing_textures", provenance->allow_missing_textures}};
+            if (!provenance->snapshot.files.empty() && provenance->snapshot.primary != record.source.filename())
+                source["snapshot_primary"] = path_string(provenance->snapshot.primary);
             for (auto const& file : provenance->snapshot.files) {
                 if (file.size && project_root.write && !(project_root.retain && project_root.retain(file.fingerprint, file.size))) {
                     provenance->snapshot.visit(file, [&](auto bytes) {

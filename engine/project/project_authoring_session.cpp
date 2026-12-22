@@ -1,4 +1,5 @@
 #include "engine/project/project_authoring_session.h"
+#include "engine/project/source_relocation.h"
 
 #include "engine/entity_graph/native_graph_json.h"
 #include "engine/scene/components.h"
@@ -1217,7 +1218,7 @@ void ProjectAuthoringSession::delete_scene(AssetId id, AssetId replacement) {
     scene_views_.erase(id);
 }
 
-void ProjectAuthoringSession::relocate_content_folder(fs::path const& source, fs::path const& destination) {
+void ProjectAuthoringSession::relocate_content(fs::path const& source, fs::path const& destination) {
     auto&      project = require_project();
     auto const from = project.checked_content_path(source);
     auto const to = project.checked_content_path(destination);
@@ -1242,16 +1243,25 @@ void ProjectAuthoringSession::relocate_content_folder(fs::path const& source, fs
         return target ? std::optional(store.asset_folder(*target)) : std::nullopt;
     };
     auto const stage_catalog = [&](AssetCatalog const& catalog) -> AssetCatalog {
-        AssetIds                 requested;
         std::vector<AssetRecord> replacements;
         for (auto const& record : catalog->records()) {
-            if (auto folder = moved_folder(record)) {
+            if (catalog == database_ && database_ != saved_database_ && record.import_provenance)
+                validate_source_move(record.source, *record.import_provenance, from, to);
+            auto folder = moved_folder(record);
+            auto source_target = record.import_provenance ? moved(record.source) : std::nullopt;
+            if (folder || source_target) {
                 auto& copy = replacements.emplace_back(record);
-                copy.folder = std::move(*folder);
-                requested.insert(copy.id);
+                if (folder)
+                    copy.folder = std::move(*folder);
+                if (source_target) {
+                    copy.source = *source_target;
+                    copy.import_provenance->original_source = *source_target;
+                }
             }
         }
-        return replace_records(catalog, requested, [&](AssetId id) { return &*std::ranges::find(replacements, id, &AssetRecord::id); });
+        if (replacements.empty())
+            return catalog;
+        return std::make_shared<AssetDatabase const>(catalog->with_changes(replacements, {}));
     };
     auto draft = stage_catalog(database_);
     auto baseline = saved_database_ == database_ ? draft : stage_catalog(saved_database_);
@@ -1260,6 +1270,12 @@ void ProjectAuthoringSession::relocate_content_folder(fs::path const& source, fs
             for (auto& edit : transaction.assets) {
                 for (auto* record : {&edit.before, &edit.after}) {
                     if (*record) {
+                        if (auto& provenance = (*record)->import_provenance; provenance) {
+                            if (auto next = moved((*record)->source)) {
+                                paths.emplace_back(&provenance->original_source, *next);
+                                paths.emplace_back(&(*record)->source, *next);
+                            }
+                        }
                         if (auto folder = moved_folder(**record)) {
                             paths.emplace_back(&(*record)->folder, std::move(*folder));
                         }
@@ -1268,7 +1284,7 @@ void ProjectAuthoringSession::relocate_content_folder(fs::path const& source, fs
             }
         }
     }
-    project.relocate_content_folder(from, to);
+    project.relocate_content(from, to);
     save_position_.reset();
     database_ = std::move(draft);
     saved_database_ = std::move(baseline);

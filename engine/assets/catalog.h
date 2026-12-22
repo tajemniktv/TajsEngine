@@ -51,6 +51,7 @@ public:
     void folders(std::span<std::filesystem::path const> paths);
     void descriptor(std::string const& contents);
     void erase(std::string const& id);
+    std::string update_source(std::string const& id, std::string const& manifest, std::string const& summary);
     void move(std::string const& id, std::filesystem::path const& path);
     bool contains(std::string const& hash, std::uint64_t size) const;
     void put(std::string const& hash, std::span<std::uint8_t const> bytes);

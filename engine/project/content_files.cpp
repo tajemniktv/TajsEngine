@@ -85,9 +85,9 @@ ContentFileResult edit_content_file(ProjectAuthoringSession& session, ContentFil
     if (destination == source) {
         return {ContentFileOutcome::Unchanged};
     }
-    if (directory && (edit.action == Rename || edit.action == Move)) {
-        session.relocate_content_folder(source, destination);
-        return {ContentFileOutcome::RelocatedFolder, source, destination};
+    if (edit.action == Rename || edit.action == Move) {
+        session.relocate_content(source, destination);
+        return {ContentFileOutcome::Relocated, source, destination};
     }
     require_new_path(destination);
     if (directory) {
@@ -102,11 +102,7 @@ ContentFileResult edit_content_file(ProjectAuthoringSession& session, ContentFil
         validate_ordinary_tree(source);
     }
     fs::create_directories(destination.parent_path());
-    if (edit.action == Duplicate) {
-        fs::copy(source, destination, directory ? fs::copy_options::recursive : fs::copy_options::none);
-    } else {
-        fs::rename(source, destination);
-    }
+    fs::copy(source, destination, directory ? fs::copy_options::recursive : fs::copy_options::none);
     return {ContentFileOutcome::Changed};
 }
 } // namespace tajs::scene

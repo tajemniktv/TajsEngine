@@ -214,7 +214,9 @@ struct ImportSnapshot {
     using Consumer = std::function<void(std::span<std::uint8_t const>)>;
     std::vector<SnapshotFile>                                 files;
     std::function<void(SnapshotFile const&, Consumer const&)> visit;
-    bool operator==(ImportSnapshot const& other) const { return files == other.files; }
+    // Stable across renames of the tracked original.
+    std::filesystem::path primary;
+    bool operator==(ImportSnapshot const& other) const { return primary == other.primary && files == other.files; }
 };
 
 struct ImportProvenance {

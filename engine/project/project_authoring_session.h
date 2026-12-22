@@ -125,7 +125,7 @@ public:
                                    bool duplicate = false);
     void set_startup_scene(assets::AssetId id);
     void delete_scene(assets::AssetId id, assets::AssetId replacement = {});
-    void relocate_content_folder(std::filesystem::path const& source, std::filesystem::path const& destination);
+    void relocate_content(std::filesystem::path const& source, std::filesystem::path const& destination);
 
 private:
     struct AssetChange {
