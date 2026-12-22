@@ -130,12 +130,32 @@ void verify(graphics::Device& device, std::filesystem::path const& shaders, std:
         }
     }
     world.environment.strength = 0;
-    static_cast<void>(test::publish(renderer, world, true));
-    options.output = renderer::Output::PathReference;
-    options.reference_samples = 1;
-    options.reference_bounces = 1;
-    renderer.draw(world.camera, options);
-    close_rgb(renderer.capture_linear(options.output), {2, .5F, 4}, "EXR emission differs in independent path transport.");
+    auto& emitter = world.sections.front().material;
+    emitter.emission = {.5F, 4, .125F};
+    for (float gain : {0.F, 8.F}) {
+        emitter.emission_strength = gain;
+        static_cast<void>(test::publish(renderer, world, true));
+        // EXR (2, .5, 4) times the emitter gives (1, 2, .5) before gain.
+        auto check = [&](renderer::FrameOptions frame) {
+            frame.exposure_ev = 3;
+            renderer.draw(world.camera, frame);
+            auto const image = renderer.capture_linear(frame.output);
+            close_rgb(image, {gain, 2 * gain, .5F * gain}, "Emission must combine EXR, RGB amplitude and gain once before exposure.");
+            EXPECT_NEAR(scene::rec709_luminance(center_rgb(image)), 1.6791 * gain, .0001);
+        };
+        for (auto const& primary : test::primary_cases) {
+            SCOPED_TRACE(primary.label);
+            auto frame = options;
+            primary.apply(frame);
+            check(frame);
+            EXPECT_TRUE(primary.matches(renderer.frame_plan()));
+        }
+        auto path = options;
+        path.output = renderer::Output::PathReference;
+        path.reference_samples = path.reference_bounces = 1;
+        check(path);
+        EXPECT_TRUE(renderer.frame_plan().executes(renderer::Stage::Reference));
+    }
 
     world.sections.clear();
     world.environment.strength = .5F;
