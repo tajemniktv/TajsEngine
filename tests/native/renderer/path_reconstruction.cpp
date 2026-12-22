@@ -100,6 +100,26 @@ void verify_reconstruction(renderer::Renderer& renderer, graphics::Device& devic
     frame.reference_samples_per_frame = 1.F;
     renderer.draw(world.camera, frame);
     auto const raw = renderer.capture_linear(frame.output);
+    auto const full_preview = renderer.capture();
+    renderer.reset_surface_history();
+    // At 41x31 a 0.08 rate selects a 4x4 grid. A scanline order or
+    // single-pixel replacement leaves stale strips after four phases.
+    frame.reference_samples_per_frame = .08F;
+    for (unsigned step = 1; step <= 4; ++step) {
+        renderer.draw(world.camera, frame, renderer::FrameExecution::WaitSingle);
+        if (step != 1 && step != 4)
+            continue;
+        auto const span = step == 1 ? 4U : 2U;
+        auto const preview = renderer.capture();
+        ASSERT_EQ(preview.size(), 41U * 31U * 4U);
+        ASSERT_EQ(full_preview.size(), preview.size());
+        for (unsigned y = 0; y < 31; ++y)
+            for (unsigned x = 0; x < 41; ++x) {
+                unsigned const anchor = (y / span * span * 41U + x / span * span) * 4U;
+                for (unsigned channel = 0; channel < 3; ++channel)
+                    ASSERT_EQ(preview[(y * 41U + x) * 4U + channel], full_preview[anchor + channel]) << step << " at " << x << "," << y;
+            }
+    }
     renderer.reset_surface_history();
     frame.reference_samples_per_frame = .125F;
     for (auto const& camera : {moved, world.camera}) {
@@ -247,7 +267,7 @@ TEST(RendererPathBudget, FractionalRatePreservesEveryPixelAcrossBudgetChanges) {
     renderer::PathSchedule    schedule;
     renderer::PathPhaseTiming timing;
     std::vector<unsigned>     visits(width * height);
-    unsigned                  skipped = 0, stride = 0, largest_stride = 0;
+    unsigned                  skipped = 0, stride = 0, phases = 0, largest_batch = 0;
     for (unsigned frame = 1; frame <= 64 && schedule.samples() < options.reference_samples; ++frame) {
         auto const phase = schedule.next(width, height, options, timing);
         if (!phase.samples) {
@@ -256,14 +276,22 @@ TEST(RendererPathBudget, FractionalRatePreservesEveryPixelAcrossBudgetChanges) {
         }
         if (phase.index == 0) {
             stride = phase.stride;
-            largest_stride = std::max(largest_stride, stride);
+            phases = phase.count;
+            largest_batch = std::max(largest_batch, phases);
         }
         ASSERT_EQ(phase.stride, stride);
+        ASSERT_EQ(phase.count, phases);
         ASSERT_EQ(phase.samples, 1U);
         ASSERT_LE(phase.pixel_samples() * options.reference_bounces, phase.bounce_budget);
-        for (auto y = phase.y; y < height; y += stride)
-            for (auto x = phase.x; x < width; x += stride)
+        if (schedule.samples())
+            EXPECT_EQ(phase.stride, 1U);
+        for (unsigned j = 0; j < phase.height; ++j)
+            for (unsigned i = 0; i < phase.width; ++i) {
+                auto const y = phase.y + j * stride, x = phase.x + i * stride;
+                ASSERT_LT(y, height);
+                ASSERT_LT(x, width);
                 ++visits[y * width + x];
+            }
         auto const previous = schedule.samples();
         timing = {phase.timing_generation, frame, phase.pixel_samples() * options.reference_bounces, previous < 3 ? 20. : .05};
         schedule.finish(phase);
@@ -276,7 +304,7 @@ TEST(RendererPathBudget, FractionalRatePreservesEveryPixelAcrossBudgetChanges) {
     }
     EXPECT_EQ(schedule.samples(), options.reference_samples);
     EXPECT_GT(skipped, 0U);
-    EXPECT_GT(largest_stride, stride);
+    EXPECT_GT(largest_batch, phases);
 }
 
 TEST(RendererPathReconstructionGpu, Contracts) {
@@ -528,20 +556,26 @@ TEST(RendererPathReconstructionGpu, ProgressiveViewAndExactCapture) {
     world.camera.position.x += .2F;
     renderer::CaptureRefinement refinement(frame);
     for (unsigned batch = 0; batch < 2; ++batch) {
-        std::uint64_t total = 0;
-        auto const    previous = batch ? view.capture_linear(frame.output).pixels : std::vector<float>{};
-        for (unsigned phase = 0; phase < 4; ++phase) {
+        std::uint64_t  total = 0;
+        auto const     previous = batch ? view.capture_linear(frame.output).pixels : std::vector<float>{};
+        auto const     display = batch ? view.capture() : std::vector<std::uint8_t>{};
+        unsigned const submissions = batch ? 2U : 4U;
+        for (unsigned phase = 0; phase < submissions; ++phase) {
+            bool const last = phase + 1U == submissions;
             auto const record = submit();
             ASSERT_TRUE(record);
             EXPECT_EQ(record->path_phase, phase);
-            EXPECT_EQ(record->path_phase_count, 4U);
-            EXPECT_TRUE(record->plan.executes(renderer::Stage::PathResolve));
-            EXPECT_EQ(record->timings.measured(renderer::Stage::PathResolve), record->timings.measured(renderer::Stage::Reference));
-            EXPECT_EQ(record->path_samples_generated, phase == 3U ? 2U : 0U);
+            EXPECT_EQ(record->path_phase_count, submissions);
+            EXPECT_LE(record->workload.pixel_samples * frame.reference_bounces, renderer::PathSchedule::bounce_slots);
+            EXPECT_EQ(record->plan.executes(renderer::Stage::PathResolve), batch == 0);
+            EXPECT_EQ(record->timings.measured(renderer::Stage::PathResolve),
+                      batch == 0 && record->timings.measured(renderer::Stage::Reference));
+            EXPECT_EQ(record->path_samples_generated, last ? 2U : 0U);
             total += record->workload.pixel_samples;
-            EXPECT_EQ(refinement.complete(view), batch == 1U && phase == 3U);
-            if (batch && phase < 3U) {
+            EXPECT_EQ(refinement.complete(view), batch == 1U && last);
+            if (batch && !last) {
                 EXPECT_EQ(view.capture_linear(frame.output).pixels, previous);
+                EXPECT_TRUE(view.capture() == display);
             }
         }
         EXPECT_EQ(total, 2U * width * height);

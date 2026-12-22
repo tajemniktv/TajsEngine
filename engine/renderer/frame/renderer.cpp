@@ -1743,7 +1743,7 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
         XMStoreFloat4x4(&stable_view_projection, camera_view * projection);
         history_.begin_path(stable_view_projection, camera, options, plan.path_uses_surface());
         phase = history_.schedule_path(options, diagnostic_state_->path_timing, execution, scene_.light_count());
-        plan.set_reference_cached(phase.samples == 0U, phase.count > 1U);
+        plan.set_reference_cached(phase.samples == 0U, phase.refines_preview());
     }
     bool const temporal = plan.executes(Stage::Reconstruction);
     if (plan.executes(Stage::Upscaling)) {
@@ -1867,7 +1867,10 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
     frame.temporal_controls.x = plan.temporal_history_used ? 1.0F : 0.0F;
     frame.temporal_controls.y = plan.path_uses_surface() ? 1.0F : 0.0F;
     frame.temporal_controls.z = static_cast<float>(phase.stride);
-    frame.temporal_controls.w = static_cast<float>(phase.index);
+    // The shader consumes a row-major anchor, independent of submission order.
+    // Direct tiles already have full-resolution coordinates from the viewport.
+    auto const columns = std::min(targets_.width_, phase.stride);
+    frame.temporal_controls.w = phase.refines_preview() ? static_cast<float>(phase.y * columns + phase.x) : 0.F;
     if (plan.uses_probes) {
         frame.probe_origin_spacing = probes_.origin_spacing();
         auto const& dimensions = probes_.dimensions();
@@ -2247,8 +2250,10 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
     if (begin_stage(Stage::PathResolve)) {
         history_.resolve_path_phase(list, *pipelines_.path_phase_pipeline_.Get());
     }
+    // Never present a partially written tile batch over the last complete image.
+    bool const publish_batch = phase.completed_samples() != 0U;
     if (begin_stage(Stage::Denoise)) {
-        history_.record_denoise(list, *pipelines_.path_denoise_pipeline_.Get(), accumulate);
+        history_.record_denoise(list, *pipelines_.path_denoise_pipeline_.Get(), publish_batch);
     }
     if (begin_stage(Stage::Composition)) {
         compose_radiance(list, plan);
@@ -2286,7 +2291,7 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
                 return history_.denoised_image();
             case FrameProduct::ReferenceRadiance:
             case FrameProduct::ReconstructedLighting:
-                return history_.preview_image(plan.output_product == FrameProduct::ReferenceRadiance, accumulate);
+                return history_.preview_image(plan.output_product == FrameProduct::ReferenceRadiance, publish_batch);
             case FrameProduct::CompositedRadiance:
                 return {composited_radiance_srv, targets_.composited_radiance_.Get()};
             default:

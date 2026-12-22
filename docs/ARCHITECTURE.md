@@ -2170,7 +2170,7 @@ and display read the plan's selected output product.
 | Surface | One primary provider supplies the guides. Visibility resolve reads the winning triangles without replaying compacted geometry. Native points and lines still need their own coverage. |
 | Direct lighting | Shadow owners supply visibility. Unshadowed lighting uses unit visibility without a texture. A visibility diagnostic can request the constant image explicitly. A visible sky initializes the HDR target. With the background hidden, surface lighting initializes it to black before shading. |
 | Indirect lighting | Lighting supplies eligible receiver responses together with base radiance. Composition consumes the active estimates and replaces their covered shares. The immutable opaque result seeds ordered view layers, which publish final color and picking IDs. |
-| Transport | A full path batch supplies reference radiance directly. A partial batch supplies a phase to the resolver. Denoising and presentation never write into the raw accumulation. |
+| Transport | The initial phased batch supplies preview anchors to the resolver. Single draws and subsequent tiles write directly to path history. Denoising and presentation never write into the raw accumulation. |
 | Display | Reconstruction owns its resolved color. FSR can produce presentation guides during upscaling or in a separate native-resolution recording. Metering reads the selected color. Preview produces display color and, when needed, separate scene and overlay images. |
 
 A product describes a value, independent of texture identity or pass count.
@@ -2747,9 +2747,13 @@ Large path batches span multiple queue submissions. Each phase traces a distinct
 subset of the full pixel grid under a bounded work budget. Equal work
 counts can have different GPU costs. Pixel coordinates,
 random streams and primary surfaces stay at the full view resolution.
-The first phase fills a coarse preview. Later phases replace only the
-pixels they trace. Accumulation, proposal history and linear capture advance
-only after a complete batch. A camera or scene change discards partial work.
+The first phase fills a coarse preview across the view. The first batch
+refines blocks from coarse to fine. Each preview anchor supplies a shrinking
+area without replacing previously traced pixels. Subsequent batches trace
+contiguous tiles directly into the next history image. Presentation and
+denoising use the last complete radiance while these tiles are in flight.
+Accumulation, proposal history and linear capture advance only after a
+complete batch. A camera or scene change discards partial work.
 Interactive hosts submit one phase per update. For interactive path lighting and Path Reference
 below one sample per pixel, each phase also fits the requested fraction of
 the view rounded up to whole pixels, even after camera cuts. Square grids

@@ -1,4 +1,6 @@
 #include "tests/support/frame_measurement.h"
+#include "tests/support/environment.h"
+#include "engine/platform/png.h"
 #include "tests/support/graphics.h"
 #include "tests/support/gpu_gate.h"
 #include "tests/support/render_fixture.h"
@@ -525,12 +527,14 @@ void lab_pass_costs(LabStudy study) {
     };
     auto phased = depth(transport, 2);
     phased.reference_samples_per_frame = .25F;
-    auto frames = paths ? std::vector{depth(transport, 1), depth(transport, 2), phased, transport,
-                                      depth(raster, 1),    depth(raster, 2),    raster, reference}
-                        : std::vector{screen, ao, wide, transport, reference};
-    auto labels =
-        paths ? std::vector{"software1", "software2", "software2-phased", "software4", "raster1", "raster2", "raster4", "reference4"}
-              : std::vector{"screen", "ray025", "ray115", "transport", "reference"};
+    auto next = transport;
+    next.reference_samples = 2;
+    auto     frames = paths ? std::vector{depth(transport, 1), depth(transport, 2), phased, transport, next,
+                                          depth(raster, 1),    depth(raster, 2),    raster, reference}
+                            : std::vector{screen, ao, wide, transport, reference};
+    auto     labels = paths ? std::vector{"software1", "software2", "software2-phased", "software4", "software4-next",
+                                          "raster1",   "raster2",   "raster4",          "reference4"}
+                            : std::vector{"screen", "ray025", "ray115", "transport", "reference"};
     Renderer view(device, test::shader_assets(), {}, RendererLifetime::WaitForIdle, ao.ray_geometry_mode, ao.ray_build);
     view.resize(width, height);
     auto const info = view.set_capture_world(world, frames);
@@ -549,6 +553,11 @@ void lab_pass_costs(LabStudy study) {
             auto const  stage = !paths && m < 3 ? Stage::Occlusion : Stage::Reference;
             auto const  draw = [&](FrameOptions const& request) {
                 view.reset_surface_history();
+                auto const begin = paths ? request.reference_samples - 1U : 0U;
+                if (begin) {
+                    view.draw(eye, request);
+                    test::require(view.path_samples() == begin, "Expected one completed batch before timing refinement");
+                }
                 auto const before = view.last_recorded_frame_id();
                 // Wait would ignore the fractional interactive rate. Submit
                 // one phase at a time for both sides of the scheduling control.
@@ -566,7 +575,7 @@ void lab_pass_costs(LabStudy study) {
                 for (auto const& done : phases)
                     test::require(!done->stage_shader(stage).empty(), "Missing measured pass");
                 if (stage == Stage::Reference)
-                    test::require_path_batch(phases, 0, 1);
+                    test::require_path_batch(phases, begin, 1);
                 return phases;
             };
             std::array<std::vector<double>, stages.size()> intervals;
@@ -641,7 +650,7 @@ void lab_pass_costs(LabStudy study) {
                         }
                     }
                     EXPECT_EQ(traced, 1U);
-                    EXPECT_EQ(resolved, details.size() > 1 ? 1U : 0U);
+                    EXPECT_EQ(resolved, done->plan.executes(Stage::PathResolve) ? 1U : 0U);
                 }
                 std::cout << std::format("detail_replay integration_ms={} accumulation_ms={}\n", integration, accumulation);
                 options.detailed_gpu = false;
@@ -711,6 +720,21 @@ void lab_pass_costs(LabStudy study) {
             EXPECT_LE(delta, stage == Stage::Occlusion ? 0.F : .0002F);
             options.ray_counters = false;
             graphics::configure_graphics_diagnostics(options);
+        }
+        if (paths && fov == 20.F) {
+            // Exercise the long preview grid separately from the timed comparisons.
+            // Compare against a complete software sample with the same seed.
+            test::TestDirectory evidence;
+            auto                preview = depth(transport, 2);
+            preview.reference_samples_per_frame = .016F;
+            view.reset_surface_history();
+            for (unsigned step = 1; step <= 64; ++step) {
+                view.draw(eye, preview, FrameExecution::WaitSingle);
+                ASSERT_EQ(view.path_phase(), step % 64U);
+                if (step == 1 || step == 4 || step == 16 || step == 64)
+                    platform::write_png(evidence.path() / std::format("preview-{}.png", step), width, height, view.capture());
+            }
+            EXPECT_TRUE(view.capture_linear(preview.output).pixels == unphased);
         }
     }
 }

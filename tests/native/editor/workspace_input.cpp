@@ -596,6 +596,25 @@ TEST(EditorInputDesktop, TimingHudUsesVisibleRowsEvenWithoutNewFrames) {
     EXPECT_EQ(find("viewport.gpu_timing"), nullptr);
     workspace.set_completed_frame(nullptr);
     EXPECT_EQ(find("viewport.metrics"), nullptr);
+
+    // Partial previews have no completed samples. Later phases refine
+    // the next batch without changing the displayed sample count.
+    renderer::FrameOptions path;
+    path.path_transport = true;
+    workspace.set_view(L"Scene", L"Project", false, editor::TransformTool::Select, false, false, path, preferences, true);
+    auto preview = std::make_shared<renderer::CompletedRenderFrame>(*completed);
+    preview->plan = renderer::make_frame_plan(path, {.ray_scene = renderer::RaySceneStatus::Populated, .has_instances = true});
+    preview->path_phase_count = 64;
+    preview->path_phase = 3;
+    workspace.set_completed_frame(preview);
+    ASSERT_NE(find("viewport.samples"), nullptr);
+    EXPECT_EQ(find("viewport.samples")->label, L"Path Transport · Preview 4/64");
+    auto next = std::make_shared<renderer::CompletedRenderFrame>(*preview);
+    next->record_begin_ns += 250'000'000;
+    next->path_samples_total = 5;
+    next->path_phase = 20;
+    workspace.set_completed_frame(next);
+    EXPECT_EQ(find("viewport.samples")->label, L"Path Transport · 5 spp · Next 21/64");
 }
 
 TEST(EditorInputDesktop, FailedPreferencePublicationRetainsDraft) {

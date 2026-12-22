@@ -3,13 +3,15 @@
 #include "engine/renderer/frame/frame_options.h"
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 
 namespace tajs::renderer {
-// A phase traces one pixel in each stride x stride block. The first phase
-// covers the whole view, even when the camera is changing every update.
+// Full-resolution coordinates are (x, y) + stride * local pixel.
+// The first batch refines a full-view preview. Subsequent batches trace
+// contiguous rectangles in the unpublished history slot.
 struct PathPhase {
     unsigned      samples = 0;
     unsigned      stride = 1;
@@ -20,6 +22,7 @@ struct PathPhase {
     unsigned      bounce_budget = 0;
     std::uint64_t timing_generation = 0, timing_frame = 0;
 
+    [[nodiscard]] bool refines_preview() const { return stride > 1U; }
     [[nodiscard]] unsigned completed_samples() const { return index + 1U == count ? samples : 0U; }
     [[nodiscard]] std::uint64_t pixel_samples() const { return std::uint64_t{width} * height * samples; }
 };
@@ -97,24 +100,35 @@ public:
             stride_ = 1U;
             while (extent(width, 0) * extent(height, 0) > pixels)
                 ++stride_;
+            // Later tiles can fill more rows without changing the preview grid.
+            auto const tile_height = pixels / std::max(1U, extent(width, 0));
+            rows_ = samples_ == 0U ? std::min(height, stride_) : (height + tile_height - 1U) / tile_height;
         } else {
             credit_ = std::min(0., credit_ + static_cast<double>(options.reference_samples_per_frame));
         }
         auto const columns = std::min(width, stride_);
-        auto const rows = std::min(height, stride_);
-        auto const x = phase_ % columns;
-        auto const y = phase_ / columns;
-        return {batch_,
-                stride_,
-                phase_,
-                columns * rows,
-                x,
-                y,
-                extent(width, x),
-                extent(height, y),
-                phase_budget_,
-                adaptive ? generation_ : 0U,
-                timing_frame_};
+        auto const rows = rows_;
+        PathPhase  result{.samples = batch_,
+                          .index = phase_,
+                          .count = columns * rows,
+                          .bounce_budget = phase_budget_,
+                          .timing_generation = adaptive ? generation_ : 0U,
+                          .timing_frame = timing_frame_};
+        if (samples_ == 0U) {
+            result.stride = stride_;
+            preview_offset(result, columns, rows);
+            result.width = extent(width, result.x);
+            result.height = extent(height, result.y);
+        } else {
+            // Distribute the remainder to the first tiles.
+            auto const column = phase_ % columns;
+            auto const row = phase_ / columns;
+            result.x = column * (width / columns) + std::min(column, width % columns);
+            result.y = row * (height / rows) + std::min(row, height % rows);
+            result.width = extent(width, column);
+            result.height = height / rows + static_cast<unsigned>(row < height % rows);
+        }
+        return result;
     }
 
     void finish(PathPhase const& phase) {
@@ -132,6 +146,31 @@ public:
     [[nodiscard]] unsigned phase() const { return phase_; }
 
 private:
+    // Visit each anchor once, coarse to fine. At each scale the even/even
+    // anchors already exist. Skip empty quadrants on clipped or narrow grids.
+    static void preview_offset(PathPhase& phase, unsigned columns, unsigned rows) {
+        if (!phase.index)
+            return;
+        auto index = phase.index - 1U;
+        for (auto span = std::bit_floor(phase.stride - 1U); span; span >>= 1U) {
+            auto const pitch = 2U * span;
+            for (unsigned quadrant : {3U, 1U, 2U}) {
+                auto const x = (quadrant & 1U) ? span : 0U;
+                auto const y = (quadrant & 2U) ? span : 0U;
+                if (x >= columns || y >= rows)
+                    continue;
+                auto const across = (columns - x + pitch - 1U) / pitch;
+                auto const down = (rows - y + pitch - 1U) / pitch;
+                if (index < across * down) {
+                    phase.x = x + index % across * pitch;
+                    phase.y = y + index / across * pitch;
+                    return;
+                }
+                index -= across * down;
+            }
+        }
+    }
+
     void reset_timing() {
         ++generation_;
         timing_frame_ = 0;
@@ -159,7 +198,7 @@ private:
     }
     [[nodiscard]] unsigned extent(unsigned length, unsigned offset) const { return (length - offset + stride_ - 1U) / stride_; }
 
-    unsigned      samples_ = 0, phase_ = 0, batch_ = 0, stride_ = 1;
+    unsigned      samples_ = 0, phase_ = 0, batch_ = 0, stride_ = 1, rows_ = 1;
     double        credit_ = 0;
     unsigned      budget_ = bounce_slots, phase_budget_ = bounce_slots;
     std::uint64_t generation_ = 0, timing_frame_ = 0;

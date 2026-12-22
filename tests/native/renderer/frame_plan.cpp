@@ -2406,12 +2406,13 @@ TEST(RendererFramePlan, ReferenceBoundsExhaustiveLightWorkFromFirstPhase) {
 
 TEST(RendererFramePlan, FractionalCreditAndTargetChangeDuringRefinement) {
     FrameOptions options;
+    options.path_transport = true;
     options.reference_bounces = 4;
     options.reference_samples = 3;
     options.reference_samples_per_frame = .25F;
     PathSchedule schedule;
     for (unsigned i = 0; i < 8; ++i) {
-        auto const phase = schedule.next(199, 171, options);
+        auto const phase = schedule.next(200, 172, options);
         ASSERT_EQ(phase.samples, 1U);
         ASSERT_EQ(phase.count, 4U);
         schedule.finish(phase);
@@ -2419,12 +2420,12 @@ TEST(RendererFramePlan, FractionalCreditAndTargetChangeDuringRefinement) {
     }
     options.reference_samples_per_frame = 4.F;
     options.reference_samples = 6;
-    auto const initial = schedule.next(199, 171, options);
+    auto const initial = schedule.next(200, 172, options);
     ASSERT_EQ(initial.samples, 4U);
     schedule.finish(initial);
     ASSERT_EQ(schedule.phase(), 1U);
     options.reference_samples = 3;
-    auto const clamped = schedule.next(199, 171, options);
+    auto const clamped = schedule.next(200, 172, options);
     EXPECT_EQ(clamped.index, 0U);
     EXPECT_EQ(clamped.samples, 1U);
     EXPECT_EQ(schedule.samples(), 2U);

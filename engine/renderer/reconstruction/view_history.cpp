@@ -137,11 +137,11 @@ void ViewHistory::begin_path(XMFLOAT4X4 const& view_projection, scene::Camera co
 PathPhase ViewHistory::schedule_path(FrameOptions const& options, PathPhaseTiming timing, FrameExecution execution,
                                      std::size_t light_count) {
     auto const phase = path_.next(width_, height_, options, timing, execution, light_count);
-    if (phase.count > 1U &&
+    if (phase.refines_preview() &&
         (!path_phase_target_ || path_phase_target_->GetDesc().Width < phase.width || path_phase_target_->GetDesc().Height < phase.height)) {
         auto& device = graphics_.native();
         auto  target = create_texture_2d(device, phase.width, phase.height, reference_format, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
-                                         D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, nullptr, L"Interleaved path samples",
+                                         D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, nullptr, L"Path preview samples",
                                          graphics::MemorySubsystem::Reconstruction);
         if (path_phase_target_) {
             ID3D12Resource* retired[] = {path_phase_target_.Get()};
@@ -214,7 +214,7 @@ void ViewHistory::ensure_path_history() {
 void ViewHistory::record_path(ID3D12GraphicsCommandList& list, XMMATRIX const& inverse_view, ID3D12PipelineState& pipeline,
                               PathPhase const& phase) const {
     unsigned const next = path_write_slot_;
-    auto&          target = phase.count == 1U ? *path_history_[next].Get() : *path_phase_target_.Get();
+    auto&          target = phase.refines_preview() ? *path_phase_target_.Get() : *path_history_[next].Get();
     list.SetGraphicsRootDescriptorTable(1U, srvs_.gpu(path_color_srv + 1U - next));
     list.SetGraphicsRootDescriptorTable(3U, srvs_.gpu(path_data_srv));
     list.SetGraphicsRootDescriptorTable(4U, srvs_.gpu(ray_nodes_srv));
@@ -223,9 +223,9 @@ void ViewHistory::record_path(ID3D12GraphicsCommandList& list, XMMATRIX const& i
     XMStoreFloat4x4(&matrix, inverse_view);
     list.SetGraphicsRoot32BitConstants(2U, pass_constant_count, &matrix, 0U);
     Device::transition(list, target, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
-    auto const rtv = rtvs_.cpu(phase.count == 1U ? path_target_rtv + next : path_phase_rtv);
+    auto const rtv = rtvs_.cpu(phase.refines_preview() ? path_phase_rtv : path_target_rtv + next);
     list.OMSetRenderTargets(1U, &rtv, FALSE, nullptr);
-    viewport(list, phase.width, phase.height);
+    viewport(list, phase.width, phase.height, phase.refines_preview() ? 0U : phase.x, phase.refines_preview() ? 0U : phase.y);
     list.SetPipelineState(&pipeline);
     {
         auto const detail = gpu_detail(list, "Path integration draw");
@@ -238,7 +238,6 @@ void ViewHistory::resolve_path_phase(ID3D12GraphicsCommandList& list, ID3D12Pipe
     unsigned const next = path_write_slot_;
     auto&          target = *path_history_[next].Get();
     list.SetGraphicsRootDescriptorTable(1U, srvs_.gpu(path_phase_srv));
-    list.SetGraphicsRootDescriptorTable(3U, srvs_.gpu(path_color_srv + 1U - next));
     Device::transition(list, target, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
     auto const rtv = rtvs_.cpu(path_target_rtv + next);
     list.OMSetRenderTargets(1U, &rtv, FALSE, nullptr);

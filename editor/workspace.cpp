@@ -1121,7 +1121,7 @@ void Workspace::State::build_viewport(Item& root) {
         tooltips["viewport.source_edit.name"] = L"Edits and Save target the source Scene. Linked instances pick up the changes.";
     }
 
-    constexpr float sample_width = 236.0F;
+    constexpr float sample_width = 278.0F;
     bool const      path = renderer::frame_uses_path_transport(frame);
 
     auto const bottom_row = v.bottom() - inset - band - (pipeline_status.empty() ? 0.F : band + gap);
@@ -2181,7 +2181,11 @@ void Workspace::set_completed_frame(std::shared_ptr<renderer::CompletedRenderFra
             auto const mode = plan.effective.output == renderer::Output::PathReference ? L"Path Reference" : L"Path Transport";
             sample_progress = std::format(L"{} · {} spp", mode, s.completed_frame->path_samples_total);
             if (s.completed_frame->path_phase_count > 1U && s.completed_frame->path_samples_generated == 0U) {
-                sample_progress += std::format(L" · {}/{}", s.completed_frame->path_phase + 1U, s.completed_frame->path_phase_count);
+                if (!s.completed_frame->path_samples_total)
+                    sample_progress = std::format(L"{} · Preview", mode);
+                else
+                    sample_progress += L" · Next";
+                sample_progress += std::format(L" {}/{}", s.completed_frame->path_phase + 1U, s.completed_frame->path_phase_count);
             }
         }
         if (plan.available()) {
