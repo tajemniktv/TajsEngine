@@ -275,10 +275,6 @@ void validate_texture_mapping(MeshAsset const& mesh, MaterialProperty const prop
         throw std::runtime_error(
             std::format("{} requires UV{}, which this mesh does not contain.", material_property_metadata(property).name, texcoord));
     }
-    if (property == MaterialProperty::NormalTexture && texcoord != mesh.tangent_texcoord) {
-        throw std::runtime_error(
-            std::format("Normal map uses UV{} but mesh tangents were generated for UV{}.", texcoord, mesh.tangent_texcoord));
-    }
     if (address_u > TextureAddress::Mirror || address_v > TextureAddress::Mirror) {
         throw std::runtime_error("A texture address mode must be repeat, clamp, or mirror.");
     }

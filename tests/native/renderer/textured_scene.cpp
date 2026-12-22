@@ -1,5 +1,6 @@
 #include "tests/native/scene/scene_fixture.h"
 #include "engine/assets/native_import.h"
+#include "engine/assets/material_edit.h"
 #include "engine/platform/png.h"
 #include "tests/support/environment.h"
 #include "tests/support/gpu_gate.h"
@@ -450,9 +451,12 @@ TEST(RendererTexturedSceneGpu, TangentChart) {
             v.tangent = {.6F, .8F, 0, 1};
     }
     row.mesh = mesh;
-    auto& binding = row.material.normal_texture;
-    binding.image =
+    assets::AssetDatabase database;
+    auto const            image =
         std::make_shared<assets::ImageAsset const>(assets::ImageAsset{platform::encode_texture_png({1, 1, {204, 128, 230, 255}})});
+    auto const                  texture = database.create("Tilt", assets::Texture2DAsset{.image = image});
+    auto const                  material = database.create("Two charts", assets::MaterialAsset{});
+    assets::AssetTextureBinding binding{.texture = texture};
     for (auto const& provider : test::primary_cases) {
         SCOPED_TRACE(provider.label);
         auto frame = geometry_fixture_options(Output::Normals);
@@ -462,6 +466,15 @@ TEST(RendererTexturedSceneGpu, TangentChart) {
             binding.texcoord = mode == 0 ? 0 : 1;
             binding.transform.scale = {mode == 2 ? -1.F : mode == 3 ? 2.F : 1.F, 1.F};
             binding.transform.offset = {mode == 3 ? .125F : 0.F, 0.F};
+            database.set_material_texture(material, "normal_texture", binding);
+            auto const authored = database.resolve_authored_material(material);
+            database.validate_authored_material_geometry(*mesh, authored);
+            row.material = database.resolve_material(material);
+            assets::validate_material_geometry(*mesh, row.material);
+            auto missing = *mesh;
+            missing.texcoord_mask &= ~(1U << binding.texcoord);
+            EXPECT_THROW(database.validate_authored_material_geometry(missing, authored), std::runtime_error);
+            EXPECT_THROW(assets::validate_material_geometry(missing, row.material), std::runtime_error);
             test::publish(viewer, world, frame.software_primary());
             viewer.draw(world.camera, frame);
             ASSERT_TRUE(viewer.frame_plan().available());
