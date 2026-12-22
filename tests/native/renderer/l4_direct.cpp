@@ -144,6 +144,71 @@ TEST(RendererL4DirectGpu, NormalFootprintSpecular) {
         double const x = (2 * red - 255) / 255, y = 1. / 255;
         return unit({x, -y, xy ? -std::sqrt(1 - x * x - y * y) : -229. / 255});
     };
+    // Each parent pixel spans one complete four-texel period. A camera
+    // step of one texel moves the narrow highlight by a quarter pixel.
+    // The full integral is invariant, even when the point sample changes.
+    auto check_footprint = [&](unsigned low, bool xy, bool moving) {
+        auto      comparison = world;
+        Vec const incident = moving ? Vec{-.7, 0, -std::sqrt(.51)} : Vec{0, 0, -1};
+        comparison.lights.front().properties.direction = {float(incident[0]), 0, float(incident[2])};
+        auto const   shade = [&](double red) { return specular(normal(red, xy), {0, 0, -1}, incident, m.roughness); };
+        double const mean = (low * shade(80) + (factor - low) * shade(192)) / factor;
+        SCOPED_TRACE(moving);
+        if (moving)
+            ASSERT_GT(shade(80), 10 * shade(192));
+        for (auto const& provider : test::primary_cases) {
+            SCOPED_TRACE(provider.label);
+            auto settings = frame;
+            provider.apply(settings);
+            select_frame_output(settings, Output::DirectSpecular);
+            test::publish(resolved, comparison, settings.software_primary());
+            if (moving)
+                test::publish(viewer, comparison, settings.software_primary());
+            double squared = 0, variation = 0, previous = 0;
+            for (unsigned step = 0; step < (moving ? factor + 1 : 1U); ++step) {
+                SCOPED_TRACE(step);
+                // Bias both grids off nearest boundaries without changing
+                // the one-period integral or the four fine texel identities.
+                comparison.camera.position.x = moving ? (float(step) + .25F) / (32 * factor) : 0.F;
+                resolved.draw(comparison.camera, settings);
+                ASSERT_TRUE(resolved.frame_plan().available());
+                ASSERT_TRUE(provider.matches(resolved.frame_plan()));
+                auto const fine = resolved.capture_linear(Output::DirectSpecular);
+                ASSERT_EQ(fine.pixels.size(), side * side * factor * factor * 4);
+                double             average = 0;
+                constexpr unsigned start = side / 2 * factor;
+                for (unsigned y = 0; y < factor; ++y)
+                    for (unsigned x = 0; x < factor; ++x) {
+                        double const value = fine.pixels.at(((start + y) * side * factor + start + x) * 4);
+                        double const expected = shade((x + step) % factor < low ? 80 : 192);
+                        EXPECT_NEAR(value, expected, .005 * expected + 1e-6);
+                        average += value / (factor * factor);
+                    }
+                EXPECT_NEAR(average, mean, .005 * mean + 1e-6);
+                if (!moving)
+                    continue;
+                viewer.draw(comparison.camera, settings);
+                ASSERT_TRUE(viewer.frame_plan().available());
+                ASSERT_TRUE(provider.matches(viewer.frame_plan()));
+                auto const   image = viewer.capture_linear(Output::DirectSpecular);
+                double const value = image.pixels.at(center * 4);
+                // Validate the declared sampling rule separately from its
+                // error against the area integral. Raster selects mip two.
+                double const red = settings.software_primary() ? ((factor / 2 + step) % factor < low ? 80 : 192) : 192 - 28 * low;
+                double const expected = shade(red);
+                EXPECT_NEAR(value, expected, .005 * expected + 1e-6);
+                if (step < factor)
+                    squared += (value - mean) * (value - mean);
+                if (step)
+                    variation += (value - previous) * (value - previous);
+                previous = value;
+            }
+            if (moving)
+                std::cout << "Moving specular " << provider.label << " roughness=" << m.roughness << " BC5=" << xy << " mean=" << mean
+                          << " NRMSE=" << std::sqrt(squared / factor) / mean << " temporal RMS=" << std::sqrt(variation / factor) / mean
+                          << '\n';
+        }
+    };
     Renderer::SourceHit first;
     for (unsigned low : {2U, 1U}) {
         SCOPED_TRACE(low);
@@ -217,30 +282,9 @@ TEST(RendererL4DirectGpu, NormalFootprintSpecular) {
                             if (output == Output::DirectSpecular)
                                 std::cout << "TM1 base-mip specular=" << image.pixels.at(center * 4) << '\n';
                         }
-                        // Exact quadrature for this piecewise constant signal:
-                        // the parent pixel spans four texels along each axis.
-                        // Shade the sixteen centers before reducing radiance.
-                        for (auto const& provider : test::primary_cases) {
-                            SCOPED_TRACE(provider.label);
-                            provider.apply(frame);
-                            test::publish(resolved, world, frame.software_primary());
-                            resolved.draw(world.camera, frame);
-                            ASSERT_TRUE(resolved.frame_plan().available());
-                            ASSERT_TRUE(provider.matches(resolved.frame_plan()));
-                            auto const fine = resolved.capture_linear(Output::DirectSpecular);
-                            ASSERT_EQ(fine.pixels.size(), side * side * factor * factor * 4);
-                            double             average = 0;
-                            constexpr unsigned start = side / 2 * factor;
-                            for (unsigned y = 0; y < factor; ++y)
-                                for (unsigned x = 0; x < factor; ++x) {
-                                    double const value = fine.pixels.at(((start + y) * side * factor + start + x) * 4);
-                                    double const exact = response(normal(x < low ? 80 : 192, xy));
-                                    EXPECT_NEAR(value, exact, .005 * exact + 1e-6);
-                                    average += value / (factor * factor);
-                                }
-                            EXPECT_NEAR(average, integral(xy), .005 * integral(xy) + 1e-6);
-                            std::cout << "TM1 integrated " << provider.label << "=" << average << " expected=" << integral(xy) << '\n';
-                        }
+                        check_footprint(low, xy, false);
+                        if (low == 1)
+                            check_footprint(low, xy, true);
                         test::visibility_buffer.apply(frame);
                     }
                 }
