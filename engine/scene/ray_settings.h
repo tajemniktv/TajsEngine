@@ -18,10 +18,10 @@ inline constexpr std::array<std::string_view, 3> ray_geometry_labels{"Rebuild", 
 }
 
 struct RayBuildSettings {
-    RayBuildMethod     build = RayBuildMethod::Median;
-    RayTraversalMethod traversal = RayTraversalMethod::Binary;
+    RayBuildMethod     build = RayBuildMethod::BinnedSah;
+    RayTraversalMethod traversal = RayTraversalMethod::Compressed8;
     bool               asynchronous = false;
-    RayBuildMethod     instance_build = RayBuildMethod::Median;
+    RayBuildMethod     instance_build = RayBuildMethod::BinnedSah;
     unsigned           instance_rebuild_percent = 0;
     bool               split_triangles = false;
     bool               gpu_binary = true;

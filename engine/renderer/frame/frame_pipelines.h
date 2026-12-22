@@ -202,9 +202,10 @@ private:
     Microsoft::WRL::ComPtr<ID3D12RootSignature>    ray_diagnostic_root_;
     Microsoft::WRL::ComPtr<ID3D12CommandSignature> identity_draws_;
     struct PathKernels {
-        std::array<Pipeline, 2> optical, opaque, thin, light_selection;
+        Pipeline optical, opaque, thin, light_selection;
     };
     LayoutSet<PathKernels> paths_;
+    PathKernels            instrumented_paths_;
     using LightingSet = std::array<Pipeline, 8>;
     template <class T> struct LightingKernels {
         std::array<T, 8> general, no_local_rays;

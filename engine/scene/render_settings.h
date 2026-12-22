@@ -114,10 +114,10 @@ struct RenderSettings {
     bool                   secondary_reduce_normals = false;
     bool                   reproject_light_proposals = false;
     RayGeometryMode        ray_geometry_mode = RayGeometryMode::Rebuild;
-    RayBuildMethod         ray_build_method = RayBuildMethod::Median;
-    RayTraversalMethod     ray_traversal = RayTraversalMethod::Binary;
+    RayBuildMethod         ray_build_method = RayBuildSettings{}.build;
+    RayTraversalMethod     ray_traversal = RayBuildSettings{}.traversal;
     bool                   async_software_blas = false;
-    RayBuildMethod         ray_instance_builder = RayBuildMethod::Median;
+    RayBuildMethod         ray_instance_builder = RayBuildSettings{}.instance_build;
     bool                   ray_instance_rebuild_enabled = false;
     unsigned               ray_instance_rebuild_percent = 50;
     bool                   split_ray_triangles = false;

@@ -804,14 +804,11 @@ FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path
     desc.RTVFormats[0] = reference_format;
     desc.pixel = assets / "ResolvePathPhase.dxil";
     create_pipeline(desc, path_phase_pipeline_, "Create path phase resolve pipeline");
-    auto const path_variants = [&](PathKernels& paths, char const* suffix) {
-        auto const add = [&](std::array<Pipeline, 2>& pair, char const* entry, wchar_t const* name) {
-            for (unsigned counters = 0; counters < pair.size(); ++counters) {
-                desc.pixel = material_shader(std::string(entry) + (counters ? "Counters" : "") + suffix + ".dxil");
-                auto& destination = pair[counters];
-                create_pipeline(desc, destination, counters ? "Create instrumented path pipeline" : "Create path pipeline", name);
-                entries_.at(std::addressof(destination)).recipe.instrumented = counters != 0;
-            }
+    auto const path_variants = [&](PathKernels& paths, char const* suffix, bool counters) {
+        auto const add = [&](Pipeline& destination, char const* entry, wchar_t const* name) {
+            desc.pixel = material_shader(std::string(entry) + suffix + ".dxil");
+            create_pipeline(desc, destination, counters ? "Create instrumented path pipeline" : "Create path pipeline", name);
+            entries_.at(std::addressof(destination)).recipe.instrumented = counters;
         };
         add(paths.optical, "TraceReference", L"Path transport: optical and participating media");
         add(paths.opaque, "TraceReferenceOpaque", L"Path transport: opaque vacuum");
@@ -819,7 +816,10 @@ FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path
         add(paths.light_selection, "TraceReferenceAllHits", L"Path transport with all-hit light proposals");
     };
     for (unsigned i = 0; i < paths_.size(); ++i)
-        path_variants(paths_[i], layout_suffixes[i]);
+        path_variants(paths_[i], layout_suffixes[i], false);
+    // The specialized BVH8 walk with counter atomics corrupted environment
+    // radiance on RDNA1. The general walk decodes the same compressed nodes.
+    path_variants(instrumented_paths_, "Counters", true);
     desc.pixel = probes_ps;
     desc.vertex = probes_vs;
     desc.RTVFormats[0] = lighting_format;
@@ -866,13 +866,12 @@ FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path
 }
 
 FramePipelines::Pipeline& FramePipelines::path_pipeline(FramePlan const& plan, bool instrumented) {
-    auto& paths = paths_[walk_index(plan.effective)];
+    auto& paths = instrumented ? instrumented_paths_ : paths_[walk_index(plan.effective)];
     if (plan.effective.light_selection == AnalyticLightSelection::WorldAllHits ||
         plan.effective.light_selection == AnalyticLightSelection::UniformAllHits) {
-        return paths.light_selection[instrumented ? 1U : 0U];
+        return paths.light_selection;
     }
-    auto& variants = plan.complex_path_transport ? paths.optical : plan.thin_path_transport ? paths.thin : paths.opaque;
-    return variants[instrumented ? 1U : 0U];
+    return plan.complex_path_transport ? paths.optical : plan.thin_path_transport ? paths.thin : paths.opaque;
 }
 
 FramePipelines::Pipeline& FramePipelines::local_mask_pipeline(FramePlan const& plan) {

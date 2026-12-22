@@ -2,6 +2,8 @@
 #include "engine/platform/hdr_image.h"
 #include "engine/renderer/materials/environment_ggx.h"
 #include "engine/renderer/emitters/environment_filter.h"
+#include "engine/graphics/diagnostics/options.h"
+#include "engine/renderer/diagnostics/completed_frame.h"
 #include "tests/support/charlie.h"
 #include "tests/support/graphics.h"
 #include "tests/support/primary_cases.h"
@@ -77,6 +79,86 @@ struct EnvironmentFixture : testing::Test {
     }
 };
 using RendererL4EnvironmentGpu = EnvironmentFixture;
+
+TEST(RendererEnvironmentDiagnosticsGpu, RayCountersPreserveCompressedPathRadiance) {
+    struct Restore {
+        graphics::GraphicsDiagnosticsOptions saved = graphics::graphics_diagnostics_options();
+        ~Restore() { graphics::configure_graphics_diagnostics(saved); }
+    } restore;
+    graphics::Device           device(test::validation());
+    constexpr unsigned         width = 256, height = 160;
+    scene::RenderWorldSnapshot world;
+    world.camera.position = {0, 0, -4};
+    world.camera.vertical_fov_degrees = 56.25F;
+    world.environment.strength = 1;
+    auto& m = world.sections.emplace_back(test::section(1, assets::PrimitiveKind::Sphere)).material;
+    m.base_color = {.5F, .5F, .5F};
+    m.metallic = 0;
+    m.specular_factor = 0;
+    FrameOptions frame;
+    frame.primary_visibility = scene::PrimaryVisibility::SoftwareRay;
+    frame.path_transport = true;
+    frame.reference_samples = 1;
+    frame.reference_bounces = 4;
+    ASSERT_EQ(frame.ray_build.build, scene::RayBuildMethod::BinnedSah);
+    ASSERT_EQ(frame.ray_build.instance_build, scene::RayBuildMethod::BinnedSah);
+    ASSERT_EQ(frame.ray_build.traversal, scene::RayTraversalMethod::Compressed8);
+    for (auto output : {Output::PathReference, Output::Lighting}) {
+        SCOPED_TRACE(static_cast<int>(output));
+        frame.output = output;
+        std::array<core::LinearImage, 4> controls;
+        for (bool counters : {false, true}) {
+            auto options = restore.saved;
+            options.ray_counters = counters;
+            graphics::configure_graphics_diagnostics(options);
+            Renderer viewer(device, test::shader_assets(), {}, RendererLifetime::WaitForIdle, frame.ray_geometry_mode, frame.ray_build);
+            viewer.resize(width, height);
+            auto const stats = test::publish(viewer, world, true);
+            ASSERT_GT(stats.ray_atlas_meshes, stats.ray_atlas_single_leaves + stats.ray_atlas_binary_fallbacks);
+            for (unsigned mask : {3U, 1U, 2U, 0U}) {
+                // Reference always enables both environment terms.
+                if (output == Output::PathReference && mask != 3U)
+                    continue;
+                SCOPED_TRACE(mask);
+                SCOPED_TRACE(counters);
+                frame.environment_lighting = (mask & 1U) != 0;
+                frame.visible_background = (mask & 2U) != 0;
+                // A synchronous draw completes the whole batch. Readback counters
+                // describe its final phase, while the image contains all phases.
+                viewer.draw(world.camera, frame);
+                auto const completed = viewer.latest_completed_frame();
+                ASSERT_TRUE(completed && completed->plan.available());
+                ASSERT_TRUE(completed->plan.integrates_paths());
+                ASSERT_EQ(completed->plan.effective.ray_build, frame.ray_build);
+                ASSERT_EQ(completed->plan.effective.visible_background, frame.visible_background);
+                ASSERT_EQ(completed->plan.effective.environment_lighting, frame.environment_lighting);
+                ASSERT_EQ(completed->path_phase + 1U, completed->path_phase_count);
+                ASSERT_EQ(completed->path_samples_total, 1U);
+                ASSERT_EQ(completed->ray_counters.instrumented, counters);
+                if (counters) {
+                    ASSERT_EQ(completed->ray_counters.status, diagnostics::Status::Valid);
+                    ASSERT_GT(completed->workload.pixel_samples, 0U);
+                    EXPECT_EQ(completed->ray_counters.values[8], completed->workload.pixel_samples);
+                }
+                auto image = viewer.capture_linear(frame.output);
+                ASSERT_EQ(image.pixels.size(), width * height * 4);
+                // The top strip misses the sphere. Its linear green must lie between
+                // the two analytic hemisphere endpoints for every jittered ray.
+                for (unsigned p = 0; p < width * height; ++p) {
+                    float const green = image.pixels[p * 4 + 1];
+                    if (p < width * height / 8)
+                        ASSERT_TRUE(frame.visible_background ? green >= .12999F && green <= .28001F : green == 0.F)
+                            << p << " green=" << green;
+                    if (counters)
+                        for (unsigned c = 0; c < 3; ++c)
+                            ASSERT_NEAR(image.pixels[p * 4 + c], controls[mask].pixels[p * 4 + c], .00002F) << p << " channel=" << c;
+                }
+                if (!counters)
+                    controls[mask] = std::move(image);
+            }
+        }
+    }
+}
 
 TEST_F(RendererL4EnvironmentGpu, ConstantRadianceAndOwnership) {
     set_image(uniform_image());

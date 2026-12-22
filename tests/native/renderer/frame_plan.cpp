@@ -1799,6 +1799,12 @@ TEST(RendererFramePlan, EyeAdaptation) {
 TEST(RendererFramePlan, TajsBvhPartitionLayoutAndExecutionAreIndependent) {
     using namespace tajs;
     using Layout = scene::RayTraversalMethod;
+    auto const authored =
+        scene::decode_render_settings(R"({"ray_build_method":"median","ray_instance_builder":"median","ray_traversal":"binary"})");
+    EXPECT_EQ(authored.ray_build_method, scene::RayBuildMethod::Median);
+    EXPECT_EQ(authored.ray_instance_builder, scene::RayBuildMethod::Median);
+    EXPECT_EQ(authored.ray_traversal, Layout::Binary);
+    EXPECT_EQ(scene::decode_render_settings(scene::encode_render_settings(authored)), authored);
     auto settings = scene::decode_render_settings(R"({"ray_build_method":"morton","ray_traversal":"compressed8","gpu_binary_bvh":false})");
     settings.primary_visibility = scene::PrimaryVisibility::SoftwareRay;
     EXPECT_EQ(scene::decode_render_settings(scene::encode_render_settings(settings)), settings);
@@ -1907,7 +1913,8 @@ TEST(RendererFramePlan, QualityLimitsRespectOverridesAvailabilityAndReference) {
     EXPECT_EQ(plan.requested.probe_updates_per_frame, 96U);
     EXPECT_EQ(plan.effective.ray_build.traversal, scene::RayTraversalMethod::Compressed8);
     EXPECT_EQ(plan.ray_layout_fallback, FrameFallback::None);
-    auto const pending = make_frame_plan(request, {.has_instances = true, .ray_build_pending = true});
+    auto const pending = make_frame_plan(
+        request, {.has_instances = true, .ray_build = {.traversal = scene::RayTraversalMethod::Binary}, .ray_build_pending = true});
     verify_dependencies(pending);
     EXPECT_EQ(pending.requested.ray_build.traversal, scene::RayTraversalMethod::Compressed8);
     EXPECT_EQ(pending.effective.ray_build.traversal, scene::RayTraversalMethod::Binary);
@@ -2070,7 +2077,7 @@ TEST(RendererFramePlan, PendingReflectionsAndBindingLimitsKeepAuthoredChoices) {
     EXPECT_TRUE(settings.gpu_binary_bvh);
     EXPECT_TRUE(frame_options(settings).ray_build.gpu_binary);
     EXPECT_TRUE(tajs::renderer::ProjectRenderPlan(settings).inactive_reason("gpu_binary_bvh").empty());
-    settings.ray_traversal = scene::RayTraversalMethod::Compressed8;
+    settings.ray_traversal = scene::RayTraversalMethod::Binary;
     EXPECT_TRUE(tajs::renderer::ProjectRenderPlan(settings).inactive_reason("gpu_binary_bvh").empty());
     settings.ray_traversal = scene::RayTraversalMethod::Wide4;
     EXPECT_FALSE(tajs::renderer::ProjectRenderPlan(settings).inactive_reason("gpu_binary_bvh").empty());

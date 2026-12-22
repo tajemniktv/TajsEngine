@@ -226,7 +226,8 @@ function(tajs_shader source entry stage)
     if("COMPRESSED8" IN_LIST ARGN)
         string(PREPEND variant "-compressed8")
         list(APPEND shader_defines "-DTAJS_COMPRESSED8_PATH=1")
-    elseif(entry MATCHES "^TraceReference|^VisibilityLocalShadowMask$" OR
+    # Instrumented paths share the general walk, which also handles BVH8.
+    elseif((entry MATCHES "^TraceReference" AND NOT entry MATCHES "Counters$") OR entry STREQUAL "VisibilityLocalShadowMask" OR
            (entry MATCHES "^(ShadePrimary|ShadeViewLayer|RayVisibility|PrimaryVisibility|RayAmbientOcclusion|RayTracedReflections)$" AND
             NOT "NO_LOCAL_RAYS" IN_LIST ARGN AND NOT "RECEIVER" IN_LIST ARGN AND NOT "SECONDARY" IN_LIST ARGN))
         tajs_shader("${source}" "${entry}" "${stage}" ${ARGN} COMPRESSED8)

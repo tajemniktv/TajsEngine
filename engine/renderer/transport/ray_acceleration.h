@@ -95,17 +95,17 @@ private:
     std::vector<std::uint32_t>               leaf_order_;
     bool                                     has_previous_pose_ = false;
     double                                   original_cost_ = 0.0;
-    scene::RayBuildMethod                    build_method_ = scene::RayBuildMethod::Median;
+    scene::RayBuildMethod                    build_method_ = scene::RayBuildSettings{}.build;
     unsigned                                 refits_ = 0;
 };
 
 // Scene readers share the indexed immutable source. The span overload takes a
 // snapshot for callers that do not already own a MeshAsset.
 std::shared_ptr<RayBlas const> build_ray_blas(std::shared_ptr<assets::MeshAsset const> source,
-                                              scene::RayBuildMethod                    method = scene::RayBuildMethod::Median);
+                                              scene::RayBuildMethod                    method = scene::RayBuildSettings{}.build);
 std::shared_ptr<RayBlas const> build_ray_blas(std::span<assets::MeshVertex const> vertices, std::span<std::uint32_t const> indices,
                                               std::span<DirectX::XMFLOAT3 const> previous_positions = {},
-                                              scene::RayBuildMethod              method = scene::RayBuildMethod::Median);
+                                              scene::RayBuildMethod              method = scene::RayBuildSettings{}.build);
 
 struct RayInstanceInput {
     // Empty BLAS reserves a source/material row for zero-area point/line geometry.
@@ -189,8 +189,8 @@ public:
     // traversal cost to the last full TLAS build, with a threshold of at least one.
     RayAccelerationUpdate set_instances(std::span<RayInstanceInput const> inputs, std::shared_ptr<PackedRayGeometry const> geometry = {},
                                         std::shared_ptr<PackedRayGeometry const> poses = {},
-                                        scene::RayBuildMethod tlas_method = scene::RayBuildMethod::Median, float rebuild_ratio = 0.F,
-                                        Transaction* transaction = nullptr);
+                                        scene::RayBuildMethod                    tlas_method = scene::RayBuildSettings{}.instance_build,
+                                        float rebuild_ratio = 0.F, Transaction* transaction = nullptr);
 
     [[nodiscard]] std::span<RayBvhNode const> blas_nodes(bool deformed = false) const {
         auto const& atlas = deformed ? poses_ : geometry_;
@@ -234,7 +234,7 @@ private:
     std::vector<RayGpuInstance>              instances_;
     std::vector<TlasNodeInfo>                tlas_info_;
     std::vector<std::uint32_t>               tlas_leaves_;
-    scene::RayBuildMethod                    tlas_method_ = scene::RayBuildMethod::Median;
+    scene::RayBuildMethod                    tlas_method_ = scene::RayBuildSettings{}.instance_build;
     double                                   tlas_build_cost_ = 0.0;
 };
 

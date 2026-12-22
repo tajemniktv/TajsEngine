@@ -632,7 +632,7 @@ TEST(RendererGpuBvhGpu, RigidDetailRevisitsReuseAtlas) {
     std::vector<RayInstanceInput>               placements{{.blas = shared}, {.blas = build_mesh(*first)}, {.blas = build_mesh(*second)}};
     resources.remember_rigid_blas(first, placements[1].blas, true);
     resources.remember_rigid_blas(second, placements[2].blas, true);
-    EXPECT_FALSE(resources.find_rigid_blas(*first, scene::RayBuildMethod::BinnedSah));
+    EXPECT_FALSE(resources.find_rigid_blas(*first, scene::RayBuildMethod::Median));
     auto initial = resources.ray_geometry(placements, ticket, request);
     ASSERT_TRUE(initial.buffers);
     request.previous = initial.buffers.get();
@@ -768,7 +768,9 @@ TEST(RendererGpuBvhGpu, MortonDisjointPosePatchesPreserveMergeRoots) {
     RenderResources  resources(device);
     auto const       shaders = test::shader_assets();
     RayAtlasRequest  request{
-        .kind = RayAtlasKind::Unified, .settings = {.build = scene::RayBuildMethod::Morton, .gpu_binary = true}, .shaders = shaders};
+        .kind = RayAtlasKind::Unified,
+        .settings = {.build = scene::RayBuildMethod::Morton, .traversal = scene::RayTraversalMethod::Binary, .gpu_binary = true},
+        .shaders = shaders};
     std::array                    sources{make_mesh(4111), make_mesh(4097), make_mesh(17), make_mesh(53)};
     std::vector<RayInstanceInput> placements;
     for (auto const& mesh : sources)
@@ -911,14 +913,20 @@ TEST(RendererGpuBvhGpu, RigidAtlasRangeTransfers) {
     for (auto method : {scene::RayTraversalMethod::Binary, scene::RayTraversalMethod::Compressed8}) {
         for (bool split : {false, true}) {
             SCOPED_TRACE(split);
-            graphics::Device              device(test::validation());
-            RenderResources               resources(device);
-            RayAtlasRequest               request{.kind = RayAtlasKind::Unified,
-                                                  .settings = {.traversal = method, .split_triangles = split, .gpu_binary = true},
-                                                  .shaders = shaders};
-            auto                          edit = make_mesh(257);
-            std::vector<RayInstanceInput> placements{
-                {.blas = build_mesh(*make_mesh(1031))}, {.blas = build_mesh(*edit)}, {.blas = build_mesh(*make_mesh(173))}};
+            graphics::Device device(test::validation());
+            RenderResources  resources(device);
+            RayAtlasRequest  request{
+                .kind = RayAtlasKind::Unified,
+                .settings = {.build = scene::RayBuildMethod::Median, .traversal = method, .split_triangles = split, .gpu_binary = true},
+                .shaders = shaders};
+            // Median preserves node capacity when the edited triangles move.
+            auto const build_fixed_capacity = [&](assets::MeshAsset const& mesh) {
+                return build_ray_blas(mesh.vertices, mesh.indices, {}, request.settings.build);
+            };
+            auto                                        edit = make_mesh(257);
+            std::vector<RayInstanceInput>               placements{{.blas = build_fixed_capacity(*make_mesh(1031))},
+                                                                   {.blas = build_fixed_capacity(*edit)},
+                                                                   {.blas = build_fixed_capacity(*make_mesh(173))}};
             std::shared_ptr<RayBuildQueue::AtlasTicket> ticket;
             auto                                        log = [&](std::string_view step, RayAtlasUpdateStats const& update) {
                 std::cout << "Rigid atlas " << scene::ray_traversal_names[static_cast<unsigned>(method)] << " split=" << split
@@ -946,7 +954,7 @@ TEST(RendererGpuBvhGpu, RigidAtlasRangeTransfers) {
                     edit->vertices[index].color.x = .25F;
                 }
             }
-            placements[1].blas = build_mesh(*edit);
+            placements[1].blas = build_fixed_capacity(*edit);
             request.defer = true;
             using Clock = std::chrono::steady_clock;
             auto const start = Clock::now();
@@ -992,17 +1000,17 @@ TEST(RendererGpuBvhGpu, RigidAtlasRangeTransfers) {
 
             request.previous = range.buffers.get();
             auto majority = placements;
-            majority[0].blas = build_mesh(*make_mesh(1031));
+            majority[0].blas = build_fixed_capacity(*make_mesh(1031));
             auto const costly = resources.ray_geometry(majority, ticket, request);
             log("majority", costly.update);
             EXPECT_EQ(costly.update.reason, RayAtlasReason::Payload);
 
-            placements.push_back({.blas = build_mesh(*make_mesh(27))});
+            placements.push_back({.blas = build_fixed_capacity(*make_mesh(27))});
             auto const add = resources.ray_geometry(placements, ticket, request);
             log("add", add.update);
             EXPECT_EQ(add.update.reason, RayAtlasReason::Membership);
             request.previous = add.buffers.get();
-            placements[1].blas = build_mesh(*make_mesh(302));
+            placements[1].blas = build_fixed_capacity(*make_mesh(302));
             auto const grow = resources.ray_geometry(placements, ticket, request);
             log("grow", grow.update);
             EXPECT_EQ(grow.update.reason, RayAtlasReason::Capacity);

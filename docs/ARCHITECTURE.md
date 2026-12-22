@@ -2004,7 +2004,8 @@ require an atlas rebuild.
 
 TajsBVH builds one mesh hierarchy (BLAS) per immutable source and builder.
 The top-level hierarchy (TLAS) indexes placements. Either builder can use a
-median split, 16-bin surface area heuristic or Morton order. Stable instance and
+median split, 16-bin surface area heuristic or Morton order. Both default to
+binned SAH, with compressed BVH8 for GPU mesh traversal. Stable instance and
 source triangle IDs break equal-distance ties. The CPU keeps binary hierarchies
 for queries. GPU traversal can use the binary tree, stackless escape links,
 four-child groups or eight-child groups with conservative byte bounds.
@@ -2027,6 +2028,9 @@ The ray signs select near and far byte planes before decoding. Parallel axes
 retain a separate conservative slab test. Compressed8 uses direction signs to
 prioritize inner children. Path transport, local shadow masks, ray AO, ray
 reflections and selected direct shading passes specialize for Compressed8.
+With ray counters enabled, path transport uses the general traversal shader
+to decode the same mesh data. The specialized instrumented shader corrupted
+radiance on RDNA1. Use counters-off frames for timing comparisons.
 Pipeline preparation
 and recording select them from the effective frame layout and required outputs. Binary fallback
 meshes remain valid. Other permutations use the same shared ray query code.

@@ -639,8 +639,8 @@ TEST(RendererCaptureReportGpu, FallbackAndSerializedReport) {
         }
     }
     auto const& captured = scene_report.at("captures").at(0);
-    EXPECT_EQ(captured.at("ray_build_method").at("effective"), "median");
-    EXPECT_EQ(captured.at("ray_instance_builder").at("effective"), "median");
+    EXPECT_EQ(captured.at("ray_build_method").at("effective"), "binned_sah");
+    EXPECT_EQ(captured.at("ray_instance_builder").at("effective"), "binned_sah");
     EXPECT_EQ(captured.at("ray_instance_rebuild_percent").at("effective"), 0U);
     EXPECT_EQ(captured.at("gpu_binary_bvh").at("requested"), true);
     EXPECT_EQ(captured.at("gpu_binary_bvh").at("effective"), false);
@@ -662,7 +662,7 @@ TEST(RendererCaptureReportGpu, FallbackAndSerializedReport) {
     EXPECT_EQ(captured.at("path_phase_target_ms").at("effective"), 0.F);
     EXPECT_EQ(uploads.at("ray_gpu_fallback_meshes"), 0U);
     EXPECT_EQ(captured.at("split_ray_triangles").at("effective"), false);
-    EXPECT_EQ(captured.at("ray_traversal").at("effective"), "binary");
+    EXPECT_EQ(captured.at("ray_traversal").at("effective"), "compressed8");
     EXPECT_FALSE(captured.contains("ray_traversal_order"));
     EXPECT_EQ(captured.at("async_software_blas").at("requested"), false);
     EXPECT_EQ(captured.at("async_software_blas").at("effective"), false);

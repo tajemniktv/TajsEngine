@@ -508,7 +508,8 @@ void check_refit(RayBuildMethod method) {
         auto const* old_atlas = acceleration.atlas(true);
         {
             RayAcceleration::Transaction pending(owner);
-            auto const                   staged = acceleration.set_instances(instances, {}, atlas, RayBuildMethod::Median, 0.F, &pending);
+            auto const                   staged =
+                acceleration.set_instances(instances, {}, atlas, tajs::scene::RayBuildSettings{}.instance_build, 0.F, &pending);
             EXPECT_EQ(staged.tlas_refitted, blas == refitted);
             EXPECT_EQ(staged.tlas_rebuilt, blas == rebuilt);
             check_geometry(acceleration, worlds);
@@ -519,7 +520,7 @@ void check_refit(RayBuildMethod method) {
         std::array const prior{WorldFixture{&bind, transform}, worlds[1]};
         check_geometry(acceleration, prior);
         RayAcceleration::Transaction retry(owner);
-        auto const                   update = acceleration.set_instances(instances, {}, atlas, RayBuildMethod::Median, 0.F, &retry);
+        auto const update = acceleration.set_instances(instances, {}, atlas, tajs::scene::RayBuildSettings{}.instance_build, 0.F, &retry);
         retry.commit();
         EXPECT_EQ(acceleration.instances()[0].blas_root, stationary->nodes().size());
         EXPECT_EQ(acceleration.instances()[1].blas_root, 0U);
@@ -622,7 +623,7 @@ TEST(SceneRayAcceleration, TlasBuilderSwitchRepartitionsOnlyInstances) {
         EXPECT_FALSE(acceleration.set_instances(inputs, {}, {}, method, 1.F).instances_changed);
     }
     EXPECT_THROW(acceleration.set_instances(inputs, {}, {}, RayBuildMethod::Morton, .5F), std::invalid_argument);
-    EXPECT_FALSE(acceleration.set_instances(inputs).instances_changed);
+    EXPECT_FALSE(acceleration.set_instances(inputs, {}, {}, RayBuildMethod::Median).instances_changed);
 }
 
 TEST(SceneRayAcceleration, SparseTlasQualityRebuildUsesLastFullBuild) {

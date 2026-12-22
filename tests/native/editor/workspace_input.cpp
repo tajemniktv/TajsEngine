@@ -776,7 +776,7 @@ TEST(EditorInputDesktop, QualityPreviewUsesThePublishedLayoutAndExplainsFallback
     settings->values = scene::decode_render_settings(
         R"({"geometry_detail":"low","static_mesh_lod_enabled":true,"mesh_paging_enabled":true,"shadow_updates":"balanced",
             "indirect_work":"high","shadow_method":"ray_traced","diffuse_indirect":"probes","ray_traversal":"compressed8"})");
-    renderer::FrameAvailability const pending{.has_instances = true};
+    renderer::FrameAvailability const pending{.has_instances = true, .ray_build = {.traversal = scene::RayTraversalMethod::Binary}};
     workspace.set_quality_preview(pending);
     auto show = [&] {
         workspace.set_document_tabs({{.view = 1,

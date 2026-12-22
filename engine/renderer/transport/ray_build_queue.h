@@ -32,7 +32,7 @@ struct PreparedRayAtlas {
 struct RayAtlasInput {
     std::vector<std::shared_ptr<RayBlas const>> meshes{};
     std::unordered_set<RayBlas const*>          included{};
-    scene::RayTraversalMethod                   traversal = scene::RayTraversalMethod::Binary;
+    scene::RayTraversalMethod                   traversal = scene::RayBuildSettings{}.traversal;
     bool                                        separate = false;
     bool                                        partitioned = false;
     bool                                        morton = false;
