@@ -154,6 +154,64 @@ Rgb direct(renderer::Renderer& viewer, scene::RenderWorldSnapshot& world, render
     return on;
 }
 
+void verify_oblique_dielectric(renderer::Renderer& viewer) {
+    auto world = test::world();
+    world.environment.strength = 0.F;
+    world.camera.projection_kind = scene::CameraProjection::Orthographic;
+    world.camera.orthographic_width_m = world.camera.orthographic_height_m = 1.F;
+    world.camera.position = {-std::sqrt(3.F), 0, -1};
+    world.camera.yaw = std::numbers::pi_v<float> / 3;
+    auto& light = world.lights.front().properties;
+    light.direction = {std::sin(5 * std::numbers::pi_v<float> / 12), 0, -std::cos(5 * std::numbers::pi_v<float> / 12)};
+    light.color = {1, 1, 1};
+    light.shadows = false;
+    auto& receiver = world.sections.emplace_back(test::section(1));
+    receiver.mesh = sheet();
+    receiver.material = {};
+    receiver.material.base_color = {};
+    receiver.material.index_of_refraction = 1.5F;
+    receiver.material.roughness = .75F;
+
+    // V and L lie 60 and 75 degrees from N on opposite sides. H is 7.5 degrees
+    // from N and 67.5 from V. Black removes diffuse, and projected illuminance
+    // cancels N.L in the BRDF denominator. Using N.V for Schlick gives .176 instead of .317.
+    double const alpha2 = std::pow(.75, 4);
+    double const distribution = alpha2 / (pi * std::pow(1 + (alpha2 - 1) * std::pow(std::cos(pi / 24), 2), 2));
+    double const masking = 2 / (std::sqrt(1 + 3 * alpha2) + std::sqrt(1 + alpha2 * std::pow(std::tan(5 * pi / 12), 2)));
+    double const fresnel = .04 + .96 * std::pow(1 - std::cos(3 * pi / 8), 5);
+    double const expected = 10 * distribution * masking * fresnel / (4 * .5);
+    for (auto const& mode : modes()) {
+        SCOPED_TRACE(provider(mode));
+        expect(direct(viewer, world, mode), {expected, expected, expected}, .002, "Oblique dielectric GGX");
+    }
+    // Keep both GGX widths at .75. Wrong channels, applying tint to F90
+    // or dropping either coat crossing each exceed the .002 capture tolerance.
+    auto& material = receiver.material;
+    material.specular_factor = .75F;
+    material.specular_texture.image = texel({17, 42, 91, 170});
+    material.specular_color = {.5F, 1.F, 2.F};
+    material.coat = .75F;
+    material.coat_texture.image = texel({136, 11, 32, 255});
+    material.coat_roughness = .9375F;
+    material.coat_roughness_texture.image = texel({32, 204, 91, 255});
+    auto const   crossing = [](double angle) { return 1. - .4 * (.04 + .96 * std::pow(1. - std::cos(angle), 5)); };
+    double const substrate = crossing(pi / 3) * crossing(5 * pi / 12);
+    double const grazing = std::pow(1 - std::cos(3 * pi / 8), 5);
+    for (float ior : {1.5F, 1.F}) {
+        material.index_of_refraction = ior;
+        Rgb response{};
+        for (unsigned c = 0; c < 3; ++c) {
+            double const f0 = .04 * std::array{.5, 1., 2.}[c];
+            double const reflected = ior == 1.F ? 0. : .5 * (f0 + (1 - f0) * grazing);
+            response[c] = .4 * expected + substrate * reflected * 10 * distribution * masking / 2;
+        }
+        for (auto const& mode : modes()) {
+            SCOPED_TRACE(provider(mode));
+            expect(direct(viewer, world, mode), response, .002, "Mapped coat and tinted dielectric");
+        }
+    }
+}
+
 void verify_paint_order(renderer::Renderer& viewer) {
     auto world = test::world();
     world.camera.position = {0, 0, -6};
@@ -914,6 +972,7 @@ TEST(RendererMaterialExtensionsGpu, Contracts) {
     viewer.resize(width, height);
     progress("material comparisons");
     verify_materials(viewer);
+    verify_oblique_dielectric(viewer);
     verify_paint_order(viewer);
     verify_transport_coverage(viewer);
     device.wait_idle();

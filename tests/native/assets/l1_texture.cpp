@@ -229,6 +229,39 @@ double bc5_signed_component(TextureProduct const& product, unsigned mip, unsigne
     return code / 127.5 - 1;
 }
 
+TEST(AssetsL1Texture, LinearCapAndBc5PreservePerLevelHalfCodes) {
+    // R averages 64.5 and 80 in adjacent pairs, then 72.5 after
+    // rounding, whereas one reduction from the source gives 72.25.
+    // Blue exists only at zero alpha. Both must be filtered independently.
+    core::RgbaImage image{8, 8, {}};
+    for (unsigned i = 0; i < 16; ++i)
+        image.pixels.insert(image.pixels.end(), {64, 192, 255, 0, 65, 193, 0, 255, 80, 208, 0, 0, 80, 208, 0, 0});
+    DerivedDataOptions const cache{.enabled = false};
+    for (unsigned cap : {0U, 4U}) {
+        SCOPED_TRACE(cap);
+        auto const     raw = build_texture_product(image, {.max_dimension = cap}, cache);
+        auto const     blocks = build_texture_product(image, {.compression = TextureCompression::BC5, .max_dimension = cap}, cache);
+        unsigned const first = cap ? 0U : 1U;
+        ASSERT_EQ(raw.mips.size(), first + 3);
+        ASSERT_EQ(blocks.mips.size(), raw.mips.size());
+        for (unsigned level = first; level < first + 3; ++level) {
+            SCOPED_TRACE(level);
+            auto const& mip = raw.mips.at(level);
+            for (unsigned x = 0; x < mip.width; ++x) {
+                bool const       odd_column = level == first && x % 2 != 0;
+                unsigned const   alpha = level == first ? (odd_column ? 0U : 128U) : 64U;
+                unsigned const   red = level == first ? (odd_column ? 80U : 65U) : 73U;
+                std::array const expected{red, red + 128U, alpha, alpha};
+                for (unsigned c = 0; c < 4; ++c)
+                    EXPECT_EQ(raw.bytes.at(mip.offset + 4 * x + c), expected[c]);
+                // Only two codes per plane, both representable as BC5 endpoints.
+                for (unsigned c = 0; c < 2; ++c)
+                    EXPECT_NEAR((bc5_signed_component(blocks, level, x, 0, c) + 1) * 127.5, expected[c], 1.e-10);
+            }
+        }
+    }
+}
+
 using Signal = std::array<double, 3>;
 double signal_length(Signal n) { return std::hypot(n[0], n[1], n[2]); }
 double angular_error(Signal a, Signal b) {
