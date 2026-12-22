@@ -367,6 +367,7 @@ Json frame_settings(FrameOptions const& frame, FramePlan const* resolved) {
                   {"low_light_desaturation", frame.low_light_desaturation},
                   {"ao_radius_m", frame.ao_radius},
                   {"ao_intensity", frame.ao_intensity},
+                  {"ray_ao_sample_mask", frame.ray_ao_sample_mask},
                   {"reflection_range_m", frame.reflection_range},
                   {"shadow_filter_scale", frame.shadow_filter_scale},
                   {"paged_local_shadows", frame.paged_local_shadows},
@@ -467,6 +468,8 @@ Json frame_settings(FrameOptions const& frame, FramePlan const* resolved) {
         if (!frame.uses_screen_diffuse())
             for (auto key : {"ssil_radius_m", "ssil_strength"})
                 settings[key] = nullptr;
+        if (!ao || !frame.ray_ambient_occlusion)
+            settings["ray_ao_sample_mask"] = nullptr;
         if (!ao)
             for (auto key : {"ao_radius_m", "ao_intensity"})
                 settings[key] = nullptr;

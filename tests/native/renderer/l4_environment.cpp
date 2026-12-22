@@ -205,6 +205,16 @@ TEST(RendererEnvironmentDiagnosticsGpu, OcclusionCountersTrackOnlyExecutedRays) 
     EXPECT_LE(values[21], values[20]);
     EXPECT_LE(values[22], values[1]);
     EXPECT_TRUE(view.capture_linear(frame.output).pixels == image.pixels);
+    for (unsigned invalid : {0U, 0x1001U}) {
+        frame.ray_ao_sample_mask = invalid;
+        EXPECT_THROW(make_frame_plan(frame, {}), std::invalid_argument);
+    }
+    frame.ray_ao_sample_mask = 0x821U;
+    view.draw(world.camera, frame);
+    auto const subset = view.latest_completed_frame();
+    ASSERT_TRUE(subset);
+    ASSERT_EQ(subset->ray_counters.status, diagnostics::Status::Valid);
+    EXPECT_EQ(subset->ray_counters.values[1] * 4U, values[1]);
     frame.ray_ambient_occlusion = false;
     view.draw(world.camera, frame);
     auto const screen = view.latest_completed_frame();

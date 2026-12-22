@@ -1150,6 +1150,8 @@ ProjectRenderPlan::ProjectRenderPlan(scene::RenderSettings const& settings) {
 }
 
 FramePlan make_frame_plan(FrameOptions request, FrameAvailability const& availability) {
+    if (!request.ray_ao_sample_mask || request.ray_ao_sample_mask > 0xfffU)
+        throw std::invalid_argument("Ray AO requires a nonempty twelve-bit sample mask.");
     auto plan = plan_passes(request, availability);
     // Reuse the resolved graph whenever admission has not removed a possible
     // consumer. For a degraded view, recover publication intent before fallback.
@@ -1323,7 +1325,8 @@ bool same_temporal_lighting_inputs(FrameOptions const& left, FrameOptions const&
            (!filtered || left.shadow_filter_scale == right.shadow_filter_scale) && left.primary_visibility == right.primary_visibility &&
            left.secondary.reduce_normals == right.secondary.reduce_normals && left.ambient_occlusion == right.ambient_occlusion &&
            (!left.ambient_occlusion || (left.ray_ambient_occlusion == right.ray_ambient_occlusion && left.ao_radius == right.ao_radius &&
-                                        left.ao_intensity == right.ao_intensity)) &&
+                                        left.ao_intensity == right.ao_intensity &&
+                                        (!left.ray_ambient_occlusion || left.ray_ao_sample_mask == right.ray_ao_sample_mask))) &&
            left.indirect_ray_budget == right.indirect_ray_budget && left.specular_indirect == right.specular_indirect &&
            (!left.has_reflections() || (left.reflection_range == right.reflection_range)) &&
            left.diffuse_indirect == right.diffuse_indirect &&

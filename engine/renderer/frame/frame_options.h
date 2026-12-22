@@ -208,6 +208,7 @@ struct FrameOptions {
     float                   low_light_desaturation = 0.75F;
     float                   ao_radius = 1.15F;
     float                   ao_intensity = 2.4F;
+    unsigned                ray_ao_sample_mask = 0xfffU; // Frame-only selection of fixed hemisphere directions.
     float                   reflection_range = 28;
     float                   shadow_filter_scale = 1;
     bool                    paged_local_shadows = false;

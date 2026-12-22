@@ -302,6 +302,7 @@ std::uint64_t settings_identity(FramePlan const& plan, bool instrumented, bool d
         mix(o.low_light_desaturation);
         mix(o.ao_radius);
         mix(o.ao_intensity);
+        mix(o.ray_ao_sample_mask);
         mix(o.reflection_range);
         mix(o.shadow_filter_scale);
         mix(o.paged_local_shadows);
@@ -1851,7 +1852,7 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
                               (scene_.has_ray_geometry() ? static_cast<unsigned>(options.direct_light_sampling) << 26U : 0U) |
                               (write_proposal ? 0x10000000U : 0U) | (read_proposal ? 0x20000000U : 0U) | (spectra ? 0x40000000U : 0U),
                           phase.samples};
-    frame.ambient_controls = {options.ao_radius, options.ao_intensity, 0.0F, 0.0F};
+    frame.ambient_controls = {options.ao_radius, options.ao_intensity, static_cast<float>(options.ray_ao_sample_mask), 0.0F};
     frame.previous_view_projection = history_.previous_view();
     plan.previous_surface_available = plan.has_camera_depth() && previous_surface_valid_;
     if (options.depth_prediction != DepthPrediction::Off && options.depth_prediction != DepthPrediction::OrderedPrefix) {

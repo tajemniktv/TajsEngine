@@ -62,15 +62,23 @@ float RayAmbientOcclusion(float4 position : SV_Position, float2 uv : TEXCOORD0) 
     const float3 rotated_bitangent = bitangent * cosine - tangent * sine;
     const float3 origin = world + normal * bias;
 
+    const uint mask = uint(ambient_controls.z);
     uint blocked = 0;
-    [loop] for (uint i = 0; i < ray_sample_count; ++i)
+    [loop] for (uint remaining = mask; remaining != 0; remaining &= remaining - 1)
     {
+        const uint i = firstbitlow(remaining);
         const float3 sample = hemisphere_samples[i];
         const float3 direction =
         sample.x * rotated_tangent + sample.y * rotated_bitangent + sample.z * normal;
         blocked += ray_occluded(origin, direction, minimum, maximum) ? 1u : 0u;
     }
-    return saturate(1.0 - strength *(float(blocked) / float(ray_sample_count)));
+    // Keep the original constant divisor for full sampling. A runtime
+    // reciprocal can round visibility to a different R8 value at ties.
+    if (mask == (1u << ray_sample_count) - 1u)
+    {
+        return saturate(1.0 - strength *(float(blocked) / float(ray_sample_count)));
+    }
+    return saturate(1.0 - strength *(float(blocked) / float(countbits(mask))));
 }
 
 #ifdef TAJS_RAY_DIAGNOSTICS

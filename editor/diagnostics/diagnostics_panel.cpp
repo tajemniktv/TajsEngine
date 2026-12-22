@@ -10,6 +10,7 @@
 #include "engine/graphics/diagnostics/options.h"
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <array>
 #include <format>
@@ -1290,6 +1291,31 @@ void memory(Readouts& rows, DiagnosticsView const& state) {
         }
     }
 }
+void shader_coverage(Readouts& rows, DiagnosticsView const& state, renderer::CompletedRenderFrame const& selected) {
+    // Include settings changes so comparisons can exercise different variants.
+    // Preparation, retained products and other views do not prove a pass ran.
+    std::map<std::string_view, unsigned> selections;
+    for (auto const& [name, stats] : state.shader_stats.variants)
+        selections.emplace(name, 0U);
+    unsigned records = 0;
+    for (auto const& entry : state.history()) {
+        auto const& frame = *entry;
+        if (frame.status != Status::Valid || frame.renderer_id != selected.renderer_id ||
+            frame.context.host_id != selected.context.host_id || frame.context.view_id != selected.context.view_id ||
+            frame.context.project_generation != selected.context.project_generation ||
+            frame.completion_sequence > selected.completion_sequence)
+            continue;
+        ++records;
+        for (unsigned i = 0; i < frame.stage_shaders.size(); ++i)
+            if (frame.plan.passes[i].execute && !frame.stage_shaders[i].empty())
+                ++selections[frame.stage_shaders[i]];
+    }
+    heading(rows, L"Shader coverage", L"Retained submissions through selection · same view and project · all settings");
+    row(rows, L"Completed submissions", std::to_wstring(records));
+    for (auto const& [name, count] : selections)
+        row(rows, wide(name), count ? std::format(L"Pass selections · {}", count) : L"Not observed in this history");
+}
+
 void messages(Readouts& rows, DiagnosticsView const& state, bool shaders) {
     heading(rows, shaders ? L"Shaders and pipeline creation" : L"Diagnostic events",
             shaders ? L"Measured creation scopes and selected integrator" : L"Native recorder messages and failures");
@@ -1297,6 +1323,10 @@ void messages(Readouts& rows, DiagnosticsView const& state, bool shaders) {
         if (auto frame = state.selected_frame()) {
             row(rows, L"Selected integrator", wide(frame->integrator));
             row(rows, L"Selected shader variant", wide(frame->shader_variant()));
+            if (frame->plan.executes(renderer::Stage::Occlusion) && frame->plan.effective.ray_ambient_occlusion) {
+                auto const mask = frame->plan.effective.ray_ao_sample_mask;
+                row(rows, L"Ray AO sampling", std::format(L"{} rays per eligible pixel · mask 0x{:03x}", std::popcount(mask), mask));
+            }
             row(rows, L"Ray counting status",
                 std::format(L"{} · requested {} · instrumented {}{}", wide(status_name(frame->ray_counters.status)),
                             yes(frame->ray_counters.requested), yes(frame->ray_counters.instrumented),
@@ -1305,6 +1335,15 @@ void messages(Readouts& rows, DiagnosticsView const& state, bool shaders) {
                 auto const owner = frame->plan.ray_counter_stage();
                 if (owner != renderer::Stage::Count)
                     row(rows, L"Counted pass", std::wstring(stage_label(*frame, static_cast<unsigned>(owner))));
+                auto const&  counts = frame->ray_counters.values;
+                double const queries = static_cast<double>(counts[0]) + counts[1];
+                if (!frame->ray_counters.overflow && queries > 0) {
+                    row(rows, L"Visits per query", std::format(L"{:.2f} TLAS · {:.2f} BLAS", counts[5] / queries, counts[6] / queries));
+                    row(rows, L"Tests per query",
+                        std::format(L"{:.2f} bounds · {:.2f} triangles", counts[2] / queries, counts[3] / queries));
+                    if (counts[1])
+                        row(rows, L"Any-hit blocker rate", std::format(L"{:.2f}%", 100.0 * counts[22] / counts[1]));
+                }
                 for (unsigned i = 0; i < renderer::ray_counter_count; ++i) {
                     row(rows, wide(renderer::ray_counter_names[i]), std::to_wstring(frame->ray_counters.values[i]));
                 }
@@ -1313,7 +1352,9 @@ void messages(Readouts& rows, DiagnosticsView const& state, bool shaders) {
         row(rows, L"Current ray-counter policy",
             state.settings.ray_counters ? L"Requested · inspect instrumented records and backend availability"
                                         : L"Not recorded · ordinary shader variant");
-        row(rows, L"Hardware shader evidence", L"Open exported shader identities in RGA/RGP; external results are separate artifacts");
+        row(rows, L"Hardware shader evidence", L"Use RGA for compiled code and RGP for runtime traces");
+        if (auto frame = state.selected_frame())
+            shader_coverage(rows, state, *frame);
     }
     unsigned count = 0;
     if (auto const* snapshot = state.snapshot()) {

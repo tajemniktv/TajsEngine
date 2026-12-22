@@ -8,11 +8,13 @@
 #include "engine/renderer/materials/material_textures.h"
 #include "engine/scene/geometry_fixture.h"
 
+#include <bit>
 #include <chrono>
 #include <cstdlib>
 #include <cmath>
 #include <format>
 #include <iostream>
+#include <numeric>
 #include <unordered_set>
 
 namespace {
@@ -310,9 +312,161 @@ void print_times(unsigned pair, bool indexed, char const* stage, std::vector<dou
     std::cout << std::format(" median={} p95={} max={}\n", times.at((n - 1) / 2), times.at((95 * n - 1) / 100), times.back()) << std::flush;
 }
 
+// Static-camera experiment. Combine raw visibility before applying artistic
+// intensity. A saturated mask would lose blocker counts between phases.
+void measure_ray_ao(graphics::Device& device, scene::RenderWorldSnapshot& world, FrameOptions frame, unsigned width, unsigned height) {
+    auto options = graphics::graphics_diagnostics_options();
+    frame.ao_intensity = 1.F;
+    frame.output = Output::Occlusion;
+    world.camera.vertical_fov_degrees = 20;
+    constexpr unsigned a = 0x421, b = 0x812, c = 0x284, d = 0x148;
+    static_assert((a | b | c | d) == 0xfff);
+    std::vector<float>                           full;
+    std::vector<scene::EntityId>                 ids;
+    unsigned                                     queries = 0;
+    std::array<std::uint32_t, ray_counter_count> baseline{};
+    for (std::string_view arm : {"native", "median", "morton", "expanded", "opaque"}) {
+        SCOPED_TRACE(arm);
+        frame.ray_build.instance_build = arm == "median"   ? scene::RayBuildMethod::Median
+                                         : arm == "morton" ? scene::RayBuildMethod::Morton
+                                                           : scene::RayBuildMethod::BinnedSah;
+        frame.ray_build.share_indexed_triangles = arm != "expanded";
+        if (arm == "opaque") {
+            unsigned changed = 0;
+            for (auto& row : world.sections)
+                if (row.material.alpha_blend || row.material.alpha_cutoff > 0) {
+                    row.material.alpha_blend = false;
+                    row.material.alpha_cutoff = 0;
+                    ++changed;
+                }
+            std::cout << "coverage_sections=" << changed << std::endl;
+            if (!changed)
+                continue;
+        }
+        frame.ray_ao_sample_mask = 0xfffU;
+        options.ray_counters = false;
+        graphics::configure_graphics_diagnostics(options);
+        Renderer view(device, test::shader_assets(), {}, RendererLifetime::WaitForIdle, frame.ray_geometry_mode, frame.ray_build);
+        view.resize(width, height);
+        auto const start = std::chrono::steady_clock::now();
+        auto const info = view.set_capture_world(world, {&frame, 1});
+        auto const ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+        std::cout << std::format("{} publish_ms={} indexed={} bytes={}\n", arm, ms, info.ray_atlas_update.indexed_triangles,
+                                 info.ray_atlas_triangle_bytes);
+        EXPECT_EQ(info.ray_atlas_update.indexed_triangles > 0, frame.ray_build.share_indexed_triangles);
+        std::vector<float> sum(width * height);
+        std::uint64_t      blockers = 0, cycle = 0;
+        for (auto mask : {0xfffU, a | b, c | d, a, b, c, d}) {
+            SCOPED_TRACE(mask);
+            frame.ray_ao_sample_mask = mask;
+            options.ray_counters = false;
+            graphics::configure_graphics_diagnostics(options);
+            std::vector<double> times;
+            for (unsigned i = 0; i < 15; ++i) {
+                view.reset_surface_history();
+                view.draw(world.camera, frame);
+                auto const done = view.latest_completed_frame();
+                ASSERT_TRUE(done && done->frame_id == view.last_recorded_frame_id());
+                ASSERT_EQ(done->stage_shader(Stage::Occlusion), "RayAmbientOcclusion-compressed8.dxil");
+                if (i >= 3)
+                    times.push_back(test::frame_cost(*done).pass_ms[static_cast<unsigned>(Stage::Occlusion)]);
+            }
+            std::ranges::sort(times);
+            auto const image = view.capture_linear(frame.output);
+            auto const surfaces = view.capture_surface_ids().pixels;
+            ASSERT_EQ(surfaces.size(), sum.size());
+            ASSERT_EQ(image.pixels.size(), sum.size() * 4);
+            options.ray_counters = true;
+            graphics::configure_graphics_diagnostics(options);
+            view.reset_surface_history();
+            view.draw(world.camera, frame);
+            auto const done = view.latest_completed_frame();
+            ASSERT_TRUE(done && done->frame_id == view.last_recorded_frame_id());
+            ASSERT_EQ(done->plan.ray_counter_stage(), Stage::Occlusion);
+            ASSERT_TRUE(done->ray_counters.status == diagnostics::Status::Valid && !done->ray_counters.overflow);
+            EXPECT_TRUE(view.capture_linear(frame.output).pixels == image.pixels);
+            auto const& v = done->ray_counters.values;
+            auto const  rays = static_cast<unsigned>(std::popcount(mask));
+            ASSERT_GT(v[1], 0U);
+            std::cout
+                << std::format(
+                       "{} mask={:03x} rays={} median_ms={:.5f} p95={:.5f} queries={} TLAS={} BLAS={} triangles={} alpha={} blocks={} stack={}/{}\n",
+                       arm, mask, rays, (times[5] + times[6]) / 2, times.back(), v[1], v[5], v[6], v[3], v[4], v[22], v[13], v[14])
+                << std::flush;
+            if (full.empty()) {
+                baseline = v;
+                full = image.pixels;
+                ids = surfaces;
+                queries = v[1];
+                blockers = v[22];
+                ASSERT_GT(blockers, 0U);
+                continue;
+            }
+            if (arm == "opaque") {
+                EXPECT_EQ(v[4], 0U);
+                std::cout << "changed_ao_channels="
+                          << std::inner_product(full.begin(), full.end(), image.pixels.begin(), 0U, std::plus<>(), std::not_equal_to<>())
+                          << " changed_primary_pixels="
+                          << std::inner_product(ids.begin(), ids.end(), surfaces.begin(), 0U, std::plus<>(), std::not_equal_to<>())
+                          << std::endl;
+                break;
+            }
+            ASSERT_TRUE(ids == surfaces);
+            EXPECT_EQ(v[1] * 12U, queries * rays);
+            if (arm != "native") {
+                EXPECT_TRUE(full == image.pixels);
+                EXPECT_EQ(v[22], baseline[22]);
+                if (arm == "expanded")
+                    EXPECT_EQ(v, baseline);
+                break;
+            }
+            cycle += v[22];
+            double   squared = 0, filtered = 0;
+            unsigned covered = 0;
+            for (unsigned y = 0; y < height; ++y)
+                for (unsigned x = 0; x < width; ++x) {
+                    auto const i = y * width + x;
+                    auto const sample = image.pixels[i * 4];
+                    sum[i] += sample;
+                    if (!ids[i])
+                        continue;
+                    ++covered;
+                    auto const error = sample - full[i * 4];
+                    squared += error * error;
+                    // Entity-gated 3x3 binomial kernel. CPU quality probe only.
+                    float weight = 0, total = 0;
+                    for (unsigned j = y ? y - 1 : y; j <= std::min(y + 1, height - 1); ++j)
+                        for (unsigned k = x ? x - 1 : x; k <= std::min(x + 1, width - 1); ++k) {
+                            auto const index = j * width + k;
+                            if (ids[index] != ids[i])
+                                continue;
+                            float const w = (j == y ? 2.F : 1.F) * (k == x ? 2.F : 1.F);
+                            weight += w;
+                            total += w * image.pixels[index * 4];
+                        }
+                    auto const delta = total / weight - full[i * 4];
+                    filtered += delta * delta;
+                }
+            ASSERT_GT(covered, 0U);
+            std::cout << std::format("covered={} rmse={} spatial_rmse={}\n", covered, std::sqrt(squared / covered),
+                                     std::sqrt(filtered / covered));
+            if (mask == (c | d) || mask == d) {
+                EXPECT_EQ(cycle, blockers);
+                float worst = 0;
+                for (std::size_t i = 0; i < sum.size(); ++i)
+                    worst = std::max(worst, std::abs(sum[i] * static_cast<float>(rays) / 12.F - full[i * 4]));
+                EXPECT_LE(worst, 1.F / 255.F + .000001F);
+                std::cout << "cycle_max_error=" << worst << std::endl;
+                std::ranges::fill(sum, 0.F);
+                cycle = 0;
+            }
+        }
+    }
+}
+
 // Keep the camera, publication and native materials fixed. Timing includes
 // neither diagnostic atomics nor capture. The counter draw replays sample zero.
-TEST(RendererGeometryScaleGpu, DISABLED_LabPassCosts) {
+void lab_pass_costs(bool study_ao) {
     wchar_t*    raw = nullptr;
     std::size_t length = 0;
     ASSERT_EQ(_wdupenv_s(&raw, &length, L"TAJS_DEMAND_SCENE"), 0);
@@ -348,6 +502,8 @@ TEST(RendererGeometryScaleGpu, DISABLED_LabPassCosts) {
     screen.reference_bounces = 4;
     auto ao = screen;
     ao.ray_ambient_occlusion = true;
+    if (study_ao)
+        return measure_ray_ao(device, world, ao, width, height);
     auto wide = ao;
     wide.ao_radius = 1.15F;
     auto transport = screen;
@@ -473,6 +629,10 @@ TEST(RendererGeometryScaleGpu, DISABLED_LabPassCosts) {
         }
     }
 }
+
+TEST(RendererGeometryScaleGpu, DISABLED_LabPassCosts) { lab_pass_costs(false); }
+
+TEST(RendererGeometryScaleGpu, DISABLED_LabRayAO) { lab_pass_costs(true); }
 
 TEST(RendererGeometryScaleGpu, DISABLED_LabIndexedMaterials) {
     wchar_t*    raw = nullptr;

@@ -212,6 +212,38 @@ TEST(EditorInputDesktop, GpuDiagnosticsSeparateTimedStagesFromShaderWork) {
     EXPECT_EQ(value(L"Local shadow rays"), L"0.125 ms · 50.0%");
     EXPECT_EQ(value(L"Pixel shader"), L"VisibilityLocalShadowMask-compressed8.dxil");
     EXPECT_TRUE(value(L"Inline local shadow rays").empty());
+
+    diagnostics->page = editor::DiagnosticsPage::Shaders;
+    renderer::FrameOptions ao;
+    ao.output = renderer::Output::Occlusion;
+    ao.ambient_occlusion = ao.ray_ambient_occlusion = true;
+    frame->plan = renderer::make_frame_plan(ao, {.ray_scene = renderer::RaySceneStatus::Populated, .has_instances = true});
+    auto& counters = frame->ray_counters;
+    counters.instrumented = counters.requested = true;
+    counters.status = tajs::diagnostics::Status::Valid;
+    diagnostics->shader_stats.variants["AmbientOcclusion.dxil"] = {};
+    auto const occlusion = static_cast<unsigned>(renderer::Stage::Occlusion);
+    frame->stage_shaders[occlusion] = "RayAmbientOcclusionCounters.dxil";
+    for (auto const& other : {detached, later}) {
+        other->plan = frame->plan;
+        other->stage_shaders[occlusion] = "AmbientOcclusion.dxil";
+    }
+    workspace.bind_diagnostics(diagnostics);
+    EXPECT_EQ(value(L"RayAmbientOcclusionCounters.dxil"), L"Pass selections · 1");
+    EXPECT_EQ(value(L"AmbientOcclusion.dxil"), L"Not observed in this history");
+    EXPECT_TRUE(value(L"VisibilityLocalShadowMask-compressed8.dxil").empty());
+    EXPECT_EQ(value(L"Ray AO sampling"), L"12 rays per eligible pixel · mask 0xfff");
+    EXPECT_TRUE(value(L"Visits per query").empty());
+    counters.values = {0, 12, 72, 18, 0, 36, 27};
+    counters.values[22] = 3;
+    workspace.bind_diagnostics(diagnostics);
+    EXPECT_EQ(value(L"Visits per query"), L"3.00 TLAS · 2.25 BLAS");
+    EXPECT_EQ(value(L"Tests per query"), L"6.00 bounds · 1.50 triangles");
+    EXPECT_EQ(value(L"Any-hit blocker rate"), L"25.00%");
+    counters.overflow = true;
+    workspace.bind_diagnostics(diagnostics);
+    EXPECT_TRUE(value(L"Visits per query").empty());
+    EXPECT_TRUE(value(L"Any-hit blocker rate").empty());
 }
 
 TEST(EditorInputDesktop, GpuDiagnosticsGroupDisjointIntervalsAndPreserveSelection) {
