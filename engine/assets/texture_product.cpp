@@ -20,7 +20,14 @@ using platform::RgbaImage;
 constexpr unsigned      rgba_components = 4U;
 constexpr unsigned      maximum_texture_extent = 16'384U;
 constexpr std::uint32_t product_version = 1U;
-constexpr std::uint32_t builder_version = 2U;
+constexpr std::uint32_t builder_version(RgbaImage const& base, TextureProductSettings settings) {
+    // Only the uncompressed power-of-two sRGB chain changed. The encoded
+    // cache uses the extent after the dimension cap, like the decoded cook.
+    return settings.color_space == TextureColorSpace::SRgb && settings.compression == TextureCompression::None && settings.generate_mips &&
+                   std::max(base.width, base.height) > 1U && std::has_single_bit(base.width) && std::has_single_bit(base.height)
+               ? 3U
+               : 2U;
+}
 
 auto const srgb_to_linear = [] {
     std::array<double, 256U> table{};
@@ -239,7 +246,7 @@ TextureProduct cached_texture_product(std::span<std::uint8_t const> encoded, Tex
     };
     result.bytes = derived_bytes({.product = "encoded-texture-product",
                                   .product_version = product_version,
-                                  .builder_version = builder_version,
+                                  .builder_version = builder_version(extent, settings),
                                   .input = encoded,
                                   .settings = key},
                                  cache, generate);
@@ -271,16 +278,13 @@ TextureProduct build_texture_product(RgbaImage const& image, TextureProductSetti
     }
     auto const generate = [&] {
         std::vector<std::uint8_t> bytes(end - build_offset);
-        // DirectXTex's box kernel covers exact power-of-two reductions.
-        // Odd dimensions need our area weights to retain the final row/column.
-        if (!compressed && std::has_single_bit(image.width) && std::has_single_bit(image.height)) {
-            DirectX::Image        input{image.width,
-                                        image.height,
-                                        settings.color_space == TextureColorSpace::SRgb ? DXGI_FORMAT_R8G8B8A8_UNORM_SRGB
-                                                                                        : DXGI_FORMAT_R8G8B8A8_UNORM,
-                                        image.width * 4U,
-                                        image.pixels.size(),
-                                        const_cast<uint8_t*>(image.pixels.data())};
+        // A cap must drop levels without changing stored codes. Use the same
+        // double-precision sRGB reduction as the cap path even on power-of-two
+        // images: float transfer can round across a half-code boundary.
+        if (!compressed && settings.color_space == TextureColorSpace::Linear && std::has_single_bit(image.width) &&
+            std::has_single_bit(image.height)) {
+            DirectX::Image        input{image.width,      image.height,        DXGI_FORMAT_R8G8B8A8_UNORM,
+                                        image.width * 4U, image.pixels.size(), const_cast<uint8_t*>(image.pixels.data())};
             DirectX::ScratchImage chain;
             if (FAILED(DirectX::GenerateMipMaps(input, DirectX::TEX_FILTER_BOX | DirectX::TEX_FILTER_FORCE_NON_WIC, levels, chain)) ||
                 chain.GetPixelsSize() != end) {
@@ -310,7 +314,7 @@ TextureProduct build_texture_product(RgbaImage const& image, TextureProductSetti
     auto const stable_settings = cache_settings(image, settings);
     auto       built = derived_bytes({.product = "texture-mip-chain",
                                       .product_version = product_version,
-                                      .builder_version = builder_version,
+                                      .builder_version = builder_version(image, settings),
                                       .input = image.pixels,
                                       .settings = stable_settings},
                                      cache, generate);

@@ -42,6 +42,29 @@ TEST(AssetsL0Texture, SrgbCodeBinsAndLinearAlpha) {
     }
 }
 
+TEST(AssetsL0Texture, SrgbPowerOfTwoCapPreservesRoundingBoundaries) {
+    // Red and green means lie just below the 152.5 boundary. Blue
+    // straddles the linear toe's 4.5 tie. Alpha stays linear.
+    core::RgbaImage const image{2, 2, {78, 136, 4, 0, 14, 13, 5, 0, 255, 221, 4, 255, 119, 147, 5, 255}};
+    for (unsigned c = 0; c < 2; ++c) {
+        double mean = 0;
+        for (unsigned pixel = 0; pixel < 4; ++pixel)
+            mean += linear_light(image.pixels[4 * pixel + c]) / 4;
+        ASSERT_GT(mean, linear_light(151.5));
+        ASSERT_LT(mean, linear_light(152.5));
+    }
+    for (unsigned cap : {0U, 1U}) {
+        auto const product = assets::build_texture_product(image, {.color_space = assets::TextureColorSpace::SRgb, .max_dimension = cap},
+                                                           {.enabled = false});
+        ASSERT_EQ(product.mips.size(), cap ? 1U : 2U);
+        auto const offset = product.mips.back().offset;
+        EXPECT_EQ(product.bytes.at(offset), 152U);
+        EXPECT_EQ(product.bytes.at(offset + 1), 152U);
+        EXPECT_EQ(product.bytes.at(offset + 2), 5U);
+        EXPECT_EQ(product.bytes.at(offset + 3), 128U);
+    }
+}
+
 std::array<double, 4> float_texel(assets::TextureProduct const& product, unsigned level, unsigned x) {
     auto const            offset = product.mips.at(level).offset + 4 * sizeof(float) * x;
     std::array<double, 4> result{};
