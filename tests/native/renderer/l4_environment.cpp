@@ -108,6 +108,40 @@ TEST_F(RendererL4EnvironmentGpu, ConstantRadianceAndOwnership) {
     }
 }
 
+TEST_F(RendererL4EnvironmentGpu, ReflectedGlassTransmitsEnvironmentPerChannel) {
+    set_image(uniform_image());
+    world.environment.strength = 1;
+    auto& mirror = world.sections.front().material;
+    mirror.metallic = 1;
+    mirror.base_color = {1, 1, 1};
+    mirror.roughness = 0;
+    // Outside the camera frustum, this pane can only be reached by the mirror ray.
+    auto& pane = world.sections.emplace_back(test::section(2));
+    test::set_translation(pane, {0, 0, -8});
+    pane.material.transmission = 1;
+    pane.material.base_color = {1, 1, 1};
+    pane.material.index_of_refraction = 1.5F;
+    pane.material.specular_color = {32, 0, 1};
+    frame.specular_indirect = scene::SpecularIndirect::RayTraced;
+    frame.diffuse_indirect = scene::DiffuseIndirect::Off;
+    test::publish(viewer, world, true);
+    auto reflection = [&](bool transmit) {
+        frame.transmission = transmit;
+        viewer.draw(world.camera, frame);
+        EXPECT_TRUE(viewer.frame_plan().available());
+        EXPECT_EQ(viewer.frame_plan().effective.specular_indirect, scene::SpecularIndirect::RayTraced);
+        return viewer.capture_linear(Output::Reflections);
+    };
+    auto const baseline = reflection(false);
+    auto const through = reflection(true);
+    // Remove the unchanged reflected environment. F0 = (1, 0, .04).
+    constexpr RGB transmitted{0, 1, .96};
+    for (unsigned c = 0; c < 3; ++c) {
+        auto const index = 4 * (side * side / 2) + c;
+        EXPECT_NEAR(through.pixels.at(index) - baseline.pixels.at(index), source[c] * transmitted[c], .002) << c;
+    }
+}
+
 TEST_F(RendererL4EnvironmentGpu, OrientedIrradiance) {
     auto env = uniform_image();
     // Add first-order lobes to the supplied diffuse field only. Native -Z

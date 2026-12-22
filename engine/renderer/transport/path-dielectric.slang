@@ -63,12 +63,24 @@ public float3 path_boundary_fresnel(PathInterface boundary, PbrSurface material,
             (2.0 * reflected) / (1.0 + reflected) : reflected;
 }
 
+public float path_reflection_probability(float3 fresnel)
+{
+    // Balance the largest reflection and transmission weights. A single
+    // saturated channel cannot veto transmission in the other channels.
+    const float upper = pbr_max_component(fresnel);
+    const float lower = min(fresnel.r, min(fresnel.g, fresnel.b));
+    if (upper == lower)
+        return upper;
+    // The midpoint can round to one when the endpoints are adjacent floats.
+    return min(0.5 * (lower + upper), 0.99999994);
+}
+
 public bool path_transmit_interface(PathInterface boundary, PbrSurface material,
         float3 view,
         float3 half_vector, float event, out float3 direction)
 {
     const float3 normal = material.normal;
-    const float probability = pbr_max_component(path_boundary_fresnel(boundary, material,
+    const float probability = path_reflection_probability(path_boundary_fresnel(boundary, material,
                     saturate(dot(view, half_vector))));
     if (event >= probability)
     {
@@ -118,7 +130,7 @@ PathInterfaceEvaluation path_evaluate_interface_single(PathInterface boundary, P
         return result;
     }
     const float3 fresnel = path_boundary_fresnel(boundary, material, saturate(vh));
-    const float reflection_probability = pbr_max_component(fresnel);
+    const float reflection_probability = path_reflection_probability(fresnel);
     const float normal_pdf = pbr_surface_normal_pdf(material, view, half_vector);
     const float d_v = pbr_surface_distribution(material, half_vector) * pbr_surface_visibility(material, view, outgoing);
     if (reflected)
@@ -128,14 +140,14 @@ PathInterfaceEvaluation path_evaluate_interface_single(PathInterface boundary, P
     }
     else if (boundary.thin)
     {
-        result.scattering =(1.0 - reflection_probability) *(d_v * abs(nl));
+        result.scattering = (1.0 - fresnel) * (d_v * abs(nl));
         result.density = normal_pdf *(1.0 - reflection_probability) /(4.0 * vh);
     }
     else
     {
         const float denominator = lh + vh / eta;
         const float jacobian = abs(lh) / max(denominator * denominator, 1e-30);
-        result.scattering =(1.0 - reflection_probability) * d_v *(4.0 * vh * jacobian * abs(
+        result.scattering = (1.0 - fresnel) * d_v *(4.0 * vh * jacobian * abs(
                         nl) /(eta * eta));
         result.density = normal_pdf *(1.0 - reflection_probability) * jacobian;
     }

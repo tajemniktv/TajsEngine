@@ -218,6 +218,9 @@ void verify_closed_transmission(renderer::Renderer& renderer) {
     float const      transmission = 1 - eta * eta;
     std::array const clear{transmission, transmission, transmission};
     response(clear, "A closed IOR-1.52 slab must retain its nearest surface and transmit the opaque background.");
+    world.sections[1].material.specular_color = {32, 0, 1};
+    response({0, 1, transmission}, "Saturated red reflection must leave green and blue transmission available.");
+    world.sections[1].material.specular_color = {1, 1, 1};
     require(renderer.capture_surface_ids().pixels[center] == 2, "A refractive closed section must retain its picking identity.");
 
     auto       reversed = std::make_shared<assets::MeshAsset>(*closed);

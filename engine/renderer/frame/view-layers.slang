@@ -90,10 +90,10 @@ float3 screen_transmission(Surface input, PbrSurface material, float3 view)
     material.scatter_volume = false;
     const float nv = saturate(dot(material.normal, view));
     const float3 direction = refract(-view, material.normal, 1.0 / max(material.ior, 1.0));
-    const float weight = pbr_specular_transmission(material) * (1.0 - material.metallic) *
-            pbr_surface_transmittance(material, nv) *
+    const float3 weight = pbr_specular_transmission(material) * (1.0 - material.metallic) *
+            pbr_specular_transmittance(material, nv) *
             pbr_substrate_transmittance(material, view, direction);
-    if (weight <= 0.0)
+    if (!any(weight > 0.0))
     {
         return 0.0;
     }

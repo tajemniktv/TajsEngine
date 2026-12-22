@@ -314,7 +314,7 @@ public bool path_scatter_surface(PbrSurface material, PathBoundary boundary,
     if (optical_delta)
     {
         const float3 fresnel = path_boundary_fresnel(boundary.interface_data, material, saturate(dot(material.normal, view)));
-        const float probability = pbr_max_component(fresnel);
+        const float probability = path_reflection_probability(fresnel);
         const float event_probability = back ? 1.0 - probability : probability;
         if (!(event_probability > 0.0))
         {

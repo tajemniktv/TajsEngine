@@ -1,5 +1,6 @@
 import materials.pbr;
 import transport.path_dielectric;
+import transport.path_scattering;
 
 RWStructuredBuffer<float4> results : register(u0);
 
@@ -22,6 +23,29 @@ void L3Glass(uint3 id : SV_DispatchThreadID)
     glass.interface_thin = boundary.thin;
     glass.specular_color = float3(1.0);
     glass.specular_factor = 1.0;
+
+    // Hold the normal facet fixed and stratify only the Fresnel event.
+    PbrSurface tinted = glass;
+    tinted.ior = tinted.interface_ior = 1.5;
+    tinted.interface_thin = i >= 96u;
+    tinted.roughness = (i / 48u) % 2u == 0u ? 0.0 : 0.5;
+    tinted.base_color = 1.0;
+    tinted.tangent = float3(1, 0, 0);
+    tinted.coat_normal = tinted.normal;
+    tinted.transmission = 1.0;
+    tinted.specular_color = float3(32, 0, 1);
+    const PathInterface optical = {1.0, 1.5, 1.5, tinted.interface_thin};
+    const PathBoundary surface = {optical, 1.0, false, true};
+    float3 direction, weight;
+    bool crosses;
+    const bool valid = path_scatter_surface(tinted, surface, tinted.normal, tinted.normal,
+            0.5, float2(0), (float(i % 48u) + 0.5) / 48.0, direction, weight, crosses);
+    results[588u + i] = float4(weight, valid ? direction.z : 0.0);
+    if (i == 48u || i == 144u)
+    {
+        const PathInterfaceEvaluation through = path_evaluate_interface(optical, tinted, tinted.normal, -tinted.normal);
+        results[780u + i / 96u] = float4(through.scattering, through.density);
+    }
 
     const float c = float(1u + (i & 15u)) / 16.0;
     const float3 view = float3(sqrt(1.0 - c * c), 0, c);

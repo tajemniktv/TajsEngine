@@ -120,6 +120,11 @@ public float pbr_dielectric_average_transmittance(float4 reflectance)
     return((1.0 - pbr_max_component(reflectance.rgb)) * 20.0 +(1.0 - reflectance.a)) / 21.0;
 }
 
+public float3 pbr_specular_transmittance(PbrSurface surface, float cosine)
+{
+    return saturate(1.0 - pbr_surface_fresnel(surface, pbr_dielectric(surface), cosine));
+}
+
 public float pbr_surface_transmittance(PbrSurface surface, float cosine)
 {
     return saturate(1.0 - pbr_max_component(pbr_surface_fresnel(surface, pbr_dielectric(surface), cosine)));

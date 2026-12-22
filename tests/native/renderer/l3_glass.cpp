@@ -14,8 +14,34 @@ struct Interface {
 TEST(RendererL3GlassGpu, LosslessBoundaries) {
     constexpr std::array media{Interface{1, 1.5},    Interface{1.5, 1},    Interface{1, 1},
                                Interface{1.25, 1.5}, Interface{1.5, 1.25}, Interface{1, 1.5, true}};
-    auto const           samples = tajs::test::l3_probe("L3Glass", 588);
-    ASSERT_EQ(samples.size(), 588U);
+    auto const           samples = tajs::test::l3_probe("L3Glass", 782);
+    ASSERT_EQ(samples.size(), 782U);
+    // At IOR 1.5 the tinted normal reflectance is (1, 0, .04). A saturated
+    // channel must not remove the transmission proposal for the other two.
+    for (unsigned scenario = 0; scenario < 4; ++scenario) {
+        SCOPED_TRACE(scenario);
+        bool const            sheet = scenario >= 2;
+        double const          eta2 = sheet ? 1. : 2.25;
+        std::array const      reflected{1., 0., sheet ? 1. / 13 : .04};
+        std::array<double, 3> front{}, back{};
+        for (unsigned i = 0; i < 48; ++i) {
+            auto const& event = samples[588 + scenario * 48 + i];
+            ASSERT_NEAR(std::abs(event[3]), 1., 1e-6);
+            for (unsigned c = 0; c < 3; ++c)
+                (event[3] > 0 ? front : back)[c] += event[c] / 48.;
+        }
+        for (unsigned c = 0; c < 3; ++c) {
+            EXPECT_NEAR(front[c], reflected[c], 1e-5);
+            EXPECT_NEAR(back[c] * eta2, 1 - reflected[c], 1e-5);
+        }
+        if (scenario % 2) {
+            auto const& through = samples[780 + scenario / 2];
+            ASSERT_GT(through[3], 0);
+            double const scale = sheet ? 2. : 1. / 3;
+            for (unsigned c = 0; c < 3; ++c)
+                EXPECT_NEAR(through[c] * eta2 * scale * scale * std::numbers::pi / 16, 1 - reflected[c], 1e-5);
+        }
+    }
     for (unsigned i = 0; i < 192; ++i) {
         SCOPED_TRACE(i);
         auto const [n1, n2, sheet] = media.at(i / 32);

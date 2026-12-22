@@ -118,7 +118,7 @@ float3 material_environment_transmission(PbrSurface material, float3 view)
         return 0.0;
     }
     const float nv = saturate(dot(material.normal, view));
-    const float interface_weight = pbr_surface_transmittance(material, nv);
+    const float3 interface_weight = pbr_specular_transmittance(material, nv);
     // The raster preview samples the environment through an approximate slab. Reference
     // transport traces scene refraction and measures the segment length in world meters.
     float3 direction = -view;

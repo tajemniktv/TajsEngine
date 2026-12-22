@@ -4066,6 +4066,12 @@ exposure have separate contracts.
   `F = (r_s² + r_p²)/2`, with
   `r_s = (η_i c_i − η_t c_t)/(η_i c_i + η_t c_t)` and
   `r_p = (η_t c_i − η_i c_t)/(η_t c_i + η_i c_t)`.
+  For tinted dielectric reflection, the lossless specular interface
+  transmits `1 − F` per RGB channel before tint, absorption and transport
+  factors. Apply this split to smooth and rough interfaces, including
+  screen and environment approximations. A scalar event probability
+  must preserve both events whenever any channel needs them. Diffuse
+  substrate allocation retains its separate maximum-channel rule.
   A Schlick reflection fit with
   declared `F₀` and `F₉₀` uses `F₀ + (F₉₀ − F₀)(1 − cos θ)⁵`.
   Rough dielectric refraction needs its own half-vector and solid-angle
