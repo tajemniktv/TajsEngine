@@ -240,6 +240,14 @@ void verify_closed_transmission(renderer::Renderer& renderer) {
     };
     response(absorption, "A closed colored slab must retain its finite thickness and channel-dependent absorption.");
 
+    // Two equal Beer segments, with the entrance reflection paid only once.
+    auto doubled = absorption;
+    for (auto& channel : doubled)
+        channel *= channel / transmission;
+    test::set_scale(world.sections[1], {2, 2, 2});
+    response(doubled, "Doubling the placement scale must double the optical distance through the slab.");
+    test::set_scale(world.sections[1], {1, 1, 1});
+
     world.sections[1].material.alpha_blend = true;
     world.sections[1].material.opacity = 0.5F;
     world.sections[1].material.attenuation_distance_m = 0;
