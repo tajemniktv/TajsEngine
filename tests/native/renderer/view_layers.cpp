@@ -322,6 +322,27 @@ void verify_closed_transmission(renderer::Renderer& renderer) {
     world.sections[1].material.thickness_m = 0;
     response(clear, "A thin-sheet material on closed geometry must not be blackened by a later far face.");
 
+    // A sheet samples the original pixel. At 60 degrees both coat crossings
+    // see cosine 1/2, even though a solid slab would bend the interior ray.
+    auto const thin = world.sections[1];
+    auto       tilted = std::make_shared<assets::MeshAsset>(*backdrop);
+    for (auto& vertex : tilted->vertices) {
+        vertex.normal = {std::sqrt(.75F), 0, -.5F};
+        vertex.tangent = {.5F, 0, std::sqrt(.75F), 1};
+    }
+    world.sections[1].mesh = tilted;
+    world.sections[1].material.coat = 1;
+    float const coated = transmission * (31.F / 32.F) * .93F * .93F;
+    response({coated, coated, coated}, "A thin sheet uses the straight-through direction for both coat crossings.");
+    world.sections[1].material.thickness_m = thickness;
+    world.sections[1].material.interface_ior = .75F;
+    response({0, 0, 0}, "A slab above the critical angle must not fetch the background along a zero direction.");
+    world.sections[1] = thin;
+    world.sections[1].material.index_of_refraction = 0;
+    world.sections[1].material.specular_factor = .5F;
+    response({0, 0, 0}, "The unit-F0 compatibility value cannot supply an optical ratio.");
+    world.sections[1] = thin;
+
     // Both translucent layers are in front of the refractive section. The depth
     // copy is active, but fractional-alpha draws must still accumulate normally.
     world.sections.push_back(layer(3, backdrop, -2, {0, 0, 1}, 0.5F, true));

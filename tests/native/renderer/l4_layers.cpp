@@ -17,18 +17,16 @@ using Rgb = std::array<double, 3>;
 
 // Normal view, unit Charlie roughness and alpha=1/4 coat. Integrate
 // outgoing cosine directly. No renderer albedo tables enter the oracle.
-using tajs::test::charlie_lambda;
 struct Lobes {
     double coat = 0, sheen = 0, metal = 0;
 };
 Lobes integrate(unsigned n, double anisotropy) {
-    Lobes  result;
+    Lobes  result{.sheen = test::charlie_normal_albedo(n)};
     double ax = .25 + .75 * anisotropy * anisotropy, ay = .25;
     for (unsigned i = 0; i < n; ++i) {
         double l = (i + .5) / n;
         double h2 = (1 + l) / 2;
         double f = .04 + .96 * std::pow(1 - std::sqrt(h2), 5);
-        result.sheen += .75 * std::sqrt(1 - h2) / (1 + charlie_lambda(1) + charlie_lambda(l)) / n;
         for (unsigned j = 0; j < n; ++j) {
             double phi = (j + .5) * pi / (2 * n);
             double x2 = std::pow(std::cos(phi), 2), y2 = 1 - x2;

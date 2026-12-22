@@ -2,6 +2,7 @@
 #include "engine/platform/hdr_image.h"
 #include "engine/renderer/materials/environment_ggx.h"
 #include "engine/renderer/emitters/environment_filter.h"
+#include "tests/support/charlie.h"
 #include "tests/support/graphics.h"
 #include "tests/support/primary_cases.h"
 #include "tests/support/render_fixture.h"
@@ -10,6 +11,7 @@
 #include <cmath>
 #include <iostream>
 #include <numbers>
+#include <utility>
 
 namespace {
 using namespace tajs;
@@ -124,7 +126,6 @@ TEST_F(RendererL4EnvironmentGpu, ReflectedGlassTransmitsEnvironmentPerChannel) {
     pane.material.specular_color = {32, 0, 1};
     frame.specular_indirect = scene::SpecularIndirect::RayTraced;
     frame.diffuse_indirect = scene::DiffuseIndirect::Off;
-    test::publish(viewer, world, true);
     auto reflection = [&](bool transmit) {
         frame.transmission = transmit;
         viewer.draw(world.camera, frame);
@@ -132,13 +133,25 @@ TEST_F(RendererL4EnvironmentGpu, ReflectedGlassTransmitsEnvironmentPerChannel) {
         EXPECT_EQ(viewer.frame_plan().effective.specular_indirect, scene::SpecularIndirect::RayTraced);
         return viewer.capture_linear(Output::Reflections);
     };
-    auto const baseline = reflection(false);
-    auto const through = reflection(true);
-    // Remove the unchanged reflected environment. F0 = (1, 0, .04).
-    constexpr RGB transmitted{0, 1, .96};
-    for (unsigned c = 0; c < 3; ++c) {
-        auto const index = 4 * (side * side / 2) + c;
-        EXPECT_NEAR(through.pixels.at(index) - baseline.pixels.at(index), source[c] * transmitted[c], .002) << c;
+    double const albedo = test::charlie_normal_albedo(512);
+    for (auto const& [coat, sheen] : {std::pair{0.F, 0.F}, std::pair{.5F, 0.F}, std::pair{1.F, 0.F}, std::pair{1.F, .75F}}) {
+        SCOPED_TRACE(coat);
+        SCOPED_TRACE(sheen);
+        pane.material.coat = coat;
+        pane.material.sheen_color = {sheen, 0, 0};
+        pane.material.sheen_roughness = 1;
+        test::publish(viewer, world, true);
+        auto const baseline = reflection(false);
+        auto const through = reflection(true);
+        // F0 = (1, 0, .04). Both coat crossings are normal to the pane.
+        constexpr RGB transmitted{0, 1, .96};
+        double const  crossing = 1 - .04 * coat;
+        for (unsigned c = 0; c < 3; ++c) {
+            auto const index = 4 * (side * side / 2) + c;
+            EXPECT_NEAR(through.pixels.at(index) - baseline.pixels.at(index),
+                        source[c] * transmitted[c] * crossing * crossing * (1 - sheen * albedo), .002)
+                << c;
+        }
     }
 }
 

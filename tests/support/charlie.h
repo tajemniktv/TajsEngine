@@ -24,4 +24,15 @@ inline double charlie_lambda(double mu, double roughness = 1.) {
     }
     return area * step * (n + 2) / (std::numbers::pi * mu);
 }
+
+// Integrate unit-roughness Charlie at normal incidence. The azimuth
+// integral cancels 2 pi and the half-angle obeys cos²(theta_h) = (1+l)/2.
+inline double charlie_normal_albedo(unsigned steps) {
+    double sum = 0;
+    for (unsigned i = 0; i < steps; ++i) {
+        double const l = (i + .5) / steps;
+        sum += .75 * std::sqrt((1 - l) / 2) / (1 + charlie_lambda(l));
+    }
+    return sum / steps;
+}
 } // namespace tajs::test

@@ -109,31 +109,39 @@ public float3 diffuse_baseline(float3 normal, float3 world, float coverage, floa
     return residual > 0.0 ? world + environment_diffuse(normal) * residual : world;
 }
 
-float3 material_environment_transmission(PbrSurface material, float3 view)
+// A slab lookup has a known direction. Both coat crossings and the sheen
+// allocation must follow it, even when the incident radiance is prefiltered.
+public float3 material_slab_transmission(PbrSurface material, float3 view, out float3 direction)
 {
-    material.scatter_volume = false;
-    const float transmission = pbr_specular_transmission(material) *(1.0 - material.metallic);
-    if (transmission <= 0.0 || (material.interface_ior == 0.0 && material.ior < 1.0))
-    {
+    direction = -view;
+    // The glTF compatibility value zero is a reflection convention, not an optical ratio.
+    if (material.transmission <= 0.0 || material.metallic >= 1.0 ||
+            (material.interface_ior == 0.0 && material.ior < 1.0))
         return 0.0;
-    }
-    const float nv = saturate(dot(material.normal, view));
-    const float3 interface_weight = pbr_specular_transmittance(material, nv);
-    // The raster preview samples the environment through an approximate slab. Reference
-    // transport traces scene refraction and measures the segment length in world meters.
-    float3 direction = -view;
-    float3 attenuation = material.base_color;
     if (material.thickness_m > 0.0)
     {
         direction = refract(-view, material.normal, 1.0 / material.ior);
-        attenuation = material_slab_attenuation(material, direction);
+        if (!any(direction != 0.0))
+            return 0.0;
     }
+    material.scatter_volume = false;
+    const float nv = saturate(dot(material.normal, view));
+    const float3 tint = material.thickness_m > 0.0 ?
+            material_slab_attenuation(material, direction) : material.base_color;
+    return tint * pbr_specular_transmission(material) * (1.0 - material.metallic) *
+            pbr_specular_transmittance(material, nv) * pbr_substrate_transmittance(material, view, direction);
+}
+
+float3 material_environment_transmission(PbrSurface material, float3 view)
+{
+    float3 direction;
+    const float3 weight = material_slab_transmission(material, view, direction);
+    if (!any(weight > 0.0))
+        return 0.0;
     const float3 radiance = environment_controls.w != 0.0 ? filtered_environment(direction,
             material.roughness)
     : environment_radiance(direction);
-    return radiance * attenuation *(transmission * interface_weight *
-                                     coat_environment_weight(material,
-                    view) * sheen_substrate_weight(material, nv));
+    return radiance * weight;
 }
 
 // Front diffuse is resolved by the caller. A refractive view layer owns

@@ -2261,7 +2261,10 @@ Primary and secondary composable hits share the direct response and
 approximate absorption through a slab. Raster evaluation scales mesh-space
 thickness by the thickness map's green channel and the cube root of the
 absolute placement determinant. This is an approximation under nonuniform
-scale. Traced volume paths use the actual distance between boundaries.
+scale. Screen and environment transmission evaluate both coat crossings
+and sheen attenuation along the sampled direction. A zero-thickness sheet
+transmits straight through. The glTF compatibility index zero supplies
+reflection only. Traced volume paths use the actual distance between boundaries.
 Both use the same RGB Beer attenuation for a given travel distance. A zero
 attenuation distance disables absorption. Pure absorption blocks a black
 channel at any positive distance. For collision sampling in participating
