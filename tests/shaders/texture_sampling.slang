@@ -5,7 +5,7 @@ import materials.bump_map;
 struct SamplingProbe
 {
     uint binding;
-    uint operation; // 0 gradients, 1 base level, 2 normal, 3 mirrored, 4 half strength, 5 traced normal, 6 decoded length, 7 bump
+    uint operation; // 0 gradients, 1 base level, 2 normal, 3 mirrored, 4 half strength, 5 traced normal, 6 decoded length, 7 bump, 8 coverage alpha
     float2 uv;
     float2 dx;
     float2 dy;
@@ -23,6 +23,11 @@ void TextureSampling(uint3 thread : SV_DispatchThreadID)
     const SamplingProbe probe = probes[thread.x];
     if (probe.operation >= 2u)
     {
+        if (probe.operation == 8u)
+        {
+            result[uint2(thread.x, 0)] = sample_alpha(probe.binding, probe.uv);
+            return;
+        }
         if (probe.operation == 7u)
         {
             // One unit of U spans four metres. V spans two metres.

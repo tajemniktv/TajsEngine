@@ -2230,8 +2230,11 @@ translation or positive axis scaling. Other charts, rotations, reflections
 and singular scales use the mapped surface derivatives, with a reference
 tangent for degenerate UVs. Visibility reconstruction uses screen-space
 gradients. Traced shading and alpha coverage sample the resident base
-level. A shared mesh and material identity alone cannot guarantee
-matching filtered samples across these footprints.
+level. For linear coverage the shader gathers four addressed alpha taps
+and interpolates them with the original fractional texel coordinates.
+This keeps hardware filtering from rounding a value across the cutoff.
+Differences in hit coordinates and compressed texels can still change
+coverage near a threshold.
 
 For blended surfaces, [raster path primaries and shadow maps](../engine/renderer/materials/surface-eval.slang)
 compare effective opacity against the high 24 bits of a hashed sample

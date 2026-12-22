@@ -212,7 +212,24 @@ public float sample_material_height(uint binding, float2 transformed_uv)
 
 public float sample_alpha(uint binding, float2 uv)
 {
-    return sample_material_texture_base_level(binding, uv).a;
+    if (binding == 0u)
+        return 1.0;
+    const GpuTextureBinding parameters = material_bindings[binding];
+    const float2 mapped = transform_texture_uv(binding, uv);
+    if ((parameters.filtering & 1u) != 0u)
+        return material_sample_level(parameters, mapped, 0u, true).a;
+
+    // Fixed-function interpolation can round a rejected alpha up to the cutoff.
+    // Gather the addressed base-level taps at the cell midpoint so hardware
+    // coordinate rounding cannot shift the cell. Keep the original weights.
+    Texture2D<float4> texture = material_texture_resource(parameters);
+    uint width, height, levels;
+    texture.GetDimensions(0u, width, height, levels);
+    const float2 size = float2(width, height);
+    const float2 p = mapped * size - 0.5;
+    const float2 f = frac(p);
+    const float4 taps = texture.GatherAlpha(material_sampler_resource(parameters), (floor(p) + 1.0) / size);
+    return lerp(lerp(taps.w, taps.z, f.x), lerp(taps.x, taps.y, f.x), f.y);
 }
 
 public float3 decode_material_normal(uint binding, float3 texel)

@@ -26,10 +26,14 @@ scene::RenderWorldSnapshot coverage_world(unsigned footprint) {
     world.camera.projection_kind = scene::CameraProjection::Orthographic;
     world.camera.orthographic_width_m = 4.F;
     world.camera.orthographic_height_m = 2.F;
-    world.camera.far_distance_m = 30.F;
+    // Power-of-two depth span keeps the inverse projection exact at texel ties.
+    world.camera.near_distance_m = 1.F;
+    world.camera.far_distance_m = 33.F;
     auto const panel = [&](scene::EntityId id, float x, float z) -> assets::SurfaceMaterial& {
         auto& section = world.sections.emplace_back(test::section(id, assets::PrimitiveKind::Plane));
-        XMStoreFloat4x4(&section.transform, XMMatrixScaling(2, 1, 2) * XMMatrixRotationX(-XM_PIDIV2));
+        // Exact quarter turn. Trigonometric residue tilts the mesh-space ray
+        // and moves the intended texel-center and cutoff ties.
+        section.transform = {2, 0, 0, 0, 0, 0, -1, 0, 0, 2, 0, 0, 0, 0, 0, 1};
         test::set_translation(section, {x, 0, z});
         section.bounds = test::bounds(section);
         section.material.unlit = true;
@@ -114,6 +118,58 @@ platform::LinearImage draw(renderer::Renderer& view, scene::Camera const& camera
 
 float rgb_tolerance(float, float) { return .004F; }
 } // namespace
+
+TEST(RendererMaterialCoverageGpu, FilteredMaskAtCutoff) {
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    Renderer         view(device, test::shader_assets());
+    view.resize(2U * side, side);
+    auto world = coverage_world(8);
+    world.sections.erase(world.sections.begin() + 1);
+    world.sections.resize(2);
+    world.sections.back().casts_shadows = false;
+    world.lights = test::world().lights;
+    world.lights.front().properties.direction = {0, 0, -1};
+    world.lights.front().properties.shadows = true;
+    auto& mask = world.sections.front().material;
+    mask.unlit = false;
+    mask.opacity = 1;
+    mask.alpha_cutoff = .125F;
+    auto& binding = mask.base_color_texture;
+    binding.image = texture(
+        side, [](unsigned x, unsigned y) { return Texel{255, 255, 255, static_cast<std::uint8_t>((x & 1U) && (y & 1U) ? 255 : 0)}; });
+    binding.sampling.minification = assets::TextureFilter::Nearest;
+    FrameOptions shadow{.technique = Technique::Hard, .output = Output::ShadowMap};
+    auto         map = [&](float x) {
+        binding.transform = {.offset = {(4.5F + x) / side, 4.75F / side}, .scale = {0, 0}};
+        test::publish(view, world, false);
+        view.draw(world.camera, shadow);
+        return view.capture_linear(shadow.output).pixels;
+    };
+    auto const clear = map(0);
+    auto const blocked = map(1);
+    ASSERT_FALSE(clear == blocked);
+    // Only the upper-index corner contributes. Its weight is x * 1/4.
+    // The camera spans eight texels per pixel, so every center repeats this cell.
+    for (float x : {.5F - 1.F / 1024, .5F, .5F + 1.F / 1024}) {
+        SCOPED_TRACE(x);
+        bool const accepted = x >= .5F;
+        EXPECT_TRUE(map(x) == (accepted ? blocked : clear));
+        binding.transform = {.offset = {(.5F + x) / side, .75F / side}, .scale = {8, 8}};
+        test::publish(view, world, true);
+        for (auto path : test::primary_cases) {
+            SCOPED_TRACE(path.label);
+            FrameOptions frame{.technique = Technique::Off, .ambient_occlusion = false};
+            path.apply(frame);
+            view.draw(world.camera, frame);
+            ASSERT_TRUE(path.matches(view.frame_plan()));
+            auto const ids = view.capture_surface_ids();
+            for (unsigned y = 0; y < side; ++y)
+                for (unsigned column = 0; column < side; ++column)
+                    ASSERT_EQ(ids.pixels.at(y * 2U * side + column), accepted ? front : backing) << column << "," << y;
+        }
+    }
+}
 
 TEST(RendererMaterialCoverageGpu, BlendedCastersHaveIndependentCoverage) {
     using namespace renderer;

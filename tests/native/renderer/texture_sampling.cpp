@@ -50,7 +50,10 @@ Color texel(unsigned level, unsigned x, unsigned y) {
                                                             {{{.7, .4, .2, 1}, {.1, .9, .1, 1}}},
                                                             {{{.9, .8, 0, 1}, {.2, .3, .8, 1}}},
                                                             {{{.4, .2, .6, 1}, {.4, .2, .6, 1}}}}};
-    return colors.at(level).at((x + y) % 2U);
+    // An asymmetric alpha pattern detects swapped gather lanes and UV axes.
+    auto color = colors.at(level).at((x + y) % 2U);
+    color[3] = ((3U * x + 5U * y + x * y) % 17U) / 16.;
+    return color;
 }
 
 Fixture fixture() {
@@ -86,6 +89,7 @@ Fixture fixture() {
                         result.bindings.push_back(binding);
                         for (auto const uv : std::array<Vec2, 4U>{{{.36F, .62F}, {-.15F, 1.3F}, {1.2F, -.21F}, {.03F, .98F}}}) {
                             result.probes.push_back({index, 1U, uv, {}, {}});
+                            result.probes.push_back({index, 8U, uv, {}, {}});
                             for (float lod : {-2.F, -.1F, .25F, .75F, 1.25F, 2.75F, 4.F}) {
                                 auto const step = std::exp2(lod) / 8.F;
                                 result.probes.push_back({index, 0U, uv, {step, 0}, {0, step}});
@@ -106,8 +110,8 @@ Fixture fixture() {
             binding.uv_row1 = {0, 1, 0};
             result.bindings.push_back(binding);
         }
-        for (unsigned lane = 0; lane < 128U; ++lane) {
-            result.probes.push_back({first + lane % 2U, lane / 64U, {.19F, .57F}, {.1F, 0}, {0, .1F}});
+        for (unsigned lane = 0; lane < 192U; ++lane) {
+            result.probes.push_back({first + lane % 2U, lane < 128U ? lane / 64U : 8U, {.19F, .57F}, {.1F, 0}, {0, .1F}});
         }
     }
     return result;
@@ -304,16 +308,19 @@ void verify(graphics::Device& device, std::filesystem::path const& assets, Fixtu
         sample_texture(device, assets, data, {DXGI_FORMAT_R32G32B32A32_FLOAT, data.mips, data.bytes, L"Checker and authored mip colors"});
     double maximum_error = 0;
     for (std::size_t i = 0U; i < data.probes.size(); ++i) {
-        auto const  actual = tajs::test::read_pixel<std::array<float, 4U>>(pixels, i);
-        auto const& probe = data.probes[i];
-        auto const& binding = data.bindings.at(probe.binding);
-        auto const  wanted = data.normal_expectations.empty() ? expected(probe, binding) : data.normal_expectations.at(i);
+        auto const   actual = tajs::test::read_pixel<std::array<float, 4U>>(pixels, i);
+        auto const&  probe = data.probes[i];
+        auto const&  binding = data.bindings.at(probe.binding);
+        auto const   wanted = data.normal_expectations.empty() ? expected(probe, binding) : data.normal_expectations.at(i);
+        bool const   coverage = probe.operation == 8U;
+        double const tolerance = coverage ? .000003 : (data.normal_expectations.empty() ? .004 : .00001);
         for (unsigned c = 0U; c < actual.size(); ++c) {
-            auto const difference = std::abs(actual[c] - wanted[c]);
+            auto const reference = coverage ? wanted[3] : wanted[c];
+            auto const difference = std::abs(actual[c] - reference);
             maximum_error = std::max(maximum_error, difference);
-            if (!std::isfinite(actual[c]) || difference > (data.normal_expectations.empty() ? .004 : .00001)) {
+            if (!std::isfinite(actual[c]) || difference > tolerance) {
                 throw std::runtime_error(std::format("{} texture sample {} channel {}, wrap {}, filtering {}: got {}, expected {}.", label,
-                                                     i, c, binding.sampler, binding.filtering, actual[c], wanted[c]));
+                                                     i, c, binding.sampler, binding.filtering, actual[c], reference));
             }
         }
     }
