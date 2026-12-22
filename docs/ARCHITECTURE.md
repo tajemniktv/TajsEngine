@@ -2747,9 +2747,13 @@ Large path batches span multiple queue submissions. Each phase traces a distinct
 subset of the full pixel grid under a bounded work budget. Equal work
 counts can have different GPU costs. Pixel coordinates,
 random streams and primary surfaces stay at the full view resolution.
-The first phase fills a coarse preview across the view. The first batch
-refines blocks from coarse to fine. Each preview anchor supplies a shrinking
-area without replacing previously traced pixels. Subsequent batches trace
+With Progressive preview enabled, the first phase fills a coarse preview
+across the view. The first batch refines blocks from coarse to fine.
+Each preview anchor supplies a shrinking area without replacing previously
+traced pixels. With preview disabled, the
+first batch displays full-detail tiles on black as they complete. Switching
+modes during that batch restarts its coverage. Path Transport and Path
+Reference store independent choices. Subsequent batches trace
 contiguous tiles directly into the next history image. Presentation and
 denoising use the last complete radiance while these tiles are in flight.
 Accumulation, proposal history and linear capture advance only after a
@@ -2766,7 +2770,13 @@ traces at least one pixel. A positive phase target in
 milliseconds lets Final path lighting adapt the next batch from the newest
 completed measurement for that view and history generation. The scheduler
 keeps the active grid fixed and adjusts the next batch within bounded
-limits. Disabling adaptation selects fixed work. Path
+limits. Disabling adaptation selects fixed work. In either mode, one
+submission has at most 131,072 nominal bounce slots before adjustment
+for lights, with a minimum of one pixel. The adaptive controller uses
+path integration and preview resolve timings from valid ordinary frames.
+It ignores changes within a 0.9 to 1.1 target-to-measured ratio and
+limits a budget change to a
+factor of two, within 4,096 to 131,072 slots before light adjustment. Path
 Reference and captures always use fixed work. Synchronous draws finish the
 batch before returning.
 

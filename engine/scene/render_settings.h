@@ -175,6 +175,7 @@ struct RenderSettings {
     bool                   path_restart_at_target = false;
     unsigned               path_max_bounces = default_path_bounces;
     float                  path_samples_per_frame = 1;
+    bool                   path_progressive_preview = true;
     bool                   path_adaptive_budget = false;
     float                  path_phase_target_ms = 4;
     bool                   path_denoise = false;
@@ -186,6 +187,7 @@ struct RenderSettings {
     unsigned               reference_seed = 0;
     unsigned               reference_max_bounces = default_reference_bounces;
     unsigned               reference_samples_per_frame = 1;
+    bool                   reference_progressive_preview = true;
     bool                   reference_continuous = false;
     bool                   reference_mesh_light_sampling = false;
     bool                   reconstruction_enabled = false;

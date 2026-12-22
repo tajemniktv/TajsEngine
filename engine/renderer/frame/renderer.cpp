@@ -342,6 +342,7 @@ std::uint64_t settings_identity(FramePlan const& plan, bool instrumented, bool d
         mix(o.path_scale);
         mix(o.path_restart_at_target);
         mix(o.reference_samples_per_frame);
+        mix(o.path_progressive_preview);
         mix(o.path_phase_target_ms);
         mix(o.reference_denoise);
         mix(o.mesh_light_sampling);

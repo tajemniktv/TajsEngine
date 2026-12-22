@@ -2165,6 +2165,7 @@ void Workspace::set_completed_frame(std::shared_ptr<renderer::CompletedRenderFra
                             prior->plan.available() == completed->plan.available();
     if (continuous && completed->record_begin_ns - prior->record_begin_ns < refresh_ns &&
         prior->plan.integrates_paths() == completed->plan.integrates_paths() &&
+        prior->plan.effective.path_progressive_preview == completed->plan.effective.path_progressive_preview &&
         (!completed->plan.integrates_paths() || completed->path_samples_total < renderer::path_sample_limit(completed->plan.effective)) &&
         (prior->viewport_seconds || !completed->viewport_seconds) && (prior->scene_gpu_ms() || !completed->scene_gpu_ms())) {
         return;
@@ -2182,7 +2183,7 @@ void Workspace::set_completed_frame(std::shared_ptr<renderer::CompletedRenderFra
             sample_progress = std::format(L"{} · {} spp", mode, s.completed_frame->path_samples_total);
             if (s.completed_frame->path_phase_count > 1U && s.completed_frame->path_samples_generated == 0U) {
                 if (!s.completed_frame->path_samples_total)
-                    sample_progress = std::format(L"{} · Preview", mode);
+                    sample_progress = std::format(L"{} · {}", mode, plan.effective.path_progressive_preview ? L"Preview" : L"Tiles");
                 else
                     sample_progress += L" · Next";
                 sample_progress += std::format(L" {}/{}", s.completed_frame->path_phase + 1U, s.completed_frame->path_phase_count);

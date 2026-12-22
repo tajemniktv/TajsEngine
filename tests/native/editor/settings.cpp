@@ -452,6 +452,7 @@ TEST(SettingsTypedScopes, PathReferenceSamplingPersistsAndRestoresInteractiveSam
     settings.path_sample_limit = 5;
     settings.path_max_bounces = 2;
     settings.path_samples_per_frame = .25F;
+    ASSERT_TRUE(scene::edit_render_setting(settings, "path_progressive_preview", "false"));
     settings.path_adaptive_budget = true;
     settings.path_denoise = true;
     settings.path_scale = .5F;
@@ -473,6 +474,7 @@ TEST(SettingsTypedScopes, PathReferenceSamplingPersistsAndRestoresInteractiveSam
     EXPECT_TRUE(renderer::ProjectRenderPlan(restored).inactive_reason("reference_sample_limit").empty());
     auto frame = renderer::frame_options(restored);
     renderer::select_frame_output(frame, renderer::Output::PathReference);
+    EXPECT_TRUE(frame.path_progressive_preview);
     EXPECT_EQ(frame.reference_samples, 27U);
     EXPECT_EQ(frame.path_seed, 42U);
     EXPECT_EQ(frame.reference_bounces, 8U);
@@ -494,6 +496,7 @@ TEST(SettingsTypedScopes, PathReferenceSamplingPersistsAndRestoresInteractiveSam
     EXPECT_FALSE(frame.mesh_light_sampling);
     EXPECT_TRUE(frame.reference_denoise);
     EXPECT_TRUE(frame.path_restart_at_target);
+    EXPECT_FALSE(frame.path_progressive_preview);
     EXPECT_EQ(frame.path_phase_target_ms, settings.path_phase_target_ms);
     EXPECT_EQ(frame.path_scale, .5F);
     EXPECT_EQ(frame.path_width, 160U);

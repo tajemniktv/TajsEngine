@@ -321,6 +321,9 @@ std::array const schema{
                                      Group::PathReference, {}, core::SettingRange{0, Settings::max_path_seed}),
     field<&Settings::reference_max_bounces>("reference_max_bounces", "Maximum bounces", "Maximum scattering events per reference path.",
                                             Group::PathReference, {}, core::SettingRange{1, Settings::max_reference_bounces}),
+    field<&Settings::reference_progressive_preview>(
+        "reference_progressive_preview", "Progressive preview",
+        "Refine a coarse image across the view during the first sample. Off shows full-detail tiles as they finish.", Group::PathReference),
     field<&Settings::reference_samples_per_frame>(
         "reference_samples_per_frame", "Samples per pixel per frame",
         "Whole samples per pixel at native resolution. The per-submission scattering budget can limit this rate.", Group::PathReference,
@@ -360,13 +363,17 @@ std::array const schema{
     field<&Settings::path_max_bounces>("path_max_bounces", "Maximum bounces",
                                        "Maximum BSDF or phase-scattering events along a path. Enter 1 to 64.", Group::PathTransport, {},
                                        core::SettingRange{1, Settings::max_path_bounces}),
+    field<&Settings::path_progressive_preview>(
+        "path_progressive_preview", "Progressive preview",
+        "Refine a coarse image across the view during the first sample. Off shows full-detail tiles as they finish.", Group::PathTransport),
     field<&Settings::path_samples_per_frame>(
         "path_samples_per_frame", "Samples per pixel per frame",
-        "Target rate from 0.01 to 32. Below one, interactive lighting traces a coarse preview and refines it over a square grid of frames.",
-        Group::PathTransport, "SPP/frame", core::SettingRange{Settings::min_path_samples_per_frame, Settings::max_path_samples_per_frame}),
+        "Target rate from 0.01 to 32. Work limits can spread a sample across multiple updates.", Group::PathTransport, "SPP/frame",
+        core::SettingRange{Settings::min_path_samples_per_frame, Settings::max_path_samples_per_frame}),
     field<&Settings::path_adaptive_budget>(
         "path_adaptive_budget", "Adaptive path budget",
-        "Adjust work per interactive phase using completed GPU timings. Reference and captures use fixed work.", Group::PathTransport),
+        "Adjust the next batch from measured path GPU time. Does not change image quality. Reference and captures use fixed work.",
+        Group::PathTransport),
     field<&Settings::path_phase_target_ms>("path_phase_target_ms", "Interactive phase target",
                                            "Target GPU time per interactive phase, clamped to at least 0.1 ms.", Group::PathTransport, "ms",
                                            core::SettingRange{0.1, 50}),

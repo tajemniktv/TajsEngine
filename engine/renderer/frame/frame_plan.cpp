@@ -517,6 +517,7 @@ void project_sampling(FrameOptions& frame, scene::RenderSettings const& settings
     frame.path_seed = reference ? settings.reference_seed : settings.path_seed;
     frame.continuous_reference = reference ? settings.reference_continuous : settings.path_continuous;
     frame.mesh_light_sampling = reference ? settings.reference_mesh_light_sampling : settings.mesh_light_sampling;
+    frame.path_progressive_preview = reference ? settings.reference_progressive_preview : settings.path_progressive_preview;
     frame.path_phase_target_ms = !reference && settings.path_adaptive_budget ? settings.path_phase_target_ms : 0.F;
     frame.path_restart_at_target = !reference && settings.path_restart_at_target;
     frame.reference_denoise = !reference && settings.path_denoise;

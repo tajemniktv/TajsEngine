@@ -466,7 +466,57 @@ void measure_ray_ao(graphics::Device& device, scene::RenderWorldSnapshot& world,
     }
 }
 
-enum class LabStudy { Passes, RayAO, Paths };
+// Scheduling may change phase latency and count, never coverage or the final estimate.
+void measure_path_schedule(Renderer& view, scene::Camera const& eye, FrameOptions frame) {
+    constexpr unsigned width = 1920U, height = 1080U;
+    view.resize(width, height);
+    std::cout << std::format("primary={} mesh_proposals={}\n", frame.software_primary() ? "software" : "raster", frame.mesh_light_sampling);
+    frame.reference_samples = 3;
+    frame.reference_samples_per_frame = 1;
+    std::vector<float> control;
+    for (unsigned arm = 0; arm < 3; ++arm) {
+        frame.path_progressive_preview = arm != 1;
+        frame.path_phase_target_ms = arm == 2 ? 5.F : 0.F;
+        view.reset_surface_history();
+        for (unsigned sample = 0; sample < frame.reference_samples; ++sample) {
+            unsigned      submissions = 0;
+            std::uint64_t pixels = 0;
+            double        trace = 0, resolve = 0, peak = 0, scene_ms = 0;
+            do {
+                view.draw(eye, frame, FrameExecution::WaitSingle);
+                auto const done = view.latest_completed_frame();
+                ASSERT_TRUE(done);
+                ASSERT_TRUE(done->timings.measured(Stage::Reference));
+                ASSERT_EQ(done->path_phase, submissions);
+                ++submissions;
+                ASSERT_LE(submissions, done->path_phase_count);
+                pixels += done->workload.pixel_samples;
+                double const ms = done->timings.stage(Stage::Reference);
+                double const extra = done->timings.stage(Stage::PathResolve);
+                scene_ms += test::frame_cost(*done).total_ms;
+                trace += ms;
+                resolve += extra;
+                peak = std::max(peak, ms + extra);
+                if (done->path_phase == 0U)
+                    std::cout << std::format("preview={} target={} sample={} slots={} shader={} ", frame.path_progressive_preview,
+                                             frame.path_phase_target_ms, sample + 1U, done->path_bounce_budget,
+                                             done->stage_shader(Stage::Reference));
+            } while (view.path_phase());
+            ASSERT_EQ(pixels, width * height);
+            ASSERT_EQ(view.path_samples(), sample + 1U);
+            std::cout << std::format("submissions={} integration_ms={:.3f} resolve_ms={:.3f} peak_ms={:.3f} scene_ms={:.3f}", submissions,
+                                     trace, resolve, peak, scene_ms)
+                      << std::endl;
+        }
+        auto const image = view.capture_linear(frame.output);
+        if (!arm)
+            control = image.pixels;
+        else
+            EXPECT_TRUE(image.pixels == control);
+    }
+}
+
+enum class LabStudy { Passes, RayAO, Paths, Schedule };
 
 // Keep the camera, publication and native materials fixed. Timing includes
 // neither diagnostic atomics nor capture. The counter draw replays sample zero.
@@ -516,7 +566,7 @@ void lab_pass_costs(LabStudy study) {
     transport.primary_visibility = scene::PrimaryVisibility::SoftwareRay;
     auto reference = transport;
     select_frame_output(reference, Output::PathReference);
-    bool const paths = study == LabStudy::Paths;
+    bool const paths = study == LabStudy::Paths || study == LabStudy::Schedule;
     auto       raster = transport;
     raster.primary_visibility = scene::PrimaryVisibility::Raster;
     // Keep sample zero and the seed fixed. A depth-one path still evaluates
@@ -545,6 +595,17 @@ void lab_pass_costs(LabStudy study) {
         eye.vertical_fov_degrees = fov;
         SCOPED_TRACE(fov);
         std::cout << "vertical_fov=" << fov << std::endl;
+        if (study == LabStudy::Schedule) {
+            for (bool proposals : {false, true}) {
+                auto scheduled = transport;
+                scheduled.mesh_light_sampling = proposals;
+                measure_path_schedule(view, eye, scheduled);
+            }
+            auto lab_raster = raster;
+            lab_raster.mesh_light_sampling = true;
+            measure_path_schedule(view, eye, lab_raster);
+            continue;
+        }
         std::vector<float>                           unphased;
         std::array<std::uint64_t, ray_counter_count> unphased_counts{};
         for (unsigned m = 0; m < frames.size(); ++m) {
@@ -742,6 +803,8 @@ void lab_pass_costs(LabStudy study) {
 TEST(RendererGeometryScaleGpu, DISABLED_LabPassCosts) { lab_pass_costs(LabStudy::Passes); }
 
 TEST(RendererGeometryScaleGpu, DISABLED_LabRayAO) { lab_pass_costs(LabStudy::RayAO); }
+
+TEST(RendererGeometryScaleGpu, DISABLED_LabPathSchedule) { lab_pass_costs(LabStudy::Schedule); }
 
 TEST(RendererGeometryScaleGpu, DISABLED_LabPathCosts) { lab_pass_costs(LabStudy::Paths); }
 

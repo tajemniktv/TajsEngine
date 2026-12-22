@@ -48,6 +48,12 @@ public:
 
     [[nodiscard]] PathPhase next(unsigned width, unsigned height, FrameOptions const& options, PathPhaseTiming timing = {},
                                  FrameExecution execution = FrameExecution::Queued, std::size_t light_count = 1) {
+        // Switching the layout mid-preview invalidates its partial coverage.
+        // Completed history and the timing controller remain valid.
+        if (samples_ == 0U && preview_ != options.path_progressive_preview) {
+            cancel_partial();
+            preview_ = options.path_progressive_preview;
+        }
         bool const adaptive = options.path_phase_target_ms > 0;
         if (adaptive != adaptive_) {
             // A fixed capture must never inherit an interactive phase grid.
@@ -102,7 +108,7 @@ public:
                 ++stride_;
             // Later tiles can fill more rows without changing the preview grid.
             auto const tile_height = pixels / std::max(1U, extent(width, 0));
-            rows_ = samples_ == 0U ? std::min(height, stride_) : (height + tile_height - 1U) / tile_height;
+            rows_ = samples_ == 0U && preview_ ? std::min(height, stride_) : (height + tile_height - 1U) / tile_height;
         } else {
             credit_ = std::min(0., credit_ + static_cast<double>(options.reference_samples_per_frame));
         }
@@ -114,7 +120,7 @@ public:
                           .bounce_budget = phase_budget_,
                           .timing_generation = adaptive ? generation_ : 0U,
                           .timing_frame = timing_frame_};
-        if (samples_ == 0U) {
+        if (samples_ == 0U && preview_) {
             result.stride = stride_;
             preview_offset(result, columns, rows);
             result.width = extent(width, result.x);
@@ -202,6 +208,6 @@ private:
     double        credit_ = 0;
     unsigned      budget_ = bounce_slots, phase_budget_ = bounce_slots;
     std::uint64_t generation_ = 0, timing_frame_ = 0;
-    bool          adaptive_ = false;
+    bool          adaptive_ = false, preview_ = true;
 };
 } // namespace tajs::renderer

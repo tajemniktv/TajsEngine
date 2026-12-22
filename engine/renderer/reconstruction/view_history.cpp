@@ -224,6 +224,11 @@ void ViewHistory::record_path(ID3D12GraphicsCommandList& list, XMMATRIX const& i
     list.SetGraphicsRoot32BitConstants(2U, pass_constant_count, &matrix, 0U);
     Device::transition(list, target, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
     auto const rtv = rtvs_.cpu(phase.refines_preview() ? path_phase_rtv : path_target_rtv + next);
+    // A cut can reuse a history slot containing an unrelated camera.
+    if (!phase.refines_preview() && phase.index == 0U && phase.count > 1U && !path_samples()) {
+        constexpr float empty[4]{};
+        list.ClearRenderTargetView(rtv, empty, 0, nullptr);
+    }
     list.OMSetRenderTargets(1U, &rtv, FALSE, nullptr);
     viewport(list, phase.width, phase.height, phase.refines_preview() ? 0U : phase.x, phase.refines_preview() ? 0U : phase.y);
     list.SetPipelineState(&pipeline);

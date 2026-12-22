@@ -120,6 +120,25 @@ void verify_reconstruction(renderer::Renderer& renderer, graphics::Device& devic
                     ASSERT_EQ(preview[(y * 41U + x) * 4U + channel], full_preview[anchor + channel]) << step << " at " << x << "," << y;
             }
     }
+    // A mid-preview switch must restart coverage, leave unvisited tiles
+    // black and publish exactly the original sample when the grid finishes.
+    frame.path_progressive_preview = false;
+    renderer.draw(world.camera, frame, renderer::FrameExecution::WaitSingle);
+    ASSERT_EQ(renderer.path_phase(), 1U);
+    EXPECT_FALSE(renderer.frame_plan().executes(renderer::Stage::PathResolve));
+    auto const tiled_preview = renderer.capture();
+    ASSERT_EQ(tiled_preview.size(), full_preview.size());
+    for (unsigned y = 0; y < 31; ++y)
+        for (unsigned x = 0; x < 41; ++x)
+            for (unsigned channel = 0; channel < 3; ++channel) {
+                unsigned const i = (y * 41U + x) * 4U + channel;
+                ASSERT_EQ(tiled_preview[i], x < 11 && y < 8 ? full_preview[i] : 0U) << x << "," << y;
+            }
+    for (unsigned i = 1; i < 16 && renderer.path_phase(); ++i)
+        renderer.draw(world.camera, frame, renderer::FrameExecution::WaitSingle);
+    ASSERT_EQ(renderer.path_samples(), 1U);
+    EXPECT_TRUE(renderer.capture_linear(frame.output).pixels == raw.pixels);
+    frame.path_progressive_preview = true;
     renderer.reset_surface_history();
     frame.reference_samples_per_frame = .125F;
     for (auto const& camera : {moved, world.camera}) {

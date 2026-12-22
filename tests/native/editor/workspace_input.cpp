@@ -609,6 +609,11 @@ TEST(EditorInputDesktop, TimingHudUsesVisibleRowsEvenWithoutNewFrames) {
     workspace.set_completed_frame(preview);
     ASSERT_NE(find("viewport.samples"), nullptr);
     EXPECT_EQ(find("viewport.samples")->label, L"Path Transport · Preview 4/64");
+    auto tiles = std::make_shared<renderer::CompletedRenderFrame>(*preview);
+    tiles->plan.effective.path_progressive_preview = false;
+    tiles->record_begin_ns += 125'000'000;
+    workspace.set_completed_frame(tiles);
+    EXPECT_EQ(find("viewport.samples")->label, L"Path Transport · Tiles 4/64");
     auto next = std::make_shared<renderer::CompletedRenderFrame>(*preview);
     next->record_begin_ns += 250'000'000;
     next->path_samples_total = 5;
