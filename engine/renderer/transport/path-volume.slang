@@ -15,10 +15,7 @@ public float3 path_volume_extinction(float3 attenuation_color, float attenuation
     {
         return 0.0;
     }
-    // Pure absorption retains its exact legacy black-channel rule. Participating
-    // media use a finite optical-density floor so their collision estimator can
-    // sample an otherwise zero-distance event without infinity / infinity.
-    return min(-log(clamp(attenuation_color, 1.0e-30, 1.0)) / max(attenuation_distance, 1.0e-30), 1.0e30);
+    return min(material_optical_depth(attenuation_color) / max(attenuation_distance, 1.0e-30), 1.0e30);
 }
 
 public float3 path_scattering_albedo(float3 multiscatter_color, float strength, float g)

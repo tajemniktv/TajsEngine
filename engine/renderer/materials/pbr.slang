@@ -645,17 +645,22 @@ public PbrLobes pbr_evaluate_lobes(PbrSurface surface, float3 geometric, float3 
     return lobes;
 }
 
+public float3 material_optical_depth(float3 color)
+{
+    // Keep every normal binary32 transmission. The smallest normal gives
+    // collision sampling a finite depth for black even on flush-to-zero GPUs.
+    return -log(clamp(color, 1.17549435e-38, 1.0));
+}
+
 public float3 material_beer_filter(float3 color, float attenuation_distance, float travel)
 {
     if (attenuation_distance <= 0.0 || travel <= 0.0)
     {
         return 1.0;
     }
-    // Float32 distinguishes black from arbitrarily small nonzero transmission.
-    const float3 logarithm = log(max(color, 1e-30));
     const float ratio = travel / attenuation_distance;
     // Avoid 0 * infinity if the requested attenuation is below float range.
-    const float3 result = exp(logarithm * min(ratio, 1e30));
+    const float3 result = exp(-material_optical_depth(color) * min(ratio, 1e30));
     return select(color > 0.0, result, 0.0);
 }
 

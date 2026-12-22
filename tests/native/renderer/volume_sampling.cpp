@@ -20,7 +20,7 @@ namespace graphics = tajs::graphics;
 using namespace tajs::graphics;
 using Microsoft::WRL::ComPtr;
 using Rgb = std::array<double, 3U>;
-constexpr unsigned   width = 6144U, height = 19U;
+constexpr unsigned   width = 6144U, height = 20U;
 constexpr double     pi = std::numbers::pi;
 constexpr std::array phase_g{-0.99999994F, -.999F, -.9F, -.5F, -.000001F, 0.F, .000001F, .5F, .9F, .999F, .99999994F};
 
@@ -108,6 +108,10 @@ void check(std::span<std::uint8_t const> bytes) {
         }
     }
     for (unsigned x = 0U; x < width; ++x) {
+        auto const   extinction = pixel(x, 19U);
+        double const distance = 1 + (x + .5) / width;
+        for (unsigned c = 0; c < 3; ++c)
+            ASSERT_NEAR(extinction[c] * distance, (36 - 6 * c) * std::log(10.), .00003) << x << " channel " << c;
         auto const   actual = pixel(x, 18U);
         double const rho = static_cast<double>(x) / (width - 1U);
         double const g = (static_cast<int>(x % 3U) - 1) * .75;

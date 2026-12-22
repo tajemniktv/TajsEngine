@@ -173,6 +173,12 @@ void verify_volume(renderer::Renderer& viewer) {
     material.index_of_refraction = 1;
     material.transmission = 1;
     material.thickness_m = 1;
+    // At 2 m the beam carries the twelfth root of the authored 24 m transmission.
+    // A logarithm floor of 1e-30 would more than triple the green channel.
+    material.attenuation_color = {0, 1.e-36F, 1.e-24F};
+    material.attenuation_distance_m = 24;
+    expect(mean(reference(viewer, world, 1U)), {0, empty[1] * .001, empty[2] * .01}, .00001,
+           "Short Beer path through black and strongly absorbing channels");
     material.attenuation_color = {std::exp(-1.F), std::exp(-1.F), std::exp(-1.F)};
     material.attenuation_distance_m = 1;
     auto const absorbed_image = reference(viewer, world, 1U);

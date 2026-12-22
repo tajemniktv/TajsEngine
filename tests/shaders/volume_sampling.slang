@@ -31,6 +31,12 @@ void VolumeSampling(uint3 thread : SV_DispatchThreadID)
         volume_results[thread.xy] = float4(path_scattering_albedo(float3(rho, rho * rho, 1.0 - rho), 0.7, g), 1.0);
         return;
     }
+    if (thread.y == 19u)
+    {
+        const float3 color = float3(1e-36, 1e-30, 1e-24);
+        volume_results[thread.xy] = float4(path_volume_extinction(color, 1.0 + xi), 1.0);
+        return;
+    }
     const uint row = thread.y - 11u;
     float3 extinction = row == 0u ? float3(1) : row == 1u ? float3(0, 0.5, 2) :
             row == 2u ? float3(0.3, 0.7, 2) : row == 3u ? float3(0) :
