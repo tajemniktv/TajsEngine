@@ -17,8 +17,7 @@ bool same_shadow_surface(Section const& left, Section const& right) {
     // Null interfaces are skipped by the coverage test. A workflow change
     // can expose a shadow caster even if its mesh and alpha are unchanged.
     return left.null_interface() == right.null_interface() && left.authored_outward_normals == right.authored_outward_normals &&
-           (left.authored_outward_normals || a.double_sided == b.double_sided) && a.alpha_cutoff == b.alpha_cutoff &&
-           a.alpha_blend == b.alpha_blend &&
+           left.accepts_back_faces() == right.accepts_back_faces() && a.alpha_cutoff == b.alpha_cutoff && a.alpha_blend == b.alpha_blend &&
            ((!a.alpha_blend && a.alpha_cutoff == 0.F) || (a.opacity == b.opacity && a.base_color_texture == b.base_color_texture));
 }
 

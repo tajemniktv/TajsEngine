@@ -2979,7 +2979,7 @@ void Renderer::draw_view_layers(ID3D12GraphicsCommandList& list, FrameOptions co
                                                                                 : "Blend";
             return std::format("{} · entity {} · row {} · {} indices · opacity {:.3f}{} · {}", kind, instance.id, layer.row,
                                instance.mesh->indices.size(), material.opacity, material.base_color_texture.image ? " × texture" : "",
-                               instance.authored_outward_normals || material.double_sided ? "two-sided" : "one-sided");
+                               instance.accepts_back_faces() ? "two-sided" : "one-sided");
         });
         auto*      layer_pipeline = layer.kind == ViewLayerKind::Refraction ? kernels.refractive.Get() : kernels.ordered.Get();
         if (layer.kind == ViewLayerKind::BlendedRefraction) {

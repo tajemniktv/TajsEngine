@@ -147,6 +147,8 @@ void point_and_line_coverage() {
     front.material.opacity = 1;
     world.sections.back() = front;
     require(pick(world) == 20, "Indexed line segments must participate in depth-ordered viewport selection.");
+    world.sections.back().readers.camera = false;
+    require(pick(world) == 10, "A caster excluded from camera visibility must not intercept a surface drop.");
     front.transform._43 = 3;
     world.sections.back() = front;
     require(pick(world) == 10, "A point/line behind an opaque triangle must not override its depth.");
@@ -487,6 +489,14 @@ TEST(EditorViewportGpu, MaskPickingMatchesRasterAndSoftwareRays) {
     check(assets::TextureFilter::Nearest, 10, 20);
     check(assets::TextureFilter::Linear, 20, 20);
 
+    // Shift the left pixel onto the exact nearest boundary. Its alpha equals the cutoff.
+    binding.address_u = assets::TextureAddress::Clamp;
+    binding.transform.offset[0] = 0.5F / 64;
+    mask.opacity = mask.alpha_cutoff = .5F;
+    check(assets::TextureFilter::Nearest, 20, 20);
+    binding.transform.offset[0] = 0;
+    mask.opacity = 1;
+
     // Only row 7 is opaque. In shader precision 0.7f * 10 rounds to 7 before floor.
     platform::RgbaImage rows{.width = 1, .height = 10, .pixels = std::vector<std::uint8_t>(40)};
     rows.pixels[7 * 4 + 3] = 255;
@@ -496,6 +506,28 @@ TEST(EditorViewportGpu, MaskPickingMatchesRasterAndSoftwareRays) {
     binding.transform.scale[1] = 0;
     binding.transform.offset[1] = .7F;
     check(assets::TextureFilter::Nearest, 20, 20);
+
+    // Keep the mask opaque at both probes. Only the oriented side can expose the backing.
+    auto& panel = world.sections.back();
+    panel.authored_outward_normals = false;
+    for (float scale : {2.F, -2.F}) {
+        SCOPED_TRACE(scale);
+        for (bool reverse : {false, true}) {
+            SCOPED_TRACE(reverse);
+            XMStoreFloat4x4(&panel.transform, XMMatrixScaling(scale, 1, 2) * XMMatrixRotationX(reverse ? XM_PIDIV2 : -XM_PIDIV2));
+            panel.bounds = test::bounds(panel);
+            mask.double_sided = false;
+            auto const expected = reverse ? 10U : 20U;
+            check(assets::TextureFilter::Nearest, expected, expected);
+            mask.double_sided = true;
+            check(assets::TextureFilter::Nearest, 20, 20);
+        }
+    }
+    mask.double_sided = false;
+    panel.authored_outward_normals = true;
+    check(assets::TextureFilter::Nearest, 20, 20);
+    mask.null_interface = true;
+    check(assets::TextureFilter::Nearest, 10, 10);
 }
 
 TEST(EditorViewportPicking, PointAndLineCoverage) { point_and_line_coverage(); }

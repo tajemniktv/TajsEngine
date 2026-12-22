@@ -78,7 +78,9 @@ private:
     std::unordered_map<assets::ImageAsset const*, platform::RgbaImage> images_;
 };
 
-float mesh_hit(Ray const& ray, assets::MeshAsset const& mesh, assets::SurfaceMaterial const& material, PickCoverage& coverage) {
+float mesh_hit(Ray const& ray, scene::EvaluatedStaticMeshSection const& section, PickCoverage& coverage) {
+    auto const& mesh = *section.mesh;
+    auto const& material = section.material;
     auto const  origin = XMLoadFloat3(&ray.origin);
     auto const  direction = XMLoadFloat3(&ray.direction);
     auto const  min = XMLoadFloat3(&mesh.min);
@@ -97,7 +99,8 @@ float mesh_hit(Ray const& ray, assets::MeshAsset const& mesh, assets::SurfaceMat
         auto const& vb = mesh.vertices[mesh.indices[triangle + 1ULL]];
         auto const& vc = mesh.vertices[mesh.indices[triangle + 2ULL]];
         auto const  hit = geometry::intersect_triangle(ray.origin, ray.direction, va.position, vb.position, vc.position, 0.F, nearest, 0.F);
-        if (hit && hit->distance < nearest && hit->distance < ray.limit) {
+        // The ray is in mesh space, so mirrored placements already preserve authored winding.
+        if (hit && (hit->front_face || section.accepts_back_faces()) && hit->distance < nearest && hit->distance < ray.limit) {
             XMFLOAT2 uv{};
             float    vertex_alpha = 1.0F;
             if (material.alpha_blend || material.alpha_cutoff > 0.0F) {
@@ -129,7 +132,7 @@ float section_hit(Ray const& ray, scene::EvaluatedStaticMeshSection const& secti
     XMStoreFloat3(&local.origin, XMVector3TransformCoord(XMLoadFloat3(&ray.origin), inverse));
     XMStoreFloat3(&local.direction, direction / scale);
     local.limit = ray.limit * scale;
-    return mesh_hit(local, *section.mesh, section.material, coverage) / scale;
+    return mesh_hit(local, section, coverage) / scale;
 }
 
 float nontriangle_hit(Ray const& ray, scene::EvaluatedStaticMeshSection const& section, PickCoverage& coverage, FXMMATRIX view_projection,
@@ -325,7 +328,7 @@ scene::EntityId pick_surfaces(scene::RenderWorldSnapshot const& world, scene::Ca
         consider(edit_surface.id, section_hit(ray, edit_surface, coverage), std::nullopt);
     }
     for (auto const& section : world.sections) {
-        if ((!select_foliage && section.foliage_owner) ||
+        if (!section.readers.camera || section.null_interface() || (!select_foliage && section.foliage_owner) ||
             std::ranges::contains(edit_surfaces, section.id, &scene::EvaluatedStaticMeshSection::id)) {
             continue;
         }

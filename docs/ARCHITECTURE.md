@@ -492,7 +492,9 @@ slots, material and Scene lighting unchanged.
 The [viewport picker](../editor/scene_tools.cpp) and CPU ray traversal share
 the [triangle intersection](../engine/core/triangle_intersection.h). Picking
 uses the hit's barycentric weights for UVs and vertex alpha, including on
-thin triangles. It uses zero edge tolerance and excludes the far endpoint.
+thin triangles. Scene picks skip null interfaces and sections excluded from the
+camera. They test triangle sidedness in mesh space, preserving authored
+winding under mirrored placement. Picking uses zero edge tolerance and excludes the far endpoint.
 CPU ray traversal allows a small edge tolerance and includes both endpoints
 of the supplied interval.
 

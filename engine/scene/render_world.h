@@ -63,6 +63,9 @@ struct EvaluatedStaticMeshSection {
 
     [[nodiscard]] EvaluatedSurfaceKey surface_key() const { return {id, foliage_owner, primitive, mesh_page}; }
 
+    // Geometry with authored outward normals retains those normals on either side.
+    [[nodiscard]] bool accepts_back_faces() const { return authored_outward_normals || material.double_sided; }
+
     [[nodiscard]] bool fiber_surface() const {
         return material.hair && mesh && mesh->shading != assets::MeshShading::Unlit && mesh->topology == assets::MeshTopology::Triangles;
     }

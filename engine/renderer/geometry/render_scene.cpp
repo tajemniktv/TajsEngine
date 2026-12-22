@@ -99,7 +99,7 @@ bool view_layer(SceneInstance const& instance) { return instance.material.alpha_
 
 std::uint32_t sidedness(SceneInstance const& instance) {
     // Mode 2 uses the geometry's outward normals on both sides.
-    return instance.authored_outward_normals ? 2U : (instance.material.double_sided ? 1U : 0U);
+    return instance.accepts_back_faces() ? (instance.authored_outward_normals ? 2U : 1U) : 0U;
 }
 
 // Bit zero enables shadow projections. Bit one excludes camera projections.
