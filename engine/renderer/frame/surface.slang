@@ -14,8 +14,8 @@ SurfaceTargets SurfaceProducts(RasterSurface input, bool front_face : SV_IsFront
     return raster_guides(input, front_face, raster_derivatives(input.surface));
 }
 
-PrimaryTargets SurfaceProductsShared(RasterSurface input, bool front_face : SV_IsFrontFace)
+PrimaryTargets SurfaceProductsShared(RasterSurface input, bool front_face : SV_IsFrontFace, uint primitive : SV_PrimitiveID)
 {
-    require_primary_coverage(input.surface, front_face);
+    require_primary_coverage(surface_coverage(input.surface), front_face, primitive);
     return raster_primary(input, front_face, raster_derivatives(input.surface));
 }

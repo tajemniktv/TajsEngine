@@ -2220,6 +2220,15 @@ gradients. Traced shading and alpha coverage sample the resident base
 level. A shared mesh and material identity alone cannot guarantee
 matching filtered samples across these footprints.
 
+For blended surfaces, [raster path primaries and shadow maps](../engine/renderer/materials/surface-eval.slang)
+compare effective opacity against the high 24 bits of a hashed sample
+scaled to `[0,1)`. The key combines pixel coordinates, source row,
+primitive and sample index. Shadow maps use index zero for stable redraws.
+Raster paths use the first sample index of the batch plus one. Paths
+sharing that primary hit also share its coverage decision. Software rays
+use their own ray, instance and source triangle keys. Ordinary camera
+view layers composite straight alpha in order.
+
 For an exterior non-hair surface, the base and coat shading normals must
 face both the view and the geometric normal. Otherwise the geometric
 normal replaces the invalid direction. Rasterized closed primitives keep

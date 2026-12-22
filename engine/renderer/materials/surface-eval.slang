@@ -34,17 +34,17 @@ public void require_coverage(Coverage input, bool front_face)
     }
 }
 
-// Shared by the depth, visibility identity and raster path passes. An
-// ordered view layer participates only when a path samples its coverage.
-public void require_primary_coverage(Coverage input, bool front_face)
+// Separate overlapping placements and faces within one placement. Nest
+// the dimensions so matching row and triangle numbers cannot cancel.
+public void require_sampled_coverage(Coverage input, uint primitive, uint sample_index)
 {
-    require_coverage(input, front_face);
-    if (surface_controls.w != 0.0 && coverage_blended(input))
+    if (coverage_blended(input))
     {
         const float opacity = saturate(input.opacity * sample_alpha(input.texture_index,
                 texture_uv(input.texture_index, input.uv)));
         const uint2 pixel = uint2(input.position.xy);
-        const uint seed = pixel.x ^ coverage_hash(pixel.y) ^ coverage_hash(path_options.x + 1u) ^ coverage_hash(input.source_row);
+        const uint face = coverage_hash(primitive ^ coverage_hash(input.source_row));
+        const uint seed = pixel.x ^ coverage_hash(pixel.y ^ coverage_hash(sample_index ^ face));
         if (opacity <= coverage_sample(seed))
         {
             discard;
@@ -52,14 +52,16 @@ public void require_primary_coverage(Coverage input, bool front_face)
     }
 }
 
+public void require_primary_coverage(Coverage input, bool front_face, uint primitive)
+{
+    require_coverage(input, front_face);
+    if (surface_controls.w != 0.0)
+        require_sampled_coverage(input, primitive, path_options.x + 1u);
+}
+
 public void require_coverage(Surface input, bool front_face)
 {
     require_coverage(surface_coverage(input), front_face);
-}
-
-public void require_primary_coverage(Surface input, bool front_face)
-{
-    require_primary_coverage(surface_coverage(input), front_face);
 }
 
 public struct EvaluatedMaterial

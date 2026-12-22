@@ -115,6 +115,94 @@ platform::LinearImage draw(renderer::Renderer& view, scene::Camera const& camera
 float rgb_tolerance(float, float) { return .004F; }
 } // namespace
 
+TEST(RendererMaterialCoverageGpu, BlendedCastersHaveIndependentCoverage) {
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    Renderer         view(device, test::shader_assets());
+    view.resize(side, side);
+    auto world = coverage_world(1);
+    world.lights = test::world().lights;
+    world.lights.front().properties.direction = {0, 0, -1};
+    world.lights.front().properties.shadows = true;
+    world.sections.resize(2);
+    for (auto& panel : world.sections) {
+        panel.material = {};
+        panel.material.alpha_blend = true;
+        panel.casts_shadows = true;
+    }
+    FrameOptions frame{.technique = Technique::Hard, .output = Output::ShadowMap};
+    auto         capture = [&](float first, float second) {
+        world.sections[0].material.opacity = first;
+        world.sections[1].material.opacity = second;
+        test::publish(view, world, false);
+        view.draw(world.camera, frame);
+        return view.capture_linear(frame.output);
+    };
+    auto clear = capture(0, 0);
+    auto blocked = capture(1, 1);
+    auto fraction = [&](float second) {
+        auto const map = capture(.5F, second);
+        unsigned   covered = 0, total = 0;
+        for (std::size_t i = 0; i < clear.pixels.size(); i += 4) {
+            if (blocked.pixels.at(i) != clear.pixels[i]) {
+                ++total;
+                covered += map.pixels.at(i) != clear.pixels[i];
+            }
+        }
+        EXPECT_GE(total, 10000U);
+        return double(covered) / total;
+    };
+    // At least 10k texels give a worst-case five-sigma margin of .025.
+    EXPECT_NEAR(fraction(0), .5, .025);
+    EXPECT_NEAR(fraction(.5F), .75, .025);
+
+    // Both sides of one box cast into the same texels with the same source row.
+    auto& box = world.sections[0];
+    box.mesh = assets::primitive_mesh(assets::PrimitiveKind::Box);
+    box.bounds = test::bounds(box);
+    clear = capture(0, 0);
+    blocked = capture(1, 0);
+    EXPECT_NEAR(fraction(0), .75, .025);
+}
+
+TEST(RendererMaterialCoverageGpu, BlendedFacesHaveIndependentPathCoverage) {
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    Renderer         view(device, test::shader_assets());
+    view.resize(side, side);
+    auto world = test::world();
+    world.camera.position = {0, 0, -4};
+    world.camera.projection_kind = scene::CameraProjection::Orthographic;
+    world.camera.orthographic_width_m = world.camera.orthographic_height_m = .8F;
+    world.environment.strength = 0;
+    world.lights.clear();
+    auto& box = world.sections.emplace_back(test::section(1));
+    box.material.alpha_blend = true;
+    box.material.opacity = .5F;
+    box.material.unlit = true;
+    box.material.base_color = {1, 1, 1};
+    box.bounds = world.bounds = test::bounds(box);
+    test::publish(view, world, true);
+    for (auto const& primary : test::primary_cases) {
+        SCOPED_TRACE(primary.label);
+        FrameOptions frame;
+        primary.apply(frame);
+        frame.path_transport = true;
+        frame.reference_samples = frame.reference_bounces = 1;
+        frame.ambient_occlusion = false;
+        view.draw(world.camera, frame);
+        ASSERT_TRUE(primary.matches(view.frame_plan()));
+        ASSERT_TRUE(view.frame_plan().executes(Stage::Reference));
+        auto const image = view.capture_linear();
+        double     sum = 0;
+        for (std::size_t i = 0; i < image.pixels.size(); i += 4)
+            sum += image.pixels[i];
+        // Two independent half-opaque faces over black. Five standard
+        // deviations at 256 squared samples are less than .009.
+        EXPECT_NEAR(sum / (side * side), .75, .01);
+    }
+}
+
 TEST(RendererMaterialCoverageGpu, BacklitCutoutKeepsHolesOnBothSides) {
     using namespace DirectX;
     graphics::Device   device(test::validation());
