@@ -104,8 +104,10 @@ void ReviewBrowser::reset(std::vector<ReviewEntry> entries, std::string_view foc
     model_ = {};
     roots_.clear();
     visible_.clear();
-    query_.clear();
-    problems_only_ = false;
+    if (focus.empty() || !index_.contains(std::string(focus))) {
+        query_.clear();
+        problems_only_ = false;
+    }
     resize_ = {};
     top_ = 0.F;
     index_.clear();
@@ -123,6 +125,11 @@ void ReviewBrowser::reset(std::vector<ReviewEntry> entries, std::string_view foc
     auto const severity = [this](std::size_t i) { return entries_[i].blocking ? 0 : entries_[i].warning ? 1 : 2; };
     std::ranges::stable_sort(roots_, {}, severity);
     filter();
+    if (!focus.empty() && std::ranges::none_of(visible_, [&](auto i) { return entries_[i].key == focus; })) {
+        query_.clear();
+        problems_only_ = false;
+        filter();
+    }
     if (!visible_.empty()) {
         auto current = std::ranges::find_if(visible_, [&](auto i) { return entries_[i].key == focus; });
         if (current == visible_.end()) {
@@ -132,7 +139,18 @@ void ReviewBrowser::reset(std::vector<ReviewEntry> entries, std::string_view foc
     }
 }
 
+void ReviewBrowser::resolve(std::string const& key, std::string const& value) {
+    auto& row = entries_.at(index_.at(key));
+    row.selected = value;
+    row.blocking = false;
+    row.warning = false;
+    model_id_.clear();
+    if (problems_only_)
+        follow(index_.at(key));
+}
+
 void ReviewBrowser::select(std::size_t index) {
+    show_detail_ = false;
     target_query_.clear();
     matches_.clear();
     selected_ = index;
@@ -170,8 +188,8 @@ void ReviewBrowser::filter() {
             if (problems_only_ && !row.warning && !row.blocking) {
                 continue;
             }
-            if (query_.empty() || contains(row.title, query_) || contains(row.detail, query_) || contains(row.identity, query_) ||
-                matches_id(row.key, query_)) {
+            if (query_.empty() || contains(row.title, query_) || contains(row.detail, query_) || contains(row.technical_detail, query_) ||
+                contains(row.identity, query_) || matches_id(row.key, query_)) {
                 visible_.push_back(i);
             }
         }
@@ -225,8 +243,27 @@ void ReviewBrowser::build(Widget& parent, std::string id, Rect bounds, Controls&
             refresh({});
         },
         true);
+    auto const  decisions = std::ranges::count(entries_, true, &ReviewEntry::blocking);
+    bool const  next = decisions > 1 || (decisions && (visible_.empty() || !entries_[visible_[selected_]].blocking));
+    bool const  stack = next && split < 290.F;
+    float const list_top = stack ? 96.F : 64.F;
+    if (next) {
+        auto const bounds_next = stack ? Rect{0.F, 64.F, split - 10.F, 26.F} : Rect{split - 140.F, 32.F, 130.F, 26.F};
+        button(body, id + ".next", bounds_next, decisions > 1 ? L"Next decision" : L"Show decision", theme, [this, id, refresh] {
+            auto const start = visible_.empty() ? 0U : visible_[selected_] + 1;
+            for (size_t i = 0; i < entries_.size(); ++i) {
+                auto const index = (start + i) % entries_.size();
+                if (entries_[index].blocking) {
+                    follow(index);
+                    refresh(id + ".row." + selected_key());
+                    return;
+                }
+            }
+        });
+    }
     button(
-        body, id + ".filter", {0.F, 32.F, split - 10.F, 26.F}, problems_only_ ? L"Show all entries" : L"Problems only", theme,
+        body, id + ".filter", {0.F, 32.F, split - (next && !stack ? 146.F : 10.F), 26.F},
+        problems_only_ ? L"Show all entries" : L"Problems only", theme,
         [this, refresh] {
             problems_only_ = !problems_only_;
             filter();
@@ -234,10 +271,10 @@ void ReviewBrowser::build(Widget& parent, std::string id, Rect bounds, Controls&
         },
         problems_only_);
     if (visible_.empty()) {
-        label(body, id + ".empty", {0.F, 64.F, split - 10.F, 30.F}, L"No matching entries", theme);
+        label(body, id + ".empty", {0.F, list_top, split - 10.F, 30.F}, L"No matching entries", theme);
         return;
     }
-    Rect const area{0.F, 64.F, split - 22.F, height - 64.F};
+    Rect const area{0.F, list_top, split - 22.F, height - list_top};
     bool const hierarchy = query_.empty() && !problems_only_;
     if (model_id_ != id) {
         model_id_ = id;
@@ -350,20 +387,30 @@ void ReviewBrowser::details(Widget& parent, std::string const& id, Rect bounds, 
     float const height = bounds.height - 34.F;
     float const fields = 26.F * static_cast<float>(row.fields.size());
     bool const  compare = !row.previous.empty() || !row.local.empty() || !row.incoming.empty();
-    float const lines = std::ceil(measure_text(row.detail, width, theme.control_font_size).height) + 12.F;
+    auto const& detail = show_detail_ && !row.technical_detail.empty() ? row.technical_detail : row.detail;
+    float const lines = std::ceil(measure_text(detail, width, theme.control_font_size).height) + 12.F;
     float const images = row.before_image || row.after_image ? 90.F : 0.F;
     float const dependency_top = fields + (compare ? 60.F : 0.F) + lines + images;
     float const search_top = dependency_top + (row.dependencies.empty() ? 0.F : 26.F + pitch * static_cast<float>(row.dependencies.size()));
     auto const  total = row.options.size() + (row.shared_options ? row.shared_options->size() : 0U);
     bool const  searchable = row.shared_options || total > 5;
     float const start = search_top + (searchable ? 34.F : 0.F);
-    auto const  count = target_query_.empty() ? total : matches_.size();
+    auto const  count = target_query_.empty() ? (row.shared_options && !row.options.empty() ? row.options.size() : total) : matches_.size();
     auto const  option_at = [](ReviewEntry const& entry, std::size_t index) -> ReviewOption const& {
         return index < entry.options.size() ? entry.options[index] : entry.shared_options->at(index - entry.options.size());
     };
     float const content = start + pitch * static_cast<float>(searchable ? std::max(std::size_t{1}, count) : count);
     bool const  jump = total && start + pitch > height;
-    label(parent, id + ".title", {bounds.x, 0.F, width - (jump ? 86.F : 0.F), 27.F}, row.title, theme, true);
+    label(parent, id + ".title", {bounds.x, 0.F, width - (jump ? 86.F : 0.F) - (row.technical_detail.empty() ? 0.F : 108.F), 27.F},
+          row.title, theme, true);
+    if (!row.technical_detail.empty()) {
+        button(parent, id + ".details", {bounds.x + width - (jump ? 188.F : 102.F), 0.F, 102.F, 27.F},
+               show_detail_ ? L"Summary" : L"Show details", theme, [this, refresh] {
+                   show_detail_ = !show_detail_;
+                   detail_top_ = 0;
+                   refresh({});
+               });
+    }
     if (jump) {
         button(parent, id + ".choices", {bounds.x + width - 80.F, 0.F, 80.F, 27.F}, L"Choices", theme,
                [this, refresh, search_top, focus = searchable ? id + ".targets.search" : id + ".choice." + option_at(row, 0).value] {
@@ -383,7 +430,7 @@ void ReviewBrowser::details(Widget& parent, std::string const& id, Rect bounds, 
         comparison_row(pane, id + ".incoming", {0.F, y + 30.F, width, 30.F}, theme, L"Incoming", row.previous, row.incoming);
         y += 60.F;
     }
-    label(pane, id + ".detail", {0.F, y, width, lines}, row.detail, theme);
+    label(pane, id + ".detail", {0.F, y, width, lines}, detail, theme);
     y += lines;
     if (images > 0.F) {
         image_comparison(pane, id + ".images", {0.F, y, width, images - 6.F}, theme, row.before_image, row.after_image);
@@ -413,8 +460,8 @@ void ReviewBrowser::details(Widget& parent, std::string const& id, Rect bounds, 
         }
     }
     if (searchable) {
-        auto& search = pane.add(
-            control_widget(id + ".targets.search", Role::TextField, {0.F, search_top - detail_top_, width, 27.F}, L"Search choices"));
+        auto& search = pane.add(control_widget(id + ".targets.search", Role::TextField, {0.F, search_top - detail_top_, width, 27.F},
+                                               row.shared_options ? L"Search alternatives…" : L"Search choices"));
         controls.bind_text(
             search, target_query_,
             [this, refresh, option_at, search_top, total, index = visible_[selected_]](std::wstring query) {
@@ -448,7 +495,11 @@ void ReviewBrowser::details(Widget& parent, std::string const& id, Rect bounds, 
         auto const& option = option_at(row, target_query_.empty() ? i : matches_[i]);
         button(
             pane, id + ".choice." + option.value, {0.F, pos, width, 27.F}, option.label, theme,
-            [choose, key = row.key, value = option.value] { choose(key, value); }, row.selected == option.value);
+            [choose, key = row.key, value = option.value, selected = row.selected] {
+                if (selected != value)
+                    choose(key, value);
+            },
+            row.selected == option.value);
     }
     controls.add_scrollbar(parent, id + ".selection.scroll", {bounds.x + width + 2.F, 34.F, 10.F, height}, detail_top_, content);
 }

@@ -7,6 +7,8 @@
 #include "engine/scene/authoring.h"
 #include "engine/core/log.h"
 
+#include <format>
+#include <map>
 #include <stdexcept>
 #include <utility>
 #include <unordered_set>
@@ -178,7 +180,9 @@ void inspect(ImportDraft& draft) {
                 draft.reviewed.push_back(draft.placement->level);
             }
         }
-        std::string saving;
+        std::string                             saving;
+        std::map<std::string_view, std::size_t> kinds;
+        std::size_t                             created = 0;
         for (auto id : draft.catalog.change_candidates(*draft.baseline)) {
             auto const* after = draft.catalog.find(id);
             auto const* before = draft.baseline->find(id);
@@ -188,7 +192,21 @@ void inspect(ImportDraft& draft) {
             }
             draft.affected.push_back(
                 {after->kind() == assets::AssetKind::Scene ? scene::DocumentKind::Scene : scene::DocumentKind::Asset, id});
+            ++kinds[assets::asset_kind_name(after->kind())];
+            created += !before;
             saving += "\n" + after->name;
+        }
+        if (draft.refreshing && proposal.result.asset) {
+            std::string summary = std::format("Update {}   ·   Create {}\n", draft.affected.size() - created, created);
+            for (auto const& [name, count] : kinds)
+                summary += std::format("\n{} · {}", name, count);
+            summary +=
+                "\n\nLocal edits are kept unless you choose to use the file instead. Select an asset to review its settings. See Save group for the full list.";
+            summary += "\n\nChoose Apply changes to update the project, or Cancel to leave it unchanged.";
+            proposal.review.rows.insert(proposal.review.rows.begin(),
+                                        assets::ImportReviewRow{"overview", "Reimport summary", std::move(summary)});
+            if (!proposal.review.blocked() && proposal.focus.empty())
+                proposal.focus = "overview";
         }
         proposal.review.rows.push_back(
             {"save", "Save group", "Changed assets" + saving + (draft.placement ? "\nPlacement remains unsaved." : "")});

@@ -102,6 +102,9 @@ struct Workspace::State {
         std::function<void(std::string, std::string)> respond;
         std::size_t                                   blocking = 0, problems = 0;
         std::string                                   action = "cancel", value;
+        bool                                          reimport = false;
+        std::wstring                                  summary;
+        std::string                                   hierarchy;
     };
 
     struct Modal {

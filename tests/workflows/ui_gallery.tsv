@@ -123,11 +123,18 @@ assert	review.local.before	value	Blue
 assert	review.incoming.after	value	Black
 assert	review.images.before	role	image
 assert	review.images.after	value	2 × 2
+assert-missing	review.choice.steel
+perform	review.details	activate
+assert	review.details	label	Summary
+perform	review.details	activate
 perform	review.targets.search	set-value	COPPER
 assert	review.choice.copper	label	Weathered copper
 assert-missing	review.choice.steel
 perform	review.dependency.0	activate
 assert	review.title	label	Window
+perform	review.next	activate
+assert	review.title	label	Roof
+assert-missing	review.next
 perform	review.row.east	collapse
 assert-missing	review.row.roof
 perform	review.search	set-value	coordinates

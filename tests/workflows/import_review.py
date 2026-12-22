@@ -253,7 +253,7 @@ proposal = execute("cancel", [
     "perform\timport.review.row.scene\tcollapse", "assert-missing\timport.review.row.node:0",
     "perform\timport.review.row.scene\texpand", "assert\timport.review.row.node:1\tlabel\tNode · Right panel",
     edit("import.review.search", "Painted metal"), "assert-missing\timport.review.row.node:0",
-    click("import.review.row.map:material:name:Painted metal"), "snapshot\tProposal", cancel,
+    click("import.review.row.map:material:name:Painted metal"), click("import.review.details"), "snapshot\tProposal", cancel,
     "assert\tstatus.save\tlabel\tSaved", click("status.save"), "assert\tcommand.669.menu\tenabled\tfalse",
 ])["Proposal"]
 for expected in ("Painted metal", "base_color_texture", "UV0", "normal_texture"):
@@ -469,6 +469,23 @@ control["materials"][0]["pbrMetallicRoughness"]["metallicFactor"] = 0.25
 write_control()
 execute("refresh", [*refresh_control, *accept_control])
 verify_control(0.25)
+
+# Picking a hierarchy policy must keep the review open and leave publication to Apply.
+before = saved_files()
+control["nodes"][1]["name"] = "Replacement panel"
+write_control()
+layout = [*refresh_control, click("modal.save"), wait("import.review.title", "label", "Hierarchy changed"),
+          "assert\timport.review.accept\tenabled\tfalse", click("import.review.choice.replace"),
+          "assert\tmodal.title\tlabel\tReview reimport", "assert\timport.review.accept\tenabled\ttrue",
+          "assert\timport.review.accept\tlabel\tApply changes",
+          "assert\timport.review.layout\tlabel\tLayout will be replaced when you apply changes."]
+execute("layout-cancel", [*layout, click("import.review.choice.preserve"),
+                          "assert\timport.review.layout\tlabel\tCurrent layout will be kept.", cancel])
+assert saved_files() == before
+execute("layout-replace", [*layout, accept, wait("status.message", "label-prefix", "Reimported Control.glb")])
+assert any(entity["name"] == "Replacement panel" for entity in documents()["Control"]["payload"]["graph"]["entities"])
+execute("layout-stable", [*refresh_control, click("modal.save"), ready,
+                          "assert\timport.review.title\tlabel\tReimport summary", cancel])
 
 # Moving loose originals must keep every saved member refreshable after reopening.
 project = root / "Moves" / "Moves.tproject"

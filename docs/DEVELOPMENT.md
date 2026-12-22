@@ -101,9 +101,10 @@ update them. **Reimport** reads the remembered path. If it is missing,
 use **Reimport from File…** to select a replacement and review the changes.
 See [source retention and refresh](DESIGN.md#source-retention-and-refresh).
 
-Review the Scene tree, search by member or diagnostic, and select a row
-to inspect native IDs, paths, bindings and available actions. **Problems
-only** filters the list. Repair a file and choose **Retry source** to read it
+Reimport opens on a required decision or a summary of affected assets.
+Use **Show decision** or **Next decision** to find a blocking choice.
+**Problems only** filters the list. Select a material or mesh and use
+**Show details** for IDs, bindings and references. Repair a file and choose **Retry source** to read it
 again. Cancel leaves the proposal unpublished. After acceptance, use Undo.
 
 - Follow dependency links from a node to its mesh, materials and images.
@@ -122,8 +123,9 @@ again. Cancel leaves the proposal unpublished. After acceptance, use Undo.
   a saved binding. Recovery can retain it pending repair. When Blender
   cannot evaluate a shader graph completely, review protects its bindings
   and retains existing image products until the source is repaired.
-- Review changed hierarchies as a unit. **Preserve** keeps the current
-  entities. **Replace** assigns fresh IDs and leaves old overrides dormant.
+- Review changed hierarchies as a unit. **Keep current layout** preserves
+  existing entities. **Replace layout from file** assigns new IDs and leaves
+  old overrides dormant. Switch freely until you choose **Apply changes**.
   Multi-select creates new groups without individual reviews. **Cancel**
   finishes the current group of up to four files and skips the rest.
   Refresh an existing group separately.

@@ -2777,6 +2777,15 @@ private:
         context_workspace().show_import_review(
             std::move(view),
             [this, staged, host](std::string key, std::string value) {
+                // Hierarchy replacement is already staged. Only acceptance applies it.
+                if (key == "hierarchy") {
+                    auto& plan = *staged->proposal;
+                    auto& row = *std::ranges::find(plan.review.rows, key, &assets::ImportReviewRow::key);
+                    plan.decisions[key] = value;
+                    row.selected = std::move(value);
+                    row.blocking = false;
+                    return;
+                }
                 enqueue_dialog_action(
                     [this, staged, key = std::move(key), value = std::move(value)] {
                         return [this, staged, key, value] {
@@ -2802,7 +2811,7 @@ private:
                     },
                     true, host);
             },
-            proposal.focus);
+            proposal.focus, staged->refreshing);
         begin_transition(host);
     }
 

@@ -29,6 +29,7 @@ struct ReviewEntry {
     std::shared_ptr<std::vector<ReviewOption> const> shared_options{};
     std::vector<std::string>                         dependencies{};
     ReviewImage                                      before_image{}, after_image{};
+    std::wstring                                     technical_detail{};
 };
 
 // Entries have unique stable keys. A parent references another entry, independent
@@ -38,6 +39,7 @@ public:
     using Refresh = std::function<void(std::string focus)>;
     using Choose = std::function<void(std::string key, std::string value)>;
     void reset(std::vector<ReviewEntry> entries, std::string_view focus = {});
+    void resolve(std::string const& key, std::string const& value);
     void build(Widget& parent, std::string id, Rect bounds, Controls& controls, Refresh refresh, Choose choose);
     [[nodiscard]] std::string selected_key() const;
 
@@ -56,6 +58,7 @@ private:
     std::unordered_map<std::string, std::size_t> index_;
     std::vector<std::size_t>                     roots_, visible_;
     std::size_t                                  selected_ = 0;
+    bool                                         show_detail_ = false;
     bool                                         problems_only_ = false, reveal_ = true;
     std::wstring                                 query_;
     std::wstring                                 target_query_;

@@ -191,7 +191,7 @@ public:
     void show_prompt(std::wstring title, std::wstring message, std::function<void(unsigned)> respond, std::wstring accept = L"Save",
                      std::wstring alternate = L"Discard");
     void show_import_review(std::shared_ptr<assets::ImportReview const> review, std::function<void(std::string, std::string)> respond,
-                            std::string focus = {});
+                            std::string focus = {}, bool reimport = false);
     void show_import(ImportRequest request, std::function<void(ImportRequest const&)> validate,
                      std::function<void(std::optional<ImportRequest>)> respond);
     struct PreferencesView;

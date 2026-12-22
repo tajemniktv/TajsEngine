@@ -100,7 +100,7 @@ ImportCorrespondence::ImportCorrespondence(NativeImportProposal& input, AssetDat
                 return pair.second->kind() == AssetKind::Scene && pair.second->import_provenance->fingerprint != input.source.fingerprint;
             });
         ImportReviewRow row{row_key, std::string(asset_kind_name(kind)) + " · " + key.substr(key.find(':') + 1), key};
-        row.choices.push_back({"owned", existing ? "Update owned asset" : "Create native asset"});
+        row.choices.push_back({"owned", existing ? "Update this asset" : "Create native asset"});
         if (existing && uncertain) {
             row.choices.push_back({"new", "Create separate asset"});
         }
@@ -387,7 +387,7 @@ unsigned ImportSlots::resolve(StaticMeshAsset& mesh, std::size_t index, std::str
     auto const local = asset_id_string(slot.material);
     auto const before = prior_.value(id, Json::object());
     auto const base = before.value("material", "");
-    bool       pinned = before.value("pinned", false) || local != base;
+    bool       pinned = before.value("pinned", false) || local != (base.empty() ? incoming : base);
     if (*match < old_count_) {
         auto const edit_key = "assignment:" + entry_.key + ":" + id;
         auto const edit = decision(proposal, edit_key);
@@ -406,7 +406,7 @@ unsigned ImportSlots::resolve(StaticMeshAsset& mesh, std::size_t index, std::str
                                         : pinned ? "local"
                                                  : "source",
                                         conflict,
-                                        pinned,
+                                        pinned && local != incoming,
                                         row_key,
                                         base.empty() ? "Unknown" : base,
                                         local,

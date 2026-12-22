@@ -1829,6 +1829,10 @@ void Workspace::State::build_details(Item& root, Box b) {
 }
 
 void Workspace::set_assets_busy(bool const busy) {
+    if (!busy && state_->modal && state_->modal->review && !state_->modal->review->proposal) {
+        state_->modal.reset();
+        state_->pending_focus = std::exchange(state_->modal_invoker, {});
+    }
     state_->assets_busy = busy;
     state_->request();
 }
@@ -2272,6 +2276,11 @@ void Workspace::State::finish_modal(unsigned const choice) {
     if (!modal) {
         return;
     }
+    if (modal->review && !modal->review->proposal) {
+        if (choice == 2U && cancel_import)
+            cancel_import();
+        return;
+    }
     commit_edit(choice != 0U);
     if (choice == 0U) {
         if (modal->import_request) {
@@ -2290,6 +2299,15 @@ void Workspace::State::finish_modal(unsigned const choice) {
     tree.focus({});
     close_menu();
     static_assert(std::is_nothrow_move_constructible_v<Modal>);
+    if (modal->review && modal->review->action != "cancel" && modal->review->action != "accept") {
+        // Release the proposal to the worker. Keep only the browser's owned display data.
+        auto& review = *modal->review;
+        review.proposal.reset();
+        auto respond = std::move(review.respond);
+        respond(std::move(review.action), std::move(review.value));
+        request();
+        return;
+    }
     auto finished = std::exchange(modal, std::nullopt);
     pending_focus = std::exchange(modal_invoker, {});
     request();
@@ -3099,11 +3117,13 @@ void Workspace::State::build_import_options(Item& dialog, float const w) {
 }
 
 void Workspace::show_import_review(std::shared_ptr<assets::ImportReview const>   review,
-                                   std::function<void(std::string, std::string)> respond, std::string focus) {
+                                   std::function<void(std::string, std::string)> respond, std::string focus, bool reimport) {
     auto& s = *state_;
     auto& form = s.begin_modal();
-    form.title = L"Review import";
+    form.title = reimport ? L"Review reimport" : L"Review import";
     auto& view = form.review.emplace(State::ReviewView{});
+    view.reimport = reimport;
+    view.summary = wide(review->summary);
     view.proposal = std::move(review);
     view.respond = std::move(respond);
     auto const&                  rows = view.proposal->rows;
@@ -3128,9 +3148,24 @@ void Workspace::show_import_review(std::shared_ptr<assets::ImportReview const>  
         entry.dependencies = row.dependencies;
         entry.before_image = row.before_image;
         entry.after_image = row.after_image;
-        entry.fields.push_back({"key", L"Source key", entry.identity});
+        if (row.key == "hierarchy")
+            view.hierarchy = row.selected;
+        if (row.targets && !row.blocking) {
+            entry.technical_detail = entry.detail;
+            entry.detail = row.selected == "owned"
+                               ? (reimport ? L"Apply changes from the file and keep local edits." : L"Create a new asset in this project.")
+                               : L"The selected mapping determines which project asset this file uses.";
+        }
+        if (row.key.starts_with("assignment:") && !row.blocking && row.local == row.incoming) {
+            entry.technical_detail = entry.detail;
+            entry.detail = L"The file and the project use the same material.";
+            entry.previous.clear();
+            entry.local.clear();
+            entry.incoming.clear();
+        }
         for (auto const& [label, value] : row.properties) {
-            entry.fields.push_back({label, wide(label), wide(value)});
+            if (label != "Native ID")
+                entry.fields.push_back({label, wide(label), wide(value)});
         }
         if (row.targets) {
             auto& shared = targets[row.targets.get()];
@@ -3141,13 +3176,22 @@ void Workspace::show_import_review(std::shared_ptr<assets::ImportReview const>  
                 }
             }
             entry.shared_options = shared;
+            if (!row.selected.empty() && row.selected != "owned") {
+                auto const current = std::ranges::find(*shared, row.selected, &ui::ReviewOption::value);
+                if (current != shared->end())
+                    entry.fields.push_back({"selection", L"Selection", current->label});
+            }
         }
         for (auto const& option : row.choices) {
             entry.options.push_back({option.value, wide(option.label)});
-            if (option.value == row.selected) {
+            if (option.value == row.selected && row.key != "hierarchy") {
                 entry.fields.push_back({"selection", L"Selection", entry.options.back().label});
             }
         }
+    }
+    if (view.blocking && (focus.empty() || focus == "overview")) {
+        auto const first = std::ranges::find(rows, true, &assets::ImportReviewRow::blocking);
+        focus = first->key;
     }
     s.import_browser.reset(std::move(entries), focus);
     auto const selected = s.import_browser.selected_key();
@@ -3157,20 +3201,33 @@ void Workspace::show_import_review(std::shared_ptr<assets::ImportReview const>  
 
 void Workspace::State::build_import_review(Item& root) {
     auto&       view = *modal->review;
-    auto const& proposal = *view.proposal;
     float const w = std::clamp(width - 24.F, 480.F, 980.F);
     float const h = std::clamp(height - 24.F, 300.F, 680.F);
     auto& dialog = ui::add_modal_dialog(root, "modal", {.width = width, .height = height}, {(width - w) * .5F, (height - h) * .5F, w, h},
                                         modal->title, editor_theme);
     label(dialog, "modal.title", {16.F, 8.F, 158.F, 28.F}, modal->title, accent, true);
-    label(
-        dialog, "import.review.status", {174.F, 8.F, w - 190.F, 28.F},
-        std::format(L"{} entries   ·   {} blocking   ·   {} warnings", proposal.rows.size(), view.blocking, view.problems - view.blocking),
-        view.problems ? warning : muted);
-    auto const summary = wide(proposal.summary);
-    label(dialog, "import.review.summary", {16.F, 38.F, w - 32.F, 38.F}, summary, text, false, TextOverflow::Wrap);
-    tooltips["import.review.summary"] = summary;
-
+    label(dialog, "import.review.summary", {16.F, 38.F, w - 32.F, 38.F}, view.summary, text, false, TextOverflow::Wrap);
+    tooltips["import.review.summary"] = view.summary;
+    if (!view.proposal) {
+        ui::task_progress(dialog, "import.updating", {174.F, 8.F, w - 190.F, 28.F}, editor_theme, L"Updating review…", std::nullopt,
+                          cancel_import);
+        import_browser.build(
+            dialog, "import.pending", {16.F, 82.F, w - 32.F, h - 138.F}, controls, [](std::string) {}, [](std::string, std::string) {});
+        for (auto& child : dialog.children)
+            if (child->id == "import.pending")
+                child->enabled = false;
+        return;
+    }
+    auto status = view.blocking   ? std::format(L"{} {} before you can apply changes", view.blocking,
+                                                view.blocking == 1 ? L"decision needed" : L"decisions needed")
+                  : view.reimport ? std::wstring(L"Ready to reimport")
+                                  : std::wstring(L"Ready to import");
+    if (auto const warnings = view.problems - view.blocking; warnings)
+        status += std::format(L"   ·   {} {}", warnings, warnings == 1 ? L"warning" : L"warnings");
+    label(dialog, "import.review.status", {174.F, 8.F, w - 190.F, 28.F}, status, view.blocking ? warning : muted);
+    if (!view.hierarchy.empty())
+        label(dialog, "import.review.layout", {140.F, h - 42.F, w - 410.F, 28.F},
+              view.hierarchy == "replace" ? L"Layout will be replaced when you apply changes." : L"Current layout will be kept.", text);
     import_browser.build(
         dialog, "import.review", {16.F, 82.F, w - 32.F, h - 138.F}, controls,
         [this](std::string focus) {
@@ -3180,6 +3237,20 @@ void Workspace::State::build_import_review(Item& root) {
             request();
         },
         [this](std::string key, std::string value) {
+            if (!modal || !modal->review || !modal->review->proposal)
+                return;
+            if (key == "hierarchy") {
+                auto& current = *modal->review;
+                if (current.hierarchy.empty()) {
+                    --current.blocking;
+                    --current.problems;
+                }
+                current.hierarchy = value;
+                current.respond(key, value);
+                import_browser.resolve(key, value);
+                request();
+                return;
+            }
             modal->review->action = std::move(key);
             modal->review->value = std::move(value);
             finish_modal(0U);
@@ -3189,12 +3260,12 @@ void Workspace::State::build_import_review(Item& root) {
         finish_modal(1U);
     });
     button(
-        dialog, "import.review.accept", {w - 216.F, h - 42.F, 108.F, 28.F}, L"Accept",
+        dialog, "import.review.accept", {w - 240.F, h - 42.F, 132.F, 28.F}, view.reimport ? L"Apply changes" : L"Import",
         [this] {
             modal->review->action = "accept";
             finish_modal(0U);
         },
-        view.blocking == 0 && !proposal.rows.empty(), true);
+        view.blocking == 0 && !view.proposal->rows.empty(), true);
     button(dialog, "import.review.cancel", {w - 100.F, h - 42.F, 84.F, 28.F}, L"Cancel", [this] { finish_modal(2U); });
 }
 

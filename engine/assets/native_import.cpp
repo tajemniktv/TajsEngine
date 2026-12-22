@@ -154,9 +154,9 @@ scene::EntityWorld remap_graph_ids(scene::EntityWorld graph, scene::EntityId fir
 // This comparison is for display only. Names never authorize entity ID reuse.
 std::string hierarchy_changes(scene::EntityWorld const& current, scene::EntityWorld const& incoming) {
     auto summarize = [](scene::EntityWorld const& graph) {
-        auto                                            records = graph.records();
-        std::map<scene::EntityId, std::string>          names;
-        std::map<std::string, std::vector<std::string>> members;
+        auto                                               records = graph.records();
+        std::map<scene::EntityId, std::string>             names;
+        std::map<std::string, std::vector<nlohmann::json>> members;
         for (auto const& entity : records) {
             names.emplace(entity.id, entity.name);
         }
@@ -167,7 +167,7 @@ std::string hierarchy_changes(scene::EntityWorld const& current, scene::EntityWo
             if (entity.parent) {
                 fields["parent_name"] = names.at(entity.parent);
             }
-            members[entity.name].push_back(hash_text(fields.dump()));
+            members[entity.name].push_back(std::move(fields));
         }
         return members;
     };
@@ -181,6 +181,27 @@ std::string hierarchy_changes(scene::EntityWorld const& current, scene::EntityWo
             summary += std::format("\nAmbiguous · {} ({} to {} members)", name, values.size(), after.at(name).size());
         } else if (values != after.at(name)) {
             summary += "\nChanged · " + name;
+            auto const& old = values.front();
+            auto const& next = after.at(name).front();
+            std::string changes;
+            auto        changed = [&](std::string key) {
+                if (key == "basis")
+                    key = "rotation or scale";
+                if (key == "parent_name")
+                    key = "parent";
+                std::ranges::replace(key, '_', ' ');
+                if (!changes.empty())
+                    changes += ", ";
+                changes += key;
+            };
+            for (auto const& [key, value] : old.items())
+                if (!next.contains(key) || next.at(key) != value)
+                    changed(key);
+            for (auto const& [key, value] : next.items())
+                if (!old.contains(key))
+                    changed(key);
+            if (!changes.empty())
+                summary += " (" + changes + ")";
         }
     }
     for (auto const& [name, values] : after) {
@@ -1528,13 +1549,16 @@ void prepare_native_import(AssetDatabase& catalog, NativeImportProposal& proposa
             }
             if (result.replace_hierarchy) {
                 auto const  choice = proposal.decisions.find("hierarchy");
-                std::string affected = "Preserve keeps the current entities. Replace assigns new IDs and makes old overrides dormant.";
+                std::string affected =
+                    "Keep the current Scene layout to preserve your edits. Meshes and materials can still update.\n\nReplace rebuilds the layout from the file. Existing entities get new IDs and their instance overrides stop applying.\n";
                 affected += hierarchy_changes(scene.get<SceneAsset>()->graph, result.replace_hierarchy->scene.graph);
                 for (auto id : catalog.references_to(result.asset)) {
                     auto const* dependent = catalog.find(id);
                     if (auto const* linked = dependent->get<SceneAsset>()) {
                         for (auto const& entity : linked->graph.records()) {
                             if (entity.composition && entity.composition->source == result.asset) {
+                                if (entity.composition->overrides.empty())
+                                    continue;
                                 affected += std::format("\n{} / {} · {} overridden members", dependent->name, entity.name,
                                                         entity.composition->overrides.size());
                                 for (auto const& member : entity.composition->overrides) {
@@ -1553,13 +1577,15 @@ void prepare_native_import(AssetDatabase& catalog, NativeImportProposal& proposa
                 review.rows.push_back({"hierarchy",
                                        "Hierarchy changed",
                                        affected,
-                                       {{"preserve", "Preserve"}, {"replace", "Replace"}},
+                                       {{"preserve", "Keep current layout"}, {"replace", "Replace layout from file"}},
                                        choice == proposal.decisions.end() ? "" : choice->second,
                                        choice == proposal.decisions.end(),
-                                       true});
+                                       false});
             }
         }
         for (auto const& note : result.diagnostics) {
+            if (result.replace_hierarchy && note.starts_with("Imported hierarchy changed."))
+                continue;
             review.rows.push_back({"notice:" + std::to_string(review.rows.size()),
                                    note.starts_with("Source object missing") ? "Removed · retained" : "Conversion warning",
                                    note,
