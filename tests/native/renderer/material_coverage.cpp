@@ -6,6 +6,7 @@
 #include <array>
 #include <cmath>
 #include <format>
+#include <numbers>
 #include <stdexcept>
 
 namespace {
@@ -113,6 +114,70 @@ platform::LinearImage draw(renderer::Renderer& view, scene::Camera const& camera
 
 float rgb_tolerance(float, float) { return .004F; }
 } // namespace
+
+TEST(RendererMaterialCoverageGpu, BacklitCutoutKeepsHolesOnBothSides) {
+    using namespace DirectX;
+    graphics::Device   device(test::validation());
+    renderer::Renderer view(device, test::shader_assets());
+    view.resize(2U * side, side);
+    // Eight texels per pixel. The base-level mask alternates between
+    // 128 and 127 at pixel centers. An averaged color mip loses the holes.
+    constexpr unsigned footprint = 8;
+    auto               world = coverage_world(footprint);
+    world.lights = test::world().lights;
+    auto& light = world.lights.front().properties;
+    light.color = {1, 1, 1};
+    light.direction = {0, 0, 1};
+    light.intensity = std::numbers::pi_v<float>;
+    light.shadows = false;
+    auto& leaf = world.sections.front();
+    // Use imported triangle facing rules. The primitive fixture normally
+    // preserves authored outward normals and always admits both sides.
+    leaf.authored_outward_normals = false;
+    leaf.material.unlit = false;
+    leaf.material.specular_factor = 0;
+    leaf.material.diffuse_transmission = .5F;
+    leaf.material.diffuse_transmission_color = {.25F, .75F, .125F};
+    // At normal incidence the transmitted Lambertian term is pi lux
+    // times tint times 0.5 / pi. Mask opacity only decides presence.
+    constexpr std::array transmitted{.125F, .375F, .0625F};
+    for (auto codec : {assets::TextureCompression::None, assets::TextureCompression::BC3}) {
+        SCOPED_TRACE(static_cast<int>(codec));
+        leaf.material.base_color_texture.compression = codec;
+        for (bool reverse : {false, true}) {
+            XMStoreFloat4x4(&leaf.transform, XMMatrixScaling(2, 1, 2) * XMMatrixRotationX(reverse ? XM_PIDIV2 : -XM_PIDIV2));
+            test::set_translation(leaf, {-1, 0, 0});
+            leaf.bounds = test::bounds(leaf);
+            for (bool two_sided : {false, true}) {
+                SCOPED_TRACE(reverse);
+                SCOPED_TRACE(two_sided);
+                leaf.material.double_sided = two_sided;
+                static_cast<void>(test::publish(view, world, true));
+                for (auto const& primary : test::primary_cases) {
+                    SCOPED_TRACE(primary.label);
+                    renderer::FrameOptions frame{.technique = renderer::Technique::Off, .ambient_occlusion = false};
+                    primary.apply(frame);
+                    view.draw(world.camera, frame);
+                    ASSERT_TRUE(primary.matches(view.frame_plan()));
+                    auto const ids = view.capture_surface_ids();
+                    auto const image = view.capture_linear();
+                    for (unsigned y = 0; y < side; ++y) {
+                        for (unsigned x = 0; x < side; ++x) {
+                            auto const row = y * 2U * side + x;
+                            bool const covered = (!reverse || two_sided) && x % 2 == 0;
+                            auto const behind = y % 2 == 0 ? backing : emitter;
+                            ASSERT_EQ(ids.pixels[row], covered ? front : behind) << x << "," << y;
+                            if (covered)
+                                for (unsigned c = 0; c < 3; ++c)
+                                    ASSERT_NEAR(image.pixels[row * 4 + c], transmitted[c], .002F) << x << "," << y;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    device.wait_idle();
+}
 
 TEST(RendererMaterialCoverageGpu, LayeredCutoutsAcrossMipPromotions) {
     graphics::Device device(test::validation());
