@@ -281,25 +281,20 @@ public bool ray_intersects_bounds(RaySegment ray, RayBvhNode node, float maximum
 {
     ray_counter_add(2u);
     entry = ray.minimum;
-    [unroll] for (uint axis = 0; axis < 3; ++axis)
-    {
-        const float origin = ray.origin[axis];
-        if (ray.direction[axis] == 0.0)
-        {
-            const float margin = (node.maximum[axis] - node.minimum[axis]) * slab_margin;
-            if (origin < node.minimum[axis] - margin || origin > node.maximum[axis] + margin)
-            {
-                return false;
-            }
-            continue;
-        }
-        const float low = node.minimum[axis] - origin;
-        const float high = node.maximum[axis] - origin;
-        const float first = low == 0.0 ? 0.0 : low * ray.inverse_direction[axis];
-        const float last = high == 0.0 ? 0.0 : high * ray.inverse_direction[axis];
-        entry = max(entry, min(first, last));
-        maximum = min(maximum, max(first, last));
-    }
+    // Dynamic axis indexing in the inlined path kernel spilled the slab vectors
+    // to local arrays and produced corrupt multi-bounce radiance on RDNA1.
+    const bool3 parallel = ray.direction == 0.0;
+    const float3 margin = (node.maximum - node.minimum) * slab_margin;
+    if (any(parallel & ((ray.origin < node.minimum - margin) | (ray.origin > node.maximum + margin))))
+        return false;
+    const float3 low = node.minimum - ray.origin;
+    const float3 high = node.maximum - ray.origin;
+    const float3 first = select(low == 0.0, 0.0, low * ray.inverse_direction);
+    const float3 last = select(high == 0.0, 0.0, high * ray.inverse_direction);
+    const float3 near_t = select(parallel, ray.minimum, min(first, last));
+    const float3 far_t = select(parallel, maximum, max(first, last));
+    entry = max(entry, max(near_t.x, max(near_t.y, near_t.z)));
+    maximum = min(maximum, min(far_t.x, min(far_t.y, far_t.z)));
     // The queued entry must also be conservative when an earlier hit shortens the ray.
     entry = max(ray.minimum, entry - abs(entry) * slab_margin);
     return entry <= maximum + abs(maximum) * slab_margin;

@@ -11,6 +11,7 @@
 #include <format>
 #include <iostream>
 #include <memory>
+#include <stdexcept>
 #include <string_view>
 #include <vector>
 
@@ -60,7 +61,7 @@ struct Comparison {
     }
 };
 
-enum class Mode { Environment, Screen, Low, High, Deferred, NoAo, Unavailable, Specular };
+enum class Mode { Environment, Screen, Low, High, MixedGeometry, Deferred, NoAo, Unavailable, Specular };
 struct Case {
     Mode        mode;
     char const* name;
@@ -69,7 +70,8 @@ struct Case {
 
 FrameOptions options(Mode mode) {
     FrameOptions frame;
-    bool const   low = mode == Mode::Low || mode == Mode::Deferred || mode == Mode::NoAo || mode == Mode::Unavailable;
+    bool const   low =
+        mode == Mode::Low || mode == Mode::MixedGeometry || mode == Mode::Deferred || mode == Mode::NoAo || mode == Mode::Unavailable;
     frame.technique = Technique::Filtered;
     frame.ambient_occlusion = mode != Mode::NoAo;
     frame.capture_guides = true;
@@ -105,16 +107,33 @@ Sequence reference(graphics::Device& device, scene::RenderWorldSnapshot world, b
     frame.reference_samples_per_frame = 32.F;
     frame.reference_samples = 32;
     frame.mesh_light_sampling = true;
-    for (unsigned i = 0; i < poses; ++i) {
-        test::route::pose(world, outside, i);
-        static_cast<void>(test::publish(viewer, world, true));
+    auto const capture = [&](unsigned pose) {
         viewer.draw(world.camera, frame);
         auto const& plan = viewer.frame_plan();
         test::require(plan.available() && plan.integrates_paths() && !plan.path_uses_surface() &&
                           viewer.path_samples() == frame.reference_samples && !viewer.mesh_lods().paging.pages &&
                           !plan.effective.indirect_ray_budget && !plan.effective.shadow_update_budget,
                       "The independent route needs complete source geometry, camera rays and a fresh sample sequence");
-        truth[i] = viewer.capture_linear(frame.output);
+        auto image = viewer.capture_linear(frame.output);
+        // This fixture peaks below 4. A corrupt reference produced isolated
+        // values above 1e18, making every provider appear to fail together.
+        for (std::size_t j = 0; j < image.pixels.size(); ++j) {
+            if (j % 4 != 3 && !(image.pixels[j] >= 0.F && image.pixels[j] < 10.F))
+                throw std::runtime_error(std::format("Path Reference outside={} pose={} bounces={} pixel=({}, {}) channel={} radiance={}",
+                                                     outside, pose, frame.reference_bounces, j / 4 % width, j / 4 / width, j % 4,
+                                                     image.pixels[j]));
+        }
+        return image;
+    };
+    for (unsigned i = 0; i < poses; ++i) {
+        test::route::pose(world, outside, i);
+        static_cast<void>(test::publish(viewer, world, true));
+        truth[i] = capture(i);
+    }
+    if (outside) {
+        // A shorter path exposed different bad pixels on the last pose.
+        frame.reference_bounces = 2;
+        capture(poses - 1);
     }
     return truth;
 }
@@ -133,8 +152,11 @@ void replay(graphics::Device& device, scene::RenderWorldSnapshot world, bool out
     graphics::configure_graphics_diagnostics(changed);
     Renderer viewer(device, test::shader_assets());
     viewer.resize(width, height);
-    auto const    mode = trial.mode;
-    auto const    frame = options(mode);
+    auto const mode = trial.mode;
+    auto       frame = options(mode);
+    // Compare lighting budgets on the same surface for camera, maps and rays.
+    // Keep the default fixed readers as a separate TajsGeometry measurement.
+    frame.match_camera_geometry = mode == Mode::Low || mode == Mode::High || mode == Mode::NoAo;
     auto const    scene_name = outside ? "exterior" : "interior";
     Comparison    errors;
     double        gpu_ms = 0, record_ms = 0, publish_ms = 0, wait_ms = 0;
@@ -183,7 +205,7 @@ void replay(graphics::Device& device, scene::RenderWorldSnapshot world, bool out
             EXPECT_EQ(plan.visibility.effective, FrameProvider::FilteredShadows);
             EXPECT_EQ(gi.probe_queries + gi.reflection_slots, 0U);
         }
-        if (mode == Mode::High || mode == Mode::Low || mode == Mode::Deferred || mode == Mode::NoAo) {
+        if (mode == Mode::High || mode == Mode::Low || mode == Mode::Deferred || mode == Mode::NoAo || mode == Mode::MixedGeometry) {
             ASSERT_EQ(plan.diffuse.effective, FrameProvider::DiffuseProbes);
             ASSERT_EQ(plan.specular.effective, FrameProvider::RayTracedReflections);
             EXPECT_EQ(plan.visibility.effective, FrameProvider::FilteredShadows);
@@ -198,6 +220,13 @@ void replay(graphics::Device& device, scene::RenderWorldSnapshot world, bool out
         record_ms += double(completed->record_end_ns - completed->record_begin_ns) / 1e6;
         peak = std::max(peak, memory.total.allocated_bytes);
         auto const& page = viewer.mesh_lods().paging;
+        if (frame.match_camera_geometry || mode == Mode::MixedGeometry) {
+            auto const& demand = viewer.mesh_lods().demand;
+            ASSERT_TRUE(demand);
+            auto const fixed = mode == Mode::MixedGeometry ? GeometryQuality::ExactSource : GeometryQuality::MatchedCamera;
+            EXPECT_EQ(demand->shadows.quality, fixed);
+            EXPECT_EQ(demand->rays.quality, fixed);
+        }
         pages += page.resident;
         requested += page.requested;
         EXPECT_EQ(completed->workload.detail_pages.staging_bytes, page.staging_bytes);
@@ -237,7 +266,7 @@ void replay(graphics::Device& device, scene::RenderWorldSnapshot world, bool out
     EXPECT_GT(errors.changed, 0U);
     EXPECT_GT(errors.total, 0.);
     EXPECT_GT(invalid, 0U);
-    if (mode == Mode::Low || mode == Mode::NoAo) {
+    if (mode == Mode::Low || mode == Mode::NoAo || mode == Mode::MixedGeometry) {
         EXPECT_LT(pages, requested);
         EXPECT_EQ(missing, 0U);
         EXPECT_EQ(deferred, 0U);
@@ -286,14 +315,15 @@ TEST(RendererIndirectRouteGpu, IndirectProvidersAndCoverage) {
     }
     constexpr Case cases[] = {{Mode::Environment, "environment"},
                               {Mode::Screen, "screen"},
-                              {Mode::Low, "low"},
-                              {Mode::High, "high"},
+                              {Mode::Low, "low-matched"},
+                              {Mode::High, "high-matched"},
+                              {Mode::MixedGeometry, "low-mixed-geometry"},
                               {Mode::NoAo, "low-no-ao"},
                               {Mode::Deferred, "low-deferred-shadows"},
                               {Mode::Unavailable, "unavailable"},
                               {Mode::Specular, "specular-only"},
-                              {Mode::Low, "low", true},
-                              {Mode::High, "high", true}};
+                              {Mode::Low, "low-matched", true},
+                              {Mode::High, "high-matched", true}};
     for (bool outside : {false, true}) {
         auto const world = test::route::make_world(outside);
         auto const truth = reference(device, world, outside);
