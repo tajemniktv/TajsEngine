@@ -83,12 +83,16 @@ bool continuous_pose(std::shared_ptr<assets::MeshAsset const> const& previous, s
            (current->deformation_active && current->previous_pose_valid && current->previous_pose_source.lock() == previous);
 }
 
+bool constant_metal(assets::SurfaceMaterial const& material) {
+    return !material.specular_glossiness && material.metallic == 1.0F && !material.metallic_roughness_texture.image &&
+           !material.metallic_texture.image && !material.masked_layer && !material.masked_layer2;
+}
+
 bool refractive(SceneInstance const& instance) {
     auto const& material = instance.material;
-    bool const  constant_metal =
-        !material.specular_glossiness && material.metallic == 1.0F && material.metallic_roughness_texture.image == nullptr;
-    return !instance.fiber_surface() && instance.mesh->shading != assets::MeshShading::Unlit && !material.unlit && !constant_metal &&
-           material.transmission > 0.0F && (material.interface_ior > 0.0F || material.index_of_refraction >= 1.0F);
+    return !instance.fiber_surface() && instance.mesh->shading != assets::MeshShading::Unlit && !material.unlit &&
+           !constant_metal(material) && material.transmission > 0.0F &&
+           (material.interface_ior > 0.0F || material.index_of_refraction >= 1.0F);
 }
 
 bool view_layer(SceneInstance const& instance) { return instance.material.alpha_blend || refractive(instance); }
@@ -317,6 +321,8 @@ InstanceData gpu_instance(SceneInstance const& instance, MaterialTextures::Publi
     // The tangent chart belongs to the evaluated mesh, independent of
     // material overrides and of the page selected by each consumer.
     unsigned const tangent_chart = instance.mesh->tangent_texcoord == 1 ? 256U : 0U;
+    // Ray traversal classifies constant metals without fetching the advanced payload.
+    unsigned const metal_flag = !hair && constant_metal(m) ? 512U : 0U;
     unsigned const coverage = m.alpha_blend ? 2U : 0U;
     unsigned const workflow = hair ? 128U
                                    : (m.unlit || mesh_unlit ? 1U : 0U) | (mesh_unlit && !m.unlit ? 4U : 0U) | (m.interface_thin ? 8U : 0U) |
@@ -327,7 +333,7 @@ InstanceData gpu_instance(SceneInstance const& instance, MaterialTextures::Publi
         .sheen = {sheen.x, sheen.y, sheen.z, m.sheen_roughness},
         .transmission = hair ? XMFLOAT4{} : XMFLOAT4{m.transmission, m.thickness_m, m.attenuation_distance_m, m.dispersion},
         .attenuation = {attenuation.x, attenuation.y, attenuation.z, hair ? 0.0F : m.diffuse_transmission},
-        .diffuse_transmission = {diffuse.x, diffuse.y, diffuse.z, static_cast<float>(coverage | workflow | tangent_chart)},
+        .diffuse_transmission = {diffuse.x, diffuse.y, diffuse.z, static_cast<float>(coverage | workflow | tangent_chart | metal_flag)},
         .maps = {textures.binding(m.specular_texture, TextureColorSpace::Linear),
                  textures.binding(m.specular_color_texture, TextureColorSpace::SRgb),
                  textures.binding(m.coat_texture, TextureColorSpace::Linear),
@@ -379,6 +385,7 @@ GpuAdvancedMaterial gpu_advanced_material(SceneInstance const& instance, Materia
     if (auto const& layer = material.masked_layer) {
         result.masked_color_roughness = {layer->color.x, layer->color.y, layer->color.z, layer->roughness};
         result.masked_factors = {layer->metallic, layer->normal_scale, 0.F, 0.F};
+        result.modifier_metallic_maps[2] = textures.binding(layer->metallic_map, TextureColorSpace::Linear);
         result.masked_maps = {
             textures.binding(layer->mask, TextureColorSpace::Linear), textures.binding(layer->color_map, TextureColorSpace::SRgb),
             textures.binding(layer->metallic_roughness_map, TextureColorSpace::Linear),
@@ -389,6 +396,7 @@ GpuAdvancedMaterial gpu_advanced_material(SceneInstance const& instance, Materia
     if (auto const& layer = material.masked_layer2) {
         result.masked2_color_roughness = {layer->color.x, layer->color.y, layer->color.z, layer->roughness};
         result.masked2_factors = {layer->metallic, layer->normal_scale, 0.F, 0.F};
+        result.modifier_metallic_maps[3] = textures.binding(layer->metallic_map, TextureColorSpace::Linear);
         result.masked2_maps = {
             textures.binding(layer->mask, TextureColorSpace::Linear), textures.binding(layer->color_map, TextureColorSpace::SRgb),
             textures.binding(layer->metallic_roughness_map, TextureColorSpace::Linear),
@@ -396,7 +404,8 @@ GpuAdvancedMaterial gpu_advanced_material(SceneInstance const& instance, Materia
                 ? textures.binding(layer->normal_map, TextureColorSpace::Linear)
                 : 0U};
     }
-    result.paint_modifier_maps[0] = textures.binding(material.paint_modifiers, TextureColorSpace::Linear);
+    result.modifier_metallic_maps[1] = textures.binding(material.metallic_texture, TextureColorSpace::Linear);
+    result.modifier_metallic_maps[0] = textures.binding(material.paint_modifiers, TextureColorSpace::Linear);
     return result;
 }
 } // namespace

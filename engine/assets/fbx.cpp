@@ -622,23 +622,25 @@ private:
         if (!r && !m) {
             return;
         }
-        if (r && m) {
-            same_mapping(*r, *m);
-        }
         using enum RoughnessChannel;
-        auto const& primary = r ? *r : *m;
-        auto        binding = bind(material, primary, image(*primary.file).source, true);
-        auto        metallic = r && m ? image(*m->file).source : nullptr;
-        if (metallic == binding.image)
-            metallic.reset();
+        auto const&                   primary = r ? *r : *m;
+        auto                          binding = bind(material, primary, image(*primary.file).source, true);
+        auto                          metallic = r && m ? image(*m->file).source : nullptr;
+        std::optional<TextureMapping> mapping;
+        if (metallic) {
+            auto const other = texture_mapping(bind(material, *m, metallic, true));
+            if (other != texture_mapping(binding))
+                mapping = other;
+            else if (metallic == binding.image)
+                metallic.reset();
+        }
         MetallicRoughnessChannels const channels{.roughness = r ? (gltf_channels ? Green : Red) : One,
                                                  .metallic = m ? (gltf_channels ? Blue : Red) : One,
                                                  // ufbx preserves the texture unchanged when the shader marks it
                                                  // as glossiness. Keep FBX's existing separate scalar conversion.
                                                  .invert_roughness = glossiness && r.has_value()};
-        material.metallic_roughness = ModelMetallicRoughnessExpression{binding, metallic, channels};
-        binding.image = metallic_roughness_image(binding.image, metallic, channels);
-        surface.metallic_roughness_texture = std::move(binding);
+        material.metallic_roughness = ModelMetallicRoughnessExpression{binding, metallic, channels, mapping};
+        resolve_metallic_roughness(surface, *material.metallic_roughness);
         if (r && !roughness.has_value) {
             surface.roughness = 1;
         }
@@ -869,11 +871,15 @@ private:
             for (std::size_t index = 0; index < material_texture_count; ++index) {
                 auto const  property = static_cast<MaterialProperty>(static_cast<unsigned>(MaterialProperty::BaseColorTexture) + index);
                 auto const& binding = material_texture(*variant, property);
-                if (binding.image && !(binding.texcoord == 0 ? first_uv : second_uv)) {
+                auto const missing_uv = [&](TextureBinding const& map) { return map.image && !(map.texcoord == 0 ? first_uv : second_uv); };
+                if (missing_uv(binding) ||
+                    (property == MaterialProperty::MetallicRoughnessTexture && missing_uv(variant->metallic_texture))) {
                     material_detail::set_texture_binding(*variant, property, {});
                     material.missing_bindings.emplace_back(material_property_metadata(property).name);
-                    if (property == MaterialProperty::MetallicRoughnessTexture)
+                    if (property == MaterialProperty::MetallicRoughnessTexture) {
+                        variant->metallic_texture = {};
                         material.metallic_roughness.reset();
+                    }
                 }
             }
             diagnostic("FBX mesh '" + name + "' lacks unambiguous UV coordinates. Omitted affected texture bindings for '" + material.name +

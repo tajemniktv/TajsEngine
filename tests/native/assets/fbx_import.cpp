@@ -327,6 +327,23 @@ void images_and_pbr(Path const& directory, std::string const& original) {
     require(resolved.metallic_roughness_texture.image &&
                 platform::decode_texture_image(resolved.metallic_roughness_texture.image->bytes()).pixels == packed.pixels,
             "The native material resolver must cook the same pixels as the FBX source adapter.");
+
+    replace(pbr, "    Video: 501", R"(    Texture: 402, "Texture::Metal", "" {
+        Type: "TextureVideoClip"
+        Version: 202
+        FileName: "Textures/Colors.tga"
+        RelativeFilename: "Textures/Colors.tga"
+        Properties70: { P: "UVSet", "KString", "", "", "UVMap" }
+    }
+    Video: 501)");
+    replace(pbr, "    C: \"OO\",501,401",
+            "    C: \"OO\",501,401\n    C: \"OO\",501,402\n    C: \"OP\",402,301,\"3dsMax|main|metalness_map\"");
+    source = load(directory, pbr);
+    auto const& split = material(source, "Painted");
+    require(split.metallic_roughness_texture.address_u == assets::TextureAddress::Clamp &&
+                split.metallic_texture.address_u == assets::TextureAddress::Repeat && split.metallic_texture.image &&
+                platform::decode_texture_image(split.metallic_texture.image->bytes()).pixels.at(6) == 20,
+            "FBX must retain independent addressing when roughness and metalness reference the same image.");
 }
 
 void malformed(Path const& directory, std::string const& original) {

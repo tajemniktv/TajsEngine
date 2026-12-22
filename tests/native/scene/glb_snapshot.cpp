@@ -72,6 +72,17 @@ TEST(SceneGlbSnapshot, RoundTripsGeometryAndBasicMaterial) {
     }
 }
 
+TEST(SceneGlbSnapshot, RejectsIndependentMetallicMappingBeforeWriting) {
+    test::TestDirectory temp;
+    auto const          path = temp.path() / "Separate.glb";
+    auto                world = snapshot_world();
+    auto&               material = world.sections.back().material;
+    material.metallic_roughness_texture.image = material.base_color_texture.image;
+    material.metallic_texture = material.base_color_texture;
+    EXPECT_THROW(scene::export_glb_snapshot(world, path), std::invalid_argument);
+    EXPECT_FALSE(std::filesystem::exists(path));
+}
+
 TEST(SceneGlbSnapshot, RefusesOverwriteAndInvalidDestinations) {
     test::TestDirectory temp;
     auto const          path = temp.path() / "keep.glb";

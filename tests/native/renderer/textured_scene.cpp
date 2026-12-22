@@ -853,14 +853,29 @@ TEST(RendererTexturedSceneGpu, LinearMipDemandUsesEachBindingAndProtectsSharedPi
     EXPECT_EQ(view.material_mips().streamed, 1U);
     EXPECT_EQ(view.material_mips().pinned, 1U);
     EXPECT_GT(view.material_mips().pinned_bytes, 256U * 256U * 4U);
+    // The independent metallic input must contribute its own footprint.
+    // The 32-pixel receiver minifies the full charts. A 1/8-scale metallic
+    // chart covers just 32 of 256 texels and needs mip zero.
+    auto& split = world.sections.front().material;
+    split.specular_texture = {};
+    split.occlusion_texture = {};
+    split.metallic_texture.image = image(204);
+    view.set_interactive_world(world, frame);
+    view.prepare(camera, frame);
+    ASSERT_EQ(view.material_mips().streamed, 3U);
+    EXPECT_EQ(view.material_mips().requests, 3U);
+    EXPECT_GT(view.material_mips().requested_mip, 0U);
+    split.metallic_texture.transform.scale = {.125F, .125F};
+    view.set_interactive_world(world, frame);
+    view.prepare(camera, frame);
+    EXPECT_EQ(view.material_mips().requested_mip, 0U);
+    split.metallic_texture = {};
     // A block-compressed source must stream through identical promotion
     // and publication rules, including budgets smaller than one mip.
-    world.sections.front().material.specular_texture = {};
     auto& normal = world.sections.front().material.normal_texture;
     normal.compression = assets::TextureCompression::BC5;
     normal.transform.scale = {.125F, .125F};
     world.sections.front().material.metallic_roughness_texture = {};
-    world.sections.front().material.occlusion_texture = {};
     frame.material_mip_upload_kib = 1U;
     view.set_interactive_world(world, frame);
     ASSERT_EQ(view.material_mips().streamed, 1U);
@@ -944,6 +959,25 @@ TEST(RendererTexturedSceneGpu, PartialChartRetainsVisibleNormalStripes) {
     EXPECT_LT(full.pixels.at(center) * full.pixels.at(center + 8), -.2F);
     for (unsigned x = 0; x < 12; ++x)
         EXPECT_NEAR(settled.pixels.at(center + x * 4), full.pixels.at(center + x * 4), .002);
+    // A second visible cube fills UV1. The first still needs mip zero:
+    // 16 texels over 32 pixels, regardless of the other island's UV bounds.
+    auto islands = std::make_shared<assets::MeshAsset>(*mesh);
+    for (auto vertex : mesh->vertices) {
+        vertex.position.x += 1.25F;
+        vertex.uv1 = vertex.uv;
+        islands->vertices.push_back(vertex);
+    }
+    for (auto index : mesh->indices)
+        islands->indices.push_back(index + static_cast<unsigned>(mesh->vertices.size()));
+    islands->max.x += 1.25F;
+    box.mesh = islands;
+    world.bounds = box.bounds = test::bounds(box);
+    auto const mixed = capture(true);
+    for (unsigned x = 0; x < 12; ++x)
+        EXPECT_NEAR(mixed.pixels.at(center + x * 4), full.pixels.at(center + x * 4), .002);
+    EXPECT_NEAR(std::abs(mixed.pixels.at(center + 40 * 4)), 1. / std::hypot(1., 1., 221.), .002);
+    box.mesh = mesh;
+    world.bounds = box.bounds = test::bounds(box);
     // The full chart on the same mesh really is minified. Its alternating
     // codes average to 128 and must not force a base-level upload.
     binding.texcoord = 0;

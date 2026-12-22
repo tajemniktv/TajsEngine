@@ -437,7 +437,7 @@ and balance page sizes when the vertex limit binds.
 
 DirectXTex decodes BC1–BC5 and BC7 DDS data and encodes BC1 and BC3–BC5
 blocks in independent stripes. The engine retains the fast BC7 mode-6 encoder.
-Power-of-two uncompressed RGBA8 products use the DirectXTex box mip filter.
+Power-of-two uncompressed linear RGBA8 products use the DirectXTex box mip filter.
 Other products use area-weighted coverage for odd edges, explicit sRGB
 handling and signed HDR data. The engine owns mip layout and cache keys. Automatic import uses the union of material
 bindings. Opaque color and compatible mixed masks use BC7. Coverage color
@@ -497,20 +497,26 @@ doesn't read back the displayed frame.
 
 A metallic/roughness binding can carry a recipe for one or two original
 textures. It selects a linear channel or a constant one for each field and
-can invert the roughness sample. Both fields share a UV mapping and sampler.
-Separate inputs must agree on extent, mip generation and dimension limit.
+can invert the roughness sample. Metallic inherits the primary UV mapping and
+sampler until edited under **Metallic mapping**. An independent mapping
+can reference the same image. Independent mappings, different extents,
+mip generation, product formats or dimension limits produce two separately sampled textures.
+Otherwise both fields pack into one texture. GLB snapshot export rejects
+separate products because the destination slot supports only one mapping.
 The [product builder](../engine/assets/texture_product.cpp) derives green
 roughness and blue metallic from the resolved inputs. Material factors apply
-after sampling. The original texture IDs remain dependencies of the material.
+after sampling. The original texture IDs remain dependencies of the material
+for direct channel selections. OBJ luminance, gain, bias and shininess
+conversion produce native scalar images on each input's own texel grid.
 Changing the sampling settings keeps the recipe. Assigning a replacement
 texture in the inspector replaces the entire binding's image recipe.
 Use **UV → Texture channels** to select the channels, invert roughness or
 choose a second texture for metallic. **UV → Product compression** controls
-the format of the combined texture. The
+the format of both products when sampled separately. Each
 derived image uses linear RGBA8 before optional BC5 G/B or BC7 encoding.
 An override leaves other uses of the same source untouched. Automatic uses
-the primary texture's compression unless it is BC4 or normal-map BC5, in
-which case the combined product stays uncompressed.
+the source compression for each product (the primary source when packed).
+BC4 and normal-map BC5 sources yield uncompressed products.
 
 Use a literal for a known material value. For example, `--set-asset-property
 ID roughness 0.625` writes that value directly. For a variation based on the
@@ -1826,12 +1832,12 @@ Interactive raster views can also limit [material mip uploads](../engine/rendere
 Views merge projected footprint requests for compressed and uncompressed sRGB opaque
 base color and linear normal, metallic-roughness and occlusion maps.
 Each streamed binding selects UV0 or UV1 on the current mesh. The view
-caches each set's coordinate span by mesh while the publication is live.
-The absolute linear UV transform projects this rectangle onto the texture
-axes. A partial chart can request finer levels than the scale-only estimate.
-Repetition cannot reduce that estimate. This remains a section bound.
-Separated islands, unused vertices and varying perspective can hide a
-local need for finer detail. An incompatible use of the same
+caches bounds and both UV spans per connected component of the indexed
+triangles, ignoring unused vertices. Each visible component contributes a
+request using its projected bounds and the absolute linear UV transform.
+A small UV island can request finer levels even when another spans the
+whole image. Repetition cannot reduce the scale-only estimate. Distortion
+and perspective within a connected component can still hide local detail. An incompatible use of the same
 texture interpretation pins the chain for all receivers in the view.
 The pinned suffix keeps the levels with a longest edge of 64
 texels or less available under pressure, rounded up to a legal block

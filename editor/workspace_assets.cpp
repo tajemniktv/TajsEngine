@@ -79,8 +79,10 @@ std::vector<MenuItem> channel_choices(assets::AssetTextureBinding const& binding
                     next.channels.invert_roughness = false;
             } else {
                 next.channels.metallic = channel;
-                if (!i)
+                if (!i) {
                     next.metallic_texture = {};
+                    next.metallic_mapping.reset();
+                }
             }
             channels.push_back({.id = std::format("asset.{}.{}", rough ? "roughness" : "metallic", i),
                                 .label = std::wstring(rough ? L"Roughness · " : L"Metallic · ") + scalar_channels[i],
@@ -103,7 +105,7 @@ std::vector<MenuItem> channel_choices(assets::AssetTextureBinding const& binding
                         .choose =
                             [choose_source, recipe, primary = binding.texture, update] {
                                 choose_source([recipe, primary, update](AssetId source) mutable {
-                                    recipe.metallic_texture = source == primary ? AssetId{} : source;
+                                    recipe.metallic_texture = source == primary && !recipe.metallic_mapping ? AssetId{} : source;
                                     update(recipe);
                                 });
                             },
@@ -1715,10 +1717,11 @@ void Workspace::State::build_asset_inspector(Item& root, Box b, DocumentTab cons
                     if (auto const& recipe = binding.metallic_roughness) {
                         auto const& channels = recipe->channels;
                         auto const  metal = recipe->metallic_texture ? recipe->metallic_texture : binding.texture;
-                        tooltips[widget_id] = std::format(L"Roughness · {}{}\nMetallic · {}\nLinear channels · shared UV and sampler",
-                                                          channels.invert_roughness ? L"1 − " : L"",
-                                                          channel_source(native_assets(), binding.texture, channels.roughness),
-                                                          channel_source(native_assets(), metal, channels.metallic));
+                        tooltips[widget_id] =
+                            std::format(L"Roughness · {}{}\nMetallic · {}\nLinear channels · {}", channels.invert_roughness ? L"1 − " : L"",
+                                        channel_source(native_assets(), binding.texture, channels.roughness),
+                                        channel_source(native_assets(), metal, channels.metallic),
+                                        recipe->metallic_mapping ? L"Independent metallic mapping" : L"Shared UV and sampler");
                     }
                     auto const options_id = widget_id + ".sampling";
                     auto&      options = button(
@@ -1754,98 +1757,138 @@ void Workspace::State::build_asset_inspector(Item& root, Box b, DocumentTab cons
                                                                       product_choices(binding, apply));
                                                     }});
                             }
-                            for (unsigned channel = 0U; channel < 2U; ++channel) {
-                                auto value = binding;
-                                value.texcoord = channel;
-                                settings.push_back({.id = key("asset.binding.uv", channel),
-                                                    .label = L"UV channel " + std::to_wstring(channel),
-                                                    .choose = [apply, value] { apply(value); },
-                                                    .enabled = binding.texcoord != channel});
+                            auto const add_mapping = [this](std::vector<MenuItem>& items, auto mapping, auto commit) {
+                                for (unsigned channel = 0U; channel < 2U; ++channel) {
+                                    auto value = mapping;
+                                    value.texcoord = channel;
+                                    items.push_back({.id = key("asset.binding.uv", channel),
+                                                     .label = L"UV channel " + std::to_wstring(channel),
+                                                     .choose = [commit, value] { commit(value); },
+                                                     .enabled = mapping.texcoord != channel});
+                                }
+                                constexpr std::array address_modes{L"Repeat", L"Clamp", L"Mirror"};
+                                for (unsigned mode = 0U; mode < address_modes.size(); ++mode) {
+                                    auto const address = static_cast<assets::TextureAddress>(mode);
+                                    auto       u = mapping;
+                                    u.address_u = address;
+                                    auto v = mapping;
+                                    v.address_v = address;
+                                    items.push_back({.id = key("asset.binding.u", mode),
+                                                     .label = std::wstring(L"U wrap · ") + address_modes[mode],
+                                                     .choose = [commit, u] { commit(u); },
+                                                     .enabled = address != mapping.address_u});
+                                    items.push_back({.id = key("asset.binding.v", mode),
+                                                     .label = std::wstring(L"V wrap · ") + address_modes[mode],
+                                                     .choose = [commit, v] { commit(v); },
+                                                     .enabled = address != mapping.address_v});
+                                }
+                                constexpr std::array filters{L"Linear", L"Nearest"};
+                                for (unsigned mode = 0U; mode < filters.size(); ++mode) {
+                                    auto const filter = static_cast<assets::TextureFilter>(mode);
+                                    auto       minification = mapping;
+                                    minification.sampling.minification = filter;
+                                    auto magnification = mapping;
+                                    magnification.sampling.magnification = filter;
+                                    items.push_back({.id = key("asset.binding.minification", mode),
+                                                     .label = std::wstring(L"Minification · ") + filters[mode],
+                                                     .choose = [commit, minification] { commit(minification); },
+                                                     .enabled = filter != mapping.sampling.minification});
+                                    items.push_back({.id = key("asset.binding.magnification", mode),
+                                                     .label = std::wstring(L"Magnification · ") + filters[mode],
+                                                     .choose = [commit, magnification] { commit(magnification); },
+                                                     .enabled = filter != mapping.sampling.magnification});
+                                }
+                                constexpr std::array mip_filters{L"Linear", L"Nearest", L"None"};
+                                for (unsigned mode = 0U; mode < mip_filters.size(); ++mode) {
+                                    auto value = mapping;
+                                    value.sampling.mipmaps = static_cast<assets::TextureMipFilter>(mode);
+                                    items.push_back({.id = key("asset.binding.mipmaps", mode),
+                                                     .label = std::wstring(L"Mip filtering · ") + mip_filters[mode],
+                                                     .choose = [commit, value] { commit(value); },
+                                                     .enabled = value.sampling.mipmaps != mapping.sampling.mipmaps});
+                                }
+                                items.push_back({.id = "asset.binding.offset",
+                                                 .label = std::format(L"Offset · {:.3g}, {:.3g}…", mapping.transform.offset[0],
+                                                                      mapping.transform.offset[1]),
+                                                 .choose = [this, mapping, commit] {
+                                                     ask_asset_text(L"UV offset (U, V)",
+                                                                    std::format(L"{:.9g}, {:.9g}", mapping.transform.offset[0],
+                                                                                mapping.transform.offset[1]),
+                                                                    [value = mapping, commit](std::wstring text_value) mutable {
+                                                                        value.transform.offset = texture_pair(text_value);
+                                                                        commit(value);
+                                                                    });
+                                                 }});
+                                items.push_back({.id = "asset.binding.scale",
+                                                 .label = std::format(L"Scale · {:.3g}, {:.3g}…", mapping.transform.scale[0],
+                                                                      mapping.transform.scale[1]),
+                                                 .choose = [this, mapping, commit] {
+                                                     ask_asset_text(L"UV scale (U, V)",
+                                                                    std::format(L"{:.9g}, {:.9g}", mapping.transform.scale[0],
+                                                                                mapping.transform.scale[1]),
+                                                                    [value = mapping, commit](std::wstring text_value) mutable {
+                                                                        value.transform.scale = texture_pair(text_value);
+                                                                        commit(value);
+                                                                    });
+                                                 }});
+                                items.push_back(
+                                    {.id = "asset.binding.rotation",
+                                     .label = std::format(L"Rotation · {:.3g}°…", DirectX::XMConvertToDegrees(mapping.transform.rotation)),
+                                     .choose = [this, mapping, commit] {
+                                         ask_asset_text(L"UV rotation (degrees)",
+                                                        std::format(L"{:.9g}", DirectX::XMConvertToDegrees(mapping.transform.rotation)),
+                                                        [value = mapping, commit](std::wstring text_value) mutable {
+                                                            value.transform.rotation =
+                                                                DirectX::XMConvertToRadians(scene::parse_finite_number(utf8(text_value)));
+                                                            commit(value);
+                                                        });
+                                     }});
+                                items.push_back({.id = "asset.binding.transform_reset",
+                                                 .label = L"Reset UV transform",
+                                                 .choose =
+                                                     [value = mapping, commit]() mutable {
+                                                         value.transform = {};
+                                                         commit(value);
+                                                     },
+                                                 .enabled = mapping.transform != assets::TextureTransform{}});
+                            };
+                            if (property_id == MaterialProperty::MetallicRoughnessTexture) {
+                                auto recipe = binding.metallic_roughness.value_or(assets::MetallicRoughnessExpression{});
+                                settings.push_back(
+                                    {.id = "asset.binding.metallic_mapping",
+                                     .label = recipe.metallic_mapping ? L"Metallic mapping · Independent…" : L"Metallic mapping · Shared…",
+                                     .choose =
+                                         [this, options_id, binding, recipe, apply, add_mapping] {
+                                             auto const* target = tree.find(options_id);
+                                             if (!target)
+                                                 return;
+                                             std::vector<MenuItem> choices;
+                                             choices.push_back({.id = "asset.metallic.share",
+                                                                .label = L"Use roughness mapping",
+                                                                .choose =
+                                                                    [value = binding, apply]() mutable {
+                                                                        auto& expression = *value.metallic_roughness;
+                                                                        expression.metallic_mapping.reset();
+                                                                        if (expression.metallic_texture == value.texture)
+                                                                            expression.metallic_texture = {};
+                                                                        apply(value);
+                                                                    },
+                                                                .enabled = recipe.metallic_mapping.has_value()});
+                                             add_mapping(choices, recipe.metallic_mapping.value_or(assets::texture_mapping(binding)),
+                                                         [binding, recipe, apply](assets::TextureMapping mapping) {
+                                                             auto  value = binding;
+                                                             auto& expression = value.metallic_roughness.emplace(recipe);
+                                                             if (!expression.metallic_texture)
+                                                                 expression.metallic_texture = value.texture;
+                                                             expression.metallic_mapping = mapping;
+                                                             apply(value);
+                                                         });
+                                             open_menu("menu.asset.metallic_mapping", target->bounds, std::move(choices));
+                                         },
+                                     .enabled = recipe.channels.roughness != assets::RoughnessChannel::One &&
+                                                recipe.channels.metallic != assets::RoughnessChannel::One});
                             }
-                            constexpr std::array address_modes{L"Repeat", L"Clamp", L"Mirror"};
-                            for (unsigned mode = 0U; mode < address_modes.size(); ++mode) {
-                                auto const address = static_cast<assets::TextureAddress>(mode);
-                                auto       u = binding;
-                                u.address_u = address;
-                                auto v = binding;
-                                v.address_v = address;
-                                settings.push_back({.id = key("asset.binding.u", mode),
-                                                    .label = std::wstring(L"U wrap · ") + address_modes[mode],
-                                                    .choose = [apply, u] { apply(u); },
-                                                    .enabled = address != binding.address_u});
-                                settings.push_back({.id = key("asset.binding.v", mode),
-                                                    .label = std::wstring(L"V wrap · ") + address_modes[mode],
-                                                    .choose = [apply, v] { apply(v); },
-                                                    .enabled = address != binding.address_v});
-                            }
-                            constexpr std::array filters{L"Linear", L"Nearest"};
-                            for (unsigned mode = 0U; mode < filters.size(); ++mode) {
-                                auto const filter = static_cast<assets::TextureFilter>(mode);
-                                auto       minification = binding;
-                                minification.sampling.minification = filter;
-                                auto magnification = binding;
-                                magnification.sampling.magnification = filter;
-                                settings.push_back({.id = key("asset.binding.minification", mode),
-                                                    .label = std::wstring(L"Minification · ") + filters[mode],
-                                                    .choose = [apply, minification] { apply(minification); },
-                                                    .enabled = filter != binding.sampling.minification});
-                                settings.push_back({.id = key("asset.binding.magnification", mode),
-                                                    .label = std::wstring(L"Magnification · ") + filters[mode],
-                                                    .choose = [apply, magnification] { apply(magnification); },
-                                                    .enabled = filter != binding.sampling.magnification});
-                            }
-                            constexpr std::array mip_filters{L"Linear", L"Nearest", L"None"};
-                            for (unsigned mode = 0U; mode < mip_filters.size(); ++mode) {
-                                auto value = binding;
-                                value.sampling.mipmaps = static_cast<assets::TextureMipFilter>(mode);
-                                settings.push_back({.id = key("asset.binding.mipmaps", mode),
-                                                    .label = std::wstring(L"Mip filtering · ") + mip_filters[mode],
-                                                    .choose = [apply, value] { apply(value); },
-                                                    .enabled = value.sampling.mipmaps != binding.sampling.mipmaps});
-                            }
-                            settings.push_back({.id = "asset.binding.offset",
-                                                .label = std::format(L"Offset · {:.3g}, {:.3g}…", binding.transform.offset[0],
-                                                                     binding.transform.offset[1]),
-                                                .choose = [this, binding, apply] {
-                                                    ask_asset_text(L"UV offset (U, V)",
-                                                                   std::format(L"{:.9g}, {:.9g}", binding.transform.offset[0],
-                                                                               binding.transform.offset[1]),
-                                                                   [value = binding, apply](std::wstring text_value) mutable {
-                                                                       value.transform.offset = texture_pair(text_value);
-                                                                       apply(value);
-                                                                   });
-                                                }});
-                            settings.push_back(
-                                {.id = "asset.binding.scale",
-                                 .label = std::format(L"Scale · {:.3g}, {:.3g}…", binding.transform.scale[0], binding.transform.scale[1]),
-                                 .choose = [this, binding, apply] {
-                                     ask_asset_text(L"UV scale (U, V)",
-                                                    std::format(L"{:.9g}, {:.9g}", binding.transform.scale[0], binding.transform.scale[1]),
-                                                    [value = binding, apply](std::wstring text_value) mutable {
-                                                        value.transform.scale = texture_pair(text_value);
-                                                        apply(value);
-                                                    });
-                                 }});
-                            settings.push_back(
-                                {.id = "asset.binding.rotation",
-                                 .label = std::format(L"Rotation · {:.3g}°…", DirectX::XMConvertToDegrees(binding.transform.rotation)),
-                                 .choose = [this, binding, apply] {
-                                     ask_asset_text(L"UV rotation (degrees)",
-                                                    std::format(L"{:.9g}", DirectX::XMConvertToDegrees(binding.transform.rotation)),
-                                                    [value = binding, apply](std::wstring text_value) mutable {
-                                                        value.transform.rotation =
-                                                            DirectX::XMConvertToRadians(scene::parse_finite_number(utf8(text_value)));
-                                                        apply(value);
-                                                    });
-                                 }});
-                            settings.push_back({.id = "asset.binding.transform_reset",
-                                                .label = L"Reset UV transform",
-                                                .choose =
-                                                    [value = binding, apply]() mutable {
-                                                        value.transform = {};
-                                                        apply(value);
-                                                    },
-                                                .enabled = binding.transform != assets::TextureTransform{}});
+                            add_mapping(settings, binding, apply);
                             open_menu("menu.asset.texture_sampling", anchor->bounds, std::move(settings));
                         },
                         static_cast<bool>(binding.texture));

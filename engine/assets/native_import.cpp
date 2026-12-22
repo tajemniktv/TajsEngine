@@ -580,7 +580,9 @@ std::vector<AssetId> import_model_meshes(AssetDatabase& staged, ModelSource cons
                 if (expression) {
                     material.textures[slot].metallic_roughness = MetallicRoughnessExpression{
                         .channels = expression->channels,
-                        .metallic_texture = expression->metallic ? images.at(expression->metallic.get()) : AssetId{}};
+                        .metallic_texture = expression->metallic ? images.at(expression->metallic.get()) : AssetId{},
+                        .metallic_mapping = expression->metallic_mapping};
+                    material.surface.metallic_texture = {};
                 }
                 material_detail::set_texture_binding(material.surface, property, {});
             }

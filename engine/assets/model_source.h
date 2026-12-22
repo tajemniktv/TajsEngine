@@ -109,7 +109,10 @@ struct ModelMetallicRoughnessExpression {
     TextureBinding                    primary;
     std::shared_ptr<ImageAsset const> metallic;
     MetallicRoughnessChannels         channels;
+    std::optional<TextureMapping>     metallic_mapping{};
 };
+
+void resolve_metallic_roughness(SurfaceMaterial& surface, ModelMetallicRoughnessExpression const& expression);
 
 struct ModelMaterialSource {
     std::string                                     name, key;

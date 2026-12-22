@@ -362,7 +362,7 @@ float2 ray_interpolate_uv(float2 a, float2 b, float2 c, float2 barycentrics)
 
 bool ray_material_is_constant_metal(RayGpuMaterial material)
 {
-    return material.material_factors.y == 1.0 && material.textures.y == 0u;
+    return (uint(material.layers.diffuse_transmission.w) & 512u) != 0u;
 }
 
 public bool ray_material_has_connection_boundary(GpuMaterialLayers layers)

@@ -112,6 +112,9 @@ struct Glb {
         if (source.base_color_texture.image) {
             pbr["baseColorTexture"] = texture(source.base_color_texture, true);
         }
+        if (source.metallic_texture.image)
+            throw std::invalid_argument(
+                "GLB snapshots require metallic and roughness to share a packed texture. Check their mappings, dimensions and mip settings.");
         if (source.metallic_roughness_texture.image) {
             pbr["metallicRoughnessTexture"] = texture(source.metallic_roughness_texture, false);
         }

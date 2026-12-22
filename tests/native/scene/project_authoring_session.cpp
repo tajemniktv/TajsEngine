@@ -1381,8 +1381,10 @@ TEST(SceneProjectAuthoringSession, MetallicRoughnessRecipeEditHistoryAndPlayIsol
         EXPECT_FLOAT_EQ(material.metallic, .5F);
         auto const& input = material.metallic_roughness_texture.image;
         expect(bool(input), "The inherited recipe needs a cooked image.");
-        auto const decoded = platform::decode_texture_image(input->bytes());
-        return std::array{decoded.pixels.at(1U), decoded.pixels.at(2U)};
+        auto const  decoded = platform::decode_texture_image(input->bytes());
+        auto const& second = material.metallic_texture.image;
+        auto const  metal = second ? platform::decode_texture_image(second->bytes()).pixels.at(2U) : decoded.pixels.at(2U);
+        return std::array{decoded.pixels.at(1U), metal};
     };
     auto const           baseline = extract(session);
     auto const           old_gloss = session.database()->find(gloss)->get<Texture2DAsset>()->image;
@@ -1400,6 +1402,8 @@ TEST(SceneProjectAuthoringSession, MetallicRoughnessRecipeEditHistoryAndPlayIsol
     EXPECT_EQ(format_edit.documents, std::vector{asset(gloss)});
     EXPECT_EQ(session.database()->find(gloss)->get<Texture2DAsset>()->image, old_gloss);
     auto const formatted = extract(session);
+    EXPECT_FALSE(row(baseline, receiver).material.metallic_texture.image);
+    ASSERT_TRUE(row(formatted, receiver).material.metallic_texture.image);
     EXPECT_EQ(texels(formatted), texels(baseline));
     EXPECT_EQ(row(formatted, receiver).material.metallic_roughness_texture.compression, TextureCompression::BC7);
 
@@ -1410,6 +1414,9 @@ TEST(SceneProjectAuthoringSession, MetallicRoughnessRecipeEditHistoryAndPlayIsol
     EXPECT_EQ(source_edit.documents, std::vector{asset(metallic)});
     auto const edited = extract(session);
     EXPECT_EQ(texels(edited), (std::array<std::uint8_t, 2>{64, 201}));
+    EXPECT_EQ(row(edited, receiver).material.metallic_roughness_texture.image,
+              row(formatted, receiver).material.metallic_roughness_texture.image);
+    EXPECT_NE(row(edited, receiver).material.metallic_texture.image, row(formatted, receiver).material.metallic_texture.image);
     EXPECT_EQ(row(edited, receiver).mesh, row(baseline, receiver).mesh);
     EXPECT_EQ(row(edited, unrelated).mesh, row(baseline, unrelated).mesh);
     EXPECT_TRUE(session.database()->find(receiver_mesh)->shares_payload(receiver_record));

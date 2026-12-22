@@ -339,7 +339,23 @@ TEST(AssetsObjImport, IndependentPackedChannels) {
     assets::AssetId       material_id;
     assets::AssetId       roughness_id;
     assets::AssetId       metallic_id;
-    auto                  check = [&](unsigned rough, unsigned metal, unsigned height = 1) {
+    auto                  publish = [&](assets::NativeImportSource imported) {
+        assets::NativeImportProposal proposal{};
+        proposal.source = std::move(imported);
+        proposal.options.existing = scene_id;
+        auto draft = catalog;
+        assets::prepare_native_import(draft, proposal);
+        for (auto const& row : proposal.review.rows)
+            ASSERT_FALSE(row.blocking) << row.key << " " << row.detail;
+        assets::accept_native_import(draft, proposal);
+        catalog = std::move(draft);
+        ASSERT_TRUE(proposal.result.asset);
+        EXPECT_FALSE(proposal.result.replace_hierarchy);
+        if (scene_id)
+            EXPECT_EQ(proposal.result.asset, scene_id);
+        scene_id = proposal.result.asset;
+    };
+    auto check = [&](unsigned rough, unsigned metal, unsigned height = 1, unsigned metal_height = 1) {
         write(directory / "test.mtl", "newmtl Test\nPr 1\nPm 0.5\nmap_Pr -imfchan r r.png\nmap_Pm -imfchan r m.png\n");
         auto const source = directory / "test.obj";
         write(source, geometry);
@@ -353,17 +369,25 @@ TEST(AssetsObjImport, IndependentPackedChannels) {
         auto const packed = platform::decode_texture_image(map->bytes());
         ASSERT_EQ(packed.pixels.size(), 8U * height);
         EXPECT_EQ(packed.pixels[1], rough);
-        EXPECT_EQ(packed.pixels[2], metal);
+        bool const split = height != metal_height;
+        EXPECT_EQ(packed.pixels[2], split ? 255U : metal);
         EXPECT_EQ(packed.pixels[5], 204U);
-        EXPECT_EQ(packed.pixels[6], 153U);
+        EXPECT_EQ(packed.pixels[6], split ? 255U : 153U);
+        auto const check_secondary = [&](assets::SurfaceMaterial const& surface) {
+            ASSERT_EQ(bool(surface.metallic_texture.image), split);
+            if (!split)
+                return;
+            auto const secondary = platform::decode_texture_image(surface.metallic_texture.image->bytes());
+            ASSERT_EQ(secondary.pixels.size(), 8U * metal_height);
+            EXPECT_EQ(secondary.height, metal_height);
+            EXPECT_EQ(secondary.pixels[1], 255U);
+            EXPECT_EQ(secondary.pixels[2], metal);
+            EXPECT_EQ(secondary.pixels[6], 153U);
+        };
+        check_secondary(m);
         ASSERT_TRUE(scene.material_sources.at(0).metallic_roughness);
         auto const fingerprint = imported.fingerprint;
-        auto const result = assets::apply_native_import(catalog, std::move(imported), {.existing = scene_id});
-        ASSERT_TRUE(result.asset);
-        EXPECT_FALSE(result.replace_hierarchy);
-        if (scene_id)
-            EXPECT_EQ(result.asset, scene_id);
-        scene_id = result.asset;
+        ASSERT_NO_FATAL_FAILURE(publish(std::move(imported)));
         auto const* native = catalog.find(source, "material:name:Test");
         ASSERT_NE(native, nullptr);
         auto const* roughness = catalog.find(source, "texture:path:r.png");
@@ -387,22 +411,39 @@ TEST(AssetsObjImport, IndependentPackedChannels) {
         auto const output = platform::decode_texture_image(resolved.metallic_roughness_texture.image->bytes());
         EXPECT_EQ(output.height, height);
         EXPECT_EQ(output.pixels, packed.pixels);
+        check_secondary(resolved);
     };
     check(51, 102);
     store("m.png", 17, 153);
     check(51, 17);
     store("r.png", 89, 204, 2);
     store("m.png", 122, 153, 2);
-    check(89, 122, 2);
-    auto const previous = catalog;
+    check(89, 122, 2, 2);
     store("r.png", 44, 204, 3);
-    auto const source = directory / "test.obj";
-    EXPECT_THROW(assets::apply_native_import(catalog, assets::read_native_import(source, assets::AssetKind::Scene), {.existing = scene_id}),
-                 std::invalid_argument);
-    EXPECT_TRUE(catalog.change_candidates(previous).empty());
+    check(44, 122, 3, 2);
+    store("r.png", 89, 204, 2);
+    check(89, 122, 2, 2);
     for (auto option : {"-clamp on", "-o 0.5 0"}) {
         write(directory / "test.mtl", std::string{"newmtl Test\nmap_Pr r.png\nmap_Pm "} + option + " m.png\n");
-        rejected(directory, geometry, "must share UV transforms");
+        auto        weighted = assets::read_native_import(directory / "test.obj", assets::AssetKind::Scene);
+        auto const& surface = *std::get<assets::ModelSource>(weighted.payload).material_sources.at(0).surface;
+        ASSERT_TRUE(surface.metallic_texture.image);
+        // Rec. 709 luminance of (89,9,7) and (122,9,7), rounded to UNORM8.
+        EXPECT_EQ(platform::decode_texture_image(surface.metallic_roughness_texture.image->bytes()).pixels.at(1), 26);
+        EXPECT_EQ(platform::decode_texture_image(surface.metallic_texture.image->bytes()).pixels.at(2), 33);
+        write(directory / "test.mtl", std::string{"newmtl Test\nmap_Pr -imfchan r r.png\nmap_Pm -imfchan b "} + option + " r.png\n");
+        auto        imported = assets::read_native_import(directory / "test.obj", assets::AssetKind::Scene);
+        auto const& recipe = std::get<assets::ModelSource>(imported.payload).material_sources.at(0).metallic_roughness;
+        ASSERT_TRUE(recipe && recipe->metallic_mapping);
+        EXPECT_EQ(recipe->primary.image, recipe->metallic);
+        ASSERT_NO_FATAL_FAILURE(publish(std::move(imported)));
+        auto const resolved = catalog.resolve_material(material_id);
+        ASSERT_TRUE(resolved.metallic_texture.image);
+        EXPECT_EQ(platform::decode_texture_image(resolved.metallic_texture.image->bytes()).pixels.at(2), 7U);
+        if (std::string_view(option) == "-clamp on")
+            EXPECT_EQ(resolved.metallic_texture.address_u, assets::TextureAddress::Clamp);
+        else
+            EXPECT_EQ(resolved.metallic_texture.texcoord, 1U);
     }
 }
 

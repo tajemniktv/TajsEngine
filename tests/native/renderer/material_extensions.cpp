@@ -549,6 +549,58 @@ TEST(RendererMaterialExtensionsGpu, PackedSignalsAndIndependentCoverage) {
     }
 }
 
+TEST(RendererMaterialExtensionsGpu, IndependentMetallicCoordinatesAndLayers) {
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    Renderer         viewer(device, test::shader_assets());
+    viewer.resize(width, height);
+    auto world = test::world();
+    world.camera.position = {0, 0, -6};
+    world.lights.clear();
+    auto& row = world.sections.emplace_back(test::section(123));
+    row.mesh = sheet();
+    auto& material = row.material;
+    material = {};
+    material.metallic = .5F;
+    material.roughness = .75F;
+    material.metallic_roughness_texture.image = texel({255, 68, 0, 255});
+    // Two BGRA texels with different blue values. The primary map has zero blue.
+    auto map = std::make_shared<assets::ImageAsset>();
+    map->encoded = texel({255, 0, 102, 255})->encoded;
+    map->encoded[12] = 2;
+    map->encoded.insert(map->encoded.end(), {204, 0, 255, 255});
+    auto& metal = material.metallic_texture;
+    metal.image = map;
+    metal.transform.scale = {0, 0};
+    auto check = [&](double metallic) {
+        test::publish(viewer, world, true);
+        for (auto primary : test::primary_cases) {
+            SCOPED_TRACE(primary.label);
+            FrameOptions frame;
+            primary.apply(frame);
+            for (auto output : {Output::Roughness, Output::Metallic}) {
+                select_frame_output(frame, output);
+                viewer.draw(world.camera, frame);
+                ASSERT_TRUE(primary.matches(viewer.frame_plan()));
+                EXPECT_NEAR(center(viewer.capture_linear(output))[0], output == Output::Roughness ? .2 : metallic, .002);
+            }
+        }
+    };
+    metal.transform.offset = {.25F, .5F};
+    check(.2);
+    metal.transform.offset[0] = .75F;
+    check(.4);
+    material.masked_layer = assets::MaskedSurfaceLayer{};
+    auto& lower = *material.masked_layer;
+    lower.mask.image = texel({85, 0, 0, 255});
+    lower.roughness = .2F;
+    lower.metallic = 1.F;
+    lower.metallic_map.image = texel({0, 0, 255, 255});
+    material.masked_layer2 = lower;
+    material.masked_layer2->metallic_map.image = texel({255, 255, 51, 255});
+    check(7. / 15.); // A third toward 1 gives .6, then a third toward .2.
+}
+
 TEST(RendererMaterialExtensionsGpu, CompressionEditUploadsOnlyTheChangedProduct) {
     using namespace assets;
     AssetDatabase   database;

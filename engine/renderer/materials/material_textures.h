@@ -71,14 +71,18 @@ public:
             std::array<float, 2> scale;
         };
         struct Chart {
-            std::weak_ptr<assets::MeshAsset const> mesh;
-            std::array<double, 2>                  span;
+            scene::Bounds                    bounds;
+            std::array<DirectX::XMFLOAT2, 2> low, high;
         };
-        std::array<std::unordered_map<assets::MeshAsset const*, Chart>, 2> charts;
-        bool                                                               streaming = false;
-        std::map<unsigned, StreamView>                                     streams;
-        std::vector<Footprint>                                             footprints;
-        MaterialMipStats                                                   traffic;
+        struct MeshCharts {
+            std::weak_ptr<assets::MeshAsset const> mesh;
+            std::vector<Chart>                     islands;
+        };
+        std::unordered_map<assets::MeshAsset const*, MeshCharts> charts;
+        bool                                                     streaming = false;
+        std::map<unsigned, StreamView>                           streams;
+        std::vector<Footprint>                                   footprints;
+        MaterialMipStats                                         traffic;
         using Slots = std::unordered_map<RenderTextureKey, unsigned, RenderTextureKeyHash>;
         std::vector<std::shared_ptr<RenderTexture const>>                                         entries;
         Slots                                                                                     slots;

@@ -285,6 +285,8 @@ void validate_texture_mapping(MeshAsset const& mesh, MaterialProperty const prop
 }
 
 void validate_material_geometry(assets::MeshAsset const& mesh, SurfaceMaterial const& material) {
+    if (auto const& m = material.metallic_texture; m.image)
+        validate_texture_mapping(mesh, MaterialProperty::MetallicRoughnessTexture, m.texcoord, m.address_u, m.address_v);
     for (std::size_t slot = first_texture; slot < first_texture + material_texture_count; ++slot) {
         auto const  property = static_cast<MaterialProperty>(slot);
         auto const& binding = material.*texture_member(property);

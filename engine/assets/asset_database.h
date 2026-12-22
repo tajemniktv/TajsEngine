@@ -115,15 +115,17 @@ std::optional<SharedCollisionGeometry> shared_collision_geometry(StaticMeshAsset
 
 struct MetallicRoughnessExpression {
     MetallicRoughnessChannels channels;
-    // Both operands use the binding's coordinates and sampler. An absent
-    // secondary source reads both channels from the primary image.
+    // Without a secondary source both channels read the primary image.
     AssetId                           metallic_texture;
     std::optional<TextureCompression> compression{};
+    // Absent means inherit the primary mapping, including later edits.
+    std::optional<TextureMapping> metallic_mapping{};
 
     [[nodiscard]] bool valid(AssetId primary) const {
         using enum RoughnessChannel;
-        return primary && valid_metallic_roughness_channels(channels) &&
-               (!metallic_texture || (metallic_texture != primary && channels.roughness != One && channels.metallic != One)) &&
+        return primary && valid_metallic_roughness_channels(channels) && (!metallic_mapping || metallic_texture) &&
+               (!metallic_texture ||
+                ((metallic_texture != primary || metallic_mapping) && channels.roughness != One && channels.metallic != One)) &&
                (!compression || *compression == TextureCompression::None || *compression == TextureCompression::BC7 ||
                 *compression == TextureCompression::BC5MetallicRoughness);
     }
@@ -149,6 +151,10 @@ struct AssetTextureBinding {
 
     bool operator==(AssetTextureBinding const&) const = default;
 };
+
+inline TextureMapping texture_mapping(AssetTextureBinding const& binding) {
+    return {binding.texcoord, binding.address_u, binding.address_v, binding.transform, binding.sampling};
+}
 
 enum class ShadingModel { PhysicallyBased };
 
@@ -358,7 +364,6 @@ public:
     // Missing values reset the instance override, or restore the engine default on a material.
     bool set_material_parameter(AssetId id, std::string_view property_name, std::optional<std::string_view> const& value);
     void set_material_texture(AssetId id, std::string_view property_name, std::optional<AssetTextureBinding> const& binding);
-    [[nodiscard]] TextureBinding resolve_texture_binding(AssetTextureBinding const& binding) const;
     [[nodiscard]] SurfaceMaterial resolve_material(AssetId id) const;
     void validate_authored_material_geometry(MeshAsset const& mesh, MaterialAsset const& material) const;
     [[nodiscard]] MaterialAsset resolve_authored_material(AssetId id) const;

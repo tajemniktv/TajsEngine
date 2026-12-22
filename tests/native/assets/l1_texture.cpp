@@ -77,6 +77,30 @@ TEST(AssetsL1Texture, RecipeCompressionIsLocalToMaterialUse) {
     EXPECT_EQ(database.resolve_material(material).metallic_roughness_texture.compression, None);
 }
 
+TEST(AssetsL1Texture, AutoPreservesDistinctScalarFormatsUntilExplicitProductOverride) {
+    using enum TextureCompression;
+    AssetDatabase       database;
+    auto const          image = std::make_shared<ImageAsset const>(ImageAsset::imported(source));
+    auto const          rough = database.create("Roughness", Texture2DAsset{.image = image, .compression = None});
+    auto const          metal = database.create("Metallic", Texture2DAsset{.image = image, .compression = BC7});
+    auto const          material = database.create("Finish", MaterialAsset{});
+    AssetTextureBinding binding{.texture = rough,
+                                .metallic_roughness = MetallicRoughnessExpression{.channels = {}, .metallic_texture = metal}};
+    constexpr auto      slot = "metallic_roughness_texture";
+    database.set_material_texture(material, slot, binding);
+    auto const split = database.resolve_material(material);
+    EXPECT_EQ(split.metallic_roughness_texture.compression, None);
+    ASSERT_TRUE(split.metallic_texture.image);
+    EXPECT_EQ(split.metallic_texture.compression, BC7);
+    binding.metallic_roughness->compression = BC5MetallicRoughness;
+    database.set_material_texture(material, slot, binding);
+    auto const packed = database.resolve_material(material);
+    EXPECT_FALSE(packed.metallic_texture.image);
+    EXPECT_EQ(packed.metallic_roughness_texture.compression, BC5MetallicRoughness);
+    EXPECT_EQ(database.find(rough)->texture_compression(), None);
+    EXPECT_EQ(database.find(metal)->texture_compression(), BC7);
+}
+
 TEST(AssetsL1Texture, ImportStoreReopenAndDecode16Bit) {
     test::TestDirectory temp;
     const auto          path = temp.path() / "Samples.png";

@@ -34,7 +34,7 @@ public struct GpuAdvancedMaterial
     public float4 masked2_color_roughness;
     public float4 masked2_factors;
     public uint4 masked2_maps;
-    public uint4 paint_modifier_maps;
+    public uint4 modifier_metallic_maps;
     public float4 hair_absorption_beta_m;
     public float4 hair_beta_n_alpha;
 };
@@ -108,14 +108,26 @@ public struct MaskedSurfaceSample
     public float2 roughness_metallic;
 };
 
-MaskedSurfaceSample sample_masked_surface(float4 color_roughness, float metallic, uint4 maps, LayerCoordinates coordinates)
+float2 sample_roughness_metallic(uint binding, uint metallic_binding, LayerCoordinates coordinates)
+{
+    float2 signals = layer_sample(binding, coordinates).gb;
+    if (metallic_binding != 0u)
+    {
+        signals.y = layer_sample(metallic_binding, coordinates).b;
+    }
+    return signals;
+}
+
+MaskedSurfaceSample sample_masked_surface(float4 color_roughness, float metallic, uint4 maps,
+        uint metallic_binding, LayerCoordinates coordinates)
 {
     MaskedSurfaceSample result = {};
     if (maps.x != 0u)
     {
         result.weight = saturate(layer_sample(maps.x, coordinates).r);
         result.color = color_roughness.rgb * layer_sample(maps.y, coordinates).rgb;
-        result.roughness_metallic = saturate(float2(color_roughness.w, metallic) * layer_sample(maps.z, coordinates).gb);
+        result.roughness_metallic = saturate(float2(color_roughness.w, metallic) *
+                sample_roughness_metallic(maps.z, metallic_binding, coordinates));
     }
     return result;
 }
@@ -132,10 +144,12 @@ public struct SurfacePaint
 public SurfacePaint sample_surface_paint(GpuAdvancedMaterial material, LayerCoordinates coordinates)
 {
     SurfacePaint paint;
-    paint.lower = sample_masked_surface(material.masked_color_roughness, material.masked_factors.x, material.masked_maps, coordinates);
-    paint.upper = sample_masked_surface(material.masked2_color_roughness, material.masked2_factors.x, material.masked2_maps, coordinates);
-    paint.modifiers = material.paint_modifier_maps.x == 0u ? float4(1.0, 1.0, 1.0, 128.0 / 255.0) :
-            layer_sample(material.paint_modifier_maps.x, coordinates);
+    paint.lower = sample_masked_surface(material.masked_color_roughness, material.masked_factors.x, material.masked_maps,
+            material.modifier_metallic_maps.z, coordinates);
+    paint.upper = sample_masked_surface(material.masked2_color_roughness, material.masked2_factors.x, material.masked2_maps,
+            material.modifier_metallic_maps.w, coordinates);
+    paint.modifiers = material.modifier_metallic_maps.x == 0u ? float4(1.0, 1.0, 1.0, 128.0 / 255.0) :
+            layer_sample(material.modifier_metallic_maps.x, coordinates);
     return paint;
 }
 
@@ -151,9 +165,15 @@ public float3 material_color(SurfacePaint paint, float3 modulated, float3 vertex
 public float2 material_roughness_metallic(SurfacePaint paint, GpuAdvancedMaterial advanced,
         float2 factors, uint binding, LayerCoordinates coordinates)
 {
-    const float2 base = material_uses_specular_glossiness(advanced) ?
-            float2(1.0 - saturate(advanced.anisotropy_glossiness.z * layer_sample(advanced.maps.w, coordinates).a), 0.0) :
-            saturate(factors * layer_sample(binding, coordinates).gb);
+    float2 base;
+    if (material_uses_specular_glossiness(advanced))
+    {
+        base = float2(1.0 - saturate(advanced.anisotropy_glossiness.z * layer_sample(advanced.maps.w, coordinates).a), 0.0);
+    }
+    else
+    {
+        base = saturate(factors * sample_roughness_metallic(binding, advanced.modifier_metallic_maps.y, coordinates));
+    }
     const float2 lower = lerp(base, paint.lower.roughness_metallic, paint.lower.weight);
     const float2 mixed = lerp(lower, paint.upper.roughness_metallic, paint.upper.weight);
     return float2(saturate(mixed.x + (paint.modifiers.a * 255.0 - 128.0) / 127.0), mixed.y);

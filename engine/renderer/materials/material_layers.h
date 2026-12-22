@@ -40,7 +40,7 @@ struct GpuAdvancedMaterial {
     DirectX::XMFLOAT4             masked2_color_roughness{};
     DirectX::XMFLOAT4             masked2_factors{};
     std::array<std::uint32_t, 4U> masked2_maps{};
-    std::array<std::uint32_t, 4U> paint_modifier_maps{};
+    std::array<std::uint32_t, 4U> modifier_metallic_maps{}; // Paint modifiers, substrate metallic, lower metallic, upper metallic.
     DirectX::XMFLOAT4             hair_absorption_beta_m{}; // Absorption RGB in inverse strand radii, longitudinal roughness.
     DirectX::XMFLOAT4             hair_beta_n_alpha{};      // Azimuthal roughness, scale angle in degrees, two reserved.
 };

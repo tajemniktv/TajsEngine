@@ -81,6 +81,16 @@ struct TextureTransform {
     bool operator==(TextureTransform const&) const = default;
 };
 
+struct TextureMapping {
+    unsigned         texcoord = 0;
+    TextureAddress   address_u = TextureAddress::Repeat;
+    TextureAddress   address_v = TextureAddress::Repeat;
+    TextureTransform transform{};
+    TextureSampling  sampling{};
+
+    bool operator==(TextureMapping const&) const = default;
+};
+
 struct TextureBinding {
     std::shared_ptr<ImageAsset const> image;
     unsigned                          texcoord = 0;
@@ -96,10 +106,15 @@ struct TextureBinding {
     bool operator==(TextureBinding const&) const = default;
 };
 
+inline TextureMapping texture_mapping(TextureBinding const& binding) {
+    return {binding.texcoord, binding.address_u, binding.address_v, binding.transform, binding.sampling};
+}
+
 // An ordered opaque substrate overlay. The linear red mask is the overlay
 // weight. Coverage and the substrate's optical boundary remain independent.
 struct MaskedSurfaceLayer {
     TextureBinding    mask, color_map, metallic_roughness_map, normal_map;
+    TextureBinding    metallic_map{};
     DirectX::XMFLOAT3 color{1, 1, 1};
     float             roughness = .5F;
     float             metallic = 0.F;
@@ -116,7 +131,9 @@ struct SurfaceMaterial {
     float             occlusion_strength = 1;
     DirectX::XMFLOAT3 emission{};
     TextureBinding    base_color_texture, metallic_roughness_texture, normal_texture, occlusion_texture, emissive_texture;
-    bool              double_sided = true;
+    // Resolved B input when the two scalar fields cannot share one sample.
+    TextureBinding metallic_texture{};
+    bool           double_sided = true;
 
     float             index_of_refraction = 1.5F;
     float             specular_factor = 1;

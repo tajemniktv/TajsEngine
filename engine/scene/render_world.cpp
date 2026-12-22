@@ -229,6 +229,7 @@ std::vector<ResolvedPrimitive> resolve_scene_mesh(EntityId entity, StaticMeshCom
                 .color_map = material.base_color_texture,
                 .metallic_roughness_map = material.metallic_roughness_texture,
                 .normal_map = material.normal_texture,
+                .metallic_map = material.metallic_texture,
                 .color = material.base_color,
                 .roughness = material.roughness,
                 .metallic = material.metallic,

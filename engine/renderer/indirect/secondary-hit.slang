@@ -47,13 +47,13 @@ public bool reduced_probe_hit(RayHit hit)
     // tint, emission, factors, coverage, sidedness and visibility are shared.
     // Height scale defaults to one. The bound height map enables bump shading.
     return base.textures.z != 0u && base.material_factors.y == 0.0 && base.emission_cutoff.w == 0.0 &&
-        layers.diffuse_transmission.w == 0.0 && layers.coat.y == 0.0 && !any(layers.sheen.rgb != 0.0) &&
+        (uint(layers.diffuse_transmission.w) & ~512u) == 0u && layers.coat.y == 0.0 && !any(layers.sheen.rgb != 0.0) &&
         layers.transmission.x == 0.0 && layers.transmission.y == 0.0 && layers.attenuation.w == 0.0 &&
         !material_uses_specular_glossiness(advanced) && !any(advanced.scatter_retroreflection.xz != 0.0) &&
         advanced.scatter_maps.w == 0u && !any(base.emission_cutoff.rgb != 0.0) &&
         advanced.iridescence.x == 0.0 && advanced.anisotropy_glossiness.x == 0.0 &&
         advanced.masked_maps.x == 0u && advanced.masked2_maps.x == 0u &&
-        !any(advanced.paint_modifier_maps != 0u) && advanced.medium_inside_scattering.w == 0.0;
+        !any(advanced.modifier_metallic_maps != 0u) && advanced.medium_inside_scattering.w == 0.0;
 }
 
 public void record_probe_sample(uint sample, uint4 record)

@@ -34,10 +34,10 @@ Surface classify(scene::EvaluatedStaticMeshSection const& section) {
         material.diffuse_transmission > 0 || material.iridescence > 0 || material.anisotropy > 0 || material.retroreflection > 0 ||
         material.scatter > 0 || material.dispersion > 0 || material.attenuation_distance_m > 0 || material.sheen_color.x > 0 ||
         material.sheen_color.y > 0 || material.sheen_color.z > 0 || material.base_color_texture.image ||
-        material.metallic_roughness_texture.image || material.transmission_texture.image || material.thickness_texture.image ||
-        material.normal_texture.image || material.bump_texture.image || material.specular_texture.image ||
-        material.specular_color_texture.image || material.masked_layer || material.masked_layer2 || material.paint_modifiers.image ||
-        std::ranges::any_of(section.mesh->vertices, [](auto const& vertex) {
+        material.metallic_roughness_texture.image || material.metallic_texture.image || material.transmission_texture.image ||
+        material.thickness_texture.image || material.normal_texture.image || material.bump_texture.image ||
+        material.specular_texture.image || material.specular_color_texture.image || material.masked_layer || material.masked_layer2 ||
+        material.paint_modifiers.image || std::ranges::any_of(section.mesh->vertices, [](auto const& vertex) {
             return vertex.color.x != 1 || vertex.color.y != 1 || vertex.color.z != 1 || vertex.color.w != 1;
         })) {
         return Surface::Blocker;

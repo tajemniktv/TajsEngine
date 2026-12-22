@@ -1,4 +1,5 @@
 #include "engine/assets/mesh_stream.h"
+#include "engine/assets/model_source.h"
 #include "engine/assets/asset_database.h"
 #include "engine/assets/canonical_mesh.h"
 #include "engine/assets/engine_content.h"
@@ -129,6 +130,14 @@ using MaterialMask = std::bitset<material_property_count>;
 constexpr MaterialMask all_parameters = ~MaterialMask{};
 
 void check_material(MaterialAsset const& material, MaterialMask const& active) {
+    if (material.surface.metallic_texture.image)
+        throw std::invalid_argument("A native material cannot embed a metallic image.");
+    auto const invalid_mapping = [](TextureMapping const& binding) {
+        return (binding.texcoord > 1U || binding.address_u > TextureAddress::Mirror || binding.address_v > TextureAddress::Mirror ||
+                !std::ranges::all_of(binding.transform.offset, [](float value) { return std::isfinite(value); }) ||
+                !std::ranges::all_of(binding.transform.scale, [](float value) { return std::isfinite(value); }) ||
+                !std::isfinite(binding.transform.rotation) || !valid_texture_sampling(binding.sampling));
+    };
     SurfaceMaterial validated;
     for (std::size_t i = 0U; i < material_property_count; ++i) {
         auto const property = static_cast<MaterialProperty>(i);
@@ -136,15 +145,13 @@ void check_material(MaterialAsset const& material, MaterialMask const& active) {
             if (material_texture(material.surface, property).image) {
                 throw std::invalid_argument("Native materials must reference texture assets instead of embedding images.");
             }
-            if (auto const& binding = material.textures[i - first_texture];
-                active.test(i) &&
-                (binding.texcoord > 1U || binding.address_u > TextureAddress::Mirror || binding.address_v > TextureAddress::Mirror ||
-                 !std::ranges::all_of(binding.transform.offset, [](float value) { return std::isfinite(value); }) ||
-                 !std::ranges::all_of(binding.transform.scale, [](float value) { return std::isfinite(value); }) ||
-                 !std::isfinite(binding.transform.rotation) || !valid_texture_sampling(binding.sampling))) {
+            auto const& binding = material.textures[i - first_texture];
+            if (active.test(i) &&
+                (invalid_mapping(texture_mapping(binding)) || (binding.metallic_roughness && binding.metallic_roughness->metallic_mapping &&
+                                                               invalid_mapping(*binding.metallic_roughness->metallic_mapping)))) {
                 throw std::invalid_argument("The material has an invalid texture binding.");
             }
-            if (auto const& binding = material.textures[i - first_texture]; active.test(i) && binding.metallic_roughness) {
+            if (active.test(i) && binding.metallic_roughness) {
                 if (property != MaterialProperty::MetallicRoughnessTexture || !binding.metallic_roughness->valid(binding.texture)) {
                     throw std::invalid_argument("Invalid metallic and roughness texture expression.");
                 }
@@ -362,41 +369,44 @@ bool valid_texture_slot(TextureCompression compression, std::size_t const index)
            property == MaterialProperty::CoatNormalTexture;
 }
 
-void validate_roughness_mip_settings(Texture2DAsset const& primary, Texture2DAsset const* metallic) {
-    if (metallic && (primary.generate_mips != metallic->generate_mips || primary.max_dimension != metallic->max_dimension))
-        throw std::invalid_argument("Metallic and roughness inputs must have equal mip settings to pack.");
+bool separate_inputs(auto const& primary, auto const& metallic, bool independent) {
+    if (independent || primary.generate_mips != metallic.generate_mips || primary.max_dimension != metallic.max_dimension)
+        return true;
+    if (primary.image == metallic.image)
+        return false;
+    auto const [w, h] = platform::texture_image_dimensions(primary.image->bytes());
+    auto const [mw, mh] = platform::texture_image_dimensions(metallic.image->bytes());
+    return w != mw || h != mh;
 }
 
 void validate_roughness_sources(Texture2DAsset const& primary, Texture2DAsset const* metallic,
                                 MetallicRoughnessExpression const& expression) {
-    validate_roughness_mip_settings(primary, metallic);
-    auto const extent = [](Texture2DAsset const& texture) {
-        if (!texture.image)
-            throw std::invalid_argument("A metallic and roughness input needs a source image.");
-        if (platform::is_hdr_image(texture.image->bytes()))
+    auto const validate = [&](Texture2DAsset const& texture, bool product) {
+        if (!texture.image || platform::is_hdr_image(texture.image->bytes()))
             throw std::invalid_argument("Metallic and roughness packing requires linear UNORM inputs.");
-        auto const [width, height] = platform::texture_image_dimensions(texture.image->bytes());
-        return TextureExtent{width, height};
-    };
-    auto const primary_extent = extent(primary);
-    if (metallic && primary_extent != extent(*metallic))
-        throw std::invalid_argument("Metallic and roughness inputs must have equal dimensions to pack.");
-    if (expression.product_format(primary.compression) != TextureCompression::None) {
-        auto [w, h] = primary_extent;
-        while (primary.max_dimension && std::max(w, h) > primary.max_dimension) {
+        auto [w, h] = platform::texture_image_dimensions(texture.image->bytes());
+        if (!product || expression.product_format(texture.compression) == TextureCompression::None)
+            return;
+        while (texture.max_dimension && std::max(w, h) > texture.max_dimension) {
             w = std::max(1U, w / 2);
             h = std::max(1U, h / 2);
         }
         if (w % 4 || h % 4)
             throw std::invalid_argument("A compressed metallic and roughness product requires block-aligned dimensions.");
-    }
+    };
+    validate(primary, true);
+    if (metallic)
+        validate(*metallic, metallic->image && separate_inputs(primary, *metallic,
+                                                               expression.metallic_mapping.has_value() ||
+                                                                   expression.product_format(primary.compression) !=
+                                                                       expression.product_format(metallic->compression)));
 }
 
-Texture2DAsset const& roughness_source(AssetDatabase const& database, AssetId id) {
+Texture2DAsset const& texture_source(AssetDatabase const& database, AssetId id) {
     auto const* record = database.find(id);
     auto const* texture = record ? record->get<Texture2DAsset>() : nullptr;
     if (!texture)
-        throw std::invalid_argument("A metallic and roughness expression source must reference a 2D texture.");
+        throw std::invalid_argument("A material texture source must reference a 2D texture.");
     return *texture;
 }
 
@@ -505,7 +515,7 @@ void check_dependencies(AssetDatabase const& db, AssetRecord const& record) {
                 throw std::invalid_argument("BC4/BC5 texture channel layout is incompatible with this material binding.");
             }
             if (auto const& expression = material.textures[i].metallic_roughness) {
-                auto const* metallic = expression->metallic_texture ? &roughness_source(db, expression->metallic_texture) : nullptr;
+                auto const* metallic = expression->metallic_texture ? &texture_source(db, expression->metallic_texture) : nullptr;
                 validate_roughness_sources(*texture->get<Texture2DAsset>(), metallic, *expression);
             }
         }
@@ -539,9 +549,9 @@ void check_dependencies(AssetDatabase const& db, AssetRecord const& record) {
                 }
                 if (auto const& expression = binding.metallic_roughness;
                     expression && (binding.texture == record.id || expression->metallic_texture == record.id)) {
-                    auto const& primary = binding.texture == record.id ? *texture : roughness_source(db, binding.texture);
+                    auto const& primary = binding.texture == record.id ? *texture : texture_source(db, binding.texture);
                     auto const* metallic = expression->metallic_texture == record.id ? texture
-                                           : expression->metallic_texture            ? &roughness_source(db, expression->metallic_texture)
+                                           : expression->metallic_texture            ? &texture_source(db, expression->metallic_texture)
                                                                                      : nullptr;
                     validate_roughness_sources(primary, metallic, *expression);
                 }
@@ -1301,39 +1311,63 @@ MaterialAsset AssetDatabase::resolve_authored_material(AssetId const id) const {
     return effective;
 }
 
-TextureBinding AssetDatabase::resolve_texture_binding(AssetTextureBinding const& binding) const {
-    if (!binding.texture) {
-        return {};
+namespace {
+TextureBinding mapped_texture(auto const& texture, TextureMapping const& mapping, TextureCompression compression) {
+    return {.image = texture.image,
+            .texcoord = mapping.texcoord,
+            .address_u = mapping.address_u,
+            .address_v = mapping.address_v,
+            .color_space = texture.color_space,
+            .compression = compression,
+            .generate_mips = texture.generate_mips,
+            .max_dimension = texture.max_dimension,
+            .transform = mapping.transform,
+            .sampling = mapping.sampling};
+}
+
+void resolve_inputs(SurfaceMaterial& surface, TextureBinding primary, TextureBinding metallic, MetallicRoughnessChannels channels,
+                    bool independent) {
+    primary.color_space = TextureColorSpace::Linear;
+    if (metallic.image && separate_inputs(primary, metallic, independent || primary.compression != metallic.compression)) {
+        primary.image = metallic_roughness_image(primary.image, {}, {channels.roughness, RoughnessChannel::One, channels.invert_roughness});
+        metallic.image = metallic_roughness_image(metallic.image, {}, {RoughnessChannel::One, channels.metallic, false});
+        metallic.color_space = TextureColorSpace::Linear;
+    } else {
+        primary.image = metallic_roughness_image(primary.image, metallic.image, channels);
+        metallic = {};
     }
-    auto const* texture = require(binding.texture).get<Texture2DAsset>();
-    if (texture == nullptr) {
-        throw std::invalid_argument("Material texture is not a 2D texture asset.");
-    }
-    auto image = texture->image;
-    auto color_space = texture->color_space;
-    if (auto const& expression = binding.metallic_roughness) {
-        auto const* metallic = expression->metallic_texture ? &roughness_source(*this, expression->metallic_texture) : nullptr;
-        validate_roughness_mip_settings(*texture, metallic);
-        image = metallic_roughness_image(texture->image, metallic ? metallic->image : nullptr, expression->channels);
-        color_space = TextureColorSpace::Linear;
-    }
-    return {.image = std::move(image),
-            .texcoord = binding.texcoord,
-            .address_u = binding.address_u,
-            .address_v = binding.address_v,
-            .color_space = color_space,
-            .compression =
-                binding.metallic_roughness ? binding.metallic_roughness->product_format(texture->compression) : texture->compression,
-            .generate_mips = texture->generate_mips,
-            .max_dimension = texture->max_dimension,
-            .transform = binding.transform,
-            .sampling = binding.sampling};
+    surface.metallic_roughness_texture = std::move(primary);
+    surface.metallic_texture = std::move(metallic);
+}
+}
+
+void resolve_metallic_roughness(SurfaceMaterial& surface, ModelMetallicRoughnessExpression const& expression) {
+    auto const& p = expression.primary;
+    auto        metallic = mapped_texture(p, expression.metallic_mapping.value_or(texture_mapping(p)), p.compression);
+    metallic.image = expression.metallic;
+    resolve_inputs(surface, p, metallic, expression.channels, expression.metallic_mapping.has_value());
 }
 
 SurfaceMaterial AssetDatabase::resolve_material(AssetId const id) const {
     auto material = resolve_authored_material(id);
     for (std::size_t i = 0U; i < material.textures.size(); ++i) {
-        auto const binding = resolve_texture_binding(material.textures[i]);
+        auto const&    source = material.textures[i];
+        TextureBinding binding{};
+        if (source.texture) {
+            auto const& texture = texture_source(*this, source.texture);
+            auto const  mapping = texture_mapping(source);
+            binding = mapped_texture(texture, mapping, texture.compression);
+            if (auto const& recipe = source.metallic_roughness) {
+                binding.compression = recipe->product_format(texture.compression);
+                TextureBinding metallic{};
+                if (recipe->metallic_texture) {
+                    auto const& other = texture_source(*this, recipe->metallic_texture);
+                    metallic = mapped_texture(other, recipe->metallic_mapping.value_or(mapping), recipe->product_format(other.compression));
+                }
+                resolve_inputs(material.surface, binding, metallic, recipe->channels, recipe->metallic_mapping.has_value());
+                continue;
+            }
+        }
         if (!valid_texture_slot(binding.compression, i)) {
             throw std::invalid_argument("BC4/BC5 texture channel layout is incompatible with this material binding.");
         }
@@ -1353,6 +1387,11 @@ void AssetDatabase::validate_authored_material_geometry(MeshAsset const& mesh, M
         }
         validate_texture_mapping(mesh, static_cast<MaterialProperty>(first_texture + i), binding.texcoord, binding.address_u,
                                  binding.address_v);
+        if (binding.metallic_roughness && binding.metallic_roughness->metallic_mapping) {
+            auto const& mapping = *binding.metallic_roughness->metallic_mapping;
+            validate_texture_mapping(mesh, MaterialProperty::MetallicRoughnessTexture, mapping.texcoord, mapping.address_u,
+                                     mapping.address_v);
+        }
     }
 }
 

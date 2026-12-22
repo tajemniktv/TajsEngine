@@ -341,12 +341,8 @@ template <class Decode> auto decode_mesh_bulk(project::ObjectAccess const& proje
     return decode(input, bytes.size());
 }
 
-Json write_binding(AssetTextureBinding const& binding, bool const expand_defaults) {
-    if (!binding.texture) {
-        return nullptr;
-    }
-    Json result{{"texture", asset_id_string(binding.texture)},
-                {"texcoord", binding.texcoord},
+Json write_mapping(TextureMapping const& binding, bool expand_defaults) {
+    Json result{{"texcoord", binding.texcoord},
                 {"address_u", addresses.at(static_cast<std::size_t>(binding.address_u))},
                 {"address_v", addresses.at(static_cast<std::size_t>(binding.address_v))}};
     if (expand_defaults || binding.transform != TextureTransform{}) {
@@ -358,6 +354,15 @@ Json write_binding(AssetTextureBinding const& binding, bool const expand_default
                               {"magnification", texture_filters.at(static_cast<std::size_t>(binding.sampling.magnification))},
                               {"mipmaps", mip_filters.at(static_cast<std::size_t>(binding.sampling.mipmaps))}};
     }
+    return result;
+}
+
+Json write_binding(AssetTextureBinding const& binding, bool const expand_defaults) {
+    if (!binding.texture) {
+        return nullptr;
+    }
+    auto result = write_mapping(texture_mapping(binding), expand_defaults);
+    result["texture"] = asset_id_string(binding.texture);
     if (expand_defaults) {
         result["metallic_roughness"] = nullptr;
     }
@@ -369,20 +374,18 @@ Json write_binding(AssetTextureBinding const& binding, bool const expand_default
             {"invert_roughness", expression.channels.invert_roughness}};
         if (expression.metallic_texture)
             result["metallic_roughness"]["metallic_texture"] = asset_id_string(expression.metallic_texture);
+        if (expression.metallic_mapping)
+            result["metallic_roughness"]["metallic_mapping"] = write_mapping(*expression.metallic_mapping, expand_defaults);
         if (expression.compression)
             result["metallic_roughness"]["compression"] = compressions.at(static_cast<std::size_t>(*expression.compression));
     }
     return result;
 }
 
-AssetTextureBinding read_binding(Json const& serialized, MaterialProperty property) {
-    if (serialized.is_null()) {
-        return {};
-    }
-    AssetTextureBinding binding{.texture = read_id(serialized.at("texture")),
-                                .texcoord = static_cast<unsigned>(read_unsigned(serialized.at("texcoord"), 1U)),
-                                .address_u = read_enum<TextureAddress>(serialized.at("address_u"), addresses),
-                                .address_v = read_enum<TextureAddress>(serialized.at("address_v"), addresses)};
+template <class Binding> void read_mapping(Json const& serialized, Binding& binding) {
+    binding.texcoord = static_cast<unsigned>(read_unsigned(serialized.at("texcoord"), 1U));
+    binding.address_u = read_enum<TextureAddress>(serialized.at("address_u"), addresses);
+    binding.address_v = read_enum<TextureAddress>(serialized.at("address_v"), addresses);
     if (auto const transform = serialized.find("transform"); transform != serialized.end()) {
         read_object(*transform);
         binding.transform.offset = transform->value("offset", std::array<float, 2U>{0, 0});
@@ -395,6 +398,14 @@ AssetTextureBinding read_binding(Json const& serialized, MaterialProperty proper
         binding.sampling.magnification = read_enum<TextureFilter>(sampling->at("magnification"), texture_filters);
         binding.sampling.mipmaps = read_enum<TextureMipFilter>(sampling->at("mipmaps"), mip_filters);
     }
+}
+
+AssetTextureBinding read_binding(Json const& serialized, MaterialProperty property) {
+    if (serialized.is_null()) {
+        return {};
+    }
+    AssetTextureBinding binding{.texture = read_id(serialized.at("texture"))};
+    read_mapping(serialized, binding);
     if (auto const expression = serialized.find("metallic_roughness"); expression != serialized.end()) {
         read_object(*expression);
         binding.metallic_roughness = MetallicRoughnessExpression{
@@ -402,6 +413,8 @@ AssetTextureBinding read_binding(Json const& serialized, MaterialProperty proper
                          .metallic = read_enum<RoughnessChannel>(expression->at("metallic_channel"), roughness_channels),
                          .invert_roughness = expression->at("invert_roughness").get<bool>()},
             .metallic_texture = expression->contains("metallic_texture") ? read_id(expression->at("metallic_texture")) : AssetId{}};
+        if (auto const mapping = expression->find("metallic_mapping"); mapping != expression->end())
+            read_mapping(*mapping, binding.metallic_roughness->metallic_mapping.emplace());
         if (auto const codec = expression->find("compression"); codec != expression->end())
             binding.metallic_roughness->compression = read_enum<TextureCompression>(*codec, compressions);
         if (property != MaterialProperty::MetallicRoughnessTexture || !binding.metallic_roughness->valid(binding.texture)) {

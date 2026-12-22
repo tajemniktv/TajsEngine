@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <numeric>
 #include <stdexcept>
 #include <utility>
 
@@ -65,22 +66,65 @@ double projected_span(scene::Bounds const& bounds, DirectX::XMMATRIX const& tran
     return .5 * std::max((right - left) * width, (top - bottom) * height);
 }
 
-std::array<double, 2> chart_span(assets::MeshAsset const& mesh, unsigned set) {
+// A UV seam splits vertex indices. Partition the indexed triangles once
+// for both coordinate sets. Hard-normal splits can subdivide a chart too,
+// so each piece needs its own projected bounds, not the whole section's.
+std::vector<MaterialTextures::Publication::Chart> mesh_charts(assets::MeshAsset const& mesh) {
+    std::vector<MaterialTextures::Publication::Chart> charts;
     if (mesh.vertices.empty())
-        return {1, 1};
-    auto const first = set ? mesh.vertices.front().uv1 : mesh.vertices.front().uv;
-    auto       low = first, high = first;
-    for (auto const& vertex : mesh.vertices) {
-        auto const uv = set ? vertex.uv1 : vertex.uv;
-        low.x = std::min(low.x, uv.x);
-        low.y = std::min(low.y, uv.y);
-        high.x = std::max(high.x, uv.x);
-        high.y = std::max(high.y, uv.y);
-        // Repetition must not reduce the existing detail request.
-        if (high.x - low.x >= 1 && high.y - low.y >= 1)
-            return {1, 1};
+        return charts;
+    bool const            indexed = mesh.topology == assets::MeshTopology::Triangles && !mesh.indices.empty();
+    std::vector<unsigned> parent(mesh.vertices.size());
+    if (indexed)
+        std::iota(parent.begin(), parent.end(), 0U);
+    auto root = [&](unsigned i) {
+        while (parent[i] != i) {
+            parent[i] = parent[parent[i]];
+            i = parent[i];
+        }
+        return i;
+    };
+    if (indexed) {
+        for (size_t i = 0; i + 2 < mesh.indices.size(); i += 3) {
+            auto const first = root(mesh.indices[i]);
+            parent[root(mesh.indices[i + 1])] = first;
+            parent[root(mesh.indices[i + 2])] = first;
+        }
     }
-    return {std::min(1., double(high.x) - low.x), std::min(1., double(high.y) - low.y)};
+    std::vector<unsigned> slots(parent.size(), UINT_MAX);
+    auto                  include = [&](unsigned index) {
+        auto&            slot = slots[root(index)];
+        auto const&      vertex = mesh.vertices[index];
+        auto const       position = vertex.position;
+        std::array const coordinates{vertex.uv, vertex.uv1};
+        if (slot == UINT_MAX) {
+            slot = static_cast<unsigned>(charts.size());
+            charts.push_back({{position, position}, coordinates, coordinates});
+            return;
+        }
+        auto& chart = charts[slot];
+        auto& bounds = chart.bounds;
+        bounds.min.x = std::min(bounds.min.x, position.x);
+        bounds.min.y = std::min(bounds.min.y, position.y);
+        bounds.min.z = std::min(bounds.min.z, position.z);
+        bounds.max.x = std::max(bounds.max.x, position.x);
+        bounds.max.y = std::max(bounds.max.y, position.y);
+        bounds.max.z = std::max(bounds.max.z, position.z);
+        for (unsigned set = 0; set < 2; ++set) {
+            chart.low[set].x = std::min(chart.low[set].x, coordinates[set].x);
+            chart.low[set].y = std::min(chart.low[set].y, coordinates[set].y);
+            chart.high[set].x = std::max(chart.high[set].x, coordinates[set].x);
+            chart.high[set].y = std::max(chart.high[set].y, coordinates[set].y);
+        }
+    };
+    if (indexed) {
+        for (auto index : mesh.indices)
+            include(index);
+    } else {
+        for (unsigned index = 0; index < mesh.vertices.size(); ++index)
+            include(index);
+    }
+    return charts;
 }
 
 unsigned requested_mip(MaterialMipStream const& stream, double pixels, std::array<double, 2> span, std::array<float, 2> scale) {
@@ -334,10 +378,8 @@ bool MaterialTextures::update_mips(std::span<SceneInstance const> instances, sce
         view.demand->requested = view.stream->mip(*view.stream->coarse);
     unsigned last_instance = UINT_MAX;
     double   span = 0.;
-    for (auto& charts : current_.charts) {
-        if (charts.size() > current_.footprints.size())
-            std::erase_if(charts, [](auto const& item) { return item.second.mesh.expired(); });
-    }
+    if (current_.charts.size() > current_.footprints.size())
+        std::erase_if(current_.charts, [](auto const& item) { return item.second.mesh.expired(); });
     for (auto const& footprint : current_.footprints) {
         if (last_instance != footprint.instance) {
             last_instance = footprint.instance;
@@ -348,15 +390,25 @@ bool MaterialTextures::update_mips(std::span<SceneInstance const> instances, sce
             ++stats.requests;
             auto const& binding = current_.gpu_bindings.at(footprint.binding);
             auto const  set = binding.flags & 1U;
-            auto const& mesh = instances[last_instance].mesh;
-            auto&       chart = current_.charts[set][mesh.get()];
-            if (chart.mesh.expired())
-                chart = {mesh, chart_span(*mesh, set)};
-            // Project the chart rectangle through the sampler's linear UV
-            // transform. A partial chart can only raise the detail request.
-            auto const extent = [&](auto const& row) { return std::abs(row.x) * chart.span[0] + std::abs(row.y) * chart.span[1]; };
-            auto const mip = requested_mip(*view.stream, span, {extent(binding.uv_row0), extent(binding.uv_row1)}, footprint.scale);
-            view.demand->requested = std::min(view.demand->requested, mip);
+            auto const& instance = instances[last_instance];
+            auto const& mesh = instance.mesh;
+            auto&       cache = current_.charts[mesh.get()];
+            if (cache.mesh.expired())
+                cache = {mesh, mesh_charts(*mesh)};
+            auto const transform = DirectX::XMLoadFloat4x4(&instance.transform) * projection;
+            for (auto const& chart : cache.islands) {
+                if (!view.demand->requested)
+                    break;
+                auto const pixels = cache.islands.size() == 1 ? span : projected_span(chart.bounds, transform, width, height);
+                if (pixels <= 0.)
+                    continue;
+                // Repetition must not reduce the existing detail request.
+                auto const u = std::min(1., double(chart.high[set].x) - chart.low[set].x);
+                auto const v = std::min(1., double(chart.high[set].y) - chart.low[set].y);
+                auto const extent = [&](auto const& row) { return std::abs(row.x) * u + std::abs(row.y) * v; };
+                auto const mip = requested_mip(*view.stream, pixels, {extent(binding.uv_row0), extent(binding.uv_row1)}, footprint.scale);
+                view.demand->requested = std::min(view.demand->requested, mip);
+            }
         }
     }
     for (auto const& [slot, view] : current_.streams) {

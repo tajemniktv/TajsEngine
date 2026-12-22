@@ -385,6 +385,8 @@ execute("author-metallic-roughness-channels", [
     *open_texture_channels(), perform("asset.roughness.1"),
     *open_texture_channels(), perform("asset.metallic.4"),
     *open_texture_channels(), perform("asset.metallic.source"), perform(f"asset.choice.{metal_texture['id']}"),
+    perform(METALLIC_ROUGHNESS_FIELD + ".sampling"), perform("asset.binding.metallic_mapping"),
+    perform("asset.binding.u.1"),
     *open_product_choices(), perform("asset.product.1"),
     *open_texture_channels(), perform("asset.roughness.invert"),
     *assert_texture_channels(1, 4, True),
@@ -396,8 +398,10 @@ execute("author-metallic-roughness-channels", [
 channel_authored = records()
 authored_binding = metallic_roughness_binding(channel_authored[missing["id"]])
 assert authored_binding["texture"] == present["id"], authored_binding
+assert authored_binding["address_u"] == "repeat", authored_binding
 assert authored_binding["metallic_roughness"] == {"roughness_channel": "r", "metallic_channel": "a",
                                                  "invert_roughness": True, "metallic_texture": metal_texture["id"],
+                                                 "metallic_mapping": {"texcoord": 0, "address_u": "clamp", "address_v": "repeat"},
                                                  "compression": "none"}, authored_binding
 
 execute("reassign-and-reset-metallic-roughness", [
@@ -405,6 +409,8 @@ execute("reassign-and-reset-metallic-roughness", [
     f"assert\t{METALLIC_ROUGHNESS_FIELD}\tlabel\t{present['name']}",
     *open_product_choices(), "assert\tasset.product.1\tenabled\tfalse", "key\tEscape",
     *assert_texture_channels(1, 4, True),
+    perform(METALLIC_ROUGHNESS_FIELD + ".sampling"), perform("asset.binding.metallic_mapping"),
+    "assert\tasset.binding.u.1\tenabled\tfalse", "key\tEscape",
     perform(METALLIC_ROUGHNESS_FIELD), perform(f"asset.choice.{replacement['id']}"),
     f"assert\t{METALLIC_ROUGHNESS_FIELD}\tlabel\t{replacement['name']}",
     *open_product_choices(), "assert\tasset.product.0\tenabled\tfalse", "key\tEscape",

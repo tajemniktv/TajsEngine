@@ -65,9 +65,10 @@ struct MaterialBinding {
     bool                                              normal;
 };
 
-constexpr std::array<MaterialBinding, 24U> material_bindings{
+constexpr std::array<MaterialBinding, 25U> material_bindings{
     {{&assets::SurfaceMaterial::base_color_texture, TextureColorSpace::SRgb},
      {&assets::SurfaceMaterial::metallic_roughness_texture, TextureColorSpace::Linear},
+     {&assets::SurfaceMaterial::metallic_texture, TextureColorSpace::Linear},
      {&assets::SurfaceMaterial::normal_texture, TextureColorSpace::Linear, true},
      {&assets::SurfaceMaterial::occlusion_texture, TextureColorSpace::Linear},
      {&assets::SurfaceMaterial::emissive_texture, TextureColorSpace::SRgb},
@@ -106,6 +107,7 @@ template <typename Visit> void visit_material_bindings(assets::SurfaceMaterial c
             continue;
         for (auto const& [binding, space] :
              {std::pair{&layer->mask, TextureColorSpace::Linear}, std::pair{&layer->color_map, TextureColorSpace::SRgb},
+              std::pair{&layer->metallic_map, TextureColorSpace::Linear},
               std::pair{&layer->metallic_roughness_map, TextureColorSpace::Linear}}) {
             if (binding->image) {
                 visit(*binding, space, false);
@@ -229,6 +231,9 @@ bool MaterialTextures::same_bindings(assets::SurfaceMaterial const& a, assets::S
 void MaterialTextures::validate_bindings(std::span<SceneInstance const> const instances) {
     for (auto const& instance : instances) {
         visit_material_bindings(instance.material, [](auto const& binding, auto, bool) { validate_sampler(binding); });
+        auto const& metallic = instance.material.metallic_texture;
+        if (metallic.image && (metallic.color_space == TextureColorSpace::SRgb || metallic.compression == assets::TextureCompression::BC5))
+            throw std::invalid_argument("The independent metallic map requires a linear blue channel.");
         for (auto const* layer_ptr : {&instance.material.masked_layer, &instance.material.masked_layer2}) {
             auto const& layer = *layer_ptr;
             if (!layer)
@@ -240,12 +245,15 @@ void MaterialTextures::validate_bindings(std::span<SceneInstance const> const in
                 throw std::invalid_argument(
                     "A masked overlay needs a mask and unit-range color and factors on an opaque metallic-roughness surface.");
             }
-            for (auto const* binding : {&layer->mask, &layer->metallic_roughness_map, &layer->normal_map}) {
+            if (layer->metallic_map.image && layer->metallic_map.compression == assets::TextureCompression::BC5)
+                throw std::invalid_argument("The independent metallic map requires a blue channel.");
+            for (auto const* binding : {&layer->mask, &layer->metallic_roughness_map, &layer->metallic_map, &layer->normal_map}) {
                 if (binding->image && binding->color_space == TextureColorSpace::SRgb) {
                     throw std::invalid_argument("A masked overlay requires linear mask, metallic-roughness, and normal maps.");
                 }
             }
-            for (auto const* binding : {&layer->mask, &layer->color_map, &layer->metallic_roughness_map, &layer->normal_map}) {
+            for (auto const* binding :
+                 {&layer->mask, &layer->color_map, &layer->metallic_roughness_map, &layer->metallic_map, &layer->normal_map}) {
                 if (binding->image && (instance.mesh->texcoord_mask & (1U << binding->texcoord)) == 0) {
                     throw std::invalid_argument("A masked overlay requires its texture coordinate sets on the mesh.");
                 }
@@ -280,9 +288,12 @@ MaterialTextures::Publication MaterialTextures::prepare(std::span<SceneInstance 
     for (auto const& instance : instances) {
         auto const& material = instance.material;
         visit_material_bindings(material, [&](auto const& binding, TextureColorSpace space, bool normal) {
-            bool const metallic_roughness = &binding == &material.metallic_roughness_texture ||
-                                            (material.masked_layer && &binding == &material.masked_layer->metallic_roughness_map) ||
-                                            (material.masked_layer2 && &binding == &material.masked_layer2->metallic_roughness_map);
+            bool const metallic_roughness =
+                &binding == &material.metallic_roughness_texture || &binding == &material.metallic_texture ||
+                (material.masked_layer &&
+                 (&binding == &material.masked_layer->metallic_roughness_map || &binding == &material.masked_layer->metallic_map)) ||
+                (material.masked_layer2 &&
+                 (&binding == &material.masked_layer2->metallic_roughness_map || &binding == &material.masked_layer2->metallic_map));
             if ((binding.compression == assets::TextureCompression::BC4 && &binding != &material.occlusion_texture) ||
                 (binding.compression == assets::TextureCompression::BC5MetallicRoughness && !metallic_roughness))
                 throw std::invalid_argument("Incompatible packed material channels.");
@@ -293,7 +304,7 @@ MaterialTextures::Publication MaterialTextures::prepare(std::span<SceneInstance 
                 bool const color = &binding == &material.base_color_texture && material.alpha_cutoff <= 0.F && !material.alpha_blend &&
                                    key.color_space == TextureColorSpace::SRgb;
                 bool const data = (&binding == &material.normal_texture || &binding == &material.metallic_roughness_texture ||
-                                   &binding == &material.occlusion_texture) &&
+                                   &binding == &material.metallic_texture || &binding == &material.occlusion_texture) &&
                                   key.color_space == TextureColorSpace::Linear && !platform::is_hdr_image(binding.image->bytes());
                 if ((!color && !data) || !key.mipmaps || binding.sampling.mipmaps == assets::TextureMipFilter::None) {
                     pinned.insert(key);
