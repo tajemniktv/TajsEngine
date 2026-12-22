@@ -533,7 +533,11 @@ FrameSettingsReport settings_report(FramePlan const& plan) {
     report.requested = requested.dump();
     report_capabilities(report, plan);
     report.effective = frame_settings(plan.effective, &plan).dump();
-    report.providers = Json{{"output", provider_record(plan.output_producer)},
+    auto output = provider_record(plan.output_producer);
+    if (plan.available() && plan.capabilities.has_view_layers && primary_surface_output(plan.effective.output) &&
+        !plan.executes(Stage::ViewLayers))
+        output["excluded_surfaces"] = "view_layers";
+    report.providers = Json{{"output", output},
                             {"visibility", provider_record(plan.visibility)},
                             {"occlusion", provider_record(plan.occlusion)},
                             {"specular", provider_record(plan.specular)},

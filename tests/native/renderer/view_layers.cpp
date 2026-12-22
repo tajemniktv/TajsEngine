@@ -160,6 +160,12 @@ void verify_screen_transmission(renderer::Renderer& renderer) {
     static_cast<void>(test::publish(renderer, world, false));
     renderer.draw(world.camera, frame);
     require_color(renderer, {.185F, .205F, .24F}, "A hidden sky can still illuminate a transmitted direction.");
+    EXPECT_EQ(renderer.capture_surface_ids().pixels[center], 2U);
+    renderer.draw(world.camera, renderer::geometry_fixture_options(renderer::Output::Normals));
+    EXPECT_FALSE(renderer.frame_plan().executes(renderer::Stage::ViewLayers));
+    auto const normals = renderer.capture_linear(renderer::Output::Normals);
+    for (unsigned channel = 0; channel < 3; ++channel)
+        EXPECT_EQ(normals.pixels[center * 4U + channel], 0.F);
     frame.visible_background = true;
     frame.environment_lighting = false;
     renderer.draw(world.camera, frame);

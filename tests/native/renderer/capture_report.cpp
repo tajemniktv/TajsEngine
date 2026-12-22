@@ -320,6 +320,26 @@ TEST(RendererCaptureReport, ProjectChoicesSurviveDisabledRequestsFallbacksAndRef
     EXPECT_EQ(effective_method_label(frames[3].plan, "lighting_transport"), L"Unavailable");
 }
 
+TEST(RendererCaptureReport, PrimaryGuidesDiscloseExcludedViewLayers) {
+    using namespace tajs::renderer;
+    using tajs::document_json::Json;
+    FrameAvailability inputs;
+    inputs.has_instances = true;
+    inputs.has_view_layers = true;
+    for (auto guide : {Output::Normals, Output::BaseColor, Output::SurfaceId}) {
+        auto const plan = make_frame_plan(geometry_fixture_options(guide), inputs);
+        ASSERT_TRUE(plan.available());
+        EXPECT_FALSE(plan.executes(Stage::ViewLayers));
+        EXPECT_EQ(Json::parse(settings_report(plan).providers).at("output").at("excluded_surfaces"), "view_layers");
+    }
+    auto const lighting = make_frame_plan(FrameOptions{}, inputs);
+    ASSERT_TRUE(lighting.executes(Stage::ViewLayers));
+    EXPECT_FALSE(Json::parse(settings_report(lighting).providers).at("output").contains("excluded_surfaces"));
+    inputs.has_view_layers = false;
+    auto const opaque = make_frame_plan(geometry_fixture_options(Output::Normals), inputs);
+    EXPECT_FALSE(Json::parse(settings_report(opaque).providers).at("output").contains("excluded_surfaces"));
+}
+
 TEST(RendererCaptureReport, ShadowVisibilityTracksPublishedSlots) {
     using namespace tajs;
     using namespace renderer;

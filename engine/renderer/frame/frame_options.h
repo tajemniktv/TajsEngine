@@ -336,12 +336,16 @@ struct FrameOptions {
     }
 };
 
+[[nodiscard]] constexpr bool primary_surface_output(Output output) {
+    return attribute_output(output) || visibility_output(output) || output == Output::Depth || output == Output::SurfaceId ||
+           output == Output::MotionVectors || output == Output::Normals || output == Output::BaseColor || output == Output::Metallic ||
+           output == Output::Roughness;
+}
+
 [[nodiscard]] inline FrameOptions geometry_fixture_options(Output output) {
     // Transport diagnostics and Path Reference can enable their own providers
     // irrespective of the contribution switches below.
-    if (!attribute_output(output) && !visibility_output(output) && output != Output::Depth && output != Output::SurfaceId &&
-        output != Output::MotionVectors && output != Output::Normals && output != Output::BaseColor && output != Output::Metallic &&
-        output != Output::Roughness)
+    if (!primary_surface_output(output))
         throw std::invalid_argument("Geometry fixtures require a geometry or surface output");
     FrameOptions frame;
     frame.output = output;
