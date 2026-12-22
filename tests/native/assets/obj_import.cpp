@@ -423,6 +423,17 @@ TEST(AssetsObjImport, IndependentPackedChannels) {
     check(44, 122, 3, 2);
     store("r.png", 89, 204, 2);
     check(89, 122, 2, 2);
+    // A product format edit cannot own the source channels or its mapping.
+    auto const binding_for_paint = [&] {
+        auto const authored = catalog.resolve_authored_material(material_id);
+        auto const found =
+            std::ranges::find_if(authored.textures, [](auto const& binding) { return binding.metallic_roughness.has_value(); });
+        require(found != authored.textures.end(), "Expected a source channel recipe");
+        return *found;
+    };
+    auto local = binding_for_paint();
+    local.metallic_roughness->compression = assets::TextureCompression::None;
+    catalog.set_material_texture(material_id, "metallic_roughness_texture", local);
     for (auto option : {"-clamp on", "-o 0.5 0"}) {
         write(directory / "test.mtl", std::string{"newmtl Test\nmap_Pr r.png\nmap_Pm "} + option + " m.png\n");
         auto        weighted = assets::read_native_import(directory / "test.obj", assets::AssetKind::Scene);
@@ -438,6 +449,7 @@ TEST(AssetsObjImport, IndependentPackedChannels) {
         EXPECT_EQ(recipe->primary.image, recipe->metallic);
         ASSERT_NO_FATAL_FAILURE(publish(std::move(imported)));
         auto const resolved = catalog.resolve_material(material_id);
+        EXPECT_EQ(binding_for_paint().metallic_roughness->compression, assets::TextureCompression::None);
         ASSERT_TRUE(resolved.metallic_texture.image);
         EXPECT_EQ(platform::decode_texture_image(resolved.metallic_texture.image->bytes()).pixels.at(2), 7U);
         if (std::string_view(option) == "-clamp on")
@@ -445,6 +457,27 @@ TEST(AssetsObjImport, IndependentPackedChannels) {
         else
             EXPECT_EQ(resolved.metallic_texture.texcoord, 1U);
     }
+    // A real competing channel edit still requires an explicit decision.
+    local = binding_for_paint();
+    local.metallic_roughness->channels.metallic = assets::RoughnessChannel::Green;
+    catalog.set_material_texture(material_id, "metallic_roughness_texture", local);
+    write(directory / "test.mtl", "newmtl Test\nmap_Pr -imfchan r r.png\nmap_Pm -imfchan r m.png\n");
+    assets::NativeImportProposal conflict{};
+    conflict.source = assets::read_native_import(directory / "test.obj", assets::AssetKind::Scene);
+    conflict.options.existing = scene_id;
+    auto draft = catalog;
+    assets::prepare_native_import(draft, conflict);
+    constexpr auto key = "field:material:name:Test:metallic_roughness_texture.metallic_roughness";
+    ASSERT_TRUE(std::ranges::any_of(conflict.review.rows, [&](auto const& row) { return row.key == key && row.blocking; }));
+    conflict.decisions[key] = "source";
+    draft = catalog;
+    assets::prepare_native_import(draft, conflict);
+    ASSERT_FALSE(conflict.review.blocked());
+    assets::accept_native_import(draft, conflict);
+    catalog = std::move(draft);
+    auto const accepted = binding_for_paint();
+    EXPECT_EQ(accepted.metallic_roughness->channels.metallic, assets::RoughnessChannel::Red);
+    EXPECT_EQ(accepted.metallic_roughness->compression, assets::TextureCompression::None);
 }
 
 TEST(AssetsObjImport, Contracts) {

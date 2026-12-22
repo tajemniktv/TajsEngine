@@ -18,6 +18,11 @@ MaterialAsset apply_parameters(MaterialAsset const& incoming, Json const& parame
     return merged;
 }
 
+Json channel_recipe(Json recipe) {
+    recipe.erase("compression");
+    return recipe;
+}
+
 struct MaterialMerge {
     ImportReview&          review;
     ImportDecisions const& decisions;
@@ -36,6 +41,20 @@ struct MaterialMerge {
                 // Keep the chart chosen for an explicitly substituted image.
                 if (part == "texcoord" && local.at("texture") != base->at("texture") && local.at("texture") != source.at("texture")) {
                     value = local.at(part);
+                } else if (part == "metallic_roughness" && value.is_object() && base->at(part).is_object() && local.at(part).is_object()) {
+                    // Channels, image and mapping form one expression. Its product format
+                    // is independent and must not claim future source channel changes.
+                    auto const  recipe_name = name + "." + part;
+                    auto const& prior = base->at(part);
+                    auto const& current = local.at(part);
+                    auto const  prior_recipe = channel_recipe(prior);
+                    auto const  prior_format = prior.value("compression", Json{});
+                    auto        merged = field(recipe_name, &prior_recipe, channel_recipe(current), channel_recipe(value));
+                    auto        format = field(recipe_name + ".compression", &prior_format, current.value("compression", Json{}),
+                                               value.value("compression", Json{}));
+                    if (!format.is_null())
+                        merged["compression"] = std::move(format);
+                    value = std::move(merged);
                 } else {
                     value = field(name + "." + part, &base->at(part), local.at(part), value);
                 }
@@ -107,7 +126,15 @@ std::optional<std::string> edit_import_material(AssetRecord const& record, Mater
             // A sampler edit should not claim ownership of the source image.
             for (auto const& [part, value] : after.items()) {
                 if (before.at(part) != value) {
-                    if (value.is_object() && before.at(part).is_object() && part != "metallic_roughness") {
+                    if (part == "metallic_roughness" && value.is_object() && before.at(part).is_object()) {
+                        auto const key = name + "." + part;
+                        if (channel_recipe(value) != channel_recipe(before.at(part)))
+                            pins.insert(key);
+                        if (value.contains("compression"))
+                            pins.insert(key + ".compression");
+                        else
+                            pins.erase(key + ".compression");
+                    } else if (value.is_object() && before.at(part).is_object()) {
                         for (auto const& [child, setting] : value.items()) {
                             if (before.at(part).at(child) != setting) {
                                 pins.insert(name + "." + part + "." + child);
