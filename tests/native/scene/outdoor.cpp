@@ -466,7 +466,9 @@ TEST(RendererOutdoorHardware, FoliageAndStreamedRegions) {
     auto                resources = std::make_shared<renderer::RenderResources>(device);
     renderer::Renderer  viewer(device, test::shader_assets(), resources);
     viewer.resize(640, 360);
-    static_cast<void>(test::publish(viewer, world, true));
+    auto const cold = test::publish(viewer, world, true);
+    ASSERT_GT(cold.mesh_uploads, 0U);
+    EXPECT_EQ(cold.mesh_uploads, cold.meshes_in_use);
     auto const draw = [&](test::PrimaryCase const& provider) {
         renderer::FrameOptions frame{.output = renderer::Output::Lighting, .ambient_occlusion = false};
         provider.apply(frame);
@@ -496,7 +498,6 @@ TEST(RendererOutdoorHardware, FoliageAndStreamedRegions) {
     auto const both = world.resident_cell_bytes;
     EXPECT_GT(both, budget);
     auto const all_meshes = test::publish(viewer, world, true).meshes_in_use;
-    bool       first = true;
     // Keep the camera inside the clear trail so foliage cannot obscure the ground probe.
     for (auto x : {-1.25F, 1.25F, -1.25F}) {
         SCOPED_TRACE(x);
@@ -505,14 +506,17 @@ TEST(RendererOutdoorHardware, FoliageAndStreamedRegions) {
         EXPECT_LE(world.resident_cell_bytes, budget);
         EXPECT_GT(world.resident_cell_bytes, world.resident_terrain_bytes);
         EXPECT_EQ(world.resident_cell_count, 1U);
+        // An indexed ray atlas can still own the previous terrain streams.
+        // Count distinct missing sources before publication, including on return.
+        std::unordered_set<MeshAsset const*> missing;
+        for (auto const& section : world.sections) {
+            if (!resources->find_mesh(*section.mesh))
+                missing.insert(section.mesh.get());
+        }
         auto const uploads = test::publish(viewer, world, true);
         EXPECT_LT(uploads.meshes_in_use, all_meshes);
-        if (!first) {
-            // The previous cell released its terrain. Shared pines remain resident.
-            EXPECT_GT(uploads.mesh_uploads, 0U);
-            EXPECT_LT(uploads.mesh_uploads, uploads.meshes_in_use);
-        }
-        first = false;
+        EXPECT_EQ(uploads.mesh_uploads, missing.size());
+        EXPECT_LT(uploads.mesh_uploads, uploads.meshes_in_use);
         auto const absent = x < 0 ? sample.east : sample.west;
         for (auto const& instance : sample.level.foliage) {
             if (instance.terrain == absent) {
