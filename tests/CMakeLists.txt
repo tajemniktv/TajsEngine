@@ -34,6 +34,7 @@ add_library(tajs_native_tests OBJECT
     native/assets/native_asset_database.cpp
     native/assets/canonical_gltf.cpp
     native/assets/canonical_mesh.cpp
+    native/assets/offline_geometry.cpp
     native/assets/canonical_mesh_codec.cpp
     native/assets/native_store.cpp
     native/assets/obj_import.cpp
