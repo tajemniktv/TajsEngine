@@ -2000,57 +2000,29 @@ void Workspace::State::build_asset_inspector(Item& root, Box b, DocumentTab cons
                         std::array{L"Source", L"256", L"512", L"1024", L"2048", L"4096", L"8192"},
                         std::array{L"0", L"256", L"512", L"1024", L"2048", L"4096", L"8192"},
                         index == limits.end() ? 0U : static_cast<unsigned>(index - limits.begin()), AssetAction::SetTextureLimit);
-        constexpr std::array compressions{L"None (RGBA8)", L"BC1", L"BC3", L"BC5", L"BC7", L"BC4", L"BC5 (metallic and roughness)"};
-        auto const           supports_blocks =
-            cache.image_width > 0U && cache.image_height > 0U && cache.image_width % 4U == 0U && cache.image_height % 4U == 0U;
+        auto const codec = wide(assets::texture_compression_label(image->compression));
         label(list, "asset_inspector.compression.label", {.x = 4.0F, .y = y, .width = w * .40f - 8.0F, .height = 25.0F}, L"Compression");
-        style_button(button(list, "asset_inspector.compression", {.x = w * .40F, .y = y, .width = w * .60F, .height = 25.0F},
-                            std::wstring(image->compression_override ? L"" : L"Auto · ") +
-                                compressions.at(static_cast<unsigned>(image->compression)),
-                            [this, id, supports_blocks, color_space = image->color_space] {
-                                auto const set_compression = [this, id](std::wstring value) {
-                                    send_asset({.action = AssetAction::SetTextureCompression, .asset = id, .value = std::move(value)});
-                                };
-                                auto const* anchor = tree.find("asset_inspector.compression");
-                                if (!anchor) {
-                                    return;
-                                }
-                                bool const linear = color_space == assets::TextureColorSpace::Linear;
-                                open_menu("menu.asset.texture_compression", anchor->bounds,
-                                          {
-                                              {.id = "asset.compression.automatic",
-                                               .label = L"Automatic by import group",
-                                               .choose = [set_compression] { set_compression(L"automatic"); }},
-                                              {.id = "asset.compression.none",
-                                               .label = L"None (RGBA8)",
-                                               .choose = [set_compression] { set_compression(L"none"); }},
-                                              {.id = "asset.compression.bc1",
-                                               .label = L"BC1",
-                                               .choose = [set_compression] { set_compression(L"bc1"); },
-                                               .enabled = supports_blocks,
-                                               .keywords = {},
-                                               .tooltip = L"Requires dimensions that are multiples of four"},
-                                              {.id = "asset.compression.bc3",
-                                               .label = L"BC3",
-                                               .choose = [set_compression] { set_compression(L"bc3"); },
-                                               .enabled = supports_blocks,
-                                               .keywords = {},
-                                               .tooltip = L"Requires dimensions that are multiples of four"},
-                                              {.id = "asset.compression.bc5",
-                                               .label = L"BC5 (linear normal maps)",
-                                               .choose = [set_compression] { set_compression(L"bc5"); },
-                                               .enabled = supports_blocks && linear,
-                                               .keywords = {},
-                                               .tooltip = L"Requires linear color space and dimensions that are multiples of four"},
-                                              {.id = "asset.compression.bc7",
-                                               .label = L"BC7",
-                                               .choose = [set_compression] { set_compression(L"bc7"); },
-                                               .enabled = supports_blocks,
-                                               .keywords = {},
-                                               .tooltip = L"Requires dimensions that are multiples of four"},
-                                          });
-                            }),
-                     Icon::None, false, false, false, true);
+        style_button(
+            button(list, "asset_inspector.compression", {.x = w * .40F, .y = y, .width = w * .60F, .height = 25.0F},
+                   image->compression_override ? codec : L"Auto (" + codec + L")",
+                   [this, id, texture = *image] {
+                       auto const* anchor = tree.find("asset_inspector.compression");
+                       if (!anchor)
+                           return;
+                       std::vector<MenuItem> choices;
+                       for (auto const& choice : assets::texture_compression_choices(texture)) {
+                           choices.push_back(
+                               {.id = "asset.compression." + choice.value,
+                                .label = wide(choice.label),
+                                .choose =
+                                    [this, id, value = wide(choice.value)] {
+                                        send_asset({.action = AssetAction::SetTextureCompression, .asset = id, .value = value});
+                                    },
+                                .enabled = choice.value == "automatic" || choice.value != assets::texture_compression_value(texture)});
+                       }
+                       open_menu("menu.asset.texture_compression", anchor->bounds, std::move(choices));
+                   }),
+            Icon::None, false, false, false, true);
         y += row;
         if (image->compression == assets::TextureCompression::BC5)
             readout("asset_inspector.normal_encoding", L"Normal Z", L"Positive only (Z discarded)");

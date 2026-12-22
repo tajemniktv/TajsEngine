@@ -284,10 +284,17 @@ execute("stale", [*inspect(source), ready, "snapshot\tReviewed", f"wait-file\t{r
 assert saved_files() == before, "A stale approval wrote the changed dependency"
 normal.write_bytes(original)
 
-execute("place", [*inspect(source, place=True), ready, accept,
+execute("place", [*inspect(source, place=True), ready, edit("import.review.search", "compression"),
+                  "perform\timport.review.check.compression:map:texture:name:Normal pattern\ttoggle",
+                  "perform\timport.review.check.compression:map:texture:name:Base color and cutout\ttoggle",
+                  "assert\timport.review.choice.automatic\tlabel\tAuto (per texture)",
+                  click("import.review.choice.none"), ready, accept,
                   wait("status.message", "label-prefix", "Imported Building.gltf and placed linked instance"),
                   "assert\tstatus.save\tlabel\tUnsaved (1)", *menu(669), *menu(670), *menu(659), wait("status.save", "label", "Saved")])
 initial = documents()
+for name in ("Normal pattern", "Base color and cutout"):
+    assert initial[name]["payload"]["compression_override"] and initial[name]["payload"]["compression"] == "none"
+assert not initial["Painted marks"]["payload"]["compression_override"]
 scene_id = check_graph(initial, "Building")
 placement = check_placement(initial, scene_id)
 assert initial["Building"]["source"]["options"]["source_mode"] == "standalone"

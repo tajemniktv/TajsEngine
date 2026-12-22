@@ -9,6 +9,7 @@ class ImportCorrespondence {
 public:
     ImportCorrespondence(NativeImportProposal& proposal, AssetDatabase const& original, AssetId group, ModelSource& model);
     AssetId borrowed(std::string const& key) const;
+    std::string mapping_key(std::string const& key) const { return proposal.review.rows.at(rows_.at(key)).key; }
     void describe(std::string const& key, AssetRecord const& record);
     void validate_mesh(StaticMeshAsset const& mesh, std::string const& name, AssetDatabase const& staged);
     std::string state() const;

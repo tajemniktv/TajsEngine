@@ -6,7 +6,6 @@
 #include "engine/assets/engine_content.h"
 #include "engine/scene/procedural_authoring.h"
 #include "engine/scene/world_cells.h"
-#include "engine/platform/image.h"
 #include <cwchar>
 #include "engine/core/units.h"
 
@@ -987,43 +986,14 @@ AssetEditResult apply_asset_edit(assets::AssetDatabase& database, AssetEdit cons
                     throw std::invalid_argument("Unknown texture size limit.");
                 texture.max_dimension = *found;
             } else if (edit.operation == SetTextureCompression) {
-                texture.compression_override = value != "automatic";
-
-                using enum assets::TextureCompression;
-                if (value == "automatic")
-                    assets::apply_texture_import_policy(texture, texture.group);
-                else if (value == "none") {
-                    texture.compression = None;
-                } else if (value == "bc1") {
-                    texture.compression = BC1;
-                } else if (value == "bc3") {
-                    texture.compression = BC3;
-                } else if (value == "bc5") {
-                    texture.compression = BC5;
-                } else if (value == "bc7") {
-                    texture.compression = BC7;
-                } else {
-                    throw std::invalid_argument("Expected none, bc1, bc3, bc5, or bc7.");
-                }
-                if (texture.compression != None) {
-                    if (auto const [width, height] = platform::texture_image_dimensions(texture.image->bytes());
-                        width % 4U != 0U || height % 4U != 0U) {
-                        throw std::invalid_argument("Block compression needs width and height divisible by four.");
-                    }
-                    if (assets::requires_linear_slot(texture.compression) && texture.color_space == assets::TextureColorSpace::SRgb) {
-                        throw std::invalid_argument("BC4 or BC5 needs a linear or automatic color space.");
-                    }
-                }
+                assets::set_texture_compression(texture, value);
             } else if (value == "true" || value == "false") {
                 texture.generate_mips = value == "true";
             } else {
                 throw std::invalid_argument("Mip generation expects true or false.");
             }
             if (edit.operation == SetTextureLimit || edit.operation == SetTextureColorSpace)
-                assets::apply_texture_import_policy(texture, texture.group);
-            if (assets::requires_linear_slot(texture.compression) && texture.color_space == assets::TextureColorSpace::SRgb) {
-                throw std::invalid_argument("BC4 or BC5 needs a linear or automatic color space.");
-            }
+                assets::set_texture_compression(texture, assets::texture_compression_value(texture));
             database.replace(edit.asset, std::move(texture));
             result.affects_world = true;
             break;

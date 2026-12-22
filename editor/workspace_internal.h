@@ -100,6 +100,8 @@ struct Workspace::State {
     struct ReviewView {
         std::shared_ptr<assets::ImportReview const>   proposal;
         std::function<void(std::string, std::string)> respond;
+        ui::ReviewBrowser::ChooseBatch                batch;
+        std::vector<std::string>                      keys;
         std::size_t                                   blocking = 0, problems = 0;
         std::string                                   action = "cancel", value;
         bool                                          reimport = false;

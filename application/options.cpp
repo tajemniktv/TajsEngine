@@ -157,10 +157,13 @@ Options parse_options(int argc, wchar_t** argv) {
                 options.save_scene = argv[index];
             }
         } else if (flag == L"--capture-camera") {
-            if (++index == argc || capture.camera_entity) {
-                throw std::invalid_argument("Specify one camera entity ID after --capture-camera.");
+            if (++index == argc || capture.camera_entity || capture.frame_bounds) {
+                throw std::invalid_argument("Specify one camera entity ID or bounds after --capture-camera.");
             }
-            capture.camera_entity = entity_id(argv[index]);
+            if (std::wstring_view(argv[index]) == L"bounds")
+                capture.frame_bounds = true;
+            else
+                capture.camera_entity = entity_id(argv[index]);
         } else if (flag == L"--init-project") {
             if (++index == argc) {
                 throw std::runtime_error("--init-project requires a project name.");
@@ -235,9 +238,12 @@ Options parse_options(int argc, wchar_t** argv) {
             auto const id = assets::parse_asset_id(tajs::editor::utf8(argv[++index]));
             auto       property = tajs::editor::utf8(argv[++index]);
             auto       value = set ? std::optional(tajs::editor::utf8(argv[++index])) : std::nullopt;
-            auto const operation = property == "geometry.weld_vertices" || property == "collision.bounds_padding_m"
+            auto const operation = property == "texture.compression" ? tajs::scene::AssetOperation::SetTextureCompression
+                                   : property == "geometry.weld_vertices" || property == "collision.bounds_padding_m"
                                        ? tajs::scene::AssetOperation::SetMeshBuildSetting
                                        : tajs::scene::AssetOperation::SetMaterialParameter;
+            if (!set && operation == tajs::scene::AssetOperation::SetTextureCompression)
+                value = "automatic";
             options.asset_edits.push_back(
                 {.operation = operation, .asset = id, .property = std::move(property), .value = std::move(value)});
         } else if (flag == L"--set-material-texture" || flag == L"--clear-material-texture" || flag == L"--reset-material-texture") {
@@ -407,15 +413,17 @@ Options parse_options(int argc, wchar_t** argv) {
             options.save_scene = std::filesystem::absolute(options.save_scene);
         }
     }
+    if (capture.frame_bounds && !capture.camera_route.empty())
+        throw std::invalid_argument("Choose bounds framing or a camera route.");
     return options;
 }
 
 bool has_capture_options(capture::CaptureOptions const& capture) {
     return capture.geometry_trace || capture.interactive_publication || capture.benchmark_sun || capture.all_scenes ||
-           !capture.report_path.empty() || !capture.camera_route.empty() || capture.viewport_outputs || capture.primary_visibility ||
-           capture.linear_capture || capture.path_samples != 0 || capture.path_bounces || capture.debug_light || capture.technique ||
-           capture.output || capture.camera_entity || capture.indirect_debug != IndirectDebug::None || capture.shadow_receiver ||
-           capture.width != 1280 || capture.height != 720;
+           capture.frame_bounds || !capture.report_path.empty() || !capture.camera_route.empty() || capture.viewport_outputs ||
+           capture.primary_visibility || capture.linear_capture || capture.path_samples != 0 || capture.path_bounces ||
+           capture.debug_light || capture.technique || capture.output || capture.camera_entity ||
+           capture.indirect_debug != IndirectDebug::None || capture.shadow_receiver || capture.width != 1280 || capture.height != 720;
 }
 
 void write_usage() {
@@ -434,7 +442,7 @@ void write_usage() {
 #endif
     std::cout
         << "TajsEngine [--open FILE] [--capture-dir DIRECTORY] [--capture-report FILE] [--all-scenes] [--validate] [--no-ao] [--no-gpu-culling] [--reflections] [--timings] [--linear] [--path-samples COUNT] [--path-bounces COUNT] [--size WIDTHxHEIGHT] [--technique NAME] [--output NAME | --composable-outputs] [--primary-visibility raster|software_ray]\n";
-    std::cout << "Capture camera: --capture-camera ENTITY (default: Scene runtime camera, then lowest camera entity ID)\n";
+    std::cout << "Capture camera: --capture-camera ENTITY|bounds (default: Scene runtime camera, then lowest camera entity ID)\n";
     std::cout << "Shadow diagnostics: --shadow-receiver X,Y,LIGHT --output lighting --technique hard|filtered|soft|ray "
                  "--capture-report FILE (zero-based pixel from top left and zero-based evaluated light slot, one scene without a route)\n";
     std::cout
@@ -476,6 +484,8 @@ void write_usage() {
         << "TajsEngine --project FILE.tproject --relink-source ASSET_ID FILE [--project-source] [--replace-imported-hierarchy] [--allow-index-matches] [--allow-missing-textures]\n";
     std::cout
         << "Use --inspect-import with a model or image import, reimport or relink for a dry run. Repeat --import-choice KEY VALUE to resolve review rows.\n";
+    std::cout
+        << "TajsEngine --project FILE.tproject --set-asset-property TEXTURE_ID texture.compression automatic|none|bc1|bc3|bc4|bc5|bc5_metallic_roughness|bc7\n";
     std::cout << "TajsEngine --project FILE.tproject --set-material-texture MATERIAL_ID PROPERTY TEXTURE_ID\n";
     std::cout << "TajsEngine --project FILE.tproject --clear-material-texture MATERIAL_ID PROPERTY\n";
     std::cout << "TajsEngine --project FILE.tproject --reset-material-texture MATERIAL_ID PROPERTY\n";

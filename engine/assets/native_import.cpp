@@ -75,31 +75,87 @@ void include_texture_usage(TextureGroup& group, SurfaceMaterial const& material,
         group = Mixed;
 }
 
+namespace {
+constexpr std::array compression_values{"none", "bc1", "bc3", "bc5", "bc7", "bc4", "bc5_metallic_roughness"};
+constexpr std::array compression_labels{"Uncompressed", "BC1", "BC3", "BC5 XY", "BC7", "BC4 R", "BC5 G/B"};
+
+bool supports_blocks(Texture2DAsset const& texture, bool automatic) {
+    if (!texture.image || platform::is_hdr_image(texture.image->bytes()))
+        return false;
+    auto [w, h] = platform::texture_image_dimensions(texture.image->bytes());
+    if (w % 4 || h % 4 || (automatic && (w < 16 || h < 16)))
+        return false;
+    while (texture.max_dimension && std::max(w, h) > texture.max_dimension) {
+        w = std::max(1U, w / 2);
+        h = std::max(1U, h / 2);
+    }
+    return w % 4 == 0 && h % 4 == 0;
+}
+
+bool positive_hemisphere(std::shared_ptr<ImageAsset const> const& source) {
+    // Review decisions reuse immutable images. Keep only the classification.
+    static std::mutex                                                         mutex;
+    static std::map<std::weak_ptr<ImageAsset const>, bool, std::owner_less<>> known;
+    {
+        std::scoped_lock lock(mutex);
+        if (auto it = known.find(source); it != known.end())
+            return it->second;
+    }
+    auto const image = decoded_texture(source->bytes());
+    bool       positive = true;
+    for (std::size_t blue = 2; blue < image.pixels.size(); blue += 4) {
+        if (image.pixels[blue] < 128) {
+            positive = false;
+            break;
+        }
+    }
+    std::scoped_lock lock(mutex);
+    if (known.size() % 256 == 0)
+        std::erase_if(known, [](auto const& entry) { return entry.first.expired(); });
+    known.emplace(source, positive);
+    return positive;
+}
+
+bool compatible_compression(Texture2DAsset const& texture, TextureCompression codec) {
+    using enum TextureCompression;
+    using enum TextureGroup;
+    if (requires_linear_slot(codec) && texture.color_space == TextureColorSpace::SRgb)
+        return false;
+    switch (codec) {
+        case BC1:
+            return texture.group == Color || texture.group == Unused;
+        case BC4:
+            return texture.group == Occlusion || texture.group == Unused;
+        case BC5:
+            return texture.group == Normal || texture.group == Unused;
+        case BC5MetallicRoughness:
+            return texture.group == MetallicRoughness || texture.group == Unused;
+        default:
+            return true;
+    }
+}
+} // namespace
+
 void apply_texture_import_policy(Texture2DAsset& texture, TextureGroup group) {
     texture.group = group;
     if (texture.compression_override)
         return;
     texture.compression = TextureCompression::None;
-    if (!texture.image || platform::is_hdr_image(texture.image->bytes()))
+    // Two-channel DDS has no signed Z sample. Only a normal binding
+    // establishes that the RG channels describe a tangent direction.
+    if (group == TextureGroup::Normal && texture.color_space != TextureColorSpace::SRgb && texture.image &&
+        platform::is_dds_image(texture.image->bytes()) && platform::dds_image_info(texture.image->bytes()).channels == 2 &&
+        supports_blocks(texture, false)) {
+        texture.compression = TextureCompression::BC5;
         return;
-    auto [w, h] = platform::texture_image_dimensions(texture.image->bytes());
-    if (w % 4 || h % 4 || w < 16 || h < 16)
-        return;
-    while (texture.max_dimension && std::max(w, h) > texture.max_dimension) {
-        w = std::max(1U, w / 2);
-        h = std::max(1U, h / 2);
     }
-    if (w % 4 || h % 4)
+    if (!supports_blocks(texture, true))
         return;
     if (group == TextureGroup::Normal && texture.color_space != TextureColorSpace::SRgb) {
         // BC5 reconstructs positive Z. Check the original RGBA8 codes before
         // filtering can hide a negative direction in a capped product.
-        auto const image = decoded_texture(texture.image->bytes());
-        for (std::size_t blue = 2; blue < image.pixels.size(); blue += 4) {
-            if (image.pixels[blue] < 128)
-                return;
-        }
-        texture.compression = TextureCompression::BC5;
+        if (positive_hemisphere(texture.image))
+            texture.compression = TextureCompression::BC5;
     } else if (group == TextureGroup::Occlusion && texture.color_space != TextureColorSpace::SRgb)
         texture.compression = TextureCompression::BC4;
     else if (group == TextureGroup::MetallicRoughness && texture.color_space != TextureColorSpace::SRgb)
@@ -108,6 +164,44 @@ void apply_texture_import_policy(Texture2DAsset& texture, TextureGroup group) {
         texture.compression = TextureCompression::BC3;
     else if (group == TextureGroup::Color || group == TextureGroup::Masks || group == TextureGroup::Mixed)
         texture.compression = TextureCompression::BC7;
+}
+
+std::string_view texture_compression_value(Texture2DAsset const& texture) {
+    return texture.compression_override ? compression_values.at(static_cast<unsigned>(texture.compression)) : "automatic";
+}
+
+std::string_view texture_compression_label(TextureCompression compression) {
+    return compression_labels.at(static_cast<unsigned>(compression));
+}
+
+void set_texture_compression(Texture2DAsset& texture, std::string_view value) {
+    if (value == "automatic") {
+        texture.compression_override = false;
+        apply_texture_import_policy(texture, texture.group);
+        return;
+    }
+    auto const found = std::ranges::find(compression_values, value);
+    if (found == compression_values.end())
+        throw std::invalid_argument("Unknown texture compression.");
+    auto const codec = static_cast<TextureCompression>(found - compression_values.begin());
+    if (codec != TextureCompression::None && (!supports_blocks(texture, false) || !compatible_compression(texture, codec)))
+        throw std::invalid_argument("Compression is incompatible with the texture dimensions, color space or channel use.");
+    texture.compression_override = true;
+    texture.compression = codec;
+}
+
+std::vector<TextureCompressionChoice> texture_compression_choices(Texture2DAsset const& texture) {
+    auto automatic = texture;
+    set_texture_compression(automatic, "automatic");
+    std::vector<TextureCompressionChoice> choices{
+        {"automatic", std::format("Auto ({})", texture_compression_label(automatic.compression))}};
+    bool const blocks = supports_blocks(texture, false);
+    for (unsigned i = 0; i < compression_values.size(); ++i) {
+        auto const codec = static_cast<TextureCompression>(i);
+        if (codec == TextureCompression::None || (blocks && compatible_compression(texture, codec)))
+            choices.push_back({compression_values[i], compression_labels[i]});
+    }
+    return choices;
 }
 
 namespace {
@@ -350,16 +444,30 @@ AssetId store(AssetDatabase& database, ImportRun& run, std::string key, std::str
     return result;
 }
 
+void review_compression(NativeImportProposal& proposal, Texture2DAsset& texture, std::string key, std::string title, std::string parent) {
+    ImportReviewRow row{std::move(key), std::move(title), {}};
+    row.parent = std::move(parent);
+    for (auto& choice : texture_compression_choices(texture))
+        row.choices.push_back({std::move(choice.value), std::move(choice.label)});
+    auto const decision = proposal.decisions.find(row.key);
+    row.selected = decision == proposal.decisions.end() ? std::string(texture_compression_value(texture)) : decision->second;
+    if (row.allows(row.selected)) {
+        set_texture_compression(texture, row.selected);
+        row.detail =
+            std::format("{} × {} px · {}", texture.extent.width, texture.extent.height, texture_compression_label(texture.compression));
+        if (texture.compression == TextureCompression::BC5)
+            row.detail += "\nXY only. Reconstructs positive Z.";
+    } else {
+        row.blocking = true;
+        row.detail = "The selected compression no longer fits this texture. Choose another format.";
+        row.selected.clear();
+        set_texture_compression(texture, "automatic");
+    }
+    proposal.review.rows.push_back(std::move(row));
+}
+
 AssetId import_image(AssetDatabase& database, ImportRun& run, std::string key, std::string name, Texture2DAsset texture, bool const refresh,
                      TextureGroup group = TextureGroup::Unused, std::vector<AssetRecord>* image_edits = nullptr) {
-    if (platform::is_dds_image(texture.image->bytes())) {
-        auto const info = platform::dds_image_info(texture.image->bytes());
-        if (info.block_compressed && info.channels == 2 && info.extent.width % 4U == 0 && info.extent.height % 4U == 0) {
-            texture.color_space = TextureColorSpace::Linear;
-            texture.compression = TextureCompression::BC5;
-            texture.compression_override = true;
-        }
-    }
     auto const* record = database.find(run.source, key);
     if (record) {
         if (!refresh || run.preserve_existing(record->import_provenance, key)) {
@@ -379,7 +487,13 @@ AssetId import_image(AssetDatabase& database, ImportRun& run, std::string key, s
         auto const [width, height] = platform::texture_image_dimensions(texture.image->bytes());
         texture.extent = {.width = width, .height = height};
     }
-    apply_texture_import_policy(texture, group);
+    texture.group = group;
+    if (run.plan) {
+        auto const parent = run.plan->mapping_key(key);
+        review_compression(run.plan->proposal, texture, "compression:" + parent, "Compression · " + name, parent);
+    } else {
+        apply_texture_import_policy(texture, group);
+    }
     if (record && image_edits) {
         auto edit = *record;
         if (edit.revision == std::numeric_limits<std::uint64_t>::max())
@@ -1419,21 +1533,7 @@ void inspect_image(AssetDatabase& catalog, NativeImportProposal& proposal, std::
                                                : TextureColorSpace::Automatic;
     auto mips = choice("image.mips", "Generate mipmaps", settings.generate_mips ? "on" : "off", {{"on", "On"}, {"off", "Off"}});
     settings.generate_mips = mips == "on";
-    constexpr std::array      formats{"none", "bc1", "bc3", "bc5", "bc7", "bc4", "bc5_metallic_roughness"};
-    std::vector<ImportChoice> choices{{"automatic", "Automatic"}, {"none", "Uncompressed"}};
-    if (size.width % 4 == 0 && size.height % 4 == 0 && !platform::is_hdr_image(bytes)) {
-        for (auto name : std::span(formats).subspan(1))
-            choices.push_back({name, name});
-    }
-    auto compression =
-        choice("image.compression", "Compression",
-               settings.compression_override ? formats.at(static_cast<unsigned>(settings.compression)) : "automatic", std::move(choices));
-    settings.compression_override = compression != "automatic";
-    auto format = std::ranges::find(formats, compression);
-    if (format != formats.end())
-        settings.compression = static_cast<TextureCompression>(format - formats.begin());
-    apply_texture_import_policy(settings, settings.group);
-    rows.back().detail += std::string("\nProduct format · ") + formats.at(static_cast<unsigned>(settings.compression));
+    review_compression(proposal, settings, "image.compression", "Compression", "image");
     if (settings.color_space != texture->color_space || settings.compression != texture->compression ||
         settings.compression_override != texture->compression_override || settings.generate_mips != texture->generate_mips)
         catalog.replace(id, std::move(settings));

@@ -184,6 +184,13 @@ struct Texture2DAsset {
 
 void include_texture_usage(TextureGroup& group, SurfaceMaterial const& material, std::size_t slot);
 void apply_texture_import_policy(Texture2DAsset& texture, TextureGroup group);
+struct TextureCompressionChoice {
+    std::string value, label;
+};
+std::vector<TextureCompressionChoice> texture_compression_choices(Texture2DAsset const& texture);
+std::string_view texture_compression_value(Texture2DAsset const& texture);
+std::string_view texture_compression_label(TextureCompression compression);
+void set_texture_compression(Texture2DAsset& texture, std::string_view value);
 
 struct EnvironmentTextureAsset {
     std::vector<std::uint8_t> encoded;

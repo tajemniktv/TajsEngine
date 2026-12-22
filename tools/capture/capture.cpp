@@ -491,8 +491,13 @@ CaptureReport capture_batch(const CaptureOptions& options, const std::filesystem
         }
         auto world = scene::extract_render_world(opened.document, opened.assets, nullptr, nullptr,
                                                  {.entity = options.camera_entity, .clipping = opened.render_settings.camera_clipping()});
-        auto camera =
-            !route.empty() && !route.front() && !world.camera_entity && !world.sections.empty() ? frame_bounds(world) : world.camera;
+        if (options.frame_bounds && world.sections.empty())
+            throw std::invalid_argument("Bounds framing needs a scene with mesh placements.");
+        if (options.frame_bounds || (!route.empty() && !route.front() && !world.camera_entity && !world.sections.empty())) {
+            world.camera = frame_bounds(world);
+            world.camera_entity = 0;
+        }
+        auto camera = world.camera;
         if (options.benchmark_sun) {
             // A controlled lighting fixture for assets without an authored rig.
             // Replace the extracted light list without editing the Scene.

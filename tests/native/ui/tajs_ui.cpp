@@ -578,6 +578,52 @@ TEST(UiRetainedCore, ReviewSearchesTargetsAndOpensDependencyAcrossBranches) {
     EXPECT_EQ(browser.selected_key(), "b");
 }
 
+TEST(UiRetainedCore, ReviewBatchesOnlySharedChoices) {
+    Tree          tree;
+    Controls      controls(tree, {}, [](bool) {});
+    ReviewBrowser browser;
+    browser.reset({{.key = "a",
+                    .title = L"A",
+                    .options = {{"auto", L"Auto (BC7)", L"Auto per texture"}, {"bc7", L"BC7"}},
+                    .selected = "auto",
+                    .group = L"Compression"},
+                   {.key = "other", .title = L"Mapping"},
+                   {.key = "b",
+                    .title = L"B",
+                    .options = {{"none", L"None"}, {"auto", L"Auto (None)", L"Auto per texture"}},
+                    .selected = "none",
+                    .group = L"Compression"}});
+    unsigned calls = 0;
+    auto     build = [&] {
+        auto root = node("root", {0, 0, 800, 400});
+        browser.build(
+            root, "review", root.placement, controls, [](std::string) {}, [](std::string, std::string) { ADD_FAILURE(); },
+            [&](std::vector<std::string> keys, std::string value) {
+                ++calls;
+                EXPECT_EQ(keys, (std::vector<std::string>{"b", "a"}));
+                EXPECT_EQ(value, "auto");
+            });
+        tree.replace(std::move(root));
+        tree.arrange({0, 0, 800, 400});
+    };
+    build();
+    EXPECT_FALSE(tree.find("review.check.other"));
+    ASSERT_TRUE(tree.perform("review.check.b", Action::Toggle));
+    build();
+    ASSERT_TRUE(tree.find("review.choice.none"));
+    ASSERT_TRUE(tree.perform("review.check.a", Action::Toggle));
+    build();
+    EXPECT_FALSE(tree.find("review.choice.bc7"));
+    EXPECT_FALSE(tree.find("review.choice.none"));
+    ASSERT_TRUE(tree.find("review.choice.auto"));
+    EXPECT_EQ(tree.find("review.choice.auto")->label, L"Auto per texture");
+    ASSERT_TRUE(tree.perform("review.choice.auto", Action::Activate));
+    EXPECT_EQ(calls, 1U);
+    ASSERT_TRUE(tree.perform("review.row.a", Action::Activate));
+    build();
+    EXPECT_TRUE(tree.find("review.choice.bc7"));
+}
+
 TEST(UiRetainedCore, ReviewUsesParentIdentityAndFindsHiddenDiagnostics) {
     Tree          tree;
     Controls      controls(tree, {}, [](bool) {});

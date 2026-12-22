@@ -1,5 +1,10 @@
 #include "tests/support/environment.h"
 #include "engine/assets/gltf.h"
+#include "engine/assets/native_import.h"
+#include "engine/assets/texture_product.h"
+#include "engine/platform/image.h"
+#include "engine/project/project_authoring.h"
+#include "engine/scene/authoring.h"
 #include "engine/assets/import_material.h"
 #include "engine/renderer/transport/ray_acceleration.h"
 #include "engine/assets/blend_stream.h"
@@ -8,10 +13,12 @@
 
 #include "thirdparty/nlohmann/json.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <format>
 #include <iostream>
 #include <span>
 #include <set>
@@ -143,11 +150,12 @@ std::string make_json(std::string_view image, std::string_view buffer, std::stri
     return source;
 }
 
-Bytes make_glb() {
-    auto geometry = geometry_bytes();
-    append(geometry, png);
-    auto json = make_json(R"({"bufferView": 5, "mimeType": "image/png"})", R"({"byteLength": 163})",
-                          R"(, {"buffer": 0, "byteOffset": 96, "byteLength": 67})");
+Bytes make_glb(std::span<std::uint8_t const> image = png) {
+    auto       geometry = geometry_bytes();
+    auto const offset = geometry.size();
+    geometry.insert(geometry.end(), image.begin(), image.end());
+    auto json = make_json(R"({"bufferView": 5, "mimeType": "image/png"})", std::format(R"({{"byteLength": {}}})", geometry.size()),
+                          std::format(R"(, {{"buffer": 0, "byteOffset": {}, "byteLength": {}}})", offset, image.size()));
     while (json.size() % 4) {
         json += ' ';
     }
@@ -547,6 +555,121 @@ void check_compressed_geometry(std::filesystem::path const& directory) {
     check_rejected(path, "glTF document is invalid");
 }
 } // namespace
+
+TEST(AssetsGltfImport, ReviewCompressionPerOwnedTexture) {
+    using namespace tajs::assets;
+    tajs::test::TestDirectory temp;
+    auto const                source = temp.path() / "two.gltf";
+    std::filesystem::create_directories(temp.path());
+    auto doc = nlohmann::json::parse(make_json(R"({"uri":"color.png"},{"uri":"normal.png"})", R"({"uri":"geometry.bin","byteLength":96})"));
+    doc["textures"].push_back({{"source", 1}});
+    auto& material = doc["materials"][0];
+    material["normalTexture"]["index"] = 1;
+    material.erase("occlusionTexture");
+    material.erase("emissiveTexture");
+    material["pbrMetallicRoughness"].erase("metallicRoughnessTexture");
+    write(source, doc.dump());
+    write(temp.path() / "geometry.bin", geometry_bytes());
+    write(temp.path() / "color.png", tajs::platform::encode_texture_png({16, 16, Bytes(1024, 64)}));
+    write(temp.path() / "normal.png", tajs::platform::encode_texture_png({16, 16, Bytes(1024, 192)}));
+    NativeImportProposal proposal{};
+    proposal.source = read_native_import(source, AssetKind::Scene);
+    AssetDatabase draft;
+    prepare_native_import(draft, proposal);
+    std::string color, normal;
+    for (auto const& row : proposal.review.rows) {
+        ASSERT_FALSE(row.blocking) << row.detail;
+        if (!row.key.starts_with("compression:"))
+            continue;
+        EXPECT_EQ(row.selected, "automatic");
+        ASSERT_FALSE(row.choices.empty());
+        if (row.title.ends_with("color")) {
+            color = row.key;
+            EXPECT_EQ(row.choices.front().label, "Auto (BC3)");
+            EXPECT_FALSE(row.allows("bc1"));
+            EXPECT_FALSE(row.allows("bc5"));
+        } else if (row.title.ends_with("normal")) {
+            normal = row.key;
+            EXPECT_EQ(row.choices.front().label, "Auto (BC5 XY)");
+            EXPECT_TRUE(row.allows("bc5"));
+        }
+    }
+    ASSERT_FALSE(color.empty());
+    ASSERT_FALSE(normal.empty());
+    auto check = [&](std::string const& color_choice, std::string const& normal_choice, TextureCompression c, TextureCompression n) {
+        AssetDatabase isolated;
+        proposal.decisions = {{color, color_choice}, {normal, normal_choice}};
+        prepare_native_import(isolated, proposal);
+        for (auto const& row : proposal.review.rows)
+            ASSERT_FALSE(row.blocking) << row.detail;
+        accept_native_import(isolated, proposal);
+        unsigned count = 0;
+        for (auto const& record : isolated.records()) {
+            if (!record.get<MaterialAsset>())
+                continue;
+            auto const resolved = isolated.resolve_material(record.id);
+            EXPECT_EQ(resolved.base_color_texture.compression, c);
+            EXPECT_EQ(resolved.normal_texture.compression, n);
+            ++count;
+        }
+        EXPECT_EQ(count, 1U);
+    };
+    using enum TextureCompression;
+    check("bc7", "bc7", BC7, BC7);
+    check("none", "automatic", None, BC5);
+    check("automatic", "automatic", BC3, BC5);
+    AssetDatabase invalid;
+    proposal.decisions = {{color, "bc5"}};
+    prepare_native_import(invalid, proposal);
+    EXPECT_TRUE(proposal.review.blocked());
+    EXPECT_THROW(accept_native_import(invalid, proposal), std::exception);
+}
+
+TEST(AssetsGltfImport, OfflineTextureCompressionEditRebuildsEmbeddedImage) {
+    using namespace tajs::assets;
+    using namespace tajs::scene;
+    tajs::test::TestDirectory temp;
+    auto const                source = temp.path() / "embedded.glb";
+    auto const                path = temp.path() / "Project/Offline.tproject";
+    auto const                encoded = tajs::platform::encode_texture_png({4, 4, Bytes(64, 127)});
+    write(source, make_glb(encoded));
+    create_native_project(path, "Offline");
+    AssetId id{};
+    {
+        NativeProject project(path);
+        auto          revisions = project_asset_revisions(project);
+        auto const    before = project.asset_store().load_catalog();
+        auto          draft = before;
+        apply_native_import(draft, read_native_import(source, AssetKind::Scene), {.project_root = path.parent_path()});
+        for (auto const& record : draft.records())
+            if (record.get<Texture2DAsset>() && !before.find(record.id)) {
+                id = record.id;
+                break;
+            }
+        ASSERT_TRUE(id);
+        write_project_changes(project, before, draft, revisions);
+    }
+    ASSERT_TRUE(std::filesystem::remove(source));
+    {
+        NativeProject project(path);
+        auto          revisions = project_asset_revisions(project);
+        auto const    before = project.asset_store().load_catalog();
+        auto          draft = before;
+        ASSERT_TRUE(apply_asset_edit(draft, {.operation = AssetOperation::SetTextureCompression, .asset = id, .value = "bc7"}).changed);
+        write_project_changes(project, before, draft, revisions);
+    }
+    NativeProject reopened(path);
+    auto          draft = reopened.asset_store().load_catalog();
+    auto const&   texture = *draft.find(id)->get<Texture2DAsset>();
+    EXPECT_TRUE(texture.compression_override);
+    EXPECT_EQ(texture.compression, TextureCompression::BC7);
+    ASSERT_TRUE(std::ranges::equal(texture.image->bytes(), encoded));
+    auto const product =
+        cached_texture_product(texture.image->bytes(), {.compression = texture.compression, .generate_mips = false}, {.enabled = false});
+    EXPECT_EQ(product.bytes.size(), 16U);
+    ASSERT_TRUE(apply_asset_edit(draft, {.operation = AssetOperation::SetTextureCompression, .asset = id, .value = "automatic"}).changed);
+    EXPECT_FALSE(draft.find(id)->get<Texture2DAsset>()->compression_override);
+}
 
 TEST(AssetsL2Geometry, SparseGltfInstanceHits) {
     tajs::test::TestDirectory temp;

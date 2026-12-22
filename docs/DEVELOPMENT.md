@@ -148,11 +148,18 @@ refresh. Blender replay still requires Blender.
 & $exe --project $project --import-asset $model --inspect-import
 & $exe --project $project --import-asset $texture --inspect-import
 & $exe --project $project --import-asset $texture --import-choice image.color linear --import-choice image.mips off
+& $exe --project $project --import-asset $texture --import-choice image.compression bc7
+& $exe --project $project --set-asset-property $textureId texture.compression automatic
 & $exe --project $project --reimport-asset $sceneId --inspect-import
 & $exe --project $project --reimport-asset $trackedId --replay-snapshot --inspect-import
 & $exe --project $project --relink-source $sceneId $replacement --inspect-import
 & $exe --project $project --reimport-asset $sceneId --import-choice "field:material:name:Painted metal:metallic" local
 ```
+
+Use the compression keys printed by `--inspect-import` for individual model
+images. Repeat `--import-choice` to set several in one review. For a saved
+texture, `texture.compression` reads the native image and accepts the same
+values. Resetting that property reapplies Auto without opening the model.
 
 Run `python tools/tajs.py test --preset development --filter 'assets.import_reconciliation|editor.import_review|editor.model_import_workflow|ui.gallery'`
 for the CLI, desktop and reusable controls. The desktop workflow needs a
@@ -489,6 +496,10 @@ primary distance from the eye (orthographic uses the near plane). For
 (cyan), 3 software primary (orange). This is the frame provider, including
 any specialized raster tail. `material-id` identifies a one-based source
 row and can differ between placements sharing a material.
+
+For an imported Scene without a useful camera, `--capture-camera bounds`
+frames the mesh bounds for this capture only. Check that the selected
+material is visible. Framing the entire Scene can hide small details.
 
 Use `--composable-outputs --technique hard --linear` with a capture directory
 and report to inspect the viewport outputs on one scene publication. This

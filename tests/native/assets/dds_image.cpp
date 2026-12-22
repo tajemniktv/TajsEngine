@@ -1,4 +1,5 @@
 #include "tests/support/environment.h"
+#include "engine/assets/asset_database.h"
 #include "engine/platform/dds_image.h"
 
 #include <array>
@@ -130,6 +131,15 @@ void compressed() {
     auto const info = tajs::platform::dds_image_info(bc5);
     require(info.channels == 2 && info.block_compressed && pixel(image, 0) == Pixel{10, 220, 0, 255} && pixel(image, 2)[1] == 200,
             "BC5 must retain independent RG channels; normal Z reconstruction belongs to the material role.");
+    using namespace tajs::assets;
+    Texture2DAsset texture{.image = std::make_shared<ImageAsset const>(ImageAsset{bc5})};
+    set_texture_compression(texture, "automatic");
+    EXPECT_EQ(texture.compression, TextureCompression::None);
+    apply_texture_import_policy(texture, TextureGroup::Normal);
+    EXPECT_EQ(texture.compression, TextureCompression::BC5);
+    EXPECT_FALSE(texture.compression_override);
+    apply_texture_import_policy(texture, TextureGroup::Preserve);
+    EXPECT_EQ(texture.compression, TextureCompression::None);
 }
 
 void raw_and_dx10() {

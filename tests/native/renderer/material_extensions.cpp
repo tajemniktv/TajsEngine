@@ -1,6 +1,7 @@
 #include "engine/assets/texture_product.h"
 #include "engine/platform/image.h"
 #include "engine/project/native_project.h"
+#include "engine/scene/authoring.h"
 #include "tests/support/environment.h"
 #include "tests/support/primary_cases.h"
 #include "tests/support/graphics.h"
@@ -546,6 +547,57 @@ TEST(RendererMaterialExtensionsGpu, PackedSignalsAndIndependentCoverage) {
             }
         }
     }
+}
+
+TEST(RendererMaterialExtensionsGpu, CompressionEditUploadsOnlyTheChangedProduct) {
+    using namespace assets;
+    AssetDatabase   database;
+    core::RgbaImage input{16, 16, {}};
+    for (unsigned i = 0; i < 256; ++i)
+        input.pixels.insert(input.pixels.end(), {204, 128, 25, 255});
+    auto const image = std::make_shared<ImageAsset const>(ImageAsset{platform::encode_texture_png(input)});
+    auto const normal = database.create("Signed normal", Texture2DAsset{.image = image, .group = TextureGroup::Normal});
+    auto const color = database.create("Color", Texture2DAsset{.image = texel({128, 32, 255, 255})});
+    auto const material = database.create("Paint", MaterialAsset{});
+    database.set_material_texture(material, "normal_texture", AssetTextureBinding{normal});
+    database.set_material_texture(material, "base_color_texture", AssetTextureBinding{color});
+    graphics::Device   device(test::validation());
+    renderer::Renderer viewer(device, test::shader_assets());
+    viewer.resize(width, height);
+    auto world = test::world();
+    world.camera.position = {0, 0, -6};
+    auto& receiver = world.sections.emplace_back(test::section(1));
+    receiver.mesh = sheet();
+    receiver.material = database.resolve_material(material);
+    auto const initial = test::publish(viewer, world, true);
+    ASSERT_EQ(initial.texture_uploads, 2U);
+    auto capture = [&] {
+        renderer::FrameOptions frame;
+        frame.output = renderer::Output::Normals;
+        draw_material(viewer, world, frame);
+        return center(viewer.capture_linear(frame.output));
+    };
+    auto const original = capture();
+    ASSERT_TRUE(
+        scene::apply_asset_edit(database, {.operation = scene::AssetOperation::SetTextureCompression, .asset = normal, .value = "bc5"})
+            .changed);
+    receiver.material = database.resolve_material(material);
+    EXPECT_EQ(receiver.material.normal_texture.image, image);
+    auto const changed = test::publish(viewer, world, true);
+    EXPECT_EQ(changed.texture_uploads, 1U);
+    EXPECT_EQ(changed.mesh_uploads, 0U);
+    EXPECT_FALSE(changed.ray_blas_uploaded);
+    auto const xy = capture();
+    EXPECT_GT(std::abs(xy[0] - original[0]), .1);
+    ASSERT_TRUE(scene::apply_asset_edit(database,
+                                        {.operation = scene::AssetOperation::SetTextureCompression, .asset = normal, .value = "automatic"})
+                    .changed);
+    receiver.material = database.resolve_material(material);
+    auto const restored = test::publish(viewer, world, true);
+    EXPECT_LE(restored.texture_uploads, 1U);
+    EXPECT_EQ(restored.mesh_uploads, 0U);
+    EXPECT_FALSE(restored.ray_blas_uploaded);
+    EXPECT_EQ(capture(), original);
 }
 
 TEST(RendererMaterialExtensionsGpu, WetnessSignalReplay) {

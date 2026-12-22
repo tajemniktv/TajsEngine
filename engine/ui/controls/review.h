@@ -15,7 +15,7 @@ Widget& image_comparison(Widget& parent, std::string id, Rect bounds, Theme cons
 
 struct ReviewOption {
     std::string  value;
-    std::wstring label;
+    std::wstring label, group_label{};
 };
 
 struct ReviewEntry {
@@ -30,6 +30,8 @@ struct ReviewEntry {
     std::vector<std::string>                         dependencies{};
     ReviewImage                                      before_image{}, after_image{};
     std::wstring                                     technical_detail{};
+    // Entries in a group can apply common inline options together.
+    std::wstring group{};
 };
 
 // Entries have unique stable keys. A parent references another entry, independent
@@ -37,10 +39,11 @@ struct ReviewEntry {
 class ReviewBrowser {
 public:
     using Refresh = std::function<void(std::string focus)>;
+    using ChooseBatch = std::function<void(std::vector<std::string>, std::string)>;
     using Choose = std::function<void(std::string key, std::string value)>;
     void reset(std::vector<ReviewEntry> entries, std::string_view focus = {});
     void resolve(std::string const& key, std::string const& value);
-    void build(Widget& parent, std::string id, Rect bounds, Controls& controls, Refresh refresh, Choose choose);
+    void build(Widget& parent, std::string id, Rect bounds, Controls& controls, Refresh refresh, Choose choose, ChooseBatch batch = {});
     [[nodiscard]] std::string selected_key() const;
 
 private:
@@ -52,7 +55,10 @@ private:
     void filter();
     void select(std::size_t index);
     void follow(std::size_t index);
-    void details(Widget& parent, std::string const& id, Rect bounds, Controls& controls, Refresh refresh, Choose choose);
+    void details(Widget& parent, std::string const& id, Rect bounds, Controls& controls, Refresh refresh, Choose choose, ChooseBatch batch);
+    void toggle(std::size_t pos);
+    std::vector<std::size_t>                     checked_;
+    ReviewEntry                                  common_;
     std::vector<ReviewEntry>                     entries_;
     std::vector<Node>                            nodes_;
     std::unordered_map<std::string, std::size_t> index_;

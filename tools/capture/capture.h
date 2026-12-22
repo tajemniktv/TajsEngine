@@ -47,6 +47,7 @@ struct CaptureOptions {
     std::optional<renderer::Output>    output;
     std::optional<renderer::Technique> technique;
     std::optional<scene::EntityId>     camera_entity;
+    bool                               frame_bounds = false;
     std::filesystem::path              camera_route{};
 };
 

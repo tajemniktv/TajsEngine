@@ -1,5 +1,6 @@
 #include "engine/ui/controls/review.h"
 #include "engine/ui/text_layout.h"
+#include "engine/ui/controls/interactions.h"
 
 #include <algorithm>
 #include <cmath>
@@ -150,12 +151,44 @@ void ReviewBrowser::resolve(std::string const& key, std::string const& value) {
 }
 
 void ReviewBrowser::select(std::size_t index) {
+    checked_.clear();
     show_detail_ = false;
     target_query_.clear();
     matches_.clear();
     selected_ = index;
     reveal_ = true;
     detail_top_ = 0.F;
+}
+
+void ReviewBrowser::toggle(std::size_t pos) {
+    auto        checked = std::move(checked_);
+    auto const& row = entries_[visible_[pos]];
+    if (!checked.empty() && entries_[visible_[checked.front()]].group != row.group)
+        checked.clear();
+    if (!std::erase(checked, pos))
+        checked.push_back(pos);
+    select(checked.empty() ? pos : checked.back());
+    checked_ = std::move(checked);
+    if (checked_.size() < 2)
+        return;
+
+    auto const& first = entries_[visible_[checked_.front()]];
+    common_ = {};
+    common_.title = first.group + L" · " + std::to_wstring(checked_.size()) + L" selected";
+    common_.options = first.options;
+    common_.selected = first.selected;
+    for (auto i : checked_) {
+        auto const& other = entries_[visible_[i]];
+        if (other.selected != common_.selected)
+            common_.selected.clear();
+        std::erase_if(common_.options, [&](ReviewOption const& option) {
+            return std::ranges::find(other.options, option.value, &ReviewOption::value) == other.options.end();
+        });
+    }
+    for (auto& option : common_.options)
+        if (!option.group_label.empty())
+            option.label = option.group_label;
+    common_.detail = common_.options.empty() ? L"No shared choices." : L"Choose a value for all selected entries.";
 }
 
 void ReviewBrowser::follow(std::size_t index) {
@@ -212,7 +245,8 @@ void ReviewBrowser::filter() {
     select(match == visible_.end() ? 0U : static_cast<std::size_t>(match - visible_.begin()));
 }
 
-void ReviewBrowser::build(Widget& parent, std::string id, Rect bounds, Controls& controls, Refresh refresh, Choose choose) {
+void ReviewBrowser::build(Widget& parent, std::string id, Rect bounds, Controls& controls, Refresh refresh, Choose choose,
+                          ChooseBatch batch) {
     auto const& theme = controls.theme();
     auto&       body = parent.add(control_widget(id, Role::Group, bounds, L"Review"));
     body.clip_children = true;
@@ -356,6 +390,16 @@ void ReviewBrowser::build(Widget& parent, std::string id, Rect bounds, Controls&
                    [expand, open = node.collapsed] { expand(open); });
             x += 27.F;
         }
+        if (batch && !row.group.empty()) {
+            auto&      box = list.add(control_widget(id + ".check." + row.key, Role::Toggle, {x, y, 27.F, 27.F}, L"Select " + row.title));
+            bool const checked = std::ranges::find(checked_, i) != checked_.end();
+            bind_toggle(box, checked ? ToggleState::On : ToggleState::Off, [this, i, refresh, focus = box.id](ToggleState) {
+                toggle(i);
+                refresh(focus);
+            });
+            style_button(box, theme, {.quiet = true, .icon_only = true, .icon = checked ? L'\xe73a' : L'\xe739'});
+            x += 28.F;
+        }
         auto const& data = model_.items()[i];
         auto&       entry = button(
             list, data.id, {x, y, area.width - x, 27.F}, data.label, theme, [activate, i] { activate(i); }, i == selected_, Role::TreeItem);
@@ -377,12 +421,22 @@ void ReviewBrowser::build(Widget& parent, std::string id, Rect bounds, Controls&
         };
     }
     controls.add_scrollbar(body, id + ".entries.scroll", {split - 20.F, area.y, 10.F, area.height}, top_, extent);
-    details(body, id, {split + 12.F, 0.F, width - split - 24.F, height}, controls, std::move(refresh), std::move(choose));
+    details(body, id, {split + 12.F, 0.F, width - split - 24.F, height}, controls, std::move(refresh), std::move(choose), std::move(batch));
 }
 
-void ReviewBrowser::details(Widget& parent, std::string const& id, Rect bounds, Controls& controls, Refresh refresh, Choose choose) {
+void ReviewBrowser::details(Widget& parent, std::string const& id, Rect bounds, Controls& controls, Refresh refresh, Choose choose,
+                            ChooseBatch batch) {
     auto const& theme = controls.theme();
-    auto const& row = entries_[visible_[selected_]];
+    bool const  multiple = batch && checked_.size() > 1;
+    auto const& row = multiple ? common_ : entries_[visible_[selected_]];
+    if (multiple) {
+        choose = [this, batch](std::string, std::string value) {
+            std::vector<std::string> keys;
+            for (auto pos : checked_)
+                keys.push_back(entries_[visible_[pos]].key);
+            batch(std::move(keys), std::move(value));
+        };
+    }
     float const width = bounds.width;
     float const height = bounds.height - 34.F;
     float const fields = 26.F * static_cast<float>(row.fields.size());
@@ -472,7 +526,7 @@ void ReviewBrowser::details(Widget& parent, std::string const& id, Rect bounds, 
                 matches_.clear();
                 if (!target_query_.empty()) {
                     for (std::size_t i = 0; i < total; ++i) {
-                        auto const& option = option_at(entries_[index], i);
+                        auto const& option = option_at(checked_.size() > 1 ? common_ : entries_[index], i);
                         if (contains(option.label, target_query_) || matches_id(option.value, target_query_)) {
                             matches_.push_back(i);
                         }

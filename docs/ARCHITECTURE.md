@@ -452,8 +452,13 @@ recovered from XY alone. Data and normals cannot
 share this interpretation. Ambiguous normal cross-use, HDR, unsupported
 semantics and unsuitable dimensions stay uncompressed. Compression is lossy.
 A filtered alpha value can still cross a cutoff. Use an explicit uncompressed
-override for exact comparisons. The texture inspector owns explicit compression
-and maximum dimension overrides. A dimension limit drops whole leading
+override for exact comparisons. Two-channel DDS normals have no stored Z
+and use XY reconstruction when the binding and dimensions permit BC5.
+Import review and the texture inspector share compression choices. Auto
+shows the selected format. Owned model images can be checked together
+to apply a shared choice. Auto evaluates each image separately. Borrowed
+assets retain their own settings. Changing compression uses the saved
+native image without reading the model. A dimension limit drops whole leading
 levels from the derived product, leaving the encoded source intact.
 `--project FILE.tproject --reimport-textures` reapplies the policy to
 imported images from stored source bytes and current material bindings.

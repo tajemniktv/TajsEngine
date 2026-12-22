@@ -2802,6 +2802,8 @@ private:
                                 }
                                 plan.focus.clear();
                             } else if (!staged->approved) {
+                                if (key.starts_with("map:texture:"))
+                                    plan.decisions.erase("compression:" + key);
                                 plan.decisions[key] = value;
                                 plan.focus = key;
                             }
@@ -2811,7 +2813,23 @@ private:
                     },
                     true, host);
             },
-            proposal.focus, staged->refreshing);
+            proposal.focus, staged->refreshing,
+            [this, staged, host](std::vector<std::string> keys, std::string value) {
+                if (keys.empty())
+                    return;
+                enqueue_dialog_action(
+                    [this, staged, keys = std::move(keys), value = std::move(value)] {
+                        return [this, staged, keys, value] {
+                            auto& plan = *staged->proposal;
+                            for (auto const& key : keys)
+                                plan.decisions[key] = value;
+                            plan.focus = keys.front();
+                            resolution_ = staged;
+                            set_import_busy(true);
+                        };
+                    },
+                    true, host);
+            });
         begin_transition(host);
     }
 

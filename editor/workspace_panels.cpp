@@ -2304,7 +2304,11 @@ void Workspace::State::finish_modal(unsigned const choice) {
         auto& review = *modal->review;
         review.proposal.reset();
         auto respond = std::move(review.respond);
-        respond(std::move(review.action), std::move(review.value));
+        auto batch = std::move(review.batch);
+        if (!review.keys.empty())
+            batch(std::move(review.keys), std::move(review.value));
+        else
+            respond(std::move(review.action), std::move(review.value));
         request();
         return;
     }
@@ -3117,7 +3121,8 @@ void Workspace::State::build_import_options(Item& dialog, float const w) {
 }
 
 void Workspace::show_import_review(std::shared_ptr<assets::ImportReview const>   review,
-                                   std::function<void(std::string, std::string)> respond, std::string focus, bool reimport) {
+                                   std::function<void(std::string, std::string)> respond, std::string focus, bool reimport,
+                                   ui::ReviewBrowser::ChooseBatch batch) {
     auto& s = *state_;
     auto& form = s.begin_modal();
     form.title = reimport ? L"Review reimport" : L"Review import";
@@ -3126,6 +3131,7 @@ void Workspace::show_import_review(std::shared_ptr<assets::ImportReview const>  
     view.summary = wide(review->summary);
     view.proposal = std::move(review);
     view.respond = std::move(respond);
+    view.batch = std::move(batch);
     auto const&                  rows = view.proposal->rows;
     std::vector<ui::ReviewEntry> entries;
     entries.reserve(rows.size());
@@ -3135,6 +3141,8 @@ void Workspace::show_import_review(std::shared_ptr<assets::ImportReview const>  
         view.problems += row.blocking || row.warning;
         auto& entry = entries.emplace_back();
         entry.key = row.key;
+        if (view.batch && row.key.starts_with("compression:") && !row.choices.empty())
+            entry.group = L"Compression";
         entry.parent = row.parent;
         entry.title = wide(row.title);
         entry.detail = wide(row.detail);
@@ -3184,6 +3192,8 @@ void Workspace::show_import_review(std::shared_ptr<assets::ImportReview const>  
         }
         for (auto const& option : row.choices) {
             entry.options.push_back({option.value, wide(option.label)});
+            if (!entry.group.empty() && option.value == "automatic")
+                entry.options.back().group_label = L"Auto (per texture)";
             if (option.value == row.selected && row.key != "hierarchy") {
                 entry.fields.push_back({"selection", L"Selection", entry.options.back().label});
             }
@@ -3252,6 +3262,14 @@ void Workspace::State::build_import_review(Item& root) {
                 return;
             }
             modal->review->action = std::move(key);
+            modal->review->value = std::move(value);
+            finish_modal(0U);
+        },
+        [this](std::vector<std::string> keys, std::string value) {
+            if (!modal || !modal->review || !modal->review->proposal || !modal->review->batch)
+                return;
+            modal->review->action = keys.front();
+            modal->review->keys = std::move(keys);
             modal->review->value = std::move(value);
             finish_modal(0U);
         });
