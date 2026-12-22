@@ -793,6 +793,53 @@ TEST(RendererTexturedSceneGpu, OcclusionQueryCostAndCoverage) {
     }
 }
 
+TEST(RendererTexturedSceneGpu, FragmentedMaterialDemand) {
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    Renderer         view(device, test::shader_assets());
+    view.resize(width, height);
+    auto  world = test::world();
+    auto& box = world.sections.emplace_back(test::section(1));
+    auto  mesh = std::make_shared<assets::MeshAsset>();
+    for (unsigned i = 0; i < 4096; ++i) {
+        float x = (i % 64) / 64.F - .5F, y = (i / 64) / 64.F - .5F;
+        mesh->vertices.push_back({.position = {x, y, 0}, .normal = {0, 0, -1}, .uv = {0, 0}});
+        mesh->vertices.push_back({.position = {x + 1.F / 64, y, 0}, .normal = {0, 0, -1}, .uv = {1, 0}});
+        mesh->vertices.push_back({.position = {x, y + 1.F / 64, 0}, .normal = {0, 0, -1}, .uv = {0, 1}});
+        mesh->indices.insert(mesh->indices.end(), {3 * i, 3 * i + 2, 3 * i + 1});
+    }
+    mesh->texcoord_mask = 1;
+    mesh->min = {-.5F, -.5F, 0};
+    mesh->max = {.5F, .5F, 0};
+    box.mesh = mesh;
+    world.bounds = box.bounds = test::bounds(box);
+    auto& camera = world.camera;
+    camera.position = {0, 0, -6};
+    camera.projection_kind = scene::CameraProjection::Orthographic;
+    camera.orthographic_width_m = camera.orthographic_height_m = 2;
+    FrameOptions frame{.technique = Technique::Off, .ambient_occlusion = false};
+    frame.material_mip_upload_kib = 512;
+    unsigned count = 0;
+    for (auto* binding : {&box.material.normal_texture, &box.material.metallic_roughness_texture, &box.material.metallic_texture,
+                          &box.material.occlusion_texture}) {
+        ++count;
+        binding->image = std::make_shared<assets::ImageAsset const>(assets::ImageAsset{
+            platform::encode_texture_png({256, 256, std::vector<std::uint8_t>(256U * 256U * 4U, static_cast<std::uint8_t>(120 + count))})});
+        if (count != 1 && count != 4)
+            continue;
+        view.set_interactive_world(world, frame);
+        // A full chart covers 360 / (2 * 64) pixels at first. After the
+        // camera cut it covers 180, beyond mip one's 128 texels.
+        for (float extent : {2.F, 1.F / 32.F, 2.F}) {
+            camera.orthographic_width_m = camera.orthographic_height_m = extent;
+            view.prepare(camera, frame);
+            EXPECT_EQ(view.material_mips().requests, count);
+            EXPECT_EQ(view.material_mips().requested_mip, extent == 2.F ? 2U : 0U);
+        }
+    }
+    device.wait_idle();
+}
+
 TEST(RendererTexturedSceneGpu, LinearMipDemandUsesEachBindingAndProtectsSharedPins) {
     using namespace tajs;
     using namespace renderer;

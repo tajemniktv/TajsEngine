@@ -508,6 +508,10 @@ roughness and blue metallic from the resolved inputs. Material factors apply
 after sampling. The original texture IDs remain dependencies of the material
 for direct channel selections. OBJ luminance, gain, bias and shininess
 conversion produce native scalar images on each input's own texel grid.
+Reimport compares product compression separately when the old, local and
+incoming bindings all carry recipes. A format override can stay in place
+while source channels change. Conflicting changes to the channel recipe
+still require review.
 Changing the sampling settings keeps the recipe. Assigning a replacement
 texture in the inspector replaces the entire binding's image recipe.
 Use **UV → Texture channels** to select the channels, invert roughness or
@@ -1833,7 +1837,8 @@ Views merge projected footprint requests for compressed and uncompressed sRGB op
 base color and linear normal, metallic-roughness and occlusion maps.
 Each streamed binding selects UV0 or UV1 on the current mesh. The view
 caches bounds and both UV spans per connected component of the indexed
-triangles, ignoring unused vertices. Each visible component contributes a
+triangles, ignoring unused vertices. Bindings on the same instance share
+the projection of each component. Each visible component contributes a
 request using its projected bounds and the absolute linear UV transform.
 A small UV island can request finer levels even when another spans the
 whole image. Repetition cannot reduce the scale-only estimate. Distortion

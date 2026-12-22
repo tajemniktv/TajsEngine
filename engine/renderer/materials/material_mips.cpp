@@ -10,6 +10,7 @@
 #include <cmath>
 #include <limits>
 #include <numeric>
+#include <ranges>
 #include <stdexcept>
 #include <utility>
 
@@ -376,39 +377,58 @@ bool MaterialTextures::update_mips(std::span<SceneInstance const> instances, sce
     auto const projection = camera.view() * camera.projection(static_cast<float>(width) / static_cast<float>(height));
     for (auto const& [slot, view] : current_.streams)
         view.demand->requested = view.stream->mip(*view.stream->coarse);
-    unsigned last_instance = UINT_MAX;
-    double   span = 0.;
     if (current_.charts.size() > current_.footprints.size())
         std::erase_if(current_.charts, [](auto const& item) { return item.second.mesh.expired(); });
-    for (auto const& footprint : current_.footprints) {
-        if (last_instance != footprint.instance) {
-            last_instance = footprint.instance;
-            span = projected_span(instances[last_instance].bounds, projection, width, height);
-        }
-        auto const& view = current_.streams.at(footprint.slot);
-        if (span > 0.) {
+
+    // Publication appends each instance's bindings together. Project an island
+    // once for the group, even when the bindings use different UV sets.
+    struct Request {
+        Publication::StreamView const* view;
+        GpuTextureBinding const*       binding;
+        std::array<float, 2>           scale;
+    };
+    std::vector<Request> requests;
+    auto const           same_instance = [](auto const& a, auto const& b) { return a.instance == b.instance; };
+    for (auto group : current_.footprints | std::views::chunk_by(same_instance)) {
+        auto const& instance = instances[group.front().instance];
+        auto const  span = projected_span(instance.bounds, projection, width, height);
+        if (span <= 0.)
+            continue;
+        requests.clear();
+        for (auto const& footprint : group) {
             ++stats.requests;
-            auto const& binding = current_.gpu_bindings.at(footprint.binding);
-            auto const  set = binding.flags & 1U;
-            auto const& instance = instances[last_instance];
-            auto const& mesh = instance.mesh;
-            auto&       cache = current_.charts[mesh.get()];
-            if (cache.mesh.expired())
-                cache = {mesh, mesh_charts(*mesh)};
-            auto const transform = DirectX::XMLoadFloat4x4(&instance.transform) * projection;
-            for (auto const& chart : cache.islands) {
+            auto const& view = current_.streams.at(footprint.slot);
+            if (view.demand->requested)
+                requests.push_back({&view, &current_.gpu_bindings.at(footprint.binding), footprint.scale});
+        }
+        if (requests.empty())
+            continue;
+        auto const& mesh = instance.mesh;
+        auto&       cache = current_.charts[mesh.get()];
+        if (cache.mesh.expired())
+            cache = {mesh, mesh_charts(*mesh)};
+        auto const transform = DirectX::XMLoadFloat4x4(&instance.transform) * projection;
+        for (auto const& chart : cache.islands) {
+            auto const pixels = cache.islands.size() == 1 ? span : projected_span(chart.bounds, transform, width, height);
+            if (pixels <= 0.)
+                continue;
+            bool needs_detail = false;
+            for (auto const& request : requests) {
+                auto const& view = *request.view;
                 if (!view.demand->requested)
-                    break;
-                auto const pixels = cache.islands.size() == 1 ? span : projected_span(chart.bounds, transform, width, height);
-                if (pixels <= 0.)
                     continue;
+                auto const& binding = *request.binding;
+                auto const  set = binding.flags & 1U;
                 // Repetition must not reduce the existing detail request.
                 auto const u = std::min(1., double(chart.high[set].x) - chart.low[set].x);
                 auto const v = std::min(1., double(chart.high[set].y) - chart.low[set].y);
                 auto const extent = [&](auto const& row) { return std::abs(row.x) * u + std::abs(row.y) * v; };
-                auto const mip = requested_mip(*view.stream, pixels, {extent(binding.uv_row0), extent(binding.uv_row1)}, footprint.scale);
+                auto const mip = requested_mip(*view.stream, pixels, {extent(binding.uv_row0), extent(binding.uv_row1)}, request.scale);
                 view.demand->requested = std::min(view.demand->requested, mip);
+                needs_detail |= view.demand->requested != 0;
             }
+            if (!needs_detail)
+                break;
         }
     }
     for (auto const& [slot, view] : current_.streams) {
