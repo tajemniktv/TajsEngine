@@ -65,14 +65,20 @@ public:
             std::shared_ptr<MaterialMipReader> demand;
         };
         struct Footprint {
-            unsigned                 instance;
-            unsigned                 slot;
-            assets::TextureTransform transform;
+            unsigned             instance;
+            unsigned             slot;
+            unsigned             binding;
+            std::array<float, 2> scale;
         };
-        bool                           streaming = false;
-        std::map<unsigned, StreamView> streams;
-        std::vector<Footprint>         footprints;
-        MaterialMipStats               traffic;
+        struct Chart {
+            std::weak_ptr<assets::MeshAsset const> mesh;
+            std::array<double, 2>                  span;
+        };
+        std::array<std::unordered_map<assets::MeshAsset const*, Chart>, 2> charts;
+        bool                                                               streaming = false;
+        std::map<unsigned, StreamView>                                     streams;
+        std::vector<Footprint>                                             footprints;
+        MaterialMipStats                                                   traffic;
         using Slots = std::unordered_map<RenderTextureKey, unsigned, RenderTextureKeyHash>;
         std::vector<std::shared_ptr<RenderTexture const>>                                         entries;
         Slots                                                                                     slots;

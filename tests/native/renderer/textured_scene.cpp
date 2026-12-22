@@ -876,6 +876,105 @@ TEST(RendererTexturedSceneGpu, LinearMipDemandUsesEachBindingAndProtectsSharedPi
     device.wait_idle();
 }
 
+TEST(RendererTexturedSceneGpu, PartialChartRetainsVisibleNormalStripes) {
+    using namespace tajs;
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    if (device.capabilities().tiled_resources < D3D12_TILED_RESOURCES_TIER_2)
+        GTEST_SKIP() << "Requires tiled texture promotion";
+    constexpr unsigned size = 129;
+    auto               world = test::world();
+    auto&              box = world.sections.emplace_back(test::section(1));
+    auto               mesh = std::make_shared<assets::MeshAsset>(*box.mesh);
+    mesh->texcoord_mask = 3;
+    // UV0 covers the image. UV1 covers 16 texels across a 32-pixel face.
+    for (auto& vertex : mesh->vertices)
+        vertex.uv1 = {vertex.uv.x / 32, vertex.uv.y / 32};
+    box.mesh = mesh;
+    world.bounds = box.bounds = test::bounds(box);
+    auto& camera = world.camera;
+    camera.position = {0, 0, -6};
+    camera.projection_kind = scene::CameraProjection::Orthographic;
+    camera.orthographic_width_m = camera.orthographic_height_m = size / 32.F;
+    auto& binding = box.material.normal_texture;
+    binding.texcoord = 1;
+    binding.sampling = {assets::TextureFilter::Nearest, assets::TextureFilter::Nearest, assets::TextureMipFilter::Nearest};
+    binding.transform.offset = {.5F / 512, .5F / 512};
+    std::vector<std::uint8_t> bytes;
+    for (unsigned i = 0; i < 512 * 512; ++i)
+        bytes.insert(bytes.end(), {static_cast<std::uint8_t>(i % 2 ? 64 : 192), 128, 238, 255});
+    binding.image =
+        std::make_shared<assets::ImageAsset const>(assets::ImageAsset{platform::encode_texture_png({512, 512, std::move(bytes)})});
+    auto frame = geometry_fixture_options(Output::Normals);
+    frame.output = Output::Lighting;
+    frame.capture_guides = true;
+    frame.direct_specular = true;
+    frame.material_mip_upload_kib = 1024;
+    auto capture = [&](bool streamed) {
+        Renderer view(device, test::shader_assets());
+        view.resize(size, size);
+        if (streamed) {
+            view.set_interactive_world(world, frame);
+            for (unsigned i = 0; i < 8; ++i) {
+                view.prepare(camera, frame);
+                device.wait_idle();
+            }
+        } else {
+            test::publish(view, world, false);
+        }
+        view.draw(camera, frame);
+        if (streamed) {
+            auto const& stats = view.material_mips();
+            EXPECT_EQ(stats.streamed, 1U);
+            EXPECT_EQ(stats.merged_mip, stats.requested_mip);
+            if (binding.texcoord == 1) {
+                EXPECT_EQ(stats.requested_mip, 0U);
+                EXPECT_EQ(stats.resident_mip, 0U);
+            } else {
+                EXPECT_GT(stats.requested_mip, 0U);
+            }
+        }
+        return view.capture_linear(Output::Normals);
+    };
+    auto const full = capture(false);
+    auto const settled = capture(true);
+    // Two pixels span one texel. Averaging at mip one gives nearly zero X.
+    unsigned const center = 4 * (size * size / 2);
+    EXPECT_NEAR(std::abs(full.pixels.at(center)), 129. / std::hypot(129., 1., 221.), .002);
+    EXPECT_LT(full.pixels.at(center) * full.pixels.at(center + 8), -.2F);
+    for (unsigned x = 0; x < 12; ++x)
+        EXPECT_NEAR(settled.pixels.at(center + x * 4), full.pixels.at(center + x * 4), .002);
+    // The full chart on the same mesh really is minified. Its alternating
+    // codes average to 128 and must not force a base-level upload.
+    binding.texcoord = 0;
+    auto const minified = capture(true);
+    EXPECT_NEAR(std::abs(minified.pixels.at(center)), 1. / std::hypot(1., 1., 221.), .002);
+
+    // At 90 degrees the narrow U axis advances half a texel per pixel
+    // along the long image dimension. V advances only 0.032 texels.
+    auto narrow = std::make_shared<assets::MeshAsset>(*mesh);
+    for (auto& vertex : narrow->vertices)
+        vertex.uv1 = {vertex.uv.x * (20.F / 8192), vertex.uv.y};
+    box.mesh = narrow;
+    camera.orthographic_width_m = camera.orthographic_height_m = size / 20.F;
+    binding.texcoord = 1;
+    binding.transform.scale = {1.F, .01F};
+    binding.transform.rotation = std::numbers::pi_v<float> / 2;
+    binding.transform.offset = {.5F, .5F / 4096};
+    bytes.clear();
+    for (unsigned y = 0; y < 4096; ++y)
+        for (unsigned x = 0; x < 64; ++x)
+            bytes.insert(bytes.end(), {static_cast<std::uint8_t>(y % 2 ? 64 : 192), 128, 238, 255});
+    binding.image =
+        std::make_shared<assets::ImageAsset const>(assets::ImageAsset{platform::encode_texture_png({64, 4096, std::move(bytes)})});
+    auto const rotated = capture(false);
+    auto const promoted = capture(true);
+    EXPECT_NEAR(std::abs(rotated.pixels.at(center + 1)), 127. / std::hypot(127., 1., 221.), .002);
+    EXPECT_LT(rotated.pixels.at(center + 1) * rotated.pixels.at(center + 9), -.2F);
+    for (unsigned x = 0; x < 8; ++x)
+        EXPECT_NEAR(promoted.pixels.at(center + x * 4 + 1), rotated.pixels.at(center + x * 4 + 1), .002);
+}
+
 TEST(RendererTexturedSceneGpu, SparseNormalFootprint) {
     using namespace tajs;
     using namespace renderer;

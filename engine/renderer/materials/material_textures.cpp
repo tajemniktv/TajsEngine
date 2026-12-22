@@ -458,16 +458,17 @@ MaterialTextures::Publication MaterialTextures::prepare(std::span<SceneInstance 
     auto const bind = [&](SceneInstance const& instance) {
         visit_material_bindings(instance.material, [&](assets::TextureBinding const& binding, TextureColorSpace space, bool) {
             auto const key = binding_key(binding, space);
-            if (!publication.streams.empty()) {
-                auto const slot = publication.slots.at(key.texture);
-                if (publication.streams.contains(slot))
-                    publication.footprints.push_back({static_cast<unsigned>(&instance - instances.data()), slot, binding.transform});
-            }
             if (publication.gpu_bindings.size() >= std::numeric_limits<unsigned>::max() / sizeof(GpuTextureBinding)) {
                 throw std::length_error("Material texture bindings exceed the GPU buffer size limit.");
             }
             auto const [position, inserted] =
                 publication.bindings.try_emplace(key, static_cast<std::uint32_t>(publication.gpu_bindings.size()));
+            if (!publication.streams.empty()) {
+                auto const slot = publication.slots.at(key.texture);
+                if (publication.streams.contains(slot))
+                    publication.footprints.push_back(
+                        {static_cast<unsigned>(&instance - instances.data()), slot, position->second, binding.transform.scale});
+            }
             if (!inserted) {
                 return;
             }

@@ -1825,7 +1825,13 @@ the original geometry.
 Interactive raster views can also limit [material mip uploads](../engine/renderer/materials/material_mips.cpp).
 Views merge projected footprint requests for compressed and uncompressed sRGB opaque
 base color and linear normal, metallic-roughness and occlusion maps.
-Each binding uses its own UV scale. An incompatible use of the same
+Each streamed binding selects UV0 or UV1 on the current mesh. The view
+caches each set's coordinate span by mesh while the publication is live.
+The absolute linear UV transform projects this rectangle onto the texture
+axes. A partial chart can request finer levels than the scale-only estimate.
+Repetition cannot reduce that estimate. This remains a section bound.
+Separated islands, unused vertices and varying perspective can hide a
+local need for finer detail. An incompatible use of the same
 texture interpretation pins the chain for all receivers in the view.
 The pinned suffix keeps the levels with a longest edge of 64
 texels or less available under pressure, rounded up to a legal block

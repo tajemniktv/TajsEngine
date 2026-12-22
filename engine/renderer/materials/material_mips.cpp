@@ -65,12 +65,33 @@ double projected_span(scene::Bounds const& bounds, DirectX::XMMATRIX const& tran
     return .5 * std::max((right - left) * width, (top - bottom) * height);
 }
 
-unsigned requested_mip(MaterialMipStream const& stream, double pixels, assets::TextureTransform const& uv) {
+std::array<double, 2> chart_span(assets::MeshAsset const& mesh, unsigned set) {
+    if (mesh.vertices.empty())
+        return {1, 1};
+    auto const first = set ? mesh.vertices.front().uv1 : mesh.vertices.front().uv;
+    auto       low = first, high = first;
+    for (auto const& vertex : mesh.vertices) {
+        auto const uv = set ? vertex.uv1 : vertex.uv;
+        low.x = std::min(low.x, uv.x);
+        low.y = std::min(low.y, uv.y);
+        high.x = std::max(high.x, uv.x);
+        high.y = std::max(high.y, uv.y);
+        // Repetition must not reduce the existing detail request.
+        if (high.x - low.x >= 1 && high.y - low.y >= 1)
+            return {1, 1};
+    }
+    return {std::min(1., double(high.x) - low.x), std::min(1., double(high.y) - low.y)};
+}
+
+unsigned requested_mip(MaterialMipStream const& stream, double pixels, std::array<double, 2> span, std::array<float, 2> scale) {
     auto const coarse = stream.mip(*stream.coarse);
     for (unsigned mip = coarse; mip > 0; --mip) {
         auto const& level = stream.product.mips[mip];
-        if (std::min(level.width * std::abs(static_cast<double>(uv.scale[0])), level.height * std::abs(static_cast<double>(uv.scale[1]))) >=
-            pixels) {
+        // Compare longest spans. A narrow page of a uniformly mapped grid
+        // shrinks in screen and UV space together along its short axis.
+        auto const chart = std::max(level.width * span[0], level.height * span[1]);
+        auto const full = std::min(level.width * std::abs(double(scale[0])), level.height * std::abs(double(scale[1])));
+        if (std::min(chart, full) >= pixels) {
             return mip;
         }
     }
@@ -313,6 +334,10 @@ bool MaterialTextures::update_mips(std::span<SceneInstance const> instances, sce
         view.demand->requested = view.stream->mip(*view.stream->coarse);
     unsigned last_instance = UINT_MAX;
     double   span = 0.;
+    for (auto& charts : current_.charts) {
+        if (charts.size() > current_.footprints.size())
+            std::erase_if(charts, [](auto const& item) { return item.second.mesh.expired(); });
+    }
     for (auto const& footprint : current_.footprints) {
         if (last_instance != footprint.instance) {
             last_instance = footprint.instance;
@@ -321,7 +346,16 @@ bool MaterialTextures::update_mips(std::span<SceneInstance const> instances, sce
         auto const& view = current_.streams.at(footprint.slot);
         if (span > 0.) {
             ++stats.requests;
-            auto const mip = requested_mip(*view.stream, span, footprint.transform);
+            auto const& binding = current_.gpu_bindings.at(footprint.binding);
+            auto const  set = binding.flags & 1U;
+            auto const& mesh = instances[last_instance].mesh;
+            auto&       chart = current_.charts[set][mesh.get()];
+            if (chart.mesh.expired())
+                chart = {mesh, chart_span(*mesh, set)};
+            // Project the chart rectangle through the sampler's linear UV
+            // transform. A partial chart can only raise the detail request.
+            auto const extent = [&](auto const& row) { return std::abs(row.x) * chart.span[0] + std::abs(row.y) * chart.span[1]; };
+            auto const mip = requested_mip(*view.stream, span, {extent(binding.uv_row0), extent(binding.uv_row1)}, footprint.scale);
             view.demand->requested = std::min(view.demand->requested, mip);
         }
     }
