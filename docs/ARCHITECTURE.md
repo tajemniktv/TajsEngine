@@ -2236,6 +2236,13 @@ This keeps hardware filtering from rounding a value across the cutoff.
 Differences in hit coordinates and compressed texels can still change
 coverage near a threshold.
 
+Normal filtering can erase a narrow highlight or create a bright one
+when the averaged normal points toward the specular peak. A traced
+base-level sample can flicker as the camera moves. The
+[moving highlight test](../tests/native/renderer/l4_direct.cpp) compares
+both responses with shading each texel before averaging radiance.
+Preserving that integrated response under minification remains open.
+
 For blended surfaces, [raster path primaries and shadow maps](../engine/renderer/materials/surface-eval.slang)
 compare effective opacity against the high 24 bits of a hashed sample
 scaled to `[0,1)`. The key combines pixel coordinates, source row,
