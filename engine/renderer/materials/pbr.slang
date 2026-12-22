@@ -25,7 +25,7 @@ public struct PbrSurface
     public float transmission;
     public float diffuse_transmission;
     public float3 diffuse_transmission_color;
-    public float thickness_m;
+    public float slab_thickness_m;
     public float3 attenuation_color;
     public float attenuation_distance_m;
     public float dispersion;
@@ -41,7 +41,7 @@ public struct PbrSurface
     public float scatter;
     public float3 multiscatter_color;
     public float scatter_anisotropy;
-    public bool scatter_volume;
+    public bool implicit_volume;
     public float interface_ior;
     public bool interface_thin;
     public bool null_interface;
@@ -289,7 +289,7 @@ public float pbr_base_reflection_pdf(PbrSurface surface, float3 view, float3 out
 
 public float pbr_thin_scatter(PbrSurface surface)
 {
-    return surface.scatter_volume ? 0.0 : surface.scatter;
+    return surface.implicit_volume ? 0.0 : surface.scatter;
 }
 
 public float pbr_specular_transmission(PbrSurface surface)
@@ -677,7 +677,7 @@ public float3 material_beer_filter(float3 color, float attenuation_distance, flo
 
 public float3 material_slab_attenuation(PbrSurface material, float3 direction)
 {
-    const float slab_distance = material.thickness_m / max(0.001, abs(dot(material.normal, direction)));
+    const float slab_distance = material.slab_thickness_m / max(0.001, abs(dot(material.normal, direction)));
     return material_beer_filter(material.attenuation_color, material.attenuation_distance_m, slab_distance);
 }
 
@@ -699,7 +699,7 @@ public bool pbr_can_transmit_direct(PbrSurface surface, SurfaceLobes enabled)
 {
     if (surface.hair)
         return enabled.specular;
-    surface.scatter_volume = false;
+    surface.implicit_volume = false;
     return enabled.transmission && (surface.diffuse_transmission > 0.0 || any(pbr_scatter_albedo(surface, true) > 0.0));
 }
 
@@ -714,7 +714,7 @@ public float3 pbr_composable_direct(PbrSurface surface, float3 geometric, float3
     const bool back = dot(geometric, outgoing) <= 0.0;
     if (back ? !pbr_can_transmit_direct(surface, enabled) : !enabled.diffuse && !enabled.specular)
         return 0.0;
-    surface.scatter_volume = false;
+    surface.implicit_volume = false;
     const PbrLobes lobes = pbr_evaluate_lobes(surface, geometric, view, outgoing,
             back ? enabled.transmission : enabled.diffuse, !back && enabled.specular);
     diffuse = lobes.diffuse;

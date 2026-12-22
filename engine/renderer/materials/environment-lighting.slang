@@ -25,7 +25,7 @@ public float3 material_diffuse_tint(PbrSurface material, float3 view)
     {
         return 0.0;
     }
-    material.scatter_volume = false;
+    material.implicit_volume = false;
     float3 tint = material.base_color * ((1.0 - material.metallic) *
             (1.0 - material.transmission) * (1.0 - material.diffuse_transmission));
     if (pbr_thin_scatter(material) > 0.0)
@@ -118,15 +118,15 @@ public float3 material_slab_transmission(PbrSurface material, float3 view, out f
     if (material.transmission <= 0.0 || material.metallic >= 1.0 ||
             (material.interface_ior == 0.0 && material.ior < 1.0))
         return 0.0;
-    if (material.thickness_m > 0.0)
+    if (material.slab_thickness_m > 0.0)
     {
         direction = refract(-view, material.normal, 1.0 / material.ior);
         if (!any(direction != 0.0))
             return 0.0;
     }
-    material.scatter_volume = false;
+    material.implicit_volume = false;
     const float nv = saturate(dot(material.normal, view));
-    const float3 tint = material.thickness_m > 0.0 ?
+    const float3 tint = material.slab_thickness_m > 0.0 ?
             material_slab_attenuation(material, direction) : material.base_color;
     return tint * pbr_specular_transmission(material) * (1.0 - material.metallic) *
             pbr_specular_transmittance(material, nv) * pbr_substrate_transmittance(material, view, direction);
@@ -171,7 +171,7 @@ public float3 material_environment(PbrSurface material, float3 view, float3 fron
         }
         return radiance;
     }
-    material.scatter_volume = false;
+    material.implicit_volume = false;
     const float nv = saturate(dot(material.normal, view));
     const float nc = saturate(dot(material.coat_normal, view));
     const float coat_weight = coat_environment_weight(material, view);

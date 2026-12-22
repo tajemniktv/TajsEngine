@@ -172,7 +172,7 @@ public LightingTargets shade_surface(Surface input, EvaluatedMaterial material, 
     const float3 view = surface_view_direction(input.world);
     // The interactive raster lighting uses the draft's thin-surface volume
     // approximation. Path transport retains the authored volume boundary.
-    material.pbr.scatter_volume = false;
+    material.pbr.implicit_volume = false;
     if (material.pbr.unlit)
     {
         record_receiver_visibility(selected, 0xffffffffu, 2u, 0.0);

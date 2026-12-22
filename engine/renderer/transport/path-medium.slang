@@ -55,7 +55,7 @@ public PathMedium path_material_medium(PbrSurface material, uint instance, float
     result.ior = ior;
     result.instance = instance;
     result.phase_g = material.scatter_anisotropy;
-    if (participating_media_enabled() && material.scatter > 0.0 && material.scatter_volume)
+    if (participating_media_enabled() && material.scatter > 0.0 && material.implicit_volume)
     {
         result.scattering_albedo = path_scattering_albedo(material.multiscatter_color, material.scatter, result.phase_g);
     }
@@ -154,9 +154,9 @@ public PathMedium path_boundary_medium(PbrSurface material, uint instance, bool 
     return result;
 }
 
-public bool path_legacy_closed(PbrSurface material)
+public bool path_implicit_boundary(PbrSurface material)
 {
-    return !material.unlit && !material.null_interface && material.interface_ior == 0.0 && material.thickness_m > 0.0;
+    return !material.unlit && !material.null_interface && material.interface_ior == 0.0 && material.implicit_volume;
 }
 
 // A straight next-event connection is exact through index-matched boundaries.
@@ -193,7 +193,7 @@ public float3 medium_light_connection(float3 origin, float3 direction, float max
         }
         const RaySurfaceMaterial source = path_hit_material(hit, -direction, false);
         const PbrSurface material = source.pbr;
-        const bool closed = path_legacy_closed(material);
+        const bool closed = path_implicit_boundary(material);
         const bool exiting = closed && !hit.front_face;
         if (exiting && (count == 0u || stack[count - 1u].instance != hit.instance))
         {

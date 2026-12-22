@@ -133,6 +133,15 @@ TEST_F(RendererL4EnvironmentGpu, ReflectedGlassTransmitsEnvironmentPerChannel) {
         EXPECT_EQ(viewer.frame_plan().effective.specular_indirect, scene::SpecularIndirect::RayTraced);
         return viewer.capture_linear(Output::Reflections);
     };
+    auto check_transmission = [&](RGB transmitted, double weight) {
+        test::publish(viewer, world, true);
+        auto const baseline = reflection(false);
+        auto const through = reflection(true);
+        for (unsigned c = 0; c < 3; ++c) {
+            auto const index = 4 * (side * side / 2) + c;
+            EXPECT_NEAR(through.pixels.at(index) - baseline.pixels.at(index), source[c] * transmitted[c] * weight, .002) << c;
+        }
+    };
     double const albedo = test::charlie_normal_albedo(512);
     for (auto const& [coat, sheen] : {std::pair{0.F, 0.F}, std::pair{.5F, 0.F}, std::pair{1.F, 0.F}, std::pair{1.F, .75F}}) {
         SCOPED_TRACE(coat);
@@ -140,17 +149,26 @@ TEST_F(RendererL4EnvironmentGpu, ReflectedGlassTransmitsEnvironmentPerChannel) {
         pane.material.coat = coat;
         pane.material.sheen_color = {sheen, 0, 0};
         pane.material.sheen_roughness = 1;
-        test::publish(viewer, world, true);
-        auto const baseline = reflection(false);
-        auto const through = reflection(true);
         // F0 = (1, 0, .04). Both coat crossings are normal to the pane.
         constexpr RGB transmitted{0, 1, .96};
         double const  crossing = 1 - .04 * coat;
-        for (unsigned c = 0; c < 3; ++c) {
-            auto const index = 4 * (side * side / 2) + c;
-            EXPECT_NEAR(through.pixels.at(index) - baseline.pixels.at(index),
-                        source[c] * transmitted[c] * crossing * crossing * (1 - sheen * albedo), .002)
-                << c;
+        check_transmission(transmitted, crossing * crossing * (1 - sheen * albedo));
+    }
+    pane.material.coat = 0;
+    pane.material.sheen_color = {};
+    pane.material.specular_color = {1, 1, 1};
+    pane.material.thickness_m = 1;
+    pane.material.attenuation_distance_m = 1;
+    pane.material.attenuation_color = {.25F, .5F, .75F};
+    // The mirror ray ends at the pane. Its environment lookup approximates a slab.
+    for (unsigned green : {255U, 128U, 0U}) {
+        SCOPED_TRACE(green);
+        pane.material.thickness_texture.image = test::texel({31, static_cast<std::uint8_t>(green), 203, 255});
+        for (float scale : {1.F, 2.F}) {
+            SCOPED_TRACE(scale);
+            test::set_scale(pane, {scale, scale, scale});
+            double const distance = scale * green / 255.0;
+            check_transmission({std::pow(.25, distance), std::pow(.5, distance), std::pow(.75, distance)}, .96);
         }
     }
 }

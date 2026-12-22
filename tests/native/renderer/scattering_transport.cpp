@@ -173,6 +173,8 @@ void verify_volume(renderer::Renderer& viewer) {
     material.index_of_refraction = 1;
     material.transmission = 1;
     material.thickness_m = 1;
+    // A black slab map must leave the closed boundary and actual path length intact.
+    material.thickness_texture.image = test::texel({255, 0, 255, 255});
     // At 2 m the beam carries the twelfth root of the authored 24 m transmission.
     // A logarithm floor of 1e-30 would more than triple the green channel.
     material.attenuation_color = {0, 1.e-36F, 1.e-24F};

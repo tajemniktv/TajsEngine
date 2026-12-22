@@ -287,11 +287,10 @@ public PbrSurface evaluate_layers(GpuMaterialLayers layers, float3 base_color, f
     result.sheen_color = layers.sheen.rgb * layer_sample(layers.maps1.y, coordinates).rgb;
     result.sheen_roughness = saturate(layers.sheen.w * layer_sample(layers.maps1.z, coordinates).a);
     result.transmission = saturate(layers.transmission.x * layer_sample(layers.maps1.w, coordinates).r);
-    // Khronos volume thickness is a raster approximation. A traced ray uses the actual
-    // path length inside the mesh. The positive factor still identifies a closed boundary.
-    // The fourth map word stores the instance's geometric-mean scale for the raster slab.
-    result.thickness_m = coordinates.trace ? layers.transmission.y
-    : layers.transmission.y * layer_sample(layers.maps2.x, coordinates).g * asfloat(layers.maps2.w);
+    // A positive factor identifies a closed path boundary even at a black texel.
+    // Composable hits, including reflected hits, approximate travel by a world-space slab.
+    result.implicit_volume = layers.transmission.y > 0.0;
+    result.slab_thickness_m = layers.transmission.y * layer_sample(layers.maps2.x, coordinates).g * asfloat(layers.maps2.w);
     result.attenuation_distance_m = layers.transmission.z;
     result.dispersion = layers.transmission.w;
     result.attenuation_color = layers.attenuation.rgb;
@@ -314,7 +313,6 @@ public PbrSurface evaluate_layers(GpuMaterialLayers layers, float3 base_color, f
     result.scatter = saturate(advanced.scatter_retroreflection.x * layer_sample(advanced.scatter_maps.x, coordinates).a);
     result.scatter_anisotropy = advanced.scatter_retroreflection.y;
     result.multiscatter_color = saturate(advanced.multiscatter_color.rgb * layer_sample(advanced.scatter_maps.y, coordinates).rgb);
-    result.scatter_volume = layers.transmission.y > 0.0;
     result.interface_ior = advanced.medium_inside_scattering.w;
     result.interface_thin = (uint(layers.diffuse_transmission.w) & 8u) != 0u;
     evaluate_medium_interface(result, layers, advanced);

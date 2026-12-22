@@ -65,20 +65,6 @@ void expect_interval(Rgb actual, Rgb first, Rgb second, double tolerance, char c
     }
 }
 
-std::shared_ptr<assets::ImageAsset const> texel(std::array<std::uint8_t, 4U> rgba) {
-    auto result = std::make_shared<assets::ImageAsset>();
-    result->encoded.resize(22U, 0U);
-    result->encoded[2U] = 2U;
-    result->encoded[12U] = result->encoded[14U] = 1U;
-    result->encoded[16U] = 32U;
-    result->encoded[17U] = 0x28U;
-    result->encoded[18U] = rgba[2U];
-    result->encoded[19U] = rgba[1U];
-    result->encoded[20U] = rgba[0U];
-    result->encoded[21U] = rgba[3U];
-    return result;
-}
-
 std::shared_ptr<assets::MeshAsset const> sheet(DirectX::XMFLOAT4 tangent = {1, 0, 0, 1}) {
     auto result = std::make_shared<assets::MeshAsset>();
     result->vertices = {{.position = {-2, -2, 0}, .normal = {0, 0, -1}, .uv = {0, 0}, .tangent = tangent},
@@ -188,12 +174,12 @@ void verify_oblique_dielectric(renderer::Renderer& viewer) {
     // or dropping either coat crossing each exceed the .002 capture tolerance.
     auto& material = receiver.material;
     material.specular_factor = .75F;
-    material.specular_texture.image = texel({17, 42, 91, 170});
+    material.specular_texture.image = test::texel({17, 42, 91, 170});
     material.specular_color = {.5F, 1.F, 2.F};
     material.coat = .75F;
-    material.coat_texture.image = texel({136, 11, 32, 255});
+    material.coat_texture.image = test::texel({136, 11, 32, 255});
     material.coat_roughness = .9375F;
-    material.coat_roughness_texture.image = texel({32, 204, 91, 255});
+    material.coat_roughness_texture.image = test::texel({32, 204, 91, 255});
     auto const   crossing = [](double angle) { return 1. - .4 * (.04 + .96 * std::pow(1. - std::cos(angle), 5)); };
     double const substrate = crossing(pi / 3) * crossing(5 * pi / 12);
     double const grazing = std::pow(1 - std::cos(3 * pi / 8), 5);
@@ -235,8 +221,8 @@ void verify_paint_order(renderer::Renderer& viewer) {
     material.alpha_cutoff = .5F;
     auto& lower = material.masked_layer.emplace();
     lower.color = {.8F, .4F, .2F};
-    lower.mask.image = texel({0, 255, 255, 255});
-    lower.color_map.image = texel({255, 255, 255, 0});
+    lower.mask.image = test::texel({0, 255, 255, 255});
+    lower.color_map.image = test::texel({255, 255, 255, 0});
     auto& upper = material.masked_layer2.emplace();
     upper.color = {.2F, .6F, 1};
     upper.mask.image = lower.mask.image;
@@ -253,18 +239,18 @@ void verify_paint_order(renderer::Renderer& viewer) {
         }
     };
     check({.125, .125, .1875}, "Zero masks retain the graph-authored substrate with one vertex tint");
-    lower.mask.image = texel({255, 0, 0, 0});
+    lower.mask.image = test::texel({255, 0, 0, 0});
     check({.2, .2, .15}, "A zero-alpha paint texture and mask cannot cut holes in the substrate");
     upper.mask.image = lower.mask.image;
     check({.05, .3, .75}, "A full upper mask replaces the lower layer");
     std::swap(lower, upper);
     check({.2, .2, .15}, "Swapping full layers reverses the visible winner");
     std::swap(lower, upper);
-    upper.normal_map.image = texel({191, 128, 255, 255});
+    upper.normal_map.image = test::texel({191, 128, 255, 255});
     upper.normal_scale = .65F;
     upper.roughness = .52F;
     upper.metallic = .72F;
-    lower.normal_map.image = texel({32, 192, 255, 255});
+    lower.normal_map.image = test::texel({32, 192, 255, 255});
     material.unlit = false;
     auto const layered = material;
     auto       flattened = material;
@@ -319,8 +305,8 @@ void verify_materials(renderer::Renderer& viewer) {
     material.iridescence_ior = 1.3F;
     material.iridescence_thickness_min_nm = 100;
     material.iridescence_thickness_max_nm = 800;
-    material.iridescence_texture.image = texel({128, 255, 0, 255});
-    material.iridescence_thickness_texture.image = texel({255, 0, 255, 255});
+    material.iridescence_texture.image = test::texel({128, 255, 0, 255});
+    material.iridescence_thickness_texture.image = test::texel({255, 0, 255, 255});
     // Independently evaluated double-precision Khronos two-harmonic fit at
     // normal incidence: F0=(.65,.25,.1), eta=1.3, thickness=100nm.
     // README: KHR_materials_iridescence, Analytic Spectral Integration.
@@ -339,7 +325,7 @@ void verify_materials(renderer::Renderer& viewer) {
     material.base_color = {.6F, .3F, .1F};
     material.specular_color = {.2F, .4F, .6F};
     material.glossiness = .8F;
-    material.specular_glossiness_texture.image = texel({128, 64, 192, 128});
+    material.specular_glossiness_texture.image = test::texel({128, 64, 192, 128});
     auto const srgb = [](double value) {
         value /= 255;
         return value <= .04045 ? value / 12.92 : std::pow((value + .055) / 1.055, 2.4);
@@ -398,7 +384,7 @@ void verify_materials(renderer::Renderer& viewer) {
 
     world.sections[1U].mesh = sheet({0, 1, 0, -1});
     material = {};
-    material.normal_texture.image = texel({255, 128, 255, 255});
+    material.normal_texture.image = test::texel({255, 128, 255, 255});
     for (unsigned mode = 0; mode < tajs::test::primary_cases.size(); ++mode) {
         progress("authored normal tangent: publish");
         auto options = provider_modes[mode];
@@ -418,14 +404,14 @@ void verify_materials(renderer::Renderer& viewer) {
     material.roughness = .2F;
     material.metallic = .1F;
     material.unlit = true;
-    material.masked_layer =
-        assets::MaskedSurfaceLayer{.mask = {.image = texel({128, 0, 0, 255})},
-                                   .color_map = {.image = texel({255, 128, 255, 255}), .color_space = assets::TextureColorSpace::Linear},
-                                   .metallic_roughness_map = {.image = texel({0, 191, 255, 255})},
-                                   .normal_map = {.image = texel({255, 128, 255, 255})},
-                                   .color = {.8F, .6F, .2F},
-                                   .roughness = .8F,
-                                   .metallic = .7F};
+    material.masked_layer = assets::MaskedSurfaceLayer{
+        .mask = {.image = test::texel({128, 0, 0, 255})},
+        .color_map = {.image = test::texel({255, 128, 255, 255}), .color_space = assets::TextureColorSpace::Linear},
+        .metallic_roughness_map = {.image = test::texel({0, 191, 255, 255})},
+        .normal_map = {.image = test::texel({255, 128, 255, 255})},
+        .color = {.8F, .6F, .2F},
+        .roughness = .8F,
+        .metallic = .7F};
     for (auto const member : {&assets::MaskedSurfaceLayer::metallic_roughness_map, &assets::MaskedSurfaceLayer::normal_map}) {
         auto& binding = (*material.masked_layer).*member;
         binding.color_space = assets::TextureColorSpace::SRgb;
@@ -455,9 +441,9 @@ void verify_materials(renderer::Renderer& viewer) {
     }
 
     auto const first_overlay_material = material;
-    material.masked_layer2 =
-        assets::MaskedSurfaceLayer{.mask = {.image = texel({128, 0, 0, 255})}, .color = {.9F, .1F, .3F}, .roughness = .4F, .metallic = .2F};
-    material.paint_modifiers = {.image = texel({128, 192, 255, 160}), .color_space = assets::TextureColorSpace::Linear};
+    material.masked_layer2 = assets::MaskedSurfaceLayer{
+        .mask = {.image = test::texel({128, 0, 0, 255})}, .color = {.9F, .1F, .3F}, .roughness = .4F, .metallic = .2F};
+    material.paint_modifiers = {.image = test::texel({128, 192, 255, 160}), .color_space = assets::TextureColorSpace::Linear};
     Rgb const  composed{std::lerp(wanted[0], .9, weight) * (128.0 / 255.0), std::lerp(wanted[1], .1, weight) * (192.0 / 255.0),
                         std::lerp(wanted[2], .3, weight)};
     auto const composed_roughness = std::min(1.0, std::lerp(blended_roughness, .4, weight) + 32.0 / 127.0);
@@ -565,7 +551,7 @@ TEST(RendererMaterialExtensionsGpu, PackedSignalsAndIndependentCoverage) {
     // A=1-G. The same image supplies coverage on UV0, and either
     // linear G/B or gloss alpha on UV1. TGA stores BGRA.
     auto map = std::make_shared<assets::ImageAsset>();
-    map->encoded = texel({128, 51, 102, 204})->encoded;
+    map->encoded = test::texel({128, 51, 102, 204})->encoded;
     map->encoded[12] = 2;
     map->encoded.insert(map->encoded.end(), {153, 204, 128, 51});
     auto& coverage = material.base_color_texture;
@@ -621,10 +607,10 @@ TEST(RendererMaterialExtensionsGpu, IndependentMetallicCoordinatesAndLayers) {
     material = {};
     material.metallic = .5F;
     material.roughness = .75F;
-    material.metallic_roughness_texture.image = texel({255, 68, 0, 255});
+    material.metallic_roughness_texture.image = test::texel({255, 68, 0, 255});
     // Two BGRA texels with different blue values. The primary map has zero blue.
     auto map = std::make_shared<assets::ImageAsset>();
-    map->encoded = texel({255, 0, 102, 255})->encoded;
+    map->encoded = test::texel({255, 0, 102, 255})->encoded;
     map->encoded[12] = 2;
     map->encoded.insert(map->encoded.end(), {204, 0, 255, 255});
     auto& metal = material.metallic_texture;
@@ -650,12 +636,12 @@ TEST(RendererMaterialExtensionsGpu, IndependentMetallicCoordinatesAndLayers) {
     check(.4);
     material.masked_layer = assets::MaskedSurfaceLayer{};
     auto& lower = *material.masked_layer;
-    lower.mask.image = texel({85, 0, 0, 255});
+    lower.mask.image = test::texel({85, 0, 0, 255});
     lower.roughness = .2F;
     lower.metallic = 1.F;
-    lower.metallic_map.image = texel({0, 0, 255, 255});
+    lower.metallic_map.image = test::texel({0, 0, 255, 255});
     material.masked_layer2 = lower;
-    material.masked_layer2->metallic_map.image = texel({255, 255, 51, 255});
+    material.masked_layer2->metallic_map.image = test::texel({255, 255, 51, 255});
     check(7. / 15.); // A third toward 1 gives .6, then a third toward .2.
 }
 
@@ -667,7 +653,7 @@ TEST(RendererMaterialExtensionsGpu, CompressionEditUploadsOnlyTheChangedProduct)
         input.pixels.insert(input.pixels.end(), {204, 128, 25, 255});
     auto const image = std::make_shared<ImageAsset const>(ImageAsset{platform::encode_texture_png(input)});
     auto const normal = database.create("Signed normal", Texture2DAsset{.image = image, .group = TextureGroup::Normal});
-    auto const color = database.create("Color", Texture2DAsset{.image = texel({128, 32, 255, 255})});
+    auto const color = database.create("Color", Texture2DAsset{.image = test::texel({128, 32, 255, 255})});
     auto const material = database.create("Paint", MaterialAsset{});
     database.set_material_texture(material, "normal_texture", AssetTextureBinding{normal});
     database.set_material_texture(material, "base_color_texture", AssetTextureBinding{color});
@@ -723,13 +709,13 @@ TEST(RendererMaterialExtensionsGpu, WetnessSignalReplay) {
     auto& material = row.material;
     material = {};
     material.roughness = .8F;
-    material.base_color_texture.image = texel({255, 255, 255, 255});
+    material.base_color_texture.image = test::texel({255, 255, 255, 255});
     auto& layer = material.masked_layer.emplace();
     layer.roughness = .2F;
     // A two-texel linear ramp produces exact endpoint and midpoint weights.
     // Move only the mask binding. Both image payloads remain immutable.
     auto ramp = std::make_shared<assets::ImageAsset>();
-    ramp->encoded = texel({0, 0, 0, 255})->encoded;
+    ramp->encoded = test::texel({0, 0, 0, 255})->encoded;
     ramp->encoded[12] = 2;
     ramp->encoded.insert(ramp->encoded.end(), {0, 0, 255, 255});
     layer.mask.image = ramp;
@@ -990,9 +976,9 @@ TEST(RendererMaterialExtensionsGpu, PersistedRoughnessAcrossLightingAndPathProvi
     scene::create_native_project(path, "Provider roughness");
     scene::NativeProject project(path);
     AssetDatabase        assets;
-    auto const           gloss = assets.create("Gloss", Texture2DAsset{.image = texel({127, 17, 229, 9}), .generate_mips = false});
-    auto const           metallic = assets.create("Metallicity", Texture2DAsset{.image = texel({0, 211, 57, 91}), .generate_mips = false});
-    MaterialAsset        paint{};
+    auto const           gloss = assets.create("Gloss", Texture2DAsset{.image = test::texel({127, 17, 229, 9}), .generate_mips = false});
+    auto const    metallic = assets.create("Metallicity", Texture2DAsset{.image = test::texel({0, 211, 57, 91}), .generate_mips = false});
+    MaterialAsset paint{};
     paint.surface.base_color = {};
     paint.surface.roughness = paint.surface.metallic = 1.F;
     paint.surface.index_of_refraction = 1.5F;

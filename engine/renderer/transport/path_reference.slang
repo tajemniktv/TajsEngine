@@ -93,7 +93,7 @@ float3 path_direct_lighting<let medium_transport : bool>(RayHit hit, RaySurfaceM
         PathMedium connection_background = background;
         if (side < 0.0 && !material.pbr.hair)
         {
-            if (path_legacy_closed(material.pbr))
+            if (path_implicit_boundary(material.pbr))
             {
                 if (boundary.exiting)
                 {
@@ -181,7 +181,7 @@ float3 path_sample<let optical_surface : bool, let medium_transport : bool>(floa
             }
         }
         first_segment = false;
-        const bool closed = medium_transport && found && path_legacy_closed(material.pbr);
+        const bool closed = medium_transport && found && path_implicit_boundary(material.pbr);
         const bool exiting = closed && !hit.front_face;
         const bool explicit_optics = medium_transport && material.pbr.interface_ior > 0.0;
         const float material_ior = material.pbr.ior;

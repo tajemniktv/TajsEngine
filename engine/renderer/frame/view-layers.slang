@@ -25,12 +25,12 @@ cbuffer ViewLayerOptions : register(b1)
 
 float2 refracted_pixel(Surface input, PbrSurface material, float3 direction)
 {
-    if (material.thickness_m <= 0.0)
+    if (material.slab_thickness_m <= 0.0)
     {
         return input.position.xy;
     }
     const float3 exit_world = input.world + direction *
-            (material.thickness_m / max(abs(dot(direction, material.normal)), 0.1));
+            (material.slab_thickness_m / max(abs(dot(direction, material.normal)), 0.1));
     const float4 entrance = mul(float4(input.world, 1.0), view_projection);
     const float4 exit_clip = mul(float4(exit_world, 1.0), view_projection);
     if (entrance.w <= 1e-6 || exit_clip.w <= 1e-6)
@@ -96,7 +96,7 @@ float3 screen_transmission(Surface input, PbrSurface material, float3 view)
             min(1.0 / surface_controls.x, 1.0 / surface_controls.y) * 0.015;
     float3 transmitted = refraction_source(refracted_pixel(input, material, direction),
             input.position.xy, input.position.z, blur);
-    if (material.dispersion > 0.0 && material.thickness_m > 0.0)
+    if (material.dispersion > 0.0 && material.slab_thickness_m > 0.0)
     {
         const float spread = (material.ior - 1.0) * 0.025 * material.dispersion;
         const float3 red = refract(-view, material.normal, 1.0 / max(material.ior - spread, 1.0));

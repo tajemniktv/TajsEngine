@@ -13,6 +13,20 @@
 
 namespace tajs::test {
 
+inline std::shared_ptr<assets::ImageAsset const> texel(std::array<std::uint8_t, 4U> rgba) {
+    auto result = std::make_shared<assets::ImageAsset>();
+    result->encoded.resize(22U, 0U);
+    result->encoded[2U] = 2U;
+    result->encoded[12U] = result->encoded[14U] = 1U;
+    result->encoded[16U] = 32U;
+    result->encoded[17U] = 0x28U;
+    result->encoded[18U] = rgba[2U];
+    result->encoded[19U] = rgba[1U];
+    result->encoded[20U] = rgba[0U];
+    result->encoded[21U] = rgba[3U];
+    return result;
+}
+
 inline scene::RenderWorldSnapshot world() {
     scene::RenderWorldSnapshot world;
     world.lights.push_back({.kind = scene::LightKind::Directional,

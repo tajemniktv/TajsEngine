@@ -2258,7 +2258,7 @@ can change abruptly at grazing angles. It does not reconstruct the
 distribution of directions lost when averaging a normal map.
 
 Primary and secondary composable hits share the direct response and
-approximate absorption through a slab. Raster evaluation scales mesh-space
+approximate absorption through a slab. Both scale mesh-space
 thickness by the thickness map's green channel and the cube root of the
 absolute placement determinant. This is an approximation under nonuniform
 scale. Screen and environment transmission evaluate both coat crossings
