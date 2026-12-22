@@ -92,16 +92,14 @@ for sanitizer, coverage and cleanup commands.
 
 ### Inspect a model or image import
 
-In an open project, select one source for Import, Reimport or Relink.
+In an open project, select one source for import or reimport.
 Review covers glTF/GLB, OBJ with MTL, FBX, Blender, PBRT v4 and standalone
 textures and environments.
 
-Use **Track original** to follow upstream changes or **Project source** to
-reimport from the saved inputs. Both retain a snapshot when you save the
-group. For a tracked group, select **Replay saved snapshot** to rebuild
-offline once. Use **Relink** to choose a replacement file. If the group
-has no snapshot yet, refresh or relink and save it first. See
-[source retention and refresh](DESIGN.md#source-retention-and-refresh).
+Save the native assets and keep the original separately if you plan to
+update them. **Reimport** reads the remembered path. If it is missing,
+use **Reimport from File…** to select a replacement and review the changes.
+See [source retention and refresh](DESIGN.md#source-retention-and-refresh).
 
 Review the Scene tree, search by member or diagnostic, and select a row
 to inspect native IDs, paths, bindings and available actions. **Problems
@@ -139,12 +137,13 @@ Use `--inspect-import` with `--import-asset`, `--reimport-asset` or
 `--relink-source` to print the proposed changes and available choices
 without writing the project. Quote keys containing spaces. Apply the
 decisions to the same inputs by repeating `--import-choice KEY VALUE`.
-Unresolved conflicts block the write. Choose `--track-original` (the default
-for a new group) or `--project-source` on import. Use `--replay-snapshot`
-with a tracked group's ID to read its saved inputs without changing policy.
+Unresolved conflicts block the write. Normal imports store no spare source
+copy. For a deliberate archive, pass `--project-source` on import. Only
+`--replay-snapshot` reads an archived revision, which can predate the latest
+refresh. Blender replay still requires Blender.
 
 ```powershell
-& $exe --project $project --import-asset $model --project-source --inspect-import
+& $exe --project $project --import-asset $model --inspect-import
 & $exe --project $project --import-asset $texture --inspect-import
 & $exe --project $project --import-asset $texture --import-choice image.color linear --import-choice image.mips off
 & $exe --project $project --reimport-asset $sceneId --inspect-import
@@ -163,7 +162,7 @@ Qualify against the source file, an independent evaluator or a handmade numeric
 expectation. Start with an uncompressed base mip at known precision, sampled
 at the texel center. Compare roles, dependencies, texels, sampled values and
 world-space shading normals. Qualify filtering and compression using
-[Textures](TEXTURES.md). Exercise save, reopen and reimport for persistence claims.
+[Textures](DESIGN.md#texture-and-material-ownership). Exercise save, reopen and reimport for persistence claims.
 
 | Fixture | Independent expectation |
 | --- | --- |
@@ -172,15 +171,10 @@ world-space shading normals. Qualify filtering and compression using
 | Roughness and coverage | Choose independent G and B, a nonunit factor, a glossiness complement and a PBRT `remaproughness` pair. Check coverage below, at and above the cutoff, plus opaque and blended uses of the same pixels. Check raster, shadow and ray outcomes separately. For PBRT compare shape alpha values before comparing stochastic source coverage with native blending. |
 | Reimport and repair | Use an external image, an embedded image shared by two bindings, a local override and a reordered material list. Check stable IDs and saved dependencies with the originals unavailable. Restore them and reimport with a missing, corrupt or incompatible input. Check diagnostics, the retained override and recovery of the previous revision. |
 
-For a replay check, save the same fixture in two fresh projects, one per
-[source policy](DESIGN.md#source-retention-and-refresh). Move the original
-folder and start with an empty DDC. Verify that **Project source** replays,
-**Track original** reports the missing location and **Replay saved snapshot**
-works once without changing the tracked policy. Restore the originals and
-change a known texel. Check that tracked refresh sees it and project replay
-keeps the previous value until relink. Cancel relink once and reopen to
-check the saved snapshot. After accepting and saving, run
-[storage verification](#project-storage), compact offline and repeat replay.
+For an offline check, move the originals outside the editor and start with
+an empty DDC. Reopen and render the native Scene. Select **Reimport**,
+choose a replacement and cancel the review. Verify that the saved locator
+and edits are unchanged. Accept the update and repeat the offline check.
 
 Existing probes exercise selected behavior for
 [glTF](../tests/native/assets/gltf_import.cpp), [OBJ](../tests/native/assets/obj_import.cpp),
@@ -271,10 +265,10 @@ Move a whole source folder when a model uses relative texture or buffer paths.
 For files already moved outside the editor, close the project and run
 `& $exe --storage repair-sources $project $oldPath $newPath` with the exact
 file pair or two directory roots. Directory repair preserves relative names.
-It checks missing originals with saved snapshots against the proposed files
+It checks missing originals with input fingerprints against the proposed files
 and their dependencies before committing. A mismatch fails the batch. It
-doesn't search by name or merge identical files. Use **Relink** for changed
-inputs or groups without a snapshot.
+doesn't search by name or merge identical files. Use **Reimport from File…** for changed
+inputs or groups without fingerprints.
 
 Use `verify-meshes` to decode each native static mesh asset and check indexed
 geometry and bounds, one record at a time. It reports canonical mesh, face

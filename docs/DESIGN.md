@@ -42,6 +42,7 @@ what works for a particular revision and workload.
 | How outdoor light reaches the camera | [Environment](#environment) · [Celestial lights](#time-of-day-and-celestial-lights) · [Sky](#sky-and-incident-illumination) · [Atmosphere](#atmosphere-and-aerial-perspective) · [Fog and clouds](#fog-haze-and-clouds) |
 | What moves or responds | [Effects](#procedural-generation-and-effects) · [Physics](#physics-and-collision) · [Navigation](#navigation) · [Animation](#animation-and-deformation) · [Audio](#audio) · [Input and scripting](#input-behavior-and-scripting) |
 | How to bring in and edit surfaces | [Native import](#native-import-and-reimport) · [Create a material](#creating-a-native-material) · [Shared material contract](#shared-material-contract) · [Textures](#texture-processing) · [Decals](#decals) |
+| How a surface is evaluated | [Properties](#native-properties) · [Sampling](#addressing-and-reconstruction) · [Coverage](#coverage-before-shading) · [Scattering](#scattering-and-transport-boundary) · [Material checks](#material-qualification-and-open-choices) · [Texture checks](#texture-qualification) |
 | How to explain a frame | [Output and debug views](#output-and-debug-views) · [Profiling](#profiling) · [TajsRT](#tajsrt) · [Virtual shadow maps](#virtual-shadow-maps) |
 | How the editor fits together | [TajsUI](#tajsui) · [Editor terminology](#editor-terminology) · [Windows and docking](#windows-and-docking) · [Specialized editors](#specialized-editors) · [Selection and focus](#selection-and-focus) |
 | Who owns time, poses, terrain, audio or behavior | [Simulation and other domains](#simulation-and-other-domains) |
@@ -1601,8 +1602,8 @@ silently choose another startup asset.
 
 For example, one building file can produce a Scene, meshes and materials.
 The import record relates source members to their project IDs. Moving a
-material in the Content Browser changes its virtual path. Relinking the
-original changes the recorded upstream location. Recooking a mesh can replace
+material in the Content Browser changes its virtual path. Accepting **Reimport from File…**
+updates the recorded upstream location. Recooking a mesh can replace
 its cluster pages while leaving both paths and authored content intact.
 
 **Import is a conversion with evidence.** Preserve source provenance and the
@@ -1640,7 +1641,7 @@ for current formats and limitations.
 | --- | --- |
 | Inspect | See the proposed hierarchy, member identities, dependencies, units, material slots and unsupported data before accepting a consequential conversion. Identify missing external images and ambiguous mappings. |
 | Convert | Translate supported members into native definitions. Keep shared uses linked, distinct editable members distinct and the mapping back to their origins. Preserve the source data needed to rebuild supported content, including embedded and externally referenced images. |
-| Accept and save | Accept the staged graph as one action. Save the definitions, references, import settings and required source payloads together. A saved project can reopen and rebuild its products without the original workstation's paths. |
+| Accept and save | Accept the staged graph as one action. Save the definitions, references, import settings and required native payloads together. A saved project can reopen and rebuild its products without the original workstation's paths. |
 | Prepare | Build device and workload products as needed. Allow an early preview with its limitations visible. Losing the derived cache can cost preparation time. It cannot erase an authored material or image. |
 | Reimport | Compare the previously imported values, new source and local edits. Update untouched values, preserve explicit overrides and surface incompatible changes for repair. Report added, removed and unmatched members before destructive replacement. |
 
@@ -1674,25 +1675,26 @@ fit safely, report the limiting resource and leave the project intact.
 
 #### Source retention and refresh
 
-A saved import group retains a snapshot of the accepted input files under
-both policies. Include the model or image and the dependencies used to
-interpret it, with their relative paths, settings and identities. A source
-location tells the importer where to look for an update. The snapshot
-records what the project accepted. Neither depends on the DDC.
+The native asset is the editable project content. Source files are optional
+for opening, editing, rendering and rebuilding saved assets, including
+rebuilding geometry products and BVHs after clearing the cache. Import
+stores the native definitions and payloads those operations require. A
+native texture may use the original encoded image as its payload.
 
-| Policy | Reimport | Getting a different source revision |
-| --- | --- | --- |
-| **Track original** (default) | Read the upstream files. **Replay saved snapshot** uses the saved inputs for one operation and keeps tracking enabled. | Refresh from the tracked location or use **Relink** to choose another location. |
-| **Project source** | Replay the saved snapshot even if the original files have changed. | Use **Relink** to read the selected file and its dependencies. |
+Remember the upstream location, input fingerprints, import recipe, member
+mapping and merge baseline. By default, leave original files in place and
+store no extra copy of the interchange document or its dependencies. The
+author decides which originals to keep. Never move or delete an external
+original as a side effect of importing, saving or cleaning a project.
+Preserve previously saved source archives.
 
-If a tracked location is unavailable, show the problem and offer replay
-when possible. Never present replay as a successful upstream refresh.
-Relink retains the group's native identities subject to correspondence
-review. Change the saved source record only with a successful group save.
-Cancelled proposals, failed refreshes and failed saves leave the previous
-saved snapshot available. Unsaved imports have no durable retention.
-Groups without a snapshot need a successful refresh or relink and save
-before they can replay. Replaying a Blender source still requires Blender.
+**Reimport** reads the current source and its dependencies into a proposal.
+If the original is unavailable, offer **Reimport from File…**. Choosing a
+replacement goes through the same review. Keep the current asset and its
+locator unchanged until acceptance. Publish the new locator, recipe and
+merge baseline with the accepted group on save. Cancellation, failed reads
+and failed saves leave the last saved version intact. A retained archive
+is never an automatic substitute for a missing upstream file.
 
 #### Reconciliation and repair
 
@@ -1725,8 +1727,8 @@ and [independent import fixtures](DEVELOPMENT.md#independent-import-fixtures).
 
 #### Conversion contract
 
-Translate supported source materials into editable [native materials](MATERIALS.md)
-and [texture bindings](TEXTURES.md).
+Translate supported source materials into editable [native materials](#tajsmaterials)
+and [texture bindings](#texture-and-material-ownership).
 
 - Record the source member, material slot, dependency and interpretation for
   each binding. Keep encoded dependencies available for reimport alongside any
@@ -1774,7 +1776,7 @@ through the following [native bindings](../engine/renderer/materials/material-la
 
 Unlit and emissive strength also have native translations. A required unknown
 extension fails import. An optional unknown `KHR_materials_*` extension warns
-and uses the supported inputs. [Materials](MATERIALS.md) defines evaluation.
+and uses the supported inputs. [Materials](#tajsmaterials) defines evaluation.
 
 For PBRT isotropic input `r`, native perceptual roughness is `r^(1/4)` with
 `remaproughness` enabled and `sqrt(r)` with it disabled. This matches the GGX
@@ -1814,7 +1816,7 @@ shading direction independently.
 For a Blender tangent map, reversing V reverses the bitangent relative to
 the converted source frame. To preserve the direction, express the same
 normal as `(x, −y, z)` in that frame. In linear RGBA8 the native green code
-is `255 − G`. Preserve R, signed Z and alpha. Keep the saved source bytes
+is `255 − G`. Preserve R, signed Z and alpha. Leave external source files
 unchanged. A mirrored chart already determines the original frame sign.
 Applying another correction for that mirror would reverse the tilt again.
 
@@ -3449,6 +3451,11 @@ previews and transport should agree on one parameter schema. A signal can come
 from a constant, an image, a calculation or a layer. Changing the producer
 preserves the meaning of the property.
 
+A reader claiming support for a combination must supply the required inputs
+and honor the evaluation rules below. See [import conversion](#conversion-contract)
+for source mappings and [Architecture](ARCHITECTURE.md#materials-and-curves)
+for current execution and [texture processing](ARCHITECTURE.md#geometry-and-texture-processing).
+
 ### Creating a native material
 
 1. In the Content Browser create a Material, name it and open the Material
@@ -3494,6 +3501,175 @@ read the mask without evaluating every lobe. A reference can evaluate
 the full response independently against the same physical definitions.
 Report when a cheaper evaluation changes the answer.
 
+### Definition and resolution
+
+A material definition has a scattering model, typed parameters and signal
+producers. A property declares its identity, meaning, type, range, units,
+default, allowed producers and combining rule. A scalar factor and its texture
+binding are individually editable. An image is reusable content. Its binding
+selects channels, encoding, coordinates, transform and sampler for a use.
+
+1. Select the mesh section's material slot and apply any authored selection or
+   placement replacement for that slot. Follow the selected material asset.
+2. Resolve a material instance from the root to the leaf. An explicit override
+   wins on that property, binding or model. Reset resumes inheritance. Preserve
+   inactive values across model switches. Reject cycles and report missing
+   parents, incompatible bindings and unresolved parameter identities.
+3. Apply any supported local parameter overrides and evaluated animation at
+   the declared observation. Expose the source of each effective value.
+   A producer reads Scene or time inputs through declared connections.
+4. Evaluate the requested outputs for the chosen surface, pose, time and
+   footprint. Record the effective model, inputs and any substitutions. A
+   missing dependency can invalidate one output while others remain evaluable.
+   Publish resolved bindings and dependencies coherently at the selected
+   revision. An older evaluation cannot replace a newer authored edit.
+
+Stable exposed parameter identities survive renaming and reordering. A texture
+binding override carries all mapping and sampling data it replaces. Clearing
+an inherited binding is distinct from resetting its override. Treat a missing
+required image or coordinate chart as an evaluation failure unless the reader
+allows a declared substitute. An intentionally unbound slot has the neutral
+value specified by its combining rule.
+
+### Native properties
+
+Defaults below describe a newly authored surface. Imports apply source defaults
+and preserve the authored source meaning. The base is a two-sided, opaque,
+non-emitting metallic-roughness dielectric. Numeric values are finite except
+where an explicit representation describes infinity. RGB is scene-linear
+Rec.709 with D65 white. Ranges for RGB apply per channel. Consult the reader's
+support for a particular model and parameter combination.
+
+The map notation describes the conventional native slot's logical input
+channels, with R/G/B/A denoting red, green, blue and alpha. Multiply factors
+by their decoded and filtered samples unless a different rule is listed.
+An unbound multiplicative map contributes one. Color inputs use their declared
+color encoding. Alpha, masks, gloss, normals and other data follow their own
+linear or signed data encoding. Physical packing may change without changing
+these inputs. An explicit producer supplying the final typed value has no
+implicit second factor or color transform.
+
+#### Substrate and visibility
+
+| Property | Type, range and default | Meaning and combination |
+| --- | --- | --- |
+| Base color | RGB [0,1], (0.5, 0.5, 0.5) | Diffuse reflectance for the dielectric share and normal-incidence reflection color for the metallic share. Multiply by base-color RGB and the interpolated vertex tint once. In specular-glossiness it is diffuse color. |
+| Roughness | Scalar [0,1], 0.5 | Perceptual roughness. The metallic-roughness binding convention is G. Map the evaluated value to the model width once. |
+| Metallic | Scalar [0,1], 0 | Metallic share of the substrate response. The metallic-roughness binding convention is B. At one the ordinary dielectric diffuse and transmission shares vanish. |
+| Opacity | Scalar [0,1], 1 | Weight for mask or blend coverage. Multiply by straight base-color A and interpolated vertex alpha once. |
+| Alpha cutoff | Scalar ≥0, 0 | Zero disables masking. A positive value thresholds effective opacity. Values above one reject all valid samples in mask mode. |
+| Alpha blend | Boolean, false | Request compositing with effective opacity or an explicitly stochastic coverage estimate. Scope is per reader. |
+| Double-sided | Boolean, true | Admit both sides for ordinary surface coverage. Preserve the geometric side and orient the shading frame for the accepted side. Optical boundary crossing uses the oriented interface rules. |
+| Normal | Unit tangent-space direction, (0,0,1) | Decode the bound normal map with its declared chart, sign convention and component reconstruction. Use the base shading normal when deliberately unbound. |
+| Normal scale | Signed scalar, 1 | Multiply decoded tangent X and Y, transform through the selected frame and normalize. Zero suppresses a valid positive-hemisphere tangent perturbation. |
+| Occlusion strength | Scalar [0,1], 1 | Weight in `lerp(1, occlusion.R, strength)`. Applies to a declared unresolved ambient term. Integrated visibility already accounts for blockers. |
+| Emission | RGB ≥0, (0,0,0) cd/m² | Scene-linear photometric emission with amplitude. Multiply by emissive RGB and emission strength. Luminance uses the working space's Y coefficients. Exposure is downstream. |
+| Emission strength | Scalar ≥0, 1 | Independent dimensionless gain on emission. Zero emission is a valid result. |
+| Unlit | Boolean, false | Display the evaluated base color without a lit surface response. An emissive contribution to lighting needs explicit, supported emission semantics. Coverage is evaluated independently. |
+
+#### Surface lobes and optical controls
+
+| Property | Type, range and default | Meaning and combination |
+| --- | --- | --- |
+| Index of refraction | Scalar ≥1, 1.5 | Ordinary dielectric index relative to air. The stored compatibility value 0 denotes the imported unit-F₀ reflection convention and is distinct from an optical ratio. |
+| Specular strength | Scalar [0,1], 1 | Weight the dielectric reflection contribution. The strength map uses A. |
+| Specular color | RGB ≥0, (1,1,1) | Dielectric reflection tint, multiplied by specular RGB. Apply the tint to dielectric F₀ before bounding reflectance and applying strength. In specular-glossiness it supplies F₀ directly. |
+| Specular-glossiness | Boolean, false | Select the diffuse plus RGB F₀ workflow. The specular-glossiness map carries specular RGB and gloss in A. Metalness is inactive. |
+| Glossiness | Scalar [0,1], 1 | In specular-glossiness, evaluated perceptual roughness is `1 − glossiness × map.A`. Preserve the source expression when converting a gloss texture for another workflow. |
+| Coat | Scalar [0,1], 0 | Weight of a separate upper dielectric lobe. The coat map uses R. A physical layer accounts for light crossing the coat to reach the substrate. |
+| Coat roughness | Scalar [0,1], 0 | Perceptual roughness of the coat alone. The coat roughness map uses G. |
+| Coat normal and scale | Tangent direction, (0,0,1). Signed scalar, 1 | Independently mapped coat shading direction with the same XY scaling rule. A missing coat map uses the unperturbed coat frame. |
+| Sheen color | RGB [0,1], (0,0,0) | Color and weight of the grazing sheen lobe. Multiply by sheen RGB. |
+| Sheen roughness | Scalar [0,1], 0 | Width control for sheen. The sheen roughness map uses A. |
+| Anisotropy | Scalar [0,1], 0 | Amount of elongated microfacet response. Map B modulates amount. Decode map RG from [0,1] to [-1,1] and normalize in the mapped tangent/bitangent plane. With no valid direction use +T and diagnose invalid bound input. With no map use +T and unit modulation. |
+| Anisotropy rotation | Angle in radians, 0 | Rotate the direction from +T toward +B for positive angles in its signed chart. A rotated or mirrored binding uses the effective chart. |
+| Iridescence | Scalar [0,1], 0 | Blend weight between ordinary interface response and thin-film response. The iridescence map uses R. |
+| Film IOR | Scalar ≥1, 1.3 | Refractive index of the film. |
+| Film thickness at black and white | Two scalars ≥0 nm, 100 and 400 | Interpolate between endpoints by the film-thickness map's G. An unbound map uses the white endpoint. Zero physical thickness recovers the uncoated interface for this effect. |
+| Transmission | Scalar [0,1], 0 | Weight of the dielectric specular transmission branch. The transmission map uses R. Fresnel governs interface reflection and transmission independently of coverage. |
+| Diffuse transmission and color | Scalar [0,1], 0. RGB [0,1], (1,1,1) | Redistribute the eligible diffuse share through the opposite hemisphere. Weight uses A and tint uses RGB. |
+| Thickness | Scalar ≥0 mesh-space m, 0 | Material thickness for the slab approximation, multiplied by thickness G. Declare how placement maps that thickness to a world distance. In the implicit volume convention a positive authored factor identifies a closed boundary. A traced volume uses distance along the actual ray segment. |
+| Attenuation distance and color | Scalar ≥0 world m, 0. RGB [0,1], (1,1,1) | RGB transmittance after the named distance. Zero distance encodes no absorption. Apply Beer attenuation for actual or explicitly approximated traversal distance. |
+| Dispersion | Scalar ≥0, 0 | Controls wavelength-dependent refraction. Zero disables dispersion. Identify the wavelength model or RGB approximation used by the reader. |
+| Retroreflection | Scalar [0,1], 0 | Weight for response concentrated back toward the source. The retroreflection map uses R. |
+| Scatter strength and color | Scalar [0,1], 0. RGB [0,1], (1,1,1) | Weight and albedo of the optional scattering extension. Strength uses A and color uses RGB. The reader declares the applicable thin-surface or volume model. |
+| Scatter anisotropy | Scalar (-1,1), 0 | Phase asymmetry for the scattering extension. Positive g is forward and zero is isotropic for the Henyey–Greenstein phase function. |
+
+#### Geometry, media and fibers
+
+| Property | Type, range and default | Meaning and combination |
+| --- | --- | --- |
+| Height and bump scale | Scalar height sample and signed metres per unit, 1 m per unit | Height is the linear height map's R. Zero sample is the reference height. Use the transformed chart and the world-space surface metric to evaluate the perturbation. An unbound height map contributes zero. |
+| Displacement steps | Integer [0,6], 0 | Zero selects shading-only bump. For supported subdivided triangles each step splits a triangle into four. Displace in world metres along the declared displacement direction. |
+| Interface IOR | Scalar ≥0, 0 | A positive value explicitly sets η_inside/η_outside. Zero selects the implicit IOR convention. |
+| Thin interface | Boolean, false | An optical sheet uses a declared thin-interface law. It has no persistent interior segment. |
+| Null interface | Boolean, false | Continue across the oriented boundary and update medium state without a surface scattering event. |
+| Explicit boundary media | Boolean, false | Enable independent inside and outside medium definitions. Preserve the side indicated by the outward geometric normal. |
+| Inside and outside absorption | Independent RGB coefficients ≥0 m⁻¹, both zero | Absorption per unit world distance. |
+| Inside and outside scattering | Independent RGB coefficients ≥0 m⁻¹, both zero | Out-scattering per unit world distance. Their sum with the corresponding absorption must be finite. |
+| Inside and outside phase g | Independent scalars (-1,1), both zero | Phase asymmetry in each medium, with positive g forward under the declared phase law. |
+| Boundary density and absorption spectrum | Optional typed references, unbound | A nonnegative dimensionless local density scales coefficients along the world-distance integral. Spectral absorption has coefficients per metre with a declared wavelength basis and RGB conversion. Readers declare supported combinations. |
+| Hair | Boolean, false | Select fiber scattering on eligible strand geometry. The hair model requires a strand frame and fiber IOR in [1,3]. Longitudinal angles use the plane perpendicular to the strand tangent. Azimuth rotates around the tangent. |
+| Hair absorption | RGB ≥0 per strand radius, (0.5447, 0.9061, 1.781) | Absorption by the fiber interior. |
+| Hair βₘ and βₙ | Two scalars [0.01,1], 0.3 each | Longitudinal and azimuthal fiber roughness respectively. |
+| Hair cuticle tilt | Angle [-90°,90°], 2° | Fiber scale orientation. Convert to radians for evaluation. |
+
+Bump changes the shading differential. For an oriented surface `P(u,v)`
+with height `h` and unit normal `N`, differentiate `P + hN` in the
+metric chart and orient the resulting normal consistently with `N`. Actual
+displacement publishes changed geometry, conservative bounds, correspondence
+and the applicable current and previous positions. Invalid charts and
+unsupported displacement report the affected output and effective substitute.
+Changing a shading-only input preserves geometric hit locations.
+
+#### Layered paint and decals
+
+Native masked paint evaluates bottom to top. Each linear red mask
+interpolates substrate color, perceptual roughness and metallic in their
+typed spaces. Apply vertex tint once per substrate, form each mapped normal
+in a common frame and normalize after interpolating it. Weight zero preserves
+the previous value, one selects the overlay. A degenerate normal mix keeps
+the previous valid normal and exposes the substitution. Apply any paint tint
+and roughness modifiers after the ordered blends. Coverage, coat, emission
+and the optical boundary continue to come from the substrate. A decal has
+separate receiver eligibility and stable layer order.
+See [Decals](#decals) for projection and composition rules.
+
+### Procedural signals and evaluation domains
+
+An expression port carries meaning as well as storage type. Linear RGB
+reflectance, RGB luminance, RGB absorption, a position, a tangent direction,
+a scalar and a discrete ID remain distinct even at equal channel counts.
+Connections require compatible types, spaces, units and frequency or an
+explicit conversion. Range validation applies to the evaluated output.
+The Inspector presents exposed parameters and computed connections on one
+definition. Replacing a connection is an explicit edit.
+
+| Domain | Declared inputs and constraints |
+| --- | --- |
+| Asset or instance | Constants, exposed parameters, inherited bindings and explicit overrides. May fold independent expressions into a stored value. |
+| Observation | Explicit time in seconds, weather or other named Scene values, stable identity and seeds. Freeze a coherent snapshot for a replay or accumulation. |
+| Surface point | The requested pose, position space, chart, geometric or upstream shading frame, facing and interpolated attributes. UV-independent producers can evaluate without a UV set. |
+| Footprint | Derivatives or a declared alternative over the same signal domain. For an affine map `q = Ap + b`, transform derivatives with `A` only. Unknown footprint and zero footprint are distinct. |
+| Direction or view | Only the explicitly supplied ray, light direction or view projection. A secondary query with no screen projection cannot evaluate an implicit screen-space read. |
+| Displacement | Inputs available before visibility, conservative amplitude or bounds, and an evaluation rule for motion. Disallow dependencies on the final displaced hit or a later screen pass. |
+
+A material signal graph has acyclic dependencies among its outputs. Validate
+type, unit, space, required context and stage before publication. Keep failed
+edits atomic. Report unavailable inputs and keep independently evaluable
+outputs. A nonlinear map needs local derivatives or a declared approximation.
+For noise, seams or other discontinuities declare the filter's support and
+the seed scope. For triplanar projections declare axes, signs, normalized
+blend weights and the common frame used for normals. Derive weights from
+an upstream normal so a mapped normal cannot depend on itself.
+
+The existing author-time graph reads the resolved pre-edit material, combines
+constants and parameters, and writes one validated value. It makes no
+persistent procedural connection. Graph interchange, compiled execution,
+node inventory and live Scene bindings remain open. A baked output's revision
+depends on the producer, inputs, mapping, time and seed where relevant, and
+the filtering and precision of the bake.
+
 ### From source to a shaded sample
 
 1. Preserve original bytes, provenance and authored overrides. Map format
@@ -3522,7 +3698,7 @@ An **image** can also be generated or rendered without a persistent asset.
 
 | Owner | Responsibility |
 | --- | --- |
-| Importer | Preserve source bytes and translate the source format's channel, coordinate and sampler conventions. |
+| Importer | Preserve the image payload and translate the source format's channel, coordinate and sampler conventions. |
 | TajsMaterials | Define signal meaning, binding overrides, required filtering and how evaluated values determine coverage, emission and scattering. |
 | Texture processing | Build and validate mip levels, channel layouts and encoded products for the requested interpretation. Serve non-material consumers such as UI as well. |
 | Texture streaming | Translate reader demand into level or tile requests and expose ready levels under shared admission and retirement rules. |
@@ -3533,6 +3709,29 @@ For a roughness map, the texture sampler returns a filtered value. The
 material defines how that value changes the scattering lobe. The lighting
 method chooses which incident directions to evaluate and how to weight them.
 
+#### Source, product and binding
+
+The texture asset preserves the encoded image payload, source identity and authored
+defaults. Decode into a declared extent, orientation, channel layout, transfer,
+range and alpha association. Native 2D texel addresses increase right and down
+from the top left. Apply source orientation and swizzles once during translation.
+Check sizes, offsets, overflow and decode bounds before allocating or reading.
+
+A cooked product is immutable. Its identity includes input content and
+dependencies, effective interpretation, channel layout, extent, mip generation
+and filter, codec and quality, and builder version. Include a cutoff, sampler
+setting or other binding input in the cook key when changing it changes the
+product. Two bindings can share bytes while choosing different UV mappings, or
+can need separate products when one reads RGB as color and the other as data.
+Keep source packaging, project compression and GPU encoding identifiable.
+
+A runtime binding selects a product, UV chart, transform, U and V address
+modes, minification, magnification and mip filters, and channel interpretation.
+Resolve inherited values and overrides before checking compatibility. Texture
+reimport changes derived products as required and preserves explicit overrides.
+Native defaults select UV0, identity transform, repeat on both axes and linear
+minification, magnification and mip filtering.
+
 ### Texture processing
 
 The Texture Editor should answer three separate questions. What came in?
@@ -3542,7 +3741,7 @@ chain, encoding, byte counts and per-use overrides. Let the author compare
 a chosen level with a lossless control, isolate a channel and inspect
 numeric values and error at a texel.
 
-1. **Acquire.** Retain the original payload, source identity and metadata.
+1. **Acquire.** Retain the encoded image payload, source identity and metadata.
    Validate dimensions, ranges, byte counts and decode limits before
    allocation. Decode in bounded working memory. Keep source packaging,
    project storage compression and GPU sampling format separate.
@@ -3581,6 +3780,58 @@ were rebuilt, what survived packing and which overrides remain. Compare
 the [current automatic formats](ARCHITECTURE.md#geometry-and-texture-processing)
 with uncompressed controls before adopting a policy.
 
+#### Mip products and packing
+
+Generate a chain by replacing each dimension `N` with `max(1,floor(N/2))`
+until `1×1`. A dimension cap drops leading levels after filtering to the
+desired extent. With mip generation disabled, keep only the first level that
+meets the cap. A dimension cap changes the cooked base extent and leaves
+original pixels available. Preserve compatible authored chains or report the
+replacement. The current material 2D cook generates from the decoded base
+level of sources such as DDS and KTX2.
+
+For the area-box control from width `W` to `w` and height `H` to `h`, destination
+texel `(x,y)` covers `[x W/w,(x+1) W/w) × [y H/h,(y+1) H/h)` in source texel
+edge coordinates. Weight source texels by intersection area and divide by
+`(W/w)(H/h)`. This includes fractional overlaps at odd edges. Build each next
+level from the previous uncompressed level. Filter color in linear light and
+for sRGB storage encode linear value `l` as `12.92 l` if `l <= 0.0031308` and
+`1.055 l^(1/2.4) - 0.055` otherwise. Filter linear data componentwise. Account
+for per-level UNORM rounding and compare against a float control to isolate
+quantization. Record the source, filter, precision and encoder used.
+
+Declare alpha association in the filter. When the intended signal is
+alpha-weighted color, average `(aC,a)` and divide RGB by the averaged alpha
+only if storing straight color with nonzero averaged alpha. Declare RGB for
+the zero-alpha case. The current RGBA8 component box averages straight RGB
+and alpha independently. A `2×1` alpha row `[0,1]` with cutoff `0.4` has one
+covered texel, while its `1×1` box mip averages to `0.5` before rounding and
+covers its whole footprint. A future coverage-specific mip product must
+specify its cutoff, reference footprint and error criterion.
+
+Pack fields only when UV chart, transform, sampler, available levels and
+filtering and precision requirements are compatible. Evaluate the channel
+recipe on the decoded inputs and preserve their authored references. The
+current combined metallic-roughness recipe accepts equal extents and matching
+mip and dimension settings, selects RGBA channels or constant one with optional
+roughness inversion, and stores `(1,roughness,metallic,1)` in linear RGBA8
+before optional block encoding. A distinct recipe or dependency revision must
+invalidate the derived data. Compare packed samples with separate channel reads.
+
+Choose storage that retains the required range, sign and channels. BC4 stores
+linear R. BC5 stores two linear channels and has separate bindings for normal
+XY and for the roughness/metallic pair remapped to G/B. BC3 supplies a separate
+alpha block for coverage color. BC7 can hold RGBA. Automatic selection and
+dimension restrictions are described in [Architecture](ARCHITECTURE.md#geometry-and-texture-processing).
+4×4 block formats use `ceil(W/4)` blocks per row and `ceil(H/4)` block rows,
+including levels smaller than one block. Record payload and physical residency
+independently when padding, mapping granularity or shared backing affects cost.
+Decode and measure the chosen block format against the same levels without
+block encoding. An uncompressed normal control needs XYZ and, to isolate
+compression from reconstruction, a second uncompressed control with XY and
+the same Z reconstruction. XY discards original Z and cannot recover the
+length of a filtered XYZ mean. Codec selection does not establish a loss bound.
+
 ### Texture streaming
 
 **Whole mip streaming** requests complete levels of a cooked product.
@@ -3596,6 +3847,25 @@ sampling bias. A stable color fallback may be unacceptable for cutout
 coverage, displacement or a measurement. Let the reader demand a minimum
 or decline the substitute. Merge compatible demand across views and keep
 needed detail when a distant reader closes.
+
+#### Residency
+
+A resident whole-mip view publishes a contiguous suffix `[b,L]` of a named
+cooked product revision. View level zero refers to product level `b`.
+Constrain both samples of a mip blend to the published range. Record desired,
+admitted, initialized and sampled levels separately. A cap, a coarse resident
+view, the sampler's footprint and a failed lookup are distinct results.
+
+Merge compatible demand at the finest required level across readers. A view
+leaving releases its claim. Publish a replacement only after its complete
+initialization, transfer completion and current-generation check. Keep old
+backing through its last reader and GPU use. Charge the peak with both
+generations in flight, counting shared backing once. A pending upload cannot
+advance the sampled range. A reader that needs exact coverage or pinned detail
+uses the required level or reports the unmet requirement. An allowed coarser
+substitute must be identified. Sparse backing for whole levels still obeys
+this contract. [Virtual texturing](#streaming-virtual-texturing)
+extends demand and validity to tiles.
 
 #### Streaming virtual texturing
 
@@ -3655,6 +3925,182 @@ filtering. Changing the descriptor cannot repair a mip built with the wrong
 transfer. Likewise a material override changing the alpha cutoff can invalidate
 coverage assumptions without changing any source pixels.
 
+#### Addressing and reconstruction
+
+Reconstruct the selected UV chart at the hit. With offset `o`, rotation `R`
+about the UV origin and diagonal scale `S`, sample `q = o + R S uv`. For
+angle `t` in radians the rows of `R` are `(cos(t),-sin(t))` and `(sin(t),cos(t))`.
+Transform derivatives with `R S` and leave them unwrapped. For a level with
+extent `(W,H)`, texel `(i,j)` is centered at `((i+0.5)/W, (j+0.5)/H)`.
+
+Address each integer tap independently on each axis. For positive extent `N`,
+use `mod(i,n) = i - n floor(i/n)` for negative as well as positive indices.
+
+| Address mode | Index used for a tap at `i` |
+| --- | --- |
+| Repeat | `mod(i,N)` |
+| Clamp | `clamp(i,0,N-1)` |
+| Mirror | Let `r = mod(i,2N)`. Use `r` if `r < N`, otherwise `2N-1-r`. |
+
+- **Nearest** fetches `(floor(q.x W), floor(q.y H))` before addressing.
+  For shader parity, multiply in binary32 before taking the floor.
+  For example, `0.7f × 10` rounds to 7. Promoting the coordinate to binary64
+  before multiplying would select row 6.
+- **Linear** sets `p = q * (W,H) - (0.5,0.5)`, `i = floor(p)` and `f = p-i`.
+  Fetch `T00`, `T10`, `T01` and `T11` at offsets `(0,0)`, `(1,0)`, `(0,1)`
+  and `(1,1)` from `i`. The value is
+  `lerp(lerp(T00,T10,f.x), lerp(T01,T11,f.x), f.y)`, where
+  `lerp(a,b,t) = (1-t)a + tb`. Apply transfer decoding to taps before filtering.
+
+For isotropic gradient sampling, let `D = (W,H)` at view level zero and let
+`dx,dy` be the transformed UV gradients. The material sampler uses
+`rho² = max(dot(D*dx,D*dx), dot(D*dy,D*dy))` and
+`lambda = 0.5 log2(max(rho²,1e-20))`. Use magnification at level zero when
+`lambda <= 0`, except when magnification is linear, minification is nearest
+and a mip filter is enabled, in which case the crossover is `0.5`.
+Otherwise use minification and the selected mip filter. With no mip filter,
+sample level zero. For nearest mip selection, clamp `lambda` to the view's
+level range and choose `floor(lambda + 0.5)`. For linear mip selection,
+clamp first, sample the enclosing levels and blend by the fractional part.
+Resolve texel coordinates at each level's extent, including when both mip
+samples use nearest texels.
+
+An explicit base-level lookup uses the magnification filter on the named
+representation. Record the footprint source and actual level or levels.
+Raster derivatives, visibility reconstruction and ray estimates can describe
+different footprints. A reader without a valid gradient must declare its
+fallback and report the resulting approximation. Current trace material reads
+use base-level lookups. Terrain heightfields with endpoint grids have their
+own sampling domain.
+
+#### Value interpretation and coverage
+
+For UNORM8, divide codes by 255. For an sRGB color channel with normalized code
+`s`, decode to linear light as `s/12.92` for `s <= 0.04045` and
+`((s+0.055)/1.055)^2.4` otherwise. Alpha and scalar data are linear. Decode
+color transfer once per stored value before weighting. Compare colors in the
+[working space](#light-and-color) of scene-linear Rec.709 RGB with D65 white.
+Preserve finite signed and HDR values in float inputs where the signal permits.
+
+- **Cutout.** For the native deterministic mask, read base-color alpha with
+  the binding's UV chart, transform, address modes and magnification filter at
+  cooked product level zero. Apply the [material coverage rules](#coverage-before-shading).
+  The required cooked level must be available to participating raster, shadow
+  and ray queries.
+- **Editor source picking.** For an RGBA8 source lookup use the same address
+  and reconstruction rules at decoded source level zero. With a `2×1` alpha
+  row `[0,1]`, `u = 0.49`, unit opacity and cutoff `0.4`, nearest reads `0`
+  and rejects, while linear reads `0.48` and accepts. Source-space picking can
+  differ from cooked coverage after encoding or a resolution cap. Compare
+  each reader with the product it actually sampled.
+- **Normals.** For a UNORM tangent map, map stored components by `2s-1`.
+  Keep signed Z in the three-component representation. A declared positive-Z
+  XY product reconstructs `z = sqrt(max(0,1-x²-y²))` after texture filtering.
+  Apply normal strength to XY, then transform with the tangent frame and
+  normalize. Derive frame handedness from the chart and its transform. Fall
+  back to the unperturbed shading normal if the mapped length squared is
+  nonfinite or at most `1e-12`. Use the original hit and geometric normal for
+  geometric queries.
+- **Controls.** Sample scalar channels in their declared encoding and order.
+  Roughness and metallic read G and B from the combined product, occlusion
+  reads R, and a gloss-to-roughness recipe uses `1-gloss`. A material applies
+  its field factors and ranges to these values. Compare the scattering
+  response against a separate footprint-integrated shading control.
+
+### Coverage before shading
+
+- Evaluate the candidate's actual posed or displaced geometry, section and
+  oriented side. Reject a disallowed back face. Preserve the original
+  geometric orientation for medium transitions. A null optical interface can
+  be invisible to camera shading while remaining a required transport event.
+- Effective alpha is `opacity × vertexAlpha × mapAlpha`, with valid inputs
+  in [0,1]. For a positive cutoff accept exactly when `alpha ≥ cutoff`.
+  Rejected coverage lets the search continue. An opaque material with mask
+  and blend disabled accepts independently of alpha.
+- The deterministic mask control uses the agreed base-level texture, selected
+  UV set and authored **magnification** filter. Apply the
+  [texture sampling rules](#addressing-and-reconstruction).
+  Readers claiming the control must agree on the sampled representation,
+  alpha inputs and filter.
+- Blend uses straight alpha on the accepted surface. Over a resolved
+  background, the scene-linear color is
+  `alpha × surfaceColor + (1 − alpha) × backgroundColor`.
+  Ordered compositing resolves overlapping layers in a declared order.
+  For stochastic coverage over a uniform sample `u ∈ [0,1)`, accept when
+  `u < alpha`. Report the generator, seed, sample dimensions and policy.
+  Optical transmission is evaluated by transport after geometric acceptance.
+- Texture mips that preserve projected coverage can change individual
+  decisions. Quantify ambiguity or refine near exact decision boundaries.
+  Missing coverage data is incomplete unless a declared substitute can meet
+  the reader's requirement. A match between two consumers of one shader
+  cannot establish correctness.
+
+### Scattering and transport boundary
+
+Use unit directions `v` and `l` pointing away from the hit toward the
+previous and next vertices. The geometric normal defines the side and
+separates reflection from transmission. The oriented shading frame
+parameterizes the lobes. Compare a bare BSDF with a bare BSDF, in sr⁻¹ for
+continuous scattering. Label cosine-weighted values and apply the projected
+cosine only once. Visibility, self-intersection handling, emission and
+exposure have separate contracts.
+
+- **Diffuse control.** The Lambertian reference is `f = ρ/π` in its
+  hemisphere. The cosine sampling density is `|n·l|/π` per steradian.
+  With the other lobes disabled its projected integral is `ρ`.
+  [PBRT diffuse reflection](https://pbr-book.org/4ed/Reflection_Models/Diffuse_Reflection)
+- **GGX control.** Perceptual roughness `r` maps to slope width
+  `α = r²`. For `r > 0` and `h = normalize(v + l)`,
+  `D = α² / (π [1 + (n·h)²(α² − 1)]²)`. For height-correlated Smith
+  masking use `G₂ = 1/(1 + Λ(v) + Λ(l))`, where
+  `Λ(w) = (sqrt(1 + α² tan² θ_w) − 1)/2`.
+  Reflection is `F D G₂ / (4 |n·v| |n·l|)` on its valid hemisphere.
+  Check sharp lobes without cancellation near `n·h = 1`. The ideal
+  zero-width limit is a delta. A finite width floor is explicit regularization.
+  [PBRT microfacet theory](https://pbr-book.org/4ed/Reflection_Models/Roughness_Using_Microfacet_Theory)
+- **Fresnel and transmission.** An untinted dielectric has normal-incidence
+  `F₀ = ((η_t − η_i)/(η_t + η_i))²`. The reflected fraction is zero
+  for matched indices and one under total internal reflection. Snell's law
+  gives `sin θ_t = (η_i/η_t) sin θ_i`. For real transmitted cosine
+  `c_t` and incident cosine `c_i`, the unpolarized reference is
+  `F = (r_s² + r_p²)/2`, with
+  `r_s = (η_i c_i − η_t c_t)/(η_i c_i + η_t c_t)` and
+  `r_p = (η_t c_i − η_i c_t)/(η_t c_i + η_i c_t)`.
+  A Schlick reflection fit with
+  declared `F₀` and `F₉₀` uses `F₀ + (F₉₀ − F₀)(1 − cos θ)⁵`.
+  Rough dielectric refraction needs its own half-vector and solid-angle
+  Jacobian. In the radiance convention of the cited control, crossing from
+  `η_i` to `η_t` in sampling adds the factor `(η_i/η_t)²` relative
+  to the corresponding importance weight. Track the entered or exited
+  medium even for a two-sided material.
+  [Walter et al.](https://www.cs.cornell.edu/~srm/publications/EGSR07-btdf.html)
+  · [PBRT dielectric BSDF](https://pbr-book.org/4ed/Reflection_Models/Dielectric_BSDF)
+- **Attenuation.** Given color `C` at positive distance `d₀`, Beer
+  transmittance over `d > 0` is `C^(d/d₀)` per channel. Zero travel or
+  disabled absorption returns one. A black channel transmits zero at any
+  positive travel with absorption enabled. Homogeneous participating media
+  use `exp(−(σ_a + σ_s)d)` for the unscattered contribution. Add
+  in-scattering and emission through their own terms.
+  [PBRT transmittance](https://pbr-book.org/4ed/Volume_Scattering/Transmittance)
+
+For an anisotropic GGX control with positive slope widths `α_x, α_y`,
+use `D = 1/(πα_xα_y [(h_x/α_x)² + (h_y/α_y)² + h_z²]²)` in its
+oriented frame. Equal widths recover the isotropic response. A reader
+reports the width mapping it applies to the authored anisotropy amount.
+Test a ninety-degree turn by swapping its principal axes. For fibers,
+resolve the strand frame before testing longitudinal and azimuthal
+scattering. [PBRT microfacet theory](https://pbr-book.org/4ed/Reflection_Models/Roughness_Using_Microfacet_Theory)
+· [PBRT hair scattering](https://pbr-book.org/4ed/Reflection_Models/Scattering_from_Hair)
+
+For sampling, return event type, direction, weight and the appropriate
+measure. For continuous mixtures the total density at a direction is the
+sum of each proposal density times its selection probability. A sampled
+reflection half-vector converts to directional density by division by
+`4 |v·h|`. Delta events keep their probability mass separate. Test sampling
+against evaluation with independent integration. Test energy balance,
+reciprocity in the declared measure and hemisphere leakage. A single-lobe
+limit cannot qualify the energy behavior of the whole layered model.
+
 ### Decals
 
 A **decal** applies a material layer to selected receiving surfaces. Place
@@ -3712,6 +4158,55 @@ difference between a camera sample, a pick and a secondary hit.
 A signal used for displacement or coverage carries those dependencies even if
 it also supplies shading. The name of a texture slot alone cannot determine
 the affected work.
+
+### Material qualification and open choices
+
+| Reference control | Required comparison |
+| --- | --- |
+| Typed producers | Compare a constant 0.25, a resolved override, 0.5 × 0.5 and a linear float image filled with 0.25. An 8-bit code 64 yields 64/255 and carries its own quantization error. |
+| Coverage | Compute addressed integer texels and filtered alpha independently. With a two-texel ramp (0, 1), clamp and nearest, an offset of 0.25 moves UV 0.25 to the exact boundary at 0.5 and selects alpha 1. An effective alpha of 0.5 passes cutoff 0.5. Include values on both sides of cutoff, cutoff zero, clockwise and mirrored placement, missing UV, and a visible-surface pick through a hole. Compare coverage and winning identity before color. |
+| Frame and height | Use a mirrored chart and the signed directions `(0.6,0,±0.8)`. Test a metric ramp `h = 0.25x` with expected planar normal proportional to `(-0.25,0,1)`. Check actual displacement, bounds and hits separately. |
+| Surface scattering | Integrate the bare reference lobes with independent high-precision quadrature. Test roughness limits, grazing, anisotropy directions, IOR 1, equal media, normal incidence and total internal reflection. Verify simulated samples against the same integrals and masses. |
+| Emission and media | Compare scene-linear Y before exposure, Beer at zero and the attenuation distance, multiplicativity over adjacent segments and oriented boundary crossings. |
+
+Pin source and pose, material revision, seed, views, effective channels,
+footprints, sampled representation and approximation status. Set units,
+tolerances and stochastic confidence before comparison. Use analytic or
+independently implemented controls before using imported scenes as stress
+cases. Agreement of consumers that share an evaluator establishes consistency.
+[Design qualification](#qualification) defines evidence scope.
+
+Finite roughness floors, single-scattering energy loss, the RGB thin-film fit,
+table-based sheen, slab thickness, spectral-to-RGB conversion and directional
+environment lookups need error claims scoped to the path and configuration.
+Full layered energy compensation, advanced lobe laws, runtime graph format,
+ray footprints and coverage policies beyond the baseline remain open until
+qualified for their intended readers.
+
+### Texture qualification
+
+Use independent texel and footprint controls with named source revisions,
+layouts, bindings, sampled levels, output space and tolerances. Include exact
+texel centers, boundaries and negative UVs under all three address modes.
+Use independent channel ramps and an odd-edge impulse. Measure threshold
+flips and lost or gained samples alongside alpha error. Test depth, shadow,
+ray and picker masks with matched inputs and known exposed geometry behind the
+cutout. Exercise negative-Z and opposing normals, mirrored charts, moving
+subpixel highlights and signed HDR. For lossy formats report worst cases and
+error distributions together with decoded and resident bytes. Run residency
+checks with two views, blocked promotion and replacement during a reader's
+use. Capture the old and new ranges and every attachment's observed revision.
+
+The repository includes [mip and transfer controls](../tests/native/assets/l0_texture.cpp),
+[texture sampling probes](../tests/native/renderer/texture_sampling.cpp),
+[coverage checks](../tests/native/renderer/material_coverage.cpp),
+[viewport picking checks](../tests/native/editor/viewport_picking.cpp) and
+[streaming checks](../tests/native/renderer/textured_scene.cpp). Compare
+sampling of identical data before measuring encoding, then measure the
+shaded result separately. Use the same geometry and footprint for that
+comparison. General ray footprints, coverage mip policy, alpha-weighted
+cooking, and normal filtering that models subpixel shading remain open. No
+single error limit is established for every signal, device and reader.
 
 ## TajsLighting
 

@@ -167,7 +167,7 @@ Project descriptors and entity graphs both use schema 4. The loader
 rejects unsupported versions without rewriting the files.
 
 [Assets](../engine/assets/) owns typed content identities, dependencies, codecs
-and payload lifetimes. Import records the source identity and management policy.
+and payload lifetimes. Import records the source identity, recipe and merge baseline.
 Reimport uses that identity to reconcile changes with authored edits. Each new import
 creates a folder named after its source under the chosen Content destination.
 The generated Scene sits directly in that folder, with assets grouped by kind
@@ -222,19 +222,19 @@ typed arrays. Full asset requests still allocate the decoded result. Objects
 remain limited to less than 4 GiB each.
 
 Authored objects, including mesh geometry and terrain edits, need the catalog
-and packs together. Saved import snapshots use the same object storage.
-The imported Scene or standalone image owns the `source.snapshot` entries
-for the group. Each entry links a source path to an immutable object.
+and packs together. The imported Scene or standalone image records
+`source.inputs` with relative names, sizes and hashes for relocation checks.
+These entries do not retain objects. Native geometry and encoded images
+are stored independently. A previously retained or explicitly archived
+`source.snapshot` keeps its own objects, even after a normal refresh.
 Content Browser moves update the upstream path on each group member in
 the same catalog transaction as any virtual path changes. A failed commit
 moves the loose item back. Renaming the original preserves the accepted
 snapshot filename in `source.snapshot_primary` when it differs. Moving a
 dependency separately is blocked if the recorded relative path would break.
 For moves outside the editor see [storage commands](DEVELOPMENT.md).
-In the catalog, `source.options.source_mode` records the update policy.
-`standalone` means **Track original** and `managed` means **Project source**.
-Snapshot availability depends on the owning record's manifest, independently
-of this value.
+The editor reads upstream files for reimport regardless of historical
+`source.options.source_mode` values.
 Content deduplication, verification and compaction cover these objects along
 with other project data. Rebuilding derived data needs no loose source tree.
 Offline compaction requires exclusive access, repacks live references, commits
@@ -248,10 +248,9 @@ The model readers and standalone texture importer use read-only Windows file
 mappings. Source observation hashes mapped ranges in blocks. The source
 handle prevents edits during each read. Before accepting a refresh, check
 the reviewed file identities and dependencies again. Save the group and its
-snapshot references in the same project transaction.
+input manifest in the same project transaction.
 
-[Source policy](DESIGN.md#source-retention-and-refresh) selects upstream
-reads or snapshot replay. Replay materializes the saved inputs in a private temporary directory
+Only explicit archive replay materializes retained inputs in a private directory
 for the duration of decoding. Relative dependencies resolve inside that tree.
 Blender still runs its bridge and requires the executable. Opening saved
 native assets does not run the importer.
@@ -353,7 +352,7 @@ single-material reference mesh. The bridge reports the bake or identifies
 the omitted map when a reference is unavailable. The [stream reader](../engine/assets/blend_stream.cpp)
 converts the normal image to native RGBA8 once per staged image. It uses
 the same [V reflection](../engine/assets/texture_product.cpp) as OBJ and
-FBX. Saved snapshots retain the original bytes. Existing native textures
+FBX. Existing native textures
 need reimport to receive this correction. See [normal direction](DESIGN.md#coordinates-and-normal-direction)
 for the frame and strength rules.
 
@@ -460,8 +459,8 @@ It preserves explicit overrides, mesh identities and scene edits.
 
 ### Materials and curves
 
-See [native material properties](MATERIALS.md#native-properties),
-[texture sampling](TEXTURES.md#addressing-and-reconstruction) and
+See [native material properties](DESIGN.md#native-properties),
+[texture sampling](DESIGN.md#addressing-and-reconstruction) and
 [import mappings](DESIGN.md#source-mapping) for the intended behavior.
 
 glTF/GLB, OBJ/MTL, FBX, Blender and PBRT importers translate source materials
@@ -576,7 +575,7 @@ and 1,048,576 vertices. Emission or shape alpha keeps shapes separate.
 Each batch has a source key based on the relative file, include occurrence,
 first directive line and ordinal on that line. Reimport treats these as
 positional matches when the source changes. The native mesh preserves
-tessellated geometry. The saved snapshot retains the original control points.
+tessellated geometry. Keep the PBRT file to retain the original control points.
 Curve batches share the geometry staging path used by other mesh importers.
 Each decoded primitive has a 1 GiB limit for each vertex and index stream.
 After the first 4 MiB of inline geometry, completed streams share mapped
@@ -649,7 +648,7 @@ specific to the editor.
    boundary the owner checks the target revisions, then publishes in selection
    order with one undo transaction per successful source. Unrelated edits can
    trigger bounded background revalidation using the decoded sources. Changes
-   to the target or source policy require a retry.
+   to the target or import settings require a retry.
 3. Persistence runs on a frozen snapshot excluding placement edits to the
    target Scene. If a reviewed group touches an already dirty document,
    the editor defers the group save and leaves the accepted edits dirty. The project lock covers disk conflict checks, staging and

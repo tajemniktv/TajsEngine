@@ -57,9 +57,9 @@ Content together. Choose a destination inside a content root. Import creates
 missing folders and groups each new model's Scene, meshes, materials and
 textures under the model name. If a file fails, the remaining imports continue.
 
-Save the import group to keep its source files in the project. **Track original**
-follows upstream changes by default. **Project source** replays the saved
-inputs until you relink. See [import review](docs/DEVELOPMENT.md#inspect-a-model-or-image-import).
+Import saves editable native assets. Keep the original files if you want
+to update those assets later. **Reimport** reviews changes from the original.
+Choose **Reimport from File…** to select a replacement. See [import review](docs/DEVELOPMENT.md#inspect-a-model-or-image-import).
 
 To try linked editing, import a single model. Choose
 **Place in Scene**, then drag the imported Scene into the viewport for a second
@@ -139,7 +139,7 @@ Exporting a standalone game from the editor is not yet supported.
 ## Working on the engine
 
 - [Design](docs/DESIGN.md) defines the engine's goals, shared vocabulary and intended behavior.
-- [Materials](docs/MATERIALS.md), [textures](docs/TEXTURES.md) and [import mappings](docs/DESIGN.md#source-mapping) specify how source values reach a surface.
+- [Materials](docs/DESIGN.md#tajsmaterials), [textures](docs/DESIGN.md#texture-and-material-ownership) and [import mappings](docs/DESIGN.md#source-mapping) specify how source values reach a surface.
 - [Architecture](docs/ARCHITECTURE.md) explains who owns state and how edits reach a frame.
 - [Development](docs/DEVELOPMENT.md) covers builds, tests, diagnostics and benchmarks.
 - [Conventions](docs/CONVENTIONS.md) covers first-party code and tests.
