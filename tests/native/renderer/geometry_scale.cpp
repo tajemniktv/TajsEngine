@@ -310,6 +310,170 @@ void print_times(unsigned pair, bool indexed, char const* stage, std::vector<dou
     std::cout << std::format(" median={} p95={} max={}\n", times.at((n - 1) / 2), times.at((95 * n - 1) / 100), times.back()) << std::flush;
 }
 
+// Keep the camera, publication and native materials fixed. Timing includes
+// neither diagnostic atomics nor capture. The counter draw replays sample zero.
+TEST(RendererGeometryScaleGpu, DISABLED_LabPassCosts) {
+    wchar_t*    raw = nullptr;
+    std::size_t length = 0;
+    ASSERT_EQ(_wdupenv_s(&raw, &length, L"TAJS_DEMAND_SCENE"), 0);
+    std::unique_ptr<wchar_t, decltype(&std::free)> path(raw, std::free);
+    ASSERT_TRUE(path);
+    auto const opened = scene::open_scene(path.get());
+    auto       world = scene::extract_render_world(opened.document, opened.assets);
+    ASSERT_FALSE(world.sections.empty());
+    auto const lo = world.bounds.min, hi = world.bounds.max;
+    auto const extent = std::max({hi.x - lo.x, hi.y - lo.y, hi.z - lo.z});
+    ASSERT_GT(extent, 0.F);
+    auto& eye = world.camera;
+    eye = {};
+    eye.vertical_fov_degrees = 60;
+    eye.position = {(lo.x + hi.x) * .5F, (lo.y + hi.y) * .5F, lo.z - extent};
+    eye.near_distance_m = extent * .001F;
+    eye.far_distance_m = extent * 5;
+    struct Restore {
+        graphics::GraphicsDiagnosticsOptions saved = graphics::graphics_diagnostics_options();
+        ~Restore() { graphics::configure_graphics_diagnostics(saved); }
+    } restore;
+    auto options = restore.saved;
+    options.gpu_timestamps = true;
+    options.ray_counters = false;
+    graphics::configure_graphics_diagnostics(options);
+    graphics::Device device(test::validation());
+    if (!device.timestamp_frequency())
+        GTEST_SKIP() << "Requires GPU timestamps";
+    constexpr unsigned width = 320, height = 180;
+    FrameOptions       screen{.technique = Technique::Hard, .ambient_occlusion = true};
+    screen.ao_radius = .25F;
+    screen.reference_samples = 1;
+    screen.reference_bounces = 4;
+    auto ao = screen;
+    ao.ray_ambient_occlusion = true;
+    auto wide = ao;
+    wide.ao_radius = 1.15F;
+    auto transport = screen;
+    transport.path_transport = true;
+    transport.primary_visibility = scene::PrimaryVisibility::SoftwareRay;
+    auto reference = transport;
+    select_frame_output(reference, Output::PathReference);
+    std::array           frames{screen, ao, wide, transport, reference};
+    constexpr std::array labels{"screen", "ray025", "ray115", "transport", "reference"};
+    Renderer             view(device, test::shader_assets(), {}, RendererLifetime::WaitForIdle, ao.ray_geometry_mode, ao.ray_build);
+    view.resize(width, height);
+    auto const info = view.set_capture_world(world, frames);
+    std::cout << std::format("meshes={} leaves={} fallback={} lights={} extent={}\n", info.ray_atlas_meshes, info.ray_atlas_single_leaves,
+                             info.ray_atlas_binary_fallbacks, world.lights.size(), extent)
+              << std::flush;
+    for (float fov : {60.F, 20.F}) {
+        eye.vertical_fov_degrees = fov;
+        SCOPED_TRACE(fov);
+        std::cout << "vertical_fov=" << fov << std::endl;
+        for (unsigned m = 0; m < frames.size(); ++m) {
+            SCOPED_TRACE(labels[m]);
+            auto const& frame = frames[m];
+            auto const  stage = m < 3 ? Stage::Occlusion : Stage::Reference;
+            auto const  draw = [&](FrameOptions const& request) {
+                view.reset_surface_history();
+                auto const before = view.last_recorded_frame_id();
+                view.draw(eye, request);
+                auto phases = view.diagnostics_history(before);
+                test::require(!phases.empty() && phases.back()->frame_id == view.last_recorded_frame_id(), "Missing measured frame");
+                for (auto const& done : phases)
+                    test::require(!done->stage_shader(stage).empty(), "Missing measured pass");
+                if (stage == Stage::Reference)
+                    test::require_path_batch(phases, 0, 1);
+                return phases;
+            };
+            std::array<std::vector<double>, stages.size()> intervals;
+            std::vector<double>                            pass, total;
+            for (unsigned i = 0; i < 15; ++i) {
+                auto const  phases = draw(frame);
+                auto const& first = *phases.front();
+                if (i == 0)
+                    std::cout << labels[m] << " shader=" << first.stage_shader(stage) << " lighting=" << first.stage_shader(Stage::Lighting)
+                              << " phases=" << phases.size() << std::endl;
+                if (i < 3)
+                    continue;
+                test::FrameCost cost;
+                for (auto const& done : phases) {
+                    auto const phase = test::frame_cost(*done);
+                    cost.total_ms += phase.total_ms;
+                    for (unsigned j = 0; j < intervals.size(); ++j)
+                        if (done->plan.executes(static_cast<Stage>(j)))
+                            cost.pass_ms[j] += phase.pass_ms[j];
+                }
+                pass.push_back(cost.pass_ms[static_cast<unsigned>(stage)]);
+                total.push_back(cost.total_ms);
+                for (unsigned j = 0; j < intervals.size(); ++j)
+                    if (first.plan.executes(static_cast<Stage>(j)))
+                        intervals[j].push_back(cost.pass_ms[j]);
+            }
+            std::cout << "median_ms";
+            for (unsigned index = 0; index < intervals.size(); ++index) {
+                auto& series = intervals[index];
+                if (series.empty())
+                    continue;
+                std::ranges::sort(series);
+                auto const n = series.size();
+                std::cout << " " << stages[index].key << "=" << (series[(n - 1) / 2] + series[n / 2]) * .5;
+            }
+            std::cout << std::endl;
+            std::ranges::sort(pass);
+            std::ranges::sort(total);
+            std::cout << std::format("{} pass_ms={} p95={} scene_ms={}\n", labels[m], (pass[5] + pass[6]) * .5, pass.back(),
+                                     (total[5] + total[6]) * .5)
+                      << std::flush;
+            if (!m)
+                continue;
+            // Scalar readback requires an explicit AO output. Isolate that pass
+            // for both replays so lighting cannot hide a change to the mask.
+            auto replay = frame;
+            if (m < 3) {
+                replay.output = Output::Occlusion;
+                auto const isolated = draw(replay);
+                ASSERT_EQ(isolated.front()->stage_shader(stage), "RayAmbientOcclusion-compressed8.dxil");
+            }
+            auto const control = view.capture_linear(replay.output);
+            options.ray_counters = true;
+            graphics::configure_graphics_diagnostics(options);
+            auto const                                   counted = draw(replay);
+            std::array<std::uint64_t, ray_counter_count> counts{};
+            for (auto const& done : counted) {
+                ASSERT_EQ(done->plan.ray_counter_stage(), stage);
+                ASSERT_EQ(done->ray_counters.status, diagnostics::Status::Valid);
+                for (unsigned j = 0; j < counts.size(); ++j) {
+                    std::uint64_t const value = done->ray_counters.values[j];
+                    if (j == 13 || j == 14)
+                        counts[j] = std::max(counts[j], value);
+                    else
+                        counts[j] += value;
+                }
+            }
+            std::cout << "instrumented=" << counted.front()->stage_shader(stage);
+            for (unsigned j = 0; j < counts.size(); ++j)
+                std::cout << " " << ray_counter_names[j] << "=" << counts[j];
+            std::cout << std::endl;
+            if (m < 3) {
+                ASSERT_GT(counts[1], 0U);
+                EXPECT_EQ(counts[1] % 12, 0U);
+                EXPECT_EQ(counts[0], 0U);
+            }
+            auto const measured = view.capture_linear(replay.output);
+            ASSERT_EQ(control.pixels.size(), width * height * 4U);
+            ASSERT_EQ(measured.pixels.size(), control.pixels.size());
+            float delta = 0;
+            for (std::size_t j = 0; j < control.pixels.size(); ++j) {
+                auto const diff = std::abs(control.pixels[j] - measured.pixels[j]);
+                ASSERT_TRUE(std::isfinite(diff));
+                delta = std::max(delta, diff);
+            }
+            std::cout << "max_delta=" << delta << std::endl;
+            EXPECT_LE(delta, m < 3 ? 0.F : .0002F);
+            options.ray_counters = false;
+            graphics::configure_graphics_diagnostics(options);
+        }
+    }
+}
+
 TEST(RendererGeometryScaleGpu, DISABLED_LabIndexedMaterials) {
     wchar_t*    raw = nullptr;
     std::size_t length = 0;

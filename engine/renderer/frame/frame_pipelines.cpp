@@ -782,6 +782,9 @@ FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path
     desc.RTVFormats[0] = visibility_format;
     create_pipeline(desc, occlusion_pipeline_, "Create ambient occlusion pipeline");
     layout_pipelines(desc, ray_ao_, "RayAmbientOcclusion", "Create ray AO pipeline");
+    desc.pixel = material_shader("RayAmbientOcclusionCounters.dxil");
+    create_pipeline(desc, ray_ao_counters_, "Create instrumented ray AO");
+    entries_.at(std::addressof(ray_ao_counters_)).recipe.instrumented = true;
     desc.pixel = sky_ps;
     desc.RTVFormats[0] = lighting_format;
     create_pipeline(desc, sky_pipeline_, "Create HDR sky pipeline");
@@ -898,11 +901,7 @@ FramePipelines::Pipeline& FramePipelines::primary_lighting_pipeline(FramePlan co
 std::string FramePipelines::lighting_shader(FramePlan const& plan) {
     auto const mask = frame_layout::receiver_outputs(plan.effective);
     auto&      pipeline = plan.effective.software_primary() ? primary_lighting_pipeline(plan, mask) : lighting_pipeline(plan, mask);
-    return entries_.at(std::addressof(pipeline)).recipe.pixel.filename().string();
-}
-
-std::string FramePipelines::path_shader(FramePlan const& plan, bool instrumented) {
-    return entries_.at(std::addressof(path_pipeline(plan, instrumented))).recipe.pixel.filename().string();
+    return pixel_shader(pipeline);
 }
 
 FramePipelines::Signature FramePipelines::create_ray_diagnostic_root(ID3D12Device& device, std::vector<std::byte> const& root_bytes) {
@@ -999,7 +998,7 @@ PipelinePreparation FramePipelines::prepare(FramePlan const& plan, NonTriangleTo
             add_tail(tail_visibility_[static_cast<unsigned>(frame.technique)]);
     }
     if (plan.pass(Stage::Occlusion).required) {
-        add(occlusion_pipeline(frame));
+        add(occlusion_pipeline(frame, ray_counters && plan.ray_counter_stage() == Stage::Occlusion));
     } else if ((plan.uses_probes || frame.uses_screen_diffuse()) && plan.requested.ambient_occlusion &&
                plan.pass(Stage::Lighting).required) {
         // Admission can fail during recording. Warm the AO provider the
@@ -1009,7 +1008,7 @@ PipelinePreparation FramePipelines::prepare(FramePlan const& plan, NonTriangleTo
         denied.probe_grid_valid = false;
         auto const fallback = make_frame_plan(plan.requested, denied);
         if (fallback.executes(Stage::Occlusion)) {
-            add(occlusion_pipeline(fallback.effective));
+            add(occlusion_pipeline(fallback.effective, ray_counters && fallback.ray_counter_stage() == Stage::Occlusion));
         }
     }
     if (plan.pass(Stage::Probes).required) {
@@ -1063,7 +1062,7 @@ PipelinePreparation FramePipelines::prepare(FramePlan const& plan, NonTriangleTo
         if (frame.visibility_buffer())
             add_tail(material_pipeline_);
     }
-    bool const instrument = reflection_counters || (ray_counters && plan.pass(Stage::Reference).required);
+    bool const instrument = ray_counters && plan.ray_counter_stage() != Stage::Count;
     if (plan.pass(Stage::Reference).required) {
         add(path_phase_pipeline_);
         add(path_pipeline(plan, instrument));
@@ -1091,9 +1090,9 @@ PipelinePreparation FramePipelines::prepare(FramePlan const& plan, NonTriangleTo
         add(overlay_pipeline_);
     }
 
-    bool const diagnostic_root =
-        frame.split_material_resolve || instrument || frame.shadow_receiver.has_value() || frame.secondary.active();
     auto const requested = std::span(needed).first(count);
+    bool const diagnostic_root = frame.split_material_resolve || instrument || frame.shadow_receiver.has_value() ||
+                                 frame.secondary.active() || std::ranges::contains(requested, std::addressof(ray_ao_counters_));
     if (worker_) {
         for (auto& [destination, entry] : entries_) {
             if (std::ranges::find(requested, destination) == requested.end())

@@ -1,4 +1,4 @@
-"""Compile staged bindless lighting DXIL for Navi 10 with RGA. Requires msgpack.
+"""Compile staged lighting and transport DXIL for Navi 10 with RGA. Requires msgpack.
 
 Run after a Development build with rga and dxc on PATH. Pass --out a fresh directory.
 Analyzes static pixel ISA only. Achieved occupancy, bandwidth and divergence
@@ -26,7 +26,7 @@ def signature(split):
     params = ["RootFlags(ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT | CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED | SAMPLER_HEAP_DIRECTLY_INDEXED)",
               "CBV(b0)", f"DescriptorTable(SRV(t0),{pixel})", "RootConstants(num32BitConstants=16,b1)",
               *(f"DescriptorTable(SRV(t{i}),{pixel})" for i in range(1, 4)),
-              "DescriptorTable(SRV(t116,numDescriptors=38))",
+              "DescriptorTable(SRV(t116,numDescriptors=41))",
               "SRV(t0,space=2,visibility=SHADER_VISIBILITY_VERTEX)", f"RootConstants(num32BitConstants=1,b2,{pixel})"]
     if split:
         params.append(f"UAV(u0,space=3,{pixel})")
@@ -37,7 +37,7 @@ def signature(split):
     return '#define RS "' + ",".join(params) + '"\n'
 
 
-def pipeline(inputs, lighting):
+def pipeline(inputs, lighting, fmt="R32G32B32A32_FLOAT"):
     # MeshVertex, InstanceData and previous position use three streams.
     offsets = [0, 0, 0]
     elements = []
@@ -54,7 +54,7 @@ def pipeline(inputs, lighting):
     return "\n".join(["# schemaVersion", "1.0", "# InputLayoutNumElements", str(len(elements)), "# InputLayout",
                       *elements, "# PrimitiveTopologyType", "D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE",
                       "# NumRenderTargets", str(int(lighting)), "# RTVFormats",
-                      "{ DXGI_FORMAT_R32G32B32A32_FLOAT }" if lighting else "{ }", ""])
+                      "{" + f" DXGI_FORMAT_{fmt} " + "}" if lighting else "{ }", ""])
 
 
 def digest(path):
@@ -82,6 +82,7 @@ def analyze(folder):
     if not ops:
         raise ValueError("Empty ISA disassembly")
     return dict(vgpr=vgpr, sgpr=sgpr, wave=wave, vgpr_wave_ceiling=limit, scratch_enabled=ps[".scratch_en"],
+                scratch_bytes=None if stats["SCRATCH_MEM"] == "N/A" else int(stats["SCRATCH_MEM"]),
                 vgpr_spills=int(stats["VGPR_SPILLS"]), sgpr_spills=int(stats["SGPR_SPILLS"]),
                 isa_bytes=int(stats["ISA_SIZE"]), static_instructions=sum(ops.values()),
                 memory_opcodes={k: v for k, v in ops.items() if k.startswith(
@@ -114,7 +115,10 @@ def main():
     parser.add_argument("--assets", type=Path, default=Path("cmake-build-clang-development/assets"))
     parser.add_argument("--dxc", type=Path, default=shutil.which("dxc"))
     shaders = ("Shade-no-local-rays", "ShadeVisibility-no-local-rays", "ShadeVisibilityCompact",
-               "ResolveOpaqueMaterial", "ShadeResolvedMaterial")
+               "ResolveOpaqueMaterial", "ShadeResolvedMaterial", "AmbientOcclusion", "ScreenReflections") + tuple(
+        stem + suffix for stem in ("RayAmbientOcclusion", "RayTracedReflections", "VisibilityLocalShadowMask",
+                                   "TraceReferenceOpaque", "TraceReferenceThin", "TraceReference", "TraceReferenceAllHits")
+        for suffix in ("-compressed8", ""))
     parser.add_argument("--shaders", nargs="+", choices=shaders, default=shaders)
     args = parser.parse_args()
     rga = shutil.which("rga")
@@ -135,14 +139,16 @@ def main():
         pixel = args.assets.resolve() / (name + ".dxil")
         identity = digest(vertex), digest(pixel)
         inputs = subprocess.check_output([dxc, "-dumpbin", vertex], text=True) if forward else ""
-        (folder / "state.gpso").write_text(pipeline(inputs, not material))
+        fmt = ("R8_UNORM" if "AmbientOcclusion" in name else
+               "R32G32_UINT" if name.startswith("VisibilityLocalShadowMask") else "R32G32B32A32_FLOAT")
+        (folder / "state.gpso").write_text(pipeline(inputs, not material, fmt))
         (folder / "rs.hlsl").write_text(signature(material or name == "ShadeResolvedMaterial"))
         subprocess.run([dxc, "-T", "rootsig_1_0", "-E", "RS", "-Fo", "rs.bin", "rs.hlsl"], cwd=folder, check=True)
         command = [rga, "-s", "dx12", "-c", "gfx1010", "--vs-blob", vertex, "--ps-blob", pixel,
                    "--rs-bin", folder / "rs.bin", "--gpso", folder / "state.gpso", "--binary", folder / "shader.bin",
                    "--isa", folder / "isa.txt", "-a", folder / "stats.csv"]
         with (folder / "rga.log").open("w") as log:
-            subprocess.run(command, cwd=folder, stdout=log, stderr=subprocess.STDOUT, check=True, timeout=180)
+            subprocess.run(command, cwd=folder, stdout=log, stderr=subprocess.STDOUT, check=True, timeout=420)
         metrics = analyze(folder)
         if (digest(vertex), digest(pixel)) != identity:
             raise RuntimeError(f"Shader changed during analysis of {name}")

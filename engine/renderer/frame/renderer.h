@@ -214,7 +214,8 @@ private:
     void require_frame_products() const;
     void finish_surface_frame(DirectX::XMFLOAT4X4 const& view_projection);
     void draw_visibility(ID3D12GraphicsCommandList& list, FrameOptions const& options) const;
-    void draw_occlusion(ID3D12GraphicsCommandList& list, DirectX::XMMATRIX const& projection, FrameOptions const& options) const;
+    void draw_occlusion(ID3D12GraphicsCommandList& list, DirectX::XMMATRIX const& projection, FrameOptions const& options,
+                        bool counters) const;
     void draw_local_shadow_mask(ID3D12GraphicsCommandList& list, FramePlan const& plan);
     void draw_lighting(ID3D12GraphicsCommandList& list, FramePlan const& plan, D3D12_GPU_VIRTUAL_ADDRESS constants,
                        DiagnosticBuffer const* receiver);

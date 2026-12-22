@@ -18,7 +18,7 @@ public void ray_counter_add(uint index, uint amount = 1u)
     if (previous > 0xffffffffu - amount)
     {
         uint ignored;
-        software_ray_counters.InterlockedOr(20u * 4u, 1u, ignored);
+        software_ray_counters.InterlockedOr(23u * 4u, 1u, ignored);
     }
 #endif
 }

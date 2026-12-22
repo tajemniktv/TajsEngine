@@ -173,7 +173,13 @@ TEST(EditorInputDesktop, GpuDiagnosticsSeparateTimedStagesFromShaderWork) {
     frame->plan.set_reference_cached(true);
     workspace.bind_diagnostics(diagnostics);
     EXPECT_TRUE(value(L"Ray scene readers").empty());
-    EXPECT_EQ(value(L"Cached ray dependents"), renderer::stages[static_cast<unsigned>(renderer::Stage::Reference)].label);
+    EXPECT_EQ(value(L"Cached ray dependents"), L"Path Reference");
+    renderer::FrameOptions transport;
+    transport.path_transport = true;
+    frame->plan = renderer::make_frame_plan(transport, {.ray_scene = renderer::RaySceneStatus::Populated, .has_instances = true});
+    workspace.bind_diagnostics(diagnostics);
+    EXPECT_FALSE(value(L"Path Transport").empty());
+    EXPECT_TRUE(value(L"Path Reference").empty());
     frame->plan = original_plan;
     frame->workload.detail_pages = {};
     workspace.bind_diagnostics(diagnostics);
@@ -198,11 +204,13 @@ TEST(EditorInputDesktop, GpuDiagnosticsSeparateTimedStagesFromShaderWork) {
         frame->plan.requested,
         {.ray_scene = renderer::RaySceneStatus::Populated, .has_instances = true, .local_shadow_mask_supported = true});
     auto const mask = static_cast<unsigned>(renderer::Stage::LocalShadowMask);
+    frame->stage_shaders[mask] = "VisibilityLocalShadowMask-compressed8.dxil";
     frame->timings.available[mask] = true;
     frame->timings.milliseconds[mask] = 0.125;
     std::fill_n(frame->gpu.ticks.begin(), mask + 1U, 0);
     workspace.bind_diagnostics(diagnostics);
     EXPECT_EQ(value(L"Local shadow rays"), L"0.125 ms · 50.0%");
+    EXPECT_EQ(value(L"Pixel shader"), L"VisibilityLocalShadowMask-compressed8.dxil");
     EXPECT_TRUE(value(L"Inline local shadow rays").empty());
 }
 

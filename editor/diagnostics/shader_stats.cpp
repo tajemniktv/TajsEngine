@@ -23,12 +23,15 @@ ShaderStatRows read_stats(Json const& value) {
     auto const& compiler = value.at("rga_sha256").get_ref<std::string const&>();
     if (compiler.size() != 64 || compiler.find_first_not_of("0123456789abcdef") != std::string::npos)
         throw std::invalid_argument("Invalid RGA identity");
+    auto const bytes = value.find("scratch_bytes");
+    auto const scratch_label = scratch && bytes != value.end() && !bytes->is_null() ? std::format(L"{} B", number("scratch_bytes"))
+                               : scratch                                            ? L"on"
+                                                                                    : L"off";
     return {{L"Offline pixel ISA", std::format(L"gfx1010 · wave{} · {} B · RGA {}", wave, number("isa_bytes"),
                                                std::wstring(compiler.begin(), compiler.begin() + 8))},
             {L"Registers", std::format(L"{} VGPR · {} SGPR", vgpr, sgpr)},
             {L"VGPR ceiling", std::format(L"≤ {} waves/SIMD · theoretical", limit)},
-            {L"Spills",
-             std::format(L"{} vector · {} scalar · scratch {}", number("vgpr_spills"), number("sgpr_spills"), scratch ? L"on" : L"off")}};
+            {L"Spills", std::format(L"{} vector · {} scalar · scratch {}", number("vgpr_spills"), number("sgpr_spills"), scratch_label)}};
 }
 } // namespace
 
@@ -59,8 +62,27 @@ ShaderStatsCache load_shader_stats(std::filesystem::path const& shaders, std::st
         ShaderStatsCache result;
         // Never open paths supplied by the report. Resolve only known pipeline
         // layouts with the exact staged VS and PS bytes used by this build.
-        constexpr std::array stems{"Shade-no-local-rays", "ShadeVisibility-no-local-rays", "ShadeVisibilityCompact",
-                                   "ResolveOpaqueMaterial", "ShadeResolvedMaterial"};
+        constexpr std::array stems{"Shade-no-local-rays",
+                                   "ShadeVisibility-no-local-rays",
+                                   "ShadeVisibilityCompact",
+                                   "ResolveOpaqueMaterial",
+                                   "ShadeResolvedMaterial",
+                                   "AmbientOcclusion",
+                                   "ScreenReflections",
+                                   "RayAmbientOcclusion",
+                                   "RayAmbientOcclusion-compressed8",
+                                   "RayTracedReflections",
+                                   "RayTracedReflections-compressed8",
+                                   "VisibilityLocalShadowMask",
+                                   "VisibilityLocalShadowMask-compressed8",
+                                   "TraceReference",
+                                   "TraceReference-compressed8",
+                                   "TraceReferenceOpaque",
+                                   "TraceReferenceOpaque-compressed8",
+                                   "TraceReferenceThin",
+                                   "TraceReferenceThin-compressed8",
+                                   "TraceReferenceAllHits",
+                                   "TraceReferenceAllHits-compressed8"};
         for (std::string_view stem : stems) {
             auto const name = std::format("{}.dxil", stem);
             if (!entries.contains(name))
@@ -81,14 +103,11 @@ ShaderStatsCache load_shader_stats(std::filesystem::path const& shaders, std::st
 
 ShaderStatRows shader_stat_rows(ShaderStatsCache const& cache, renderer::CompletedRenderFrame const& frame, renderer::Stage stage) {
     using renderer::Stage;
-    if ((stage != Stage::Lighting && stage != Stage::MaterialResolve) || !frame.plan.executes(stage))
+    auto const variant = frame.stage_shader(stage);
+    if (variant.empty())
         return {};
     if (!cache.unavailable.empty())
         return {{L"Offline pixel ISA", cache.unavailable}};
-    std::string_view variant = frame.shader_variant;
-    // The paired resolve uses the same material binding model as its consumer.
-    if (stage == Stage::MaterialResolve && variant == "ShadeResolvedMaterial.dxil")
-        variant = "ResolveOpaqueMaterial.dxil";
     auto const entry = cache.variants.find(variant);
     if (entry == cache.variants.end())
         return {{L"Offline pixel ISA", L"No matching shader analysis"}};

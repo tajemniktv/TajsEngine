@@ -283,6 +283,17 @@ struct FramePlan {
 
     [[nodiscard]] FramePass const& pass(Stage stage) const { return passes[static_cast<unsigned>(stage)]; }
     [[nodiscard]] bool executes(Stage const stage) const { return pass(stage).execute; }
+    // A submission has one counter buffer. Preserve path and glossy attribution
+    // when several providers coexist. Screen reflections issue no ray queries.
+    [[nodiscard]] Stage ray_counter_stage() const {
+        if (pass(Stage::Reference).required)
+            return Stage::Reference;
+        if (pass(Stage::Reflections).required && scene::traces_specular(effective.specular_indirect))
+            return Stage::Reflections;
+        if (pass(Stage::Occlusion).required && effective.ray_ambient_occlusion)
+            return Stage::Occlusion;
+        return Stage::Count;
+    }
     [[nodiscard]] bool has_camera_depth() const { return executes(Stage::DepthPrepass) || executes(Stage::Surface); }
     [[nodiscard]] bool consumes_occlusion_results() const {
         return availability.has_nontriangles || requested.capture_occlusion_counts ||

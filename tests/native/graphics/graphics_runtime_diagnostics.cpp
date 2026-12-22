@@ -434,7 +434,7 @@ void ray_equivalence(Device& device, std::filesystem::path const& assets, bool o
     require(counters.requested && counters.instrumented && counters.status == Status::Valid && !counters.overflow &&
                 counters.values[0] != 0 && counters.values[2] != 0 && counters.values[3] != 0 &&
                 counters.values[8] == width * height * 4U && counters.values.back() == 0 &&
-                instrumented_frame->shader_variant.find("Counters") != std::string::npos &&
+                instrumented_frame->shader_variant().find("Counters") != std::string::npos &&
                 baseline_frame->render_settings_identity != instrumented_frame->render_settings_identity,
             "Software ray counters were absent, overflowed, miscounted pixel samples, or masqueraded as a baseline");
     require(baseline.pixels.size() == instrumented.pixels.size(), "Ray instrumentation changed output dimensions");
@@ -461,7 +461,7 @@ void ray_equivalence(Device& device, std::filesystem::path const& assets, bool o
         }
     }
     std::cout << "ray_case binding=" << requested_binding << " transport=" << transport
-              << " baseline_variant=" << baseline_frame->shader_variant << " ray_variant=" << instrumented_frame->shader_variant
+              << " baseline_variant=" << baseline_frame->shader_variant() << " ray_variant=" << instrumented_frame->shader_variant()
               << " maximum_linear_difference=" << maximum_difference << " difference_component=" << maximum_difference_component
               << " baseline_rgb_sum=" << baseline_rgb_sum << " instrumented_rgb_sum=" << instrumented_rgb_sum
               << " baseline_rgb_max=" << baseline_rgb_max << " instrumented_rgb_max=" << instrumented_rgb_max

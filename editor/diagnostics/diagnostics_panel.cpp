@@ -119,7 +119,7 @@ void selected_frame_rows(Readouts& rows, renderer::CompletedRenderFrame const& f
                                    : std::format(L"{} requested · {} effective SPP/frame", requested, effective));
     }
     row(rows, L"Integrator", wide(frame.integrator));
-    row(rows, L"Shader variant", wide(frame.shader_variant));
+    row(rows, L"Shader variant", wide(frame.shader_variant()));
     row(rows, L"GPU measurement", wide(status_name(frame.gpu.status)));
     row(rows, L"Clock calibration",
         frame.gpu.calibration.valid ? std::format(L"Queue {} · GPU {} Hz · CPU {} Hz · bracket {}–{} ns", frame.gpu.calibration.queue_id,
@@ -207,6 +207,10 @@ std::wstring scene_time(renderer::CompletedRenderFrame const& frame) {
 
 std::wstring_view stage_label(renderer::CompletedRenderFrame const& frame, std::size_t index) {
     auto const stage = static_cast<renderer::Stage>(index);
+    if (stage == renderer::Stage::Reference)
+        return frame.plan.effective.output == renderer::Output::PathReference ? L"Path Reference" : L"Path Transport";
+    if (stage == renderer::Stage::Occlusion)
+        return frame.plan.effective.ray_ambient_occlusion ? L"Ray AO" : L"Screen-space AO";
     if (stage == renderer::Stage::Visibility && frame.plan.passes[index].required) {
         auto const technique = frame.plan.effective.technique;
         if (renderer::resolves_map_visibility(frame.plan.effective))
@@ -291,7 +295,7 @@ void gpu_history(Readouts& rows, DiagnosticsView const& state, renderer::Complet
         if (frame.context.project_generation != selected.context.project_generation ||
             frame.render_settings_identity != selected.render_settings_identity || frame.render_width != selected.render_width ||
             frame.render_height != selected.render_height || frame.display_width != selected.display_width ||
-            frame.display_height != selected.display_height || frame.shader_variant != selected.shader_variant ||
+            frame.display_height != selected.display_height || frame.stage_shaders != selected.stage_shaders ||
             frame.detailed_gpu != selected.detailed_gpu || frame.details_truncated != selected.details_truncated ||
             frame.ray_counters.instrumented != selected.ray_counters.instrumented ||
             frame.workload.submission_counters != selected.workload.submission_counters)
@@ -475,7 +479,9 @@ void gpu_intervals(Readouts& rows, DiagnosticsView const& state, renderer::Compl
                                 begin, fraction});
             }
             rows.back().indent = 1;
-            auto const stats = shader_stat_rows(state.shader_stats, frame, stage);
+            auto stats = shader_stat_rows(state.shader_stats, frame, stage);
+            if (auto shader = frame.stage_shader(stage); !shader.empty())
+                stats.insert(stats.begin(), {L"Pixel shader", wide(std::string(shader))});
             auto const has_geometry =
                 std::ranges::any_of(frame.geometry_intervals, [stage](auto const& interval) { return interval.stage == stage; });
             if (!details.roots[index].empty() || !stats.empty() || has_geometry) {
@@ -1290,12 +1296,15 @@ void messages(Readouts& rows, DiagnosticsView const& state, bool shaders) {
     if (shaders) {
         if (auto frame = state.selected_frame()) {
             row(rows, L"Selected integrator", wide(frame->integrator));
-            row(rows, L"Selected shader variant", wide(frame->shader_variant));
+            row(rows, L"Selected shader variant", wide(frame->shader_variant()));
             row(rows, L"Ray counting status",
                 std::format(L"{} · requested {} · instrumented {}{}", wide(status_name(frame->ray_counters.status)),
                             yes(frame->ray_counters.requested), yes(frame->ray_counters.instrumented),
                             frame->ray_counters.overflow ? L" · overflow" : L""));
             if (frame->ray_counters.status == Status::Valid) {
+                auto const owner = frame->plan.ray_counter_stage();
+                if (owner != renderer::Stage::Count)
+                    row(rows, L"Counted pass", std::wstring(stage_label(*frame, static_cast<unsigned>(owner))));
                 for (unsigned i = 0; i < renderer::ray_counter_count; ++i) {
                     row(rows, wide(renderer::ray_counter_names[i]), std::to_wstring(frame->ray_counters.values[i]));
                 }
@@ -1368,7 +1377,7 @@ void hardware_rows(Readouts& rows, DiagnosticsView const& state) {
     if (a && !compatible)
         row(rows, L"Different workloads", L"Provider, project, view, adapter or size changed · deltas hidden", true);
     if (compatible && (a->render_settings_identity != b.render_settings_identity || a->scene_revision != b.scene_revision ||
-                       a->shader_variant != b.shader_variant))
+                       a->stage_shaders != b.stage_shaders))
         row(rows, L"Workload changed", L"Scene, settings or shader differ · inspect before comparing", true);
     auto compare = [](double value, std::optional<double> old, std::wstring const& unit) {
         if (unit == L"requests" || unit == L"misses")
@@ -1405,10 +1414,15 @@ void hardware_rows(Readouts& rows, DiagnosticsView const& state) {
         row(rows, std::wstring(stage_label(b, i)), compare(b.timings.milliseconds[i], old, L"ms"));
     }
     auto shader = [&](auto const& f, std::wstring const& title) {
-        heading(rows, title, wide(f.shader_variant));
-        for (auto stage : {renderer::Stage::MaterialResolve, renderer::Stage::Lighting})
-            for (auto const& [label, value] : shader_stat_rows(state.shader_stats, f, stage))
-                row(rows, label, value);
+        heading(rows, title, wide(f.shader_variant()));
+        for (unsigned index = 0; index < f.stage_shaders.size(); ++index) {
+            auto const stage = static_cast<renderer::Stage>(index);
+            if (auto variant = f.stage_shader(stage); !variant.empty()) {
+                row(rows, std::wstring(stage_label(f, index)), wide(std::string(variant)));
+                for (auto const& [label, value] : shader_stat_rows(state.shader_stats, f, stage))
+                    row(rows, label, value);
+            }
+        }
     };
     if (a)
         shader(*a, L"A · shader");

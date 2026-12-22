@@ -693,11 +693,14 @@ TEST(EditorDocumentViews, OfflineShaderStatistics) {
     auto const          vertex = dir.path() / "PreviewVertex.dxil";
     std::ofstream(vertex) << "vertex";
     renderer::CompletedRenderFrame frame;
-    frame.shader_variant = "ShadeResolvedMaterial.dxil";
+    frame.stage_shaders[static_cast<unsigned>(Stage::Lighting)] = "ShadeResolvedMaterial.dxil";
     auto const material = std::string("ResolveOpaqueMaterial.dxil");
     frame.plan.passes[static_cast<unsigned>(Stage::Lighting)].execute = true;
     document_json::Json stats{{"schema", 1}, {"target", "gfx1010"}};
-    for (auto const& variant : {frame.shader_variant, material}) {
+    frame.stage_shaders[static_cast<unsigned>(Stage::MaterialResolve)] = material;
+    std::string const ao = "RayAmbientOcclusion-compressed8.dxil";
+    frame.stage_shaders[static_cast<unsigned>(Stage::Occlusion)] = ao;
+    for (auto const& variant : {frame.shader_variant(), material, ao}) {
         std::ofstream(dir.path() / variant) << variant;
         stats["shaders"][variant] = {{"pixel_sha256", platform::diagnostics::file_sha256(dir.path() / variant)},
                                      {"vertex_sha256", platform::diagnostics::file_sha256(vertex)},
@@ -711,11 +714,18 @@ TEST(EditorDocumentViews, OfflineShaderStatistics) {
                                      {"isa_bytes", 40460},
                                      {"rga_sha256", std::string(64, 'a')}};
     }
+    stats["shaders"][ao]["scratch_enabled"] = true;
+    stats["shaders"][ao]["scratch_bytes"] = 544;
     std::ofstream(report) << stats.dump();
     auto       load = [&] { return editor::load_shader_stats(dir.path(), "RX;vendor=1002;device=731f;subsystem=0", report); };
     auto const cache = load();
     ASSERT_TRUE(cache.unavailable.empty());
-    ASSERT_EQ(cache.variants.size(), 2U);
+    ASSERT_EQ(cache.variants.size(), 3U);
+    EXPECT_TRUE(editor::shader_stat_rows(cache, frame, Stage::Occlusion).empty());
+    frame.plan.passes[static_cast<unsigned>(Stage::Occlusion)].execute = true;
+    auto const ao_rows = editor::shader_stat_rows(cache, frame, Stage::Occlusion);
+    ASSERT_EQ(ao_rows.size(), 4U);
+    EXPECT_TRUE(ao_rows.back().second.contains(L"544 B"));
     auto const lighting = editor::shader_stat_rows(cache, frame, Stage::Lighting);
     ASSERT_EQ(lighting.size(), 4U);
     EXPECT_TRUE(lighting[1].second.contains(L"128 VGPR"));

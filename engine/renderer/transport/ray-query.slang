@@ -578,8 +578,24 @@ public uint ray_compressed_mask(RaySegment ray, uint base, uint geometry_layout,
 {
     const RayCompressedBounds bounds = ray_compressed_bounds(base, geometry_layout);
     ray_counter_add(2u, bounds.count);
+    ray_counter_add(20u);
     uint mask = ray_packet(ray, bounds, bounds.low0, bounds.high0, maximum, 0u, order);
     mask |= ray_packet(ray, bounds, bounds.low1, bounds.high1, maximum, 4u, order);
+#ifdef TAJS_RAY_DIAGNOSTICS
+    // Compare the selected physical child with ascending slot order.
+    if (mask != 0u && order != 0u)
+    {
+        const uint first = uint(firstbitlow(mask)) ^ order;
+        [unroll] for (uint i = 0u; i < 8u; ++i)
+        {
+            if (i < first && (mask & (1u << (i ^ order))) != 0u)
+            {
+                ray_counter_add(21u);
+                break;
+            }
+        }
+    }
+#endif
     return mask;
 }
 
@@ -959,6 +975,8 @@ bool ray_any_hit(float3 origin, float3 direction, float minimum, float maximum, 
             }
         }
     }
+    if (blocked)
+        ray_counter_add(22u);
     return blocked;
 }
 

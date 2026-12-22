@@ -64,40 +64,49 @@ struct RenderWorkload {
 // Published only after its owning queue reaches a terminal state. Consumers own
 // const snapshots; no fields borrow renderer slots, current settings or a scene.
 struct CompletedRenderFrame {
-    std::uint64_t                       renderer_id = 0;
-    std::uint64_t                       frame_id = 0;
-    std::uint64_t                       completion_sequence = 0;
-    std::uint64_t                       scene_revision = 0;
-    FrameGeometryUpdates                geometry_updates;
-    std::uint64_t                       render_settings_identity = 0;
-    std::uint32_t                       adapter_luid_low = 0;
-    std::uint32_t                       adapter_luid_high = 0;
-    RenderDiagnosticContext             context;
-    std::uint64_t                       recording_id = 0;
-    std::uint64_t                       submission_id = 0;
-    std::uint64_t                       fence_value = 0;
-    std::uint64_t                       record_begin_ns = 0;
-    std::uint64_t                       record_end_ns = 0;
-    std::uint64_t                       completed_ns = 0;
-    diagnostics::Tick                   record_begin_ticks = 0;
-    diagnostics::Tick                   record_end_ticks = 0;
-    std::uint64_t                       cpu_frequency = 0;
-    std::uint32_t                       cpu_clock_domain = 0;
-    graphics::SubmissionSnapshot        submission;
-    diagnostics::Status                 status = diagnostics::Status::Pending;
-    FramePlan                           plan;
-    PassTimings                         timings;
-    scene::Camera                       camera;
-    unsigned                            render_width = 0, render_height = 0;
-    unsigned                            display_width = 0, display_height = 0;
-    unsigned                            temporal_history_frames = 0;
-    unsigned                            path_sample_begin = 0, path_samples_generated = 0, path_samples_total = 0;
-    unsigned                            path_phase = 0, path_phase_count = 1;
-    unsigned                            path_bounce_budget = 0;
-    std::uint64_t                       path_timing_generation = 0, path_timing_frame = 0;
-    std::uint64_t                       light_proposal_source_frame = 0;
-    std::string                         integrator;
-    std::string                         shader_variant;
+    std::uint64_t                renderer_id = 0;
+    std::uint64_t                frame_id = 0;
+    std::uint64_t                completion_sequence = 0;
+    std::uint64_t                scene_revision = 0;
+    FrameGeometryUpdates         geometry_updates;
+    std::uint64_t                render_settings_identity = 0;
+    std::uint32_t                adapter_luid_low = 0;
+    std::uint32_t                adapter_luid_high = 0;
+    RenderDiagnosticContext      context;
+    std::uint64_t                recording_id = 0;
+    std::uint64_t                submission_id = 0;
+    std::uint64_t                fence_value = 0;
+    std::uint64_t                record_begin_ns = 0;
+    std::uint64_t                record_end_ns = 0;
+    std::uint64_t                completed_ns = 0;
+    diagnostics::Tick            record_begin_ticks = 0;
+    diagnostics::Tick            record_end_ticks = 0;
+    std::uint64_t                cpu_frequency = 0;
+    std::uint32_t                cpu_clock_domain = 0;
+    graphics::SubmissionSnapshot submission;
+    diagnostics::Status          status = diagnostics::Status::Pending;
+    FramePlan                    plan;
+    PassTimings                  timings;
+    scene::Camera                camera;
+    unsigned                     render_width = 0, render_height = 0;
+    unsigned                     display_width = 0, display_height = 0;
+    unsigned                     temporal_history_frames = 0;
+    unsigned                     path_sample_begin = 0, path_samples_generated = 0, path_samples_total = 0;
+    unsigned                     path_phase = 0, path_phase_count = 1;
+    unsigned                     path_bounce_budget = 0;
+    std::uint64_t                path_timing_generation = 0, path_timing_frame = 0;
+    std::uint64_t                light_proposal_source_frame = 0;
+    std::string                  integrator;
+
+    std::array<std::string, static_cast<unsigned>(Stage::Count)> stage_shaders{};
+    [[nodiscard]] std::string_view stage_shader(Stage stage) const {
+        if (stage == Stage::Count || !plan.executes(stage))
+            return {};
+        return stage_shaders[static_cast<unsigned>(stage)];
+    }
+    [[nodiscard]] std::string const& shader_variant() const {
+        return stage_shaders[static_cast<unsigned>(plan.integrates_paths() ? Stage::Reference : Stage::Lighting)];
+    }
     graphics::GpuTimestampResult        gpu;
     bool                                detailed_gpu = false, details_truncated = false;
     std::vector<GpuDetail>              gpu_details;

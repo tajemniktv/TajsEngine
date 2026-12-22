@@ -1410,6 +1410,14 @@ TEST(RendererFramePlan, AmbientVisibilityFollowsEffectiveDiffuse) {
             return plan;
         };
         auto const environment = verify(ready, true);
+        EXPECT_EQ(environment.ray_counter_stage(), ray ? Stage::Occlusion : Stage::Count);
+        auto glossy = frame;
+        glossy.specular_indirect = SpecularIndirect::RayTraced;
+        auto const combined = make_frame_plan(glossy, ready);
+        ASSERT_TRUE(combined.executes(Stage::Reflections));
+        EXPECT_EQ(combined.ray_counter_stage(), Stage::Reflections);
+        glossy.output = Output::Occlusion;
+        EXPECT_EQ(make_frame_plan(glossy, ready).ray_counter_stage(), ray ? Stage::Occlusion : Stage::Count);
         EXPECT_EQ(frame_needs_ray_scene(frame), ray);
         frame.diffuse_indirect = DiffuseIndirect::Probes;
         auto const probes = verify(ready, false);

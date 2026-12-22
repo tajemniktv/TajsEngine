@@ -597,7 +597,7 @@ void complete_render_frame(std::shared_ptr<CompletedRenderFrame> frame, std::sha
         if (submission.complete()) {
             try {
                 frame->ray_counters = ray_counters->read();
-                if (frame->plan.executes(Stage::Reflections) && frame->ray_counters.status == diagnostics::Status::Valid) {
+                if (frame->plan.ray_counter_stage() == Stage::Reflections && frame->ray_counters.status == diagnostics::Status::Valid) {
                     auto& work = frame->plan.indirect;
                     work.reflection_requests = frame->ray_counters.values[reflection_request_counter];
                     work.reflection_queries = frame->ray_counters.values[reflection_query_counter];
@@ -1931,7 +1931,9 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
     recorded->path_timing_frame = phase.timing_frame;
     recorded->integrator = plan.integrates_paths() ? plan.path_integrator() : "none";
     bool const reflection_pass = plan.executes(Stage::Reflections) && scene::traces_specular(options.specular_indirect);
-    auto const instrument_rays = collection.ray_counters && (accumulate || reflection_pass);
+    auto const counter_stage = plan.ray_counter_stage();
+    bool const instrument_rays = collection.ray_counters && counter_stage != Stage::Count && plan.executes(counter_stage);
+    bool const count_ao = instrument_rays && counter_stage == Stage::Occlusion;
     recorded->ray_counters.requested = collection.ray_counters;
     recorded->ray_counters.instrumented = instrument_rays;
     recorded->render_settings_identity =
@@ -1947,10 +1949,6 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
         ShadowReceiverSample const seed{.request = *options.shadow_receiver};
         receiver = std::make_shared<DiagnosticBuffer>(graphics_, std::as_bytes(std::span(&seed, 1)));
     }
-    if (plan.integrates_paths())
-        recorded->shader_variant = pipelines_.path_shader(plan, instrument_rays);
-    else if (plan.executes(Stage::Lighting))
-        recorded->shader_variant = pipelines_.lighting_shader(plan);
     // Keep diagnostic copies with their owning submission. No CPU wait and
     // no references to a subsequently republished scene or reused slot.
     using Copies = std::array<std::pair<Stage, SubmissionReadback>, 3>;
@@ -2094,7 +2092,13 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
             // next prediction. Only the recovered depth reaches shading.
         }
     }
+    auto const record_shader = [&](Stage stage, auto& pipeline) {
+        recorded->stage_shaders[static_cast<unsigned>(stage)] = pipelines_.pixel_shader(pipeline);
+    };
     if (begin_stage(Stage::Surface)) {
+        record_shader(Stage::Surface, !plan.effective.visibility_buffer() ? pipelines_.software_primary_pipeline_
+                                      : plan.shared_surfaces              ? pipelines_.visibility_resolve_shared_pipeline_
+                                                                          : pipelines_.visibility_guides_[plan.guide_mask()]);
         draw_surfaces(list, plan, centered_inverse_projection);
     }
     bool const record_visibility = begin_stage(Stage::Visibility);
@@ -2106,13 +2110,25 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
             bind_view(list, slot.constants->GetGPUVirtualAddress(), true);
             list.SetGraphicsRootUnorderedAccessView(ray_diagnostics_root, receiver->address());
         }
+        if (options.technique != Technique::Off)
+            record_shader(Stage::Visibility, pipelines_.visibility_pipeline(options));
         draw_visibility(list, options);
         if (receiver) {
             bind_view(list, slot.constants->GetGPUVirtualAddress());
         }
     }
     if (begin_stage(Stage::Occlusion)) {
-        draw_occlusion(list, projection, options);
+        record_shader(Stage::Occlusion, pipelines_.occlusion_pipeline(options, count_ao));
+        if (count_ao) {
+            counters->begin(list);
+            bind_view(list, slot.constants->GetGPUVirtualAddress(), true);
+            list.SetGraphicsRootUnorderedAccessView(ray_diagnostics_root, counters->address());
+        }
+        draw_occlusion(list, projection, options, count_ao);
+        if (count_ao) {
+            counters->resolve(list);
+            bind_view(list, slot.constants->GetGPUVirtualAddress());
+        }
     }
     bool const record_probes = begin_stage(Stage::Probes);
     if (options.secondary.active()) {
@@ -2123,6 +2139,7 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
             bind_view(list, slot.constants->GetGPUVirtualAddress(), true);
             secondary_.bind(list);
         }
+        record_shader(Stage::Probes, options.secondary.active() ? pipelines_.secondary_probes_ : pipelines_.probe_pipeline_);
         probes_.record(list, *(options.secondary.active() ? pipelines_.secondary_probes_ : pipelines_.probe_pipeline_).Get());
         if (options.secondary.active()) {
             bind_view(list, slot.constants->GetGPUVirtualAddress());
@@ -2136,6 +2153,7 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
         Device::transition(list, table, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
         auto const target = rtvs_.cpu(receiver_lights_rtv);
         list.OMSetRenderTargets(1U, &target, FALSE, nullptr);
+        record_shader(Stage::ReceiverLights, pipelines_.receiver_lights_pipeline_);
         list.SetPipelineState(pipelines_.receiver_lights_pipeline_.Get());
         {
             auto const detail = gpu_detail(list, "Build receiver lists");
@@ -2145,6 +2163,7 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
         viewport(list, targets_.width_, targets_.height_);
     }
     if (begin_stage(Stage::LocalShadowMask)) {
+        record_shader(Stage::LocalShadowMask, pipelines_.local_mask_pipeline(plan));
         draw_local_shadow_mask(list, plan);
     }
     if (begin_stage(Stage::Sky)) {
@@ -2152,9 +2171,11 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
         auto const target = rtvs_.cpu(1U);
         list.ClearRenderTargetView(target, light_background.data(), 0U, nullptr);
         list.OMSetRenderTargets(1U, &target, FALSE, nullptr);
+        record_shader(Stage::Sky, pipelines_.sky_pipeline_);
         draw_sky(list, centered_inverse_projection);
     }
     if (begin_stage(Stage::MaterialResolve)) {
+        record_shader(Stage::MaterialResolve, pipelines_.material_resolve_);
         // Only the split resolve exchanges full-precision materials.
         // Reusing the scratch UAV requires ordering both read/write boundaries.
         bind_view(list, slot.constants->GetGPUVirtualAddress(), true);
@@ -2170,6 +2191,7 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
         tajs::graphics::Device::order_uav(list, materials, D3D12_BARRIER_SYNC_PIXEL_SHADING);
     }
     if (begin_stage(Stage::Lighting)) {
+        recorded->stage_shaders[static_cast<unsigned>(Stage::Lighting)] = pipelines_.lighting_shader(plan);
         draw_lighting(list, plan, slot.constants->GetGPUVirtualAddress(), receiver.get());
     }
     if (receiver)
@@ -2179,7 +2201,8 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
     if (receiver || options.split_material_resolve)
         bind_view(list, slot.constants->GetGPUVirtualAddress());
     if (begin_stage(Stage::Reflections)) {
-        if (counters) {
+        bool const count_reflections = instrument_rays && counter_stage == Stage::Reflections;
+        if (count_reflections) {
             counters->begin(list);
             bind_view(list, slot.constants->GetGPUVirtualAddress(), true);
             list.SetGraphicsRootUnorderedAccessView(ray_diagnostics_root, counters->address());
@@ -2189,11 +2212,13 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
             bind_view(list, slot.constants->GetGPUVirtualAddress(), true);
             secondary_.bind(list, plan.executes(Stage::Probes));
         }
-        draw_reflections(list, view_projection, plan, instrument_rays, use_table);
+        record_shader(Stage::Reflections,
+                      use_table ? pipelines_.secondary_rays_ : pipelines_.reflection_pipeline(options, count_reflections));
+        draw_reflections(list, view_projection, plan, count_reflections, use_table);
         if (use_table) {
             bind_view(list, slot.constants->GetGPUVirtualAddress());
         }
-        if (counters) {
+        if (count_reflections) {
             counters->resolve(list);
             bind_view(list, slot.constants->GetGPUVirtualAddress());
         }
@@ -2205,13 +2230,14 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
         draw_material_preview(list, options);
     }
     if (begin_stage(Stage::Reference)) {
-        auto* pipeline = pipelines_.path_pipeline(plan, instrument_rays).Get();
+        auto& pipeline = pipelines_.path_pipeline(plan, instrument_rays);
+        record_shader(Stage::Reference, pipeline);
         if (counters) {
             counters->begin(list);
             bind_view(list, slot.constants->GetGPUVirtualAddress(), true);
             list.SetGraphicsRootUnorderedAccessView(ray_diagnostics_root, counters->address());
         }
-        history_.record_path(list, centered_inverse_projection, *pipeline, phase);
+        history_.record_path(list, centered_inverse_projection, *pipeline.Get(), phase);
         if (counters) {
             counters->resolve(list);
             bind_view(list, slot.constants->GetGPUVirtualAddress());
@@ -2231,6 +2257,7 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
         draw_view_layers(list, options, camera_view, view_projection);
     }
     if (begin_stage(Stage::Reconstruction)) {
+        record_shader(Stage::Reconstruction, pipelines_.temporal_pipeline_);
         history_.record_temporal(list, *pipelines_.temporal_pipeline_.Get());
     }
     bool const record_upscaling = begin_stage(Stage::Upscaling);
@@ -2689,7 +2716,8 @@ void Renderer::draw_visibility(ID3D12GraphicsCommandList& list, FrameOptions con
     Device::transition(list, *targets_.visibility_.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
 }
 
-void Renderer::draw_occlusion(ID3D12GraphicsCommandList& list, XMMATRIX const& projection, FrameOptions const& options) const {
+void Renderer::draw_occlusion(ID3D12GraphicsCommandList& list, XMMATRIX const& projection, FrameOptions const& options,
+                              bool counters) const {
     Device::transition(list, *targets_.occlusion_.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
     auto const target = rtvs_.cpu(3U);
     list.OMSetRenderTargets(1U, &target, FALSE, nullptr);
@@ -2706,7 +2734,7 @@ void Renderer::draw_occlusion(ID3D12GraphicsCommandList& list, XMMATRIX const& p
                                                                 matrix._43, options.ao_radius, options.ao_intensity};
         list.SetGraphicsRoot32BitConstants(2U, pass_constant_count, parameters.data(), 0U);
     }
-    list.SetPipelineState(pipelines_.occlusion_pipeline(options).Get());
+    list.SetPipelineState(pipelines_.occlusion_pipeline(options, counters).Get());
     {
         auto const detail = gpu_detail(list, "Occlusion draw");
         list.DrawInstanced(3U, 1U, 0U, 0U);

@@ -407,7 +407,20 @@ With `$exe` set to the Development executable above, isolate the failing layer.
 - **Editor** — Check Output Log (**Ctrl+L**) for subsystem messages. Use the Gallery
   to reproduce widget behavior outside the workspace.
 - **Frame** — Check Diagnostics for the effective provider and completed GPU timings.
-  On the GPU page, inspect active and cached stages and the selected shader.
+  On the GPU page, expand passes to see their measured intervals and primary
+  pixel shaders. A shader name describes a recorded pass. It cannot establish
+  how many rays entered a branch, or account for additional point and line draws.
+  Path Transport and Path Reference can select the same integration shader.
+  The viewport sample readout identifies the mode of the completed frame.
+
+  Enable ray counters for a separate draw to check work. The counted pass is
+  Path integration, ray reflections or ray AO, in that priority order. To count
+  AO with ray reflections enabled, isolate the Occlusion output. Counters use
+  the general traversal shader even with compressed mesh data. A compressed
+  group tests two sets of four child bounds. Direction-reordered groups count
+  first choices that differ from ascending physical slot order. Any-hit
+  blockers count queries that accepted a blocker, including the last candidate.
+  Neither counter measures saved time. Use counters-off frames for timing.
   Use Primary visibility to switch between hardware rasterization and
   software rays. The project stores `primary_visibility` as `raster` or
   `software_ray`. Raster triangles always use a visibility buffer. Remove
@@ -434,7 +447,7 @@ With `$exe` set to the Development executable above, isolate the failing layer.
   Point `--assets` at the staged assets of the build under test. Restart the
   editor and expand Lighting or Material Resolve in Diagnostics → GPU.
   The editor checks the Navi 10 adapter and both DXIL hashes. Only the
-  analyzed bindless lighting variants have estimates. The register ceiling
+  analyzed lighting, AO, reflection, local mask and path variants have estimates. The register ceiling
   is an upper bound on occupancy. Capture counters
   separately from ordinary timings. For a presented RGP Cache trace,
   `python tools/profiling/rgp_cache.py profile.rgp --frame 32` summarizes
@@ -646,6 +659,7 @@ for separate experiments. Run timings without validation or concurrent GPU work.
 | Filter | Workload |
 | --- | --- |
 | `RendererGeometryScaleGpu.DISABLED_LabDetailRoute` | Five alternating pairs of 1,000 queued draws per provider at 1920×1080. Compare exact and pressured camera cuts. Report unmet detail alongside draw and GPU tails. |
+| `RendererGeometryScaleGpu.DISABLED_LabPassCosts` | Set `TAJS_DEMAND_SCENE` to an absolute native Scene path. Compare screen AO, ray AO at two radii and four-bounce, one-sample software-primary Path Transport and Path Reference at 320×180. Uses a bounds camera at 60° and 20° vertical FOV with reset history. Sums all phases of each complete path sample. Reports 12 measured frames per mode after three warmups, then checks a separate counter replay against linear output. |
 | `RendererGeometryScaleGpu.DISABLED_LabIndexedMaterials` | Run on AlphaBlendModeTest, CompareAlphaCoverage and CarConcept with their native materials. Compare raster memory before enabling rays, entity IDs, linear images, separate ray counters and GPU pass timings for expanded and indexed streams. |
 | `RendererGeometryScaleGpu.DISABLED_LabIndexedReplacement` | Compare expanded and indexed ray payloads, check mapped and ray shadow images, then replace a mesh while holding the prior submission. Uses neutral materials and up to 1.5 million unique triangles. Set `$env:TAJS_GEOMETRY_FULL = "1"` in a fresh shell to request all eligible meshes with a device headroom check. |
 | `RendererGeometryHierarchyCpu.DISABLED_LabHierarchy` | Compare candidate cuts with source samples and modeled storage on the CPU. This does not measure GPU traversal cost. |

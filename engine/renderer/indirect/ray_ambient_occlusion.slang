@@ -72,3 +72,10 @@ float RayAmbientOcclusion(float4 position : SV_Position, float2 uv : TEXCOORD0) 
     }
     return saturate(1.0 - strength *(float(blocked) / float(ray_sample_count)));
 }
+
+#ifdef TAJS_RAY_DIAGNOSTICS
+float RayAmbientOcclusionCounters(float4 position : SV_Position, float2 uv : TEXCOORD0) : SV_Target0
+{
+    return RayAmbientOcclusion(position, uv);
+}
+#endif

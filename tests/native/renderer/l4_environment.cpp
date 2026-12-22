@@ -129,6 +129,10 @@ TEST(RendererEnvironmentDiagnosticsGpu, RayCountersPreserveCompressedPathRadianc
                 auto const completed = viewer.latest_completed_frame();
                 ASSERT_TRUE(completed && completed->plan.available());
                 ASSERT_TRUE(completed->plan.integrates_paths());
+                auto const shader = completed->stage_shader(Stage::Reference);
+                EXPECT_TRUE(shader.starts_with("TraceReference"));
+                EXPECT_TRUE(shader.ends_with(counters ? "Counters.dxil" : "-compressed8.dxil"));
+                EXPECT_TRUE(completed->stage_shader(Stage::Occlusion).empty());
                 ASSERT_EQ(completed->plan.effective.ray_build, frame.ray_build);
                 ASSERT_EQ(completed->plan.effective.visible_background, frame.visible_background);
                 ASSERT_EQ(completed->plan.effective.environment_lighting, frame.environment_lighting);
@@ -139,6 +143,7 @@ TEST(RendererEnvironmentDiagnosticsGpu, RayCountersPreserveCompressedPathRadianc
                     ASSERT_EQ(completed->ray_counters.status, diagnostics::Status::Valid);
                     ASSERT_GT(completed->workload.pixel_samples, 0U);
                     EXPECT_EQ(completed->ray_counters.values[8], completed->workload.pixel_samples);
+                    EXPECT_GT(completed->ray_counters.values[20], 0U);
                 }
                 auto image = viewer.capture_linear(frame.output);
                 ASSERT_EQ(image.pixels.size(), width * height * 4);
@@ -158,6 +163,54 @@ TEST(RendererEnvironmentDiagnosticsGpu, RayCountersPreserveCompressedPathRadianc
             }
         }
     }
+}
+
+TEST(RendererEnvironmentDiagnosticsGpu, OcclusionCountersTrackOnlyExecutedRays) {
+    struct Restore {
+        graphics::GraphicsDiagnosticsOptions saved = graphics::graphics_diagnostics_options();
+        ~Restore() { graphics::configure_graphics_diagnostics(saved); }
+    } restore;
+    graphics::Device           device(test::validation());
+    scene::RenderWorldSnapshot world;
+    world.camera.position = {0, 0, -4};
+    world.sections.emplace_back(test::section(1, assets::PrimitiveKind::Sphere));
+    FrameOptions frame;
+    frame.output = Output::Occlusion;
+    frame.ambient_occlusion = frame.ray_ambient_occlusion = true;
+    Renderer view(device, test::shader_assets(), {}, RendererLifetime::WaitForIdle, frame.ray_geometry_mode, frame.ray_build);
+    view.resize(96, 64);
+    auto const info = test::publish(view, world, true);
+    ASSERT_GT(info.ray_atlas_meshes, info.ray_atlas_single_leaves + info.ray_atlas_binary_fallbacks);
+    auto options = restore.saved;
+    options.ray_counters = false;
+    graphics::configure_graphics_diagnostics(options);
+    view.draw(world.camera, frame);
+    auto const baseline = view.latest_completed_frame();
+    ASSERT_TRUE(baseline);
+    ASSERT_EQ(baseline->stage_shader(Stage::Occlusion), "RayAmbientOcclusion-compressed8.dxil");
+    auto const image = view.capture_linear(frame.output);
+    options.ray_counters = true;
+    graphics::configure_graphics_diagnostics(options);
+    view.draw(world.camera, frame);
+    auto const counted = view.latest_completed_frame();
+    ASSERT_TRUE(counted);
+    ASSERT_EQ(counted->stage_shader(Stage::Occlusion), "RayAmbientOcclusionCounters.dxil");
+    ASSERT_EQ(counted->ray_counters.status, diagnostics::Status::Valid);
+    auto const& values = counted->ray_counters.values;
+    EXPECT_EQ(values[0], 0U);
+    EXPECT_GT(values[1], 0U);
+    EXPECT_EQ(values[1] % 12, 0U);
+    EXPECT_LT(values[1], 96U * 64U * 12U);
+    EXPECT_GT(values[20], 0U);
+    EXPECT_LE(values[21], values[20]);
+    EXPECT_LE(values[22], values[1]);
+    EXPECT_TRUE(view.capture_linear(frame.output).pixels == image.pixels);
+    frame.ray_ambient_occlusion = false;
+    view.draw(world.camera, frame);
+    auto const screen = view.latest_completed_frame();
+    ASSERT_TRUE(screen);
+    EXPECT_EQ(screen->stage_shader(Stage::Occlusion), "AmbientOcclusion.dxil");
+    EXPECT_FALSE(screen->ray_counters.instrumented);
 }
 
 TEST_F(RendererL4EnvironmentGpu, ConstantRadianceAndOwnership) {

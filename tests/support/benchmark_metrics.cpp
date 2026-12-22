@@ -144,7 +144,12 @@ Json memory(graphics::Device& device) {
 
 Json settings(CompletedRenderFrame const& frame) {
     auto const report = renderer::settings_report(frame.plan);
-    return {{"authored_settings", Json::parse(report.authored)},
+    auto       shaders = Json::object();
+    for (unsigned i = 0; i < frame.stage_shaders.size(); ++i)
+        if (!frame.stage_shaders[i].empty())
+            shaders[renderer::stages[i].key] = frame.stage_shaders[i];
+    return {{"stage_shaders", std::move(shaders)},
+            {"authored_settings", Json::parse(report.authored)},
             {"view_overrides", Json::parse(report.view_overrides)},
             {"requested_settings", Json::parse(report.requested)},
             {"capabilities", Json::parse(report.capabilities)},
@@ -153,7 +158,7 @@ Json settings(CompletedRenderFrame const& frame) {
             {"providers", Json::parse(report.providers)},
             {"fallback_reasons", Json::parse(report.fallback_reasons)},
             {"integrator", frame.integrator},
-            {"shader_variant", frame.shader_variant}};
+            {"shader_variant", frame.shader_variant()}};
 }
 
 Json metrics(renderer::Renderer& view, bool diagnostic) {

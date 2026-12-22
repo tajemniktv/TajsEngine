@@ -150,7 +150,9 @@ private:
     LayoutSet<LayerKernels> layers_;
     LayerKernels            raster_layers_;
     LayoutSet<Pipeline>     primary_lighting_inline_, primary_visibility_, ray_visibility_, ray_ao_, ray_reflections_;
-    [[nodiscard]] auto& occlusion_pipeline(this auto& self, FrameOptions const& frame) {
+    [[nodiscard]] auto& occlusion_pipeline(this auto& self, FrameOptions const& frame, bool counters) {
+        if (counters && frame.ray_ambient_occlusion)
+            return self.ray_ao_counters_;
         if (!frame.ray_ambient_occlusion)
             return self.occlusion_pipeline_;
         return self.ray_ao_[walk_index(frame)];
@@ -177,14 +179,16 @@ private:
         return receiver ? self.receiver_ray_visibility_ : self.ray_visibility_[walk_index(frame)];
     }
     [[nodiscard]] Pipeline& lighting_pipeline(FramePlan const& plan, unsigned mask);
+    [[nodiscard]] std::string pixel_shader(Pipeline& pipeline) {
+        return entries_.at(std::addressof(pipeline)).recipe.pixel.filename().string();
+    }
     [[nodiscard]] std::string lighting_shader(FramePlan const& plan);
     [[nodiscard]] Pipeline& path_pipeline(FramePlan const& plan, bool instrumented);
     Pipeline            receiver_lights_pipeline_;
     LayoutSet<Pipeline> visibility_local_masks_;
     [[nodiscard]] Pipeline& local_mask_pipeline(FramePlan const& plan);
     Pipeline secondary_probes_, secondary_rays_;
-    Pipeline ray_reflection_counters_;
-    [[nodiscard]] std::string path_shader(FramePlan const& plan, bool instrumented);
+    Pipeline ray_reflection_counters_, ray_ao_counters_;
     static Pipeline compile(Recipe const& recipe, ID3D12Device& device, bool warm, std::stop_token cancel);
     static Signature create_ray_diagnostic_root(ID3D12Device& device, std::vector<std::byte> const& root_bytes);
     PipelinePreparation prepare_ray_diagnostics(bool wait);
