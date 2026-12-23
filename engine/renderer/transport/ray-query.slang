@@ -187,6 +187,18 @@ static const uint ray_leaf_flag = 0x80000000u;
 static const uint ray_alternate_root = 0x80000000u;
 static const uint ray_stack_size = 32; // Builders split to depth 31 at most.
 
+// A packet owns one column per thread. Keep the full depth even when rays
+// diverge. There is no cross-thread access or synchronization requirement.
+public static const uint ray_packet_size = 32u;
+#if defined(TAJS_SHARED_RAY_MASKS)
+groupshared uint2 pending_groups[ray_packet_size * (ray_stack_size / 2)];
+static uint mask_column;
+public void ray_set_mask_column(uint local) { mask_column = local; }
+uint mask_slot(uint depth) { return depth * ray_packet_size + mask_column; }
+#else
+uint mask_slot(uint depth) { return depth; }
+#endif
+
 public struct RayHit
 {
     public float3 position;
@@ -640,8 +652,10 @@ bool ray_walk_alternate(RaySegment ray, uint root_index, RayBvhNode root, uint i
     uint cursor = root_index + 1u;
     // At least two binary levels per descent, one pending mask per level. At depth
     // 31 the final group contains only leaves, so 16 slots cover all paths.
-    uint2 groups[ray_stack_size / 2];
-    groups[0] = uint2(0u, 0u);
+#if !defined(TAJS_SHARED_RAY_MASKS)
+    uint2 pending_groups[ray_stack_size / 2];
+    pending_groups[0] = uint2(0u, 0u);
+#endif
     uint pending = 0u;
     RayBvhNode node = root;
     node.left_or_first = first_or_end;
@@ -703,7 +717,7 @@ bool ray_walk_alternate(RaySegment ray, uint root_index, RayBvhNode root, uint i
                 {
                     break;
                 }
-                group = groups[--pending];
+                group = pending_groups[mask_slot(--pending)];
                 slot = uint(firstbitlow(group.y));
             }
             else if (compressed)
@@ -713,7 +727,7 @@ bool ray_walk_alternate(RaySegment ray, uint root_index, RayBvhNode root, uint i
             group.y &= ~(1u << slot);
             if (group.y != 0u)
             {
-                groups[pending++] = group;
+                pending_groups[mask_slot(pending++)] = group;
                 ray_counter_max(14u, pending);
             }
             if (compressed)

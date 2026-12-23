@@ -2035,7 +2035,9 @@ the packet count each bounce. Groups of 32 traverse, shade, evaluate direct
 lighting and shadow visibility, then sample continuation. A raster first
 hit skips the first traversal. Continuation includes the mesh proposal
 query. Each group with survivors queues its base ID and a 32-bit mask,
-keeping neighboring rays together. Empty groups drop out. Both persistent
+keeping neighboring rays together. Empty groups drop out. Traversal, shadow and
+continuation kernels keep pending Compressed8 child masks in 4 KiB of group-shared
+memory. Each thread owns a column with all 16 stack entries. Both persistent
 rays and transient interactions use stable IDs in separate buffer ranges.
 An 8×8 accumulation pass combines samples in order. Each view retains
 storage sized to the largest phase until resize, up to 64 MiB for path state

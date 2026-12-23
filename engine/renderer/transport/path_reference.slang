@@ -539,7 +539,7 @@ cbuffer PathIteration : register(b3)
 
 // Each group owns one block of original samples. Compact empty blocks,
 // preserving the lane assignment of every survivor within its block.
-static const uint packet_size = 32u;
+static const uint packet_size = ray_packet_size;
 static const uint bounce_bytes = 32u; // PathBounceCounters
 uint bounce_address() { return 8u + iteration * bounce_bytes; }
 
@@ -768,8 +768,11 @@ void PathAccumulate(uint3 lane : SV_DispatchThreadID)
 }
 
 [numthreads(packet_size, 1, 1)]
-void PathTraverse(uint3 lane : SV_DispatchThreadID)
+void PathTraverse(uint3 lane : SV_DispatchThreadID, uint local : SV_GroupIndex)
 {
+#if defined(TAJS_SHARED_RAY_MASKS)
+    ray_set_mask_column(local);
+#endif
     uint id;
     if (!work_id(lane.x, id))
         return;
@@ -858,8 +861,11 @@ PathBoundary opaque_boundary(float ior)
 }
 
 [numthreads(packet_size, 1, 1)]
-void PathShadow(uint3 lane : SV_DispatchThreadID)
+void PathShadow(uint3 lane : SV_DispatchThreadID, uint local : SV_GroupIndex)
 {
+#if defined(TAJS_SHARED_RAY_MASKS)
+    ray_set_mask_column(local);
+#endif
     uint id;
     if (!work_id(lane.x, id))
         return;
@@ -917,6 +923,9 @@ groupshared uint survivor_mask;
 [numthreads(packet_size, 1, 1)]
 void PathContinue(uint3 lane : SV_DispatchThreadID, uint local : SV_GroupIndex)
 {
+#if defined(TAJS_SHARED_RAY_MASKS)
+    ray_set_mask_column(local);
+#endif
     uint id;
     bool alive = false;
     if (work_id(lane.x, id))

@@ -153,6 +153,9 @@ TEST(RendererEnvironmentDiagnosticsGpu, RayCountersPreserveCompressedPathRadianc
                     ASSERT_EQ(rows.size(), frame.reference_bounces);
                     auto const samples = completed->workload.pixel_samples;
                     EXPECT_EQ(rows.front().active, samples);
+                    // The production policy first applies roulette after the third surface.
+                    EXPECT_EQ(rows[0].roulette, 0U);
+                    EXPECT_EQ(rows[1].roulette, 0U);
                     EXPECT_EQ(rows.front().packets, (samples + path_packet_size - 1U) / path_packet_size);
                     for (unsigned i = 1; i < rows.size(); ++i) {
                         EXPECT_EQ(rows[i].active, rows[i - 1].continued);

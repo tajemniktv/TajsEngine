@@ -402,6 +402,53 @@ void verify_indirect(renderer::Renderer& viewer, const std::filesystem::path& en
             "Replaying the same camera and scene must exactly reproduce the scene-linear mean on one backend.");
 }
 
+void verify_roulette_energy(renderer::Renderer& viewer) {
+    // At near-normal incidence a smooth white metal returns nearly all
+    // incident light. Two facing emitters therefore contribute one unit
+    // per hit in the mirror limit. Dropping survival compensation biases
+    // the seven-hit result low even when both schedules agree.
+    auto document = test::world();
+    document.camera.position = {0, 0, 0};
+    document.camera.vertical_fov_degrees = 10.F;
+    document.lights.clear();
+    for (float z : {-1.F, 1.F}) {
+        auto& patch = add_patch(document);
+        test::set_scale(patch, {64.F, 64.F, .1F});
+        test::set_translation(patch, {0, 0, z});
+        patch.material.base_color = {1, 1, 1};
+        patch.material.metallic = 1;
+        patch.material.roughness = 0;
+        patch.material.emission = {1, 1, 1};
+    }
+    viewer.resize(width, height);
+    test::publish(viewer, document, true);
+    auto frame = reference_options();
+    frame.reference_bounces = 7;
+    frame.reference_samples = 1;
+    frame.mesh_light_sampling = false;
+    for (bool wave : {true, false}) {
+        frame.path_wavefront = wave;
+        viewer.reset_surface_history();
+        viewer.draw(document.camera, frame);
+        auto const done = viewer.latest_completed_frame();
+        require(done && !done->path_kernels.empty() == wave, "Unexpected roulette test schedule.");
+        auto const image = viewer.capture_linear(frame.output);
+        check_shape(image);
+        double sum = 0, squares = 0, peak = 0;
+        for (std::size_t i = 0; i < image.pixels.size(); i += 4) {
+            double const value = image.pixels[i];
+            sum += value;
+            squares += value * value;
+            peak = std::max(peak, value);
+        }
+        double const mean = sum / (width * height);
+        double const variance = squares / (width * height) - mean * mean;
+        std::cout << std::format("Mirror roulette wave={} mean={} variance={} peak={}\n", wave, mean, variance, peak);
+        // Allow for finite roughness, rare escaping rays and sampling error.
+        EXPECT_NEAR(mean, 7., .10);
+    }
+}
+
 void verify_lab_material_check(renderer::Renderer& viewer) {
     const auto fixture = scene::open_scene(test::lab_level("MaterialChecks.tscene"));
     const auto document = scene::extract_render_world(fixture.document, fixture.assets);
@@ -505,6 +552,7 @@ void run(const std::filesystem::path& assets, graphics::ValidationMode validate)
     verify_diffuse_volume(viewer, environment.path());
     verify_indirect(viewer, environment.path());
     verify_lab_material_check(viewer);
+    verify_roulette_energy(viewer);
 }
 
 } // namespace

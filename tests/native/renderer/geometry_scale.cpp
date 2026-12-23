@@ -582,11 +582,23 @@ void lab_pass_costs(LabStudy study, bool wavefront = true) {
     phased.reference_samples_per_frame = .25F;
     auto next = transport;
     next.reference_samples = 2;
-    auto     frames = paths ? std::vector{depth(transport, 1), depth(transport, 2), phased, transport, next,
-                                          depth(raster, 1),    depth(raster, 2),    raster, reference}
+    auto deep = depth(transport, 7);
+    auto deep_mesh = deep;
+    deep_mesh.mesh_light_sampling = true;
+    auto     frames = paths ? std::vector{depth(transport, 1),
+                                          depth(transport, 2),
+                                          phased,
+                                          transport,
+                                          next,
+                                          depth(raster, 1),
+                                          depth(raster, 2),
+                                          raster,
+                                          reference,
+                                          deep,
+                                          deep_mesh}
                             : std::vector{screen, ao, wide, transport, reference};
-    auto     labels = paths ? std::vector{"software1", "software2", "software2-phased", "software4", "software4-next",
-                                          "raster1",   "raster2",   "raster4",          "reference4"}
+    auto     labels = paths ? std::vector{"software1", "software2", "software2-phased", "software4", "software4-next", "raster1",
+                                          "raster2",   "raster4",   "reference4",       "software7", "software7-mesh"}
                             : std::vector{"screen", "ray025", "ray115", "transport", "reference"};
     Renderer view(device, test::shader_assets(), {}, RendererLifetime::WaitForIdle, ao.ray_geometry_mode, ao.ray_build);
     view.resize(width, height);
@@ -714,8 +726,6 @@ void lab_pass_costs(LabStudy study, bool wavefront = true) {
                             EXPECT_LE(b.packets, b.active);
                             EXPECT_LE(b.active, b.packets * path_packet_size);
                             EXPECT_GE(b.active, b.misses + b.unlit);
-                            if (i < 2)
-                                EXPECT_EQ(b.roulette, 0U);
                             if (i + 1U < rows.size()) {
                                 EXPECT_EQ(b.active, b.misses + b.unlit + b.rejected + b.invalid_throughput + b.roulette + b.continued);
                                 EXPECT_EQ(rows[i + 1].active, b.continued);
@@ -786,6 +796,11 @@ void lab_pass_costs(LabStudy study, bool wavefront = true) {
                 ASSERT_EQ(plan.path_uses_surface(), !frame.software_primary());
                 ASSERT_EQ(plan.effective.reference_bounces, frame.reference_bounces);
                 ASSERT_EQ(counts[8], width * height);
+                ASSERT_EQ(plan.effective.mesh_light_sampling, frame.mesh_light_sampling);
+                // Each surface continuation adds one step. Roulette can stop
+                // a path only once, including in the seven-bounce study.
+                EXPECT_EQ(counts[9], counts[8] + counts[10]);
+                EXPECT_LE(counts[12], counts[8]);
                 if (wavefront) {
                     EXPECT_EQ(queue_work[0], counts[8]);
                     EXPECT_EQ(queue_work[1], counts[9]);
