@@ -451,7 +451,10 @@ With `$exe` set to the Development executable above, isolate the failing layer.
   To compare path schedules, change **Wavefront execution** in the active
   Path Transport or Path Reference group. Restart sampling and check the
   path stage for `PathGenerate` and the additional kernels. A `TraceReference`
-  variant indicates fused execution. Enable detailed GPU timings for the
+  variant indicates fused execution. With mesh proposals available, look
+  for `PathMeshLight` and the **Path mesh light** interval before continuation.
+  This includes emitter sampling, visibility and evaluation. It skips the
+  last bounce. Enable detailed GPU timings for the
   per-dispatch breakdown and per-bounce path counts for the completed
   submission. Slots count dispatched threads in 32-thread groups. Active
   counts live paths at entry, independent of hardware wave size. Roulette

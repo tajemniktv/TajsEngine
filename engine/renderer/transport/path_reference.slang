@@ -121,7 +121,40 @@ float3 path_direct_lighting<let medium_transport : bool>(RayHit hit, RaySurfaceM
     return result * samples.scale;
 }
 
-bool path_scatter<let optical_surface : bool, let medium_transport : bool>(RayHit hit, RaySurfaceMaterial material,
+SurfaceLobes path_indirect_lobes(bool primary_leg)
+{
+    const SurfaceLobes enabled = {!primary_leg || composable_diffuse_indirect_enabled(),
+            !primary_leg || specular_indirect_enabled(), !primary_leg || transmission_enabled()};
+    return enabled;
+}
+
+// The BSDF proposal must use the same eligibility as the light query
+// even when the light sample is blocked or contributes zero.
+bool path_samples_mesh<let medium_transport : bool>(SurfaceLobes enabled, uint mesh_light_count,
+        RaySurfaceMaterial material, PathBoundary boundary, PathMedium incident_medium)
+{
+    const bool reflection = enabled.diffuse || enabled.specular;
+    // Preserve the existing finite path integral: a sampled emitter
+    // replaces a possible next surface hit, never an extra final bounce.
+    // Transmission, fibers, and scattering media retain continuation.
+    return reflection && mesh_light_count != 0u && !material.pbr.hair && !boundary.optical_only &&
+            boundary.fraction == 0.0 && (!medium_transport || !any(path_medium_extinction(incident_medium) > 0.0));
+}
+
+float3 path_mesh_radiance(RayHit hit, RaySurfaceMaterial material, PathBoundary boundary, float3 view,
+        float bias, uint mesh_light_count, uint random_state, SurfaceLobes enabled, bool volumes)
+{
+    // Draw from a fork so that continuation owns the path RNG.
+    uint light_seed = path_hash(random_state ^ 0x7d19a68bu);
+    float3 xi;
+    xi.x = path_random(light_seed);
+    xi.y = path_random(light_seed);
+    xi.z = path_random(light_seed);
+    return mesh_direct_lighting(mesh_light_count, hit.position + bias * material.geometric_normal,
+            material, boundary, view, xi, light_seed, enabled, !volumes);
+}
+
+bool path_scatter<let optical_surface : bool, let medium_transport : bool, let inline_mesh : bool>(RayHit hit, RaySurfaceMaterial material,
         PathBoundary boundary, PathMedium incident_medium, float3 view, float bias, bool primary_leg,
         uint mesh_light_count, bool volumes, float3 throughput, inout float3 radiance, inout uint random_state,
         out float3 continuation, out float3 weight, out bool refracts, out float previous_reflection_pdf)
@@ -129,26 +162,13 @@ bool path_scatter<let optical_surface : bool, let medium_transport : bool>(RayHi
     continuation = weight = 0.0;
     refracts = false;
     previous_reflection_pdf = 0.0;
-    const SurfaceLobes enabled = {!primary_leg || composable_diffuse_indirect_enabled(),
-            !primary_leg || specular_indirect_enabled(), !primary_leg || transmission_enabled()};
+    const SurfaceLobes enabled = path_indirect_lobes(primary_leg);
     const bool reflection = enabled.diffuse || enabled.specular;
     if (!reflection && !(enabled.transmission && optical_surface))
         return false;
-    // Preserve the existing finite path integral: a sampled emitter
-    // replaces a possible next surface hit, never an extra final bounce.
-    // Transmission, fibers, and scattering media retain continuation.
-    const bool sample_mesh = reflection && mesh_light_count != 0u && !material.pbr.hair && !boundary.optical_only &&
-            boundary.fraction == 0.0 && (!medium_transport || !any(path_medium_extinction(incident_medium) > 0.0));
-    if (sample_mesh)
-    {
-        uint light_seed = path_hash(random_state ^ 0x7d19a68bu);
-        float3 xi;
-        xi.x = path_random(light_seed);
-        xi.y = path_random(light_seed);
-        xi.z = path_random(light_seed);
-        radiance += throughput * mesh_direct_lighting(mesh_light_count, hit.position + bias * material.geometric_normal,
-                material, boundary, view, xi, light_seed, enabled, !volumes);
-    }
+    const bool sample_mesh = path_samples_mesh<medium_transport>(enabled, mesh_light_count, material, boundary, incident_medium);
+    if (inline_mesh && sample_mesh)
+        radiance += throughput * path_mesh_radiance(hit, material, boundary, view, bias, mesh_light_count, random_state, enabled, volumes);
     const float choice = path_random(random_state);
     const float sample_x = path_random(random_state);
     const float sample_y = path_random(random_state);
@@ -429,7 +449,7 @@ float3 path_sample<let optical_surface : bool, let medium_transport : bool>(floa
         }
         float3 continuation, weight;
         bool refracts;
-        if (!path_scatter<optical_surface, medium_transport>(hit, material, boundary, incident_medium, view, bias,
+        if (!path_scatter<optical_surface, medium_transport, true>(hit, material, boundary, incident_medium, view, bias,
                 primary_leg, mesh_light_count, volumes, throughput, radiance, random_state,
                 continuation, weight, refracts, previous_reflection_pdf))
             break;
@@ -882,6 +902,29 @@ void PathShadow(uint3 lane : SV_DispatchThreadID, uint local : SV_GroupIndex)
     paths[id].winner = winner;
 }
 
+[numthreads(packet_size, 1, 1)]
+void PathMeshLight(uint3 lane : SV_DispatchThreadID, uint local : SV_GroupIndex)
+{
+#if defined(TAJS_SHARED_RAY_MASKS)
+    ray_set_mask_column(local);
+#endif
+    uint id;
+    if (!work_id(lane.x, id))
+        return;
+    if (paths[id].found == 0u)
+        return;
+    PathInteraction surface = interactions[id];
+    const PathBoundary boundary = opaque_boundary(surface.material.pbr.ior);
+    const SurfaceLobes enabled = path_indirect_lobes(iteration == 0u);
+    const uint count = path_mesh_count();
+    if (!path_samples_mesh<false>(enabled, count, surface.material, boundary, path_air()))
+        return;
+    PathWork work = paths[id];
+    float bias = ray_hit_bias(surface.hit, surface.material.geometric_normal, work.direction);
+    paths[id].radiance = work.radiance + work.throughput * path_mesh_radiance(surface.hit, surface.material,
+            boundary, -work.direction, bias, count, work.rng, enabled, false);
+}
+
 bool continue_path(uint id)
 {
     if (paths[id].found == 0u)
@@ -891,10 +934,9 @@ bool continue_path(uint id)
     float bias = ray_hit_bias(surface.hit, surface.material.geometric_normal, work.direction);
     float3 continuation, weight;
     bool refracts;
-    bool scattered = path_scatter<false, false>(surface.hit, surface.material, opaque_boundary(surface.material.pbr.ior),
+    bool scattered = path_scatter<false, false, false>(surface.hit, surface.material, opaque_boundary(surface.material.pbr.ior),
             path_air(), -work.direction, bias, iteration == 0u, path_mesh_count(), false,
             work.throughput, work.radiance, work.rng, continuation, weight, refracts, work.previous_pdf);
-    paths[id].radiance = work.radiance;
     bool roulette = false;
     bool survived = false;
     if (scattered)
@@ -923,9 +965,6 @@ groupshared uint survivor_mask;
 [numthreads(packet_size, 1, 1)]
 void PathContinue(uint3 lane : SV_DispatchThreadID, uint local : SV_GroupIndex)
 {
-#if defined(TAJS_SHARED_RAY_MASKS)
-    ray_set_mask_column(local);
-#endif
     uint id;
     bool alive = false;
     if (work_id(lane.x, id))

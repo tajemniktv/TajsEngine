@@ -6,6 +6,7 @@
 #include "tests/support/graphics.h"
 #include "tests/native/renderer/direct_light_fixture.h"
 
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <cmath>
@@ -215,8 +216,18 @@ TEST(RendererMeshLightsGpu, DiffuseSquareAndBlocker) {
     viewer.reset_surface_history();
     auto const queued = estimate();
     ASSERT_EQ(viewer.latest_completed_frame()->stage_shader(renderer::Stage::Reference), "PathGenerate-compressed8.dxil");
+    auto const mesh_dispatched = [&] {
+        auto const done = viewer.latest_completed_frame();
+        return std::ranges::find(done->path_kernels, "PathMeshLight-compressed8.dxil") != done->path_kernels.end();
+    };
+    EXPECT_TRUE(mesh_dispatched());
     EXPECT_NEAR(queued.mean, mixed.mean, 1.e-6);
     EXPECT_NEAR(queued.variance, mixed.variance, 1.e-6);
+    // No next surface exists at depth one, even with proposals enabled.
+    frame.reference_bounces = 1;
+    EXPECT_EQ(estimate().mean, 0.0);
+    EXPECT_FALSE(mesh_dispatched());
+    frame.reference_bounces = 2;
     // Hide camera-visible emission and analytic lighting. The lamp must
     // still illuminate the receiver through both proposals, with the same
     // MIS weights as the complete reference.
@@ -227,6 +238,7 @@ TEST(RendererMeshLightsGpu, DiffuseSquareAndBlocker) {
     EXPECT_NEAR(estimate().mean, mixed.mean, 1.e-6);
     frame.mesh_light_sampling = false;
     EXPECT_NEAR(estimate().mean, control.mean, 1.e-6);
+    EXPECT_FALSE(mesh_dispatched());
     frame.mesh_light_sampling = true;
     frame.diffuse_indirect = scene::DiffuseIndirect::Off;
     EXPECT_EQ(estimate().mean, 0.0);

@@ -742,7 +742,7 @@ void lab_pass_costs(LabStudy study, bool wavefront = true) {
                                 b.continued);
                         }
                     }
-                    unsigned traced = 0, resolved = 0;
+                    unsigned traced = 0, resolved = 0, mesh_dispatches = 0;
                     for (auto const& detail : done->gpu_details) {
                         if (detail.stage != Stage::Reference && detail.stage != Stage::PathResolve)
                             continue;
@@ -750,6 +750,8 @@ void lab_pass_costs(LabStudy study, bool wavefront = true) {
                         if (detail.stage == Stage::Reference) {
                             integration += detail.milliseconds;
                             kernel_ms[detail.label] += detail.milliseconds;
+                            if (detail.label == "Path mesh light")
+                                ++mesh_dispatches;
                             if (detail.label == "Path integration dispatch" || detail.label == "Path generation")
                                 ++traced;
                         } else if (detail.stage == Stage::PathResolve && detail.label == "Phase accumulation draw") {
@@ -758,6 +760,9 @@ void lab_pass_costs(LabStudy study, bool wavefront = true) {
                         }
                     }
                     EXPECT_EQ(traced, 1U);
+                    // The Bistro mesh study records one proposal dispatch per
+                    // nonfinal bounce, even when the indirect group count is zero.
+                    EXPECT_EQ(mesh_dispatches, wavefront && frame.mesh_light_sampling ? frame.reference_bounces - 1U : 0U);
                     EXPECT_EQ(resolved, done->plan.executes(Stage::PathResolve) ? 1U : 0U);
                 }
                 std::cout << std::format("detail_replay integration_ms={} accumulation_ms={}\n", integration, accumulation);

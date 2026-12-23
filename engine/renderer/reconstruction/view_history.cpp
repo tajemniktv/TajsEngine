@@ -226,14 +226,14 @@ void ViewHistory::ensure_path_history() {
     path_history_ = std::move(histories);
 }
 
-void ViewHistory::record_wave(ID3D12GraphicsCommandList& list, PathPhase const& phase, PathWave const& wave,
+void ViewHistory::record_wave(ID3D12GraphicsCommandList& list, PathPhase const& phase, PathWave const& wave, bool mesh_lights,
                               ID3D12CommandSignature& dispatch, ID3D12Resource* readback) {
     auto const count = phase.pixel_samples();
     if (!count || count > PathSchedule::bounce_slots)
         throw std::logic_error("Invalid wavefront path batch");
-    constexpr auto     storage = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
-    constexpr auto     indirect = D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT;
-    constexpr auto     sync = D3D12_BARRIER_SYNC_COMPUTE_SHADING;
+    constexpr auto storage = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+    constexpr auto indirect = D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT;
+    constexpr auto sync = D3D12_BARRIER_SYNC_COMPUTE_SHADING;
     // DXIL structured strides are 76 and 424 bytes. Round the reservations
     // up to 16 bytes to keep the second root UAV aligned even for one path.
     constexpr unsigned ray_bytes = 80U;
@@ -294,8 +294,11 @@ void ViewHistory::record_wave(ID3D12GraphicsCommandList& list, PathPhase const& 
             run(wave.traverse, "Path traversal");
         run(wave.shade, "Path shading");
         run(wave.shadow, "Path shadow");
-        if (bounce + 1U < path_bounces_)
+        if (bounce + 1U < path_bounces_) {
+            if (mesh_lights)
+                run(wave.mesh_light, "Path mesh light");
             run(wave.continuation, "Path continuation");
+        }
         Device::transition(list, *arguments_.Get(), indirect, storage);
     }
     Device::order_uav(list, work_.Get(), sync);
@@ -308,7 +311,8 @@ void ViewHistory::record_wave(ID3D12GraphicsCommandList& list, PathPhase const& 
 }
 
 void ViewHistory::record_path(ID3D12GraphicsCommandList& list, XMMATRIX const& inverse_view, ID3D12PipelineState& pipeline,
-                              PathPhase const& phase, PathWave const* wave, ID3D12CommandSignature& dispatch, ID3D12Resource* readback) {
+                              PathPhase const& phase, PathWave const* wave, bool mesh_lights, ID3D12CommandSignature& dispatch,
+                              ID3D12Resource* readback) {
     unsigned const next = path_write_slot_;
     auto&          target = phase.refines_preview() ? *path_phase_target_.Get() : *path_history_[next].Get();
     list.SetComputeRootDescriptorTable(1U, srvs_.gpu(path_color_srv + 1U - next));
@@ -337,7 +341,7 @@ void ViewHistory::record_path(ID3D12GraphicsCommandList& list, XMMATRIX const& i
     }
     Device::transition(list, target, state, write);
     if (wave) {
-        record_wave(list, phase, *wave, dispatch, readback);
+        record_wave(list, phase, *wave, mesh_lights, dispatch, readback);
     } else {
         list.SetPipelineState(&pipeline);
         auto const detail = gpu_detail(list, "Path integration dispatch");

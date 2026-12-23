@@ -81,6 +81,7 @@ ShaderStatsCache load_shader_stats(std::filesystem::path const& shaders, std::st
                                    "PathTraverse-compressed8",
                                    "PathShade-compressed8",
                                    "PathShadow-compressed8",
+                                   "PathMeshLight-compressed8",
                                    "PathContinue-compressed8",
                                    "PathAccumulate-compressed8",
                                    "TraceReference",

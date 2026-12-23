@@ -126,7 +126,7 @@ def main():
         stem + suffix for stem in ("RayAmbientOcclusion", "RayTracedReflections", "VisibilityLocalShadowMask",
                                    "TraceReferenceOpaque", "TraceReferenceThin", "TraceReference", "TraceReferenceAllHits")
         for suffix in ("-compressed8", "")) + ("TraceReferenceOpaque-compressed8-no-mesh-proposals",) + tuple(
-        "Path" + stage + "-compressed8" for stage in ("Generate", "Advance", "Traverse", "Shade", "Shadow", "Continue", "Accumulate"))
+        "Path" + stage + "-compressed8" for stage in ("Generate", "Advance", "Traverse", "Shade", "Shadow", "MeshLight", "Continue", "Accumulate"))
     parser.add_argument("--shaders", nargs="+", choices=shaders, default=shaders)
     args = parser.parse_args()
     rga = shutil.which("rga")

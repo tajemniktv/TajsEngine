@@ -858,6 +858,7 @@ FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path
     path_stage(wave_.traverse, "PathTraverse");
     path_stage(wave_.shade, "PathShade");
     path_stage(wave_.shadow, "PathShadow");
+    path_stage(wave_.mesh_light, "PathMeshLight");
     path_stage(wave_.continuation, "PathContinue");
     path_stage(wave_.accumulate, "PathAccumulate");
     auto const path_variants = [&](PathKernels& paths, char const* suffix, bool counters) {
@@ -1155,6 +1156,8 @@ PipelinePreparation FramePipelines::prepare(FramePlan const& plan, NonTriangleTo
             add(wave_.traverse);
             add(wave_.shade);
             add(wave_.shadow);
+            if (plan.effective.mesh_light_sampling && plan.effective.reference_bounces > 1U)
+                add(wave_.mesh_light);
             add(wave_.continuation);
             add(wave_.accumulate);
         } else

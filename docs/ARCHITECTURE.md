@@ -2033,10 +2033,13 @@ For opaque Compressed8 transport with independent samples, 8×8 groups
 generate paths with stable pixel and sample IDs. An indirect dispatch reads
 the packet count each bounce. Groups of 32 traverse, shade, evaluate direct
 lighting and shadow visibility, then sample continuation. A raster first
-hit skips the first traversal. Continuation includes the mesh proposal
-query. Each group with survivors queues its base ID and a 32-bit mask,
-keeping neighboring rays together. Empty groups drop out. Traversal, shadow and
-continuation kernels keep pending Compressed8 child masks in 4 KiB of group-shared
+hit skips the first traversal. When mesh proposals are available, a separate
+kernel tests the nearest emitting triangle before each nonfinal continuation.
+It samples from a copy of the path RNG. Continuation uses the same proposal
+eligibility to weight later emission, including when a light sample is blocked.
+Each group with survivors queues its base ID and a 32-bit mask, keeping
+neighboring rays together. Empty groups drop out. Traversal, shadow and
+mesh-light kernels keep pending Compressed8 child masks in 4 KiB of group-shared
 memory. Each thread owns a column with all 16 stack entries. Both persistent
 rays and transient interactions use stable IDs in separate buffer ranges.
 An 8×8 accumulation pass combines samples in order. Each view retains

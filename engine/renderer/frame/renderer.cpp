@@ -2248,6 +2248,8 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
                 record_kernel(kernels.traverse);
             record_kernel(kernels.shade);
             record_kernel(kernels.shadow);
+            if (mesh_lights && options.reference_bounces > 1U)
+                record_kernel(kernels.mesh_light);
             if (options.reference_bounces > 1U)
                 record_kernel(kernels.continuation);
             record_kernel(kernels.accumulate);
@@ -2282,8 +2284,8 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
                                                              graphics::MemorySubsystem::Diagnostics);
             details->path_readback = slot.path_readback;
         }
-        history_.record_path(list, centered_inverse_projection, *pipeline.Get(), phase, wave, *pipelines_.path_dispatch_.Get(),
-                             details ? details->path_readback.Get() : nullptr);
+        history_.record_path(list, centered_inverse_projection, *pipeline.Get(), phase, wave, mesh_lights != 0U,
+                             *pipelines_.path_dispatch_.Get(), details ? details->path_readback.Get() : nullptr);
         transition_guides(false);
         if (counters)
             counters->resolve(list);
