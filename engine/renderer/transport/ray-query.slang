@@ -1,5 +1,7 @@
 module ray_query;
 
+import frame.frame_data;
+
 import materials.material_sampling;
 import materials.material_layers;
 import diagnostics.ray_counters;
@@ -48,6 +50,13 @@ public struct RayGpuMaterial
 };
 
 StructuredBuffer<RayBvhNode> tlas_nodes : register(t2);
+
+RayBvhNode load_tlas_node(uint index)
+{
+    if ((path_options.w & 0x80000000u) != 0u && WaveActiveAllEqual(index))
+        return tlas_nodes[WaveReadLaneFirst(index)];
+    return tlas_nodes[index];
+}
 StructuredBuffer<RayGeometryTriangle> ray_triangles : register(t3);
 StructuredBuffer<RayBvhNode> blas_nodes : register(t117);
 public StructuredBuffer<RayGpuInstance> ray_instances : register(t118);
@@ -869,10 +878,10 @@ bool ray_walk_scene(RaySegment world, float maximum, bool optical_boundaries, bo
             continue;
         }
         ray_counter_add(5u);
-        const RayBvhNode node = tlas_nodes[work.node];
+        const RayBvhNode node = load_tlas_node(work.node);
         if ((node.right_or_count & ray_leaf_flag) == 0u)
         {
-            ray_queue_children(world, node, tlas_nodes[node.left_or_first], tlas_nodes[node.right_or_count],
+            ray_queue_children(world, node, load_tlas_node(node.left_or_first), load_tlas_node(node.right_or_count),
                     candidate.distance, pending, stack);
             continue;
         }
@@ -961,7 +970,7 @@ bool ray_any_hit(float3 origin, float3 direction, float minimum, float maximum, 
         {
             ray_counter_add(5u);
             ray_counter_max(13u, tlas_pending);
-            const RayBvhNode node = tlas_nodes[tlas_stack[--tlas_pending]];
+            const RayBvhNode node = load_tlas_node(tlas_stack[--tlas_pending]);
             float entry;
             if (!ray_intersects_bounds(world, node, maximum, entry))
             {

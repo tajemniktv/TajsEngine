@@ -716,6 +716,9 @@ TEST(EditorDocumentViews, OfflineShaderStatistics) {
                                      {"isa_bytes", 40460},
                                      {"rga_sha256", std::string(64, 'a')}};
     }
+    stats["shaders"][ao]["scalar_loads"] = 17;
+    stats["shaders"][ao]["vector_loads"] = 105;
+    stats["shaders"][ao]["static_instructions"] = 5011;
     stats["shaders"][ao]["scratch_enabled"] = true;
     stats["shaders"][ao]["scratch_bytes"] = 544;
     std::ofstream(report) << stats.dump();
@@ -726,8 +729,9 @@ TEST(EditorDocumentViews, OfflineShaderStatistics) {
     EXPECT_TRUE(editor::shader_stat_rows(cache, frame, Stage::Occlusion).empty());
     frame.plan.passes[static_cast<unsigned>(Stage::Occlusion)].execute = true;
     auto const ao_rows = editor::shader_stat_rows(cache, frame, Stage::Occlusion);
-    ASSERT_EQ(ao_rows.size(), 4U);
-    EXPECT_TRUE(ao_rows.back().second.contains(L"544 B"));
+    ASSERT_EQ(ao_rows.size(), 5U);
+    EXPECT_TRUE(ao_rows.back().second.contains(L"17 scalar / 105 vector"));
+    EXPECT_TRUE(ao_rows[3].second.contains(L"544 B"));
     auto const lighting = editor::shader_stat_rows(cache, frame, Stage::Lighting);
     ASSERT_EQ(lighting.size(), 4U);
     EXPECT_TRUE(lighting[1].second.contains(L"128 VGPR"));

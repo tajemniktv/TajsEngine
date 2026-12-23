@@ -185,6 +185,18 @@ bool path_scatter<let optical_surface : bool, let medium_transport : bool, let i
     return true;
 }
 
+bool path_roulette_enabled(uint bounce)
+{
+    uint first = (path_options.w >> 8u) & 255u;
+    return first != 0u && bounce + 1u >= first;
+}
+
+float path_survival(float strength)
+{
+    return clamp(strength, float((path_options.w >> 16u) & 127u) / 100.0,
+                 float((path_options.w >> 24u) & 127u) / 100.0);
+}
+
 bool path_survives(float3 weight, uint bounce, inout float3 throughput, inout uint random_state, out bool roulette)
 {
     roulette = false;
@@ -194,9 +206,9 @@ bool path_survives(float3 weight, uint bounce, inout float3 throughput, inout ui
     {
         return false;
     }
-    if (bounce >= 2u)
+    if (path_roulette_enabled(bounce))
     {
-        const float survival = clamp(strength, 0.05, 0.95);
+        const float survival = path_survival(strength);
         if (path_random(random_state) >= survival)
         {
             ray_counter_add(12u);
@@ -351,9 +363,9 @@ float3 path_sample<let optical_surface : bool, let medium_transport : bool>(floa
                     const float phase_x = path_random(random_state);
                     const float phase_y = path_random(random_state);
                     const float3 continuation = path_sample_hg(direction, incident_medium.phase_g, float2(phase_x, phase_y));
-                    if (bounce >= 2u)
+                    if (path_roulette_enabled(bounce))
                     {
-                        const float survival = clamp(strength, 0.05, 0.95);
+                        const float survival = path_survival(strength);
                         if (path_random(random_state) >= survival)
                         {
                             ray_counter_add(12u);
@@ -575,7 +587,7 @@ void count_paths(uint field, bool predicate)
 
 uint packet_count()
 {
-    return (path_extent.x * path_extent.y * path_options.w + packet_size - 1u) / packet_size;
+    return (path_extent.x * path_extent.y * (path_options.w & 255u) + packet_size - 1u) / packet_size;
 }
 uint queue_slot(uint side, uint index)
 {
@@ -587,7 +599,7 @@ bool work_id(uint lane, out uint id)
     id = 0u;
     if (iteration == 0u)
     {
-        if (lane >= path_extent.x * path_extent.y * path_options.w)
+        if (lane >= path_extent.x * path_extent.y * (path_options.w & 255u))
             return false;
         id = lane;
         return true;
@@ -621,7 +633,7 @@ void PathAdvance()
 float4 trace_reference<let optical_surface : bool, let medium_transport : bool, let stage : int>(uint2 position, uint id)
 {
     const uint first_sample = path_options.x;
-    const uint sample_count = clamp(path_options.w, 1u, path_max_samples_per_frame);
+    const uint sample_count = clamp((path_options.w & 255u), 1u, path_max_samples_per_frame);
     uint width, height;
     pass_input.GetDimensions(width, height);
     const uint2 pixel = position;

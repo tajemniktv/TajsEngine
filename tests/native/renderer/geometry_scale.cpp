@@ -485,8 +485,8 @@ void measure_full_frame(Renderer& view, scene::Camera const& eye, FrameOptions f
         ASSERT_EQ(done.path_samples_total, sample);
         ASSERT_EQ(!done.path_kernels.empty(), frame.path_wavefront);
         ASSERT_TRUE(done.scene_gpu_ms());
-        std::cout << std::format("software={} mesh={} sample={} wall_ms={:.3f} scene_ms={:.3f}", frame.software_primary(),
-                                 frame.mesh_light_sampling, sample, elapsed, *done.scene_gpu_ms())
+        std::cout << std::format("software={} mesh={} uniform={} sample={} wall_ms={:.3f} scene_ms={:.3f}", frame.software_primary(),
+                                 frame.mesh_light_sampling, frame.path_uniform_tlas, sample, elapsed, *done.scene_gpu_ms())
                   << std::endl;
     }
 }
@@ -584,7 +584,17 @@ void lab_pass_costs(LabStudy study, bool wavefront = true) {
             for (bool proposals : {false, true}) {
                 auto scheduled = transport;
                 scheduled.mesh_light_sampling = proposals;
-                measure_full_frame(view, eye, scheduled);
+                std::vector<float> baseline;
+                for (bool uniform : {false, true, true, false}) {
+                    scheduled.path_uniform_tlas = uniform;
+                    measure_full_frame(view, eye, scheduled);
+                    auto image = view.capture_linear(scheduled.output);
+                    ASSERT_EQ(image.pixels.size(), 1920U * 1080U * 4U);
+                    if (baseline.empty())
+                        baseline = std::move(image.pixels);
+                    else
+                        EXPECT_TRUE(image.pixels == baseline);
+                }
             }
             auto lab_raster = raster;
             lab_raster.mesh_light_sampling = true;
@@ -707,7 +717,11 @@ void lab_pass_costs(LabStudy study, bool wavefront = true) {
                             continue;
                         ASSERT_TRUE(detail.valid);
                         if (detail.stage == Stage::Reference) {
-                            integration += detail.milliseconds;
+                            // Strip and bounce timestamps include their children.
+                            if (detail.parent == ~0U)
+                                integration += detail.milliseconds;
+                            if (detail.label.starts_with("Rows ") || detail.label.starts_with("Bounce "))
+                                continue;
                             kernel_ms[detail.label] += detail.milliseconds;
                             if (detail.label == "Path mesh light")
                                 ++mesh_dispatches;

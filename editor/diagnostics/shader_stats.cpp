@@ -23,15 +23,20 @@ ShaderStatRows read_stats(Json const& value) {
     auto const& compiler = value.at("rga_sha256").get_ref<std::string const&>();
     if (compiler.size() != 64 || compiler.find_first_not_of("0123456789abcdef") != std::string::npos)
         throw std::invalid_argument("Invalid RGA identity");
-    auto const bytes = value.find("scratch_bytes");
-    auto const scratch_label = scratch && bytes != value.end() && !bytes->is_null() ? std::format(L"{} B", number("scratch_bytes"))
-                               : scratch                                            ? L"on"
-                                                                                    : L"off";
-    return {{L"Offline shader ISA", std::format(L"gfx1010 · wave{} · {} B · RGA {}", wave, number("isa_bytes"),
-                                                std::wstring(compiler.begin(), compiler.begin() + 8))},
-            {L"Registers", std::format(L"{} VGPR · {} SGPR", vgpr, sgpr)},
-            {L"VGPR ceiling", std::format(L"≤ {} waves/SIMD · theoretical", limit)},
-            {L"Spills", std::format(L"{} vector · {} scalar · scratch {}", number("vgpr_spills"), number("sgpr_spills"), scratch_label)}};
+    auto const     bytes = value.find("scratch_bytes");
+    auto const     scratch_label = scratch && bytes != value.end() && !bytes->is_null() ? std::format(L"{} B", number("scratch_bytes"))
+                                   : scratch                                            ? L"on"
+                                                                                        : L"off";
+    ShaderStatRows rows{
+        {L"Offline shader ISA",
+         std::format(L"gfx1010 · wave{} · {} B · RGA {}", wave, number("isa_bytes"), std::wstring(compiler.begin(), compiler.begin() + 8))},
+        {L"Registers", std::format(L"{} VGPR · {} SGPR", vgpr, sgpr)},
+        {L"VGPR ceiling", std::format(L"≤ {} waves/SIMD · theoretical", limit)},
+        {L"Spills", std::format(L"{} vector · {} scalar · scratch {}", number("vgpr_spills"), number("sgpr_spills"), scratch_label)}};
+    if (value.contains("scalar_loads") && value.contains("vector_loads"))
+        rows.emplace_back(L"Static ISA", std::format(L"{} instructions · {} scalar / {} vector buffer loads", number("static_instructions"),
+                                                     number("scalar_loads"), number("vector_loads")));
+    return rows;
 }
 } // namespace
 

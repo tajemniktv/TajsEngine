@@ -513,6 +513,10 @@ void project_sampling(FrameOptions& frame, scene::RenderSettings const& settings
     frame.reference_bounces = reference ? settings.reference_max_bounces : settings.path_max_bounces;
     frame.reference_samples_per_frame =
         reference ? static_cast<float>(settings.reference_samples_per_frame) : settings.path_samples_per_frame;
+    frame.path_roulette_start = reference ? settings.reference_roulette_start : settings.path_roulette_start;
+    frame.path_roulette_min = reference ? settings.reference_roulette_min : settings.path_roulette_min;
+    frame.path_roulette_max = reference ? settings.reference_roulette_max : settings.path_roulette_max;
+    frame.path_uniform_tlas = reference ? settings.reference_uniform_tlas : settings.path_uniform_tlas;
     frame.path_seed = reference ? settings.reference_seed : settings.path_seed;
     frame.continuous_reference = reference ? settings.reference_continuous : settings.path_continuous;
     frame.mesh_light_sampling = reference ? settings.reference_mesh_light_sampling : settings.mesh_light_sampling;
@@ -765,6 +769,9 @@ FramePlan plan_passes(FrameOptions requested, FrameAvailability const& published
         using Limits = scene::RenderSettings;
         plan.effective.path_seed = std::min(requested.path_seed, Limits::max_path_seed);
         auto& effective = plan.effective;
+        effective.path_roulette_start = std::min(requested.path_roulette_start, Limits::max_path_bounces);
+        effective.path_roulette_min = std::min(requested.path_roulette_min, 100U);
+        effective.path_roulette_max = std::clamp(requested.path_roulette_max, std::max(1U, effective.path_roulette_min), 100U);
         effective.reference_samples = std::clamp(requested.reference_samples, 1U, Limits::max_path_samples);
         effective.reference_bounces = std::clamp(requested.reference_bounces, 1U, Limits::max_path_bounces);
         auto const rate = std::isfinite(requested.reference_samples_per_frame) ? requested.reference_samples_per_frame : 1.F;

@@ -392,6 +392,10 @@ Json frame_settings(FrameOptions const& frame, FramePlan const* resolved) {
                   {"path_sample_limit", frame.reference_samples},
                   {"path_continuous", frame.continuous_reference},
                   {"path_max_bounces", frame.reference_bounces},
+                  {"path_roulette_start", frame.path_roulette_start},
+                  {"path_roulette_min", frame.path_roulette_min},
+                  {"path_roulette_max", frame.path_roulette_max},
+                  {"path_uniform_tlas", frame.path_uniform_tlas},
                   {"path_seed", frame.path_seed},
                   {"path_width", frame.path_width},
                   {"path_height", frame.path_height},
@@ -433,6 +437,10 @@ Json frame_settings(FrameOptions const& frame, FramePlan const* resolved) {
     sampling("path_sample_limit", "reference_sample_limit");
     sampling("path_wavefront", "reference_wavefront");
     sampling("path_continuous", "reference_continuous");
+    sampling("path_roulette_start", "reference_roulette_start");
+    sampling("path_roulette_min", "reference_roulette_min");
+    sampling("path_roulette_max", "reference_roulette_max");
+    sampling("path_uniform_tlas", "reference_uniform_tlas");
     sampling("path_seed", "reference_seed");
     sampling("path_max_bounces", "reference_max_bounces");
     sampling("path_samples_per_frame", "reference_samples_per_frame");
@@ -480,8 +488,8 @@ Json frame_settings(FrameOptions const& frame, FramePlan const* resolved) {
             resolved->visibility.effective != FrameProvider::ContactHardeningShadows)
             settings["shadow_filter_scale"] = nullptr;
         if (!paths)
-            for (auto key : {"path_sample_limit", "path_continuous", "path_max_bounces", "path_samples_per_frame", "path_wavefront",
-                             "direct_light_sampling"})
+            for (auto key : {"path_roulette_start", "path_roulette_min", "path_roulette_max", "path_uniform_tlas", "path_sample_limit",
+                             "path_continuous", "path_max_bounces", "path_samples_per_frame", "path_wavefront", "direct_light_sampling"})
                 settings[key] = nullptr;
     }
     return settings;

@@ -121,7 +121,9 @@ void ViewHistory::begin_path(XMFLOAT4X4 const& view_projection, scene::Camera co
     }
     // Interactive and reference work may share storage, never a partial grid
     // or running mean. A longer mean also cannot satisfy a shorter capture.
-    if (path_seed_ != options.path_seed || (options.path_restart_at_target && path_samples_ >= path_sample_limit(options)) ||
+    if (path_roulette_start_ != options.path_roulette_start || path_roulette_min_ != options.path_roulette_min ||
+        path_roulette_max_ != options.path_roulette_max || path_uniform_tlas_ != options.path_uniform_tlas ||
+        path_seed_ != options.path_seed || (options.path_restart_at_target && path_samples_ >= path_sample_limit(options)) ||
         path_output_ != options.output || path_samples_ > path_sample_limit(options) || path_bounces_ != options.reference_bounces ||
         path_raster_primary_ != raster_primary || path_contributions_ != options.contribution_mask() ||
         path_reprojection_ != options.reproject_light_proposals || path_mesh_light_sampling_ != options.mesh_light_sampling ||
@@ -131,6 +133,10 @@ void ViewHistory::begin_path(XMFLOAT4X4 const& view_projection, scene::Camera co
         path_view_ = view_projection;
         path_output_ = options.output;
         path_bounces_ = options.reference_bounces;
+        path_roulette_start_ = options.path_roulette_start;
+        path_roulette_min_ = options.path_roulette_min;
+        path_roulette_max_ = options.path_roulette_max;
+        path_uniform_tlas_ = options.path_uniform_tlas;
         path_seed_ = options.path_seed;
         path_contributions_ = options.contribution_mask();
         path_raster_primary_ = raster_primary;
@@ -248,6 +254,7 @@ void ViewHistory::record_wave(ID3D12GraphicsCommandList& list, unsigned rows, un
     list.SetComputeRoot32BitConstant(path_iteration_root, readback ? 1U : 0U, 1U);
     grid(wave.generate, "Path generation");
     for (unsigned bounce = 0; bounce < path_bounces_; ++bounce) {
+        auto const bounce_detail = gpu_detail(list, [&] { return std::format("Bounce {}", bounce + 1U); });
         list.SetComputeRoot32BitConstant(path_iteration_root, bounce, 0U);
         Device::order_uav(list, queues_.Get(), sync);
         {
@@ -311,6 +318,8 @@ void ViewHistory::record_path(ID3D12GraphicsCommandList& list, XMMATRIX const& i
         std::array<unsigned, 4> const region{0U, y, width_, rows};
         list.SetComputeRoot32BitConstants(path_region_root, 4U, region.data(), 0U);
         if (wave) {
+            auto const region_detail =
+                gpu_detail(list, [&] { return std::format("Rows {}-{} ({} paths)", y, y + rows - 1U, width_ * rows * samples); });
             record_wave(list, rows, samples, *wave, mesh_lights, dispatch, readback);
             continue;
         }

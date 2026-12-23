@@ -241,6 +241,10 @@ struct FrameOptions {
     unsigned                             reference_samples = scene::RenderSettings::default_path_samples;
     bool                                 continuous_reference = false;
     unsigned                             path_seed = 0;
+    bool                                 path_uniform_tlas = false;
+    unsigned                             path_roulette_max = 95;
+    unsigned                             path_roulette_min = 5;
+    unsigned                             path_roulette_start = 3;
     unsigned                             path_width = 0, path_height = 0;
     float                                path_scale = 1.F;
     bool                                 path_restart_at_target = false;

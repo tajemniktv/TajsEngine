@@ -335,6 +335,10 @@ std::uint64_t settings_identity(FramePlan const& plan, bool instrumented, bool d
         mix(o.reference_samples);
         mix(o.continuous_reference);
         mix(o.reference_bounces);
+        mix(o.path_roulette_start);
+        mix(o.path_roulette_min);
+        mix(o.path_roulette_max);
+        mix(o.path_uniform_tlas);
         mix(o.path_seed);
         mix(o.path_width);
         mix(o.path_height);
@@ -1825,7 +1829,9 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
                           (scene_.has_ray_geometry() ? 1U : 0U) | (mesh_lights << 1U) | (grids ? 0x80000000U : 0U) |
                               (scene_.has_ray_geometry() ? static_cast<unsigned>(options.direct_light_sampling) << 26U : 0U) |
                               (write_proposal ? 0x10000000U : 0U) | (read_proposal ? 0x20000000U : 0U) | (spectra ? 0x40000000U : 0U),
-                          samples};
+                          samples | (options.path_roulette_start << 8U) | (options.path_roulette_min << 16U) |
+                              (options.path_roulette_max << 24U) |
+                              (plan.integrates_paths() && options.path_uniform_tlas ? 0x80000000U : 0U)};
     frame.ambient_controls = {options.ao_radius, options.ao_intensity, static_cast<float>(options.ray_ao_sample_mask), 0.0F};
     frame.previous_view_projection = history_.previous_view();
     plan.previous_surface_available = plan.has_camera_depth() && previous_surface_valid_;

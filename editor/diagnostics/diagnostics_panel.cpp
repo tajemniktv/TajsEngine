@@ -495,6 +495,13 @@ void gpu_intervals(Readouts& rows, DiagnosticsView const& state, renderer::Compl
                             std::format(L"{} active / {} slots · {} continued · {} roulette stops", b.active,
                                         b.packets * renderer::path_packet_size, b.continued, b.roulette));
                         rows.back().indent = 2;
+                        auto const slots = b.packets * renderer::path_packet_size;
+                        if (slots) {
+                            row(rows, L"Queue",
+                                std::format(L"{} packets · {:.1f}% active · {:.1f}% continued", b.packets, 100.0 * b.active / slots,
+                                            100.0 * b.continued / b.active));
+                            rows.back().indent = 3;
+                        }
                         auto const depth = i + 1U == frame.path_bounces.size() ? b.active - b.misses - b.unlit : 0U;
                         row(rows, L"Other stops",
                             std::format(L"{} missed · {} unlit · {} rejected · {} zero or invalid · {} depth limit", b.misses, b.unlit,
@@ -1352,6 +1359,14 @@ void messages(Readouts& rows, DiagnosticsView const& state, bool shaders) {
                     row(rows, L"Visits per query", std::format(L"{:.2f} TLAS · {:.2f} BLAS", counts[5] / queries, counts[6] / queries));
                     row(rows, L"Tests per query",
                         std::format(L"{:.2f} bounds · {:.2f} triangles", counts[2] / queries, counts[3] / queries));
+                    row(rows, L"Query mix",
+                        std::format(L"{:.1f}% nearest · {:.1f}% any-hit", 100.0 * counts[0] / queries, 100.0 * counts[1] / queries));
+                    row(rows, L"Intersection work",
+                        std::format(L"{:.3f} candidates · {:.3f} alpha skips per query", counts[7] / queries, counts[4] / queries));
+                    if (counts[8])
+                        row(rows, L"Per path sample",
+                            std::format(L"{:.2f} steps · {:.2f} queries · {:.2f} visibility queries", double(counts[9]) / counts[8],
+                                        queries / counts[8], double(counts[17]) / counts[8]));
                     if (counts[1])
                         row(rows, L"Any-hit blocker rate", std::format(L"{:.2f}%", 100.0 * counts[22] / counts[1]));
                 }

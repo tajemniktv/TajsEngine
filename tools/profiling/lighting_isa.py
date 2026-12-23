@@ -92,6 +92,8 @@ def analyze(folder, compute):
                 scratch_bytes=None if stats["SCRATCH_MEM"] == "N/A" else int(stats["SCRATCH_MEM"]),
                 vgpr_spills=int(stats["VGPR_SPILLS"]), sgpr_spills=int(stats["SGPR_SPILLS"]),
                 isa_bytes=int(stats["ISA_SIZE"]), static_instructions=sum(ops.values()),
+                scalar_loads=sum(v for k, v in ops.items() if k.startswith(("s_buffer_load", "s_load"))),
+                vector_loads=sum(v for k, v in ops.items() if k.startswith(("buffer_load", "global_load", "flat_load", "tbuffer_load"))),
                 memory_opcodes={k: v for k, v in ops.items() if k.startswith(
                     ("buffer_", "image_", "s_buffer_", "s_load_", "scratch_", "global_", "flat_", "tbuffer_"))})
 

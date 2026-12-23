@@ -714,6 +714,10 @@ def main():
         authored = dict(args.setting or [])
         controls = dict(lighting_transport="path", path_continuous="true",
                         reference_max_bounces=authored.get("path_max_bounces", "3"),
+                        reference_roulette_start=authored.get("path_roulette_start", "3"),
+                        reference_roulette_min=authored.get("path_roulette_min", "5"),
+                        reference_roulette_max=authored.get("path_roulette_max", "95"),
+                        reference_uniform_tlas=authored.get("path_uniform_tlas", "false"),
                         reference_mesh_light_sampling=authored.get("mesh_light_sampling", "false"),
                         path_width="0", path_height="0", path_denoise="false", path_fixed_lod="false",
                         static_mesh_lod_enabled="false", mesh_paging_enabled="false", path_seed="42", reference_seed="42",

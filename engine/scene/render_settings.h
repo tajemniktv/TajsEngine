@@ -170,6 +170,10 @@ struct RenderSettings {
     float                  reflection_range = 28;
     unsigned               path_sample_limit = default_path_samples;
     unsigned               path_seed = 0;
+    bool                   path_uniform_tlas = false;
+    unsigned               path_roulette_max = 95;
+    unsigned               path_roulette_min = 5;
+    unsigned               path_roulette_start = 3;
     unsigned               path_width = 0, path_height = 0;
     float                  path_scale = 1.F;
     bool                   path_restart_at_target = false;
@@ -183,6 +187,10 @@ struct RenderSettings {
     bool                   path_continuous = false;
     unsigned               reference_sample_limit = default_reference_samples;
     unsigned               reference_seed = 0;
+    bool                   reference_uniform_tlas = false;
+    unsigned               reference_roulette_max = 95;
+    unsigned               reference_roulette_min = 5;
+    unsigned               reference_roulette_start = 3;
     unsigned               reference_max_bounces = default_reference_bounces;
     unsigned               reference_samples_per_frame = 1;
     bool                   reference_wavefront = true;

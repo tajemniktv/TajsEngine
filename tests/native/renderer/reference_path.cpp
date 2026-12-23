@@ -445,6 +445,39 @@ void verify_roulette_energy(renderer::Renderer& viewer) {
         std::cout << std::format("Mirror roulette wave={} mean={} variance={} peak={}\n", wave, mean, variance, peak);
         // Allow for finite roughness, rare escaping rays and sampling error.
         EXPECT_NEAR(mean, 7., .10);
+        EXPECT_GT(peak, 7.3);
+        // A disabled policy must invalidate a completed one-sample history.
+        frame.path_roulette_start = 0;
+        viewer.draw(document.camera, frame);
+        auto const disabled = viewer.capture_linear(frame.output);
+        check_shape(disabled);
+        for (std::size_t i = 0; i < disabled.pixels.size(); i += 4)
+            ASSERT_LE(disabled.pixels[i], 7.01F);
+        frame.path_uniform_tlas = true;
+        viewer.draw(document.camera, frame);
+        EXPECT_TRUE(viewer.capture_linear(frame.output).pixels == disabled.pixels);
+        frame.path_roulette_start = 1;
+        frame.path_roulette_min = 100;
+        frame.path_roulette_max = 100;
+        viewer.draw(document.camera, frame);
+        auto const certain = viewer.capture_linear(frame.output);
+        check_shape(certain);
+        // Certain survival still consumes random numbers.
+        for (std::size_t i = 0; i < certain.pixels.size(); i += 4)
+            ASSERT_LE(certain.pixels[i], 7.01F);
+        frame.path_roulette_min = 1;
+        frame.path_roulette_max = 1;
+        viewer.draw(document.camera, frame);
+        auto const early = viewer.capture_linear(frame.output);
+        check_shape(early);
+        unsigned first_only = 0;
+        for (std::size_t i = 0; i < early.pixels.size(); i += 4)
+            first_only += early.pixels[i] == 1.F;
+        EXPECT_GT(first_only, width * height * 9U / 10U);
+        frame.path_roulette_start = 3;
+        frame.path_roulette_min = 5;
+        frame.path_roulette_max = 95;
+        frame.path_uniform_tlas = false;
     }
 }
 

@@ -82,6 +82,10 @@ private:
     unsigned                   path_previous_samples_ = 0;
     Output                     path_output_ = Output::Lighting;
     unsigned                   path_bounces_ = 0, path_seed_ = 0;
+    bool                       path_uniform_tlas_ = false;
+    unsigned                   path_roulette_max_ = 95;
+    unsigned                   path_roulette_min_ = 5;
+    unsigned                   path_roulette_start_ = 3;
     unsigned                   path_contributions_ = 0;
     bool                       path_raster_primary_ = false;
     bool                       path_mesh_light_sampling_ = false;
