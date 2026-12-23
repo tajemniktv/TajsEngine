@@ -24,8 +24,7 @@ the type (`T* p`, `T& r`). Use `const` and `constexpr` to communicate invariants
 | Slang type, function, variable | `SurfaceMaterial`, `sample_light`, `view_index` |
 
 Use descriptive names. Short conventional math names such as `uv`, `pdf`, `wi`
-and `wo` work well in a narrow numerical context. Preserve SDK overrides, exported
-symbols, serialized keys and shader entry names required by their consumers.
+and `wo` work well in a narrow numerical context.
 
 ## Ownership and failure
 

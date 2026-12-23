@@ -1,14 +1,9 @@
 # TajsEngine design
 
-Taj's Engine is a personal game engine and editor for building and exploring
+Taj's Engine is a personal 3D engine and editor for authoring and exploring
 worlds. The aim is to make that enjoyable, from placing the first object to
 walking through a world of your own. Research is a central use of the editor.
 It should be easy to try an idea, see what changed and find out why.
-
-The original challenge was real-time global illumination on a Radeon RX 5700 XT
-that approaches a converged path-traced image even as the camera and world
-move. It remains a useful test of how geometry, materials, lighting and
-reconstruction work together.
 
 This page defines **what the engine should do**, the vocabulary for discussing
 it and the decisions that implementations must preserve. Start here when a
